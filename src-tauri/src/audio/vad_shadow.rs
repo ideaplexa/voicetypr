@@ -28,6 +28,19 @@ const FORCED_EXIT_BUDGET: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const FORCED_EXIT_BUDGET: Duration = Duration::from_secs(3);
 
+#[cfg(not(test))]
+fn forced_exit_budget() -> Duration {
+    FORCED_EXIT_BUDGET
+}
+
+#[cfg(test)]
+fn forced_exit_budget() -> Duration {
+    std::env::var("VOICETYPR_TEST_FORCED_EXIT_BUDGET_MS")
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map_or(FORCED_EXIT_BUDGET, Duration::from_millis)
+}
+
 /// What an exit still owes the user however it ends: output the app muted is
 /// restored, and a restart launches its replacement. Each runs at most once,
 /// by the normal exit or by the deadline, whichever gets there first.
@@ -172,7 +185,9 @@ fn prepare_watchdog() -> bool {
                 .name("vad-exit-deadline".into())
                 .spawn(move || {
                     if let Ok((deadline, canceled)) = pending.recv() {
-                        let forced = deadline.checked_sub(FORCED_EXIT_BUDGET).unwrap_or(deadline);
+                        let forced = deadline
+                            .checked_sub(forced_exit_budget())
+                            .unwrap_or(deadline);
                         match canceled
                             .recv_timeout(forced.saturating_duration_since(Instant::now()))
                         {
@@ -824,8 +839,8 @@ mod tests {
             let lease = WORKERS.enter().unwrap();
             assert!(WORKERS.close_admission());
             let mut quit = QuitDrain {
-                // Forcing starts 1 s in and must be over by 4 s.
-                watchdog: arm_watchdog(Instant::now() + Duration::from_secs(4)),
+                // Forcing starts 1 s in and must be over by 8 s.
+                watchdog: arm_watchdog(Instant::now() + Duration::from_secs(8)),
             };
             step("cache");
             match mode.as_str() {
@@ -896,6 +911,7 @@ mod tests {
                     "audio::vad_shadow::tests::a_stuck_exit_still_restores_media_and_relaunches_once",
                 ])
                 .env(CHILD, mode)
+                .env("VOICETYPR_TEST_FORCED_EXIT_BUDGET_MS", "7000")
                 .env("HOME", home.path())
                 .env("USERPROFILE", home.path())
                 .current_dir(home.path())

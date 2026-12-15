@@ -18,6 +18,7 @@ export default defineConfig({
       '**/scripts/real-speech/*.test.mjs', // Real-speech tooling suites use node:test, not Vitest.
       '**/scripts/**/*.test.cjs', // Packaging suites use node:test, not Vitest.
       'sidecar/local-polish/*.test.mjs',
+      'scripts/rc-check/*.test.mjs',
     ],
   },
   resolve: {

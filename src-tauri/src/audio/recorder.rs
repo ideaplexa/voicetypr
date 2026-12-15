@@ -1,4 +1,4 @@
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, HostTrait};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
+use super::file_feed::{CaptureStream, FileFeed, FilePump, FRAME_SAMPLES};
 use super::level_meter::AudioLevelMeter;
 use super::silence_detector::{EndOfSpeech, SilenceDetector, SilenceDetectorEvent};
 use super::stream_tap::{self, StreamTapRt, StreamTapSinkFactory, StreamTapWorkerSummary};
@@ -171,7 +172,7 @@ fn drain_final_callback(
     }
 }
 
-fn f32_to_i16(sample: f32) -> i16 {
+pub(super) fn f32_to_i16(sample: f32) -> i16 {
     let clamped = sample.clamp(-1.0, 1.0);
     (clamped * 32767.0) as i16
 }
@@ -519,6 +520,7 @@ pub struct AudioRecorder {
     silence_event_receiver: Arc<Mutex<Option<mpsc::Receiver<SilenceDetectorEvent>>>>,
     last_capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
     end_of_speech: Option<EndOfSpeech>,
+    file_feed: Option<Arc<FileFeed>>,
 }
 
 #[path = "recorder_control.rs"]
@@ -576,7 +578,13 @@ impl AudioRecorder {
             silence_event_receiver: Arc::new(Mutex::new(None)),
             last_capture_metrics: Arc::new(Mutex::new(None)),
             end_of_speech: None,
+            file_feed: None,
         }
+    }
+
+    /// Make the next capture play this file instead of opening an input device.
+    pub(crate) fn set_file_feed(&mut self, feed: Arc<FileFeed>) {
+        self.file_feed = Some(feed);
     }
 
     /// Make the next capture report a terminal silence event when the speaker
@@ -598,6 +606,7 @@ impl AudioRecorder {
         started_at: Instant,
     ) -> Result<oneshot::Receiver<RecordingReadiness>, String> {
         log::info!("AudioRecorder::start_recording called");
+        let mut file_feed = self.file_feed.take();
 
         // Acquire lock once and hold it through the entire initialization
         let mut handle_guard = self
@@ -643,35 +652,41 @@ impl AudioRecorder {
             if capture_interrupt.is_interrupted() {
                 return Ok("Recording interrupted".to_string());
             }
-            let host = cpal::default_host();
-            let device = if let Some(device_name) = device_name {
-                // Try to find the specified device
-                find_input_device(&host, &device_name)
-                    .map_err(|e| format!("Failed to enumerate input devices: {}", e))?
-                    .ok_or_else(|| {
-                        log::warn!(
-                            "Specified device '{}' not found, falling back to default",
-                            device_name
-                        );
-                        format!("Device '{}' not found", device_name)
-                    })
-                    .or_else(|_| {
-                        // Fallback to default device if specified device not found
-                        host.default_input_device()
-                            .ok_or("No input device available".to_string())
-                    })?
+            let (device, config) = if let Some(feed) = &file_feed {
+                log::info!("Audio input: a file played as the microphone");
+                (None, feed.stream_config())
             } else {
-                // Use default device
-                host.default_input_device()
-                    .ok_or("No input device available")?
+                let host = cpal::default_host();
+                let device = if let Some(device_name) = device_name {
+                    // Try to find the specified device
+                    find_input_device(&host, &device_name)
+                        .map_err(|e| format!("Failed to enumerate input devices: {}", e))?
+                        .ok_or_else(|| {
+                            log::warn!(
+                                "Specified device '{}' not found, falling back to default",
+                                device_name
+                            );
+                            format!("Device '{}' not found", device_name)
+                        })
+                        .or_else(|_| {
+                            // Fallback to default device if specified device not found
+                            host.default_input_device()
+                                .ok_or("No input device available".to_string())
+                        })?
+                } else {
+                    // Use default device
+                    host.default_input_device()
+                        .ok_or("No input device available")?
+                };
+
+                let device_name = device.name().unwrap_or_else(|_| "Unknown".to_string());
+                log::info!("======================================");
+                log::info!("🎤 AUDIO DEVICE SELECTED: {}", device_name);
+                log::info!("======================================");
+
+                let config = device.default_input_config().map_err(|e| e.to_string())?;
+                (Some(device), config)
             };
-
-            let device_name = device.name().unwrap_or_else(|_| "Unknown".to_string());
-            log::info!("======================================");
-            log::info!("🎤 AUDIO DEVICE SELECTED: {}", device_name);
-            log::info!("======================================");
-
-            let config = device.default_input_config().map_err(|e| e.to_string())?;
             log::info!(
                 "Audio config: sample_rate={} Hz, channels={}, format={:?}",
                 config.sample_rate().0,
@@ -682,7 +697,10 @@ impl AudioRecorder {
             // Derive the largest callback payload (in i16 samples) this stream can
             // ever deliver, so every preallocated chunk and scratch conversion
             // buffer is sized to hold it without growing on the real-time thread.
-            let chunk_capacity = max_callback_samples(&device, &config);
+            let chunk_capacity = match &device {
+                Some(device) => max_callback_samples(device, &config),
+                None => chunk_capacity_for(FRAME_SAMPLES, 1),
+            };
 
             // Initialize silence detector and level meter
             let silence_detector = Arc::new(Mutex::new(
@@ -712,8 +730,12 @@ impl AudioRecorder {
             if capture_interrupt.is_interrupted() {
                 return Ok("Recording interrupted".to_string());
             }
-            let writer = hound::WavWriter::create(&output_path, spec)
-                .map_err(|error| readiness_reporter.wav_open_failed(error))?;
+            let writer = super::capture_file::create(
+                &output_path,
+                spec,
+                crate::recording::headless::disk_faults(recording_generation, &spec),
+            )
+            .map_err(|error| readiness_reporter.wav_open_failed(error))?;
             capture_interrupt.wav_opened();
 
             let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE_CAPACITY);
@@ -954,6 +976,10 @@ impl AudioRecorder {
 
             let build_start = Instant::now();
             let stream = capture_interrupt.run_if_active(|| {
+                if let Some(feed) = file_feed.take() {
+                    return FilePump::new(feed, process_audio).map(CaptureStream::File);
+                }
+                let device = device.as_ref().ok_or("No input device available")?;
                 let stream = match config.sample_format() {
                     cpal::SampleFormat::F32 => {
                         let process_audio = process_audio;
@@ -1028,7 +1054,7 @@ impl AudioRecorder {
                         ))
                     }
                 };
-                Ok(stream)
+                Ok(CaptureStream::Device(stream))
             })?;
             log::debug!(
                 "⏱️ [REC TIMING] build_input_stream={}ms (+{}ms)",
@@ -1040,9 +1066,8 @@ impl AudioRecorder {
             if let Some(stream) = stream.as_ref() {
                 if capture_interrupt
                     .run_if_active(|| {
-                        stream.play().map_err(|e| {
+                        stream.play().inspect_err(|e| {
                             log::error!("Failed to start audio stream: {}", e);
-                            e.to_string()
                         })
                     })?
                     .is_some()
@@ -1819,6 +1844,61 @@ mod tests {
             rx.blocking_recv(),
             Ok(RecordingReadiness::Ready { .. })
         ));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(headless_arm)]
+    async fn wav_open_enospc_reaches_readiness_as_disk_full_not_drop_mic_error() {
+        let generation = u64::MAX - 23;
+        let feed = FileFeed::new(vec![0.0; FRAME_SAMPLES]);
+        let armed = crate::recording::headless::arm(crate::recording::headless::Spec {
+            feed: feed.clone(),
+            engine: None,
+            model: None,
+            stall_ms: None,
+            faults: crate::recording::headless::Faults {
+                capture_open: true,
+                ..Default::default()
+            },
+            persist: false,
+        })
+        .expect("one headless take can arm");
+        crate::recording::headless::bind(generation);
+        assert_eq!(armed.generation(), Some(generation));
+
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("open.wav");
+        let mut recorder = AudioRecorder::new();
+        recorder.set_file_feed(feed);
+        let interrupt = CaptureInterrupt::default();
+        let readiness_rx = recorder
+            .start_recording(
+                path.to_str().unwrap(),
+                None,
+                false,
+                generation,
+                interrupt.clone(),
+                Arc::new(|| false),
+                None,
+                Instant::now(),
+            )
+            .unwrap();
+        let readiness = tokio::time::timeout(
+            Duration::from_secs(5),
+            wait_for_readiness(readiness_rx, &interrupt),
+        )
+        .await
+        .unwrap();
+        let Some(RecordingReadiness::Failed(error)) = readiness else {
+            panic!("the faulted WAV open must report a start failure");
+        };
+        assert!(stop_error_is_disk_full(&error), "{error}");
+        assert_ne!(error, "Microphone initialization failed");
+        assert!(!path.exists());
+        let stop_error = recorder.stop_recording().unwrap_err();
+        assert!(stop_error_is_disk_full(&stop_error), "{stop_error}");
+        crate::recording::headless::settled(generation);
+        crate::recording::headless::finish(generation);
     }
 
     #[test]

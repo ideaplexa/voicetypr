@@ -694,6 +694,7 @@ mod tests {
             if matches!(
                 key.as_str(),
                 "labs_own_parakeet_v3"
+                    | "labs_own_nano_metal"
                     | "labs_parakeet_vocabulary_bias"
                     | "telemetry_enabled"
                     | "sharing_password"
@@ -718,6 +719,7 @@ mod tests {
         let store = app.store("settings").unwrap();
         store.set("island_live_words", json!(false));
         store.set("writing_settings", json!({ "tone": "careful" }));
+        store.set("labs_own_nano_metal", json!(true));
 
         let stale = Settings {
             theme: "dark".into(),
@@ -741,6 +743,7 @@ mod tests {
         assert_eq!(operation(&changes, "theme"), Some(&Some(json!("dark"))));
         assert!(operation(&changes, "island_live_words").is_none());
         assert!(operation(&changes, "writing_settings").is_none());
+        assert!(operation(&changes, "labs_own_nano_metal").is_none());
         assert_eq!(
             store.get("writing_settings"),
             Some(json!({ "tone": "careful" }))
@@ -771,6 +774,7 @@ mod tests {
         store.set("theme", json!("light"));
         store.set("show_pill_indicator", json!(true));
         store.set("labs_own_parakeet_v3", json!(true));
+        store.set("labs_own_nano_metal", json!(true));
         store.set("labs_parakeet_vocabulary_bias", json!(true));
         store.save().unwrap();
 
@@ -781,6 +785,7 @@ mod tests {
                 store.set("writing_settings", json!({ "tone": "careful" }));
                 store.set("island_live_words", json!(false));
                 store.set("labs_own_parakeet_v3", json!(false));
+                store.set("labs_own_nano_metal", json!(false));
                 store.set("labs_parakeet_vocabulary_bias", json!(false));
                 store.save().unwrap();
                 FAILING_COMMIT_SAVES.with(|left| left.set(1));
@@ -814,6 +819,7 @@ mod tests {
         );
         assert_eq!(store.get("island_live_words"), Some(json!(false)));
         assert_eq!(store.get("labs_own_parakeet_v3"), Some(json!(false)));
+        assert_eq!(store.get("labs_own_nano_metal"), Some(json!(false)));
         assert_eq!(
             store.get("labs_parakeet_vocabulary_bias"),
             Some(json!(false))
@@ -827,6 +833,7 @@ mod tests {
         assert_eq!(on_disk["writing_settings"], json!({ "tone": "careful" }));
         assert_eq!(on_disk["island_live_words"], json!(false));
         assert_eq!(on_disk["labs_own_parakeet_v3"], json!(false));
+        assert_eq!(on_disk["labs_own_nano_metal"], json!(false));
         assert_eq!(on_disk["labs_parakeet_vocabulary_bias"], json!(false));
         assert_eq!(on_disk["show_pill_indicator"], json!(true));
         assert!(on_disk.get("pill_indicator_mode").is_none());

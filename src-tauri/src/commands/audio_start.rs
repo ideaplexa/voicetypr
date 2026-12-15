@@ -19,15 +19,16 @@ impl<R: RecordingRuntime> Drop for RebuildBindingsOnExit<R> {
     }
 }
 
-/// Desktop dictation needs room on the disk its capture is written to. The
-/// CLI is exempt: automation may deliberately take a short dictation on a nearly
-/// full disk, and a real write failure still stops the take explicitly. Onboarding
-/// never uses this command path and is likewise not gated.
+/// Desktop dictation needs room on the disk its capture is written to. CLI
+/// starts and file takes are exempt: automation may deliberately take a short
+/// dictation on a nearly full disk, and a real write failure still stops the
+/// take explicitly.
+/// Onboarding never uses this command path and is likewise not gated.
 pub(super) fn validate_capture_disk_space<R: Runtime>(
     app: &AppHandle<R>,
     source: StartSource,
 ) -> Result<(), crate::outcome::Told> {
-    if source == StartSource::Cli {
+    if matches!(source, StartSource::Cli | StartSource::FileTake) {
         return Ok(());
     }
     let free = app
@@ -82,7 +83,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
         if enabled(crate::audio::tail_shadow::STORE_FLAG) {
             crate::audio::tail_shadow::arm(generation);
         }
-        if enabled("pause_media_during_recording") {
+        if enabled("pause_media_during_recording") && !crate::recording::headless::is(generation) {
             MEDIA_CONTROLLER.pause_if_playing();
         } else {
             // An overlapping retired stop cannot resume after this take owns
@@ -222,10 +223,14 @@ pub(super) fn construct(
             let cancelled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
                 interrupt.is_interrupted() || cancellation.load(AtomicOrdering::SeqCst)
             });
+            let feed = crate::recording::headless::take_feed(setup.generation);
             let ready =
                 setup
                     .permit
                     .start_if_current(app, setup.generation, setup.interrupt, || {
+                        if let Some(feed) = feed {
+                            recorder.set_file_feed(feed);
+                        }
                         recorder.start_recording(
                             path,
                             setup.microphone,

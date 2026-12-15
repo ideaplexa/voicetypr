@@ -199,7 +199,20 @@ fn failure_reason(error: &ParakeetError) -> String {
     crate::utils::ring_log::redact_all_paths(&reason)
 }
 
+/// The Nano Metal pilot serves this model: Core ML loads on the pilot's first
+/// fallback, never ahead, so one model is resident.
+pub(crate) fn coreml_preload_skipped<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    model_name: &str,
+) -> bool {
+    app.try_state::<ParakeetManager>()
+        .is_some_and(|manager| manager.nano_metal_serves(app, model_name))
+}
+
 pub(crate) fn selected_in_background(app_clone: AppHandle, model_name: String) {
+    if coreml_preload_skipped(&app_clone, &model_name) {
+        return;
+    }
     let seq = begin_load(&app_clone, &model_name);
     tokio::spawn(async move {
         let parakeet_manager = app_clone.state::<ParakeetManager>();

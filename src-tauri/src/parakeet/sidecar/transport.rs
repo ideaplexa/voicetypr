@@ -17,6 +17,7 @@ impl ParakeetSidecar {
         Ok(Self {
             rx,
             child: Some(child),
+            loaded_model: None,
         })
     }
 }

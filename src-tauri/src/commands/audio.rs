@@ -150,6 +150,9 @@ fn emit_stream_event(
         log::debug!("Dropping stale Parakeet stream event: {:?}", admitted);
         return;
     }
+    if crate::recording::headless::preview_event(&event) {
+        return;
+    }
     if let Err(error) = emit_to_window(app, "pill", TRANSCRIPTION_STREAM_EVENT, event) {
         log::warn!("Failed to emit Parakeet stream event: {}", error);
     }
@@ -1895,11 +1898,33 @@ pub(crate) fn should_save_recording_audio(
     }
 }
 
+/// A headless take writes no History row, unless it persists (a fault row in a
+/// test profile), where a simulated full disk fails the write.
+fn headless_history(generation: u64) -> Option<Option<Result<(), String>>> {
+    if !crate::recording::headless::is(generation) {
+        return None;
+    }
+    if !crate::recording::headless::persists(generation) {
+        return Some(None);
+    }
+    crate::recording::headless::faults(generation)
+        .history_write
+        .then(|| {
+            crate::recording::headless::stage(generation, "history_write_errors", 1);
+            Some(Err(crate::audio::capture_file::disk_full().to_string()))
+        })
+}
+
 async fn maybe_save_recording_if_current(
     app: &AppHandle,
     generation: u64,
     audio_path: &Path,
 ) -> Option<String> {
+    if crate::recording::headless::is(generation)
+        && !crate::recording::headless::persists(generation)
+    {
+        return None;
+    }
     save_recording_internal(app, audio_path, true, Some(generation)).await
 }
 
@@ -2374,6 +2399,7 @@ fn spawn_silence_event_listener(
 ) {
     std::thread::spawn(move || {
         let mut active_silence_notice: Option<crate::outcome::NoticeKind> = None;
+        let headless = crate::recording::headless::is(generation);
 
         while let Ok(event) = silence_event_rx.recv() {
             let current_state = crate::get_recording_state(&app);
@@ -2386,7 +2412,9 @@ fn spawn_silence_event_listener(
 
             match event {
                 SilenceDetectorEvent::Clear => {
-                    island::withdraw_live_mic_silent(&app, generation);
+                    if !headless {
+                        island::withdraw_live_mic_silent(&app, generation);
+                    }
                     clear_active_silence_notice(&app, &mut active_silence_notice);
                 }
                 SilenceDetectorEvent::DeadMicWarn => {
@@ -2404,7 +2432,9 @@ fn spawn_silence_event_listener(
                         crate::outcome::Scope::take(generation),
                         crate::outcome::Outcome::Live(crate::outcome::Live::LongSilence),
                     );
-                    active_silence_notice = Some(crate::outcome::NoticeKind::LongSilence);
+                    if !headless {
+                        active_silence_notice = Some(crate::outcome::NoticeKind::LongSilence);
+                    }
                 }
                 event @ (SilenceDetectorEvent::TimeoutWithSpeech
                 | SilenceDetectorEvent::TimeoutNoSpeech) => {
@@ -2430,6 +2460,7 @@ pub(crate) use crate::recording::start_source::ptt_key_released;
 mod cancel_cleanup;
 #[path = "audio_route.rs"]
 pub(crate) mod route;
+pub(crate) use cancel_cleanup::cancel_file_take;
 #[path = "audio_start.rs"]
 mod start_cleanup;
 #[cfg(test)]
@@ -2660,7 +2691,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         "⏱️ [REC TIMING] loading recording config (+{}ms)",
         recording_start.elapsed().as_millis()
     );
-    let config = match get_recording_config(&app).await {
+    let mut config = match get_recording_config(&app).await {
         Ok(config) => config,
         Err(e) => {
             log::error!("Failed to load recording config: {}", e);
@@ -2673,6 +2704,8 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             );
         }
     };
+    crate::recording::headless::apply(recording_generation, &mut config);
+    let headless = crate::recording::headless::is(recording_generation);
     if route.direct() && !route.admits(&app, &config.current_engine) {
         return start_cleanup::fail_start(
             &app,
@@ -2708,10 +2741,13 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         config.current_model
     );
     // Show the island now (non-blocking); the mic opening below must not delay it.
-    let should_show_pill = config.show_pill_widget && config.pill_indicator_mode != "never";
+    let should_show_pill =
+        config.show_pill_widget && config.pill_indicator_mode != "never" && !headless;
     let early_pill = should_show_pill.then(|| EarlyPillShow::spawn(&app, recording_generation));
     if let Some(native_app) = R::native(&app) {
-        crate::context_capture::begin(native_app, recording_generation);
+        if !headless {
+            crate::context_capture::begin(native_app, recording_generation);
+        }
         start_prefetch::spawn(
             native_app,
             &config,
@@ -2901,7 +2937,9 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         start_cleanup::abort_start(&app, Some(&capture_files), recording_generation)?;
         return Ok(false);
     };
-    spawn_island_context(&app, source, recording_generation);
+    if !headless {
+        spawn_island_context(&app, source, recording_generation);
+    }
     let pending_stop_consumed = pending_stop_requested.is_some();
     if let Some(stop_requested) = pending_stop_requested {
         log::info!("Toggle: pending stop triggered right after start; stopping now");
@@ -2929,7 +2967,8 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
                     pending_stop_consumed,
                     app_state.get_current_state(),
                     recording_generation_is_stale(recording_generation),
-                ) {
+                ) && !headless
+                {
                     crate::commands::audio_feedback::play_audio_feedback(
                         &app,
                         crate::commands::audio_feedback::AudioFeedbackCue::RecordingStarted,
@@ -2943,7 +2982,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             if let Some(silence_event_rx) = silence_event_rx_to_spawn {
                 spawn_silence_event_listener(app.clone(), silence_event_rx, recording_generation);
             }
-            if let Some(audio_level_rx) = audio_level_rx_to_spawn {
+            if let Some(audio_level_rx) = audio_level_rx_to_spawn.filter(|_| !headless) {
                 crate::pill::level::spawn(app.clone(), audio_level_rx, recording_generation);
             }
         });
@@ -2989,11 +3028,13 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
     app_state
         .pending_start
         .with_active(&app_state, recording_generation, || {
-            if recording_started_cue_eligible(
-                pending_stop_consumed,
-                app_state.get_current_state(),
-                recording_generation_is_stale(recording_generation),
-            ) {
+            if !headless
+                && recording_started_cue_eligible(
+                    pending_stop_consumed,
+                    app_state.get_current_state(),
+                    recording_generation_is_stale(recording_generation),
+                )
+            {
                 let _ = emit_to_window(&app, "pill", "recording-started", ());
             }
         });
@@ -3306,6 +3347,7 @@ async fn stop_take_with_action(
             stop_start.elapsed().as_millis() as u64,
         );
     } // MutexGuard dropped here BEFORE any await
+    crate::recording::headless::capture(task_generation, stop_requested, capture_metrics);
 
     app_state.pending_start.with_current(task_generation, || {
         MEDIA_CONTROLLER.resume_if_we_paused();
@@ -3314,6 +3356,9 @@ async fn stop_take_with_action(
     let route = app_state.capture_route.take(task_generation);
     if let Some(files) = &capture_files {
         files.writer_stopped(writer_pending);
+        if !writer_pending && crate::recording::headless::is(task_generation) {
+            crate::recording::headless::file_audio(task_generation, &files.audio_path());
+        }
     }
     let mut dictation_telemetry =
         DictationCompletionGuard::new(&app, stop_requested, capture_metrics, task_generation).await;
@@ -3532,7 +3577,10 @@ async fn stop_take_with_action(
 
     // Decide engine early to optionally skip normalization for cloud providers
     let mut config = match get_recording_config(&app).await {
-        Ok(config) => config,
+        Ok(mut config) => {
+            crate::recording::headless::apply(task_generation, &mut config);
+            config
+        }
         Err(_) => {
             dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Failed;
             let kind = RecoveryKind::Integrity;
@@ -3616,6 +3664,11 @@ async fn stop_take_with_action(
         }
     };
     let engine_route = engine_selection.route();
+    crate::recording::headless::engine(
+        task_generation,
+        engine_selection.engine_name(),
+        engine_selection.model_name(),
+    );
     dictation_telemetry.facts.engine = engine_selection.analytics_kind();
     dictation_telemetry.facts.model = match &engine_selection {
         ActiveEngineSelection::Remote { .. } => String::new(),
@@ -3678,6 +3731,7 @@ async fn stop_take_with_action(
             );
             speech_evidence_attempt.set_prepared(prepared.metrics);
             crate::audio::tail_shadow::prepared(task_generation, normalization_started.elapsed());
+            crate::recording::headless::since(task_generation, "prepare_ms", normalization_started);
 
             crate::recording::storage::remove_after_preparing(task_generation, &audio_path);
 
@@ -3767,7 +3821,9 @@ async fn stop_take_with_action(
         // Update state to transcribing
         update_recording_state_for(&app_for_task, Some(TakeId::new(task_generation)), RecordingState::Transcribing, None);
         // Also emit legacy event to pill window
-        if !recording_generation_is_stale(task_generation) {
+        if !recording_generation_is_stale(task_generation)
+            && !crate::recording::headless::is(task_generation)
+        {
             let _ = emit_to_window(
                 &app_for_task,
                 "pill",
@@ -3778,10 +3834,12 @@ async fn stop_take_with_action(
         // Give UI a moment to render the loader before heavy CPU work
         tokio::task::yield_now().await;
         // Older takes transcribe first; a take cancelled while it waits never starts.
+        let queued = Instant::now();
         if !crate::recording::queue::wait_to_transcribe(&app_for_task, task_generation).await {
             finalize_in_flight_audio(task_generation, &audio_path_clone);
             return;
         }
+        crate::recording::headless::since(task_generation, "queue_ms", queued);
 
         // Check for cancellation before loading model
         let app_state = app_for_task.state::<AppState>();
@@ -3812,6 +3870,7 @@ async fn stop_take_with_action(
         let decode_journey =
             DecodeJourneyGuard::new(engine_selection_for_task.analytics_kind(), task_generation);
         let decode_started = Instant::now();
+        crate::recording::headless::injected_stall(task_generation).await;
 
         let transcription_result = stop::recognize(
             &app_for_task,
@@ -3822,6 +3881,11 @@ async fn stop_take_with_action(
             task_generation,
             &mut dictation_telemetry,
         ).await;
+        let transcription_result = if crate::recording::headless::faults(task_generation).engine_fail {
+            Err(TranscriptionFailure::local("Simulated engine failure".into()))
+        } else {
+            transcription_result
+        };
         stop::finish_decode(
             decode_journey,
             &engine_selection_for_task,
@@ -3830,6 +3894,7 @@ async fn stop_take_with_action(
             task_generation,
         );
         crate::audio::tail_shadow::decoded(task_generation, decode_started);
+        crate::recording::headless::since(task_generation, "inference_ms", decode_started);
 
         speech_evidence_attempt.set_outcome(if transcription_result.is_ok() {
             SpeechEvidenceOutcome::EngineSuccess
@@ -3990,7 +4055,7 @@ async fn stop_take_with_action(
                             if recording_generation_is_stale(task_generation) { return; }
 
                         // Hide pill window (only if show_pill_indicator is false)
-                        if should_hide_pill(&app_for_hide).await && !crate::recording::kept::has_generation(task_generation) {
+                        if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_hide).await && !crate::recording::kept::has_generation(task_generation) {
                             if let Err(e) =
                                 crate::commands::window::hide_pill_widget(app_for_hide.clone())
                                     .await
@@ -4055,7 +4120,9 @@ async fn stop_take_with_action(
                     crate::recording::queue::set_phase(&app_for_task, task_generation, crate::recording::queue::Phase::Polishing);
                 }
                 // The capsule's Polishing belongs to the newest take; an older take's row shows its own.
-                let should_emit_enhancing = polish_runs && !recording_generation_is_stale(task_generation);
+                let should_emit_enhancing = polish_runs
+                    && !recording_generation_is_stale(task_generation)
+                    && !crate::recording::headless::is(task_generation);
 
                 if should_emit_enhancing {
                     let _ = app_for_task.emit("enhancing-started", ());
@@ -4101,7 +4168,9 @@ async fn stop_take_with_action(
                                         emit_enhancing_failed(&app_for_process, error);
                                     }
 
-                                    if is_ai_auth_error(error) {
+                                    if is_ai_auth_error(error)
+                                        && !crate::recording::headless::is(task_generation)
+                                    {
                                         let _ = emit_to_window(
                                             &app_for_process,
                                             "main",
@@ -4200,6 +4269,7 @@ async fn stop_take_with_action(
                             }
                         };
                     dictation_telemetry.text_ready(&final_text);
+                    crate::recording::headless::since(task_generation, "formatting_ms", formatting_started);
                     // PostHog formatting journey (telemetry funnel removed, plan 047).
                     crate::product_analytics::capture_at(crate::product_analytics::ProductEvent::StageFinished {
                         stage: crate::product_analytics::JourneyStage::Formatting,
@@ -4270,6 +4340,7 @@ async fn stop_take_with_action(
                     // pill is proven non-activating. Never show it for feedback.
                     let mut pill_hidden = false;
                     if held.is_none()
+                        && !crate::recording::headless::is(task_generation)
                         && should_hide_pill(&app_for_process).await
                         && !(should_deliver && crate::commands::pill_feedback::keep_visible_for_terminal(&app_for_process))
                     {
@@ -4310,7 +4381,9 @@ async fn stop_take_with_action(
                         return;
                     }
 
-                    if transcript_ready_cue_eligible(writing_succeeded, should_deliver) {
+                    if transcript_ready_cue_eligible(writing_succeeded, should_deliver)
+                        && !crate::recording::headless::is(task_generation)
+                    {
                         let cue_committed = persist_if_current(&app_state, task_generation, || {
                             crate::commands::audio_feedback::play_audio_feedback(
                                 &app_for_process,
@@ -4351,7 +4424,9 @@ async fn stop_take_with_action(
                         Delivery::NoPermission { ms } | Delivery::PasteFailed { ms } | Delivery::PasteUncertain { ms } => (false, DictationPaste::Failed, Some(("auto_paste", ms))),
                         Delivery::Copied { ms } => (true, DictationPaste::Skipped, Some(("clipboard", ms))),
                         Delivery::CopyFailed { ms } => (false, DictationPaste::Skipped, Some(("clipboard", ms))),
+                        Delivery::Returned => (true, DictationPaste::Skipped, None),
                     };
+                    crate::recording::headless::since(task_generation, "stop_to_text_ms", stop_requested);
                     if delivered {
                         delivery_journey.mark_succeeded();
                         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
@@ -4444,7 +4519,7 @@ async fn stop_take_with_action(
                     {
                         log::info!("Handling transcription cancellation");
                         // For cancellation, hide pill (only if show_pill_indicator is false) and go to Idle
-                        if should_hide_pill(&app_for_task).await {
+                        if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_task).await {
                             if let Err(hide_err) =
                                 crate::commands::window::hide_pill_widget(app_for_task.clone())
                                     .await
@@ -4474,7 +4549,7 @@ async fn stop_take_with_action(
                             if recording_generation_is_stale(task_generation) { return; }
 
                             // Only hide if show_pill_indicator is false
-                            if should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
+                            if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
                                 if let Err(e) =
                                     crate::commands::window::hide_pill_widget(app_for_reset.clone())
                                         .await
@@ -4532,7 +4607,7 @@ async fn stop_take_with_action(
                         tokio::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                             if recording_generation_is_stale(task_generation) { return; }
-                            if should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
+                            if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
                                 if let Err(e) =
                                     crate::commands::window::hide_pill_widget(app_for_reset.clone())
                                         .await
@@ -4606,7 +4681,7 @@ async fn stop_take_with_action(
                             log::debug!(
                                 "Resetting from Error to Idle state after transcription failure"
                             );
-                            if should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
+                            if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_reset).await && !crate::recording::kept::has_generation(task_generation) {
                                 if let Err(e) =
                                     crate::commands::window::hide_pill_widget(app_for_reset.clone())
                                         .await
@@ -4755,6 +4830,9 @@ pub(crate) async fn save_transcription_with_recording_if_current(
     copy: &mut UnrecordedCopy,
     writing_metadata: Option<serde_json::Value>,
 ) -> Option<Result<(), String>> {
+    if let Some(skipped) = headless_history(take.0) {
+        return skipped;
+    }
     let recording_file = copy.filename.clone();
     let result = save_transcription_with_recording_internal(
         app,
@@ -4863,6 +4941,9 @@ async fn save_failed_transcription_if_current(
     model: String,
     copy: &mut UnrecordedCopy,
 ) -> Option<Result<(), String>> {
+    if let Some(skipped) = headless_history(generation) {
+        return skipped;
+    }
     let recording_file = copy.filename.clone()?;
     save_failed_transcription_internal(
         app,

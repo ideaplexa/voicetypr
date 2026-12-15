@@ -108,7 +108,7 @@ jobs:
         run: node --test .github/scripts/*.node-test.mjs
 
       - name: Test script contracts
-        run: node --test scripts/*.test.cjs scripts/real-speech/*.test.mjs sidecar/local-polish/*.test.mjs
+        run: node --test scripts/*.test.cjs scripts/real-speech/*.test.mjs sidecar/local-polish/*.test.mjs scripts/rc-check/*.test.mjs
 
       - name: Check logs stay private
         run: node scripts/check-private-logs.mjs

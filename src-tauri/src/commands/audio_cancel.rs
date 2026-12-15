@@ -41,6 +41,10 @@ impl TakeId {
     }
 }
 
+pub(crate) async fn cancel_file_take(app: AppHandle, generation: u64) -> bool {
+    TakeId::new(generation).cancel(app).await.is_ok()
+}
+
 pub(super) async fn discard_silence<R: RecordingRuntime>(
     app: AppHandle<R>,
     generation: u64,

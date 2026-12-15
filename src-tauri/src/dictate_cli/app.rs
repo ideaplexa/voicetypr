@@ -44,6 +44,41 @@ async fn serve_bound<R: RecordingRuntime>(app: &AppHandle<R>, request: Request, 
         log::info!("dictate CLI: requester gone; nothing done");
         return;
     };
+    if request.action == DictateAction::Kept {
+        let line = match (refusal(app), R::native(app)) {
+            (Some(reply), _) => reply_line(&request.token, reply),
+            (None, None) => reply_line(&request.token, Reply::Failed),
+            (None, Some(native))
+                if !cfg!(debug_assertions)
+                    || native.config().identifier != crate::recording::headless::RC_PROFILE =>
+            {
+                reply_line(&request.token, Reply::Failed)
+            }
+            (None, Some(native)) => format!(
+                "{} {} {}\n",
+                request.token,
+                super::KEPT,
+                crate::recording::kept::cli_list(native).await
+            ),
+        };
+        if let Err(error) = stream.write_all(line.as_bytes()).await {
+            log::warn!("dictate CLI: kept reply not delivered ({})", error.kind());
+        }
+        let _ = stream.shutdown().await;
+        return;
+    }
+    if request.action == DictateAction::Take {
+        let line = match (refusal(app), R::native(app)) {
+            (Some(reply), _) => reply_line(&request.token, reply),
+            (None, None) => reply_line(&request.token, Reply::Failed),
+            (None, Some(native)) => super::take::serve(native, &mut stream, &request.token).await,
+        };
+        if let Err(error) = stream.write_all(line.as_bytes()).await {
+            log::warn!("dictate CLI: take reply not delivered ({})", error.kind());
+        }
+        let _ = stream.shutdown().await;
+        return;
+    }
     let reply = run_bound(app, request.action, route).await;
     log::info!(
         "dictate CLI: {} -> {}",
@@ -99,22 +134,27 @@ async fn run_bound<R: RecordingRuntime>(
     action: DictateAction,
     route: TakeRoute,
 ) -> Reply {
+    if let Some(reply) = refusal(app) {
+        return reply;
+    }
+    // A failed start has told the user why; a failed stop is settled by its take.
+    let (performed, shown) = crate::outcome::capture(perform(app, action, route)).await;
+    reply_for(performed, &shown)
+}
+
+/// Why a request may not act at all, before anything happens.
+fn refusal<R: RecordingRuntime>(app: &AppHandle<R>) -> Option<Reply> {
     // The single-instance listener starts before setup has managed the state.
     if app.try_state::<AppState>().is_none()
         || app
             .try_state::<crate::commands::audio::RecorderState>()
             .is_none()
     {
-        return Reply::NotReady;
+        return Some(Reply::NotReady);
     }
     // Checked here, in the app, so no other binary can skip it. Nothing happened
     // on screen, so nothing is presented.
-    if !cli_dictation_allowed(app) {
-        return Reply::CliDictationOff;
-    }
-    // A failed start has told the user why; a failed stop is settled by its take.
-    let (performed, shown) = crate::outcome::capture(perform(app, action, route)).await;
-    reply_for(performed, &shown)
+    (!cli_dictation_allowed(app)).then_some(Reply::CliDictationOff)
 }
 
 fn cli_dictation_allowed<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
@@ -146,6 +186,8 @@ async fn perform<R: RecordingRuntime>(
             route => route,
         },
         DictateAction::Toggle => crate::recording::toggle::route(&state),
+        // Served by `take::serve` and `serve_bound`, never routed here.
+        DictateAction::Take | DictateAction::Kept => ToggleRoute::NoChange,
     };
     match route {
         ToggleRoute::Start => {

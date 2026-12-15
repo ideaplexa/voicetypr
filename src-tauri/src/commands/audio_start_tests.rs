@@ -117,6 +117,15 @@ async fn disk_admission(app: &tauri::App<MockRuntime>, root: &std::path::Path) {
     };
     assert_eq!(cli_low, Err("Capture storage unavailable".to_string()));
 
+    let file_take_low = {
+        let _free = crate::recording::storage::override_free_bytes_for_test(Some(low));
+        start(StartSource::FileTake).await
+    };
+    assert_eq!(
+        file_take_low,
+        Err("Capture storage unavailable".to_string())
+    );
+
     let desktop_exactly_enough = {
         let _free = crate::recording::storage::override_free_bytes_for_test(Some(
             crate::recording::storage::START_FREE_BYTES,
@@ -270,16 +279,31 @@ async fn disk_full_at_open(app: &tauri::App<MockRuntime>, root: &std::path::Path
     assert!(state
         .current_recording_path
         .replace(generation, files.audio_path()));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let open_error = crate::audio::capture_file::create(
+        &files.audio_path(),
+        spec,
+        crate::audio::capture_file::DiskFaults {
+            open: true,
+            ..Default::default()
+        },
+    )
+    .err()
+    .expect("the faulted WAV open must fail");
+    assert!(
+        matches!(&open_error, hound::Error::IoError(io) if io.raw_os_error() == Some(if cfg!(windows) { 112 } else { 28 }))
+    );
     let recorder = app.state::<RecorderState>();
     let rx = recorder
         .0
         .lock()
         .unwrap()
-        .inject_wav_open_failure(std::io::Error::from_raw_os_error(if cfg!(windows) {
-            112
-        } else {
-            28
-        }));
+        .inject_wav_open_failure(open_error);
     let readiness = crate::audio::recorder::wait_for_readiness(rx, &interrupt).await;
     let StartReadinessDecision::Failed(error) = decide_start_readiness(readiness, false) else {
         panic!("WAV open failure must not admit recording");

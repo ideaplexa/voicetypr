@@ -134,6 +134,32 @@ jobs:
           MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
         run: bash scripts/check-whisper-eager-fixture.sh "$RUNNER_TEMP/workspace-tests.jsonl"
 
+      - name: Cache the RC check model and clips
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/rc-check/ggml-base.en.bin
+            ${{ runner.temp }}/rc-check/clips
+          key: rc-check-base-en-a03779c8-${{ hashFiles('scripts/rc-check/clips.json') }}
+
+      # The CLI test route (scripts/rc-check): a debug build under its own
+      # identifier plays public LibriSpeech clips as the microphone through the
+      # real dictation path, back to back and one take over 60 s. Fails on a
+      # stage over bounds.ci.json, a History row, or a changed clipboard.
+      - name: RC check rows, headless
+        timeout-minutes: 30
+        run: bash scripts/rc-check/ci.sh
+
+      # Fault rows (MOI-1745): a full disk at open, 15 s into a 115 s take, at
+      # finalize and at the History write with logs failing too. Fails on more
+      # than one terminal outcome, the wrong audio kept, a next take without
+      # text, or a kept take that cannot be retried after ten minutes.
+      - name: RC fault rows, headless
+        timeout-minutes: 45
+        env:
+          RC_CHECK_SKIP_BUILD: '1'
+        run: bash scripts/rc-check/ci.sh faults
+
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
@@ -177,9 +203,25 @@ jobs:
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
 
+      - name: Build and test the Nano Metal worker
+        run: |
+          start=$(date +%s)
+          bash tools/cohere-speech-runtime/build.sh
+          export VT_COHERE_UPSTREAM="$PWD/tools/cohere-speech-runtime/.upstream" MACOSX_DEPLOYMENT_TARGET=14.0
+          worker=(--locked --release --features metal --target aarch64-apple-darwin --manifest-path tools/cohere-speech-runtime/Cargo.toml)
+          cargo fmt --check --manifest-path tools/cohere-speech-runtime/Cargo.toml
+          cargo clippy "${worker[@]}" --all-targets -- -D warnings
+          cargo test "${worker[@]}"
+          echo "Nano Metal worker build and tests: $(( $(date +%s) - start ))s" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Bundle arm64 app and measure installer
         run: |
           pnpm tauri bundle --bundles app,dmg --ci --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json
+          worker=src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/cohere-worker
+          lipo -archs "$worker" | grep -qx arm64
+          ready=$("$worker" < /dev/null | head -1)
+          jq -e '.type == "ready" and .backend == "metal"' <<< "$ready"
+          cmp tools/cohere-speech-runtime/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/tools/cohere-speech-runtime/NOTICE
           node sidecar/local-polish/verify.mjs src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar
           cmp sidecar/local-polish/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/sidecar/local-polish/NOTICE
           node sidecar/local-polish/installer-size.mjs src-tauri/target/release/bundle/dmg
@@ -267,6 +309,27 @@ jobs:
         shell: pwsh
         working-directory: src-tauri
         run: ./run-tests.ps1 -ArtifactFile "$env:RUNNER_TEMP/workspace-tests.jsonl"
+
+      - name: Cache the RC check model and clips
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/rc-check/ggml-base.en.bin
+            ${{ runner.temp }}/rc-check/clips
+          key: rc-check-base-en-a03779c8-${{ hashFiles('scripts/rc-check/clips.json') }}
+
+      # Same rows as on macOS (scripts/rc-check/ci.sh), on the CPU build.
+      - name: RC check rows, headless
+        timeout-minutes: 30
+        shell: bash
+        run: bash scripts/rc-check/ci.sh
+
+      - name: RC fault rows, headless
+        timeout-minutes: 45
+        shell: bash
+        env:
+          RC_CHECK_SKIP_BUILD: '1'
+        run: bash scripts/rc-check/ci.sh faults
 
       - name: Check compact decoder tokens against pinned ORT
         shell: pwsh

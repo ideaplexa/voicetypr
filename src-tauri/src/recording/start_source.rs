@@ -15,6 +15,9 @@ pub enum StartSource {
     /// `voicetypr dictate`, forwarded to the running app.
     #[serde(skip)]
     Cli,
+    /// `voicetypr dictate take`: a file played as the microphone, headless.
+    #[serde(skip)]
+    FileTake,
 }
 impl StartSource {
     pub fn blocked_after_release(self, push_to_talk: bool, key_held: bool) -> bool {
@@ -23,7 +26,7 @@ impl StartSource {
     pub fn is_toggle(self) -> bool {
         matches!(
             self,
-            Self::Pointer | Self::Tray | Self::SendHotkey | Self::Cli
+            Self::Pointer | Self::Tray | Self::SendHotkey | Self::Cli | Self::FileTake
         )
     }
     pub fn telemetry_label(self) -> &'static str {
@@ -32,6 +35,7 @@ impl StartSource {
             Self::Pointer => "pointer",
             Self::Tray => "tray",
             Self::Cli => "cli",
+            Self::FileTake => "cli_file",
         }
     }
 }

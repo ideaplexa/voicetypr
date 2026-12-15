@@ -71,6 +71,10 @@ pub struct ParakeetTranscriptionOptions {
     pub cancel_flag: Option<Arc<AtomicBool>>,
     /// Time this take already spent waiting out a keep-warm before its load.
     pub warm_wait_ms: u64,
+    /// Whether the caller already loaded Core ML for this take. When false
+    /// (the caller skipped Core ML preload expecting the Nano Metal pilot),
+    /// an eligibility flip or retirement loads Core ML before transcribing.
+    pub coreml_preloaded: bool,
 }
 
 impl ParakeetTranscriptionOptions {
@@ -85,6 +89,7 @@ impl ParakeetTranscriptionOptions {
             custom_vocabulary: Vec::new(),
             cancel_flag,
             warm_wait_ms: 0,
+            coreml_preloaded: true,
         }
     }
 }
@@ -107,6 +112,8 @@ pub struct ParakeetManager {
     real_transcription_active: AtomicBool,
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     keep_warm: super::keep_warm::KeepWarm,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    nano_metal: super::nano_metal::NanoMetal,
     #[allow(dead_code)]
     http: Client,
 }
@@ -206,6 +213,8 @@ impl ParakeetManager {
     }
 
     pub fn new(root_dir: PathBuf) -> Self {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let nano_metal = super::nano_metal::NanoMetal::new(&root_dir);
         Self {
             client: ParakeetClient::new("parakeet-sidecar"),
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -218,6 +227,8 @@ impl ParakeetManager {
             real_transcription_active: AtomicBool::new(false),
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
             keep_warm: Default::default(),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            nano_metal,
             http: Client::new(),
         }
     }
@@ -970,86 +981,77 @@ impl ParakeetManager {
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         {
-            let load_start = Instant::now();
-            let Some(definition) = self.get_model_definition(model_name) else {
-                return Err(ParakeetError::SpawnError(format!(
-                    "Unknown Parakeet model: {model_name}"
-                )));
-            };
-            if !self.is_model_downloaded(definition) {
-                return Err(ParakeetError::SidecarError {
-                    code: "model_not_downloaded".to_string(),
-                    message: format!("Parakeet model is not downloaded: {model_name}"),
-                });
-            }
-
-            let version = Self::model_version_for(definition);
-            let command = ParakeetCommand::LoadModel {
-                model_id: definition.id.to_string(),
-                model_version: Some(version.to_string()),
-                force_download: Some(false),
-                local_path: None,
-                cache_dir: None,
-                precision: "bf16".into(),
-                attention: "local".into(),
-                local_attention_context: 256,
-                chunk_duration: Some(120.0),
-                overlap_duration: Some(15.0),
-                eager_unload: Some(false),
-            };
-
-            let result = match self
-                .send_command_with_progress_and_cancel(app, &command, cancel_flag, |_, _| {})
-                .await?
-            {
-                ParakeetResponse::Ok { .. } => Ok(()),
-                ParakeetResponse::Status {
-                    loaded_model,
-                    model_version,
-                    ..
-                } => {
-                    let expected_v = version.to_string();
-                    let ok = match (loaded_model.as_deref(), model_version.as_deref()) {
-                        (Some(id), mv) if mv == Some(expected_v.as_str()) => {
-                            // Accept exact match ("parakeet-...-v2") or prefix match for id variants
-                            id == definition.id
-                                || id == format!("{}-{}", definition.id, expected_v)
-                                || id.starts_with(definition.id)
-                        }
-                        _ => false,
-                    };
-                    if ok {
-                        Ok(())
-                    } else {
-                        Err(ParakeetError::SidecarError {
-                        code: "load_mismatch".to_string(),
-                        message: format!(
-                            "Sidecar loaded '{:?}' (version {:?}) but '{}' (version {}) was requested",
-                            loaded_model, model_version, definition.id, expected_v
-                        ),
-                    })
-                    }
-                }
-                ParakeetResponse::Error { code, message, .. } => {
-                    Err(ParakeetError::SidecarError { code, message })
-                }
-                _ => Err(ParakeetError::SidecarError {
-                    code: "unexpected_response".to_string(),
-                    message: "Unexpected response from sidecar".to_string(),
-                }),
-            };
-            if result.is_ok() {
-                let elapsed_ms = load_start.elapsed().as_millis() as u64;
-                self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
-                log_performance(
-                    "PARAKEET_MODEL_LOAD",
-                    elapsed_ms,
-                    Some(&format!("model={model_name}")),
-                );
-                self.model_loaded_for_keep_warm(app);
-            }
-            result
+            // One model resident: wait for any in-flight Nano Metal take, stop
+            // its worker, and hold the Nano Metal session lock across Core ML's
+            // LoadModel so no pilot take can spawn concurrently (lock order:
+            // nano_metal.session -> sidecar slot).
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let _nano_guard = self
+                .nano_metal
+                .lock_for_coreml_load(cancel_flag.as_deref())
+                .await
+                .ok_or_else(|| ParakeetError::Unavailable("Transcription cancelled".into()))?;
+            self.load_model_coreml_inner(app, model_name, cancel_flag)
+                .await
         }
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    fn load_model_command(definition: &ParakeetModelDefinition) -> ParakeetCommand {
+        let version = Self::model_version_for(definition);
+        ParakeetCommand::LoadModel {
+            model_id: definition.id.to_string(),
+            model_version: Some(version.to_string()),
+            force_download: Some(false),
+            local_path: None,
+            cache_dir: None,
+            precision: "bf16".into(),
+            attention: "local".into(),
+            local_attention_context: 256,
+            chunk_duration: Some(120.0),
+            overlap_duration: Some(15.0),
+            eager_unload: Some(false),
+        }
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    async fn load_model_coreml_inner(
+        &self,
+        app: &AppHandle,
+        model_name: &str,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<(), ParakeetError> {
+        let load_start = Instant::now();
+        let Some(definition) = self.get_model_definition(model_name) else {
+            return Err(ParakeetError::SpawnError(format!(
+                "Unknown Parakeet model: {model_name}"
+            )));
+        };
+        if !self.is_model_downloaded(definition) {
+            return Err(ParakeetError::SidecarError {
+                code: "model_not_downloaded".to_string(),
+                message: format!("Parakeet model is not downloaded: {model_name}"),
+            });
+        }
+
+        let version = Self::model_version_for(definition);
+        let command = Self::load_model_command(definition);
+        let response = self
+            .send_command_with_progress_and_cancel(app, &command, cancel_flag, |_, _| {})
+            .await?;
+        let result =
+            super::sidecar::validate_load_response(&response, definition.id, Some(version));
+        if result.is_ok() {
+            let elapsed_ms = load_start.elapsed().as_millis() as u64;
+            self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
+            log_performance(
+                "PARAKEET_MODEL_LOAD",
+                elapsed_ms,
+                Some(&format!("model={model_name}")),
+            );
+            self.model_loaded_for_keep_warm(app);
+        }
+        result
     }
 
     // Windows returns early from a cfg block; other platforms fall through.
@@ -1194,25 +1196,108 @@ impl ParakeetManager {
             let warm_wait_ms = options
                 .warm_wait_ms
                 .saturating_add(self.wait_for_warm_ms(options.cancel_flag.as_deref()).await);
-            let inference_start = Instant::now();
-            let command = Self::transcribe_command(
-                definition,
-                &audio_path,
-                options.language,
-                options.translate,
-                options.custom_vocabulary,
-            );
-
-            let result = self
-                .send_command_with_progress_and_cancel(
-                    app,
-                    &command,
-                    options.cancel_flag,
-                    |_, _| {},
-                )
-                .await;
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let (result, elapsed_ms) = {
+                let serving = self.nano_metal_serves(app, model_name);
+                let pilot_start = Instant::now();
+                let pilot = self
+                    .nano_metal
+                    .take_or_load(
+                        serving,
+                        true,
+                        model_name,
+                        &audio_path,
+                        options.language.as_deref(),
+                        options.cancel_flag.as_deref(),
+                        || self.unload_coreml_before_nano_metal(options.cancel_flag.as_deref()),
+                        || async { Ok(()) },
+                    )
+                    .await;
+                if let Some(result) = pilot {
+                    if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
+                        self.last_inference_ms
+                            .store(pilot_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    }
+                    return result;
+                }
+                // Hold `nano_metal.session` across the atomic Core ML
+                // check-load-transcribe slot hold (lock order: session -> sidecar)
+                // so neither a pilot take nor any concurrent sidecar command can
+                // unload or swap the child between load verification and transcribe.
+                let _coreml_guard = self
+                    .nano_metal
+                    .lock_for_coreml_load(options.cancel_flag.as_deref())
+                    .await
+                    .ok_or_else(|| ParakeetError::Unavailable("Transcription cancelled".into()))?;
+                let load_command = Self::load_model_command(definition);
+                let command = Self::transcribe_command(
+                    definition,
+                    &audio_path,
+                    options.language,
+                    options.translate,
+                    options.custom_vocabulary,
+                );
+                let ensured = self
+                    .client
+                    .send_transcribe_ensuring_loaded(
+                        app,
+                        model_name,
+                        &load_command,
+                        !options.coreml_preloaded,
+                        || self.is_model_downloaded(definition),
+                        &command,
+                        options.cancel_flag,
+                    )
+                    .await;
+                match ensured.load_phase {
+                    super::sidecar::CoremlLoadPhase::Loaded(elapsed_ms) => {
+                        self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
+                        log_performance(
+                            "PARAKEET_MODEL_LOAD",
+                            elapsed_ms,
+                            Some(&format!("model={model_name}")),
+                        );
+                        let sidecar_still_loaded = ensured.response.is_ok()
+                            || matches!(
+                                &ensured.response,
+                                Err(ParakeetError::SidecarError { code, .. })
+                                    if code != "cancelled" && code != "model_not_loaded"
+                            );
+                        if sidecar_still_loaded {
+                            self.model_loaded_for_keep_warm(app);
+                        }
+                        super::preload::loaded_after_failure(app, model_name);
+                    }
+                    super::sidecar::CoremlLoadPhase::Failed => {
+                        crate::telemetry::capture_model_load_failure(model_name);
+                    }
+                    super::sidecar::CoremlLoadPhase::Skipped => {}
+                }
+                let response = Self::map_spawn_error(app, ensured.response);
+                (response, ensured.inference_ms)
+            };
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            let (result, elapsed_ms) = {
+                let inference_start = Instant::now();
+                let command = Self::transcribe_command(
+                    definition,
+                    &audio_path,
+                    options.language,
+                    options.translate,
+                    options.custom_vocabulary,
+                );
+                let response = self
+                    .send_command_with_progress_and_cancel(
+                        app,
+                        &command,
+                        options.cancel_flag,
+                        |_, _| {},
+                    )
+                    .await;
+                (response, inference_start.elapsed().as_millis() as u64)
+            };
             if let Ok(ParakeetResponse::Transcription { duration, .. }) = &result {
-                let elapsed_ms = inference_start.elapsed().as_millis() as u64;
+                self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
                 self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
                 self.keep_warm.used();
                 log_performance(
@@ -1264,6 +1349,119 @@ impl ParakeetManager {
         }
     }
 
+    /// The Nano Metal pilot's worker serves this model under the current
+    /// settings: Core ML is not loaded for it ahead of time, only on the
+    /// pilot's first fallback. The language is the one a desktop take sends.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        model_name: &str,
+    ) -> bool {
+        use tauri_plugin_store::StoreExt;
+        let Ok(store) = app.store("settings") else {
+            return false;
+        };
+        let stored = store
+            .get("speech_language")
+            .or_else(|| store.get("language"))
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "en".to_owned());
+        // An empty choice sends no language (Core ML detects it).
+        let language = (!stored.is_empty()).then(|| {
+            crate::commands::speech_language::language_for_source(
+                app, "parakeet", model_name, &stored,
+            )
+        });
+        self.nano_metal.serves(
+            crate::commands::settings::load_own_nano_metal(&store),
+            model_name,
+            language.as_deref(),
+        )
+    }
+
+    /// Stops the pilot's worker on the bounded exit path; a model or setting
+    /// change is not a fallback, so the worker starts again once it serves.
+    /// Returns `true` if a resident worker was stopped.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) async fn release_nano_metal(&self) -> bool {
+        self.nano_metal.release().await
+    }
+
+    /// Unloads any resident Core ML model while `nano_metal.session` is already
+    /// held, waiting for an in-flight Core ML operation to release the sidecar
+    /// slot rather than skipping when busy (lock order: session -> sidecar).
+    /// Returns `Ok(true)` if Core ML was unloaded or its sidecar retired,
+    /// `Ok(false)` if no Core ML sidecar was running, or `Err(())` if cancelled
+    /// or still busy past the wait budget.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    async fn unload_coreml_before_nano_metal(
+        &self,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<bool, ()> {
+        let active = || !cancel.is_some_and(|flag| flag.load(Ordering::SeqCst));
+        match self
+            .client
+            .send_when_free(
+                &ParakeetCommand::UnloadModel {},
+                std::time::Duration::from_secs(30),
+                active,
+            )
+            .await
+        {
+            super::sidecar::SlotRun::NoChild => Ok(false),
+            super::sidecar::SlotRun::Ran(Ok(_)) | super::sidecar::SlotRun::Ran(Err(_)) => {
+                self.keep_warm.model_unloaded();
+                Ok(true)
+            }
+            super::sidecar::SlotRun::Busy | super::sidecar::SlotRun::Closed => Err(()),
+        }
+    }
+
+    /// One model resident: a Core ML model the sidecar still holds (a download,
+    /// another model's preload) goes. Never spawns the sidecar or waits on it.
+    /// Acquires `nano_metal.session` non-blockingly first so an idle unload
+    /// never races between a Core ML take's load check and its sidecar slot.
+    /// Returns `true` if a Core ML model was actually unloaded.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) async fn unload_coreml_if_idle(&self) -> bool {
+        let Some(_session) = self.nano_metal.try_lock_session() else {
+            return false;
+        };
+        let unloaded = self
+            .client
+            .send_when_free(
+                &ParakeetCommand::UnloadModel {},
+                std::time::Duration::ZERO,
+                || true,
+            )
+            .await;
+        match unloaded {
+            super::sidecar::SlotRun::NoChild => false,
+            super::sidecar::SlotRun::Ran(Ok(_)) | super::sidecar::SlotRun::Ran(Err(_)) => {
+                self.keep_warm.model_unloaded();
+                true
+            }
+            super::sidecar::SlotRun::Busy | super::sidecar::SlotRun::Closed => false,
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
+        &self,
+        _app: &tauri::AppHandle<R>,
+        _model_name: &str,
+    ) -> bool {
+        false
+    }
+
+    /// Exit teardown for the Nano Metal pilot's worker; runs beside the
+    /// in-process model cache clear, before analytics shut down.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub async fn shutdown_nano_metal(&self) {
+        self.nano_metal.shutdown().await;
+    }
+
     #[allow(dead_code)]
     pub async fn shutdown(&self) {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1296,12 +1494,11 @@ impl ParakeetManager {
         }
     }
 
-    async fn send_command(
-        &self,
+    fn map_spawn_error(
         app: &AppHandle,
-        command: &ParakeetCommand,
+        result: Result<ParakeetResponse, ParakeetError>,
     ) -> Result<ParakeetResponse, ParakeetError> {
-        match self.client.send(app, command).await {
+        match result {
             Ok(response) => Ok(response),
             Err(ParakeetError::SpawnError(details)) => {
                 let message = Self::friendly_spawn_message(&details);
@@ -1310,6 +1507,14 @@ impl ParakeetManager {
             }
             Err(err) => Err(err),
         }
+    }
+
+    async fn send_command(
+        &self,
+        app: &AppHandle,
+        command: &ParakeetCommand,
+    ) -> Result<ParakeetResponse, ParakeetError> {
+        Self::map_spawn_error(app, self.client.send(app, command).await)
     }
 
     async fn send_command_with_progress_and_cancel<F>(
@@ -1322,19 +1527,12 @@ impl ParakeetManager {
     where
         F: FnMut(f32, Option<&str>),
     {
-        match self
-            .client
-            .send_with_progress_and_cancel(app, command, cancel_flag, progress_callback)
-            .await
-        {
-            Ok(response) => Ok(response),
-            Err(ParakeetError::SpawnError(details)) => {
-                let message = Self::friendly_spawn_message(&details);
-                Self::emit_unavailable(app, &message);
-                Err(ParakeetError::Unavailable(message))
-            }
-            Err(err) => Err(err),
-        }
+        Self::map_spawn_error(
+            app,
+            self.client
+                .send_with_progress_and_cancel(app, command, cancel_flag, progress_callback)
+                .await,
+        )
     }
 }
 
