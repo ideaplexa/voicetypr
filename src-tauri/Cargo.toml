@@ -17,7 +17,7 @@ resolver = "2"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "voicetypr_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 doctest = false
 
 [features]
@@ -154,15 +154,12 @@ winreg = "0.52"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 tempfile = "3.10"
-tokio-test = "0.4"
-mockall = "0.12"
 serial_test = "3.0"
 rand = "0.8"
 wiremock = "0.6"
 arc-swap = "1.7"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-fs = "2"
-tauri-plugin-mic-recorder = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
@@ -177,9 +174,10 @@ tauri-plugin-store = { path = "vendor/tauri-plugin-store" }
 parakeet-rs = { path = "vendor/parakeet-rs" }
 
 [profile.dev]
-# Keep development transcriptions responsive without paying full release-build
-# compile times. Audio preparation is CPU-heavy and otherwise runs unoptimized.
-opt-level = 1
+# Keep cold development and test builds small. CPU-heavy audio, ML, DSP and
+# secure-store cryptography dependencies stay optimized below.
+opt-level = 0
+split-debuginfo = "unpacked"
 
 # Keep cold builds small. Only optimise the audio, inference and crypto hot paths.
 [profile.dev.package."*"]
@@ -191,9 +189,11 @@ strip = "none"
 [profile.dev.package]
 whisper-rs-sys = { opt-level = 3 }
 whisper-rs = { opt-level = 3 }
+voicetypr-speech = { opt-level = 3 }
 rust-speech-cpu = { opt-level = 3 }
 parakeet-rs = { opt-level = 3 }
 ort = { opt-level = 3 }
+tokenizers = { opt-level = 3 }
 rubato = { opt-level = 3 }
 symphonia = { opt-level = 3 }
 symphonia-core = { opt-level = 3 }
@@ -204,11 +204,17 @@ symphonia-codec-adpcm = { opt-level = 3 }
 symphonia-codec-vorbis = { opt-level = 3 }
 symphonia-bundle-mp3 = { opt-level = 3 }
 symphonia-bundle-flac = { opt-level = 3 }
+symphonia-format-isomp4 = { opt-level = 3 }
+symphonia-format-mkv = { opt-level = 3 }
+symphonia-format-ogg = { opt-level = 3 }
+symphonia-format-riff = { opt-level = 3 }
 hound = { opt-level = 3 }
 audiopus = { opt-level = 3 }
+audiopus_sys = { opt-level = 3 }
 realfft = { opt-level = 3 }
 cpal = { opt-level = 3 }
 image = { opt-level = 3 }
+flate2 = { opt-level = 3 }
 aes-gcm = { opt-level = 3 }
 pbkdf2 = { opt-level = 3 }
 sha2 = { opt-level = 3 }
