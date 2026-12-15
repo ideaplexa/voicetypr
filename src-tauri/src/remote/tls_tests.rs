@@ -180,3 +180,122 @@ async fn rotated_identity_never_retries_plaintext() {
     );
     assert_eq!(saved.tls.unwrap().fingerprint, original);
 }
+
+#[tokio::test]
+async fn password_protected_legacy_v2_host_reaches_consent_without_leaking_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let saw_key_before_consent = Arc::new(AtomicUsize::new(0));
+    let saw_key_clone = saw_key_before_consent.clone();
+
+    let server = tokio::spawn(async move {
+        // 1. TLS probe fails (legacy plaintext host closes connection)
+        let (mut tls_probe, _) = listener.accept().await.unwrap();
+        assert_eq!(tls_probe.read_u8().await.unwrap(), 0x16);
+        drop(tls_probe);
+
+        // 2. Unauthenticated plaintext /status returns 401 on a protected v2 host
+        let (mut plain_probe, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        let n = plain_probe.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+        if req.contains("voicetypr-key") {
+            saw_key_clone.fetch_add(1, Ordering::SeqCst);
+        }
+        plain_probe
+            .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}")
+            .await
+            .unwrap();
+        drop(plain_probe);
+
+        // 3. After user explicitly grants plaintext consent, test_connection probes
+        //    TLS first, then plaintext /status (401), then sends authenticated /status.
+        let (mut tls_probe2, _) = listener.accept().await.unwrap();
+        assert_eq!(tls_probe2.read_u8().await.unwrap(), 0x16);
+        drop(tls_probe2);
+
+        let (mut plain_probe2, _) = listener.accept().await.unwrap();
+        let n = plain_probe2.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+        assert!(!req.contains("voicetypr-key"));
+        plain_probe2
+            .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}")
+            .await
+            .unwrap();
+        drop(plain_probe2);
+
+        let (mut authed, _) = listener.accept().await.unwrap();
+        let n = authed.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+        assert!(req.contains("x-voicetypr-key: secret-pw"));
+        let body = r#"{"status":"ok","version":"2.1.0","name":"legacy","machine_id":"m1","model":"tiny","protocol_version":2}"#;
+        authed
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+
+    // Unconsented probe succeeds as legacy (None) without sending password.
+    assert_eq!(
+        client::probe_transport("127.0.0.1", port, false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(saw_key_before_consent.load(Ordering::SeqCst), 0);
+
+    // Consented legacy connection authenticates cleanly against the v2 host.
+    let conn = RemoteServerConnection::new("127.0.0.1".into(), port, Some("secret-pw".into()))
+        .with_trust(None, true);
+    let status = client::test_connection(&conn).await.unwrap();
+    assert_eq!(status.protocol_version, 2);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn silent_tcp_burst_does_not_starve_legitimate_tls_clients() {
+    let (acceptor, pin) = sharing::load("fixture1", None, |_| Ok(())).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = super::lifecycle::tls_incoming_with_timeouts(
+        listener,
+        acceptor,
+        Duration::from_millis(200),
+        Duration::from_secs(2),
+        Duration::from_millis(400),
+        16,
+    );
+    let route = warp::any().map(|| {
+        warp::reply::json(&serde_json::json!({
+            "status":"ok", "version":"1", "name":"host", "machine_id":"fixture",
+            "model":"tiny", "protocol_version":3
+        }))
+    });
+    let task = tokio::spawn(
+        warp::serve(route).serve_incoming_with_graceful_shutdown(incoming, std::future::pending()),
+    );
+
+    // Open silent TCP connections that send zero bytes.
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        silent.push(TcpStream::connect(addr).await.unwrap());
+    }
+
+    // Legitimate pinned TLS client still connects and completes cleanly.
+    let conn = RemoteServerConnection::new("127.0.0.1".into(), addr.port(), None)
+        .with_trust(Some(pin), false);
+    let status = tokio::time::timeout(Duration::from_secs(5), client::test_connection(&conn))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.protocol_version, 3);
+
+    drop(silent);
+    task.abort();
+}

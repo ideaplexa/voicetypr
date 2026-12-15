@@ -71,7 +71,8 @@ async fn stalled_upload_reserves_bytes_then_times_out_and_releases() {
         16,
         UploadLimits {
             budget: budget.clone(),
-            deadline: Some(Duration::from_millis(500)),
+            deadline: Some(Duration::from_secs(30)),
+            idle_timeout: Some(Duration::from_millis(300)),
         },
     );
     let (addr, server) = warp::serve(routes.clone()).bind_ephemeral(([127, 0, 0, 1], 0));

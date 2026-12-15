@@ -297,6 +297,16 @@ export interface TlsPin {
   trusted_how: "Manual";
 }
 
+export interface RemoteCapabilities {
+  supports_streaming: boolean;
+  supports_initial_prompt: boolean;
+  supports_structured_terms: boolean;
+  supports_vocabulary_terms: boolean;
+  accepts_request_context: boolean;
+  max_context_bytes: number;
+  acceleration: string[];
+}
+
 export interface SavedConnection {
   id: string;
   host: string;
@@ -310,5 +320,5 @@ export interface SavedConnection {
   last_checked?: number;
   tls?: TlsPin | null;
   plaintext_allowed?: boolean;
-  capabilities?: { supports_streaming?: boolean } | null;
+  capabilities?: Partial<RemoteCapabilities> | null;
 }

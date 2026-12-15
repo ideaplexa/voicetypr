@@ -507,6 +507,7 @@ pub async fn test_connection(
         let builder = reqwest::blocking::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none());
+        let is_plaintext = config.is_none();
         let client = match config {
             Some(tls) => builder.https_only(true).tls_backend_preconfigured(tls),
             None => builder,
@@ -546,7 +547,15 @@ pub async fn test_connection(
             });
         }
 
-        parse_json_value(endpoint, body.as_ref())
+        let parsed: crate::remote::server::StatusResponse =
+            parse_json_value(endpoint, body.as_ref())?;
+        if is_plaintext && (parsed.protocol_version >= 3 || parsed.tls_fingerprint.is_some()) {
+            return Err(RemoteClientError::RequestBuild {
+                endpoint,
+                detail: "Refusing unencrypted access to a TLS server".to_string(),
+            });
+        }
+        Ok(parsed)
     })
     .await
     .map_err(|e| RemoteClientError::JoinFailed {
@@ -801,6 +810,16 @@ pub async fn probe_transport(
         .send()
         .await
         .map_err(|_| failed())?;
+    if response.status() == StatusCode::UPGRADE_REQUIRED {
+        return Err("Refusing unencrypted access to a TLS server".into());
+    }
+    // Older Voicetypr hosts (<=2.1.0, protocol v2) return 401 on unauthenticated
+    // /status when a sharing password is set. A TLS v3 host answers 426 above,
+    // never 401. Return Ok(None) so the UI/CLI can ask for explicit plaintext
+    // consent without ever transmitting the password before consent.
+    if response.status() == StatusCode::UNAUTHORIZED {
+        return Ok(None);
+    }
     if !response.status().is_success() {
         return Err(failed());
     }
