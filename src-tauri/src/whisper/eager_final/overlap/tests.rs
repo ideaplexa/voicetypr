@@ -786,6 +786,63 @@ fn overlap_publishes_nothing_to_the_pill() {
 }
 
 #[test]
+fn overlap_rejects_when_silent_post_roll_changes_normalizer_gain() {
+    let dir = scratch();
+    let raw = dir.path().join("quiet_gain_flip.wav");
+    // 20 windows (400 ms) of steady quiet voiced-level signal (flat envelope -> 10x gain cap),
+    // followed by 250 ms of silent post-roll (drops the 10th-percentile floor -> 32x gain).
+    let cut = 20 * LEVEL_WINDOW;
+    let post_roll = RATE * POST_ROLL_MS / 1000;
+    let mut frames = Vec::with_capacity(cut + post_roll);
+    for i in 0..cut {
+        let phase = (i as f32) * 2.0 * std::f32::consts::PI * 220.0 / (RATE as f32);
+        frames.push((phase.sin() * 0.02 * f32::from(i16::MAX)).round() as i16);
+    }
+    frames.extend(std::iter::repeat_n(0i16, post_roll));
+    write_wav(&raw, &frames);
+
+    let wav = take_pcm(&raw);
+    let cut_gain = whisper_gain(&wav[..cut]);
+    let full_gain = whisper_gain(&wav);
+    assert!(
+        (cut_gain - full_gain).abs() > 1.0,
+        "fixture must trigger a normalizer gain shift (cut={cut_gain}, full={full_gain})"
+    );
+
+    let signals = Arc::new(Signals::default());
+    armed(&signals, cut, &wav);
+    let (tx, rx) = oneshot::channel();
+    let _ = tx.send(Ok(Output {
+        pieces: Vec::new(),
+        samples: cut,
+        tail: Duration::from_millis(1),
+        cut: Some(cut),
+        sidecar: None,
+    }));
+    let mut pending = Pending {
+        stop: signals,
+        result: Some(rx),
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let result = rt.block_on(settle(
+        &mut pending,
+        true,
+        || None,
+        Checks {
+            raw,
+            post_roll_speech: Some(false),
+            silero: |samples: &[f32]| Ok(vec![0.0; samples.len().div_ceil(SILERO_WINDOW)]),
+        },
+        Some(Duration::from_secs(1)),
+    ));
+    assert_eq!(
+        result.err(),
+        Some(Reason::Mismatch),
+        "gain shift from post-roll must reject overlap speculation"
+    );
+}
+
+#[test]
 fn overlap_leaves_recorder_callback_and_stop_join_untouched() {
     for (name, source) in [
         ("recorder", include_str!("../../../audio/recorder.rs")),

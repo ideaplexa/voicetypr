@@ -2,7 +2,10 @@
 //! stock final while the post-roll is still recording. The normal owner
 //! consumes the result once, and only when the post-roll held no speech.
 use super::*;
-use crate::audio::{normalizer::normalize_samples, silero_vad};
+use crate::audio::{
+    normalizer::{normalize_samples, whisper_gain},
+    silero_vad,
+};
 use crate::parakeet::messages::{ParakeetResponse, ParakeetSegment};
 use crate::whisper::transcriber::MIN_AUDIO_SAMPLES;
 
@@ -370,6 +373,9 @@ where
         };
         let prefix = signals.prefix.get().map(|prefix| prefix.matches(&wav));
         if prefix == Some(false) {
+            return (Err(Reason::Mismatch), None);
+        }
+        if cut > wav.len() || (whisper_gain(&wav[..cut]) - whisper_gain(&wav)).abs() > 1e-3 {
             return (Err(Reason::Mismatch), None);
         }
         let verdict = tail(&wav, cut, checks.post_roll_speech, checks.silero);
