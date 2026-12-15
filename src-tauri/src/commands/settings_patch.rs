@@ -693,7 +693,11 @@ mod tests {
         for key in serialized.as_object().unwrap().keys() {
             if matches!(
                 key.as_str(),
-                "labs_own_parakeet_v3" | "telemetry_enabled" | "sharing_password" | "first_week"
+                "labs_own_parakeet_v3"
+                    | "labs_parakeet_vocabulary_bias"
+                    | "telemetry_enabled"
+                    | "sharing_password"
+                    | "first_week"
             ) {
                 assert!(
                     !present.contains(key.as_str()),
@@ -766,6 +770,8 @@ mod tests {
         let store = app.store("settings").unwrap();
         store.set("theme", json!("light"));
         store.set("show_pill_indicator", json!(true));
+        store.set("labs_own_parakeet_v3", json!(true));
+        store.set("labs_parakeet_vocabulary_bias", json!(true));
         store.save().unwrap();
 
         let foreign = app.handle().clone();
@@ -774,6 +780,8 @@ mod tests {
                 let store = foreign.store("settings").unwrap();
                 store.set("writing_settings", json!({ "tone": "careful" }));
                 store.set("island_live_words", json!(false));
+                store.set("labs_own_parakeet_v3", json!(false));
+                store.set("labs_parakeet_vocabulary_bias", json!(false));
                 store.save().unwrap();
                 FAILING_COMMIT_SAVES.with(|left| left.set(1));
             }))
@@ -805,6 +813,11 @@ mod tests {
             Some(json!({ "tone": "careful" }))
         );
         assert_eq!(store.get("island_live_words"), Some(json!(false)));
+        assert_eq!(store.get("labs_own_parakeet_v3"), Some(json!(false)));
+        assert_eq!(
+            store.get("labs_parakeet_vocabulary_bias"),
+            Some(json!(false))
+        );
         assert_eq!(store.get("show_pill_indicator"), Some(json!(true)));
         assert!(store.get("pill_indicator_mode").is_none());
 
@@ -813,6 +826,8 @@ mod tests {
         assert_eq!(on_disk["theme"], json!("light"));
         assert_eq!(on_disk["writing_settings"], json!({ "tone": "careful" }));
         assert_eq!(on_disk["island_live_words"], json!(false));
+        assert_eq!(on_disk["labs_own_parakeet_v3"], json!(false));
+        assert_eq!(on_disk["labs_parakeet_vocabulary_bias"], json!(false));
         assert_eq!(on_disk["show_pill_indicator"], json!(true));
         assert!(on_disk.get("pill_indicator_mode").is_none());
     }

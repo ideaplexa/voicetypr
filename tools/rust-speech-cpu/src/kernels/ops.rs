@@ -663,7 +663,6 @@ pub fn silu(x: f32) -> f32 {
     }
 }
 
-#[cfg(test)]
 pub fn glu(input: &[f32], channels: usize) -> Result<Vec<f32>, Error> {
     rows(input, channels)?;
     if !channels.is_multiple_of(2) {

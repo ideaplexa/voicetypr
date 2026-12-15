@@ -63,7 +63,8 @@ pub(super) fn snapshot<R: tauri::Runtime>(
         labs_local_polish_enabled: store
             .get(crate::local_polish::labs::FLAG)
             .and_then(|value| value.as_bool()),
-        labs_own_parakeet_v3: super::load_own_parakeet_v3(store),
+        labs_own_parakeet_v3: load_own_parakeet_v3(store),
+        labs_parakeet_vocabulary_bias: load_parakeet_vocabulary_bias(store),
         hotkey: store
             .get("hotkey")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -279,6 +280,15 @@ pub(crate) fn load_own_parakeet_v3<R: tauri::Runtime>(
         .unwrap_or(false)
 }
 
+pub(crate) fn load_parakeet_vocabulary_bias<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+) -> bool {
+    store
+        .get("labs_parakeet_vocabulary_bias")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
 pub(super) fn spoken_languages<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
     language: &str,
@@ -340,6 +350,37 @@ mod tests {
         persist_generic_settings(&store).await.unwrap();
         store.reload_ignore_defaults().unwrap();
         assert!(load_own_parakeet_v3(&store));
+    }
+
+    #[tokio::test]
+    async fn vocabulary_bias_defaults_off_and_generic_persistence_keeps_manual_opt_in() {
+        let defaults = Settings::default();
+        assert!(!defaults.labs_parakeet_vocabulary_bias);
+        let mut old_payload = serde_json::to_value(defaults).unwrap();
+        old_payload
+            .as_object_mut()
+            .unwrap()
+            .remove("labs_parakeet_vocabulary_bias");
+        let old_settings: Settings = serde_json::from_value(old_payload).unwrap();
+        assert!(!old_settings.labs_parakeet_vocabulary_bias);
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings"))
+                .disable_auto_save()
+                .build()
+                .unwrap();
+        assert!(!load_parakeet_vocabulary_bias(&store));
+        store.set("labs_parakeet_vocabulary_bias", json!("true"));
+        assert!(!load_parakeet_vocabulary_bias(&store));
+        store.set("labs_parakeet_vocabulary_bias", json!(true));
+        persist_generic_settings(&store).await.unwrap();
+        store.reload_ignore_defaults().unwrap();
+        assert!(load_parakeet_vocabulary_bias(&store));
     }
 
     #[test]

@@ -14,6 +14,14 @@ pub fn project_clean_dictation(
     input: &str,
     reply: &str,
 ) -> Result<CleanProjection, OutputGuardReason> {
+    project_clean_dictation_with_terms(input, reply, &[])
+}
+
+pub fn project_clean_dictation_with_terms(
+    input: &str,
+    reply: &str,
+    protected_terms: &[String],
+) -> Result<CleanProjection, OutputGuardReason> {
     if input == reply {
         return Ok(CleanProjection {
             text: input.to_owned(),
@@ -26,11 +34,12 @@ pub fn project_clean_dictation(
     }
     let scores = language_scores(input);
     let language = language_of(input, &scores);
-    let projection = clean_contract::project(input, reply, language).ok_or_else(|| {
-        check_clean_dictation(input, reply)
-            .err()
-            .unwrap_or(OutputGuardReason::ChangedContent)
-    })?;
+    let projection =
+        clean_contract::project(input, reply, language, protected_terms).ok_or_else(|| {
+            check_clean_dictation(input, reply)
+                .err()
+                .unwrap_or(OutputGuardReason::ChangedContent)
+        })?;
     check_clean_dictation(input, &projection.text)?;
     Ok(projection)
 }

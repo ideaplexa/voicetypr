@@ -7,6 +7,7 @@ import { PageHeader, SettingsPage } from "@/components/settings/settings-ui";
 import { SectionIntro } from "@/components/discovery/SectionIntro";
 import { DictionaryTabs } from "@/components/settings/DictionaryTabs";
 import { DictionarySuggestions } from "@/components/settings/DictionarySuggestions";
+import { IndustryPacks } from "@/components/settings/IndustryPacks";
 import { useDictionarySuggestions } from "@/state/dictionarySuggestions";
 import { useWritingSettings } from "@/state/writingSettings";
 import type { CustomWord, Snippet, TextReplacementRule } from "@/types/writing";
@@ -181,6 +182,7 @@ export function DictionarySection() {
       />
       <SectionIntro art="suggestion" line="Fix a word in History and it shows up here as a suggestion." />
       <DictionarySuggestions />
+      <IndustryPacks settings={settings} loaded={loaded} update={update} />
       <DictionaryTabs
         value={tab}
         onValueChange={changeTab}

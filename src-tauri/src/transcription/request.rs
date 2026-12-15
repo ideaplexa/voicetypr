@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::parakeet::messages::ParakeetVocabularyTerm;
 use crate::provider_capabilities::ProviderEngine;
 use crate::transcription::{TranscriptionSource, TranscriptionTask};
 
@@ -212,6 +213,7 @@ pub struct TranscriptionRequest {
     pub timeout: TimeoutPolicy,
     pub cancellation: CancellationToken,
     pub initial_prompt: Option<String>,
+    pub parakeet_custom_vocabulary: Option<Vec<ParakeetVocabularyTerm>>,
     pub audio_ctx: Option<i32>,
     pub speed_mode_override: Option<bool>,
     pub queue_wait: QueueWait,
@@ -290,6 +292,7 @@ mod tests {
             timeout: TimeoutPolicy::Interactive,
             cancellation: CancellationToken::new(),
             initial_prompt: None,
+            parakeet_custom_vocabulary: None,
             audio_ctx: None,
             speed_mode_override: None,
             queue_wait: QueueWait::Counted,
@@ -337,6 +340,7 @@ mod tests {
             timeout: TimeoutPolicy::Interactive,
             cancellation: CancellationToken::new(),
             initial_prompt: Some("custom vocab".to_string()),
+            parakeet_custom_vocabulary: None,
             audio_ctx: None,
             speed_mode_override: None,
             queue_wait: QueueWait::Counted,

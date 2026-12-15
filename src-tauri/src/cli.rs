@@ -20,7 +20,8 @@ use crate::audio::recorder::{
 use crate::audio::silence_detector::{EndOfSpeech, SilenceDetectorEvent};
 use crate::commands::ai::{ai_provider_key_names, cache_ai_api_key, CacheApiKeyArgs};
 use crate::commands::audio::{
-    recording_license_state, transcribe_audio_file_for_cli, RecordingLicenseState,
+    recording_license_state, transcribe_audio_file_for_cli, CliTranscriptionOptions,
+    RecordingLicenseState,
 };
 use crate::commands::keyring::keyring_get;
 use crate::commands::license::{check_license_status, RuntimeLicenseCache};
@@ -134,6 +135,95 @@ struct StatusArgs {
     json: bool,
 }
 
+fn valid_dictionary_pack_id_list() -> String {
+    transcript_text::packs::dictionary_pack_metadata()
+        .into_iter()
+        .map(|pack| pack.id)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn parse_cli_dictionary_pack_id(value: &str) -> Result<String, String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if let Some(id) = transcript_text::packs::sanitize_dictionary_pack_ids(&[normalized]).first() {
+        return Ok(id.clone());
+    }
+    Err(format!(
+        "unknown dictionary pack '{value}'. Valid pack IDs: {}",
+        valid_dictionary_pack_id_list()
+    ))
+}
+
+fn merge_cli_writing_settings(
+    base: &crate::writing::WritingSettings,
+    cli_packs: &[String],
+) -> crate::writing::WritingSettings {
+    let mut merged = base.clone();
+    let mut pack_ids = base.enabled_dictionary_packs.clone();
+    pack_ids.extend(cli_packs.iter().cloned());
+    merged.enabled_dictionary_packs =
+        transcript_text::packs::sanitize_dictionary_pack_ids(&pack_ids);
+    merged
+}
+
+#[derive(Debug, Clone)]
+struct CliWritingContext {
+    settings: crate::writing::WritingSettings,
+    apply_writing: bool,
+    force_ai_off: bool,
+}
+
+impl CliWritingContext {
+    fn transcription_options(&self) -> CliTranscriptionOptions {
+        CliTranscriptionOptions {
+            writing_settings: Some(self.settings.clone()),
+            apply_writing: self.apply_writing,
+            force_ai_off: self.force_ai_off,
+            engine_vocabulary: true,
+        }
+    }
+
+    fn pipeline_overrides(&self) -> crate::writing::WritingPipelineOverrides {
+        crate::writing::WritingPipelineOverrides {
+            settings: Some(self.settings.clone()),
+            force_ai_off: self.force_ai_off,
+        }
+    }
+}
+
+fn cli_writing_flags_active(apply_writing: bool, packs: &[String]) -> bool {
+    apply_writing || !packs.is_empty()
+}
+
+async fn load_cli_writing_context(
+    app: &tauri::AppHandle,
+    apply_writing: bool,
+    no_polish: bool,
+    packs: &[String],
+) -> Result<Option<CliWritingContext>, Box<dyn Error>> {
+    if !cli_writing_flags_active(apply_writing, packs) {
+        return Ok(None);
+    }
+    let base = crate::writing::load_writing_settings(app).map_err(std::io::Error::other)?;
+    Ok(Some(CliWritingContext {
+        settings: merge_cli_writing_settings(&base, packs),
+        apply_writing,
+        force_ai_off: no_polish,
+    }))
+}
+
+fn add_cli_writing_payload_fields(
+    payload: &mut serde_json::Value,
+    context: Option<&CliWritingContext>,
+    writing_applied: bool,
+) {
+    let Some(context) = context else {
+        return;
+    };
+    payload["writing_applied"] = json!(writing_applied);
+    payload["dictionary_packs"] = json!(context.settings.enabled_dictionary_packs.as_slice());
+}
+
 #[derive(Args, Debug, Clone)]
 struct TranscribeArgs {
     /// Path to the audio file to transcribe (wav, mp3, m4a, flac, ...).
@@ -174,6 +264,15 @@ struct TranscribeArgs {
     /// Read the remote server password from stdin (safer than --password for automation).
     #[arg(long)]
     password_stdin: bool,
+    /// Apply the desktop writing pipeline to local results: vocabulary, replacements, snippets, spoken punctuation, deterministic formatting, and Polish when configured. Default keeps raw recognizer output.
+    #[arg(long)]
+    apply_writing: bool,
+    /// With --apply-writing, force AI Polish off and run only deterministic writing stages.
+    #[arg(long, requires = "apply_writing")]
+    no_polish: bool,
+    /// Enable an industry dictionary pack for this run, for example legal-de or software-dev. Repeat --pack for multiple packs; unknown IDs fail with the valid list.
+    #[arg(long = "pack", value_name = "ID", value_parser = parse_cli_dictionary_pack_id)]
+    pack: Vec<String>,
     /// Emit a JSON result (text, words, metadata); default prints just the transcript text.
     #[arg(long)]
     json: bool,
@@ -201,6 +300,15 @@ struct RecordArgs {
     /// Read the remote server password from stdin (safer than --password for automation).
     #[arg(long)]
     password_stdin: bool,
+    /// Apply the desktop writing pipeline to local results: vocabulary, replacements, snippets, spoken punctuation, deterministic formatting, and Polish when configured. Default keeps raw recognizer output.
+    #[arg(long)]
+    apply_writing: bool,
+    /// With --apply-writing, force AI Polish off and run only deterministic writing stages.
+    #[arg(long, requires = "apply_writing")]
+    no_polish: bool,
+    /// Enable an industry dictionary pack for this run, for example legal-de or software-dev. Repeat --pack for multiple packs; unknown IDs fail with the valid list.
+    #[arg(long = "pack", value_name = "ID", value_parser = parse_cli_dictionary_pack_id)]
+    pack: Vec<String>,
     /// Emit a JSON result (text, words, metadata, stop_reason); default prints just the transcript text.
     #[arg(long)]
     json: bool,
@@ -677,12 +785,15 @@ async fn run_transcribe(
         }
     };
 
+    let writing =
+        load_cli_writing_context(app, args.apply_writing, args.no_polish, &args.pack).await?;
+
     if let Some(threads) = args.onnx_threads {
         crate::parakeet::onnx::threads::set_cli_override(threads.into());
     }
 
     if args.also_file.is_empty() {
-        let payload = transcribe_one(app, &args, &target, &args.file).await?;
+        let payload = transcribe_one(app, &args, &target, &args.file, writing.as_ref()).await?;
         if args.json {
             println!("{}", serde_json::to_string_pretty(&payload)?);
         } else {
@@ -695,7 +806,7 @@ async fn run_transcribe(
     let mut failed = 0;
     for file in &files {
         let started = std::time::Instant::now();
-        match transcribe_one(app, &args, &target, file).await {
+        match transcribe_one(app, &args, &target, file, writing.as_ref()).await {
             Ok(mut payload) if args.json => {
                 payload["file"] = json!(file);
                 payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
@@ -734,12 +845,16 @@ async fn transcribe_one(
     args: &TranscribeArgs,
     target: &CliTarget<'_>,
     file: &Path,
+    writing: Option<&CliWritingContext>,
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     Ok(match target {
         CliTarget::Remote { server, password } => {
-            transcribe_via_remote(app, file, server, password.clone()).await?
+            transcribe_via_remote(app, file, server, password.clone(), writing).await?
         }
         CliTarget::Local { model, engine } => {
+            let cli_options = writing
+                .map(CliWritingContext::transcription_options)
+                .unwrap_or_default();
             let t = transcribe_audio_file_for_cli(
                 app.clone(),
                 file.to_string_lossy().to_string(),
@@ -748,12 +863,18 @@ async fn transcribe_one(
                 args.language.clone(),
                 args.audio_ctx,
                 args.speed_mode,
+                cli_options,
             )
             .await?;
             let mut payload = json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine });
             if let Some(threads) = crate::parakeet::onnx::threads::used() {
                 payload["onnx_intra_threads"] = json!(threads);
             }
+            add_cli_writing_payload_fields(
+                &mut payload,
+                writing,
+                writing.is_some_and(|context| context.apply_writing),
+            );
             payload
         }
     })
@@ -875,6 +996,8 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
             "`record` currently supports only stop-on-silence. Re-run with --until-silence.".into(),
         );
     }
+    let writing =
+        load_cli_writing_context(app, args.apply_writing, args.no_polish, &args.pack).await?;
 
     let settings = get_settings(app.clone()).await?;
     let recordings_dir = crate::recording::file_jobs::cli_directory(&app.path().app_data_dir()?)?;
@@ -960,7 +1083,9 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
     let transcription = async {
         if let Some(server) = args.server.as_deref() {
             let password = resolve_password(args.password.clone(), args.password_stdin)?;
-            let mut payload = transcribe_via_remote(app, &output_path, server, password).await?;
+            let mut payload =
+                transcribe_via_remote(app, &output_path, server, password, writing.as_ref())
+                    .await?;
             payload["stop_reason"] = json!(stop_message);
             Ok::<_, Box<dyn Error>>(payload)
         } else {
@@ -969,6 +1094,10 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
                 args.engine.as_deref(),
                 &settings,
             )?;
+            let cli_options = writing
+                .as_ref()
+                .map(CliWritingContext::transcription_options)
+                .unwrap_or_default();
             let t = transcribe_audio_file_for_cli(
                 app.clone(),
                 output_path.to_string_lossy().to_string(),
@@ -977,11 +1106,18 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
                 None,
                 None,
                 None,
+                cli_options,
             )
             .await?;
-            Ok(
-                json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine, "stop_reason": stop_message }),
-            )
+            let mut payload = json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine, "stop_reason": stop_message });
+            add_cli_writing_payload_fields(
+                &mut payload,
+                writing.as_ref(),
+                writing
+                    .as_ref()
+                    .is_some_and(|context| context.apply_writing),
+            );
+            Ok(payload)
         }
     };
     let transcribed = transcription.await;
@@ -1212,6 +1348,7 @@ async fn transcribe_via_remote(
     file: &Path,
     server: &str,
     password: Option<String>,
+    cli_writing: Option<&CliWritingContext>,
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     let settings = get_settings(app.clone()).await?;
     let (host, port) = parse_server(server)?;
@@ -1219,8 +1356,16 @@ async fn transcribe_via_remote(
         .await
         .map_err(std::io::Error::other)?;
     let audio_data = std::fs::read(normalized_file.path())?;
-    let transcription_task = if crate::writing::job_pipeline_config(app, None)?.personal_dictation()
-    {
+    let personal_dictation = match cli_writing {
+        Some(context) => crate::writing::job_pipeline_config_with_overrides(
+            app,
+            None,
+            &context.pipeline_overrides(),
+        )?
+        .personal_dictation(),
+        None => crate::writing::job_pipeline_config(app, None)?.personal_dictation(),
+    };
+    let transcription_task = if personal_dictation {
         crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
     } else {
         settings.transcription_task.clone()
@@ -1247,11 +1392,20 @@ async fn transcribe_via_remote(
     let transcription = TranscriptionResult::new(&job, response.text)
         .with_transcript_language(response.transcript_language)
         .with_processing_duration_ms(Some(response.duration_ms));
-    let writing = crate::writing::process_transcription(app.clone(), transcription)
+    let writing = match cli_writing {
+        Some(context) => crate::writing::process_transcription_with_overrides(
+            app.clone(),
+            transcription,
+            context.pipeline_overrides(),
+        )
         .await
-        .map_err(|error| std::io::Error::other(error.user_message()))?;
+        .map_err(|error| std::io::Error::other(error.user_message()))?,
+        None => crate::writing::process_transcription(app.clone(), transcription)
+            .await
+            .map_err(|error| std::io::Error::other(error.user_message()))?,
+    };
 
-    Ok(json!({
+    let mut payload = json!({
         "text": writing.final_text,
         "output_language": writing.output_language,
         "mode": writing.mode,
@@ -1259,7 +1413,9 @@ async fn transcribe_via_remote(
         "warnings": writing.warnings,
         "model": response.model,
         "duration_ms": response.duration_ms,
-    }))
+    });
+    add_cli_writing_payload_fields(&mut payload, cli_writing, true);
+    Ok(payload)
 }
 
 fn resolve_password(
@@ -1322,6 +1478,230 @@ fn format_availability(snap: &crate::RecognitionAvailabilitySnapshot) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn transcribe_args(argv: &[&str]) -> TranscribeArgs {
+        match Cli::try_parse_from(argv).unwrap().command.unwrap() {
+            CliCommand::Transcribe(args) => args,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn cli_parses_writing_flags_and_repeatable_packs() {
+        let args = transcribe_args(&[
+            "voicetypr",
+            "transcribe",
+            "--file",
+            "a.wav",
+            "--apply-writing",
+            "--no-polish",
+            "--pack",
+            "legal-de",
+            "--pack",
+            "software-dev",
+        ]);
+        assert!(args.apply_writing);
+        assert!(args.no_polish);
+        assert_eq!(args.pack, vec!["legal-de", "software-dev"]);
+
+        let cli = Cli::try_parse_from([
+            "voicetypr",
+            "record",
+            "--until-silence",
+            "--apply-writing",
+            "--no-polish",
+            "--pack",
+            "LEGAL-DE",
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Some(CliCommand::Record(args)) if args.apply_writing && args.no_polish && args.pack == vec!["legal-de"])
+        );
+    }
+
+    #[test]
+    fn cli_no_polish_requires_apply_writing() {
+        for argv in [
+            vec!["voicetypr", "transcribe", "--file", "a.wav", "--no-polish"],
+            vec!["voicetypr", "record", "--until-silence", "--no-polish"],
+        ] {
+            let error = Cli::try_parse_from(argv).unwrap_err().to_string();
+            assert!(error.contains("--apply-writing"), "{error}");
+        }
+    }
+
+    #[test]
+    fn cli_unknown_pack_fails_fast_and_lists_every_valid_pack() {
+        let error = Cli::try_parse_from([
+            "voicetypr",
+            "transcribe",
+            "--file",
+            "a.wav",
+            "--pack",
+            "legal-dee",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("unknown dictionary pack 'legal-dee'"),
+            "{error}"
+        );
+        for pack in transcript_text::packs::dictionary_pack_metadata() {
+            assert!(error.contains(pack.id), "{} missing from {error}", pack.id);
+        }
+    }
+
+    #[test]
+    fn cli_pack_merge_deduplicates_and_personal_vocabulary_stays_first() {
+        use crate::writing::{CustomWord, WritingSettings};
+        let base = WritingSettings {
+            custom_words: vec![
+                CustomWord {
+                    phrase: "kubernetes".to_string(),
+                    spoken_form: None,
+                    language: None,
+                    enabled: true,
+                },
+                CustomWord {
+                    phrase: "Voicetypr".to_string(),
+                    spoken_form: None,
+                    language: None,
+                    enabled: true,
+                },
+            ],
+            enabled_dictionary_packs: vec!["legal-de".to_string()],
+            ..WritingSettings::default()
+        };
+        let merged = merge_cli_writing_settings(
+            &base,
+            &[
+                "software-dev".to_string(),
+                "legal-de".to_string(),
+                "software-dev".to_string(),
+            ],
+        );
+        assert_eq!(
+            merged.enabled_dictionary_packs,
+            vec!["legal-de".to_string(), "software-dev".to_string()]
+        );
+        assert_eq!(merged.custom_words[0].phrase, "kubernetes");
+
+        let terms = crate::writing::effective_vocabulary_terms(&merged, Some("en"));
+        assert_eq!(terms[0], "kubernetes");
+        assert_eq!(terms[1], "Voicetypr");
+        assert_eq!(
+            terms
+                .iter()
+                .filter(|term| term.eq_ignore_ascii_case("kubernetes"))
+                .count(),
+            1
+        );
+    }
+
+    fn deterministic_writing_output(
+        settings: &crate::writing::WritingSettings,
+        raw_text: &str,
+    ) -> String {
+        let job = TranscriptionJob {
+            source: ContractSource::AudioFile,
+            engine: "whisper".to_string(),
+            model: "base".to_string(),
+            spoken_language: Some("en".to_string()),
+            task: crate::transcription::TranscriptionTask::Transcribe,
+        };
+        let transcription = TranscriptionResult::new(&job, raw_text.to_string())
+            .with_transcript_language(Some("en".to_string()));
+        let cleaned = crate::writing::sanitize_transcript(
+            &transcription.raw_text,
+            transcription.whisper_style_hint_sent,
+        );
+        let library = crate::writing::apply_library_rules(
+            &cleaned,
+            settings,
+            transcription.transcript_language.as_deref(),
+            &mut Vec::new(),
+        );
+        let formatted = crate::writing::format_for_transcription(
+            &library.text,
+            &transcription,
+            transcription.transcript_language.as_deref(),
+            crate::writing::FormatStageSettings {
+                paragraphs: true,
+                remove_fillers: true,
+            },
+            &crate::writing::protected_terms(
+                settings,
+                transcription.transcript_language.as_deref(),
+            ),
+        );
+        let text = formatted.unwrap_or_else(|| library.text.clone());
+        crate::writing::apply_final_restoration_guard(
+            &text,
+            &library.provenance,
+            library.literal_locked,
+            false,
+        )
+        .0
+    }
+
+    #[test]
+    fn cli_deterministic_no_polish_writing_applies_replacements_and_pack_case() {
+        use crate::writing::{TextReplacementRule, WritingSettings};
+        let args = transcribe_args(&[
+            "voicetypr",
+            "transcribe",
+            "--file",
+            "a.wav",
+            "--apply-writing",
+            "--no-polish",
+            "--pack",
+            "legal-de",
+            "--pack",
+            "software-dev",
+        ]);
+        assert!(args.apply_writing && args.no_polish);
+        let base = WritingSettings {
+            replacements: vec![TextReplacementRule {
+                from: "say kubernetes".to_string(),
+                to: "Use Kubernetes".to_string(),
+                language: None,
+                enabled: true,
+            }],
+            ..WritingSettings::default()
+        };
+        let settings = merge_cli_writing_settings(&base, &args.pack);
+        assert!(settings
+            .enabled_dictionary_packs
+            .iter()
+            .any(|id| id == "legal-de"));
+        assert!(crate::writing::protected_terms(&settings, Some("de"))
+            .iter()
+            .any(|term| term == "ABGB"));
+        assert_eq!(
+            deterministic_writing_output(&settings, "kubectl apply works. say kubernetes now."),
+            "kubectl apply works. Use Kubernetes now."
+        );
+    }
+
+    #[test]
+    fn cli_writing_payload_fields_are_conditional() {
+        let mut payload = json!({ "text": "raw" });
+        add_cli_writing_payload_fields(&mut payload, None, false);
+        assert!(payload.get("writing_applied").is_none());
+        assert!(payload.get("dictionary_packs").is_none());
+
+        let context = CliWritingContext {
+            settings: crate::writing::WritingSettings {
+                enabled_dictionary_packs: vec!["legal-de".to_string()],
+                ..crate::writing::WritingSettings::default()
+            },
+            apply_writing: false,
+            force_ai_off: false,
+        };
+        add_cli_writing_payload_fields(&mut payload, Some(&context), false);
+        assert_eq!(payload["writing_applied"], json!(false));
+        assert_eq!(payload["dictionary_packs"], json!(["legal-de"]));
+    }
 
     #[test]
     fn record_stops_on_the_first_terminal_silence_event() {

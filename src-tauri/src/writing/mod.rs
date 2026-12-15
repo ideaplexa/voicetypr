@@ -24,7 +24,8 @@ pub use app_category::{category_label, category_prompt_hint, classify, AppCatego
 #[allow(unused_imports)]
 pub use pipeline::{
     capture_active_app_context, job_pipeline_config, process_transcription,
-    process_transcription_at, resolve_pipeline_config, PipelineAiState,
+    process_transcription_at, process_transcription_with_overrides, resolve_pipeline_config,
+    PipelineAiState, WritingPipelineOverrides,
 };
 #[allow(unused_imports)]
 pub use settings::{
@@ -33,12 +34,14 @@ pub use settings::{
     Snippet, TextReplacementRule, WritingError, WritingOperationKind, WritingProfile,
     WritingResult, WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
 };
+pub(crate) use vocabulary::{case_protected_vocabulary_terms, effective_vocabulary_terms};
 #[allow(unused_imports)]
 pub use vocabulary::{
     compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,
-    compile_soniox_context, strip_whisper_style_hint, with_whisper_style_hint,
-    ProviderContextCapabilities, ProviderContextTarget, SonioxContext, SonioxContextField,
-    WHISPER_STYLE_HINT,
+    compile_soniox_context, compile_whisper_initial_prompt_for_settings, load_parakeet_vocabulary,
+    parakeet_vocabulary_for_model, parakeet_vocabulary_for_request, strip_whisper_style_hint,
+    with_whisper_style_hint, ProviderContextCapabilities, ProviderContextTarget, SonioxContext,
+    SonioxContextField, WHISPER_STYLE_HINT,
 };
 
 pub(crate) use corrections::{corrected_words, CorrectedWord};
@@ -53,8 +56,8 @@ pub(crate) use library_rules::{
 pub(crate) use pipeline::effective_transcript_language;
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
-    language_scope_matches, normalize_language_scope, polish_enabled,
-    process_diarized_transcription_at, process_upload_transcription_at,
+    job_pipeline_config_with_overrides, language_scope_matches, normalize_language_scope,
+    polish_enabled, process_diarized_transcription_at, process_upload_transcription_at,
     smart_formatting_ai_context, take_app,
 };
 pub(crate) use spoken_punctuation::apply_spoken_punctuation;

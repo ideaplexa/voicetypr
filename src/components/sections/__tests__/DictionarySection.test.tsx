@@ -148,6 +148,60 @@ describe("Dictionary", () => {
   });
 });
 
+describe("Industry packs", () => {
+  it("shows pack metadata and persists one-click toggles", async () => {
+    const packs = [
+      {
+        id: "test-legal",
+        name: "Legal Test Pack",
+        description: "Legal test terms.",
+        languages: ["en", "de"],
+        term_count: 12,
+      },
+      {
+        id: "test-dev",
+        name: "Dev Test Pack",
+        description: "Developer test terms.",
+        languages: ["universal"],
+        term_count: 8,
+      },
+    ];
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_writing_settings") return defaultWritingSettings;
+      if (command === "list_dictionary_packs") return packs;
+      return undefined;
+    });
+    const user = userEvent.setup();
+    await ready();
+
+    expect(screen.getByText("Industry packs")).toBeInTheDocument();
+    expect(screen.getByText(/stored on this device/i)).toBeInTheDocument();
+    expect(screen.getByText(/always take priority/i)).toBeInTheDocument();
+    expect(screen.getByText("Legal Test Pack")).toBeInTheDocument();
+    expect(screen.getByText("12 terms")).toBeInTheDocument();
+    expect(screen.getByText("All languages")).toBeInTheDocument();
+    expect(screen.getByText("EN")).toBeInTheDocument();
+    expect(screen.getByText("DE")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("switch", { name: "Enable Legal Test Pack" }));
+    expect(useWritingSettings.getState().settings.enabled_dictionary_packs).toEqual(["test-legal"]);
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("update_writing_settings", {
+      settings: expect.objectContaining({ enabled_dictionary_packs: ["test-legal"] }),
+    }));
+
+    await user.click(screen.getByRole("switch", { name: "Enable Dev Test Pack" }));
+    expect(useWritingSettings.getState().settings.enabled_dictionary_packs).toEqual([
+      "test-legal",
+      "test-dev",
+    ]);
+    await user.click(screen.getByRole("switch", { name: "Disable Legal Test Pack" }));
+    expect(useWritingSettings.getState().settings.enabled_dictionary_packs).toEqual(["test-dev"]);
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("update_writing_settings", {
+      settings: expect.objectContaining({ enabled_dictionary_packs: ["test-dev"] }),
+    }));
+  });
+});
+
 describe("Dictionary regression cases", () => {
   it.each([
     ["words", "custom_words", { phrase: "Legacy", language: "d", enabled: true }, "Add word", "Canonical", null],

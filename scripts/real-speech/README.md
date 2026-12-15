@@ -42,7 +42,8 @@ node scripts/perf-harness.mjs --corpus "$DATA/corpus/med-dictate" --pairs "$PAIR
 # Spoken punctuation: a post-hoc replay of the app's own Rust stage on the CLI output.
 (cd tools/spoken-punctuation-cli && CARGO_TARGET_DIR="$TARGET" cargo build --release)
 node scripts/real-speech/score_spoken_punctuation.mjs --corpus "$DATA/corpus/med-dictate" \
-  --runs "$DATA/runs/med-dictate/runs.jsonl" --tool "$TARGET/release/spoken-punctuation-cli"
+  --runs "$DATA/runs/med-dictate/runs.jsonl" --tool "$TARGET/release/spoken-punctuation-cli" \
+  --out "$DATA/runs/med-dictate/spoken-punctuation.json"
 ```
 
 Cloud engines need a key stored for that identifier. Add their pairs (for
@@ -56,6 +57,75 @@ corpus and binary). A stopped run resumes where it left off, failed runs are
 retried, and `--score-only` rebuilds the report without transcribing. Reports
 hold reference and output text and local paths: keep them outside the repo.
 Speed from a debug build is not what users get.
+
+## Unified four-slice benchmark scoreboard
+
+`benchmark_4slice.mjs` does not transcribe. It scores run JSONL that is already
+on disk, writes `scoreboard.json` (`schema_version: 1`) and `scoreboard.md`,
+and marks every omitted slice or unevaluable gate `NOT-RUN` rather than filling
+in a score. Accuracy input is real recorded speech only: a corpus/manifest path
+containing `synthetic` or a `tts`/`text-to-speech` path segment, a row with
+`synthetic: true` or `tts: true`, or `source: "tts"` is a hard error. Because
+reports can sit next to sensitive run output, `--out` is also a hard error
+inside any Git worktree.
+
+```bash
+OUT="/path/outside/the/repo/scoreboard"
+node scripts/real-speech/benchmark_4slice.mjs --out "$OUT" \
+  --fleurs-runs "$DATA/runs/fleurs/runs.jsonl" --fleurs-corpus "$DATA/corpus/fleurs" \
+  --baseline whisper:large-v3 \
+  --spontaneous-runs "$DATA/runs/spontaneous/runs.jsonl" \
+  --spontaneous-manifest "$DATA/corpus/spontaneous/manifest.jsonl" \
+  --domain-runs "$DATA/runs/domain/runs.jsonl" \
+  --domain-manifest "$DATA/corpus/domain/manifest.jsonl" \
+  --packs legal-de,software-dev \
+  --spoken-punct-json "$DATA/runs/med-dictate/spoken-punctuation.json" \
+  --latency-runs "$DATA/runs/stopwatch/latency.jsonl"
+```
+
+Every slice is optional independently. Accuracy runs use the harness row shape
+(`engine`, `model`, `file`, `rep`, `lang`, `status`, `text`); failed rows score
+as the empty output the user received, and the last `OK` retry wins. Manifests
+may be JSONL, a JSON array, or an object with `rows`/`manifest`/`clips`/`items`
+and need `file`, `lang` and `reference`. Slice 2 also reads optional `accent`
+and `style` tags and reports WER/CER by engine, language and accent.
+
+- **Slice 1, EU 8 read speech:** corpus-level WER and CER per
+  `en,de,fr,es,it,pt,nl,pl`, macro-averaged with equal language weights.
+  `--baseline engine:model` adds a same-clip paired bootstrap of candidate minus
+  baseline ΔWER; positive numbers are worse. The blueprint flag is the 95%
+  interval upper bound at most **+0.3 pp**. It remains `NOT-RUN` unless every
+  EU8 language has every manifest clip covered with a uniform repetition count,
+  so a convenient subset cannot become a gate pass.
+- **Slice 3, domain terms:** control rows have no `pack`/`packs` field (or an
+  empty list); treatment rows name their enabled pack(s) in `pack`, `packs` or
+  `enabled_dictionary_packs`. Pack terms come from
+  `src-tauri/crates/transcript-text/src/packs.rs` (`--packs-rs` overrides it).
+  Target-term accuracy is normalized punctuation-aware term-occurrence recall
+  where a pack term occurs in the reference; error reduction is treatment
+  minus control in percentage points. Language-specific packs are scored only
+  on utterances whose base language they apply to (`universal` packs apply
+  everywhere), the same rule as `packs.rs`. On utterances with none of that
+  pack's terms, absent-term harm is corpus ΔWER (pack minus control); the
+  VOIC-47 ceiling is **0.15 pp**.
+- **Slice 4, latency/RSS:** rows carry `platform`, `engine`, `model`,
+  `audio_sec`, `stop_to_text_ms`, `text_to_landing_ms`, `landing_to_posted_ms`,
+  `stop_to_posted_ms`, `peak_rss_mb` and `delivery_outcome`. The report computes
+  p50/p95/p99 per `(platform, engine, model)`. The 5 s gate cohort is
+  `4.5 <= audio_sec < 5.5`: Mac fast p50/p95 ≤ **150/300 ms**, Mac 2B ≤
+  **450/800 ms**, Windows CPU ≤ **350/650 ms**; peak RSS must be ≤ **2560 MB**.
+  `large-v3` non-turbo and model names containing `2b` are classed as Mac 2B,
+  other macOS models as fast, and non-GPU Windows as CPU; an optional
+  `gate_class` row value (`mac-fast`, `mac-2b`, `windows-cpu`) overrides that
+  inference. Benchmark rows are expected to post: any outcome other than
+  `pasted`, missing/non-monotonic posted-stage telemetry, or an explicit
+  dropped/partial-text flag counts toward the zero-anomaly gate.
+- `--spoken-punct-json` is the summary JSON optionally written by
+  `score_spoken_punctuation.mjs --out`; only its aggregate rows are copied into
+  the scoreboard.
+
+Gate failures are reported in the scoreboard but do not make the CLI fail; bad
+input, synthetic/TTS data and an unsafe `--out` do.
 
 ## Replay: text-only stages in CI
 

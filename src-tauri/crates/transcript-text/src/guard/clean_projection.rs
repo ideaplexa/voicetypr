@@ -63,7 +63,18 @@ fn punctuation_change(before: &str, after: &str, proposed: &str) -> bool {
     a.is_empty() && b == proposed
 }
 
-pub(in super::super) fn project(input: &str, model: &str, language: &str) -> Option<Projection> {
+fn protected_exact_spelling(word: &str, protected_terms: &[String]) -> bool {
+    protected_terms
+        .iter()
+        .any(|term| term.split_whitespace().any(|part| part == word))
+}
+
+pub(in super::super) fn project(
+    input: &str,
+    model: &str,
+    language: &str,
+    protected_terms: &[String],
+) -> Option<Projection> {
     let rules = RULES
         .iter()
         .find(|r| r.language == language)
@@ -134,6 +145,7 @@ pub(in super::super) fn project(input: &str, model: &str, language: &str) -> Opt
             after,
             initial
                 && !german_formal_pronoun
+                && !protected_exact_spelling(before, protected_terms)
                 && a.kind == TokenKind::Word
                 && b.kind == TokenKind::Word
                 && initial_capitalization(before, after),

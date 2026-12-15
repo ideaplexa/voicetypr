@@ -18,10 +18,11 @@ use crate::whisper::languages::is_language_supported;
 use super::{
     apply_final_restoration_guard, apply_library_rules, apply_spoken_punctuation, category_label,
     category_prompt_hint, classify, compile_context_for_target, format_for_transcription,
-    load_writing_settings, protected_terms, sanitize_transcript, should_run_format_stage,
-    AiExecutionMetadata, AppCategory, AppFormattingRule, AppliedWritingOperation, ContextHint,
-    FormatStageSettings, ProviderContextTarget, WritingError, WritingOperationKind, WritingProfile,
-    WritingResult, WritingSettings, WritingStageTimings, WritingWarning,
+    load_writing_settings, protected_terms, sanitize_transcript, sanitize_writing_settings,
+    should_run_format_stage, AiExecutionMetadata, AppCategory, AppFormattingRule,
+    AppliedWritingOperation, ContextHint, FormatStageSettings, ProviderContextTarget, WritingError,
+    WritingOperationKind, WritingProfile, WritingResult, WritingSettings, WritingStageTimings,
+    WritingWarning,
 };
 
 fn enabled_app_rules(settings: &WritingSettings) -> impl Iterator<Item = &AppFormattingRule> {
@@ -47,6 +48,23 @@ impl PipelineAiState {
             has_model_and_key: true,
             builtin_polish: false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WritingPipelineOverrides {
+    pub settings: Option<WritingSettings>,
+    pub force_ai_off: bool,
+}
+
+fn apply_pipeline_overrides(
+    inputs: &mut PipelineConfigInputs,
+    overrides: Option<&WritingPipelineOverrides>,
+) {
+    if overrides.is_some_and(|overrides| overrides.force_ai_off) {
+        inputs.ai_state.stored_ai_enabled = false;
+        inputs.ai_state.has_model_and_key = false;
+        inputs.ai_state.builtin_polish = false;
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,6 +330,25 @@ pub fn job_pipeline_config(
     ))
 }
 
+pub(crate) fn job_pipeline_config_with_overrides(
+    app: &AppHandle,
+    take: Option<TakeId>,
+    overrides: &WritingPipelineOverrides,
+) -> Result<EffectiveConfig, String> {
+    let settings = match overrides.settings.clone() {
+        Some(settings) => sanitize_writing_settings(settings),
+        None => load_writing_settings(app)?,
+    };
+    let mut inputs = read_pipeline_config_inputs(app)?;
+    apply_pipeline_overrides(&mut inputs, Some(overrides));
+    Ok(config_for_job(
+        take,
+        capture_active_app_context,
+        &settings,
+        inputs,
+    ))
+}
+
 impl EffectiveConfig {
     /// Personal Dictation keeps the speaker's words, so it never asks the engine to translate.
     pub fn personal_dictation(&self) -> bool {
@@ -490,7 +527,12 @@ async fn run_local_polish(
     use crate::local_polish::labs;
     let cancel = crate::commands::ai_lifecycle::polish_cancellation();
     let attempt = if let Some(labs) = request.app.try_state::<labs::Labs>() {
-        labs.attempt(&request.app, request.text, &cancel).await
+        let protected_terms = crate::writing::case_protected_vocabulary_terms(
+            request.settings,
+            request.transcript_language.as_deref(),
+        );
+        labs.attempt(&request.app, request.text, &cancel, &protected_terms)
+            .await
     } else {
         labs::complete_once(request.text, &cancel, |_, _| async {
             Err(labs::Reason::Corrupt)
@@ -717,7 +759,16 @@ pub async fn process_transcription(
     app: AppHandle,
     transcription: TranscriptionResult,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_with_options(app, transcription, 0, None, false, false).await
+    process_transcription_with_options(app, transcription, 0, None, false, false, None).await
+}
+
+pub async fn process_transcription_with_overrides(
+    app: AppHandle,
+    transcription: TranscriptionResult,
+    overrides: WritingPipelineOverrides,
+) -> Result<WritingResult, WritingError> {
+    process_transcription_with_options(app, transcription, 0, None, false, false, Some(&overrides))
+        .await
 }
 
 pub async fn process_transcription_at(
@@ -734,6 +785,7 @@ pub async fn process_transcription_at(
         take,
         false,
         desktop_dictation,
+        None,
     )
     .await
 }
@@ -745,8 +797,18 @@ pub(crate) async fn process_upload_transcription_at(
     transcription: TranscriptionResult,
     generation: u64,
     take: Option<TakeId>,
+    overrides: Option<&WritingPipelineOverrides>,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_with_options(app, transcription, generation, take, false, false).await
+    process_transcription_with_options(
+        app,
+        transcription,
+        generation,
+        take,
+        false,
+        false,
+        overrides,
+    )
+    .await
 }
 
 pub(crate) async fn process_diarized_transcription_at(
@@ -754,8 +816,10 @@ pub(crate) async fn process_diarized_transcription_at(
     transcription: TranscriptionResult,
     generation: u64,
     take: Option<TakeId>,
+    overrides: Option<&WritingPipelineOverrides>,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_with_options(app, transcription, generation, take, true, false).await
+    process_transcription_with_options(app, transcription, generation, take, true, false, overrides)
+        .await
 }
 
 async fn process_transcription_with_options(
@@ -765,9 +829,14 @@ async fn process_transcription_with_options(
     take: Option<TakeId>,
     preserve_speakers: bool,
     desktop_dictation: bool,
+    overrides: Option<&WritingPipelineOverrides>,
 ) -> Result<WritingResult, WritingError> {
-    let settings = load_writing_settings(&app).map_err(WritingError::Config)?;
-    let inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
+    let settings = match overrides.and_then(|overrides| overrides.settings.clone()) {
+        Some(settings) => sanitize_writing_settings(settings),
+        None => load_writing_settings(&app).map_err(WritingError::Config)?,
+    };
+    let mut inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
+    apply_pipeline_overrides(&mut inputs, overrides);
     let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
     let task_translates = transcription.task == TranscriptionTask::TranslateToEnglish;
     let (mut active_app, pipeline_config) =
@@ -1534,6 +1603,42 @@ mod tests {
         assert!(effective.ai_effective);
         assert!(!effective.builtin_polish);
         assert_eq!(effective.final_text_language, "de");
+    }
+
+    #[test]
+    fn writing_pipeline_overrides_force_every_polish_path_off() {
+        let mut inputs = PipelineConfigInputs {
+            global_preset: EnhancementPreset::Writing,
+            final_text_language: "de".to_string(),
+            ai_state: PipelineAiState {
+                stored_ai_enabled: true,
+                has_model_and_key: true,
+                builtin_polish: true,
+            },
+        };
+        let overrides = WritingPipelineOverrides {
+            settings: None,
+            force_ai_off: true,
+        };
+        apply_pipeline_overrides(&mut inputs, Some(&overrides));
+        assert!(!inputs.ai_state.stored_ai_enabled);
+        assert!(!inputs.ai_state.has_model_and_key);
+        assert!(!inputs.ai_state.builtin_polish);
+
+        let effective = resolve_pipeline_config(
+            &WritingSettings::default(),
+            inputs.global_preset,
+            inputs.final_text_language,
+            None,
+            inputs.ai_state,
+        );
+        assert!(!effective.ai_effective);
+        assert!(!effective.builtin_polish);
+        assert_eq!(effective.preset, EnhancementPreset::PersonalDictation);
+        assert_eq!(
+            effective.final_text_language,
+            FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT
+        );
     }
 
     #[test]

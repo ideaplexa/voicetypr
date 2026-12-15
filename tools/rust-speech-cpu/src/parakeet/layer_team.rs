@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 use super::Pool;
 use super::{
     add_scaled, fast_attention::FastAttention, matmul, ops, Encoded, Error, Model, TensorData,
@@ -690,7 +690,10 @@ impl Team<'_> {
                         Ok::<_, Error>(shared_extrema(out)?)
                     })
                 })
-                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+                .try_reduce(
+                    || (0.0_f32, 0.0_f32),
+                    |a, b| Ok((a.0.min(b.0), a.1.max(b.1))),
+                )
         })?;
         let input_params = params_from_extrema(input_range.0, input_range.1, max_code)?;
         let rows = x.len() / WIDTH;
@@ -826,7 +829,10 @@ impl Team<'_> {
                         })
                     },
                 )
-                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+                .try_reduce(
+                    || (0.0_f32, 0.0_f32),
+                    |a, b| Ok((a.0.min(b.0), a.1.max(b.1))),
+                )
         })?;
         Ok((context, range))
     }
@@ -906,7 +912,10 @@ impl Team<'_> {
                         Ok::<_, Error>((0.0, 0.0))
                     })
                 })
-                .try_reduce(|| (0.0, 0.0), |a, b| Ok((a.0.min(b.0), a.1.max(b.1))))
+                .try_reduce(
+                    || (0.0_f32, 0.0_f32),
+                    |a, b| Ok((a.0.min(b.0), a.1.max(b.1))),
+                )
         })?;
         Ok((mixed, range))
     }

@@ -148,6 +148,34 @@ mod tests {
         assert!(!check.contains(&wrong_prefix));
     }
 
+    fn nsis_macro_body<'a>(source: &'a str, name: &str) -> &'a str {
+        let start = source
+            .find(&format!("!macro {name}"))
+            .unwrap_or_else(|| panic!("missing NSIS macro: {name}"));
+        let body = &source[start..];
+        let end = body
+            .find("!macroend")
+            .unwrap_or_else(|| panic!("unterminated NSIS macro: {name}"));
+        &body[..end]
+    }
+
+    #[test]
+    fn windows_installer_removes_obsolete_redistributable_installers() {
+        let hooks = include_str!("../../windows/installer-hooks.nsh");
+        let cleanup = nsis_macro_body(hooks, "RemoveLegacyRedistributableInstallers");
+        for file in ["vc_redist.x64.exe", "VulkanRT-Installer.exe"] {
+            let deletion = format!("Delete \"$INSTDIR\\windows\\resources\\{file}\"");
+            assert!(cleanup.contains(&deletion), "missing cleanup: {deletion}");
+        }
+        for hook in ["NSIS_HOOK_POSTINSTALL", "NSIS_HOOK_PREUNINSTALL"] {
+            assert!(
+                nsis_macro_body(hooks, hook)
+                    .contains("!insertmacro RemoveLegacyRedistributableInstallers"),
+                "{hook} must remove obsolete redistributable installers"
+            );
+        }
+    }
+
     /// Check the guard's wiring without constructing a native window in tests.
     #[test]
     fn main_window_native_access_follows_main_thread_dispatch_and_guard() {

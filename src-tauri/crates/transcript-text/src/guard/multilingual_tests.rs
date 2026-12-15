@@ -264,6 +264,27 @@ fn mixed_language_terms_may_fix_a_mishearing_but_not_replace_an_existing_term() 
 }
 
 #[test]
+fn industry_terms_may_correct_mishearings_without_replacing_exact_terms() {
+    let enabled = vec!["software-dev".to_string()];
+    let known_terms =
+        crate::packs::resolve_effective_vocabulary(Vec::<String>::new(), &enabled, Some("en"))
+            .join(", ");
+    let guard =
+        |input, output| check_with_terms(input, output, false, &known_terms, Author::Hosted);
+    assert_eq!(
+        guard("check the cube cuttle config", "Check the kubectl config."),
+        Ok(())
+    );
+    assert_eq!(
+        guard(
+            "use kubectl for deployment",
+            "Use Kubernetes for deployment."
+        ),
+        Err(ChangedContent)
+    );
+}
+
+#[test]
 fn reasons_have_only_static_codes() {
     for reason in [
         MetaReply,

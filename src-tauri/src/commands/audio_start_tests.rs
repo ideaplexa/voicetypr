@@ -46,6 +46,7 @@ enum Case {
     ActiveError,
     Replaced,
     DiskFullAtOpen,
+    DiskAdmission,
     IncompleteInQueue,
 }
 
@@ -77,6 +78,64 @@ fn isolated(name: &str, case: Case) {
         .build()
         .unwrap()
         .block_on(run(case));
+}
+
+#[test]
+fn desktop_start_disk_admission_is_exact_but_cli_is_not_gated() {
+    isolated(
+        "desktop_start_disk_admission_is_exact_but_cli_is_not_gated",
+        Case::DiskAdmission,
+    );
+}
+
+async fn disk_admission(app: &tauri::App<MockRuntime>, root: &std::path::Path) {
+    // The free-space hook is process-global; this regression already runs in
+    // a private child, so the guard cannot race another test. A regular file
+    // where captures/ belongs proves whether validation let the start proceed:
+    // only an unblocked start reaches CaptureFiles::create and fails there.
+    std::fs::write(root.join("captures"), b"not a directory").unwrap();
+    let start = |source| {
+        start_recording(
+            app.handle().clone(),
+            app.state::<RecorderState>(),
+            Some(source),
+        )
+    };
+    let low = crate::recording::storage::START_FREE_BYTES - 1;
+    let desktop_low = {
+        let _free = crate::recording::storage::override_free_bytes_for_test(Some(low));
+        start(StartSource::Hotkey).await
+    };
+    assert_eq!(
+        desktop_low,
+        Err("Not enough disk space to record".to_string())
+    );
+
+    let cli_low = {
+        let _free = crate::recording::storage::override_free_bytes_for_test(Some(low));
+        start(StartSource::Cli).await
+    };
+    assert_eq!(cli_low, Err("Capture storage unavailable".to_string()));
+
+    let desktop_exactly_enough = {
+        let _free = crate::recording::storage::override_free_bytes_for_test(Some(
+            crate::recording::storage::START_FREE_BYTES,
+        ));
+        start(StartSource::Hotkey).await
+    };
+    assert_eq!(
+        desktop_exactly_enough,
+        Err("Capture storage unavailable".to_string())
+    );
+
+    let desktop_unknown = {
+        let _free = crate::recording::storage::override_free_bytes_for_test(None);
+        start(StartSource::Hotkey).await
+    };
+    assert_eq!(
+        desktop_unknown,
+        Err("Capture storage unavailable".to_string())
+    );
 }
 
 #[test]
@@ -316,6 +375,9 @@ async fn run(case: Case) {
     if matches!(case, Case::DiskFullAtOpen) {
         return disk_full_at_open(&app, root.path()).await;
     }
+    if matches!(case, Case::DiskAdmission) {
+        return disk_admission(&app, root.path()).await;
+    }
     if matches!(case, Case::IncompleteInQueue) {
         return incomplete_in_queue(&app, root.path()).await;
     }
@@ -335,7 +397,7 @@ async fn run(case: Case) {
         shown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         state.esc_pressed_once.store(true, AtomicOrdering::SeqCst);
         match case {
-            Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
+            Case::DiskAdmission | Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
             Case::ActiveError => {}
             Case::Interrupted => {
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -413,7 +475,7 @@ async fn run(case: Case) {
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
     match case {
-        Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
+        Case::DiskAdmission | Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
         Case::Interrupted => {
             assert_eq!(result, Ok(false));
             assert_eq!(state.get_current_state(), RecordingState::Idle);

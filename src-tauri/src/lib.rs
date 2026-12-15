@@ -325,6 +325,7 @@ use commands::{
     usage_stats::get_usage_stats,
     utils::{export_transcriptions, get_application_icon, save_transcript_file},
     window::*,
+    writing::list_dictionary_packs,
 };
 use remote::lifecycle::RemoteServerManager;
 use whisper::cache::TranscriberCache;
@@ -1448,6 +1449,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             update_enhancement_options,
             get_writing_settings,
             update_writing_settings,
+            list_dictionary_packs,
             get_spoken_punctuation_commands,
             list_ai_providers,
             list_provider_models,

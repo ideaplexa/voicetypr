@@ -116,4 +116,41 @@ describe("shared writing settings", () => {
     await waitFor(() => expect(saved[0].custom_words[0].phrase).toBe("Pending"));
     expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "get_writing_settings")).toHaveLength(1);
   });
+
+  it("persists enabled dictionary packs in the full writing settings blob", async () => {
+    const saves: WritingSettings[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_writing_settings") return defaultWritingSettings;
+      if (command === "update_writing_settings") {
+        saves.push((args as { settings: WritingSettings }).settings);
+        return;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const consumer = renderHook(() => useWritingSettings());
+    await act(async () => expect(await consumer.result.current.load()).toBe(true));
+    act(() => {
+      consumer.result.current.update({ enabled_dictionary_packs: ["legal-de", "software-dev"] });
+    });
+
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0].enabled_dictionary_packs).toEqual(["legal-de", "software-dev"]);
+    expect(saves[0].custom_words).toEqual(defaultWritingSettings.custom_words);
+  });
+
+  it("loads settings saved before dictionary packs as an empty pack list", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_writing_settings") {
+        return { custom_words: [{ phrase: "Legacy", enabled: true }] };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const consumer = renderHook(() => useWritingSettings());
+    await act(async () => expect(await consumer.result.current.load()).toBe(true));
+
+    expect(consumer.result.current.settings.enabled_dictionary_packs).toEqual([]);
+    expect(consumer.result.current.settings.custom_words).toHaveLength(1);
+  });
 });

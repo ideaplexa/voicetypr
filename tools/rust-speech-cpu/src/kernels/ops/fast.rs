@@ -462,7 +462,7 @@ impl FastOps {
         None
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_arch = "x86_64"))]
     pub fn sigmoid_in_place(&self, values: &mut [f32]) {
         #[cfg(target_arch = "x86_64")]
         unsafe {

@@ -221,6 +221,29 @@ test("Windows resources explicitly include the verified notices, not a legacy wi
   assert.match(hooks, /\$\{OrIfNot\} \$\{FileExists\} "\$INSTDIR\\onnxruntime\.dll"/);
 });
 
+function nsisMacroBody(source, name) {
+  const start = source.indexOf(`!macro ${name}`);
+  assert.notEqual(start, -1, `Missing NSIS macro: ${name}`);
+  const end = source.indexOf("!macroend", start);
+  assert.notEqual(end, -1, `Unterminated NSIS macro: ${name}`);
+  return source.slice(start, end);
+}
+
+test("Windows installer removes obsolete redistributable installers on install and uninstall", () => {
+  const hooks = fs.readFileSync(path.join(repo, "src-tauri/windows/installer-hooks.nsh"), "utf8");
+  const cleanup = nsisMacroBody(hooks, "RemoveLegacyRedistributableInstallers");
+  for (const file of ["vc_redist.x64.exe", "VulkanRT-Installer.exe"]) {
+    const deletion = `Delete "$INSTDIR\\windows\\resources\\${file}"`;
+    assert.ok(cleanup.includes(deletion), `Missing cleanup: ${deletion}`);
+  }
+  for (const hook of ["NSIS_HOOK_POSTINSTALL", "NSIS_HOOK_PREUNINSTALL"]) {
+    assert.ok(
+      nsisMacroBody(hooks, hook).includes("!insertmacro RemoveLegacyRedistributableInstallers"),
+      `${hook} must remove obsolete redistributable installers`,
+    );
+  }
+});
+
 test("Store generates a MAP with preserved flags and checks layout plus packed ZIP", () => {
   const source = fs.readFileSync(path.join(__dirname, "build-msix-store.ps1"), "utf8");
   assert.match(source, /--msix-layout/);

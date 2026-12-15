@@ -1,7 +1,7 @@
 import type { Step } from "@/components/onboarding/onboardingTypes";
 import { createUsageFixture } from "@/ui-preview/usageFixture";
 import { DEFAULT_PILL_INDICATOR_MODE, type AppSettings, type BuiltinPolishAvailability, type LicenseStatus, type ModelInfo, type PolishStatus, type TranscriptionHistory } from "@/types";
-import type { WritingSettings } from "@/types/writing";
+import type { DictionaryPack, WritingSettings } from "@/types/writing";
 import type { ShortcutActionDefinition, ShortcutSettings } from "@/types/shortcuts";
 import type { AiProvider, AIProviderModel } from "@/types/providers";
 import type { AISettings, EnhancementOptions } from "@/types/ai";
@@ -175,6 +175,7 @@ export const demoWriting: WritingSettings = {
     { from: "next js", to: "Next.js", enabled: true },
     { from: "post hog", to: "PostHog", enabled: true },
   ],
+  enabled_dictionary_packs: ["software-dev"],
   snippets: [
     {
       trigger: "intro",
@@ -198,6 +199,44 @@ export const demoWriting: WritingSettings = {
   editing_commands: false,
   agent_note: { enabled: false, line: "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me." },
 };
+
+export const demoDictionaryPacks: DictionaryPack[] = [
+  {
+    id: "legal-de",
+    name: "Legal — German & Austrian",
+    description: "Statutes, courts, procedure, contracts, insolvency, tenancy, and company law.",
+    languages: ["de"],
+    term_count: 148,
+  },
+  {
+    id: "legal-en",
+    name: "Legal — English",
+    description: "Common-law litigation, contracts, corporate, intellectual-property, and insolvency terms.",
+    languages: ["en"],
+    term_count: 139,
+  },
+  {
+    id: "medical-en-de",
+    name: "Medical — English & German",
+    description: "Clinical symptoms, anatomy, diagnostics, laboratory values, and frequent diagnoses.",
+    languages: ["en", "de"],
+    term_count: 140,
+  },
+  {
+    id: "software-dev",
+    name: "Software & DevOps",
+    description: "Programming languages, frameworks, cloud services, infrastructure, security, and delivery terms.",
+    languages: ["universal"],
+    term_count: 120,
+  },
+  {
+    id: "finance",
+    name: "Finance & Accounting",
+    description: "Financial metrics, valuation, reporting, audit, tax, and German accounting terms.",
+    languages: ["en", "de"],
+    term_count: 130,
+  },
+];
 
 const shortcutActions: ShortcutActionDefinition[] = [
   {
@@ -424,7 +463,7 @@ export function createFixtures(options: PreviewOptions) {
   };
   const history = options.empty ? [] : demoHistory;
   const writing = options.empty || options.fresh
-    ? { ...demoWriting, custom_words: [], replacements: [], snippets: [] }
+    ? { ...demoWriting, custom_words: [], replacements: [], snippets: [], enabled_dictionary_packs: [] }
     : demoWriting;
   if (options.fresh || options.sharingOff) sharing.enabled = false;
   const responses: Record<string, unknown> = {
@@ -501,6 +540,7 @@ export function createFixtures(options: PreviewOptions) {
     get_transcription_count: history.length,
     get_writing_settings: writing,
     update_writing_settings: null,
+    list_dictionary_packs: demoDictionaryPacks,
     list_dictionary_suggestions: options.empty
       ? []
       : [{ id: "preview-1", heard: "cloud code", word: "Claude Code", status: "pending" }],

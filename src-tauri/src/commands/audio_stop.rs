@@ -402,6 +402,7 @@ fn build_desktop_transcription_request(
         timeout: TimeoutPolicy::Interactive,
         cancellation,
         initial_prompt,
+        parakeet_custom_vocabulary: None,
         audio_ctx: None,
         speed_mode_override: None,
         queue_wait: QueueWait::Take(generation),
