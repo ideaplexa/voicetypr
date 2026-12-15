@@ -64,8 +64,31 @@ pub struct TextReplacementRule {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TermScope {
+    #[default]
+    Global,
+    App {
+        app_name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TermSource {
+    #[default]
+    Manual,
+    Learned,
+    Imported,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CustomWord {
+    #[serde(default)]
+    pub scope: TermScope,
+    #[serde(default)]
+    pub source: TermSource,
     pub phrase: String,
     #[serde(default)]
     pub spoken_form: Option<String>,
@@ -102,6 +125,9 @@ pub struct AppFormattingRule {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WritingSettings {
+    /// Local runtime inputs only. Never accepted from IPC or persisted.
+    #[serde(skip)]
+    pub(crate) vocabulary: super::vocabulary_scope::Snapshot,
     #[serde(default)]
     pub replacements: Vec<TextReplacementRule>,
     #[serde(default)]
@@ -236,6 +262,8 @@ pub struct AiExecutionMetadata {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WritingResult {
+    #[serde(skip)]
+    pub(crate) usage_hits: Vec<String>,
     pub raw_text: String,
     pub final_text: String,
     pub output_language: String,
@@ -259,6 +287,7 @@ pub struct WritingResult {
 
 pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
     WritingSettings {
+        vocabulary: settings.vocabulary,
         replacements: settings
             .replacements
             .into_iter()
@@ -296,7 +325,21 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                     let trimmed = value.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 });
+                let scope = match word.scope {
+                    TermScope::Global => TermScope::Global,
+                    TermScope::App { app_name } => {
+                        let name = app_name.trim();
+                        if name.is_empty() || name.chars().any(char::is_control) {
+                            return None;
+                        }
+                        TermScope::App {
+                            app_name: name.to_owned(),
+                        }
+                    }
+                };
                 Some(CustomWord {
+                    scope,
+                    source: word.source,
                     phrase: phrase.to_string(),
                     spoken_form,
                     language: normalize_language_scope(word.language.as_deref()),
@@ -729,6 +772,8 @@ mod tests {
             ],
             custom_words: vec![
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: " OpenAI ".to_string(),
                     spoken_form: Some(" open ai ".to_string()),
                     language: Some("en".to_string()),

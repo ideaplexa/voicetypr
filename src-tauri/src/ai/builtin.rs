@@ -379,7 +379,7 @@ fn device_hash() -> Result<&'static str, String> {
 }
 
 fn guard_known_terms<R: tauri::Runtime>(app: &AppHandle<R>, language: Option<&str>) -> String {
-    crate::writing::load_writing_settings(app)
+    crate::writing::vocabulary_scope::load(app, None)
         .map(|settings| crate::writing::effective_vocabulary_terms(&settings, language).join(", "))
         .unwrap_or_default()
 }
@@ -390,6 +390,7 @@ pub(crate) async fn polish(
     preset: EnhancementPreset,
     transcript_language: Option<&str>,
     spoken_punctuation: bool,
+    known_terms: &str,
 ) -> Result<AiPolishResult, AiPolishAttemptError> {
     let fail = |error| AiPolishAttemptError {
         error,
@@ -442,7 +443,7 @@ pub(crate) async fn polish(
             text,
             &output,
             false,
-            &guard_known_terms(app, transcript_language),
+            known_terms,
             crate::ai::output_guard::Author::BuiltIn,
         )
         .map(|()| (output, data.model))
@@ -739,6 +740,8 @@ mod tests {
             app.handle(),
             &crate::writing::WritingSettings {
                 custom_words: vec![crate::writing::CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "PersonalTerm".into(),
                     spoken_form: None,
                     language: None,

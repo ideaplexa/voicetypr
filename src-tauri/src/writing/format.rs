@@ -2431,6 +2431,8 @@ mod tests {
                 },
             ],
             custom_words: vec![CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "pnpm".into(),
                 spoken_form: None,
                 language: None,
@@ -2446,6 +2448,8 @@ mod tests {
         use crate::writing::CustomWord;
         let settings = WritingSettings {
             custom_words: vec![CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "PersonalTerm".into(),
                 spoken_form: None,
                 language: None,

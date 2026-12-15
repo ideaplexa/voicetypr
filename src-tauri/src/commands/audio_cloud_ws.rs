@@ -273,7 +273,7 @@ pub(super) fn factory(
                 );
             }
         };
-        let settings = crate::writing::load_writing_settings(&app).ok();
+        let settings = crate::writing::vocabulary_scope::load(&app, Some(generation)).ok();
         let api_key = api_key.clone();
         let language = language.clone();
         // Recheck the captured take and the live route after reading writing settings.

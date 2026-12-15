@@ -228,6 +228,7 @@ fn fix_round_fixture_rejects_private_fallback_metadata() {
     )
     .unwrap();
     let args = super::polish_eval::EvalArgs {
+        app: None,
         golden: repo.join("perf-corpus/polish/golden.jsonl"),
         fixture: Some(fixture),
         out: dir.path().join("out"),

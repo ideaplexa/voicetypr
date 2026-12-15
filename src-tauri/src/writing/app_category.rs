@@ -207,7 +207,7 @@ fn classify_name(name: &str) -> Option<AppCategory> {
 /// Windows `\` separators. Done manually (not via [`std::path::Path`]) so the
 /// stem resolves correctly regardless of the host platform — e.g. a Windows
 /// path captured on a machine classified on macOS.
-fn process_stem_lower(process_path: &str) -> Option<String> {
+pub(super) fn process_stem_lower(process_path: &str) -> Option<String> {
     let file_name = process_path.rsplit(['/', '\\']).next()?;
     let stem = file_name
         .rsplit_once('.')

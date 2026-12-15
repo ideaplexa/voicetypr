@@ -1,5 +1,6 @@
 mod return_probe;
 mod stop_bench;
+mod vocabulary;
 
 use std::env;
 use std::error::Error;
@@ -51,6 +52,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum CliCommand {
+    #[command(subcommand)]
+    Vocabulary(vocabulary::Vocabulary),
     /// Verify clipboard delivery without opening the desktop app.
     Clipboard(crate::writing::clipboard_transaction::cli::ClipboardArgs),
     /// Diagnose shortcuts without opening a GUI or capturing input.
@@ -102,6 +105,7 @@ impl CliCommand {
     /// as a parseable error object too.
     fn wants_json(&self) -> bool {
         match self {
+            CliCommand::Vocabulary(vocabulary::Vocabulary::Rank { json, .. }) => *json,
             CliCommand::Clipboard(a) => a.wants_json(),
             CliCommand::Hotkey(a) => a.wants_json(),
             CliCommand::Vad(a) => a.wants_json(),
@@ -200,11 +204,14 @@ async fn load_cli_writing_context(
     apply_writing: bool,
     no_polish: bool,
     packs: &[String],
+    app_name: Option<String>,
 ) -> Result<Option<CliWritingContext>, Box<dyn Error>> {
-    if !cli_writing_flags_active(apply_writing, packs) {
+    if !cli_writing_flags_active(apply_writing, packs) && app_name.is_none() {
         return Ok(None);
     }
-    let base = crate::writing::load_writing_settings(app).map_err(std::io::Error::other)?;
+    let mut base =
+        crate::writing::vocabulary_scope::load(app, None).map_err(std::io::Error::other)?;
+    base.vocabulary.context.app_name = app_name;
     Ok(Some(CliWritingContext {
         settings: merge_cli_writing_settings(&base, packs),
         apply_writing,
@@ -273,6 +280,9 @@ struct TranscribeArgs {
     /// Enable an industry dictionary pack for this run, for example legal-de or software-dev. Repeat --pack for multiple packs; unknown IDs fail with the valid list.
     #[arg(long = "pack", value_name = "ID", value_parser = parse_cli_dictionary_pack_id)]
     pack: Vec<String>,
+    /// Use vocabulary for this app locally. Writing still requires --apply-writing.
+    #[arg(long, conflicts_with = "server")]
+    app: Option<String>,
     /// Emit a JSON result (text, words, metadata); default prints just the transcript text.
     #[arg(long)]
     json: bool,
@@ -309,6 +319,9 @@ struct RecordArgs {
     /// Enable an industry dictionary pack for this run, for example legal-de or software-dev. Repeat --pack for multiple packs; unknown IDs fail with the valid list.
     #[arg(long = "pack", value_name = "ID", value_parser = parse_cli_dictionary_pack_id)]
     pack: Vec<String>,
+    /// Use vocabulary for this app locally. Writing still requires --apply-writing.
+    #[arg(long, conflicts_with = "server")]
+    app: Option<String>,
     /// Emit a JSON result (text, words, metadata, stop_reason); default prints just the transcript text.
     #[arg(long)]
     json: bool,
@@ -350,6 +363,7 @@ pub fn maybe_run_from_env_with_context(
         && !matches!(
             first_arg,
             "status"
+                | "vocabulary"
                 | "dictate"
                 | "hotkey"
                 | "models"
@@ -498,6 +512,9 @@ pub fn maybe_run_from_env_with_context(
     let result = tauri::async_runtime::block_on(async move {
         let app = build_cli_app(context).await?;
         let app_handle = app.handle().clone();
+        if let CliCommand::Vocabulary(args) = command {
+            return args.run(&app_handle);
+        }
         crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
         warm_ai_key_cache(&app_handle).await?;
         let license_check = if measurement {
@@ -512,6 +529,7 @@ pub fn maybe_run_from_env_with_context(
                 cli_transcription_gate(&command, check)?;
             }
             match command {
+                CliCommand::Vocabulary(_) => unreachable!(),
                 CliCommand::Hotkey(_) => {
                     unreachable!("headless hotkey route returned before setup")
                 }
@@ -785,8 +803,14 @@ async fn run_transcribe(
         }
     };
 
-    let writing =
-        load_cli_writing_context(app, args.apply_writing, args.no_polish, &args.pack).await?;
+    let writing = load_cli_writing_context(
+        app,
+        args.apply_writing,
+        args.no_polish,
+        &args.pack,
+        args.app.clone(),
+    )
+    .await?;
 
     if let Some(threads) = args.onnx_threads {
         crate::parakeet::onnx::threads::set_cli_override(threads.into());
@@ -996,8 +1020,14 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
             "`record` currently supports only stop-on-silence. Re-run with --until-silence.".into(),
         );
     }
-    let writing =
-        load_cli_writing_context(app, args.apply_writing, args.no_polish, &args.pack).await?;
+    let writing = load_cli_writing_context(
+        app,
+        args.apply_writing,
+        args.no_polish,
+        &args.pack,
+        args.app.clone(),
+    )
+    .await?;
 
     let settings = get_settings(app.clone()).await?;
     let recordings_dir = crate::recording::file_jobs::cli_directory(&app.path().app_data_dir()?)?;
@@ -1487,6 +1517,43 @@ mod tests {
     }
 
     #[test]
+    fn vocabulary_rank_and_explicit_app_are_local_only() {
+        let rank = Cli::try_parse_from([
+            "voicetypr",
+            "vocabulary",
+            "rank",
+            "--app",
+            "Slack",
+            "--language",
+            "en",
+            "--json",
+        ])
+        .unwrap();
+        assert!(rank.command.unwrap().wants_json());
+        let args = transcribe_args(&[
+            "voicetypr",
+            "transcribe",
+            "--file",
+            "test.wav",
+            "--app",
+            "Slack",
+        ]);
+        assert_eq!(args.app.as_deref(), Some("Slack"));
+        assert!(!args.apply_writing);
+        assert!(Cli::try_parse_from([
+            "voicetypr",
+            "transcribe",
+            "--file",
+            "test.wav",
+            "--app",
+            "Slack",
+            "--server",
+            "localhost:8080"
+        ])
+        .is_err());
+    }
+
+    #[test]
     fn cli_parses_writing_flags_and_repeatable_packs() {
         let args = transcribe_args(&[
             "voicetypr",
@@ -1557,12 +1624,16 @@ mod tests {
         let base = WritingSettings {
             custom_words: vec![
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "kubernetes".to_string(),
                     spoken_form: None,
                     language: None,
                     enabled: true,
                 },
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "Voicetypr".to_string(),
                     spoken_form: None,
                     language: None,
@@ -1587,8 +1658,8 @@ mod tests {
         assert_eq!(merged.custom_words[0].phrase, "kubernetes");
 
         let terms = crate::writing::effective_vocabulary_terms(&merged, Some("en"));
-        assert_eq!(terms[0], "kubernetes");
-        assert_eq!(terms[1], "Voicetypr");
+        assert_eq!(terms[0], "Voicetypr");
+        assert_eq!(terms[1], "kubernetes");
         assert_eq!(
             terms
                 .iter()

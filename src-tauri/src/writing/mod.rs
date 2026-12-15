@@ -16,6 +16,8 @@ mod spoken_punctuation;
 #[cfg(test)]
 mod spoken_punctuation_controls_tests;
 mod vocabulary;
+pub(crate) mod vocabulary_scope;
+pub(crate) mod vocabulary_usage;
 pub(crate) use vocabulary::SPOKEN_FORM;
 mod voice_commands;
 
@@ -31,14 +33,15 @@ pub use pipeline::{
 pub use settings::{
     load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
     AiExecutionMetadata, AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord,
-    Snippet, TextReplacementRule, WritingError, WritingOperationKind, WritingProfile,
-    WritingResult, WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
+    Snippet, TermScope, TermSource, TextReplacementRule, WritingError, WritingOperationKind,
+    WritingProfile, WritingResult, WritingSettings, WritingStageTimings, WritingWarning,
+    DEFAULT_AGENT_NOTE,
 };
-pub(crate) use vocabulary::effective_vocabulary_terms;
+pub(crate) use vocabulary::{cloud_prompt, effective_vocabulary_terms};
 #[allow(unused_imports)]
 pub use vocabulary::{
     compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,
-    compile_soniox_context, compile_whisper_initial_prompt_for_settings, load_parakeet_vocabulary,
+    compile_soniox_context, compile_whisper_initial_prompt_for_settings,
     parakeet_vocabulary_for_model, parakeet_vocabulary_for_request, strip_whisper_style_hint,
     with_whisper_style_hint, ProviderContextCapabilities, ProviderContextTarget, SonioxContext,
     SonioxContextField, WHISPER_STYLE_HINT,

@@ -259,7 +259,7 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
     ) else {
         return;
     };
-    let Ok(writing) = crate::writing::load_writing_settings(&app) else {
+    let Ok(writing) = crate::writing::vocabulary_scope::load(&app, Some(generation)) else {
         return;
     };
     let transcript_language = if settings.transcription_task

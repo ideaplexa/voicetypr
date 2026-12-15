@@ -661,6 +661,11 @@ async fn run_configured_polish(
             request.config.preset,
             request.transcript_language.as_deref(),
             request.settings.spoken_punctuation,
+            &super::effective_vocabulary_terms(
+                request.settings,
+                request.transcript_language.as_deref(),
+            )
+            .join(", "),
         )
         .await
     } else {
@@ -876,7 +881,8 @@ async fn process_transcription_with_options(
 ) -> Result<WritingResult, WritingError> {
     let settings = match overrides.and_then(|overrides| overrides.settings.clone()) {
         Some(settings) => sanitize_writing_settings(settings),
-        None => load_writing_settings(&app).map_err(WritingError::Config)?,
+        None => super::vocabulary_scope::load(&app, take.map(|t| t.generation()))
+            .map_err(WritingError::Config)?,
     };
     let mut inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     apply_pipeline_overrides(&mut inputs, overrides);
@@ -1181,7 +1187,17 @@ async fn process_transcription_with_options(
         ai_outcome,
     );
 
+    let usage_hits =
+        if desktop_dictation && !crate::recording::headless::is(generation) && !ai_polish_failed {
+            super::vocabulary_usage::hits(
+                &super::vocabulary_scope::resolve(&settings, transcript_language.as_deref()),
+                &final_text,
+            )
+        } else {
+            vec![]
+        };
     Ok(WritingResult {
+        usage_hits,
         raw_text: transcription.raw_text.clone(),
         polish_enabled: ai_enabled,
         ai_applied,

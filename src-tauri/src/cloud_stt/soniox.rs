@@ -497,23 +497,6 @@ async fn delete_file_best_effort(client: &reqwest::Client, key: &str, file_id: &
     }
 }
 
-/// Writing-settings context for transcription hints; failures degrade to no
-/// context rather than failing the dictation.
-fn load_soniox_context(
-    app: &AppHandle,
-    language: Option<&str>,
-) -> Option<crate::writing::SonioxContext> {
-    match crate::writing::load_writing_settings(app) {
-        Ok(settings) => crate::writing::compile_soniox_context(&settings, language),
-        Err(err) => {
-            log::warn!(
-                "Failed to load writing settings for Soniox context; continuing without context: {err}"
-            );
-            None
-        }
-    }
-}
-
 // ---- Stored-record management (plan 060) ----
 //
 // Soniox retains every uploaded file AND every transcription record against
@@ -1309,6 +1292,7 @@ pub(super) async fn transcribe_typed(
     model: &str,
     wav_path: &Path,
     language: Option<&str>,
+    vocabulary: &crate::writing::WritingSettings,
 ) -> Result<String, common::SttError> {
     use tokio::fs;
     let generation = crate::commands::audio::current_recording_generation();
@@ -1317,7 +1301,7 @@ pub(super) async fn transcribe_typed(
         .await
         .map_err(|_| common::SttError::BadResponse)?;
     let client = common::http_client();
-    let soniox_context = load_soniox_context(app, language);
+    let soniox_context = crate::writing::compile_soniox_context(vocabulary, language);
 
     let result = transcribe_typed_with_autoheal(
         &client,
@@ -1669,7 +1653,10 @@ pub(super) async fn transcribe_typed_diarized(
         .await
         .map_err(|_| common::SttError::BadResponse)?;
     let client = common::http_client();
-    let soniox_context = load_soniox_context(app, language);
+    let soniox_context = crate::writing::compile_soniox_context(
+        &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
+        language,
+    );
 
     let result = transcribe_diarized_with_autoheal(
         &client,

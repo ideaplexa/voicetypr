@@ -1697,7 +1697,7 @@ pub fn compile_remote_request_context(
     app: &tauri::AppHandle,
     transcript_language: Option<&str>,
 ) -> Option<String> {
-    let settings = crate::writing::load_writing_settings(app).ok()?;
+    let settings = crate::writing::vocabulary_scope::load(app, None).ok()?;
     crate::writing::compile_context_for_target(
         &settings,
         transcript_language,
@@ -4242,6 +4242,7 @@ async fn stop_take_with_action(
                     let mut saved_copy = saved_copy;
                     let formatting_started = Instant::now();
 
+                    let mut usage_hits = Vec::new();
                     // 1. Process the transcription and enhancement
                     let (final_text, mut writing_metadata, should_deliver, writing_succeeded) =
                         match super::ai_lifecycle::recording_polish(
@@ -4332,6 +4333,7 @@ async fn stop_take_with_action(
                                     &transcription_for_process,
                                     &writing_result,
                                 );
+                                usage_hits = writing_result.usage_hits;
                                 debug_assert_eq!(plan.save_history_entries, 1);
                                 (
                                     plan.final_text,
@@ -4566,6 +4568,10 @@ async fn stop_take_with_action(
                         return;
                     }
 
+                    if delivered && writing_succeeded && !usage_hits.is_empty() {
+                        let handle = app_for_process.clone();
+                        tauri::async_runtime::spawn_blocking(move || crate::writing::vocabulary_usage::record(&handle, usage_hits));
+                    }
                     super::ai_lifecycle::delivered_if_successful(&app_for_process, task_generation, delivery_journey.succeeded);
                     // 5. Save to history inside the take, before Idle, so the next
                     // take cannot make a delivered dictation's save stale.

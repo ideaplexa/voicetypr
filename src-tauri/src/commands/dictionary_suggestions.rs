@@ -22,6 +22,8 @@ pub enum SuggestionStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictionarySuggestion {
+    #[serde(default)]
+    pub scope: crate::writing::TermScope,
     pub id: String,
     pub heard: String,
     pub word: String,
@@ -32,17 +34,31 @@ fn same(left: &str, right: &str) -> bool {
     left.to_lowercase() == right.to_lowercase()
 }
 
-fn already_in_dictionary(settings: &WritingSettings, found: &CorrectedWord) -> bool {
+fn already_in_dictionary(
+    settings: &WritingSettings,
+    found: &CorrectedWord,
+    scope: &crate::writing::TermScope,
+) -> bool {
     settings.custom_words.iter().any(|entry| {
-        entry.phrase == found.word
+        same_scope(&entry.scope, scope)
+            && entry.phrase == found.word
             && entry
                 .spoken_form
                 .as_deref()
                 .is_some_and(|spoken| same(spoken, &found.heard))
-    }) || settings
-        .replacements
-        .iter()
-        .any(|rule| same(&rule.from, &found.heard) && rule.to == found.word)
+    }) || (*scope == crate::writing::TermScope::Global
+        && settings
+            .replacements
+            .iter()
+            .any(|rule| same(&rule.from, &found.heard) && rule.to == found.word))
+}
+
+fn same_scope(a: &crate::writing::TermScope, b: &crate::writing::TermScope) -> bool {
+    use crate::writing::TermScope::*;
+    match (a, b) {
+        (App { app_name: a }, App { app_name: b }) => same(a, b),
+        _ => a == b,
+    }
 }
 
 /// Adds the corrections from one edit to the stored suggestions and returns the
@@ -51,16 +67,16 @@ fn offer(
     stored: &mut Vec<DictionarySuggestion>,
     found: Vec<CorrectedWord>,
     settings: &WritingSettings,
+    scope: &crate::writing::TermScope,
 ) -> Vec<DictionarySuggestion> {
     let mut offered = Vec::new();
     for found in found {
-        if already_in_dictionary(settings, &found) {
+        if already_in_dictionary(settings, &found, scope) {
             continue;
         }
-        let suggestion = match stored
-            .iter_mut()
-            .find(|s| same(&s.heard, &found.heard) && s.word == found.word)
-        {
+        let suggestion = match stored.iter_mut().find(|s| {
+            same_scope(&s.scope, scope) && same(&s.heard, &found.heard) && s.word == found.word
+        }) {
             Some(existing) if existing.status == SuggestionStatus::Dismissed => continue,
             Some(existing) => {
                 // Accepted earlier, but the user has since removed it from the Dictionary.
@@ -69,6 +85,7 @@ fn offer(
             }
             None => {
                 let suggestion = DictionarySuggestion {
+                    scope: scope.clone(),
                     id: uuid::Uuid::new_v4().to_string(),
                     heard: found.heard,
                     word: found.word,
@@ -149,11 +166,12 @@ fn heard_corrections(before: &str, raw: Option<&str>, edited: &str) -> Vec<Corre
 fn offer_from_edit<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     found: Vec<CorrectedWord>,
+    scope: crate::writing::TermScope,
 ) -> Result<Vec<DictionarySuggestion>, String> {
     let settings = crate::writing::load_writing_settings(app)?;
     let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut stored = load(app)?;
-    let offered = offer(&mut stored, found, &settings);
+    let offered = offer(&mut stored, found, &settings, &scope);
     save(app, &stored)?;
     Ok(offered)
 }
@@ -196,6 +214,15 @@ fn edit_history_entry<R: tauri::Runtime>(
         .and_then(|writing| writing.get("original_text"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
+    let scope = entry
+        .pointer("/writing/context_hint/app_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "Other")
+        .map(|name| crate::writing::TermScope::App {
+            app_name: name.to_owned(),
+        })
+        .unwrap_or_default();
     entry["text"] = edited.into();
     store.set(id, entry);
     store.save().map_err(|_| "Could not save history")?;
@@ -204,7 +231,7 @@ fn edit_history_entry<R: tauri::Runtime>(
     if found.is_empty() {
         return Ok((true, Vec::new()));
     }
-    match offer_from_edit(app, found) {
+    match offer_from_edit(app, found, scope) {
         Ok(offered) => Ok((true, offered)),
         Err(_) => {
             log::warn!("Could not store dictionary suggestions after a history edit");
@@ -300,6 +327,7 @@ mod tests {
             &dir,
             serde_json::json!({
                 "text": "ask Jamini to review it",
+                "writing": {"context_hint": {"app_name":"Slack"}},
                 "model": "parakeet-tdt-0.6b-v2",
                 "status": "completed",
             }),
@@ -311,6 +339,12 @@ mod tests {
         )
         .unwrap();
         assert!(changed);
+        assert_eq!(
+            offered[0].scope,
+            crate::writing::TermScope::App {
+                app_name: "Slack".into()
+            }
+        );
         assert_eq!(history_text(&app), "ask Gemini to review it");
         assert_eq!(offered.len(), 1);
         assert_eq!(
@@ -417,16 +451,32 @@ mod tests {
     fn a_correction_is_offered_once_and_stays_dismissed() {
         let settings = WritingSettings::default();
         let mut stored = Vec::new();
-        let first = offer(&mut stored, found("voice typer", "Voicetypr"), &settings);
+        let first = offer(
+            &mut stored,
+            found("voice typer", "Voicetypr"),
+            &settings,
+            &Default::default(),
+        );
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].status, SuggestionStatus::Pending);
 
-        let again = offer(&mut stored, found("Voice typer", "Voicetypr"), &settings);
+        let again = offer(
+            &mut stored,
+            found("Voice typer", "Voicetypr"),
+            &settings,
+            &Default::default(),
+        );
         assert_eq!(again, first);
         assert_eq!(stored.len(), 1);
 
         stored[0].status = SuggestionStatus::Dismissed;
-        assert!(offer(&mut stored, found("voice typer", "Voicetypr"), &settings).is_empty());
+        assert!(offer(
+            &mut stored,
+            found("voice typer", "Voicetypr"),
+            &settings,
+            &Default::default()
+        )
+        .is_empty());
         assert_eq!(stored[0].status, SuggestionStatus::Dismissed);
     }
 
@@ -434,6 +484,8 @@ mod tests {
     fn a_word_already_in_the_dictionary_is_not_offered_until_it_is_removed() {
         let mut settings = WritingSettings {
             custom_words: vec![CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "Voicetypr".into(),
                 spoken_form: Some("voice typer".into()),
                 language: None,
@@ -442,15 +494,27 @@ mod tests {
             ..Default::default()
         };
         let mut stored = vec![DictionarySuggestion {
+            scope: Default::default(),
             id: "one".into(),
             heard: "voice typer".into(),
             word: "Voicetypr".into(),
             status: SuggestionStatus::Accepted,
         }];
-        assert!(offer(&mut stored, found("voice typer", "Voicetypr"), &settings).is_empty());
+        assert!(offer(
+            &mut stored,
+            found("voice typer", "Voicetypr"),
+            &settings,
+            &Default::default()
+        )
+        .is_empty());
 
         settings.custom_words.clear();
-        let offered = offer(&mut stored, found("voice typer", "Voicetypr"), &settings);
+        let offered = offer(
+            &mut stored,
+            found("voice typer", "Voicetypr"),
+            &settings,
+            &Default::default(),
+        );
         assert_eq!(offered.len(), 1);
         assert_eq!(offered[0].id, "one");
         assert_eq!(stored[0].status, SuggestionStatus::Pending);
@@ -460,18 +524,25 @@ mod tests {
     fn old_settled_suggestions_make_room_before_waiting_ones() {
         let settings = WritingSettings::default();
         let mut stored = vec![DictionarySuggestion {
+            scope: Default::default(),
             id: "waiting".into(),
             heard: "first heard".into(),
             word: "FirstWord".into(),
             status: SuggestionStatus::Pending,
         }];
         stored.extend((0..MAX_STORED - 1).map(|n| DictionarySuggestion {
+            scope: Default::default(),
             id: n.to_string(),
             heard: format!("heard {n}"),
             word: format!("Word{n}"),
             status: SuggestionStatus::Dismissed,
         }));
-        offer(&mut stored, found("voice typer", "Voicetypr"), &settings);
+        offer(
+            &mut stored,
+            found("voice typer", "Voicetypr"),
+            &settings,
+            &Default::default(),
+        );
         assert_eq!(stored.len(), MAX_STORED);
         assert_eq!(stored[0].id, "waiting");
         assert_eq!(stored.last().unwrap().word, "Voicetypr");

@@ -397,7 +397,7 @@ fn build_desktop_transcription_request(
     })?;
     let spoken_language = job.spoken_language.clone();
     let initial_prompt = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
-        compile_whisper_initial_prompt(app, spoken_language.as_deref())
+        crate::writing::vocabulary_scope::whisper(app, generation, spoken_language.as_deref())
     } else {
         None
     };

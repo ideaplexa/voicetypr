@@ -586,6 +586,7 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "raw transcript".to_string(),
         final_text: "final transcript".to_string(),
         output_language: "en".to_string(),
@@ -649,6 +650,7 @@ fn build_writing_history_metadata_omits_original_text_when_ai_not_applied() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "raw transcript".to_string(),
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
@@ -681,6 +683,7 @@ fn build_writing_history_metadata_omits_original_text_when_raw_equals_final() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "same text".to_string(),
         final_text: "same text".to_string(),
         output_language: "en".to_string(),
@@ -720,6 +723,7 @@ fn desktop_ai_polish_failure_delivers_saves_once_and_emits_failure() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "raw transcript".to_string(),
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
@@ -1195,6 +1199,7 @@ fn minimal_transcription_result() -> crate::transcription::TranscriptionResult {
 
 fn minimal_writing_result_with_hint() -> crate::writing::WritingResult {
     crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "hello world".into(),
         final_text: "hello world".into(),
         output_language: "en".into(),

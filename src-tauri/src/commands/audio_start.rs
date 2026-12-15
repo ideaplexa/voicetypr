@@ -212,7 +212,11 @@ pub(super) fn construct(
                             setup.generation,
                             setup.path,
                             |spoken| {
-                                crate::commands::audio::compile_whisper_initial_prompt(app, spoken)
+                                crate::writing::vocabulary_scope::whisper(
+                                    app,
+                                    setup.generation,
+                                    spoken,
+                                )
                             },
                         )
                     })

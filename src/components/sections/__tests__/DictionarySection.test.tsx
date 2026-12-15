@@ -386,3 +386,25 @@ describe("Dictionary regression cases", () => {
     expect(screen.getByRole("combobox", { name: "Style for Slack" })).not.toHaveTextContent("PersonalDictation");
   });
 });
+
+it("saves a named scope, filters by it and resets usage separately", async () => {
+  const user = userEvent.setup();
+  await ready();
+  await user.click(screen.getByRole("button", { name: "Add word" }));
+  await user.type(screen.getByLabelText("Canonical"), "JEV");
+  await user.selectOptions(screen.getByLabelText("Scope"), "app");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.type(screen.getByLabelText("App name"), " Slack ");
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "get_vocabulary_usage" ? [{ hit_count: 7, last_used_at: 123 }] : undefined,
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("7 hits")).toBeInTheDocument();
+  expect(useWritingSettings.getState().settings.custom_words[0]?.scope).toEqual({ kind: "app", app_name: "Slack" });
+  await user.selectOptions(screen.getByLabelText("Filter by scope"), "global");
+  expect(screen.queryByText("JEV")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Filter by scope"), "app:slack");
+  expect(screen.getByText("JEV")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Reset usage" }));
+  expect(invoke).toHaveBeenCalledWith("reset_vocabulary_usage");
+});

@@ -330,6 +330,7 @@ async fn route_engine(
                 model_name,
                 request.spoken_language.as_deref(),
                 request.parakeet_custom_vocabulary.as_deref(),
+                generation,
             );
 
             let transcribe = manager.transcribe_with_custom_vocabulary(
@@ -436,9 +437,12 @@ async fn route_engine(
                     return Err(cancelled(source));
                 }
             }
+            let vocabulary = request.context.local_vocabulary.as_deref().cloned().unwrap_or_else(||
+                crate::writing::vocabulary_scope::load(app, take_generation(request)).unwrap_or_default()
+            );
             let attempt = execute_cloud_attempt(*provider, model_name,
                 || provider.selected_model(app).id,
-                |model| provider.transcribe_typed(app, &key, model, input_path, language),
+                |model| provider.transcribe_typed(app, &key, model, input_path, language, &vocabulary),
             );
             let sent = Instant::now();
             let outcome = if matches!(request.queue_wait, QueueWait::Take(_) | QueueWait::FileDialog) {

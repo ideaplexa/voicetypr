@@ -19,6 +19,8 @@ type EvalResult<T> = Result<T, Box<dyn Error>>;
 
 #[derive(Args, Debug)]
 pub struct EvalArgs {
+    #[arg(long)]
+    pub app: Option<String>,
     #[arg(long, default_value = "perf-corpus/polish/golden.jsonl")]
     pub golden: PathBuf,
     #[arg(long, value_delimiter = ',')]
@@ -465,8 +467,9 @@ pub(crate) async fn run_live(app: &tauri::AppHandle, args: EvalArgs) -> EvalResu
     } else {
         None
     };
-    let settings =
-        crate::writing::load_writing_settings(app).map_err(|_| "Cannot read writing settings")?;
+    let mut settings = crate::writing::vocabulary_scope::load(app, None)
+        .map_err(|_| "Cannot read writing settings")?;
+    settings.vocabulary.context.app_name.clone_from(&args.app);
     let mut record = args
         .record
         .as_ref()
@@ -567,6 +570,7 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let out = tempfile::tempdir().unwrap();
         let args = EvalArgs {
+            app: None,
             golden: repo.join("perf-corpus/polish/golden.jsonl"),
             fixture: Some(repo.join("perf-corpus/polish/fixtures/sample.jsonl")),
             provider: vec![],
@@ -666,6 +670,7 @@ mod tests {
             "{\"id\":\"already_clean-01\",\"output\":\"The draft is ready for review.\",\"provider\":\"test\",\"model\":\"second\"}\n"
         )).unwrap();
         let args = EvalArgs {
+            app: None,
             golden: repo.join("perf-corpus/polish/golden.jsonl"),
             fixture: Some(fixture),
             provider: vec![],

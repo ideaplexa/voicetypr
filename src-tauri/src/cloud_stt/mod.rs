@@ -316,24 +316,30 @@ impl CloudProvider {
         model: &str,
         audio_path: &Path,
         language: Option<&str>,
+        vocabulary: &crate::writing::WritingSettings,
     ) -> Result<CloudTranscript, common::SttError> {
         match self {
             Self::Soniox => {
                 let model = self.resolve_model_id(Some(model));
                 let result =
-                    soniox::transcribe_typed(app, api_key, model, audio_path, language).await;
+                    soniox::transcribe_typed(app, api_key, model, audio_path, language, vocabulary)
+                        .await;
                 if result.is_ok() {
                     log::debug!("provider=Soniox transport=rest model={model} finished=true");
                 }
                 result.map(CloudTranscript::from)
             }
             Self::Openai => {
-                openai::transcribe_typed(app, api_key, model, audio_path, language).await
+                openai::transcribe_typed(api_key, model, audio_path, language, vocabulary).await
             }
-            Self::Groq => groq::transcribe_typed(app, api_key, model, audio_path, language).await,
-            Self::Deepgram => deepgram::transcribe_typed(app, api_key, model, audio_path, language)
-                .await
-                .map(CloudTranscript::from),
+            Self::Groq => {
+                groq::transcribe_typed(api_key, model, audio_path, language, vocabulary).await
+            }
+            Self::Deepgram => {
+                deepgram::transcribe_typed(app, api_key, model, audio_path, language, vocabulary)
+                    .await
+                    .map(CloudTranscript::from)
+            }
             Self::Cohere => cohere::transcribe_typed(app, api_key, model, audio_path, language)
                 .await
                 .map(CloudTranscript::from),
@@ -375,8 +381,15 @@ impl CloudProvider {
                 soniox::transcribe_typed_diarized(app, api_key, model, audio_path, language).await
             }
             _ => {
-                self.transcribe_typed(app, api_key, model, audio_path, language)
-                    .await
+                self.transcribe_typed(
+                    app,
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
+                )
+                .await
             }
         }
     }
