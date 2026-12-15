@@ -222,7 +222,7 @@ fn resolve_pipeline_config_with_destination(
     };
     let category_hint =
         super::browser_site::resolve_polish_category(has_matching_rule, active_app, browser);
-    let site_pending = !has_matching_rule && browser.is_browser && browser.site_pending;
+    let site_pending = !has_matching_rule && browser.site_pending;
     let app_preset = matched_rule.filter(|preset| ai_effective || !preset.requires_ai_formatting());
     let mut preset = app_preset.unwrap_or(global_preset);
 

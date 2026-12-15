@@ -43,12 +43,12 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
     if crate::recording::headless::is(generation) {
         return;
     }
-    // This local NSWorkspace property is not AX IPC. The expensive hint lookup
-    // runs below, after the island has already been scheduled.
+    // This local NSWorkspace/CGWindowList query is not AX IPC. The expensive hint
+    // lookup runs below, after the island has already been scheduled.
     #[cfg(target_os = "macos")]
-    let pid = match at_start(frontmost_pid) {
+    let pinned_mac = match at_start(frontmost_pid_and_window) {
         AtStart::Read(None) => return,
-        pid => pid,
+        pinned => pinned,
     };
     #[cfg(target_os = "windows")]
     let win_target = match at_start(super::browser_site::foreground_window_and_pid) {
@@ -68,6 +68,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         .state::<crate::state::AppState>()
         .trigger_engine
         .secure_input_state();
+    let key_downs_at_press = keytrigger::text_key_downs();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
@@ -81,50 +82,58 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let enter_rules = crate::insertion::send::rules_now(&app);
         let note_at_start = crate::insertion::agent_note::at_start(&app);
         #[cfg(target_os = "macos")]
-        let (hint, site_target) = {
-            let Some((pid, hint, bundle_id)) = resolve(pid, frontmost_pid)
-                .flatten()
-                .and_then(|pid| hint_and_bundle_for_process(pid).map(|(h, b)| (pid, h, b)))
+        let (hint, is_browser, site_target) = {
+            let Some((pid, window_id, hint, bundle_id)) =
+                resolve(pinned_mac, frontmost_pid_and_window)
+                    .flatten()
+                    .and_then(|(pid, window_id)| {
+                        hint_and_bundle_for_process(pid).map(|(h, b)| (pid, window_id, h, b))
+                    })
             else {
                 return;
             };
+            let is_browser = bundle_id
+                .as_deref()
+                .is_some_and(super::browser_site::is_macos_browser_bundle);
             let target = bundle_id
                 .filter(|bundle| super::browser_site::is_macos_browser_bundle(bundle))
-                .map(|bundle_id| super::browser_site::SiteTarget { pid, bundle_id });
-            (hint, target)
+                .zip(window_id)
+                .map(|(bundle_id, window_id)| super::browser_site::SiteTarget {
+                    pid,
+                    window_id,
+                    bundle_id,
+                });
+            (hint, is_browser, target)
         };
         #[cfg(target_os = "windows")]
-        let (hint, site_target) = {
-            let resolved_target =
-                resolve(win_target, super::browser_site::foreground_window_and_pid).flatten();
-            let Some(hint) = crate::insertion::return_to_field::after_returns(
-                crate::writing::capture_active_app_context,
-            )
-            .flatten() else {
+        let (hint, is_browser, site_target) = {
+            let Some((hwnd, pid)) =
+                resolve(win_target, super::browser_site::foreground_window_and_pid).flatten()
+            else {
                 return;
             };
-            let target = resolved_target
-                .filter(|(_, pid)| {
-                    super::browser_site::is_verified_windows_browser(
-                        *pid,
-                        hint.process_path.as_deref(),
-                    )
-                })
-                .map(|(hwnd, pid)| super::browser_site::SiteTarget { hwnd, pid });
-            (hint, target)
+            let Some((hint, is_browser)) = super::browser_site::hint_for_windows_process(pid)
+            else {
+                return;
+            };
+            let target = is_browser.then_some(super::browser_site::SiteTarget { hwnd, pid });
+            (hint, is_browser, target)
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let (hint, site_target): (_, Option<super::browser_site::SiteTarget>) = {
+        let (hint, is_browser, site_target): (
+            _,
+            bool,
+            Option<super::browser_site::SiteTarget>,
+        ) = {
             let Some(hint) = crate::insertion::return_to_field::after_returns(
                 crate::writing::capture_active_app_context,
             )
             .flatten() else {
                 return;
             };
-            (hint, None)
+            (hint, false, None)
         };
-        let is_browser = site_target.is_some();
-        let should_extract_site = is_browser
+        let should_extract_site = site_target.is_some()
             && !crate::recording::headless::is(generation)
             && crate::writing::polish_enabled(&app).unwrap_or(false)
             && crate::writing::load_writing_settings(&app)
@@ -161,7 +170,13 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
             });
             if should_extract_site {
                 if let Some(target) = site_target {
-                    super::browser_site::spawn_capture(&app, generation, input_at_press, target);
+                    super::browser_site::spawn_capture(
+                        &app,
+                        generation,
+                        input_at_press,
+                        key_downs_at_press,
+                        target,
+                    );
                 }
             }
         }
@@ -230,7 +245,7 @@ fn publish(
 }
 
 #[cfg(target_os = "macos")]
-fn frontmost_pid() -> Option<i32> {
+fn frontmost_pid_and_window() -> Option<(i32, Option<u32>)> {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     objc2::rc::autoreleasepool(|_| {
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
@@ -240,7 +255,7 @@ fn frontmost_pid() -> Option<i32> {
             unsafe { msg_send![&*workspace, frontmostApplication] };
         let app = app?;
         let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
-        (pid > 0).then_some(pid)
+        (pid > 0).then(|| (pid, super::macos::frontmost_window_id_for_pid(pid)))
     })
 }
 

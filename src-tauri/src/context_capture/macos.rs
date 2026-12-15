@@ -42,6 +42,17 @@ unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    #[allow(non_upper_case_globals)]
+    static kCGWindowOwnerPID: Ref;
+    #[allow(non_upper_case_globals)]
+    static kCGWindowLayer: Ref;
+    #[allow(non_upper_case_globals)]
+    static kCGWindowNumber: Ref;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> Ref;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRetain(value: Ref) -> Ref;
@@ -55,6 +66,12 @@ unsafe extern "C" {
     fn CFURLGetTypeID() -> usize;
     fn CFURLCopyAbsoluteURL(url: Ref) -> Ref;
     fn CFURLGetString(url: Ref) -> Ref;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
+    fn CFArrayGetCount(array: Ref) -> isize;
+    fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
+    fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> u8;
 }
 
 struct Owned(Ref);
@@ -519,15 +536,65 @@ fn ax_url_string(budget: &Budget<'_>, element: &Owned, attr: &CStr) -> Option<St
     }
 }
 
+const ON_SCREEN_ONLY: u32 = 1 << 0;
+const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+const CF_SINT32: isize = 3;
+
+fn dict_i32(dict: Ref, key: Ref) -> Option<i32> {
+    // SAFETY: caller verified `dict` is a CFDictionaryRef.
+    let val = unsafe { CFDictionaryGetValue(dict, key) };
+    if val.is_null() || unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut out = 0i32;
+    let ok = unsafe { CFNumberGetValue(val, CF_SINT32, (&mut out as *mut i32).cast()) };
+    (ok != 0).then_some(out)
+}
+
+/// Returns the frontmost normal-layer window ID (`CGWindowNumber`) owned by `pid`
+/// without any AX IPC or window title reads.
+pub(super) fn frontmost_window_id_for_pid(pid: i32) -> Option<u32> {
+    if pid <= 0 {
+        return None;
+    }
+    // SAFETY: CoreGraphics returns an owned CFArray of window info dictionaries.
+    let list = Owned::new(unsafe {
+        CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0)
+    })
+    .ok()?;
+    let count = unsafe { CFArrayGetCount(list.0) };
+    for index in 0..count {
+        let dict = unsafe { CFArrayGetValueAtIndex(list.0, index) };
+        if dict.is_null() || unsafe { CFGetTypeID(dict) != CFDictionaryGetTypeID() } {
+            continue;
+        }
+        let owner = unsafe { dict_i32(dict, kCGWindowOwnerPID) };
+        let layer = unsafe { dict_i32(dict, kCGWindowLayer) };
+        if owner == Some(pid) && layer == Some(0) {
+            let number = unsafe { dict_i32(dict, kCGWindowNumber) }?;
+            if number > 0 {
+                return Some(number as u32);
+            }
+        }
+    }
+    None
+}
+
 /// Extract the active tab's site category from a verified macOS browser without
 /// ever returning, logging, or retaining the raw URL outside this helper.
 pub(super) fn capture_browser_site_category(
     pinned_pid: i32,
+    pinned_window_id: u32,
     pinned_bundle: &str,
+    key_downs_at_press: u64,
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Option<crate::writing::AppCategory> {
-    if pinned_pid <= 0 || !super::browser_site::is_macos_browser_bundle(pinned_bundle) {
+    if pinned_pid <= 0
+        || pinned_window_id == 0
+        || !super::browser_site::is_macos_browser_bundle(pinned_bundle)
+        || keytrigger::text_key_downs() != key_downs_at_press
+    {
         return None;
     }
     let budget = Budget {
@@ -539,6 +606,9 @@ pub(super) fn capture_browser_site_category(
     if front_pid != pinned_pid || front_bundle != pinned_bundle {
         return None;
     }
+    if frontmost_window_id_for_pid(pinned_pid) != Some(pinned_window_id) {
+        return None;
+    }
     // SAFETY: Create returns an owned AX application element for a live pid.
     let app = Owned::new(
         budget
@@ -548,6 +618,7 @@ pub(super) fn capture_browser_site_category(
     .ok()?;
     let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
     let element = budget.attribute(&app, c"AXFocusedUIElement").ok()?;
+    let focused_before = element.retain().ok()?;
     if budget.pid(&element).ok()? != pinned_pid {
         return None;
     }
@@ -570,6 +641,7 @@ pub(super) fn capture_browser_site_category(
 
     let mut outermost_web_area: Option<Owned> = None;
     let mut current = element;
+    let mut reached_outer_boundary = false;
     for depth in 0..MAX_AX_ANCESTOR_DEPTH {
         let is_web_area = if depth == 0 {
             focused_role.is_string(c"AXWebArea").ok()?
@@ -583,11 +655,23 @@ pub(super) fn capture_browser_site_category(
         if is_web_area {
             outermost_web_area = Some(current.retain().ok()?);
         }
+        if current.equals(&window) {
+            reached_outer_boundary = true;
+            break;
+        }
         match budget.attribute(&current, c"AXParent") {
             Ok(parent) if !parent.equals(&current) => current = parent,
-            Ok(_) | Err(Status::Unsupported) => break,
+            Ok(_) | Err(Status::Unsupported) => {
+                reached_outer_boundary = true;
+                break;
+            }
             Err(_) => return None,
         }
+    }
+    // Fail closed if ancestor traversal exhausted its depth cap before reaching
+    // the window/root boundary so an inner iframe can never masquerade as the tab.
+    if !reached_outer_boundary {
+        return None;
     }
 
     let url = outermost_web_area
@@ -600,14 +684,27 @@ pub(super) fn capture_browser_site_category(
         })?;
 
     budget.security().ok()?;
+    if keytrigger::text_key_downs() != key_downs_at_press {
+        return None;
+    }
     let (now_pid, now_bundle) = frontmost_pid_and_bundle(&budget).ok()?;
     if now_pid != pinned_pid || now_bundle != pinned_bundle {
+        return None;
+    }
+    if frontmost_window_id_for_pid(pinned_pid) != Some(pinned_window_id) {
         return None;
     }
     if !budget
         .attribute(&app, c"AXFocusedWindow")
         .ok()?
         .equals(&window)
+    {
+        return None;
+    }
+    if !budget
+        .attribute(&app, c"AXFocusedUIElement")
+        .ok()?
+        .equals(&focused_before)
     {
         return None;
     }

@@ -67,6 +67,7 @@ pub(crate) fn is_windows_browser_process_path(process_path: &str) -> bool {
 #[cfg(target_os = "macos")]
 pub(super) struct SiteTarget {
     pub(super) pid: i32,
+    pub(super) window_id: u32,
     pub(super) bundle_id: String,
 }
 
@@ -83,6 +84,7 @@ pub(super) fn spawn_capture(
     app: &AppHandle,
     generation: u64,
     input_at_press: keytrigger::SecureInputState,
+    key_downs_at_press: u64,
     target: SiteTarget,
 ) {
     let Some(worker) = SiteWorker::claim() else {
@@ -99,7 +101,7 @@ pub(super) fn spawn_capture(
             tokio::time::Instant::from_std(deadline),
             tauri::async_runtime::spawn_blocking(move || {
                 let _worker = worker;
-                platform_capture(target, deadline, &capture_cancelled)
+                platform_capture(target, key_downs_at_press, deadline, &capture_cancelled)
             }),
         )
         .await
@@ -107,14 +109,19 @@ pub(super) fn spawn_capture(
         .and_then(Result::ok)
         .flatten();
 
-        if let Some(site_category) = extracted {
+        let field_still_focused =
+            crate::recording::queue::field(generation).is_none_or(|field| field.has_focus());
+        if let Some(site_category) = extracted
+            .filter(|_| field_still_focused && keytrigger::text_key_downs() == key_downs_at_press)
+        {
             let state = app.state::<crate::state::AppState>();
             super::hint::publish_site_category(&state, generation, Some(site_category), || {
-                super::hint::secure_input_since(
-                    input_at_press,
-                    state.trigger_engine.secure_input_state(),
-                    keytrigger::backend::secure_input_enabled(),
-                )
+                keytrigger::text_key_downs() != key_downs_at_press
+                    || super::hint::secure_input_since(
+                        input_at_press,
+                        state.trigger_engine.secure_input_state(),
+                        keytrigger::backend::secure_input_enabled(),
+                    )
             });
         }
         crate::recording::queue::finish_site_capture(generation);
@@ -124,24 +131,40 @@ pub(super) fn spawn_capture(
 #[cfg(target_os = "macos")]
 fn platform_capture(
     target: SiteTarget,
+    key_downs_at_press: u64,
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Option<AppCategory> {
-    super::macos::capture_browser_site_category(target.pid, &target.bundle_id, deadline, cancelled)
+    super::macos::capture_browser_site_category(
+        target.pid,
+        target.window_id,
+        &target.bundle_id,
+        key_downs_at_press,
+        deadline,
+        cancelled,
+    )
 }
 
 #[cfg(target_os = "windows")]
 fn platform_capture(
     target: SiteTarget,
+    key_downs_at_press: u64,
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Option<AppCategory> {
-    windows::capture_browser_site_category(target.hwnd, target.pid, deadline, cancelled)
+    windows::capture_browser_site_category(
+        target.hwnd,
+        target.pid,
+        key_downs_at_press,
+        deadline,
+        cancelled,
+    )
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn platform_capture(
     _target: SiteTarget,
+    _key_downs_at_press: u64,
     _deadline: Instant,
     _cancelled: &AtomicBool,
 ) -> Option<AppCategory> {
@@ -164,11 +187,27 @@ pub(super) fn foreground_window_and_pid() -> Option<(isize, u32)> {
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn is_verified_windows_browser(pid: u32, hint_path: Option<&str>) -> bool {
-    windows::process_image_path(pid)
-        .as_deref()
-        .is_some_and(is_windows_browser_process_path)
-        || hint_path.is_some_and(is_windows_browser_process_path)
+pub(super) fn hint_for_windows_process(pid: u32) -> Option<(crate::writing::ContextHint, bool)> {
+    let path = windows::process_image_path(pid)?;
+    let is_browser = is_windows_browser_process_path(&path);
+    let app_name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .map(|file| {
+            file.rsplit_once('.')
+                .map(|(base, _)| base)
+                .unwrap_or(file)
+                .to_string()
+        })
+        .filter(|s| !s.is_empty());
+    Some((
+        crate::writing::ContextHint {
+            app_name,
+            process_path: Some(path),
+            ..Default::default()
+        },
+        is_browser,
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -241,11 +280,13 @@ mod windows {
     pub(super) fn capture_browser_site_category(
         pinned_hwnd: isize,
         pinned_pid: u32,
+        key_downs_at_press: u64,
         deadline: Instant,
         cancelled: &AtomicBool,
     ) -> Option<AppCategory> {
         if pinned_hwnd == 0
             || pinned_pid == 0
+            || keytrigger::text_key_downs() != key_downs_at_press
             || cancelled.load(Ordering::Acquire)
             || Instant::now() >= deadline
         {
@@ -260,12 +301,16 @@ mod windows {
         }
 
         crate::insertion::return_to_field::windows::with_automation(|automation| {
-            if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            if keytrigger::text_key_downs() != key_downs_at_press
+                || cancelled.load(Ordering::Acquire)
+                || Instant::now() >= deadline
+            {
                 return None;
             }
             // SAFETY: UIA calls run inside the MTA apartment on the shared singleton.
             unsafe {
                 let focused = automation.GetFocusedElement().ok()?;
+                let focused_before = focused.clone();
                 let el_pid = focused.CurrentProcessId().ok()?;
                 if el_pid <= 0 || el_pid as u32 != pinned_pid {
                     return None;
@@ -280,6 +325,7 @@ mod windows {
                 let mut current: IUIAutomationElement = focused;
                 let mut top_document: Option<IUIAutomationElement> = None;
                 let mut verified_hwnd = false;
+                let mut reached_outer_boundary = false;
 
                 for _ in 0..MAX_UIA_ANCESTOR_DEPTH {
                     if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -304,9 +350,11 @@ mod windows {
                         .CurrentNativeWindowHandle()
                         .is_ok_and(|h| h == HWND(pinned_hwnd as *mut core::ffi::c_void))
                     {
+                        reached_outer_boundary = true;
                         break;
                     }
                     let Ok(parent) = walker.GetParentElement(&current) else {
+                        reached_outer_boundary = true;
                         break;
                     };
                     if automation
@@ -314,12 +362,13 @@ mod windows {
                         .map(|same| same.as_bool())
                         .unwrap_or(true)
                     {
+                        reached_outer_boundary = true;
                         break;
                     }
                     current = parent;
                 }
 
-                if !verified_hwnd {
+                if !verified_hwnd || !reached_outer_boundary {
                     return None;
                 }
                 let doc = top_document?;
@@ -329,9 +378,18 @@ mod windows {
                 if bstr.is_empty() || bstr.len() > MAX_UIA_URL_UTF16 {
                     return None;
                 }
-                if cancelled.load(Ordering::Acquire)
+                if keytrigger::text_key_downs() != key_downs_at_press
+                    || cancelled.load(Ordering::Acquire)
                     || Instant::now() >= deadline
                     || !foreground_matches(pinned_hwnd, pinned_pid)
+                {
+                    return None;
+                }
+                let focused_after = automation.GetFocusedElement().ok()?;
+                if !automation
+                    .CompareElements(&focused_before, &focused_after)
+                    .map(|same| same.as_bool())
+                    .unwrap_or(false)
                 {
                     return None;
                 }

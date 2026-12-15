@@ -236,3 +236,30 @@ fn headless_and_file_jobs_never_read_browser_site_category() {
     let _ = crate::recording::headless::finish(take.generation());
     drop(armed);
 }
+
+#[test]
+fn pending_initial_hint_keeps_site_pending_true_for_warmup() {
+    let _guard = lifecycle();
+    let take = crate::recording::queue::test_take();
+    crate::recording::queue::set_hint_capture_pending(take.generation(), true);
+
+    let (_app, config) = app_and_config(
+        Some(take),
+        || None,
+        &WritingSettings::default(),
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    assert!(
+        config.site_pending,
+        "warm-up must stay pending while initial hint capture is still in flight"
+    );
+
+    crate::recording::queue::set_hint_capture_pending(take.generation(), false);
+    let (_app, resolved) = app_and_config(
+        Some(take),
+        || None,
+        &WritingSettings::default(),
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    assert!(!resolved.site_pending);
+}

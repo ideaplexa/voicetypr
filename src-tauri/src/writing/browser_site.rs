@@ -102,7 +102,7 @@ fn host_of(url: &str) -> Option<String> {
         .find(['/', '?', '#'])
         .unwrap_or(after_slashes.len());
     let authority = &after_slashes[..auth_end];
-    if authority.is_empty() {
+    if authority.is_empty() || authority.contains('\\') {
         return None;
     }
     let host_port = match authority.rsplit_once('@') {
@@ -431,5 +431,12 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn backslash_authorities_fail_closed() {
+        assert_eq!(site_category("https://evil.example\\@chatgpt.com/"), None);
+        assert_eq!(site_category("https://chatgpt.com\\@evil.example/"), None);
+        assert_eq!(site_category("https://chatgpt.com\\path"), None);
     }
 }
