@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
 
-use crate::commands::audio::{stop_recording, RecorderState};
+use crate::commands::audio::{current_take, stop_recording_with_mode, RecorderState};
 use crate::{get_recording_state, RecordingState};
 
 /// Background watcher that recovers recorder workers that have exited while
@@ -42,8 +42,15 @@ impl RecorderWatchdog {
 
         let handle = thread::spawn(move || {
             let mut auto_stop_dispatched = false;
+            let mut dispatched_take = None;
 
             while !stop_flag.load(Ordering::Relaxed) {
+                // Read the take before the phase: a stop keyed to an older take yields.
+                let take = current_take();
+                // The once-per-session latch belongs to the take it stopped.
+                if dispatched_take != Some(take) {
+                    auto_stop_dispatched = false;
+                }
                 let state = get_recording_state(&app);
 
                 // Probe the recorder mutex only when a stop could be dispatched,
@@ -60,11 +67,14 @@ impl RecorderWatchdog {
                     false
                 };
 
+                // A take replaced during the probe is judged on the next tick.
+                let worker_finished = worker_finished && current_take() == take;
                 let (dispatch_stop, next_dispatched) =
                     watchdog_tick(state, worker_finished, auto_stop_dispatched);
                 auto_stop_dispatched = next_dispatched;
 
                 if dispatch_stop {
+                    dispatched_take = Some(take);
                     log::info!(
                         "RecorderWatchdog: recorder thread finished while state=Recording; driving stop flow"
                     );
@@ -72,7 +82,14 @@ impl RecorderWatchdog {
                     let app_for_stop = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let recorder_state = app_for_stop.state::<RecorderState>();
-                        if let Err(err) = stop_recording(app_for_stop.clone(), recorder_state).await
+                        // System stop: no post-roll, and only for the take observed.
+                        if let Err(err) = stop_recording_with_mode(
+                            app_for_stop.clone(),
+                            recorder_state,
+                            Duration::ZERO,
+                            Some(take.generation()),
+                        )
+                        .await
                         {
                             log::error!("RecorderWatchdog auto-stop failed: {}", err);
                         }

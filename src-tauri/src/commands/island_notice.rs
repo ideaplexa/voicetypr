@@ -1,6 +1,5 @@
-//! Closed, content-free notices for feedback outside the recovery contract.
+//! Closed, content-free notice kinds. Only `crate::outcome` sends them.
 use serde::Serialize;
-use tauri::{AppHandle, Runtime};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
@@ -14,33 +13,24 @@ pub enum NoticeKind {
     SilenceDiscarded,
     RecordingFailed,
     CopyFailed,
+    PasteFailed,
+    PasteUncertainHistory,
+    PasteUncertainUnsaved,
+    TextLost,
     TranscriptionFailed,
     HistoryRetry,
     ShortcutThrottled,
     NoSpeech,
-}
-pub fn notice<R: Runtime>(app: &AppHandle<R>, kind: NoticeKind) -> NoticeKind {
-    notice_at(
-        app,
-        kind,
-        crate::commands::audio::current_recording_generation(),
-    )
-}
-pub fn notice_at<R: Runtime>(app: &AppHandle<R>, kind: NoticeKind, generation: u64) -> NoticeKind {
-    crate::observability::emit(
-        "island_state",
-        vec![("state", serde_json::to_value(kind).unwrap())],
-        Some(generation),
-    );
-    super::pill_feedback::send(app, "island-notice", serde_json::json!({ "kind": kind }));
-    kind
-}
-pub fn clear<R: Runtime>(app: &AppHandle<R>, kind: NoticeKind) {
-    super::pill_feedback::send(
-        app,
-        "island-notice-clear",
-        serde_json::json!({ "kind": kind }),
-    );
+    NothingInHistory,
+    CopyLastFailed,
+    PasteLastFailed,
+    PasteLastCopied,
+    CancelFailed,
+    PolishToggleFailed,
+    OpenDashboardFailed,
+    // macOS-only, kept everywhere so the island event contract is the same.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    SecureInput,
 }
 #[cfg(test)]
 mod tests {
@@ -55,7 +45,13 @@ mod tests {
         let b = crate::commands::audio::begin_recording_generation();
         crate::observability::begin(b);
         crate::product_analytics::take_test_captures();
-        notice_at(app.handle(), NoticeKind::CopyFailed, a);
+        crate::outcome::present(
+            app.handle(),
+            crate::outcome::Scope::take(a),
+            crate::outcome::Outcome::Delivered(crate::outcome::Delivered::CopyFailed {
+                in_history: true,
+            }),
+        );
         let events = crate::product_analytics::take_test_captures();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].1, a);
@@ -81,6 +77,8 @@ mod tests {
     notice_contract!(silence_discarded, SilenceDiscarded, "silence_discarded");
     notice_contract!(recording_failed, RecordingFailed, "recording_failed");
     notice_contract!(copy_failed, CopyFailed, "copy_failed");
+    notice_contract!(paste_failed, PasteFailed, "paste_failed");
+    notice_contract!(text_lost, TextLost, "text_lost");
     notice_contract!(
         transcription_failed,
         TranscriptionFailed,
@@ -89,4 +87,19 @@ mod tests {
     notice_contract!(history_retry, HistoryRetry, "history_retry");
     notice_contract!(shortcut_throttled, ShortcutThrottled, "shortcut_throttled");
     notice_contract!(no_speech, NoSpeech, "no_speech");
+    notice_contract!(nothing_in_history, NothingInHistory, "nothing_in_history");
+    notice_contract!(copy_last_failed, CopyLastFailed, "copy_last_failed");
+    notice_contract!(paste_last_failed, PasteLastFailed, "paste_last_failed");
+    notice_contract!(paste_last_copied, PasteLastCopied, "paste_last_copied");
+    notice_contract!(cancel_failed, CancelFailed, "cancel_failed");
+    notice_contract!(
+        polish_toggle_failed,
+        PolishToggleFailed,
+        "polish_toggle_failed"
+    );
+    notice_contract!(
+        open_dashboard_failed,
+        OpenDashboardFailed,
+        "open_dashboard_failed"
+    );
 }

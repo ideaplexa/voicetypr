@@ -77,7 +77,7 @@ let mockModels: Record<string, ModelInfo> = {
   },
   "nemotron-multilingual-1120ms": {
     name: "nemotron-multilingual-1120ms",
-    display_name: "Nemotron Multilingual",
+    display_name: "Nemotron 3.5",
     size: 665,
     url: "",
     sha256: "",
@@ -94,6 +94,7 @@ let mockModels: Record<string, ModelInfo> = {
 
 // Mock the ModelManagementContext that ModelsTab actually imports
 vi.mock("@/contexts/ModelManagementContext", () => ({
+  useDownloadProgress: () => ({}),
   useModelManagementContext: () => ({
     models: mockModels,
     downloadProgress: {},
@@ -170,7 +171,7 @@ describe("ModelsTab", () => {
     // mock ModelsSection mounted and captured the handler
     expect(screen.getByTestId("models-section")).toBeInTheDocument();
 
-    // ModelCard calls onDelete(name) fire-and-forget; a failing delete_model
+    // The model row calls onDelete(name) fire-and-forget; a failing delete_model
     // must not escape as an unhandled rejection, and selection stays unchanged.
     await expect(capturedOnDelete("base.en")).resolves.toBeUndefined();
 
@@ -187,13 +188,20 @@ describe("ModelsTab", () => {
     });
   });
 
-  it("resets language for an English-only native model", async () => {
+  it("hands a rejected model save back to the Models section", async () => {
+    mockUpdateSettings.mockRejectedValueOnce("Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey");
+    render(<ModelsTab />);
+    await expect(capturedOnSelect("small.en")).rejects.toBe(
+      "Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey",
+    );
+  });
+
+  it("keeps the user's spoken language when an English-only model is picked", async () => {
     render(<ModelsTab />);
     await capturedOnSelect("parakeet-unified-640ms");
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       current_model: "parakeet-unified-640ms",
       current_model_engine: "parakeet",
-      speech_language: "en",
     });
   });
 });

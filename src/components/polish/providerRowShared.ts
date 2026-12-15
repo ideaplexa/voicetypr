@@ -4,6 +4,8 @@ import type { AIProviderConfig, AIProviderModel, AgentCliProbe } from "@/types/p
 import {
   AGENT_CLI_DEFAULT_LABEL,
   CLI_DEFAULT_MODEL_VALUE,
+  cliDefaultUnavailable,
+  currentModelFor,
   fallbackAgentCliDefault,
   defaultAgentCliReasoning,
   getAgentCliProbeState,
@@ -16,6 +18,12 @@ import {
   type ModelPickerGroup,
   type ModelPickerItem,
 } from "./agentCli";
+import {
+  DEFAULT_NATIVE_EFFORT,
+  isNativeProvider,
+  nativeEffortLevels,
+  resolveNativeEffort,
+} from "./nativeProvider";
 
 export const EMPTY_RECOMMENDED_ITEMS: ModelPickerItem[] = [];
 export const EMPTY_OTHER_ITEMS: ModelPickerItem[] = [];
@@ -56,6 +64,8 @@ export interface ProviderRowViewModel {
   hasKey: boolean;
   isSelected: boolean;
   selectedModel: string;
+  /** pi/omp have no model Polish can run, so the user chooses one of the latest. */
+  needsLatestModel: boolean;
   modelSelectValue: string | undefined;
   modelPickerGroups: ModelPickerGroup[];
   selectedModelItem: ModelPickerItem | null;
@@ -63,6 +73,8 @@ export interface ProviderRowViewModel {
   reasoning: string;
   reasoningLevels: string[];
   fastModeEnabled: boolean;
+  /** Cloud rows: whether the selected model accepts a fast service tier. */
+  supportsFastMode: boolean;
 }
 
 export function toPickerItem(providerId: string, model: AIProviderModel): ModelPickerItem {
@@ -113,22 +125,30 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
   const isSelected = aiSettings.provider === provider.id;
   const hasSelectedProviderModel =
     Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id) || isSelected;
-  const selectedModel = provider.isCustom
-    ? aiSettings.modelsByProvider.custom || customModelName
-    : Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id)
-      ? aiSettings.modelsByProvider[provider.id]
-      : aiSettings.provider === provider.id
-        ? aiSettings.model
-        : "";
   const discoveredModels = getDisplayModels(provider.id);
-  const defaultAgentCliModel = agentCli
+  const currentModel = provider.isCustom
+    ? aiSettings.modelsByProvider.custom || customModelName
+    : currentModelFor(
+        provider.id,
+        Object.prototype.hasOwnProperty.call(aiSettings.modelsByProvider, provider.id)
+          ? aiSettings.modelsByProvider[provider.id]
+          : aiSettings.provider === provider.id
+            ? aiSettings.model
+            : "",
+        discoveredModels,
+      );
+  const needsLatestModel = currentModel === null;
+  const selectedModel = currentModel ?? "";
+  const defaultAgentCliModel = agentCli && !cliDefaultUnavailable(provider.id, discoveredModels)
     ? (discoveredModels.find(isDefaultAgentCliModel) ?? fallbackAgentCliDefault(provider.id))
     : undefined;
   const models =
     defaultAgentCliModel && !discoveredModels.some(isDefaultAgentCliModel)
       ? [defaultAgentCliModel, ...discoveredModels]
       : discoveredModels;
-  const modelSelectValue = hasSelectedProviderModel
+  const modelSelectValue = needsLatestModel
+    ? undefined
+    : hasSelectedProviderModel
     ? toModelSelectValue(selectedModel)
     : defaultAgentCliModel
       ? CLI_DEFAULT_MODEL_VALUE
@@ -142,13 +162,23 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
   const modelPickerItems = modelPickerGroups.flatMap((group) => group.items);
   const selectedModelItem =
     modelPickerItems.find((item) => item.value === modelSelectValue) ??
-    (selectedModel
+    (selectedModel && !needsLatestModel
       ? toPickerItem(provider.id, {
           id: selectedModel,
           name: humanizeModelId(selectedModel),
           recommended: false,
         })
       : null);
+  const selectedModelCapabilities = models.find((model) => model.id === selectedModel);
+  // Cloud (native API key) rows resolve effort from the selected model's
+  // advertised levels; agent-CLI rows use the probed static levels instead.
+  const cloudReasoningLevels = agentCli
+    ? []
+    : nativeEffortLevels(selectedModelCapabilities?.reasoningLevels);
+  const cloudReasoning = isNativeProvider(provider.id)
+    ? (resolveNativeEffort(aiSettings.reasoningByProvider[provider.id], cloudReasoningLevels) ??
+      DEFAULT_NATIVE_EFFORT)
+    : (aiSettings.reasoningByProvider[provider.id] ?? DEFAULT_NATIVE_EFFORT);
   const statusCopy = agentCli
     ? agentCliChecking
       ? "Checking installation…"
@@ -178,13 +208,19 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
     hasKey,
     isSelected,
     selectedModel,
+    needsLatestModel,
     modelSelectValue,
     modelPickerGroups,
     selectedModelItem,
     statusCopy,
-    reasoning: aiSettings.reasoningByProvider[provider.id] ?? defaultAgentCliReasoning(provider.id),
-    reasoningLevels: agentProbe?.reasoningLevels ?? [],
+    reasoning: agentCli
+      ? (aiSettings.reasoningByProvider[provider.id] ?? defaultAgentCliReasoning(provider.id))
+      : cloudReasoning,
+    reasoningLevels: agentCli ? (agentProbe?.reasoningLevels ?? []) : cloudReasoningLevels,
     fastModeEnabled: aiSettings.fastModeByProvider[provider.id] ?? (provider.id === "codex"),
+    supportsFastMode: agentCli
+      ? Boolean(agentProbe?.supportsFastMode)
+      : Boolean(selectedModelCapabilities?.supportsFastMode),
   };
 }
 

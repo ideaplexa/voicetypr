@@ -13,7 +13,7 @@ use crate::transcription::stream::EngineStreamCapabilities;
 use crate::utils::onboarding_logger;
 #[cfg(debug_assertions)]
 use crate::utils::system_monitor;
-use crate::whisper::manager::{ModelInfo, WhisperManager};
+use crate::whisper::manager::{ActiveDownloads, ModelInfo, WhisperManager};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +24,16 @@ use tauri::async_runtime::{Mutex as AsyncMutex, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 
-type ActiveDownloadsState<'a> = State<'a, Arc<StdMutex<HashMap<String, Arc<AtomicBool>>>>>;
+type ActiveDownloadsState<'a> = State<'a, Arc<ActiveDownloads>>;
+
+pub(crate) fn is_model_operation_active(app: &AppHandle, model: &str) -> bool {
+    app.try_state::<Arc<StdMutex<HashMap<String, Arc<AtomicBool>>>>>()
+        .is_some_and(|downloads| {
+            downloads
+                .lock()
+                .map_or(true, |downloads| downloads.contains_key(model))
+        })
+}
 const DEFAULT_EOU_CHUNK_MS: u16 = 320;
 const EOU_MODEL_ID: &str = "parakeet-eou-live-preview";
 // Used again when Parakeet's native EOU activation returns (upstream broken; plans 042/051).
@@ -43,6 +52,21 @@ pub struct ActiveStreamCapabilities {
 
 fn provider_engine_from_settings(engine: &str) -> ProviderEngine {
     ProviderEngine::from_engine_str(engine).unwrap_or(ProviderEngine::Whisper)
+}
+
+/// The engine's stream capabilities, narrowed to final-only for a sidecar
+/// model that has no streaming decode.
+async fn active_model_capabilities(
+    app: &AppHandle,
+    engine: ProviderEngine,
+) -> Result<EngineStreamCapabilities, String> {
+    if engine == ProviderEngine::Parakeet {
+        let settings = crate::commands::settings::get_settings(app.clone()).await?;
+        if !crate::parakeet::models::model_streams(&settings.current_model) {
+            return Ok(EngineStreamCapabilities::FINAL_ONLY);
+        }
+    }
+    Ok(EngineStreamCapabilities::for_engine(engine))
 }
 
 async fn resolve_active_engine(app: &AppHandle) -> Result<String, String> {
@@ -75,9 +99,12 @@ pub async fn get_active_stream_capabilities(
 ) -> Result<ActiveStreamCapabilities, String> {
     let active_engine = resolve_active_engine(&app).await?;
     let provider_engine = provider_engine_from_settings(&active_engine);
-    let capabilities = EngineStreamCapabilities::for_engine(provider_engine);
+    let capabilities = active_model_capabilities(&app, provider_engine).await?;
     let settings = crate::commands::settings::get_settings(app.clone()).await?;
-    let eou_status = if provider_engine == ProviderEngine::Parakeet {
+    let eou_status = if provider_engine == ProviderEngine::Parakeet
+        && cfg!(target_os = "macos")
+        && !capabilities.final_only
+    {
         parakeet_manager
             .eou_model_status(&app, DEFAULT_EOU_CHUNK_MS)
             .await
@@ -96,8 +123,20 @@ pub async fn get_active_stream_capabilities(
         eou_model_downloaded: eou_status.downloaded,
         eou_model_path: eou_status.path,
         eou_chunk_ms: eou_status.chunk_ms,
-        transcription_mode: settings.transcription_mode,
+        transcription_mode: if cfg!(all(target_os = "windows", target_arch = "x86_64"))
+            && provider_engine == ProviderEngine::Parakeet
+        {
+            TRANSCRIPTION_MODE_REGULAR.to_string()
+        } else {
+            settings.transcription_mode
+        },
     })
+}
+
+/// The newest background load of a local model: loading, loaded or failed.
+#[tauri::command]
+pub fn get_model_load_state() -> Option<crate::parakeet::preload::LoadState> {
+    crate::parakeet::preload::load_state()
 }
 
 #[tauri::command]
@@ -163,7 +202,7 @@ pub async fn activate_live_preview(
 
     let active_engine = resolve_active_engine(&app).await?;
     let provider_engine = provider_engine_from_settings(&active_engine);
-    let capabilities = EngineStreamCapabilities::for_engine(provider_engine);
+    let capabilities = active_model_capabilities(&app, provider_engine).await?;
     if !capabilities.supports_streaming {
         return Err("Live preview requires a streaming-capable engine.".to_string());
     }
@@ -254,6 +293,7 @@ pub async fn download_model(
             Ok(target) => target,
             Err(error) => {
                 clear_active_download(&active_downloads, &model_name);
+                super::engine_switch::download_stopped(&app, &model_name);
                 return Err(error);
             }
         };
@@ -296,7 +336,7 @@ pub async fn download_model(
                 logger.log_model_download_progress(&model_name_clone, progress as u8);
             });
 
-            // Progress is already being emitted via events, no need for state storage
+            super::engine_switch::download_progress(&app_handle, &model_name_clone, progress);
 
             if let Err(e) = emit_to_all(
                 &app_handle,
@@ -356,7 +396,7 @@ pub async fn download_model(
                     &model_info,
                     &output_path,
                     &models_dir,
-                    Some(cancel_flag.clone()),
+                    Some(active_downloads.inner().as_ref()),
                     move |downloaded, total| {
                         let _ = progress_tx_clone.send((downloaded, total, None));
                     },
@@ -390,7 +430,7 @@ pub async fn download_model(
                     "Download failed for model {} (engine={}): {}",
                     model_name,
                     download_target.engine.as_str(),
-                    e
+                    download_error_class(e)
                 );
             }
         }
@@ -421,6 +461,7 @@ pub async fn download_model(
                 log::warn!("Failed to emit download-cancelled event: {}", e);
             }
             clear_active_download(&active_downloads, &model_name);
+            super::engine_switch::download_stopped(&app, &model_name);
             Err(e.clone())
         }
         Ok(_) => {
@@ -471,11 +512,15 @@ pub async fn download_model(
                             log::warn!("Failed to emit download-error event: {}", emit_err);
                         }
                         clear_active_download(&active_downloads, &model_name);
+                        super::engine_switch::download_stopped(&app, &model_name);
                         return Err("verification_failed".to_string());
                     }
                 }
                 ModelEngine::Parakeet => {
                     // Verify Parakeet reports the requested model as downloaded
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                    let verified = parakeet_manager.is_onnx_downloaded(&model_name);
+                    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
                     let verified = parakeet_manager
                         .list_models()
                         .into_iter()
@@ -483,7 +528,7 @@ pub async fn download_model(
 
                     if !verified {
                         let msg = format!(
-                            "Parakeet sidecar did not confirm '{}' as downloaded. Please try again.",
+                            "Parakeet did not confirm '{}' as downloaded. Please try again.",
                             model_name
                         );
                         log::warn!("{}", msg);
@@ -501,6 +546,7 @@ pub async fn download_model(
                             log::warn!("Failed to emit download-error event: {}", emit_err);
                         }
                         clear_active_download(&active_downloads, &model_name);
+                        super::engine_switch::download_stopped(&app, &model_name);
                         return Err("verification_failed".to_string());
                     }
                 }
@@ -526,14 +572,19 @@ pub async fn download_model(
             }
 
             clear_active_download(&active_downloads, &model_name);
+            super::engine_switch::model_downloaded(&app, &model_name).await;
             Ok(())
         }
         Err(e) => {
-            log::error!("Download failed for model {}: {}", model_name, e);
+            log::error!(
+                "Download failed for model {}: {}",
+                model_name,
+                download_error_class(&e)
+            );
 
             // Log to onboarding if active
             onboarding_logger::with_onboarding_logger(|logger| {
-                logger.log_model_download_failed(&model_name, &e);
+                logger.log_model_download_failed(&model_name, download_error_class(&e));
             });
 
             // Emit download-error event
@@ -553,8 +604,49 @@ pub async fn download_model(
             // Progress tracking is event-based, no state cleanup needed
 
             clear_active_download(&active_downloads, &model_name);
+            super::engine_switch::download_stopped(&app, &model_name);
             Err(e)
         }
+    }
+}
+
+/// A model download error as a fixed class for the logs. The raw text can come
+/// from the OS or the Parakeet sidecar and may hold file paths, so it never
+/// reaches a log line.
+pub(crate) fn download_error_class(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    if has(&["cancelled", "canceled"]) {
+        "cancelled"
+    } else if has(&[
+        "verification",
+        "checksum",
+        "sha256",
+        "did not confirm",
+        "hash",
+    ]) {
+        "verification_failed"
+    } else if has(&["no space", "disk full", "not enough space", "storage"]) {
+        "disk_full"
+    } else if has(&["permission", "access is denied", "read-only"]) {
+        "permission_denied"
+    } else if has(&[
+        "network",
+        "timed out",
+        "timeout",
+        "connect",
+        "dns",
+        "http",
+        "request",
+        "rate limit",
+    ]) {
+        "network"
+    } else if has(&["sidecar"]) {
+        "sidecar"
+    } else if has(&["not available", "unknown"]) {
+        "unavailable"
+    } else {
+        "other"
     }
 }
 
@@ -580,6 +672,10 @@ pub struct UnifiedModelInfo {
     pub available_models: Option<Vec<crate::cloud_stt::CloudSttModel>>,
     pub underlying_model: Option<String>,
     pub supported_languages: Option<Vec<String>>,
+    pub runtime: Option<String>,
+    pub gpu_controls_available: bool,
+    /// Bytes of the update offered over an earlier verified download.
+    pub update_size: Option<u64>,
 }
 
 #[derive(serde::Serialize)]
@@ -597,17 +693,22 @@ pub struct ParakeetVocabularyStatusResponse {
 ///
 /// Parakeet models are excluded anywhere Apple Neural Engine support is unavailable.
 #[tauri::command]
-pub async fn get_model_status(
-    whisper_state: State<'_, RwLock<WhisperManager>>,
-    parakeet_manager: State<'_, ParakeetManager>,
-    app: tauri::AppHandle,
-) -> Result<ModelStatusResponse, String> {
+pub async fn get_model_status(app: tauri::AppHandle) -> Result<ModelStatusResponse, String> {
+    // Filesystem and keychain checks run off the async runtime; the whisper
+    // write lock is held only while its downloaded flags are refreshed.
+    tauri::async_runtime::spawn_blocking(move || collect_model_status(&app))
+        .await
+        .map_err(|e| format!("Model status task failed: {e}"))
+}
+
+fn collect_model_status(app: &AppHandle) -> ModelStatusResponse {
     log::debug!("[GET_MODEL_STATUS] Refreshing downloaded status...");
 
     let whisper_models_map = {
-        let mut manager = whisper_state.write().await;
+        let whisper_state = app.state::<RwLock<WhisperManager>>();
+        let mut manager = whisper_state.blocking_write();
         manager.refresh_downloaded_status();
-        manager.get_models_status()
+        manager.get_listed_models()
     };
 
     let mut models: Vec<UnifiedModelInfo> = whisper_models_map
@@ -615,11 +716,12 @@ pub async fn get_model_status(
         .map(|(name, info)| convert_whisper_model(name, info))
         .collect();
 
+    let parakeet_manager = app.state::<ParakeetManager>();
     let parakeet_models = parakeet_manager.list_models();
     models.extend(parakeet_models.into_iter().map(convert_parakeet_model));
 
     // Inject cloud providers (e.g., Soniox)
-    models.extend(collect_cloud_models(&app));
+    models.extend(collect_cloud_models(app));
 
     // Sort with local models first (by size), cloud models afterwards
     models.sort_by(|a, b| {
@@ -630,7 +732,7 @@ pub async fn get_model_status(
 
     log::debug!("[GET_MODEL_STATUS] Returning {} models", models.len());
 
-    Ok(ModelStatusResponse { models })
+    ModelStatusResponse { models }
 }
 
 #[tauri::command]
@@ -638,6 +740,12 @@ pub async fn get_parakeet_vocabulary_status(
     app: AppHandle,
     parakeet_manager: State<'_, ParakeetManager>,
 ) -> Result<ParakeetVocabularyStatusResponse, String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(ParakeetVocabularyStatusResponse {
+            supported: false,
+            ready: false,
+        });
+    }
     match parakeet_manager.status(&app).await {
         Ok(response) => {
             let Some(status) = ParakeetManager::vocabulary_status_from_response(&response) else {
@@ -658,6 +766,9 @@ pub async fn download_parakeet_vocabulary_model(
     parakeet_manager: State<'_, ParakeetManager>,
     active_downloads: ActiveDownloadsState<'_>,
 ) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Parakeet CTC vocabulary is available only on macOS.".into());
+    }
     const MODEL_ID: &str = "parakeet-vocabulary-ctc-110m";
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -862,6 +973,13 @@ async fn identify_download_target(
             }
         }
         ModelEngine::Parakeet => {
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            if let Some(model) = crate::parakeet::onnx::download::model(model_name) {
+                return Ok(DownloadTarget {
+                    engine,
+                    size_bytes: model.size(),
+                });
+            }
             if let Some(definition) = parakeet_manager.get_model_definition(model_name) {
                 Ok(DownloadTarget {
                     engine,
@@ -892,6 +1010,10 @@ async fn determine_model_engine(
     if parakeet_manager.get_model_definition(model_name).is_some() {
         return Ok(ModelEngine::Parakeet);
     }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if crate::parakeet::onnx::download::model(model_name).is_some() {
+        return Ok(ModelEngine::Parakeet);
+    }
 
     Err(format!("Invalid model name: {}", model_name))
 }
@@ -912,7 +1034,10 @@ fn convert_whisper_model(name: String, info: ModelInfo) -> UnifiedModelInfo {
         requires_setup: false,
         underlying_model: None,
         supported_languages: None,
+        runtime: None,
+        gpu_controls_available: cfg!(target_os = "windows"),
         available_models: None,
+        update_size: None,
     }
 }
 
@@ -932,7 +1057,10 @@ fn convert_parakeet_model(status: ParakeetModelStatus) -> UnifiedModelInfo {
         requires_setup: false,
         underlying_model: None,
         supported_languages: Some(status.supported_languages),
+        runtime: Some(status.runtime),
+        gpu_controls_available: false,
         available_models: None,
+        update_size: status.update_size,
     }
 }
 
@@ -964,7 +1092,10 @@ fn collect_cloud_models(app: &AppHandle) -> Vec<UnifiedModelInfo> {
                 requires_setup: !has_key,
                 underlying_model: Some(provider.selected_model(app).id.to_string()),
                 supported_languages: None,
+                runtime: None,
+                gpu_controls_available: false,
                 available_models: Some(provider.available_models().to_vec()),
+                update_size: None,
             }
         })
         .collect()
@@ -1013,10 +1144,12 @@ pub async fn set_cloud_stt_model(
 
 #[tauri::command]
 pub async fn cancel_download(
+    app: AppHandle,
     model_name: String,
     active_downloads: ActiveDownloadsState<'_>,
 ) -> Result<(), String> {
     log::info!("Cancelling download for model: {}", model_name);
+    super::engine_switch::download_stopped(&app, &model_name);
 
     // Set the cancellation flag
     {
@@ -1064,7 +1197,7 @@ pub async fn verify_model(
 
     // Check if file exists
     if !model_path.exists() {
-        log::warn!("Model file does not exist: {:?}", model_path);
+        log::warn!("Model file does not exist");
         return Err(format!("Model file not found: {}", model_name));
     }
 
@@ -1150,10 +1283,47 @@ pub async fn preload_model(
             .ok_or(format!("Model '{}' not found", model_name))?
     };
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let _local_model_gate = crate::parakeet::onnx::LOCAL_MODEL_GATE.lock().await;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let still_selected = || {
+        app.store("settings").ok().is_some_and(|store| {
+            let engine = store
+                .get("current_model_engine")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            let model = store
+                .get("current_model")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            crate::parakeet::onnx::selected_model_matches(
+                engine.as_deref(),
+                model.as_deref(),
+                "whisper",
+                &model_name,
+            )
+        })
+    };
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if !still_selected() {
+        return Err("Whisper preload was superseded by another model selection".into());
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    app.state::<crate::parakeet::ParakeetManager>()
+        .unload_onnx()
+        .await;
+
     // On Windows with GPU acceleration, warm the Vulkan sidecar so the first transcription
     // after a manual preload isn't slow. No-op on non-Windows / CPU mode; when it does not
     // warm, fall through to loading the CPU transcriber cache.
-    if crate::commands::audio::warm_whisper_gpu_sidecar_on_model_preload(&app, &model_path).await {
+    if crate::transcription::engines::warm_whisper_gpu_sidecar_on_model_preload(&app, &model_path)
+        .await
+    {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        if !still_selected() {
+            app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
+                .abort_active_process()
+                .await;
+            return Err("Whisper preload was superseded by another model selection".into());
+        }
         log::info!(
             "Model '{}' preloaded successfully in Vulkan sidecar",
             model_name
@@ -1167,9 +1337,33 @@ pub async fn preload_model(
         let mut cache = cache_state.lock().await;
         let speed_mode = crate::commands::settings::read_whisper_speed_mode(&app);
         cache.get_or_create(&model_path, speed_mode)?;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        if !still_selected() {
+            cache.clear();
+            return Err("Whisper preload was superseded by another model selection".into());
+        }
     }
 
     log::info!("Model '{}' preloaded successfully", model_name);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod download_error_tests {
+    use super::download_error_class;
+
+    #[test]
+    fn download_error_logs_never_carry_a_path() {
+        for (raw, class) in [
+            ("Failed to download model: io: No space left on device (os error 28) at /Users/jane/Library/Application Support/model.bin", "disk_full"),
+            ("Failed to communicate with sidecar: Permission denied: C:\\Users\\jane\\AppData\\model", "permission_denied"),
+            ("Failed to download model: http: error sending request for url /Users/jane/x", "network"),
+            ("Failed to open /home/jane/.local/share/model.bin", "other"),
+        ] {
+            let logged = download_error_class(raw);
+            assert_eq!(logged, class);
+            assert!(!logged.contains('/') && !logged.contains('\\') && !logged.contains("jane"));
+        }
+    }
 }

@@ -1,0 +1,134 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const read = (file: string) => readFileSync(`src-tauri/src/${file}`, "utf8");
+const section = (source: string, start: string, end: string) =>
+  source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+
+describe("recording system ownership contracts", () => {
+  it("keeps terminal ONNX shutdown and bounded recovery in exit teardown order", () => {
+    const lib = read("lib.rs");
+    const exit = section(
+      lib,
+      "tauri::RunEvent::Exit =>",
+      'tauri::RunEvent::Reopen',
+    );
+    const steps = [
+      "audio::vad_shadow::set_exit_cleanup(",
+      "audio::vad_shadow::begin_shutdown()",
+      "close_dictation_for_exit()",
+      "recording::onboarding_try::forget_on_exit()",
+      "cache.lock().await.clear()",
+      "parakeet.shutdown().await",
+      "vad_quit.drain()",
+      "remote.lock().await.stop().await",
+      "audio::vad_shadow::restore_media_once()",
+      "recording::kept::cleanup()",
+      "ai_lifecycle::cancel_recording()",
+      "product_analytics::shutdown()",
+      "drain_clipboard_for_exit(clipboard_exit_started)",
+      "vad_quit.finish_restart(app_handle)",
+      "vad_quit.finish()",
+    ];
+    let previous = -1;
+    for (const step of steps) {
+      const position = exit.indexOf(step);
+      expect(position, step).toBeGreaterThan(previous);
+      previous = position;
+    }
+    expect(read("recording/kept_blocking.rs")).toContain(
+      "const EXIT_BUDGET: Duration = Duration::from_secs(2)",
+    );
+    expect(read("parakeet/manager.rs")).toContain("self.onnx.shutdown().await");
+    expect(lib).toContain(".run_return(");
+    expect(section(lib, "tauri::WindowEvent::CloseRequested", ".build(app_context)")).not.toContain("close_dictation_for_exit");
+    expect(section(lib, "tauri::WindowEvent::CloseRequested", ".build(app_context)")).not.toContain("drain_clipboard_for_exit");
+    expect(lib.indexOf("audio::vad_shadow::finish_event_loop(exit_code)")).toBeGreaterThan(
+      lib.indexOf("tauri::RunEvent::Exit =>"),
+    );
+    expect(lib).not.toContain(".run(|app_handle, event|");
+    const vad = read("audio/vad_shadow.rs");
+    expect(vad).toContain("const DRAIN_TIMEOUT: Duration = Duration::from_millis(250)");
+    expect(vad).toContain("const EXIT_TIMEOUT: Duration = Duration::from_secs(8)");
+    const recovery = read("recording/kept_blocking.rs");
+    expect(recovery).toContain('.name("recovery-exit".into())');
+    expect(recovery).toContain("owned.preserve_on_exit_until(deadline)");
+  });
+
+  it("uses platform stream capabilities inside generation-owned capture construction", () => {
+    const construct = section(
+      read("commands/audio_start.rs"),
+      "pub(super) fn construct(",
+      "fn stop_owned",
+    );
+    const owned = construct.indexOf(".with_active(");
+    expect(owned).toBeGreaterThan(-1);
+    expect(construct.indexOf("EngineStreamCapabilities::for_engine(")).toBeGreaterThan(owned);
+    expect(construct).toContain(".supports_streaming");
+    expect(construct).toContain("(setup.preview.tap || realtime) && supported");
+    expect(construct).toContain("(setup.preview.engine || realtime) && supported");
+  });
+
+  it("switches microphones through cancellation, not a bare recorder stop", () => {
+    const source = section(
+      read("commands/settings.rs"),
+      "pub async fn set_audio_device",
+      "pub async fn get_autostart_status",
+    );
+    expect(source).toContain("cancel_recording(app.clone()).await?");
+    expect(source).not.toContain("recorder.stop_recording()");
+    const command = section(
+      read("commands/audio.rs"),
+      "pub async fn cancel_recording",
+      "pub async fn delete_transcription_entry",
+    );
+    expect(command).toContain("cancel_cleanup::cancel(app).await");
+    const cancel = read("commands/audio_cancel.rs");
+    expect(cancel).toMatch(/current_recording_path[\s\S]*?\.take\(cancel_generation\)/);
+    expect(cancel).toMatch(/capture_files[\s\S]*?\.take\(cancel_generation\)/);
+    expect(cancel).toContain("files.writer_stopped(");
+    expect(cancel).toContain("cancel_generation(&app, cancel_generation)");
+    expect(cancel).not.toContain("discard_generation(&app, cancel_generation)");
+    expect(cancel).not.toContain("stop_recording_with_post_roll");
+    expect(read("commands/audio.rs")).toContain(
+      "StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone(), task_generation)",
+    );
+  });
+
+  it("stops the one take it snapshotted in the publication lock", () => {
+    const audio = read("commands/audio.rs");
+    const entry = section(audio, "async fn stop_recording_with_mode_at", "pub(crate) async fn stop_take");
+    expect(entry).toContain("app_state.pending_start.current_take(&app_state)");
+    expect(entry).not.toContain("current_recording_generation()");
+    const stop = section(audio, "pub(crate) async fn stop_take", "let context_finish");
+    expect(stop).not.toContain("current_recording_generation()");
+    expect(stop).toContain("crate::context_capture::stop(task_generation)");
+  });
+
+  it("ties the saved recording copy to its take until History records it", () => {
+    const audio = read("commands/audio.rs");
+    const save = section(audio, "let mut recording_file =", "Clean up the task-owned temp recording");
+    expect(save).toContain("let mut saved_copy = UnrecordedCopy::new(&app_for_task, recording_file.clone());");
+    const task = section(audio, "let mut recording_file =", "async fn save_transcription");
+    expect(task.match(/&mut saved_copy,/g)).toHaveLength(3);
+    expect(task).not.toMatch(/saved_copy\.recorded\(\)/);
+  });
+
+  it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {
+    const remote = read("commands/remote.rs");
+    for (const [start, end] of [
+      ["pub async fn remove_remote_server", "fn apply_server_update"],
+      ["pub async fn set_active_remote_server", "pub async fn get_active_remote_server"],
+    ]) {
+      expect(section(remote, start, end)).toContain(
+        "invalidate_recording_config_cache(&app).await",
+      );
+    }
+    const tray = section(
+      read("commands/settings.rs"),
+      "pub async fn set_model_from_tray",
+      "pub async fn set_audio_device",
+    );
+    expect(tray.match(/invalidate_recording_config_cache\(&app\)\.await/g)).toHaveLength(2);
+  });
+});

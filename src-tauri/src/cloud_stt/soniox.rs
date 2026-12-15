@@ -148,6 +148,10 @@ fn forget_deleted(key: &str, url: &str) {
 struct ActiveJobGuard {
     file_id: String,
     coordinator: std::sync::Arc<CleanupCoordinator>,
+    /// A dictation flow's own upload: dropping the guard deletes the flow's
+    /// records however the flow ended — a result, an error, a cancel, or the
+    /// outer deadline dropping it mid-request.
+    flow: Option<(reqwest::Client, String)>,
 }
 
 impl ActiveJobGuard {
@@ -162,12 +166,46 @@ impl ActiveJobGuard {
         Self {
             file_id: file_id.to_string(),
             coordinator,
+            flow: None,
         }
+    }
+
+    /// [`register`](Self::register) for a flow's upload, cleaned up on drop.
+    fn register_flow(file_id: &str, key: &str, client: &reqwest::Client) -> Self {
+        let mut guard = Self::register(file_id, key);
+        guard.flow = Some((client.clone(), key.to_string()));
+        guard
     }
 }
 
 impl Drop for ActiveJobGuard {
     fn drop(&mut self) {
+        if let Some((client, key)) = self.flow.take() {
+            // The cleanup runs in a task of its own, not tied to the dropped
+            // flow, and keeps the upload protected until it finishes.
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let transcription_id = self
+                    .coordinator
+                    .active_jobs
+                    .lock()
+                    .expect("active-jobs registry poisoned")
+                    .get(&self.file_id)
+                    .cloned()
+                    .flatten();
+                let protection = ActiveJobGuard {
+                    file_id: self.file_id.clone(),
+                    coordinator: self.coordinator.clone(),
+                    flow: None,
+                };
+                runtime.spawn(async move {
+                    let file_id = protection.file_id.clone();
+                    cleanup_stored_records(&client, &key, transcription_id.as_deref(), &file_id)
+                        .await;
+                    drop(protection);
+                });
+                return;
+            }
+        }
         self.coordinator
             .active_jobs
             .lock()
@@ -181,7 +219,8 @@ impl Drop for ActiveJobGuard {
 /// registered the file first, so the entry exists. The returned transcription
 /// ID proves record ownership independently; it does not prove file ownership.
 fn attach_transcription(file_id: &str, transcription_id: &str, key: &str) {
-    remember_owned(key, "transcriptions", transcription_id);
+    // Protected before it is owned, so a drain never sees it owned but not
+    // yet active.
     if let Some(slot) = cleanup_coordinator(key)
         .active_jobs
         .lock()
@@ -190,6 +229,7 @@ fn attach_transcription(file_id: &str, transcription_id: &str, key: &str) {
     {
         *slot = Some(transcription_id.to_string());
     }
+    remember_owned(key, "transcriptions", transcription_id);
 }
 
 /// Snapshot of files owned by in-flight flows. The lock is never held across
@@ -223,12 +263,20 @@ fn active_transcription_ids(key: &str) -> std::collections::HashSet<String> {
 ///     or the record is already gone (404 — e.g. a backlog drain raced us
 ///     and owns the file too), check fresh references before deleting its file.
 ///     Unknown, shared, or incomplete references retain the file for later cleanup.
-///   * 409 → the job is still processing (poll-timeout path). The file is
-///     still referenced by that live job — deleting it now would fail the
-///     job with `file_not_found` — so BOTH records linger for a later
-///     drain. A processing 409 is never permission to delete the file.
+///   * 409 → the job is still processing (a poll timeout, or a flow the outer
+///     deadline or a cancel dropped mid-job). The file is still referenced by
+///     that live job — deleting it now would fail the job with
+///     `file_not_found` — so the delete is asked again until the job
+///     finishes or the cleanup deadline passes, when BOTH records linger for
+///     a later drain. A processing 409 is never permission to delete the file.
 ///   * no transcription (creation never succeeded) → the file is a pure
 ///     orphan and is deleted directly.
+///   * no transcription because the create's answer never came (an error or
+///     a dropped flow) → the create may still have started a job. It is
+///     looked up by this flow's file and this process's create mark
+///     ([`CREATE_REFERENCE`]), which no other client's job carries; once found
+///     it and the file are this flow's and are deleted. If none shows up, the
+///     file is kept, as an uncertain upload always was.
 ///
 /// A 404 on the file delete itself is success: the goal state is "file
 /// gone", whoever deleted it. ANY failed transcription delete — 409, 5xx,
@@ -278,37 +326,33 @@ async fn cleanup_stored_records_inner(
     transcription_id: Option<&str>,
     file_id: &str,
 ) {
-    let Some(tid) = transcription_id else {
-        if is_ambiguous_upload(key, file_id) {
+    let uncertain = transcription_id.is_none() && is_ambiguous_upload(key, file_id);
+    let jobs = match transcription_id {
+        Some(id) => vec![id.to_string()],
+        None if uncertain => match jobs_started_from(client, key, file_id).await {
+            Some(jobs) => jobs,
+            None => {
+                log::info!("Soniox cleanup: an uncertain upload is kept for later cleanup");
+                return;
+            }
+        },
+        None => Vec::new(),
+    };
+    if uncertain {
+        // The create's job is found, so the upload is no longer uncertain:
+        // both are this flow's, and a backlog drain may reap whatever this
+        // cleanup can't finish.
+        for job in &jobs {
+            attach_transcription(file_id, job, key);
+        }
+        restore_unambiguous_upload(key, file_id, true);
+    }
+    for job in &jobs {
+        if !delete_transcription_when_done(client, key, job).await {
             return;
         }
-        delete_file_best_effort(client, key, file_id).await;
-        return;
-    };
-    let url = format!("{}/transcriptions/{tid}", base_url());
-    let attempt = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        delete_one(client, key, &url),
-    )
-    .await;
-    match attempt {
-        Ok(Ok(DeleteOutcome::Deleted)) => {
-            bump_record_freed_progress(key);
-            delete_file_best_effort(client, key, file_id).await;
-        }
-        Ok(Ok(DeleteOutcome::AlreadyGone)) => {
-            delete_file_best_effort(client, key, file_id).await;
-        }
-        Ok(Ok(DeleteOutcome::SkippedProcessing)) => {
-            log::info!(
-                "Soniox cleanup: transcription {tid} still processing; file {file_id} stays until the job finishes"
-            );
-        }
-        Ok(Err(e)) => log::warn!(
-            "Soniox cleanup: delete transcription {tid} failed: {e}; file {file_id} left for backlog cleanup"
-        ),
-        Err(_) => log::warn!("Soniox cleanup: delete transcription timed out ({url})"),
     }
+    delete_file_best_effort(client, key, file_id).await;
 }
 
 /// Every file DELETE needs a fresh reference check immediately before it.
@@ -348,21 +392,91 @@ async fn delete_file_if_unreferenced(
         .map(Some)
 }
 
-/// Deliver the transcript without waiting for provider maintenance. The task
-/// retains active protection until cleanup finishes, including slow DELETEs.
-fn spawn_terminal_cleanup(
+/// How long a flow cleanup waits before asking again to delete a job that is
+/// still processing, and before each look for the job an uncertain create
+/// may have started.
+#[cfg(not(test))]
+const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(test)]
+const PROCESSING_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
+const UNCERTAIN_CREATE_LOOKS: usize = 3;
+
+/// A job an uncertain create started that showed up only after its flow's
+/// cleanup gave up: it carries this process's create mark and references an
+/// uncertain upload no flow holds, so it and the upload are this process's
+/// to reap. Called under the drain's write gate.
+fn adopt_jobs_of_uncertain_creates(key: &str, transcriptions: &[ListedTranscription]) {
+    let active_files = active_file_ids(key);
+    for item in transcriptions {
+        let Some(file_id) = item.known_file() else {
+            continue;
+        };
+        if item.client_reference_id.as_deref() == Some(CREATE_REFERENCE.as_str())
+            && is_ambiguous_upload(key, file_id)
+            && !active_files.contains(file_id)
+        {
+            remember_owned(key, "transcriptions", &item.id);
+            restore_unambiguous_upload(key, file_id, true);
+        }
+    }
+}
+
+/// The jobs this process's create started on this flow's upload, once any
+/// shows up: they reference the file and carry this process's create mark.
+/// `None` when none shows up or the listing can't be trusted.
+async fn jobs_started_from(
     client: &reqwest::Client,
     key: &str,
-    transcription_id: Option<String>,
-    file_id: String,
-    guard: ActiveJobGuard,
-) {
-    let client = client.clone();
-    let key = key.to_string();
-    tokio::spawn(async move {
-        let _guard = guard;
-        cleanup_stored_records(&client, &key, transcription_id.as_deref(), &file_id).await;
-    });
+    file_id: &str,
+) -> Option<Vec<String>> {
+    for _ in 0..UNCERTAIN_CREATE_LOOKS {
+        tokio::time::sleep(PROCESSING_RETRY).await;
+        let (records, skipped) = list_pages::<ListedTranscription>(client, key, "transcriptions")
+            .await
+            .ok()?;
+        if skipped > 0 {
+            return None;
+        }
+        let jobs: Vec<String> = records
+            .into_iter()
+            .filter(|record| {
+                record.known_file() == Some(file_id)
+                    && record.client_reference_id.as_deref() == Some(CREATE_REFERENCE.as_str())
+            })
+            .map(|record| record.id)
+            .collect();
+        if !jobs.is_empty() {
+            return Some(jobs);
+        }
+    }
+    None
+}
+
+/// Deletes a flow's transcription, asking again while it is still
+/// processing. `true` once it is gone.
+async fn delete_transcription_when_done(client: &reqwest::Client, key: &str, id: &str) -> bool {
+    let url = format!("{}/transcriptions/{id}", base_url());
+    loop {
+        match tokio::time::timeout(MANAGEMENT_REQUEST_TIMEOUT, delete_one(client, key, &url)).await
+        {
+            Ok(Ok(DeleteOutcome::Deleted)) => {
+                bump_record_freed_progress(key);
+                return true;
+            }
+            Ok(Ok(DeleteOutcome::AlreadyGone)) => return true,
+            Ok(Ok(DeleteOutcome::SkippedProcessing)) => {
+                tokio::time::sleep(PROCESSING_RETRY).await;
+            }
+            Ok(Err(e)) => {
+                log::warn!("Soniox cleanup: a transcription delete failed: {e}; its file is left for backlog cleanup");
+                return false;
+            }
+            Err(_) => {
+                log::warn!("Soniox cleanup: a transcription delete timed out; its file is left for backlog cleanup");
+                return false;
+            }
+        }
+    }
 }
 
 /// Deletes a flow-owned uploaded file. 404 counts as success (idempotent
@@ -373,13 +487,13 @@ async fn delete_file_best_effort(client: &reqwest::Client, key: &str, file_id: &
     match delete_file_if_unreferenced(client, key, file_id, true).await {
         Ok(Some(DeleteOutcome::Deleted)) => bump_auto_cleanup_progress(key),
         Ok(Some(DeleteOutcome::AlreadyGone)) => {}
-        Ok(None) => log::info!(
-            "Soniox cleanup: file {file_id} retained because references or protection remain"
-        ),
-        Ok(Some(DeleteOutcome::SkippedProcessing)) => {
-            log::warn!("Soniox cleanup: unexpected 409 deleting file {file_id}")
+        Ok(None) => {
+            log::info!("Soniox cleanup: a file is retained because references or protection remain")
         }
-        Err(err) => log::warn!("Soniox cleanup: file {file_id} retained: {err}"),
+        Ok(Some(DeleteOutcome::SkippedProcessing)) => {
+            log::warn!("Soniox cleanup: unexpected 409 deleting a file")
+        }
+        Err(err) => log::warn!("Soniox cleanup: a file is retained: {err}"),
     }
 }
 
@@ -494,6 +608,8 @@ enum TranscriptionFileRef {
 struct ListedTranscription {
     id: String,
     file_id: TranscriptionFileRef,
+    #[serde(default)]
+    client_reference_id: Option<String>,
 }
 
 impl ListedTranscription {
@@ -634,7 +750,7 @@ async fn delete_one_with_timeout(
             .bearer_auth(key)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.without_url().to_string())?;
         let status = resp.status();
         if status.is_success() {
             forget_deleted(key, url);
@@ -770,6 +886,7 @@ async fn drain_stored_records_inner(
             list_pages::<ListedTranscription>(client, key, "transcriptions")
                 .await
                 .map_err(cleanup_management_error)?;
+        adopt_jobs_of_uncertain_creates(key, &transcriptions);
         let active_tids = active_transcription_ids(key);
         let mut protected_files = std::collections::HashSet::new();
         let mut ref_counts: std::collections::HashMap<String, u64> =
@@ -1130,11 +1247,10 @@ async fn wait_for_cleanup_progress(
 /// Content-free island blocker; dashboard feedback only if already visible.
 async fn notify_storage_limit(app: &AppHandle, generation: u64) {
     use tauri::{Emitter, Manager};
-    crate::recording::island::blocked(
+    crate::outcome::present(
         app,
-        generation,
-        crate::recording::island::BlockedKind::SonioxStorageFull,
-        crate::recording::island::IslandAction::OpenStorage,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::Refused(crate::outcome::Refusal::SonioxStorageFull),
     );
     if !app
         .get_webview_window("main")
@@ -1308,6 +1424,7 @@ async fn attempt_typed_once(
                 .map_err(|_| common::SttError::BadResponse)?;
             let form = Form::new().part("file", file_part);
 
+            common::check_submission()?;
             let resp = client
                 .post(&upload_url)
                 .bearer_auth(key)
@@ -1335,20 +1452,25 @@ async fn attempt_typed_once(
     // Own the upload for the rest of this attempt: drains must never see
     // it as unreferenced backlog. Dropped on return or cancellation, so
     // protection cannot leak; proven session-owned leftovers remain drainable.
-    let _active_file = ActiveJobGuard::register(&file_id, key);
-    drop(_upload_gate);
-
-    let (transcription_id, result) =
-        run_typed_transcription(client, key, model, &file_id, language, soniox_context).await;
-
+    //
     // Soniox stores every uploaded file + transcription record against the
     // org's caps (1k files / 2k transcriptions). Delete-after-extract on
-    // ALL exits — success included (plan 060). The transcription delete
-    // does NOT cascade to the file server-side, so terminal exits delete
-    // the file explicitly; a processing job keeps both records.
-    spawn_terminal_cleanup(client, key, transcription_id, file_id, _active_file);
+    // ALL exits — success included (plan 060) — when this guard drops, so a
+    // flow dropped mid-request by the outer deadline or a cancel cleans up
+    // too. The transcription delete does NOT cascade to the file
+    // server-side, so the file is deleted explicitly.
+    let _active_file = ActiveJobGuard::register_flow(&file_id, key, client);
+    drop(_upload_gate);
+
+    let (_, result) =
+        run_typed_transcription(client, key, model, &file_id, language, soniox_context).await;
     result
 }
+
+/// Marks every job this process creates, so a job a create whose answer never
+/// came started can be told from one any other client started on the file.
+static CREATE_REFERENCE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("voicetypr-{}", uuid::Uuid::new_v4()));
 
 /// Creating a job is non-idempotent: transport failures and 5xx may hide an
 /// accepted job. Protect the upload before sending and never retry ambiguous
@@ -1367,12 +1489,15 @@ async fn create_transcription(
     if is_ambiguous_upload(key, file_id) {
         return Err(common::SttError::BadResponse);
     }
+    let mut payload = payload.clone();
+    payload["client_reference_id"] = serde_json::json!(*CREATE_REFERENCE);
     for attempt in 0..2 {
+        common::check_submission()?;
         preserve_ambiguous_upload(key, file_id);
         let response = client
             .post(format!("{}/transcriptions", base_url()))
             .bearer_auth(key)
-            .json(payload)
+            .json(&payload)
             .send()
             .await
             .map_err(|err| common::classify_reqwest_err(&err))?;
@@ -1380,7 +1505,7 @@ async fn create_transcription(
         if !status.is_success() {
             // These statuses explicitly reject the request. A timeout,
             // connection loss, 5xx, or other status cannot prove rejection.
-            let rejected = matches!(status.as_u16(), 400 | 401 | 403 | 404 | 422 | 429);
+            let rejected = matches!(status.as_u16(), 400 | 401 | 402 | 403 | 404 | 422 | 429);
             if rejected {
                 restore_unambiguous_upload(key, file_id, owned_upload);
             }
@@ -1518,18 +1643,7 @@ async fn run_typed_transcription(
             return Ok(text.to_string());
         }
         if let Some(tokens) = json.get("tokens").and_then(|v| v.as_array()) {
-            let mut out = String::new();
-            let mut first = true;
-            for t in tokens {
-                if let Some(txt) = t.get("text").and_then(|v| v.as_str()) {
-                    if !first {
-                        out.push(' ');
-                    } else {
-                        first = false;
-                    }
-                    out.push_str(txt);
-                }
-            }
+            let out = super::soniox_tokens::text(tokens);
             if !out.is_empty() {
                 return Ok(out);
             }
@@ -1655,6 +1769,7 @@ async fn attempt_diarized_once(
                 .mime_str("audio/wav")
                 .map_err(|_| common::SttError::BadResponse)?;
             let form = Form::new().part("file", file_part);
+            common::check_submission()?;
             let resp = client
                 .post(&upload_url)
                 .bearer_auth(key)
@@ -1682,13 +1797,11 @@ async fn attempt_diarized_once(
     // Own the upload for the rest of this attempt (mirrors the typed flow):
     // drains must never see it as unreferenced backlog, and dropping the
     // guard on return/cancellation cannot leak the protection.
-    let _active_file = ActiveJobGuard::register(&file_id, key);
+    let _active_file = ActiveJobGuard::register_flow(&file_id, key, client);
     drop(_upload_gate);
 
-    let (transcription_id, result) =
+    let (_, result) =
         run_diarized_transcription(client, key, model, &file_id, language, soniox_context).await;
-
-    spawn_terminal_cleanup(client, key, transcription_id, file_id, _active_file);
     result
 }
 
@@ -1792,13 +1905,9 @@ async fn run_diarized_transcription(
             .and_then(|v| v.as_str())
             .map(String::from)
             .or_else(|| {
-                json.get("tokens").and_then(|v| v.as_array()).map(|tokens| {
-                    tokens
-                        .iter()
-                        .filter_map(|t| t.get("text").and_then(|v| v.as_str()))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
+                json.get("tokens")
+                    .and_then(|v| v.as_array())
+                    .map(|tokens| super::soniox_tokens::text(tokens))
             })
             .filter(|s| !s.is_empty())
             .ok_or(common::SttError::BadResponse)?;
@@ -1807,10 +1916,13 @@ async fn run_diarized_transcription(
         let words = json
             .get("tokens")
             .and_then(|v| v.as_array())
-            .map(|tokens| tokens.iter().filter_map(parse_soniox_token).collect())
+            .map(|tokens| super::soniox_tokens::words(tokens.iter().filter_map(parse_soniox_token)))
             .unwrap_or_default();
 
-        Ok(super::CloudTranscript { text, words })
+        Ok(super::CloudTranscript {
+            words,
+            ..text.into()
+        })
     }
     .await;
 
@@ -1846,7 +1958,7 @@ mod tests {
     #[test]
     fn create_payload_includes_language_and_structured_context() {
         let payload = build_create_payload(
-            "stt-async-v5",
+            "stt-async-v6",
             "file_123",
             Some(" en "),
             Some(SonioxContext {
@@ -1863,7 +1975,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(payload["model"].as_str(), Some("stt-async-v5"));
+        assert_eq!(payload["model"].as_str(), Some("stt-async-v6"));
         assert_eq!(payload["file_id"].as_str(), Some("file_123"));
         assert_eq!(
             payload["language_hints"].as_array().unwrap()[0].as_str(),
@@ -1882,7 +1994,7 @@ mod tests {
     #[test]
     fn create_payload_omits_empty_optional_fields() {
         let payload = build_create_payload(
-            "stt-async-v5",
+            "stt-async-v6",
             "file_123",
             Some(" "),
             Some(SonioxContext {
@@ -1893,16 +2005,16 @@ mod tests {
             false,
         );
 
-        assert_eq!(payload["model"].as_str(), Some("stt-async-v5"));
+        assert_eq!(payload["model"].as_str(), Some("stt-async-v6"));
         assert!(payload.get("language_hints").is_none());
         assert!(payload.get("context").is_none());
     }
 
     #[test]
     fn build_create_payload_diarize_flag_sets_field() {
-        let payload = build_create_payload("stt-async-v5", "fid", None, None, true);
+        let payload = build_create_payload("stt-async-v6", "fid", None, None, true);
         assert_eq!(payload["enable_speaker_diarization"].as_bool(), Some(true));
-        let payload_no_diarize = build_create_payload("stt-async-v5", "fid", None, None, false);
+        let payload_no_diarize = build_create_payload("stt-async-v6", "fid", None, None, false);
         assert!(payload_no_diarize
             .get("enable_speaker_diarization")
             .is_none());
@@ -2395,7 +2507,7 @@ mod tests {
                 attempt_typed_once(
                     &client,
                     "new-key",
-                    "stt-async-v5",
+                    "stt-async-v6",
                     Path::new("audio.wav"),
                     b"audio",
                     None,
@@ -2755,7 +2867,7 @@ mod tests {
                                 attempt_diarized_once(
                                     &client,
                                     "k",
-                                    "stt-async-v5",
+                                    "stt-async-v6",
                                     Path::new("audio.wav"),
                                     b"audio",
                                     None,
@@ -2767,7 +2879,7 @@ mod tests {
                                 attempt_typed_once(
                                     &client,
                                     "k",
-                                    "stt-async-v5",
+                                    "stt-async-v6",
                                     Path::new("audio.wav"),
                                     b"audio",
                                     None,
@@ -2861,7 +2973,7 @@ mod tests {
                         attempt_diarized_once(
                             &client,
                             "k",
-                            "stt-async-v5",
+                            "stt-async-v6",
                             Path::new("audio.wav"),
                             b"audio",
                             None,
@@ -2873,7 +2985,7 @@ mod tests {
                         attempt_typed_once(
                             &client,
                             "k",
-                            "stt-async-v5",
+                            "stt-async-v6",
                             Path::new("audio.wav"),
                             b"audio",
                             None,
@@ -2909,7 +3021,7 @@ mod tests {
                     }
                 }).expect(2).mount(&server).await;
             let owner = ActiveJobGuard::register("throttled-file", "k");
-            let payload = build_create_payload("stt-async-v5", "throttled-file", None, None, false);
+            let payload = build_create_payload("stt-async-v6", "throttled-file", None, None, false);
             let id = create_transcription(&common::http_client(), "k", "throttled-file", &payload)
                 .await
                 .unwrap();
@@ -2946,7 +3058,7 @@ mod tests {
                         attempt_diarized_once(
                             &client,
                             "k",
-                            "stt-async-v5",
+                            "stt-async-v6",
                             Path::new("audio.wav"),
                             b"audio",
                             None,
@@ -2958,7 +3070,7 @@ mod tests {
                         attempt_typed_once(
                             &client,
                             "k",
-                            "stt-async-v5",
+                            "stt-async-v6",
                             Path::new("audio.wav"),
                             b"audio",
                             None,
@@ -3371,7 +3483,7 @@ mod tests {
                         attempt_diarized_once(
                             &client,
                             "k",
-                            "stt-async-v5",
+                            "stt-async-v6",
                             Path::new("audio.wav"),
                             b"audio",
                             None,
@@ -3383,7 +3495,7 @@ mod tests {
                         attempt_typed_once(
                             &client,
                             "k",
-                            "stt-async-v5",
+                            "stt-async-v6",
                             Path::new("audio.wav"),
                             b"audio",
                             None,
@@ -3402,6 +3514,391 @@ mod tests {
                 assert!(!is_owned("k", "files", "f-slow"));
                 server.verify().await;
             }
+        }
+
+        /// One whole flow against the mock: upload `f-x`, job `t-x` whose
+        /// status polls answer `status`, and one delete each expected.
+        async fn mount_flow(server: &MockServer, status: &'static str) {
+            Mock::given(method("POST"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"t-x"})),
+                )
+                .expect(1)
+                .mount(server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions/t-x"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"status":status})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions/t-x/transcript"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"text":"hello"})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
+
+        async fn mount_job_delete(server: &MockServer) {
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/t-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(server)
+                .await;
+        }
+
+        async fn wait_for_request(server: &MockServer, verb: &str, at: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !server
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|request| request.method.as_str() == verb && request.url.path() == at)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the flow never reached the request");
+        }
+
+        /// Runs a flow until it makes the request `verb at`, then drops it the
+        /// way the outer deadline does.
+        async fn drop_flow_at(server: &MockServer, diarized: bool, verb: &str, at: &str) {
+            tokio::select! {
+                _ = run_flow(common::http_client(), diarized) => panic!("the flow finished"),
+                () = wait_for_request(server, verb, at) => {}
+            }
+        }
+
+        async fn run_flow(
+            client: reqwest::Client,
+            diarized: bool,
+        ) -> Result<String, common::SttError> {
+            let wav = Path::new("audio.wav");
+            if diarized {
+                attempt_diarized_once(&client, "k", "stt-async-v6", wav, b"audio", None, None)
+                    .await
+                    .map(|transcript| transcript.text)
+            } else {
+                attempt_typed_once(&client, "k", "stt-async-v6", wav, b"audio", None, None).await
+            }
+        }
+
+        #[tokio::test]
+        async fn a_finished_or_failed_flow_deletes_its_job_and_file_exactly_once() {
+            for diarized in [false, true] {
+                for status in ["completed", "error"] {
+                    let server = MockServer::start().await;
+                    let _guard = BaseOverrideGuard::install(&server).await;
+                    mount_empty_reference_listing(&server).await;
+                    mount_flow(&server, status).await;
+                    mount_job_delete(&server).await;
+
+                    let result = run_flow(common::http_client(), diarized).await;
+                    assert_eq!(result.is_ok(), status == "completed");
+
+                    wait_for_cleanup().await;
+                    server.verify().await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_flow_the_outer_deadline_drops_mid_job_deletes_its_job_and_file() {
+            for diarized in [false, true] {
+                let server = MockServer::start().await;
+                let _guard = BaseOverrideGuard::install(&server).await;
+                mount_empty_reference_listing(&server).await;
+                mount_flow(&server, "processing").await;
+                mount_job_delete(&server).await;
+
+                drop_flow_at(&server, diarized, "GET", "/v1/transcriptions/t-x").await;
+
+                wait_for_cleanup().await;
+                server.verify().await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_flow_deletes_its_job_and_file() {
+            for diarized in [false, true] {
+                let server = MockServer::start().await;
+                let _guard = BaseOverrideGuard::install(&server).await;
+                mount_empty_reference_listing(&server).await;
+                mount_flow(&server, "processing").await;
+                mount_job_delete(&server).await;
+
+                let flow = tokio::spawn(run_flow(common::http_client(), diarized));
+                wait_for_request(&server, "GET", "/v1/transcriptions/t-x").await;
+                flow.abort();
+                assert!(flow.await.unwrap_err().is_cancelled());
+
+                wait_for_cleanup().await;
+                server.verify().await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_job_still_processing_when_its_flow_is_dropped_is_deleted_once_it_finishes() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_empty_reference_listing(&server).await;
+            mount_flow(&server, "processing").await;
+            let asks = std::sync::atomic::AtomicUsize::new(0);
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/t-x"))
+                .respond_with(move |_: &wiremock::Request| {
+                    if asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                        ResponseTemplate::new(409)
+                    } else {
+                        ResponseTemplate::new(204)
+                    }
+                })
+                .expect(3)
+                .mount(&server)
+                .await;
+
+            drop_flow_at(&server, false, "GET", "/v1/transcriptions/t-x").await;
+
+            wait_for_cleanup().await;
+            server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn a_job_from_a_create_dropped_before_its_answer_is_found_and_deleted_with_its_file()
+        {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_late_create(&server).await;
+            let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let listed = deleted.clone();
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let records = if listed.load(std::sync::atomic::Ordering::SeqCst) {
+                        serde_json::json!([])
+                    } else {
+                        serde_json::json!([{
+                            "id": "late-job",
+                            "file_id": "f-x",
+                            "client_reference_id": CREATE_REFERENCE.as_str(),
+                        }])
+                    };
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"transcriptions":records}))
+                })
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/late-job"))
+                .respond_with(move |_: &wiremock::Request| {
+                    deleted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    ResponseTemplate::new(204)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            drop_flow_at(&server, false, "POST", "/v1/transcriptions").await;
+
+            wait_for_cleanup().await;
+            server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn another_clients_job_on_the_file_is_never_taken_for_a_dropped_create() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_late_create(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "transcriptions": [
+                        {"id": "other-job", "file_id": "f-x", "client_reference_id": "someone-else"},
+                        {"id": "unmarked-job", "file_id": "f-x"},
+                    ]
+                })))
+                .mount(&server)
+                .await;
+
+            drop_flow_at(&server, false, "POST", "/v1/transcriptions").await;
+
+            wait_for_cleanup().await;
+            assert!(is_ambiguous_upload("k", "f-x"));
+            assert!(server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|request| request.method.as_str() != "DELETE"));
+        }
+
+        #[tokio::test]
+        async fn a_found_job_that_cannot_be_deleted_yet_is_left_owned_for_the_backlog_drain() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_late_create(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "transcriptions": [{
+                        "id": "late-job",
+                        "file_id": "f-x",
+                        "client_reference_id": CREATE_REFERENCE.as_str(),
+                    }]
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/late-job"))
+                .respond_with(ResponseTemplate::new(500))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            drop_flow_at(&server, false, "POST", "/v1/transcriptions").await;
+
+            wait_for_cleanup().await;
+            assert!(is_owned("k", "transcriptions", "late-job"));
+            assert!(is_owned("k", "files", "f-x"));
+            assert!(!is_ambiguous_upload("k", "f-x"));
+            server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn a_backlog_drain_reaps_a_dropped_creates_job_that_showed_up_late() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            preserve_ambiguous_upload("k", "f-late");
+            let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let listed = deleted.clone();
+            Mock::given(method("GET"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let records = if listed.load(std::sync::atomic::Ordering::SeqCst) {
+                        serde_json::json!([])
+                    } else {
+                        serde_json::json!([{
+                            "id": "late-job",
+                            "file_id": "f-late",
+                            "client_reference_id": CREATE_REFERENCE.as_str(),
+                        }])
+                    };
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"transcriptions":records}))
+                })
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/transcriptions/late-job"))
+                .respond_with(move |_: &wiremock::Request| {
+                    deleted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    ResponseTemplate::new(204)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"files":[{"id":"f-late"}]})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-late"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let result = drain_stored_records(&common::http_client(), "k", None)
+                .await
+                .unwrap();
+
+            assert_eq!(result.deleted_transcriptions, 1);
+            assert_eq!(result.deleted_files, 1);
+            server.verify().await;
+        }
+
+        #[tokio::test]
+        async fn a_create_refused_for_an_exhausted_balance_deletes_its_upload() {
+            let server = MockServer::start().await;
+            let _guard = BaseOverrideGuard::install(&server).await;
+            mount_empty_reference_listing(&server).await;
+            Mock::given(method("POST"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(ResponseTemplate::new(402))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/v1/files/f-x"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            assert!(run_flow(common::http_client(), false).await.is_err());
+
+            wait_for_cleanup().await;
+            assert!(!is_ambiguous_upload("k", "f-x"));
+            server.verify().await;
+        }
+
+        /// An upload `f-x` whose create answers only after the flow is gone.
+        async fn mount_late_create(server: &MockServer) {
+            Mock::given(method("POST"))
+                .and(path("/v1/files"))
+                .respond_with(
+                    ResponseTemplate::new(201).set_body_json(serde_json::json!({"id":"f-x"})),
+                )
+                .mount(server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/transcriptions"))
+                .respond_with(
+                    ResponseTemplate::new(201)
+                        .set_body_json(serde_json::json!({"id":"late-job"}))
+                        .set_delay(std::time::Duration::from_secs(5)),
+                )
+                .expect(1)
+                .mount(server)
+                .await;
         }
 
         #[tokio::test]
@@ -3431,10 +3928,11 @@ mod tests {
                 .await;
             Mock::given(method("GET"))
                 .and(path("/v1/transcriptions/t1/transcript"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!({ "text": "hello world" })),
-                )
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "tokens": [
+                            {"text":"hel"}, {"text":"lo"}, {"text":" wor"}, {"text":"ld"}
+                        ] }),
+                ))
                 .expect(1)
                 .mount(&server)
                 .await;
@@ -3454,7 +3952,7 @@ mod tests {
                 .await;
 
             let (tid, result) =
-                run_typed_transcription(&client, "k", "stt-async-v5", "f1", Some("en"), None).await;
+                run_typed_transcription(&client, "k", "stt-async-v6", "f1", Some("en"), None).await;
             assert_eq!(result.unwrap(), "hello world");
             assert_eq!(tid.as_deref(), Some("t1"));
 
@@ -3501,7 +3999,7 @@ mod tests {
                 .await;
 
             let (tid, result) =
-                run_typed_transcription(&client, "k", "stt-async-v5", "f1", None, None).await;
+                run_typed_transcription(&client, "k", "stt-async-v6", "f1", None, None).await;
             assert!(matches!(result, Err(common::SttError::Server)));
             assert_eq!(tid.as_deref(), Some("t1"));
 
@@ -3533,7 +4031,7 @@ mod tests {
                 .await;
 
             let (tid, result) =
-                run_typed_transcription(&client, "k", "stt-async-v5", "f1", None, None).await;
+                run_typed_transcription(&client, "k", "stt-async-v6", "f1", None, None).await;
             assert!(
                 matches!(result, Err(common::SttError::LimitExceeded { .. })),
                 "expected LimitExceeded, got {result:?}"
@@ -3654,7 +4152,7 @@ mod tests {
             let text = transcribe_typed_with_autoheal(
                 &client,
                 "k",
-                "stt-async-v5",
+                "stt-async-v6",
                 &wav,
                 b"RIFF....WAVEfmt ".to_vec(),
                 None,
@@ -3693,10 +4191,17 @@ mod tests {
                 .await;
             Mock::given(method("GET"))
                 .and(path("/v1/transcriptions/t9/transcript"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!({ "text": "hi", "tokens": [] })),
-                )
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "tokens": [
+                            {"text":"my","start_ms":0,"end_ms":10,"speaker":"1"},
+                            {"text":" f","start_ms":10,"end_ms":20,"speaker":"1"},
+                            {"text":"ellow","start_ms":20,"end_ms":30,"speaker":"1"},
+                            {"text":" Amer","start_ms":30,"end_ms":40,"speaker":"1"},
+                            {"text":"ic","start_ms":40,"end_ms":50,"speaker":"1"},
+                            {"text":"ans","start_ms":50,"end_ms":60,"speaker":"1"},
+                            {"text":".","start_ms":60,"end_ms":70,"speaker":"1"}
+                        ] }),
+                ))
                 .mount(&server)
                 .await;
             Mock::given(method("DELETE"))
@@ -3715,8 +4220,16 @@ mod tests {
                 .await;
 
             let (tid, result) =
-                run_diarized_transcription(&client, "k", "stt-async-v5", "f1", None, None).await;
-            assert_eq!(result.unwrap().text, "hi");
+                run_diarized_transcription(&client, "k", "stt-async-v6", "f1", None, None).await;
+            let result = result.unwrap();
+            assert_eq!(result.text, "my fellow Americans.");
+            assert_eq!(result.words.len(), 3);
+            assert_eq!(result.words[2].start_ms, Some(30));
+            assert_eq!(result.words[2].end_ms, Some(70));
+            assert_eq!(
+                crate::commands::audio::group_words_into_speaker_text(&result.words),
+                "Speaker 1: my fellow Americans."
+            );
             assert_eq!(tid.as_deref(), Some("t9"));
 
             cleanup_stored_records(&client, "k", tid.as_deref(), "f1").await;
@@ -3817,11 +4330,21 @@ mod tests {
             Mock::given(method("DELETE"))
                 .and(path("/v1/transcriptions/t1"))
                 .respond_with(ResponseTemplate::new(409))
-                .expect(1)
+                .expect(2..)
                 .mount(&server)
                 .await;
 
-            cleanup_stored_records(&client, "k", Some("t1"), "f1").await;
+            // The delete is asked again while the job processes, until the
+            // cleanup deadline.
+            let finished = cleanup_stored_records_with_deadline(
+                &client,
+                "k",
+                Some("t1"),
+                "f1",
+                std::time::Duration::from_secs(1),
+            )
+            .await;
+            assert!(finished.is_err());
 
             let deletes: Vec<String> = server
                 .received_requests()
@@ -3831,9 +4354,8 @@ mod tests {
                 .filter(|r| r.method.as_str() == "DELETE")
                 .map(|r| r.url.path().to_string())
                 .collect();
-            assert_eq!(
-                deletes,
-                vec!["/v1/transcriptions/t1"],
+            assert!(
+                deletes.iter().all(|path| path == "/v1/transcriptions/t1"),
                 "file delete must not be attempted while the job is processing"
             );
             server.verify().await;
@@ -4027,7 +4549,7 @@ mod tests {
             let error = transcribe_typed_with_autoheal(
                 &client,
                 "k",
-                "stt-async-v5",
+                "stt-async-v6",
                 &wav,
                 b"RIFF....WAVEfmt ".to_vec(),
                 None,
@@ -4581,7 +5103,7 @@ mod tests {
             let result = transcribe_typed_with_autoheal(
                 &client,
                 "k",
-                "stt-async-v5",
+                "stt-async-v6",
                 &wav,
                 b"RIFF....WAVEfmt ".to_vec(),
                 None,

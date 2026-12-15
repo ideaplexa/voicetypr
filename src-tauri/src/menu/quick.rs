@@ -132,7 +132,8 @@ fn project(s: &Snapshot) -> QuickOptions {
     }
     let caps = shortcut_keys(&s.shortcut);
     let mut mic = choices("microphones", "System default");
-    mic.current = crate::pill::context::mic_display_name(&mic.current);
+    mic.current = super::model::mic_in_use(s)
+        .unwrap_or_else(|| crate::pill::context::mic_display_name(&mic.current));
     let mic_ok = !s.devices.is_empty();
     let language_options = super::model::language_options(s)
         .iter()
@@ -178,7 +179,7 @@ fn valid_kind(kind: &str, id: &str) -> bool {
     let prefix = match kind {
         "polish" => "style_",
         "engine" => "model_",
-        "mic" => "microphone_",
+        "mic" => return super::model::microphone_choice(id).is_some(),
         "language" => "language_",
         _ => return false,
     };
@@ -281,6 +282,45 @@ mod tests {
         );
         assert_eq!(quick.engine.groups[0].label, "On this Mac");
     }
+    #[tokio::test]
+    async fn named_default_and_system_default_dispatch_distinct_choices() {
+        let mut snapshot = Snapshot {
+            devices: vec!["Studio".into(), "default".into()],
+            default_mic: Some("Studio".into()),
+            mic: Some("default".into()),
+            ..Default::default()
+        };
+        let options = project(&snapshot);
+        let rows = &options.mic.options;
+        assert_ne!(rows[0].id, rows[2].id);
+        assert!(!rows[0].checked && rows[2].checked);
+        for (row, expected) in rows.iter().zip([None, Some("Studio"), Some("default")]) {
+            let mut calls = Vec::new();
+            set_with_handler(&options, "mic", row.id.clone(), |id| {
+                calls.push(
+                    super::super::model::microphone_choice(&id)
+                        .unwrap()
+                        .map(str::to_owned),
+                );
+                async { Ok(()) }
+            })
+            .await
+            .unwrap();
+            assert_eq!(calls, [expected.map(str::to_owned)]);
+        }
+        snapshot.devices.pop();
+        let away = project(&snapshot);
+        assert!(away.mic.options[2].disabled);
+        assert_eq!(away.mic.options[2].id, rows[2].id);
+        assert!(
+            set_with_handler(&away, "mic", rows[2].id.clone(), |_| async {
+                panic!("An unavailable microphone must not dispatch")
+            })
+            .await
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn each_set_dispatches_once_and_propagates_shared_handler_errors() {
         let options = project(&Snapshot {

@@ -1,7 +1,7 @@
 {
   "name": "voicetypr",
   "private": true,
-  "version": "2.0.7",
+  "version": "2.0.11",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -18,17 +18,26 @@
     "windows:store:stage": "powershell -ExecutionPolicy Bypass -File .\\scripts\\build-msix-store.ps1 -NoPack",
     "format": "oxfmt --write \"src/**/*.{ts,tsx,js,jsx,json,css,md}\"",
     "lint": "oxlint src --deny-warnings",
-    "check": "./scripts/check.sh",
+    "check": "node scripts/check-private-logs.mjs && ./scripts/check.sh",
     "test": "vitest",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest --coverage",
     "test:watch": "vitest --watch",
     "test:backend": "cd src-tauri && cargo test",
     "test:frontend": "vitest run",
-    "test:all": "pnpm test:backend && pnpm test:frontend",
+    "test:scripts": "node --test scripts/*.test.cjs",
+    "test:pill-layout": "node scripts/test-pill-card-actions.mjs",
+    "test:all": "pnpm test:backend && pnpm test:frontend && pnpm test:scripts",
     "benchmark": "node scripts/perf-harness.mjs",
     "macos:sign": "./scripts/macos-sign-app.sh",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bank:import": "node scripts/edge-cases/cli.mjs import",
+    "bank:counts": "node scripts/edge-cases/cli.mjs counts",
+    "bank:add": "node scripts/edge-cases/cli.mjs add",
+    "bank:export": "node scripts/edge-cases/cli.mjs export",
+    "bank:test": "node scripts/edge-cases/cli.mjs test",
+    "bank:pairs": "node scripts/edge-cases/cli.mjs pairs",
+    "bank:correct": "node scripts/edge-cases/cli.mjs correct"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
@@ -51,6 +60,7 @@
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-error-boundary": "^6.1.3",
+    "react-markdown": "^10.1.0",
     "sonner": "^2.0.8",
     "tailwindcss": "^4.3.3",
     "zustand": "^5.0.15"

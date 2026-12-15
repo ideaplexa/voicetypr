@@ -184,11 +184,13 @@ pub async fn focus_main_window(app: AppHandle) -> Result<(), String> {
 
     if let Some(main_window) = window_manager.get_main_window() {
         main_window.unminimize().map_err(|e| e.to_string())?;
+        crate::utils::window_fit::fit_to_work_area(&main_window);
         // Check if window is already visible to avoid duplicate animations
         let is_visible = main_window.is_visible().unwrap_or(false);
 
         if !is_visible {
             main_window.show().map_err(|e| e.to_string())?;
+            crate::pill::level::main_window_visibility_changed(&main_window, true);
             // Show dock icon when main window is shown
             #[cfg(target_os = "macos")]
             crate::show_dock_icon(&app);
@@ -196,7 +198,8 @@ pub async fn focus_main_window(app: AppHandle) -> Result<(), String> {
 
         // Always set focus, even if already visible
         main_window.set_focus().map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err("Main window unavailable".to_string())
     }
-
-    Ok(())
 }

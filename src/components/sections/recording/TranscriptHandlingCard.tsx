@@ -35,6 +35,27 @@ export function TranscriptHandlingCard() {
   );
 }
 
+export function CliDictationRow() {
+  const { settings, updateSettings } = useSettings();
+  if (!settings) return null;
+  return (
+    <SettingRow
+      title="Start from the command line"
+      htmlFor="allow-cli-dictation"
+      description="Lets the voicetypr dictate command, Shortcuts and scripts start and stop a dictation."
+      control={
+        <Switch
+          id="allow-cli-dictation"
+          checked={settings.allow_cli_dictation ?? false}
+          onCheckedChange={(checked) =>
+            void updateSettings({ allow_cli_dictation: checked })
+          }
+        />
+      }
+    />
+  );
+}
+
 export function PauseMediaRow() {
   const { settings, updateSettings } = useSettings();
   if (!settings) return null;

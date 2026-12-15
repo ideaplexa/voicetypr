@@ -1,4 +1,4 @@
-# Plan 044 grounding — Whisper WER-gated wins (worktree: /Volumes/1tb-drive/developer/oss/worktrees/voicetypr-integration)
+# Plan 044 grounding — Whisper WER-gated wins (paths relative to repository root)
 
 ## 0. Key discovery that reshapes the slice
 
@@ -25,6 +25,10 @@
 - **UI (optional, same slice)**: add `{ value: "auto", label: "Auto-detect" }` gated to whisper engine in `LanguageSelection.tsx:22` / `ModelsSection.tsx:783`; `isEnglishOnlyModel` reset at `ModelsSection.tsx:510-513` and `ModelsTab.tsx:96` already force `en` for `.en` models.
 
 ## 2. Length-adaptive audio_ctx default: exact sites
+
+**Historical proposal, superseded in beta 5:** adaptive context repeated a whole
+sentence on real German speech at 512. The default is stock full context again;
+explicit overrides remain supported.
 
 **Plumbing today:** `audio_ctx: Option<i32>` exists end-to-end from plan 032 but is only ever `Some` from the CLI: cli.rs:103 (`--audio-ctx`) → cli.rs:442 → `transcribe_audio_file_for_cli` audio.rs:6591 → `transcribe_audio_file_impl` audio.rs:6728 → `transcribe_whisper_with_acceleration` audio.rs:1596-1603 → `transcribe_with_metadata_with_prompt` transcriber.rs:298 → `params.set_audio_ctx()` transcriber.rs:586-589 (binding verified: whisper-rs `whisper_params.rs:252`). The three product paths pass `None`: executor.rs:197 (desktop recording), audio.rs:7082 (audio bytes), remote/transcription.rs:398 (remote host).
 

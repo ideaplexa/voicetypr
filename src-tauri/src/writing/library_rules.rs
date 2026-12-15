@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use regex::{Regex, RegexBuilder};
 
+use super::snippets::match_snippet;
 use super::{
-    language_scope_matches, normalize_language_scope, AppliedWritingOperation, CustomWord, Snippet,
+    language_scope_matches, normalize_language_scope, AppliedWritingOperation, CustomWord,
     TextReplacementRule, WritingOperationKind, WritingSettings,
 };
 
@@ -322,54 +323,20 @@ fn apply_text_replacements(
     (result.text, result.operations)
 }
 
-fn match_snippet<'a>(
-    text: &str,
-    snippets: &'a [Snippet],
-    transcript_language: Option<&str>,
-) -> Option<&'a Snippet> {
-    let trimmed = text.trim();
-    let eligible_snippets = || {
-        snippets.iter().filter(|snippet| {
-            snippet.enabled
-                && language_scope_matches(snippet.language.as_deref(), transcript_language)
-        })
-    };
-
-    // Preserve punctuation as part of an explicitly configured trigger. This
-    // pass also makes a punctuated trigger win over the fallback below when an
-    // unpunctuated trigger with the same words exists.
-    if let Some(snippet) = eligible_snippets()
-        .filter(|snippet| snippet.trigger.eq_ignore_ascii_case(trimmed))
-        .max_by_key(|snippet| snippet.trigger.len())
-    {
-        return Some(snippet);
-    }
-
-    // Speech engines commonly append one sentence terminator to an otherwise
-    // exact command utterance. Tolerate only that final character: punctuation
-    // inside the trigger, repeated punctuation, and surrounding words remain
-    // meaningful and cannot turn a substring into a snippet match.
-    let without_stt_terminator = trimmed
-        .strip_suffix('.')
-        .or_else(|| trimmed.strip_suffix('!'))
-        .or_else(|| trimmed.strip_suffix('?'))?;
-
-    eligible_snippets()
-        .filter(|snippet| {
-            !matches!(snippet.trigger.chars().last(), Some('.' | '!' | '?'))
-                && snippet.trigger.eq_ignore_ascii_case(without_stt_terminator)
-        })
-        .max_by_key(|snippet| snippet.trigger.len())
-}
-
 pub(crate) struct LibraryRulesResult {
     pub(crate) text: String,
     pub(crate) literal_locked: bool,
     pub(crate) provenance: Vec<LibraryRuleApplication>,
 }
 
-pub(crate) fn sanitize_transcript(text: &str) -> Cow<'_, str> {
+pub(crate) fn sanitize_transcript(text: &str, whisper_style_hint_sent: bool) -> Cow<'_, str> {
     let trimmed = text.trim();
+    // A matching sentence is speech unless this request actually sent the hint.
+    let trimmed = if whisper_style_hint_sent {
+        super::vocabulary::strip_whisper_style_hint(trimmed)
+    } else {
+        trimmed
+    };
     let needs_cleanup = trimmed.len() != text.len()
         || trimmed
             .chars()
@@ -552,6 +519,42 @@ pub(crate) fn apply_final_restoration_guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::writing::Snippet;
+
+    #[test]
+    fn regional_transcripts_use_base_language_dictionary_entries() {
+        let replacements = [TextReplacementRule {
+            from: "voice typer".into(),
+            to: "Voicetypr".into(),
+            language: Some("de".into()),
+            enabled: true,
+        }];
+        let words = [CustomWord {
+            phrase: "OpenAI".into(),
+            spoken_form: Some("open ai".into()),
+            language: Some("de".into()),
+            enabled: true,
+        }];
+        let snippets = [Snippet {
+            trigger: "insert note".into(),
+            body: "Saved body".into(),
+            language: Some("de".into()),
+            enabled: true,
+            preserve_literal: true,
+        }];
+        for language in ["de-AT", "de-CH", "de_DE"] {
+            let (text, operations) = apply_text_replacements(
+                "voice typer open ai",
+                &replacements,
+                &words,
+                Some(language),
+            );
+            assert_eq!(text, "Voicetypr OpenAI");
+            assert_eq!(operations.len(), 2);
+            assert!(match_snippet("insert note", &snippets, Some(language)).is_some());
+        }
+        assert!(match_snippet("insert note", &snippets, Some("en-GB")).is_none());
+    }
 
     #[test]
     fn test_apply_text_replacements_prefers_explicit_rules() {
@@ -998,13 +1001,45 @@ mod tests {
 
     #[test]
     fn test_sanitize_transcript_is_mechanical_only() {
-        let cleaned = sanitize_transcript(" \r\nhello\rworld\tthere\0\u{0008} ");
+        let cleaned = sanitize_transcript(" \r\nhello\rworld\tthere\0\u{0008} ", false);
         assert_eq!(cleaned.as_ref(), "hello\nworld\tthere");
 
         let semantic_text = "um I mean send it to Bob no Alice period";
-        let untouched = sanitize_transcript(semantic_text);
+        let untouched = sanitize_transcript(semantic_text, false);
         assert!(matches!(untouched, Cow::Borrowed(_)));
         assert_eq!(untouched.as_ref(), semantic_text);
+    }
+
+    #[test]
+    fn beta5_sanitize_preserves_hint_like_prose_and_attached_prefixes() {
+        for sample in [
+            "Hello, this is a well-punctuated transcript.txt file.",
+            "Hello, this is a well-punctuated transcript... or so I thought.",
+            "She said Hello, this is a well-punctuated transcript. Then she left.",
+            "Please write this in a formal tone for the client.",
+            "The phrase well-punctuated transcript belongs in the notes.",
+            "Keep this sentence. Hello, this is a well-punctuated transcript.",
+        ] {
+            assert_eq!(
+                sanitize_transcript(sample, true).as_ref(),
+                sample,
+                "sample: {sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_sanitize_transcript_strips_an_echoed_style_hint() {
+        use super::super::vocabulary::WHISPER_STYLE_HINT;
+        assert_eq!(sanitize_transcript(WHISPER_STYLE_HINT, true).as_ref(), "");
+        assert_eq!(
+            sanitize_transcript(&format!("{WHISPER_STYLE_HINT} Send it now."), true).as_ref(),
+            "Send it now."
+        );
+        assert!(matches!(
+            sanitize_transcript("Hello, this is a normal take.", true),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]
@@ -1019,7 +1054,7 @@ mod tests {
             }],
             ..WritingSettings::default()
         };
-        let cleaned = sanitize_transcript("\r\ninsert note\n");
+        let cleaned = sanitize_transcript("\r\ninsert note\n", false);
         let mut ops = Vec::new();
         let result = apply_library_rules(cleaned.as_ref(), &settings, Some("en"), &mut ops);
 

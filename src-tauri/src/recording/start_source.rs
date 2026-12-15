@@ -4,16 +4,52 @@
 pub enum StartSource {
     #[default]
     Hotkey,
+    // Native hold bindings are hold-to-talk even when the primary is a toggle.
+    #[serde(skip)]
+    HoldHotkey,
+    /// The "dictate and send" shortcut: a toggle whose take ends with Enter.
+    #[serde(skip)]
+    SendHotkey,
     Pointer,
     Tray,
+    /// `voicetypr dictate`, forwarded to the running app.
+    #[serde(skip)]
+    Cli,
 }
 impl StartSource {
     pub fn blocked_after_release(self, push_to_talk: bool, key_held: bool) -> bool {
-        self == Self::Hotkey && push_to_talk && !key_held
+        !self.is_toggle() && (push_to_talk || self == Self::HoldHotkey) && !key_held
     }
     pub fn is_toggle(self) -> bool {
-        self != Self::Hotkey
+        matches!(
+            self,
+            Self::Pointer | Self::Tray | Self::SendHotkey | Self::Cli
+        )
     }
+    pub fn telemetry_label(self) -> &'static str {
+        match self {
+            Self::Hotkey | Self::HoldHotkey | Self::SendHotkey => "hotkey",
+            Self::Pointer => "pointer",
+            Self::Tray => "tray",
+            Self::Cli => "cli",
+        }
+    }
+}
+
+pub(crate) fn ptt_key_released(app_state: &crate::AppState, source: StartSource) -> bool {
+    let mode = match app_state.recording_mode.lock() {
+        Ok(guard) => *guard,
+        Err(poisoned) => {
+            log::warn!("recording_mode mutex poisoned; recovering value for PTT guard");
+            *poisoned.into_inner()
+        }
+    };
+    source.blocked_after_release(
+        mode == crate::RecordingMode::PushToTalk,
+        app_state
+            .ptt_key_held
+            .load(std::sync::atomic::Ordering::SeqCst),
+    )
 }
 
 #[cfg(test)]
@@ -28,6 +64,11 @@ mod tests {
             }
             assert_eq!(StartSource::Hotkey.blocked_after_release(ptt, false), ptt);
             assert!(!StartSource::Hotkey.blocked_after_release(ptt, true));
+            assert!(StartSource::HoldHotkey.blocked_after_release(ptt, false));
+            assert!(!StartSource::HoldHotkey.blocked_after_release(ptt, true));
+            assert!(!StartSource::HoldHotkey.is_toggle());
+            assert!(!StartSource::SendHotkey.blocked_after_release(ptt, false));
+            assert!(StartSource::SendHotkey.is_toggle());
         }
     }
 }

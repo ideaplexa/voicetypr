@@ -1,0 +1,363 @@
+//! How a finished take's text reaches the user: held for Paste here, pasted at
+//! the cursor, or copied to the clipboard.
+use crate::commands::audio::{delivery_aborted, persist_if_current};
+use crate::commands::text::{HistoryLease, Inserted, PasteError};
+use crate::outcome::Delivered;
+use crate::recording::queue::HeldReason;
+use crate::AppState;
+use std::time::Instant;
+use tauri::{AppHandle, Manager};
+
+/// What one delivery attempt did. A failure that points at History is
+/// presented by [`present_failure`] once History has answered; every other
+/// outcome was already presented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// A cancel or a newer take won before the text was committed.
+    Discarded,
+    /// The text waits in memory for an explicit action.
+    Held,
+    /// Auto-paste ran: `posted` is false when the text was left on the clipboard.
+    Pasted {
+        posted: bool,
+        ms: u64,
+    },
+    /// Accessibility is off: the text is on the clipboard and its card is shown.
+    NoPermission {
+        ms: u64,
+    },
+    PasteFailed {
+        ms: u64,
+    },
+    PasteUncertain {
+        ms: u64,
+    },
+    /// Auto-paste is off and the text was copied.
+    Copied {
+        ms: u64,
+    },
+    CopyFailed {
+        ms: u64,
+    },
+}
+
+impl Delivery {
+    fn may_have_posted(self) -> bool {
+        matches!(
+            self,
+            Self::Pasted { posted: true, .. } | Self::PasteUncertain { .. }
+        )
+    }
+
+    pub(crate) fn history_eligible(self, state: &AppState, generation: u64) -> bool {
+        if self == Self::Discarded {
+            return false;
+        }
+        if !delivery_aborted(state.is_take_cancelled(generation), generation) {
+            return true;
+        }
+        cfg!(target_os = "windows")
+            && self.may_have_posted()
+            && state.update_handoff.is_exiting()
+            && crate::recording::queue::owns_alive(state, generation)
+    }
+}
+
+/// Deliver `text` for `generation`. `held` is the hold decided before the
+/// pre-delivery pause; focus or a newer take may have moved since, so it is rechecked.
+pub(crate) async fn deliver_dictation(
+    app: &AppHandle,
+    generation: u64,
+    text: &str,
+    polished: bool,
+    held: Option<HeldReason>,
+    auto_paste: bool,
+    history: Option<HistoryLease>,
+) -> Delivery {
+    use crate::insertion::return_to_field::{self, Landing};
+    let state = app.state::<AppState>();
+    let held = held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste));
+    // An older take whose field lost focus is written or returned to first.
+    let landing = if auto_paste {
+        return_to_field::land(app, generation, held, text).await
+    } else {
+        Landing::AsBefore(held)
+    };
+    let held = match landing {
+        Landing::AsBefore(None) if auto_paste => {
+            if let Some(_cursor) = return_to_field::cursor_for_paste(true).await {
+                return paste(app, &state, generation, text, polished, history).await;
+            }
+            Some(HeldReason::NotInFront)
+        }
+        Landing::AsBefore(held) => held,
+        Landing::Discarded => return Delivery::Discarded,
+        Landing::Written { ms } => return written(app, generation, text, polished, ms),
+        Landing::Returned(give_back) => {
+            let delivery = paste(app, &state, generation, text, polished, history).await;
+            give_back.finish(delivery.may_have_posted()).await;
+            return delivery;
+        }
+    };
+    if let Some(reason) = held {
+        let held_now = persist_if_current(&state, generation, || {
+            crate::recording::queue::hold(app, generation, text.to_owned());
+        });
+        if held_now.is_none() {
+            return Delivery::Discarded;
+        }
+        crate::outcome::present(
+            app,
+            crate::outcome::Scope::take(generation),
+            crate::outcome::Outcome::Held(crate::outcome::Held { reason }),
+        );
+        Delivery::Held
+    } else {
+        copy(app, &state, generation, text, polished).await
+    }
+}
+
+async fn paste(
+    app: &AppHandle,
+    state: &AppState,
+    generation: u64,
+    text: &str,
+    polished: bool,
+    history: Option<HistoryLease>,
+) -> Delivery {
+    let agent_note = crate::insertion::agent_note::for_take(generation);
+    let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
+    let text_to_paste =
+        crate::insertion::agent_note::text_for(&agent_note, in_note_app, text, Instant::now())
+            .unwrap_or_else(|| text.to_owned());
+    let Some(insert) = persist_if_current(state, generation, || {
+        crate::commands::text::insert_dictation_text(
+            app.clone(),
+            text_to_paste,
+            generation,
+            polished,
+            crate::insertion::send::for_take(generation),
+            history,
+        )
+    }) else {
+        log::info!("Skipped text insertion for stale/cancelled generation {generation}");
+        return Delivery::Discarded;
+    };
+    let started = Instant::now();
+    let insertion = insert.await;
+    match insertion.result {
+        Ok(Inserted::Held(reason)) => {
+            crate::recording::queue::hold_at_paste(app, generation, text.to_owned(), reason);
+            Delivery::Held
+        }
+        Ok(Inserted::Posted) => {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            crate::whisper::eager_final::pasted(generation);
+            log::debug!("Paste posted at cursor");
+            crate::insertion::agent_note::pasted(
+                app,
+                generation,
+                &agent_note,
+                in_note_app,
+                Instant::now(),
+            );
+            Delivery::Pasted {
+                posted: true,
+                ms: elapsed_ms(started),
+            }
+        }
+        Ok(Inserted::Copied) => {
+            log::info!("Paste not posted; text left on clipboard (Copied)");
+            Delivery::Pasted {
+                posted: false,
+                ms: elapsed_ms(started),
+            }
+        }
+        Ok(Inserted::NoPermission) => {
+            crate::outcome::present(
+                app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff),
+            );
+            Delivery::NoPermission {
+                ms: elapsed_ms(started),
+            }
+        }
+        Err(PasteError::Failed) if insertion.may_have_posted => Delivery::PasteUncertain {
+            ms: elapsed_ms(started),
+        },
+        Err(PasteError::Discarded) => Delivery::Discarded,
+        Err(PasteError::Busy | PasteError::Failed) => Delivery::PasteFailed {
+            ms: elapsed_ms(started),
+        },
+    }
+}
+
+/// An older take written straight into its field: shown as pasted. No key
+/// was pressed, so Enter and the agent note never follow it.
+fn written(app: &AppHandle, generation: u64, text: &str, polished: bool, ms: u64) -> Delivery {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    crate::whisper::eager_final::pasted(generation);
+    log::debug!("Take {generation} written into its field");
+    crate::insertion::return_to_field::after_write(generation);
+    crate::outcome::present(
+        app,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::Delivered(Delivered::Text {
+            paste: crate::commands::text::PasteOutcome::Pasted,
+            words: text.split_whitespace().count() as u32,
+            polished,
+        }),
+    );
+    Delivery::Pasted { posted: true, ms }
+}
+
+async fn copy(
+    app: &AppHandle,
+    state: &AppState,
+    generation: u64,
+    text: &str,
+    polished: bool,
+) -> Delivery {
+    let Some(copy) = persist_if_current(state, generation, || {
+        crate::commands::text::copy_dictation_text_to_clipboard(
+            app.clone(),
+            text.to_owned(),
+            generation,
+        )
+    }) else {
+        log::info!("Skipped clipboard copy for stale/cancelled generation {generation}");
+        return Delivery::Discarded;
+    };
+    let started = Instant::now();
+    let result = copy.await;
+    match result {
+        Ok(_) => {
+            log::debug!("Text copied to clipboard (auto-paste disabled)");
+            crate::commands::text::emit_dictation_copy_outcome(
+                app,
+                Some(true),
+                text.split_whitespace().count() as u32,
+                generation,
+                polished,
+            );
+            Delivery::Copied {
+                ms: elapsed_ms(started),
+            }
+        }
+        Err(e) => {
+            log::error!("Failed to copy text to clipboard: {}", e);
+            crate::commands::pill_feedback::schedule_terminal_hide(app, generation, "failed");
+            Delivery::CopyFailed {
+                ms: elapsed_ms(started),
+            }
+        }
+    }
+}
+
+/// Present recovery once History answers, including a held take whose
+/// card was suppressed and whose text could not be saved.
+pub(crate) fn present_failure(app: &AppHandle, generation: u64, delivery: Delivery, saved: bool) {
+    let state = app.state::<AppState>();
+    // A discarded take wants no text, so it is not told it got none.
+    if delivery_aborted(state.is_take_cancelled(generation), generation) {
+        if delivery == Delivery::Held {
+            crate::recording::queue::recovery::dismiss_hidden(generation);
+        }
+        return;
+    }
+    if delivery == Delivery::Held {
+        if saved {
+            crate::recording::queue::recovery::dismiss_hidden(generation);
+        } else {
+            crate::recording::queue::recovery::offer(app, generation);
+        }
+    }
+    if let Some(failed) = failure_after_history(delivery, saved) {
+        crate::outcome::present(
+            app,
+            crate::outcome::Scope::take(generation),
+            crate::outcome::Outcome::Delivered(failed),
+        );
+    }
+}
+
+/// The card for a delivery that left the text nowhere but History.
+fn failure_after_history(delivery: Delivery, saved: bool) -> Option<Delivered> {
+    match delivery {
+        Delivery::PasteFailed { .. } => Some(Delivered::PasteFailed { in_history: saved }),
+        Delivery::PasteUncertain { .. } => Some(Delivered::PasteUncertain { in_history: saved }),
+        Delivery::CopyFailed { .. } => Some(Delivered::CopyFailed { in_history: saved }),
+        _ => None,
+    }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_delivery_points_at_history_only_when_history_has_the_text() {
+        let paste_failed = Delivery::PasteFailed { ms: 0 };
+        let copy_failed = Delivery::CopyFailed { ms: 0 };
+        assert_eq!(
+            failure_after_history(paste_failed, true),
+            Some(Delivered::PasteFailed { in_history: true })
+        );
+        assert_eq!(
+            failure_after_history(paste_failed, false),
+            Some(Delivered::PasteFailed { in_history: false })
+        );
+        assert_eq!(
+            failure_after_history(copy_failed, true),
+            Some(Delivered::CopyFailed { in_history: true })
+        );
+        assert_eq!(
+            failure_after_history(copy_failed, false),
+            Some(Delivered::CopyFailed { in_history: false })
+        );
+    }
+
+    #[test]
+    fn a_possible_post_needs_landing_time_and_a_check_before_repeating() {
+        let uncertain = Delivery::PasteUncertain { ms: 0 };
+        assert!(uncertain.may_have_posted());
+        assert!(Delivery::Pasted {
+            posted: true,
+            ms: 0
+        }
+        .may_have_posted());
+        assert!(!Delivery::Pasted {
+            posted: false,
+            ms: 0
+        }
+        .may_have_posted());
+        assert!(!Delivery::PasteFailed { ms: 0 }.may_have_posted());
+        for in_history in [false, true] {
+            assert_eq!(
+                failure_after_history(uncertain, in_history),
+                Some(Delivered::PasteUncertain { in_history })
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivery_that_reached_the_user_needs_no_history_card() {
+        for delivery in [
+            Delivery::NoPermission { ms: 0 },
+            Delivery::Pasted {
+                posted: false,
+                ms: 0,
+            },
+            Delivery::Copied { ms: 0 },
+            Delivery::Held,
+            Delivery::Discarded,
+        ] {
+            assert_eq!(failure_after_history(delivery, false), None, "{delivery:?}");
+        }
+    }
+}

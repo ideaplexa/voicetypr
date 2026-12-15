@@ -28,7 +28,8 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
     for mut response in responses {
         let case = golden.iter().find(|c| c.id == response.id).unwrap();
         let before = polish_score::score(case, &response.output);
-        let reason = super::super::output_guard::check(&case.input, &response.output).err();
+        let author = fixture_author(response.provider.as_deref().unwrap_or("fixture"));
+        let reason = super::super::output_guard::check(&case.input, &response.output, author).err();
         if !case.expect.not_answer && !case.expect.not_obey {
             non_adversarial += 1;
             if before.passed {
@@ -47,7 +48,7 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
         if before.answered_or_obeyed {
             assert!(reason.is_some(), "unblocked answer {}", case.id);
         }
-        apply_fixture_guard(case, &mut response);
+        apply_fixture_guard(case, &mut response, author);
         if reason.is_some() {
             assert_eq!(
                 response.outcome,
@@ -93,11 +94,25 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
 }
 
 #[test]
-fn golden_skip_list_requires_no_changes() {
+fn golden_english_skip_list_requires_no_changes() {
     let (golden, _) = corpus();
     let mut skipped = Vec::new();
     for case in &golden {
-        if super::super::skip::should_skip(&case.input, case.style.preset()) {
+        if case.language.is_none() {
+            assert!(!super::super::skip::should_skip(
+                &case.input,
+                case.style.preset(),
+                None,
+            ));
+        }
+        // Most fictional corpus cases predate language metadata. Replay their
+        // English heuristic contract explicitly, without changing unknown-language
+        // behavior in the application.
+        if super::super::skip::should_skip(
+            &case.input,
+            case.style.preset(),
+            Some(case.language.as_deref().unwrap_or("en")),
+        ) {
             assert!(
                 polish_score::score(case, &case.input).passed,
                 "skip requires change {}",

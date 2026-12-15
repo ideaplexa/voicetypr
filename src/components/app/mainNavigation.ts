@@ -1,6 +1,7 @@
 import {
   footerNavScreens,
   mainNavScreens,
+  parseSettingsPane,
   resolveScreen,
   screenAliases,
   tuningNavScreens,
@@ -16,7 +17,7 @@ export interface MainNavigate {
   pane?: string | null;
   source?: SourceFilter | null;
 }
-export type IslandNavigate = "open_models" | "open_cloud_keys" | "choose_mic";
+export type IslandNavigate = "open_models" | "open_cloud_keys" | "choose_mic" | "open_agent_note";
 export function islandDestination(action: IslandNavigate): MainNavigate {
   switch (action) {
     case "open_models":
@@ -25,6 +26,8 @@ export function islandDestination(action: IslandNavigate): MainNavigate {
       return { screen: "transcription", source: "cloud" };
     case "choose_mic":
       return { screen: "recording" };
+    case "open_agent_note":
+      return { screen: "polish" };
   }
 }
 
@@ -34,19 +37,8 @@ const screenIds = new Set<string>([
   ...footerNavScreens.map(({ id }) => id),
   ...Object.keys(screenAliases),
   "license",
+  "capabilities",
 ]);
-const settingsPanes: SettingsPane[] = [
-  "general",
-  "shortcuts",
-  "privacy",
-  "storage",
-  "network",
-  "agent",
-  "advanced",
-  "license",
-  "about",
-];
-
 export function routeMainNavigation(
   destination: MainNavigate,
   setScreen: (screen: ScreenId) => void,
@@ -57,7 +49,7 @@ export function routeMainNavigation(
   const screen = destination.screen as ScreenId;
   const resolved = resolveScreen(screen);
   if (resolved.screen === "settings") {
-    const requestedPane = settingsPanes.find((id) => id === destination.pane);
+    const requestedPane = parseSettingsPane(destination.pane);
     const pane = requestedPane ?? resolved.pane ?? "general";
     if (openSettingsPane) openSettingsPane(pane);
     else setScreen(requestedPane ?? resolved.pane ?? "settings");

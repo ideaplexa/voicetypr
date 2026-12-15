@@ -28,6 +28,7 @@ async fn execute(input: &str, output: &str, translation: bool) -> Result<String,
                 reasoning_level: None,
                 fast_mode: false,
                 input_text: input.into(),
+                reference: None,
                 needs_output_language_transform: translation,
                 prompt: "Polish".into(),
                 timeout_ms: 2000,
@@ -36,6 +37,7 @@ async fn execute(input: &str, output: &str, translation: bool) -> Result<String,
         )
         .await
         .map(|r| r.output_text)
+        .map_err(|failure| failure.error)
 }
 
 #[tokio::test]
@@ -150,12 +152,14 @@ fn fix_round_punctuated_corrections_never_skip() {
     ] {
         assert!(!super::skip::should_skip(
             text,
-            super::prompts::EnhancementPreset::CleanDictation
+            super::prompts::EnhancementPreset::CleanDictation,
+            Some("en")
         ));
     }
     assert!(super::skip::should_skip(
         "Nobody knows.",
-        super::prompts::EnhancementPreset::CleanDictation
+        super::prompts::EnhancementPreset::CleanDictation,
+        Some("en")
     ));
 }
 

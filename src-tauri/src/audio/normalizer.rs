@@ -2,8 +2,8 @@
 
 use crate::audio::resampler::resample_to_16khz;
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
-use rand::Rng;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const TARGET_RATE: u32 = 16_000;
@@ -21,6 +21,10 @@ const TRAILING_SILENCE_RMS_THRESHOLD: f32 =
 const MIN_TRAILING_SILENCE_TO_TRIM_WINDOWS: usize = 35; // 700ms
 const RETAIN_TRAILING_CONTEXT_WINDOWS: usize = 15; // keep 300ms after last speech
 const MIN_RETAINED_SAMPLES_AFTER_TRIM: usize = TARGET_RATE as usize / 2; // 0.5s floor
+/// The dither is seeded by the first second of the output signal at most, so the
+/// same audio always gives the same bytes, and a cut of a take whose first
+/// output second is unchanged draws the same dither for every shared sample.
+const DITHER_SEED_SECONDS: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NormalizationMetrics {
@@ -45,6 +49,34 @@ fn duration_ms(sample_count: usize) -> u64 {
         .unwrap_or(0)
 }
 
+/// Reads the samples as f32 in [-1, 1]. 16-bit PCM (our recorder's output) is
+/// read as one block and converted in a single pass instead of sample by sample.
+fn read_samples_f32<R: Read>(mut reader: WavReader<R>) -> Result<Vec<f32>, String> {
+    let scale = i16::MAX as f32;
+    let spec = reader.spec();
+    if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
+        return reader
+            .samples::<i16>()
+            .map(|sample| sample.map(|s| s as f32 / scale))
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string());
+    }
+    let expected = u64::from(reader.len()) * 2;
+    let mut bytes = Vec::new();
+    reader
+        .into_inner()
+        .take(expected)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if (bytes.len() as u64) < expected {
+        return Err("data chunk is shorter than its header".to_string());
+    }
+    Ok(bytes
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / scale)
+        .collect())
+}
+
 /// Normalize any WAV (our recorder output) to the local engine contract:
 /// WAV PCM S16LE, mono, 16 kHz, peak-normalized with speech-gated quiet-clip gain and light dither.
 pub fn normalize_to_whisper_wav(input_wav: &Path, out_dir: &Path) -> Result<PathBuf, String> {
@@ -58,56 +90,12 @@ pub fn normalize_to_whisper_wav_with_metrics(
     out_dir: &Path,
 ) -> Result<NormalizedAudio, String> {
     if !input_wav.exists() {
-        return Err(format!("Input WAV does not exist: {:?}", input_wav));
+        return Err("Input WAV does not exist".to_string());
     }
 
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed to create out_dir: {}", e))?;
 
-    // Open source wav (expect our recorder: PCM 16-bit interleaved)
-    let mut reader =
-        WavReader::open(input_wav).map_err(|e| format!("Failed to open WAV: {}", e))?;
-    let spec = reader.spec();
-
-    if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
-        // For now we handle our own 16-bit files; other formats can be extended later.
-        // Avoid surprising runtime errors by surfacing a clear message.
-        log::warn!(
-            "Normalizer expected 16-bit PCM. Got {:?} {}-bit; proceeding best-effort.",
-            spec.sample_format,
-            spec.bits_per_sample
-        );
-    }
-
-    let channels = spec.channels.max(1);
-    let sample_rate = spec.sample_rate.max(1);
-
-    // Read samples as i16 → f32 [-1,1]
-    let samples_i16: Vec<i16> = reader
-        .samples::<i16>()
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to read samples: {}", e))?;
-    if samples_i16.is_empty() {
-        return Err("WAV contains no samples".to_string());
-    }
-
-    let samples_f32: Vec<f32> = samples_i16
-        .iter()
-        .map(|&s| s as f32 / i16::MAX as f32)
-        .collect();
-
-    // If multi-channel, compute per-channel RMS and ignore near-silent channels.
-    let mono: Vec<f32> = if channels == 1 {
-        samples_f32
-    } else {
-        downmix_equal_power_ignore_silent(&samples_f32, channels as usize)
-    };
-
-    // Resample to 16 kHz using our high-quality rubato resampler
-    let resampled = if sample_rate != TARGET_RATE {
-        resample_to_16khz(&mono, sample_rate)?
-    } else {
-        mono
-    };
+    let resampled = read_pre_gain_pcm(input_wav)?;
 
     // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
     // the larger quiet-speech cap when the clip is modulated like real speech
@@ -137,11 +125,10 @@ pub fn normalize_to_whisper_wav_with_metrics(
     };
 
     // Quantize to i16 with TPDF dither
-    let mut rng = rand::thread_rng();
+    let seed = dither_seed(trimmed);
     let mut pcm_i16 = Vec::with_capacity(trimmed.len());
-    for &x in trimmed {
-        // TPDF dither: add two independent uniform(-0.5,0.5) LSBs
-        let dither = (rng.gen::<f32>() - 0.5) + (rng.gen::<f32>() - 0.5);
+    for (index, &x) in trimmed.iter().enumerate() {
+        let dither = tpdf_dither(seed, index as u64);
         let y = (x * i16::MAX as f32 + dither).clamp(i16::MIN as f32, i16::MAX as f32);
         pcm_i16.push(y as i16);
     }
@@ -170,6 +157,39 @@ pub fn normalize_to_whisper_wav_with_metrics(
         path: out_path,
         metrics,
     })
+}
+
+pub(crate) fn read_pre_gain_pcm(input_wav: &Path) -> Result<Vec<f32>, String> {
+    let reader = WavReader::open(input_wav).map_err(|e| format!("Failed to open WAV: {}", e))?;
+    let spec = reader.spec();
+    if spec.sample_format != SampleFormat::Int || spec.bits_per_sample != 16 {
+        log::warn!(
+            "Normalizer expected 16-bit PCM. Got {:?} {}-bit; proceeding best-effort.",
+            spec.sample_format,
+            spec.bits_per_sample
+        );
+    }
+    let channels = spec.channels.max(1);
+    let sample_rate = spec.sample_rate.max(1);
+    let samples = read_samples_f32(reader).map_err(|e| format!("Failed to read samples: {}", e))?;
+    if samples.is_empty() {
+        return Err("WAV contains no samples".to_string());
+    }
+    let mono = if channels == 1 {
+        samples
+    } else {
+        downmix_equal_power_ignore_silent(&samples, usize::from(channels))
+    };
+    if sample_rate != TARGET_RATE {
+        resample_to_16khz(&mono, sample_rate)
+    } else {
+        Ok(mono)
+    }
+}
+
+pub(crate) fn whisper_gain(samples: &[f32]) -> f32 {
+    let peak = samples.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    peak_normalization_gain(peak, has_speech_like_modulation(samples))
 }
 
 pub(crate) fn peak_normalization_gain(peak: f32, speech_like: bool) -> f32 {
@@ -335,4 +355,29 @@ fn downmix_equal_power_ignore_silent(input: &[f32], channels: usize) -> Vec<f32>
         out.push((sum * gain).clamp(-1.0, 1.0));
     }
     out
+}
+
+/// A seed taken from the take's own first second of 16 kHz output samples,
+/// never from time or an RNG, so a final is repeatable for the same audio.
+pub(super) fn dither_seed(samples: &[f32]) -> u64 {
+    let seed_len = (TARGET_RATE as usize * DITHER_SEED_SECONDS).min(samples.len());
+    samples[..seed_len]
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, sample| {
+            (hash ^ u64::from(sample.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+/// TPDF dither for output sample `index`: two independent uniform(-0.5, 0.5)
+/// LSBs, the same distribution as before, drawn from a counter-based generator
+/// (SplitMix64) so sample `index` gets the same value whatever the take's length.
+pub(super) fn tpdf_dither(seed: u64, index: u64) -> f32 {
+    const UNIT: f32 = 1.0 / (1u32 << 24) as f32;
+    let mut z = seed.wrapping_add(index.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let first = (z >> 40) as f32 * UNIT;
+    let second = ((z >> 16) & 0x00ff_ffff) as f32 * UNIT;
+    (first - 0.5) + (second - 0.5)
 }

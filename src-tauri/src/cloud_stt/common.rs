@@ -2,6 +2,24 @@
 
 use std::path::Path;
 
+tokio::task_local! {
+    static CAN_SUBMIT: Box<dyn Fn() -> bool + Send + Sync>;
+}
+
+pub(crate) async fn guard_submissions<T>(
+    check: impl Fn() -> bool + Send + Sync + 'static,
+    attempt: impl std::future::Future<Output = T>,
+) -> T {
+    CAN_SUBMIT.scope(Box::new(check), attempt).await
+}
+
+pub(super) fn check_submission() -> Result<(), SttError> {
+    if matches!(CAN_SUBMIT.try_with(|check| check()), Ok(false)) {
+        return Err(SttError::SourceChanged);
+    }
+    Ok(())
+}
+
 /// Authorization header scheme for a provider's REST API.
 #[derive(Clone, Copy)]
 pub(super) enum AuthScheme {
@@ -29,6 +47,7 @@ pub(crate) enum SttError {
     Timeout,
     Network,
     Server,
+    SourceChanged,
     BadResponse,
 }
 
@@ -51,6 +70,7 @@ impl SttError {
             Self::Network => format!("Network error reaching {}", provider_name),
             Self::Server => format!("{} service error. Try again shortly.", provider_name),
             Self::BadResponse => format!("{}: unexpected response", provider_name),
+            Self::SourceChanged => crate::recording::origin::REFUSED.into(),
         }
     }
 }
@@ -280,6 +300,7 @@ fn http_failure_log(label: &str, status: u16, error: &SttError) -> String {
         SttError::Network => "network",
         SttError::Server => "unavailable",
         SttError::BadResponse => "invalid_response",
+        SttError::SourceChanged => "source_changed",
     };
     format!("provider={provider} status={status} code={code}")
 }
@@ -328,11 +349,14 @@ pub(super) async fn get_validate(
     .await
 }
 
+/// Byte budget for an OpenAI/Groq transcription prompt (applied by `cap_transcription_prompt`).
+pub(super) const TRANSCRIPTION_PROMPT_MAX_BYTES: usize = 672;
+
 /// OpenAI/Groq only honor the final ~224 tokens of `prompt`, so an oversized
 /// dictionary would be truncated from the front by the provider. Cap it here on
 /// a separator (~3 chars/token for jargon-dense terms) so whole early terms win.
 fn cap_transcription_prompt(prompt: &str) -> String {
-    const MAX_BYTES: usize = 672;
+    const MAX_BYTES: usize = TRANSCRIPTION_PROMPT_MAX_BYTES;
     if prompt.len() <= MAX_BYTES {
         return prompt.to_string();
     }
@@ -354,7 +378,7 @@ pub(super) async fn openai_compatible_transcribe(
     language: Option<&str>,
     prompt: Option<&str>,
     label: &str,
-) -> Result<String, SttError> {
+) -> Result<super::CloudTranscript, SttError> {
     use futures_util::stream;
     use reqwest::{
         multipart::{Form, Part},
@@ -380,6 +404,10 @@ pub(super) async fn openai_compatible_transcribe(
         .map(str::trim)
         .filter(|prompt| !prompt.is_empty())
         .map(cap_transcription_prompt);
+    // Inspect the final, budget-capped prompt, not the provider or requested language.
+    let whisper_style_hint_sent = prompt
+        .as_deref()
+        .is_some_and(|prompt| prompt.starts_with(crate::writing::WHISPER_STYLE_HINT));
     let client = http_client();
     let url = format!("{}/audio/transcriptions", base_url);
 
@@ -424,6 +452,7 @@ pub(super) async fn openai_compatible_transcribe(
                 form = form.text("prompt", prompt);
             }
 
+            check_submission()?;
             let resp = client
                 .post(&url)
                 .bearer_auth(key)
@@ -432,7 +461,11 @@ pub(super) async fn openai_compatible_transcribe(
                 .await
                 .map_err(|e| classify_reqwest_err(&e))?;
 
-            parse_text_response(resp, label).await
+            let text = parse_text_response(resp, label).await?;
+            Ok(super::CloudTranscript {
+                whisper_style_hint_sent,
+                ..text.into()
+            })
         }
     })
     .await
@@ -482,6 +515,64 @@ mod tests {
         file
     }
 
+    #[tokio::test]
+    async fn beta5_4c_openai_groq_hint_provenance_matches_sent_prompt() {
+        use crate::writing::{with_whisper_style_hint, WHISPER_STYLE_HINT};
+        let budget = super::TRANSCRIPTION_PROMPT_MAX_BYTES;
+        let cases = [
+            (Some("en"), None, true),
+            (Some("en-US"), Some("Terms: Tauri.".to_string()), true),
+            (Some("es"), Some("Terms: Tauri.".to_string()), false),
+            (None, None, false),
+            (
+                Some("en"),
+                Some("x".repeat(budget - WHISPER_STYLE_HINT.len() - 1)),
+                true,
+            ),
+            (
+                Some("en"),
+                Some("x".repeat(budget - WHISPER_STYLE_HINT.len())),
+                false,
+            ),
+            (Some("en"), Some("x".repeat(budget + 1)), false),
+        ];
+        for (model, label) in [
+            ("gpt-transcribe", "OpenAI transcription"),
+            ("whisper-large-v3-turbo", "Groq transcription"),
+        ] {
+            for (language, vocabulary, expected_hint) in &cases {
+                let server = MockServer::start().await;
+                Mock::given(method("POST"))
+                    .and(path("/audio/transcriptions"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({ "text": "hello" })),
+                    )
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                let audio = audio_file();
+                let prompt = with_whisper_style_hint(vocabulary.clone(), *language, budget);
+                let transcript = openai_compatible_transcribe(
+                    &server.uri(),
+                    "k",
+                    model,
+                    audio.path(),
+                    *language,
+                    prompt.as_deref(),
+                    label,
+                )
+                .await
+                .unwrap();
+                assert_eq!(transcript.text, "hello");
+                assert_eq!(transcript.whisper_style_hint_sent, *expected_hint);
+                let requests = server.received_requests().await.unwrap();
+                let body = String::from_utf8_lossy(&requests[0].body);
+                assert_eq!(body.contains(WHISPER_STYLE_HINT), *expected_hint);
+            }
+        }
+    }
+
     async fn mount_sequence(server: &MockServer, responses: Vec<ResponseTemplate>) {
         let counter = Arc::new(AtomicUsize::new(0));
         let responses = Arc::new(responses);
@@ -525,7 +616,8 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(text, "hello");
+        assert_eq!(text.text, "hello");
+        assert!(!text.whisper_style_hint_sent);
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
         let request = &requests[0];
@@ -644,7 +736,8 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(text, "ok");
+        assert_eq!(text.text, "ok");
+        assert!(!text.whisper_style_hint_sent);
         let request = &server.received_requests().await.unwrap()[0];
         let body = String::from_utf8_lossy(&request.body);
         assert!(body.contains("name=\"prompt\""));
@@ -723,7 +816,7 @@ mod tests {
         .unwrap();
 
         let requests = server.received_requests().await.unwrap();
-        assert_eq!(text, "hello");
+        assert_eq!(text.text, "hello");
         assert_eq!(requests.len(), 2);
         for request in requests {
             assert!(request.headers.get("content-length").is_some());
@@ -766,7 +859,7 @@ mod tests {
 
         let requests = server.received_requests().await.unwrap();
         let second_body = String::from_utf8_lossy(&requests[1].body);
-        assert_eq!(text, "hello");
+        assert_eq!(text.text, "hello");
         assert!(second_body.contains("two"));
     }
 

@@ -274,6 +274,8 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
       }
     } else {
       ctx.setValidationError(validation.error || "Invalid key combination");
+      // Start the next attempt from scratch so a refused key is not carried into it.
+      ctx.setKeys(new Set());
       if (ctx.inline) {
         ctx.onChangeRef.current("");
       }

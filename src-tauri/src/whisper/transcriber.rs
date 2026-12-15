@@ -25,12 +25,17 @@ use crate::utils::logger::*;
 #[cfg(debug_assertions)]
 use crate::utils::system_monitor;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use super::eager_final::native as eager_native;
+
 pub struct Transcriber {
-    context: WhisperContext,
+    pub(super) context: WhisperContext,
     cpu_profile: bool,
     /// Acceleration this loaded instance serves ("cpu" | "metal"); the
     /// attempt records it when the instance is used (plan 060.1).
     backend: &'static str,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) eager_model: eager_native::ModelLease,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct WhisperTranscriptionOutput {
@@ -180,6 +185,8 @@ impl Transcriber {
                         context: ctx,
                         cpu_profile,
                         backend,
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        eager_model: eager_native::ModelLease::default(),
                     });
                 }
                 Err(gpu_err) => {
@@ -276,6 +283,8 @@ impl Transcriber {
             context: ctx,
             cpu_profile: true,
             backend: "cpu",
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            eager_model: eager_native::ModelLease::default(),
         })
     }
 
@@ -291,7 +300,13 @@ impl Transcriber {
         &self,
         samples_16k: &[f32],
         language: Option<&str>,
+        should_cancel: impl Fn() -> bool + 'static,
     ) -> Result<Vec<crate::whisper::decode_ahead::DecodedSegment>, String> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let _model = self.eager_model.preview();
+        if should_cancel() {
+            return Err("Transcription cancelled".into());
+        }
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_no_context(true);
         params.set_print_special(false);
@@ -310,8 +325,7 @@ impl Transcriber {
             .context
             .create_state()
             .map_err(|e| format!("preview state create failed: {e}"))?;
-        state
-            .full(params, samples_16k)
+        full_with_cancel(&mut state, params, samples_16k, should_cancel)
             .map_err(|e| format!("preview decode failed: {e}"))?;
 
         let mut segments = Vec::new();
@@ -382,6 +396,8 @@ impl Transcriber {
     where
         F: Fn() -> bool + Clone + 'static,
     {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let _model = self.eager_model.final_decode();
         let transcription_start = Instant::now();
         let audio_path_str = format!("{:?}", audio_path);
 
@@ -572,8 +588,7 @@ impl Transcriber {
         let samples_count = resampled_audio.len();
         let duration_seconds = samples_count as f32 / 16_000_f32;
 
-        // Check minimum duration (0.5 seconds)
-        if duration_seconds < 0.5 {
+        if samples_count < MIN_AUDIO_SAMPLES {
             let error = "Recording too short".to_string();
             log::warn!("[TRANSCRIPTION_DEBUG] {}", error);
             return Err(error);
@@ -621,7 +636,7 @@ impl Transcriber {
             params.set_translate(false);
         }
 
-        // Use most cores but leave one free to keep UI responsive
+        // One thread per physical core where known; see whisper::threads.
         let hw = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -642,8 +657,14 @@ impl Transcriber {
 
         #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
         let threads = {
-            let t = std::cmp::max(1, hw.saturating_sub(1)) as i32;
-            log::info!("[PERFORMANCE] Using {} threads for transcription", t);
+            let physical = super::threads::physical_cores();
+            let t = super::threads::whisper_threads(physical, hw);
+            log::info!(
+                "[PERFORMANCE] Using {} threads for transcription ({:?} physical cores, {} logical)",
+                t,
+                physical,
+                hw
+            );
             t
         };
 
@@ -674,28 +695,9 @@ impl Transcriber {
 
         params.set_initial_prompt(initial_prompt.unwrap_or(""));
 
-        let effective_audio_ctx = audio_ctx.or_else(|| adaptive_audio_ctx(samples_count));
-        match (audio_ctx, effective_audio_ctx) {
-            (Some(custom_ctx), _) => {
-                log::info!(
-                    "[PERFORMANCE] Using custom Whisper audio_ctx={}",
-                    custom_ctx
-                );
-            }
-            (None, Some(adaptive_ctx)) => {
-                log::info!(
-                    "[PERFORMANCE] Using adaptive Whisper audio_ctx={} for {:.2}s audio",
-                    adaptive_ctx,
-                    duration_seconds
-                );
-            }
-            (None, None) => {
-                log::info!("[PERFORMANCE] Using full Whisper audio context");
-            }
-        }
-        if let Some(effective_audio_ctx) = effective_audio_ctx {
-            params.set_audio_ctx(effective_audio_ctx);
-        }
+        // Even a 512-position context repeated a complete sentence on real speech.
+        // Keep whisper.cpp's full model context unless explicitly overridden.
+        apply_audio_ctx_override(audio_ctx, |ctx| params.set_audio_ctx(ctx));
 
         params.set_temperature(if self.cpu_profile { 0.0 } else { 0.2 });
         params.set_temperature_inc(0.2); // Increase by 0.2 on fallback (default)
@@ -729,6 +731,9 @@ impl Transcriber {
                 ("translate", translate.to_string().as_str()),
             ],
         );
+
+        // Timestamps are off in the CPU profile, so gaps cannot be measured there.
+        let gap_params = (!self.cpu_profile).then(|| params.clone());
 
         let inference_ms;
         match full_with_cancel(&mut state, params, &resampled_audio, should_cancel.clone()) {
@@ -787,27 +792,49 @@ impl Transcriber {
             num_segments
         );
 
+        let mut decoded: Vec<DecodedSpan> = state
+            .as_iter()
+            .map(|segment| DecodedSpan {
+                text: segment.to_string(),
+                start_cs: segment.start_timestamp(),
+                end_cs: segment.end_timestamp(),
+            })
+            .collect();
+        drop(state);
+        if let Some(gap_params) = gap_params {
+            fill_speech_gaps(
+                &self.context,
+                &gap_params,
+                &resampled_audio,
+                &mut decoded,
+                &should_cancel,
+            )?;
+        }
+
         let mut text = String::new();
-        let mut segments = Vec::with_capacity(num_segments as usize);
-        for (i, segment) in state.as_iter().enumerate() {
-            let segment_text = segment.to_string();
+        let mut segments = Vec::with_capacity(decoded.len());
+        for (i, segment) in decoded.into_iter().enumerate() {
             log::debug!(
                 "[TRANSCRIPTION_DEBUG] Segment {}: {} chars",
                 i,
-                segment_text.chars().count()
+                segment.text.chars().count()
             );
-            text.push_str(&segment_text);
+            text.push_str(&segment.text);
             text.push(' ');
             segments.push(crate::transcription::TranscriptionSegment {
-                text: segment_text,
-                start_ms: None,
-                end_ms: None,
+                text: segment.text,
+                start_ms: whisper_centiseconds_to_ms(segment.start_cs),
+                end_ms: whisper_centiseconds_to_ms(segment.end_cs),
                 speaker_id: None,
             });
         }
 
         let trimmed = text.trim();
-        let result = transcript_text::normalize_transcript_spacing(trimmed).into_owned();
+        let result = transcript_text::normalize_transcript_spacing_for_language(
+            trimmed,
+            if translate { Some("en") } else { final_lang },
+        )
+        .into_owned();
 
         // Log text extraction performance
         let extraction_time = text_extraction_start.elapsed().as_millis() as u64;
@@ -895,33 +922,187 @@ impl Transcriber {
     }
 }
 
-fn adaptive_audio_ctx(samples: usize) -> Option<i32> {
-    const SAMPLE_RATE: usize = 16_000;
-    const POSITIONS_PER_SECOND: usize = 50;
-    const TAIL_PAD_POSITIONS: usize = 50;
-    const CONTEXT_MULTIPLE: usize = 64;
-    // Floor raised 256 -> 512 after the WER gate caught a repetition hallucination
-    // at ctx=256 on short clips (e.g. de-2s duplicated the whole sentence); ctx>=384
-    // is clean, 512 gives margin. Still ~2.5-4x faster than the full 1500 window.
-    const MIN_CONTEXT: usize = 512;
-    const FULL_CONTEXT_THRESHOLD: usize = 1_500;
+pub(super) struct DecodedSpan {
+    pub(super) text: String,
+    pub(super) start_cs: i64,
+    pub(super) end_cs: i64,
+}
 
-    let positions = samples
-        .saturating_mul(POSITIONS_PER_SECOND)
-        .saturating_add(SAMPLE_RATE - 1)
-        / SAMPLE_RATE;
-    let needed = positions.saturating_add(TAIL_PAD_POSITIONS);
-    let rounded = needed.saturating_add(CONTEXT_MULTIPLE - 1) / CONTEXT_MULTIPLE * CONTEXT_MULTIPLE;
-    let ctx = rounded.max(MIN_CONTEXT);
+/// whisper.cpp can seek past the rest of a 30 s window when a decode ends early,
+/// dropping the speech in it. Gaps shorter than this between segments are normal pauses.
+/// Shortest audio the transcriber decodes (0.5 s at 16 kHz); shorter input is rejected.
+pub(crate) const MIN_AUDIO_SAMPLES: usize = 8_000;
+const GAP_GUARD_MIN_GAP_CS: i64 = 500;
+/// A gap is only re-decoded when at least this many whole 20 ms frames in it are
+/// as loud as the clip's speech.
+const GAP_GUARD_MIN_SPEECH_FRAMES: usize = 50;
+/// Recovered segments whisper.cpp itself judges as non-speech are discarded.
+pub(super) const GAP_GUARD_MAX_NO_SPEECH_PROB: f32 = 0.6;
+const GAP_GUARD_FRAME_SAMPLES: usize = 320;
+const GAP_GUARD_MAX_GAPS: usize = 4;
+/// Upper bound on extra audio decoded per dictation (two Whisper windows).
+const GAP_GUARD_MAX_SAMPLES: usize = 60 * 16_000;
 
-    if ctx >= FULL_CONTEXT_THRESHOLD {
-        None
+pub(super) fn cs_to_sample(cs: i64) -> usize {
+    usize::try_from(cs).unwrap_or(0).saturating_mul(160)
+}
+
+/// Gaps between consecutive segments that are long enough and carry speech energy,
+/// as (insert_index, start_cs, end_cs), within the per-dictation caps.
+pub(super) fn speech_gaps(segments: &[DecodedSpan], audio: &[f32]) -> Vec<(usize, i64, i64)> {
+    let frame_rms: Vec<f32> = audio
+        .chunks(GAP_GUARD_FRAME_SAMPLES)
+        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
+        .collect();
+    if frame_rms.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = frame_rms.clone();
+    sorted.sort_by(f32::total_cmp);
+    let loud = sorted[(sorted.len() - 1) * 95 / 100];
+    let mut speech: Vec<f32> = segments
+        .iter()
+        .filter(|segment| segment.start_cs >= 0 && segment.end_cs > segment.start_cs)
+        .flat_map(|segment| {
+            let from = cs_to_sample(segment.start_cs) / GAP_GUARD_FRAME_SAMPLES;
+            let to = (cs_to_sample(segment.end_cs) / GAP_GUARD_FRAME_SAMPLES).min(frame_rms.len());
+            frame_rms[from.min(to)..to].iter().copied()
+        })
+        .collect();
+    speech.sort_by(f32::total_cmp);
+    let speech_level = speech.get(speech.len() / 2).copied().unwrap_or(0.0);
+    // Background noise in a real pause stays well below the speaker's own level.
+    let threshold = (loud * 0.1).max(speech_level * 0.25).max(0.003);
+
+    let mut gaps = Vec::new();
+    let mut budget = GAP_GUARD_MAX_SAMPLES;
+    for (index, pair) in segments.windows(2).enumerate() {
+        let (start_cs, end_cs) = (pair[0].end_cs, pair[1].start_cs);
+        if start_cs < 0 || end_cs - start_cs <= GAP_GUARD_MIN_GAP_CS {
+            continue;
+        }
+        let (start, end) = (
+            cs_to_sample(start_cs),
+            cs_to_sample(end_cs).min(audio.len()),
+        );
+        if end <= start || end - start > budget {
+            continue;
+        }
+        let (first, last) = (
+            start.div_ceil(GAP_GUARD_FRAME_SAMPLES),
+            end / GAP_GUARD_FRAME_SAMPLES,
+        );
+        let voiced = frame_rms[first.min(last)..last]
+            .iter()
+            .filter(|rms| **rms >= threshold)
+            .count();
+        if voiced < GAP_GUARD_MIN_SPEECH_FRAMES {
+            continue;
+        }
+        budget -= end - start;
+        gaps.push((index + 1, start_cs, end_cs));
+        if gaps.len() == GAP_GUARD_MAX_GAPS {
+            break;
+        }
+    }
+    gaps
+}
+
+/// Re-decode each speech gap once and splice its segments in place. A failed
+/// re-decode keeps the original segments; a cancellation stops the dictation.
+fn fill_speech_gaps<F: Fn() -> bool + Clone + 'static>(
+    context: &WhisperContext,
+    params: &FullParams<'_, '_>,
+    audio: &[f32],
+    segments: &mut Vec<DecodedSpan>,
+    should_cancel: &F,
+) -> Result<(), String> {
+    let gaps = speech_gaps(segments, audio);
+    if gaps.is_empty() {
+        return Ok(());
+    }
+    let mut filled = 0;
+    for &(index, start_cs, end_cs) in gaps.iter().rev() {
+        if should_cancel() {
+            return Err("Transcription cancelled".to_string());
+        }
+        let span = &audio[cs_to_sample(start_cs)..cs_to_sample(end_cs).min(audio.len())];
+        let Ok(mut state) = context.create_state() else {
+            continue;
+        };
+        if full_with_cancel(&mut state, params.clone(), span, should_cancel.clone()).is_err() {
+            if should_cancel() {
+                return Err("Transcription cancelled".to_string());
+            }
+            continue;
+        }
+        let recovered: Vec<DecodedSpan> = state
+            .as_iter()
+            .filter(|segment| segment.no_speech_probability() < GAP_GUARD_MAX_NO_SPEECH_PROB)
+            .map(|segment| DecodedSpan {
+                text: segment.to_string(),
+                start_cs: segment.start_timestamp(),
+                end_cs: segment.end_timestamp(),
+            })
+            .collect();
+        if splice_recovered(segments, index, start_cs, end_cs, recovered) {
+            filled += 1;
+        }
+    }
+    if should_cancel() {
+        return Err("Transcription cancelled".to_string());
+    }
+    log::info!(
+        "[WHISPER_GAP_GUARD] speech gaps={} filled={}",
+        gaps.len(),
+        filled
+    );
+    Ok(())
+}
+
+/// Insert a gap's re-decoded segments, with window-relative timestamps moved into
+/// the gap and kept inside it. Returns whether anything was inserted.
+pub(super) fn splice_recovered(
+    segments: &mut Vec<DecodedSpan>,
+    index: usize,
+    start_cs: i64,
+    end_cs: i64,
+    recovered: Vec<DecodedSpan>,
+) -> bool {
+    let place = |cs: i64| (start_cs + cs.max(0)).min(end_cs);
+    let recovered: Vec<DecodedSpan> = recovered
+        .into_iter()
+        .filter(|segment| !segment.text.trim().is_empty())
+        .map(|segment| DecodedSpan {
+            start_cs: place(segment.start_cs),
+            end_cs: place(segment.end_cs),
+            text: segment.text,
+        })
+        .collect();
+    if recovered.is_empty() {
+        return false;
+    }
+    segments.splice(index..index, recovered);
+    true
+}
+
+/// whisper.cpp segment timestamps are centiseconds; negative values mean "unknown".
+fn whisper_centiseconds_to_ms(centiseconds: i64) -> Option<u64> {
+    u64::try_from(centiseconds)
+        .ok()
+        .and_then(|value| value.checked_mul(10))
+}
+
+fn apply_audio_ctx_override(audio_ctx: Option<i32>, mut set_audio_ctx: impl FnMut(i32)) {
+    if let Some(ctx) = audio_ctx {
+        log::info!("[PERFORMANCE] Using custom Whisper audio_ctx={ctx}");
+        set_audio_ctx(ctx);
     } else {
-        Some(ctx as i32)
+        log::info!("[PERFORMANCE] Using full Whisper audio context");
     }
 }
 
-unsafe extern "C" fn whisper_abort_callback<F: Fn() -> bool>(
+pub(super) unsafe extern "C" fn whisper_abort_callback<F: Fn() -> bool>(
     user_data: *mut std::ffi::c_void,
 ) -> bool {
     // SAFETY: full_with_cancel passes a live F, not a boxed trait object's address.
@@ -995,33 +1176,177 @@ fn convert_multichannel_to_mono(audio: &[f32], channels: usize) -> Result<Vec<f3
 }
 
 #[cfg(test)]
-mod adaptive_audio_ctx_tests {
-    use super::adaptive_audio_ctx;
-
-    const SAMPLE_RATE: usize = 16_000;
-
-    #[test]
-    fn adaptive_audio_ctx_uses_floor_for_very_short_audio() {
-        assert_eq!(adaptive_audio_ctx(SAMPLE_RATE), Some(512));
-        assert_eq!(adaptive_audio_ctx(SAMPLE_RATE * 2), Some(512));
-    }
-
-    #[test]
-    fn adaptive_audio_ctx_rounds_up_with_tail_pad() {
-        assert_eq!(adaptive_audio_ctx(SAMPLE_RATE * 5), Some(512)); // floored
-        assert_eq!(adaptive_audio_ctx(SAMPLE_RATE * 27), Some(1408));
-    }
-
-    #[test]
-    fn adaptive_audio_ctx_keeps_full_context_for_long_audio() {
-        assert_eq!(adaptive_audio_ctx(SAMPLE_RATE * 30), None);
-        assert_eq!(adaptive_audio_ctx(SAMPLE_RATE * 60), None);
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CI runs this under Intel SDE as a Haswell (AVX2, no AVX-512) with the
+    /// smallest English model and JFK's inaugural clip: the production engine
+    /// path must load and transcribe on a CPU without AVX-512.
+    #[test]
+    #[ignore = "requires VOICETYPR_TEST_WHISPER_MODEL and VOICETYPR_TEST_SPEECH_WAV"]
+    fn engine_transcribes_real_speech() {
+        let model = std::env::var("VOICETYPR_TEST_WHISPER_MODEL").expect("set model path");
+        let speech = std::env::var("VOICETYPR_TEST_SPEECH_WAV").expect("set speech path");
+        let transcriber = Transcriber::new(Path::new(&model), false).unwrap();
+        let text = transcriber
+            .transcribe_with_translation(Path::new(&speech), Some("en"), false)
+            .unwrap();
+        assert!(
+            text.to_lowercase()
+                .contains("ask not what your country can do for you"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn audio_context_setter_is_only_called_for_explicit_override() {
+        let mut calls = Vec::new();
+        apply_audio_ctx_override(None, |ctx| calls.push(ctx));
+        assert!(calls.is_empty());
+        apply_audio_ctx_override(Some(512), |ctx| calls.push(ctx));
+        assert_eq!(calls, [512]);
+    }
+
+    #[test]
+    #[ignore = "requires local large-v3-turbo model and real German audio fixture"]
+    fn real_german_speech_does_not_repeat_at_default_context() {
+        let model = std::env::var_os("VOICETYPR_TEST_WHISPER_MODEL")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                dirs::data_dir()
+                    .map(|p| p.join("com.ideaplexa.voicetypr/models/large-v3-turbo.bin"))
+            });
+        let fixture = std::env::var_os("VOICETYPR_TEST_AUDIO_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "/Volumes/1tb-drive/developer/oss/voicetypr-test-audio/de".into())
+            .join("thorsten-00008.wav");
+        let Some(model) = model.filter(|path| path.is_file()) else {
+            eprintln!("Skipping: large-v3-turbo model not found");
+            return;
+        };
+        if !fixture.is_file() {
+            eprintln!("Skipping: real German fixture not found");
+            return;
+        }
+        let transcriber = Transcriber::new(&model, false).unwrap();
+        let output = transcriber
+            .transcribe_with_metadata_with_prompt(&fixture, Some("de"), false, None, None, || false)
+            .unwrap();
+        let text = output.raw_text.to_lowercase();
+        assert_eq!(
+            text.matches("mueslis").count() + text.matches("müslis").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(text.matches(['.', '!', '?']).count(), 1, "{text}");
+    }
+    fn span(start_cs: i64, end_cs: i64) -> DecodedSpan {
+        DecodedSpan {
+            text: "x".to_string(),
+            start_cs,
+            end_cs,
+        }
+    }
+
+    fn audio_with_speech(seconds: usize, speech: &[(usize, usize)]) -> Vec<f32> {
+        let mut audio = vec![0.0001_f32; seconds * 16_000];
+        for &(from, to) in speech {
+            for (i, sample) in audio[from * 16_000..to * 16_000].iter_mut().enumerate() {
+                *sample = if i % 2 == 0 { 0.2 } else { -0.2 };
+            }
+        }
+        audio
+    }
+
+    #[test]
+    fn gap_guard_finds_only_long_gaps_with_speech() {
+        let audio = audio_with_speech(90, &[(0, 10), (12, 20), (25, 50), (60, 90)]);
+        let segments = [
+            span(0, 1000),
+            span(1200, 2000),
+            span(4000, 5000),
+            span(6000, 9000),
+        ];
+        // 10-12 s is a normal pause, 20-40 s holds speech, 50-60 s is silence.
+        assert_eq!(speech_gaps(&segments, &audio), vec![(2, 2000, 4000)]);
+    }
+
+    #[test]
+    fn gap_guard_caps_extra_work() {
+        let audio = audio_with_speech(400, &[(0, 400)]);
+        let segments: Vec<DecodedSpan> = (0..10).map(|i| span(i * 4000, i * 4000 + 1000)).collect();
+        // Each gap is 30 s of speech; two fill the 60 s budget.
+        assert_eq!(speech_gaps(&segments, &audio).len(), 2);
+        let short: Vec<DecodedSpan> = (0..10).map(|i| span(i * 1000, i * 1000 + 300)).collect();
+        assert_eq!(speech_gaps(&short, &audio).len(), GAP_GUARD_MAX_GAPS);
+    }
+
+    #[test]
+    fn gap_guard_ignores_noise_quieter_than_the_speaker() {
+        let mut audio = audio_with_speech(60, &[(0, 10), (40, 60)]);
+        for (i, sample) in audio[10 * 16_000..40 * 16_000].iter_mut().enumerate() {
+            *sample = if i % 2 == 0 { 0.03 } else { -0.03 };
+        }
+        assert!(speech_gaps(&[span(0, 1000), span(4000, 6000)], &audio).is_empty());
+    }
+
+    #[test]
+    fn recovered_segments_land_inside_their_gap() {
+        let mut segments = vec![span(0, 1000), span(4000, 5000), span(8000, 9000)];
+        let piece = |text: &str, start_cs, end_cs| DecodedSpan {
+            text: text.to_string(),
+            start_cs,
+            end_cs,
+        };
+        assert!(splice_recovered(
+            &mut segments,
+            2,
+            5000,
+            8000,
+            vec![piece("b", 100, 4000)]
+        ));
+        assert!(!splice_recovered(
+            &mut segments,
+            1,
+            1000,
+            4000,
+            vec![piece(" ", 0, 10)]
+        ));
+        assert!(splice_recovered(
+            &mut segments,
+            1,
+            1000,
+            4000,
+            vec![piece("a", -1, 500)]
+        ));
+        let placed: Vec<(&str, i64, i64)> = segments
+            .iter()
+            .map(|s| (s.text.as_str(), s.start_cs, s.end_cs))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("x", 0, 1000),
+                ("a", 1000, 1500),
+                ("x", 4000, 5000),
+                ("b", 5100, 8000),
+                ("x", 8000, 9000)
+            ]
+        );
+    }
+
+    #[test]
+    fn gap_guard_ignores_unknown_timestamps() {
+        let audio = audio_with_speech(60, &[(0, 60)]);
+        assert!(speech_gaps(&[span(-1, -1), span(3000, 4000)], &audio).is_empty());
+    }
+
+    #[test]
+    fn whisper_centiseconds_convert_to_milliseconds() {
+        assert_eq!(whisper_centiseconds_to_ms(0), Some(0));
+        assert_eq!(whisper_centiseconds_to_ms(150), Some(1_500));
+        assert_eq!(whisper_centiseconds_to_ms(-1), None);
+    }
 
     #[test]
     fn native_abort_callback_reads_live_captured_token() {

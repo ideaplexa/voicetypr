@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { defaultFilter } from "cmdk";
 import { Check, ChevronsUpDown, Mic } from "lucide-react";
 import * as React from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -23,58 +24,52 @@ interface MicrophoneSelectionProps {
   value?: string;
   onValueChange: (value: string | undefined) => void;
   className?: string;
+  choices?: { devices: string[]; defaultLabel?: string };
+  disabled?: boolean;
 }
 
-export function MicrophoneSelection({ value, onValueChange, className }: MicrophoneSelectionProps) {
+export function MicrophoneSelection({ value, onValueChange, className, choices, disabled }: MicrophoneSelectionProps) {
   const [open, setOpen] = React.useState(false);
-  const [devices, setDevices] = React.useState<string[]>([]);
+  const [watchedDevices, setDevices] = React.useState<string[]>([]);
+  const [systemDefault, setSystemDefault] = React.useState<string>();
   const [loading, setLoading] = React.useState(false);
+  const watchDevices = choices === undefined;
 
-  // Always-fresh refs so the device-list sources below can validate the
-  // selection without a parent-sync effect.
-  const valueRef = React.useRef(value);
-  const onValueChangeRef = React.useRef(onValueChange);
+  // A chosen microphone that disconnects stays chosen: recordings use the system
+  // default while it is away and switch back when it returns.
   React.useEffect(() => {
-    valueRef.current = value;
-    onValueChangeRef.current = onValueChange;
-  });
-
-  const applyDeviceList = (audioDevices: string[]) => {
-    setDevices(audioDevices);
-    const selected = valueRef.current;
-    if (selected && audioDevices.length > 0 && !audioDevices.includes(selected)) {
-      log.debug(`Selected device "${selected}" is no longer available, resetting to default`);
-      valueRef.current = undefined;
-      toast.info(`${selected} is no longer available, switching to default microphone`, {
-        id: "microphone-selection-unavailable",
-      });
-      onValueChangeRef.current(undefined); // Reset to default
-    }
-  };
-
-  // Fetch audio devices on mount and validate stored selection
-  React.useEffect(() => {
+    if (!watchDevices) return;
     let cancelled = false;
+    let latest = 0;
+    let eventSeen = false;
+    const readSystemDefault = (request: number) =>
+      invoke<string>("get_current_audio_device")
+        .then((name) => name, () => undefined)
+        .then((name) => {
+          if (!cancelled && request === latest) setSystemDefault(name);
+        });
+    const applyDeviceList = (audioDevices: string[]) => {
+      setDevices(audioDevices);
+      void readSystemDefault(++latest);
+    };
+
+    const listenerPromise = listen<string[]>("audio-devices-updated", ({ payload }) => {
+      if (cancelled) return;
+      eventSeen = true;
+      log.debug("Audio devices updated:", Array.isArray(payload) ? payload.length : 0);
+      applyDeviceList(Array.isArray(payload) ? payload : []);
+    }).catch((error) => {
+      log.warn("Failed to listen for audio device updates:", error);
+      return () => {};
+    });
+
     const initializeDevices = async () => {
       try {
         setLoading(true);
-
-        // First, validate that any stored microphone still exists
-        // This cleans up stale selections from previously connected devices
-        const wasReset = await invoke<boolean>("validate_microphone_selection");
-        if (cancelled) return;
-        if (wasReset) {
-          log.debug("Stale microphone selection was reset to default");
-          valueRef.current = undefined;
-          toast.info("Previously selected microphone is no longer available, using default", {
-            id: "microphone-selection-unavailable",
-          });
-        }
-
-        // Then fetch current devices
+        await listenerPromise;
         const audioDevices = await invoke<string[]>("get_audio_devices");
-        if (cancelled) return;
-        log.debug("Fetched audio devices:", audioDevices);
+        if (cancelled || eventSeen) return;
+        log.debug("Fetched audio devices:", audioDevices.length);
         applyDeviceList(audioDevices);
       } catch (error) {
         if (cancelled) return;
@@ -85,41 +80,32 @@ export function MicrophoneSelection({ value, onValueChange, className }: Microph
       }
     };
 
-    initializeDevices();
-
-    const listenerPromise = listen<string[]>("audio-devices-updated", ({ payload }) => {
-      if (cancelled) return;
-      log.debug("Audio devices updated:", payload);
-      applyDeviceList(Array.isArray(payload) ? payload : []);
-    }).catch((error) => {
-      log.warn("Failed to listen for audio device updates:", error);
-      return () => {};
-    });
+    void initializeDevices();
 
     return () => {
       cancelled = true;
       listenerPromise
-        ?.then((dispose) => {
+        .then((dispose) => {
           dispose();
         })
         .catch((error) => {
           log.warn("Failed to unsubscribe from audio device updates:", error);
         });
     };
-  }, []);
+  }, [watchDevices]);
 
-  const handleDeviceSelect = async (deviceName: string | undefined) => {
-    log.debug(`Selecting microphone: ${deviceName || "Default"}`);
+  const handleDeviceSelect = (deviceName: string | undefined) => {
     onValueChange(deviceName);
     setOpen(false);
   };
 
-  // Show device name, or indicate if it's unavailable
-  const displayValue = React.useMemo(() => {
-    if (!value) return "Default";
-    if (devices.includes(value)) return value;
-    return `${value} (Not Available)`;
-  }, [value, devices]);
+  const devices = choices?.devices ?? watchedDevices;
+  const defaultLabel = choices?.defaultLabel ?? (systemDefault ? `Default (${systemDefault})` : "Default");
+  const displayValue = !value
+    ? defaultLabel
+    : choices || devices.includes(value)
+      ? value
+      : `${value} (not connected, using ${systemDefault ?? "default"})`;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -130,18 +116,18 @@ export function MicrophoneSelection({ value, onValueChange, className }: Microph
             role="combobox"
             aria-expanded={open}
             className={cn("w-64 justify-between", className)}
-            disabled={loading}
+            disabled={loading || disabled}
           />
         }
       >
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <Mic className="h-4 w-4" />
           <span className="truncate">{displayValue}</span>
         </div>
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
       <PopoverContent className="w-64 p-0">
-        <Command>
+        <Command filter={(value, search) => defaultFilter(value.replace(/^:/, "").trim(), search)}>
           <CommandInput placeholder="Search microphone..." className="h-9" />
           <CommandList>
             <CommandEmpty>No microphone found.</CommandEmpty>
@@ -153,14 +139,14 @@ export function MicrophoneSelection({ value, onValueChange, className }: Microph
                 onSelect={() => handleDeviceSelect(undefined)}
               >
                 <Mic className="mr-2 h-4 w-4" />
-                Default
+                <span className="truncate">{defaultLabel}</span>
                 <Check className={cn("ml-auto", !value ? "opacity-100" : "opacity-0")} />
               </CommandItem>
               {/* Available devices */}
               {devices.map((device) => (
                 <CommandItem
-                  key={device}
-                  value={device}
+                  key={`:${device}`}
+                  value={`:${device}`}
                   onSelect={() => handleDeviceSelect(device)}
                 >
                   <Mic className="mr-2 h-4 w-4" />

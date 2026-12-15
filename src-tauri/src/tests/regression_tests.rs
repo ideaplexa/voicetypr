@@ -125,6 +125,99 @@ mod tests {
         );
     }
 
+    /// NSIS installs each resource target relative to $INSTDIR, not resources/.
+    #[test]
+    fn windows_installer_hooks_follow_tauri_resource_targets() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.windows.conf.json")).unwrap();
+        let resources = config["bundle"]["resources"].as_array().unwrap();
+        let hooks = include_str!("../../windows/installer-hooks.nsh");
+        let check = include_str!("../../../scripts/check-windows-install.ps1");
+        for target in [
+            "windows/resources/vcredist/*.dll",
+            "windows/resources/voicetypr.pdb",
+        ] {
+            assert!(resources.iter().any(|value| value.as_str() == Some(target)));
+            let installed = format!(r"$INSTDIR\{}", target.replace('/', r"\"));
+            assert!(hooks.contains(&installed), "missing resource target");
+        }
+        assert!(hooks.contains(r"$INSTDIR\windows\resources\vcredist\$R1"));
+        assert!(check.contains(r"'windows\resources\vcredist'"));
+        let wrong_prefix = ["resources", "windows", "resources"].join(r"\");
+        assert!(!hooks.contains(&wrong_prefix));
+        assert!(!check.contains(&wrong_prefix));
+    }
+
+    /// Check the guard's wiring without constructing a native window in tests.
+    #[test]
+    fn main_window_native_access_follows_main_thread_dispatch_and_guard() {
+        let src = include_str!("../lib.rs").replace("\r\n", "\n");
+        let show = src.split("fn show_main_window(").nth(1).unwrap();
+        let show = show.split("\n}\n").next().unwrap();
+        assert!(
+            show.find(".run_on_main_thread(").unwrap() < show.find(".get_webview_window(").unwrap()
+        );
+
+        let titlebar = include_str!("../titlebar.rs").replace("\r\n", "\n");
+        let align = titlebar.split("pub fn align(").nth(1).unwrap();
+        let align = align.split("\n}\n").next().unwrap();
+        let guard = align
+            .find("if objc2::MainThreadMarker::new().is_none()")
+            .expect("alignment must dispatch without a main-thread marker");
+        assert!(
+            align[guard..].find("run_on_main_thread").unwrap()
+                < align[guard..].find("return;").unwrap()
+        );
+        assert!(guard < align.find(".ns_window()").unwrap());
+    }
+
+    /// Source-level guard: a cached Parakeet engine must not leave first launch
+    /// hidden during onboarding, and remote-only sessions must show until startup checks finish.
+    #[test]
+    fn startup_shows_main_window_without_a_saved_model_or_with_an_active_remote() {
+        let src = include_str!("../lib.rs").replace("\r\n", "\n");
+        let startup = src.split("let should_hide_main =").nth(1).unwrap();
+        let startup = startup.split("// Log setup completion").next().unwrap();
+        assert!(startup.contains(".get(\"current_model\")"));
+        assert!(startup.contains(".map(|s| !s.is_empty())"));
+        assert!(startup.contains(".get(\"onboarding_completed\")"));
+        assert!(
+            startup.contains(".and_then(|v| v.as_bool())\n                    .unwrap_or(false)")
+        );
+        assert!(startup.contains(
+            "should_start_hidden(has_local_or_cloud_model, onboarding_completed, active_id.is_some())"
+        ));
+        let show_branch = startup.rsplit_once("} else {").unwrap().1;
+        assert!(
+            show_branch.contains("show_main_window(app.app_handle());"),
+            "the initially hidden window must be shown, not just its Dock icon"
+        );
+        assert!(!show_branch.contains("#[cfg("));
+        assert!(!show_branch.contains("show_dock_icon("));
+    }
+
+    /// Keep the later remote-only hide conditional on readiness and onboarding.
+    #[test]
+    fn startup_hides_ready_remote_only_after_onboarding() {
+        let src = include_str!("../lib.rs").replace("\r\n", "\n");
+        let checks = src
+            .split("async fn perform_startup_checks(")
+            .nth(1)
+            .unwrap();
+        let remote = checks
+            .split("if availability.remote_available {")
+            .nth(1)
+            .unwrap()
+            .split("if !availability.any_available()")
+            .next()
+            .unwrap();
+        assert!(remote.contains("store.get(\"onboarding_completed\")"));
+        assert!(remote.contains(".unwrap_or(false)"));
+        assert!(
+            remote.contains("if onboarding_completed {\n                hide_main_window(&app);")
+        );
+    }
+
     /// Regression guard for beta.4: the island's device and window lookups ran
     /// before the mic opened and delayed first audio by 50–200 ms. They must stay
     /// after the readiness decision in `start_recording`.
@@ -132,9 +225,22 @@ mod tests {
     fn island_context_is_resolved_after_first_audio() {
         // Windows checkouts use CRLF line endings.
         let src = include_str!("../commands/audio.rs").replace("\r\n", "\n");
+        let wrapper = src
+            .split("pub async fn start_recording")
+            .nth(1)
+            .expect("start command exists")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            wrapper.contains("start_recording_with_permit(app, state, source, start_permit).await"),
+            "the public start command must delegate to the guarded start operation"
+        );
+        assert!(!wrapper.contains("pill::context::capture"));
+        assert!(!wrapper.contains("positioning::snapshot"));
         let start = src
-            .find("pub async fn start_recording(")
-            .expect("start_recording exists");
+            .find("pub(crate) async fn start_recording_with_permit")
+            .expect("guarded start operation exists");
         let body = &src[start..];
         let body = &body[..body.find("\n}\n").expect("start_recording ends")];
         let readiness = body

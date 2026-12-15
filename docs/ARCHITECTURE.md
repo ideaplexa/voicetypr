@@ -25,7 +25,7 @@ src-tauri/                   Rust backend (workspace: ., crates/keytrigger,
                              crates/transcript-text, crates/vulkan-device-select)
 sidecar/parakeet-swift/      macOS Parakeet engine (Swift + FluidAudio 0.17.4)
 sidecar/whisper-vulkan/      Windows GPU Whisper engine (Rust + whisper-rs/Vulkan)
-plans/                       plan ledger (README.md), SMOKE.md, MASTER-PLAN-2026-Q4.md
+plans/                       plan ledger (README.md), SMOKE.md, MASTER-PLAN.md
 docs/                        research, reports, reviews, this file, RELEASING.md
 ```
 
@@ -89,13 +89,23 @@ Idle`; any → `Error`; `Error → Idle`. Transitions happen in
 | Engine | Where | Live preview | Notes |
 |---|---|---|---|
 | Whisper | in-process; Windows GPU via sidecar | decode-ahead re-decode | Metal on Apple Silicon; English default |
-| Parakeet TDT v3 | Swift sidecar | full-context decode-ahead (plan 070) | 25 European languages; optional CTC custom vocabulary |
+| Parakeet TDT v3 | macOS Swift sidecar; Windows x64 in-process ONNX | macOS decode-ahead; Windows final only | 25 European languages; CTC custom vocabulary on macOS only |
 | Parakeet Unified (EN) | Swift sidecar | native streaming | best English preview |
 | Nemotron multilingual | Swift sidecar | native streaming | |
-| Soniox | cloud | realtime WS (`stt-rt-v5`) | WS final authoritative; REST `stt-async-v5` fallback |
+| Soniox | cloud | realtime WS (`stt-rt-v6`) | WS final authoritative; REST `stt-async-v6` fallback |
 | Deepgram | cloud | realtime WS | same authority model as Soniox |
 | OpenAI, Groq, Cohere | cloud | final only | |
 | Remote (LAN) | another Voicetypr (strong host, weak client) | final only | local network only |
+
+Windows Parakeet uses `parakeet/onnx/` with the official Microsoft CPU
+`onnxruntime.dll` beside the executable, lazily loaded by verified absolute
+path after CPU admission; Macs do not use ORT. `audio/vad_shadow.rs` runs
+whisper.cpp Silero CPU VAD after finalization, measuring only: it never gates
+capture, recognition or delivery.
+
+Soniox v5 selections resolve to v6 and are rewritten on settings save; history
+is untouched. Both transports use Bearer authentication (WS on the upgrade).
+v6 emits spoken commands literally; command handling is separate from this upgrade.
 
 Contract (`transcription/stream.rs`): `EngineStreamCapabilities::for_engine`;
 events on `transcription-stream` (`Started/Partial/Final/Cancelled/Error`).
@@ -121,6 +131,22 @@ recording generation, invalidated by dropped frames) is authoritative.
 Secrets (cloud keys, license, remote passwords) go through `secure_store`
 (`secure_set` / `secure_get`); `settings` only records flags such as
 `has_password`.
+
+Nearby-text context is independently controlled by `polish_context_enabled`
+(default on, effective only with Polish on). `context_capture/` owns ephemeral,
+generation-keyed macOS AX snapshots: one outstanding native worker, 250 ms capture
+budget, ≤50 ms per AX IPC, and target revalidation before a provider request.
+`ai/context_reference.rs` keeps reference data separate from trusted instructions
+and dictionary terms. It never enters `WritingResult`, ContextHint, History or
+telemetry. Custom/local endpoints use the stricter 256/256-character budget;
+cloud/agent providers use 1,000/1,000, with encoded-byte caps in both cases.
+Without nearby text, provider prompts and user messages retain their existing
+format unchanged, including the Known terms prompt block. Only requests with a
+reference append trusted reference-handling guidance and send JSON user data
+with separate `transcript` and `reference` fields.
+Windows reports `unsupported`; insertion-boundary behavior is unchanged.
+`voicetypr context capture --dry-run --json` exposes only status/timing/counts
+unless `--include-text` explicitly requests private stdout text.
 
 ## Telemetry
 

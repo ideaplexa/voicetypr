@@ -1,7 +1,7 @@
 use crate::ai::agent_cli::{cold_spawn_timeout_ms, supports_fast_mode};
 use crate::ai::catalog;
 use crate::ai::contract::AiPolishRequest;
-use crate::ai::error::{user_facing_message, AiProviderError};
+use crate::ai::error::{persisted_message, user_facing_message, AiProviderError};
 use crate::ai::executor::{AiExecutor, OpenAiCompatibleConfig};
 use crate::ai::genai_runtime::AiKeyResolver;
 use crate::ai::providers::{
@@ -16,7 +16,10 @@ use crate::commands::settings::{
     TRANSCRIPTION_TASK_TRANSCRIBE,
 };
 use crate::secure_store;
-use crate::writing::{load_writing_settings, save_writing_settings, WritingSettings};
+use crate::writing::{
+    load_writing_settings, save_writing_settings, spoken_punctuation_reference,
+    SpokenPunctuationLanguage, WritingSettings,
+};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -146,13 +149,13 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
             match secure_store::secure_get(app, &key_name) {
                 Ok(Some(value)) => {
                     cache.insert(key_name.to_string(), value);
-                    log::info!("Warmed API key cache from secure store: {}", key_name);
+                    log::info!("Warmed an API key from secure store");
                 }
                 Ok(None) => {
-                    log::debug!("No key in secure store for: {}", key_name);
+                    log::debug!("An API key is not in secure store");
                 }
                 Err(e) => {
-                    log::warn!("Failed to read '{}' from secure store: {}", key_name, e);
+                    log::warn!("Failed to read an API key from secure store: {}", e);
                 }
             }
         }
@@ -167,19 +170,13 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
                     match secure_store::secure_get(app, &key_name) {
                         Ok(Some(value)) => {
                             cache.insert(key_name.clone(), value);
-                            log::info!(
-                                "Warmed selected provider API key cache from secure store: {}",
-                                key_name
-                            );
+                            log::info!("Warmed the selected provider's API key from secure store");
                         }
                         Ok(None) => {
-                            log::debug!(
-                                "No selected provider key in secure store for: {}",
-                                key_name
-                            );
+                            log::debug!("The selected provider's API key is not in secure store");
                         }
                         Err(e) => {
-                            log::warn!("Failed to read '{}' from secure store: {}", key_name, e);
+                            log::warn!("Failed to read an API key from secure store: {}", e);
                         }
                     }
                 }
@@ -332,11 +329,12 @@ async fn run_openai_chat_probe(
     let request = AiPolishRequest {
         provider_id: PROVIDER_CUSTOM.to_string(),
         model_id: model.to_string(),
-        input_text: "ping".to_string(),
+        input_text: "ok".to_string(),
+        reference: None,
         needs_output_language_transform: false,
         reasoning_level: None,
         fast_mode: false,
-        prompt: "Reply with OK.".to_string(),
+        prompt: "Reply with exactly: ok".to_string(),
         timeout_ms: 10_000,
     };
 
@@ -344,7 +342,7 @@ async fn run_openai_chat_probe(
         .polish(request, tokio_util::sync::CancellationToken::new())
         .await
         .map(|_| ())
-        .map_err(|error| match error {
+        .map_err(|failure| match failure.error {
             AiProviderError::InvalidApiKey => {
                 "Invalid API key (the endpoint rejected the credentials).".to_string()
             }
@@ -373,6 +371,9 @@ pub struct AISettings {
     pub fast_mode_by_provider: HashMap<String, bool>,
     #[serde(rename = "aiModelNeedsReselection")]
     pub ai_model_needs_reselection: bool,
+    /// The same gate dictation uses before it runs Polish.
+    #[serde(rename = "polishReady", default)]
+    pub polish_ready: bool,
 }
 
 // Validation pattern for providers
@@ -417,8 +418,10 @@ pub async fn get_ai_settings(app: tauri::AppHandle) -> Result<AISettings, String
             (provider, model)
         })
         .collect();
-    let reasoning_by_provider = load_agent_cli_reasoning(&store);
-    let fast_mode_by_provider = load_agent_cli_fast_mode(&store);
+    let mut reasoning_by_provider = load_agent_cli_reasoning(&store);
+    reasoning_by_provider.extend(crate::ai::native_settings::load_native_reasoning(&store));
+    let mut fast_mode_by_provider = load_agent_cli_fast_mode(&store);
+    fast_mode_by_provider.extend(crate::ai::native_settings::load_native_fast_mode(&store));
 
     let ai_model_needs_reselection = store
         .get("ai_model_needs_reselection")
@@ -442,6 +445,7 @@ pub async fn get_ai_settings(app: tauri::AppHandle) -> Result<AISettings, String
         reasoning_by_provider,
         fast_mode_by_provider,
         ai_model_needs_reselection,
+        polish_ready: has_ai_model_and_key(&app)?,
     })
 }
 
@@ -474,8 +478,10 @@ pub async fn get_ai_settings_for_provider(
             (provider, model)
         })
         .collect::<HashMap<_, _>>();
-    let reasoning_by_provider = load_agent_cli_reasoning(&store);
-    let fast_mode_by_provider = load_agent_cli_fast_mode(&store);
+    let mut reasoning_by_provider = load_agent_cli_reasoning(&store);
+    reasoning_by_provider.extend(crate::ai::native_settings::load_native_reasoning(&store));
+    let mut fast_mode_by_provider = load_agent_cli_fast_mode(&store);
+    fast_mode_by_provider.extend(crate::ai::native_settings::load_native_fast_mode(&store));
     let model = models_by_provider
         .get(&provider)
         .cloned()
@@ -503,6 +509,7 @@ pub async fn get_ai_settings_for_provider(
         reasoning_by_provider,
         fast_mode_by_provider,
         ai_model_needs_reselection,
+        polish_ready: has_ai_model_and_key(&app)?,
     })
 }
 
@@ -653,6 +660,10 @@ pub async fn validate_ai_api_key(
         // back to gpt-6-luna — that would 404 against a local endpoint.
         let configured = configured_custom_model(&app);
         resolve_custom_validation_model(model.as_deref(), configured.as_deref())?
+    } else if catalog::is_native_provider(&provider) {
+        catalog::default_model_id(&provider)
+            .ok_or_else(|| "No validation model for this provider".to_string())?
+            .to_string()
     } else {
         model
             .filter(|candidate| !candidate.trim().is_empty())
@@ -711,10 +722,11 @@ pub async fn validate_ai_api_key(
     };
     let request = AiPolishRequest {
         provider_id: provider.clone(),
-        model_id: validation_model,
+        model_id: validation_model.clone(),
         input_text: "ok".to_string(),
+        reference: None,
         needs_output_language_transform: false,
-        reasoning_level: None,
+        reasoning_level: catalog::lowest_reasoning_level(&provider, &validation_model),
         fast_mode: false,
         prompt: "Reply with exactly: ok".to_string(),
         timeout_ms: 10_000,
@@ -724,13 +736,14 @@ pub async fn validate_ai_api_key(
         .polish(request, tokio_util::sync::CancellationToken::new())
         .await
         .map(|_| ())
-        .map_err(|error| {
+        .map_err(|failure| {
             log::warn!(
                 "AI provider validation failed: provider={} category={}",
                 provider,
-                user_facing_message(&error)
+                persisted_message(&failure.error)
             );
-            user_facing_message(&error).to_string()
+            // Command errors can be logged by frontend callers.
+            persisted_message(&failure.error).into_owned()
         })
 }
 
@@ -762,14 +775,8 @@ pub async fn test_openai_endpoint(
 
     run_openai_chat_probe(&client, &base_url, &model, api_key.as_deref(), no_auth)
         .await
-        .map_err(|error| {
-            log::error!(
-                "OpenAI-compatible test failed: base_url={} model={} error={}",
-                base_url,
-                model,
-                error
-            );
-            error
+        .inspect_err(|_| {
+            log::error!("OpenAI-compatible endpoint test failed");
         })
 }
 
@@ -894,9 +901,14 @@ pub async fn update_ai_settings(
             if selection_clears_model_reselection(&provider, &model) {
                 store.set("ai_model_needs_reselection", json!(false));
             }
+            let options = if enabled {
+                crate::ai::starting_style::take_enabled_options(store)
+            } else {
+                EnhancementOptions::default_for_ai_enabled(false)
+            };
             store.set(
                 "enhancement_options",
-                serde_json::to_value(EnhancementOptions::default_for_ai_enabled(enabled))
+                serde_json::to_value(options)
                     .map_err(|e| format!("Failed to serialize enhancement options: {}", e))?,
             );
             if !enabled {
@@ -1002,10 +1014,12 @@ pub async fn get_enhancement_options_for_ai_enabled(
     ai_enabled: bool,
 ) -> Result<EnhancementOptions, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
+    let has_model_and_key = has_ai_model_and_key(&app)?;
+    let builtin_polish = crate::ai::builtin::active(&app, has_model_and_key);
     let stored_options = store.get("enhancement_options");
     let options = crate::ai::prompts::enhancement_options_for_ai_enabled(
         stored_options.as_ref(),
-        ai_enabled,
+        ai_enabled || builtin_polish,
     )?;
 
     let settings = load_writing_settings(&app)?;
@@ -1016,7 +1030,8 @@ pub async fn get_enhancement_options_for_ai_enabled(
         None,
         crate::writing::PipelineAiState {
             stored_ai_enabled: ai_enabled,
-            has_model_and_key: has_ai_model_and_key(&app)?,
+            has_model_and_key,
+            builtin_polish,
         },
     );
 
@@ -1069,6 +1084,11 @@ pub async fn get_writing_settings(app: tauri::AppHandle) -> Result<WritingSettin
 }
 
 #[tauri::command]
+pub fn get_spoken_punctuation_commands() -> Vec<SpokenPunctuationLanguage> {
+    spoken_punctuation_reference()
+}
+
+#[tauri::command]
 pub async fn update_writing_settings(
     settings: WritingSettings,
     app: tauri::AppHandle,
@@ -1114,7 +1134,7 @@ fn custom_no_auth_from_settings<R: tauri::Runtime>(
 // Native adapter endpoints are internal; hardcode best-effort origin hosts (a wrong host is a harmless no-op HEAD).
 fn native_origin(provider_id: &str) -> Option<&'static str> {
     match catalog::adapter_name(provider_id)? {
-        "OpenAI" => Some("https://api.openai.com"),
+        "OpenAI" | "OpenAIResp" => Some("https://api.openai.com"),
         "Anthropic" => Some("https://api.anthropic.com"),
         "Gemini" => Some("https://generativelanguage.googleapis.com"),
         _ => None,
@@ -1219,9 +1239,14 @@ pub(crate) async fn warm_ai_provider(app: tauri::AppHandle, provider_id: String)
 /// Recording-start prefetch for the selected polish provider. HTTP providers
 /// get a pooled HEAD on their resolved origin; agent-CLI providers get a
 /// binary + `--help` capability prefetch. No user text is sent on either path.
-pub(crate) async fn prefetch_ai_provider(app: tauri::AppHandle, provider_id: String) {
+pub(crate) async fn prefetch_ai_provider(
+    app: tauri::AppHandle,
+    provider_id: String,
+    generation: u64,
+) {
     if crate::ai::catalog::runtime_kind(&provider_id) == Some("agent_cli") {
         crate::ai::agent_cli::prefetch_polish_capabilities(&provider_id).await;
+        super::ai_lifecycle::prefetch(app, generation).await;
     } else if should_warm_ai_provider(&app, &provider_id) {
         warm_ai_provider(app, provider_id).await;
     }
@@ -1359,18 +1384,14 @@ fn executor_for_provider<R: tauri::Runtime>(
             keys,
         )
     };
-    if runtime_provider == PROVIDER_CUSTOM {
-        if let Err(reason) = validate_custom_base_url(&openai_compatible_config.base_url) {
-            log::error!(
-                "Refusing to use disallowed custom endpoint ({}): {}",
-                openai_compatible_config.base_url,
-                reason
-            );
-            return Err(AiPolishAttemptError::for_provider(
-                AiProviderError::BadResponse,
-                runtime_provider,
-            ));
-        }
+    if runtime_provider == PROVIDER_CUSTOM
+        && validate_custom_base_url(&openai_compatible_config.base_url).is_err()
+    {
+        log::error!("Refusing to use disallowed custom endpoint");
+        return Err(AiPolishAttemptError::for_provider(
+            AiProviderError::BadResponse,
+            runtime_provider,
+        ));
     }
 
     if runtime_provider == PROVIDER_CUSTOM
@@ -1396,6 +1417,33 @@ fn executor_for_provider<R: tauri::Runtime>(
     ))
 }
 
+fn disable_native_fast_mode_after_refusal(app: &tauri::AppHandle, provider: &str, model: &str) {
+    let persisted = app
+        .store("settings")
+        .map_err(|error| error.to_string())
+        .and_then(|store| {
+            crate::ai::native_settings::persist_native_fast_mode_disabled(&store, provider)
+        });
+    if persisted.is_err() {
+        log::warn!("Failed to persist native fast mode disable");
+        return;
+    }
+    log::warn!(
+        "AI fast mode unavailable for provider={} model={}; persisted fast mode off",
+        provider,
+        model
+    );
+    if let Err(error) = app.emit(
+        "ai-fast-mode-unavailable",
+        json!({
+            "provider": provider,
+            "model": model,
+        }),
+    ) {
+        log::warn!("Failed to emit ai-fast-mode-unavailable: {error}");
+    }
+}
+
 pub(crate) fn prepare_polish_runtime<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     provider: &str,
@@ -1415,21 +1463,40 @@ pub(crate) fn prepare_polish_runtime<R: tauri::Runtime>(
         30_000
     };
     let is_agent_cli = catalog::runtime_kind(&runtime_provider) == Some("agent_cli");
-    let (reasoning_level, fast_mode) = if is_agent_cli {
+    let is_native = catalog::is_native_provider(&runtime_provider);
+    let (reasoning_level, fast_mode) = if is_agent_cli || is_native {
         let store = app.store("settings").map_err(|_| {
             AiPolishAttemptError::for_provider(AiProviderError::Internal, runtime_provider.clone())
                 .with_model(model.to_string())
         })?;
-        (
-            Some(
-                load_agent_cli_reasoning(&store)
+        if is_agent_cli {
+            (
+                Some(
+                    load_agent_cli_reasoning(&store)
+                        .remove(&runtime_provider)
+                        .unwrap_or_else(|| {
+                            default_agent_cli_reasoning(&runtime_provider).to_string()
+                        }),
+                ),
+                load_agent_cli_fast_mode(&store)
                     .remove(&runtime_provider)
-                    .unwrap_or_else(|| default_agent_cli_reasoning(&runtime_provider).to_string()),
-            ),
-            load_agent_cli_fast_mode(&store)
+                    .unwrap_or(false),
+            )
+        } else {
+            // Native providers send the stored level; the runtime resolves it
+            // against the model's catalog reasoning_levels.
+            let stored = crate::ai::native_settings::load_native_reasoning(&store)
                 .remove(&runtime_provider)
-                .unwrap_or(false),
-        )
+                .unwrap_or_else(|| crate::ai::catalog::DEFAULT_REASONING_LEVEL.to_string());
+            // Fast applies only to models whose catalog entry opts into the
+            // provider's fast tier.
+            let fast = crate::ai::native_settings::load_native_fast_mode(&store)
+                .remove(&runtime_provider)
+                .unwrap_or(false)
+                && catalog::find_model(&runtime_provider, model)
+                    .is_some_and(|model| model.fast_mode);
+            (Some(stored), fast)
+        }
     } else {
         (None, false)
     };
@@ -1453,6 +1520,7 @@ pub async fn polish_text_typed(
     context: Option<&str>,
     app_category_hint: Option<&str>,
     needs_output_language_transform: bool,
+    spoken_punctuation: bool,
     generation: u64,
 ) -> Result<crate::ai::contract::AiPolishResult, AiPolishAttemptError> {
     crate::observability::update(
@@ -1475,23 +1543,30 @@ pub async fn polish_text_typed(
     let (provider, model) =
         selected_ai_provider_and_model(app).map_err(AiPolishAttemptError::unattributed)?;
     // Zero-wait: already-clean text needs no model call. The caller decides
-    // eligibility (no translation pending), since engines may omit a language.
-    if !needs_output_language_transform && crate::ai::skip::should_skip(text, options.preset) {
+    // eligibility (no translation pending); unknown/non-English transcripts always run.
+    if !needs_output_language_transform
+        && !spoken_punctuation
+        && crate::ai::skip::should_skip(text, options.preset, transcript_language)
+    {
         crate::observability::update(generation, "polish_skip_used", serde_json::json!(true));
         return Ok(crate::ai::contract::AiPolishResult {
             output_text: text.to_string(),
             provider_id: provider,
             model_id: model,
             duration_ms: 0,
+            fast_mode_fallback: false,
         });
     }
-    let prompt = crate::ai::polish::assemble_prompt(
-        options,
-        output_language,
-        transcript_language,
-        context,
-        app_category_hint,
-        crate::ai::keep_words::read(app),
+    let prompt = crate::ai::prompts::apply_spoken_punctuation_rule(
+        crate::ai::polish::assemble_prompt(
+            options,
+            output_language,
+            transcript_language,
+            context,
+            app_category_hint,
+            crate::ai::keep_words::read(app),
+        ),
+        spoken_punctuation,
     );
     let runtime = prepare_polish_runtime(app, &provider, &model).inspect_err(|error| {
         let provider = crate::telemetry::PROVIDERS
@@ -1519,11 +1594,16 @@ pub async fn polish_text_typed(
         &runtime,
         text,
         prompt,
+        crate::ai::polish::desktop_reference(app).await,
         &mut timings,
         needs_output_language_transform,
     )
     .await
-    .map_err(|error| {
+    .map_err(|failure| {
+        if failure.fast_mode_fallback {
+            disable_native_fast_mode_after_refusal(app, &runtime.provider, &runtime.model);
+        }
+        let error = failure.error;
         let provider = crate::telemetry::PROVIDERS
             .iter()
             .copied()
@@ -1563,6 +1643,9 @@ pub async fn polish_text_typed(
             model_id: model,
         }
     })?;
+    if result.fast_mode_fallback {
+        disable_native_fast_mode_after_refusal(app, &result.provider_id, &result.model_id);
+    }
     log::info!(
         "Text enhanced successfully via {} (original: {}, enhanced: {}, duration_ms: {})",
         result.provider_id,
@@ -1607,6 +1690,7 @@ pub async fn set_openai_config(
     store
         .save()
         .map_err(|e| format!("Failed to save AI settings: {}", e))?;
+    super::ai_lifecycle::invalidate();
     Ok(())
 }
 
@@ -1684,6 +1768,10 @@ pub struct ProviderModel {
     pub cost_input: Option<f64>,
     #[serde(rename = "costOutput")]
     pub cost_output: Option<f64>,
+    #[serde(rename = "reasoningLevels")]
+    pub reasoning_levels: Vec<String>,
+    #[serde(rename = "supportsFastMode")]
+    pub supports_fast_mode: bool,
 }
 
 fn provider_models(provider: &str) -> Vec<ProviderModel> {
@@ -1699,6 +1787,8 @@ fn provider_models(provider: &str) -> Vec<ProviderModel> {
             cli_default: false,
             cost_input: model.cost_input,
             cost_output: model.cost_output,
+            reasoning_levels: model.reasoning_levels.clone(),
+            supports_fast_mode: model.fast_mode,
         })
         .collect()
 }
@@ -1716,6 +1806,10 @@ fn provider_model_from_agent_cli(model: crate::ai::agent_cli::AgentCliModel) -> 
         // subscription CLIs must never be presented as having token costs.
         cost_input: None,
         cost_output: None,
+        // Reasoning levels and fast support are provider capabilities, not
+        // model discovery metadata; they come from the agent probe.
+        reasoning_levels: Vec::new(),
+        supports_fast_mode: false,
     }
 }
 
@@ -1759,7 +1853,7 @@ pub async fn list_provider_models(
     if catalog::runtime_kind(&provider) == Some("agent_cli") {
         let models = crate::ai::agent_cli::list_models(&provider)
             .await
-            .map_err(|error| user_facing_message(&error.error).into_owned())?;
+            .map_err(|error| persisted_message(&error.error).into_owned())?;
         return Ok(models
             .into_iter()
             .map(provider_model_from_agent_cli)
@@ -1822,15 +1916,7 @@ mod tests {
 
     #[test]
     fn expanded_cli_reasoning_policy_matches_runtime_support() {
-        for provider in [
-            "claude-code",
-            "pi",
-            "omp",
-            "codex",
-            "droid",
-            "grok",
-            "cline",
-        ] {
+        for provider in ["claude-code", "pi", "omp", "codex"] {
             assert!(validate_agent_cli_reasoning(provider, "low").is_ok());
         }
         assert!(validate_agent_cli_reasoning("opencode", "low").is_ok());
@@ -1844,7 +1930,6 @@ mod tests {
         assert!(supports_fast_mode("omp"));
         assert!(supports_fast_mode("codex"));
         assert!(!supports_fast_mode("pi"));
-        assert!(!supports_fast_mode("droid"));
         assert!(validate_agent_cli_reasoning("pi", "minimal").is_ok());
         assert!(validate_agent_cli_reasoning("omp", "minimal").is_ok());
         assert!(validate_agent_cli_reasoning("opencode", "minimal").is_ok());

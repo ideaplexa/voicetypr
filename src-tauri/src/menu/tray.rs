@@ -117,7 +117,18 @@ pub(crate) fn latest_copyable_transcription_id(
         .max_by(|(left_ts, _), (right_ts, _)| left_ts.cmp(right_ts))
         .map(|(timestamp, _)| timestamp.clone())
 }
-/// Build the tray menu with all submenus (models, microphones, recent transcriptions, recording mode)
+/// The microphones the tray lists. Listing input devices raises the macOS
+/// microphone prompt, which belongs to onboarding's permissions step, so the
+/// list stays empty until access is already granted.
+fn listed_microphones(permission: &str, list: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if permission == "granted" {
+        list()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Build the tray menu with all submenus (polish, engine, microphone, language)
 pub async fn build_tray_menu(
     app: &tauri::AppHandle,
 ) -> Result<tauri::menu::Menu<tauri::Wry>, Box<dyn std::error::Error>> {
@@ -326,36 +337,13 @@ pub(super) async fn snapshot(
     let cloud_model =
         crate::cloud_stt::CloudProvider::from_id(&engine_hint).map(|p| p.selected_model(app).id);
     let languages = super::languages::supported(effective_model, &engine_hint, cloud_model);
-    let mut recent = Vec::new();
-    if let Some(store) = include_history
-        .then(|| app.store("transcriptions").ok())
-        .flatten()
-    {
-        let entries = crate::commands::audio::page_history_keys(store.keys(), 5)
-            .into_iter()
-            .filter_map(|id| store.get(&id).map(|v| (id, v)))
-            .filter(|(_, v)| is_copyable_transcription_entry(v))
-            .collect::<Vec<_>>();
-        for (id, entry) in entries.into_iter().take(5) {
-            let raw = entry["text"]
-                .as_str()
-                .unwrap_or_default()
-                .replace(['\n', '\r', '\t'], " ");
-            let mut preview = raw.chars().take(40).collect::<String>();
-            if raw.chars().count() > 40 {
-                preview.push('…');
-            }
-            let age = chrono::DateTime::parse_from_rfc3339(&id)
-                .ok()
-                .map(|ts| {
-                    relative_time(
-                        (chrono::Utc::now() - ts.with_timezone(&chrono::Utc)).num_seconds(),
-                    )
-                })
-                .unwrap_or_else(|| "earlier".into());
-            recent.push((id, format!("{preview} · {age}")));
-        }
-    }
+    let has_history = include_history
+        && app.store("transcriptions").ok().is_some_and(|store| {
+            crate::commands::audio::page_history_keys(store.keys(), 5)
+                .into_iter()
+                .filter_map(|id| store.get(&id))
+                .any(|entry| is_copyable_transcription_entry(&entry))
+        });
     let preset = settings_store
         .get("enhancement_options")
         .and_then(|v| serde_json::from_value::<crate::ai::prompts::EnhancementOptions>(v).ok())
@@ -373,6 +361,13 @@ pub(super) async fn snapshot(
         } else {
             (None, false)
         };
+    let mic_access = crate::audio::mic_test::microphone_permission_status()
+        .await
+        .unwrap_or("denied");
+    if crate::audio::mic_test::note_microphone_status(mic_access) {
+        use tauri::Emitter;
+        let _ = app.emit("microphone-granted", ());
+    }
     let snapshot = super::model::Snapshot {
         windows: cfg!(target_os = "windows"),
         engine,
@@ -380,16 +375,28 @@ pub(super) async fn snapshot(
         blocked,
         kept,
         kept_busy,
+        unsaved: if include_history {
+            crate::recording::queue::recovery::unsaved()
+        } else {
+            Vec::new()
+        },
         shortcut,
         polish: polish.into(),
         engines,
         mic: selected_microphone,
-        devices: audio::recorder::AudioRecorder::get_devices(),
+        devices: listed_microphones(mic_access, audio::recorder::AudioRecorder::get_devices),
+        default_mic: (mic_access == "granted")
+            .then(|| {
+                use cpal::traits::{DeviceTrait, HostTrait};
+                cpal::default_host()
+                    .default_input_device()
+                    .and_then(|device| device.name().ok())
+            })
+            .flatten(),
         language: text("speech_language", "en"),
         languages,
         hold: text("recording_mode", "toggle") == "push_to_talk",
-        preview: text("transcription_mode", "regular") == "live_preview",
-        recent,
+        has_history,
         updates: !crate::commands::distribution::is_store_install(),
     };
     Ok(snapshot)
@@ -449,18 +456,23 @@ fn render_item<R: tauri::Runtime>(
         }
     })
 }
-fn relative_time(seconds: i64) -> String {
-    match seconds.max(0) {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        3600..=86399 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86400),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_never_lists_microphones_before_access_is_granted() {
+        for permission in ["not_determined", "denied", "restricted"] {
+            let listed = listed_microphones(permission, || {
+                panic!("listing input devices before access raises the system prompt")
+            });
+            assert!(listed.is_empty());
+        }
+        assert_eq!(
+            listed_microphones("granted", || vec!["Studio Mic".to_string()]),
+            vec!["Studio Mic".to_string()]
+        );
+    }
 
     #[test]
     fn effective_active_remote_id_returns_none_when_active_remote_is_filtered_out() {

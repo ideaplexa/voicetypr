@@ -1,35 +1,62 @@
 mod app_category;
+pub(crate) mod clipboard_transaction;
+mod corrections;
+#[cfg(test)]
+mod edge_case_bank_tests;
+mod format;
 mod library_rules;
+#[cfg(test)]
+mod multilingual_tests;
 mod pipeline;
+#[cfg(test)]
+mod protected_terms_tests;
 mod settings;
+mod snippets;
+mod spoken_punctuation;
+#[cfg(test)]
+mod spoken_punctuation_controls_tests;
 mod vocabulary;
+pub(crate) use vocabulary::SPOKEN_FORM;
+mod voice_commands;
 
 #[allow(unused_imports)]
 pub use app_category::{category_label, category_prompt_hint, classify, AppCategory};
 #[allow(unused_imports)]
 pub use pipeline::{
-    capture_active_app_context, effective_personal_dictation_mode, effective_pipeline_config,
-    process_transcription, process_transcription_at, resolve_pipeline_config, PipelineAiState,
+    capture_active_app_context, job_pipeline_config, process_transcription,
+    process_transcription_at, resolve_pipeline_config, PipelineAiState,
 };
 #[allow(unused_imports)]
 pub use settings::{
-    load_writing_settings, sanitize_writing_settings, save_writing_settings, AiExecutionMetadata,
-    AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord, Snippet,
-    TextReplacementRule, WritingError, WritingOperationKind, WritingProfile, WritingResult,
-    WritingSettings, WritingStageTimings, WritingWarning,
+    load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
+    AiExecutionMetadata, AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord,
+    Snippet, TextReplacementRule, WritingError, WritingOperationKind, WritingProfile,
+    WritingResult, WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
 };
 #[allow(unused_imports)]
 pub use vocabulary::{
     compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,
-    compile_soniox_context, ProviderContextCapabilities, ProviderContextTarget, SonioxContext,
-    SonioxContextField,
+    compile_soniox_context, strip_whisper_style_hint, with_whisper_style_hint,
+    ProviderContextCapabilities, ProviderContextTarget, SonioxContext, SonioxContextField,
+    WHISPER_STYLE_HINT,
 };
 
+pub(crate) use corrections::{corrected_words, CorrectedWord};
+#[allow(unused_imports)]
+pub(crate) use format::{
+    format_for_transcription, protected_terms, should_run_format_stage, FormatStageSettings,
+};
 #[allow(unused_imports)]
 pub(crate) use library_rules::{
     apply_final_restoration_guard, apply_library_rules, sanitize_transcript,
 };
+pub(crate) use pipeline::effective_transcript_language;
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
-    language_scope_matches, normalize_language_scope, smart_formatting_ai_context,
+    language_scope_matches, normalize_language_scope, polish_enabled,
+    process_diarized_transcription_at, process_upload_transcription_at,
+    smart_formatting_ai_context, take_app,
 };
+pub(crate) use spoken_punctuation::apply_spoken_punctuation;
+pub use spoken_punctuation::{spoken_punctuation_reference, SpokenPunctuationLanguage};
+pub(crate) use voice_commands::{classify_utterance, Utterance, VoiceCommand};

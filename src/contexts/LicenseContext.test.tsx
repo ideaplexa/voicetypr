@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LicenseStatus } from "@/types";
 
@@ -11,6 +12,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { LicenseProvider, useLicense } from "./LicenseContext";
 import { AccountSection } from "@/components/sections/AccountSection";
 
@@ -20,7 +22,6 @@ const licensedStatus: LicenseStatus = {
   status: "licensed",
   trial_days_left: undefined,
   license_type: "lifetime",
-  license_key: SECRET_KEY,
   expires_at: "2027-01-01T00:00:00Z",
 };
 
@@ -73,6 +74,63 @@ describe("LicenseContext", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows the licence another Voicetypr process changed without checking again", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...licensedStatus, verification_state: "offline_grace" });
+    render(
+      <LicenseProvider>
+        <RevalidationProbe />
+      </LicenseProvider>,
+    );
+    await screen.findByText("offline_grace");
+
+    await emit("license-status-changed", { ...licensedStatus, verification_state: "verified" });
+
+    await screen.findByText("verified");
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_license_status")).toHaveLength(1);
+  });
+
+  it("marks the shown licence as unchecked when a recheck fails", async () => {
+    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    function FailedProbe() {
+      const { checkFailed, revalidateLicense } = useLicense();
+      return (
+        <button type="button" onClick={revalidateLicense}>
+          {checkFailed ? "check failed" : "checked"}
+        </button>
+      );
+    }
+    render(
+      <LicenseProvider>
+        <FailedProbe />
+      </LicenseProvider>,
+    );
+    await screen.findByRole("button", { name: "checked" });
+    vi.mocked(invoke).mockRejectedValue("Voicetypr couldn't read its saved license details. Restart Voicetypr and try again.");
+
+    fireEvent.click(screen.getByRole("button", { name: "checked" }));
+
+    await screen.findByRole("button", { name: "check failed" });
+  });
+
+  it("keeps a recheck that finishes after a pushed result as the newest", async () => {
+    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    render(
+      <LicenseProvider>
+        <LoadingProbe />
+      </LicenseProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("false"));
+    const pending = createDeferred<LicenseStatus>();
+    vi.mocked(invoke).mockImplementation(() => pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Revalidate" }));
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("true"));
+
+    await emit("license-status-changed", null);
+    pending.resolve(licensedStatus);
+
+    await waitFor(() => expect(screen.getByTestId("license-loading")).toHaveTextContent("false"));
+  });
+
   it("allows re-entering an existing key after an unreadable saved license without a reset", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "check_license_status") {
@@ -90,8 +148,8 @@ describe("LicenseContext", () => {
       </LicenseProvider>,
     );
 
-    expect(await screen.findByText("Couldn’t load license status")).toBeInTheDocument();
-    expect(screen.queryByText("Trial Expired")).not.toBeInTheDocument();
+    expect(await screen.findByText("Couldn’t check your license")).toBeInTheDocument();
+    expect(screen.queryByText("Trial ended")).not.toBeInTheDocument();
     expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("Enter license key"), {
       target: { value: SECRET_KEY },
@@ -100,7 +158,7 @@ describe("LicenseContext", () => {
 
     expect(await screen.findByText("Voicetypr Pro · lifetime")).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("activate_license", { licenseKey: SECRET_KEY });
-    expect(screen.queryByText("Couldn’t load license status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Couldn’t check your license")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Enter license key")).not.toBeInTheDocument();
     expect(
       vi
@@ -112,7 +170,8 @@ describe("LicenseContext", () => {
   });
 
   it("never logs the license key when checking status", async () => {
-    vi.mocked(invoke).mockResolvedValue(licensedStatus);
+    // A payload from an older backend that still carried the key.
+    vi.mocked(invoke).mockResolvedValue({ ...licensedStatus, license_key: SECRET_KEY });
 
     const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
 
@@ -212,5 +271,31 @@ describe("LicenseContext", () => {
 
     latestCheckRequest.resolve({ ...licensedStatus, verification_state: "verified" });
     await waitFor(() => expect(screen.getByTestId("license-loading").textContent).toBe("false"));
+  });
+  it.each([
+    ["Invalid license key", "That key didn’t work. Check it against your receipt email."],
+    ["License is already activated on another device", "This key is already in use on another Mac. Deactivate it there first, or write to support@voicetypr.com."],
+    ["Maximum number of devices reached", "This key is on as many devices as it covers. Free one up in Manage license, or write to support@voicetypr.com."],
+  ])("explains a failed activation (%s) in plain words to the key window, without a toast", async (raw, friendly) => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "check_license_status") return { status: "none" };
+      if (command === "activate_license") throw new Error(raw);
+      return null;
+    });
+    function ActivateProbe() {
+      const { activateLicense } = useLicense();
+      const [message, setMessage] = useState<string | null>(null);
+      return (
+        <>
+          <button onClick={() => void activateLicense("VT-KEY", { quiet: true }).then(setMessage)}>Activate</button>
+          <p data-testid="activation-error">{message}</p>
+        </>
+      );
+    }
+    render(<LicenseProvider><ActivateProbe /></LicenseProvider>);
+    fireEvent.click(screen.getByText("Activate"));
+    await waitFor(() => expect(screen.getByTestId("activation-error").textContent).toBe(friendly));
+    const { toast } = await import("sonner");
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

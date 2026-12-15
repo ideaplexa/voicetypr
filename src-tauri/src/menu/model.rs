@@ -23,18 +23,50 @@ pub struct Snapshot {
     pub blocked: Option<String>,
     pub kept: Option<(String, Option<String>)>,
     pub kept_busy: bool,
+    pub unsaved: Vec<(u64, bool)>,
     pub shortcut: String,
     pub polish: String,
     pub engines: Vec<(String, String, String, bool)>,
     pub mic: Option<String>,
     pub devices: Vec<String>,
+    /// The OS default input, known only once microphone access is granted.
+    pub default_mic: Option<String>,
     pub language: String,
     pub languages: Vec<(String, String)>,
     pub hold: bool,
-    pub preview: bool,
-    pub recent: Vec<(String, String)>,
+    /// A copyable dictation exists, so "Copy last dictation" is enabled.
+    pub has_history: bool,
     pub updates: bool,
 }
+/// The input a dictation started now would open: the chosen device while it is
+/// connected, otherwise the OS default.
+pub fn mic_in_use(s: &Snapshot) -> Option<String> {
+    s.mic
+        .as_ref()
+        .filter(|name| s.devices.contains(name))
+        .or(s.default_mic.as_ref())
+        .map(|name| crate::pill::context::mic_display_name(name))
+}
+const NAMED_DEFAULT_MIC: &str = "microphone:default";
+
+fn named_mic_id(name: &str) -> String {
+    match name {
+        "default" => NAMED_DEFAULT_MIC.into(),
+        _ => format!("microphone_{name}"),
+    }
+}
+
+pub(super) fn microphone_choice(id: &str) -> Option<Option<&str>> {
+    match id {
+        "microphone_default" => Some(None),
+        NAMED_DEFAULT_MIC => Some(Some("default")),
+        _ => id
+            .strip_prefix("microphone_")
+            .filter(|name| !name.is_empty())
+            .map(Some),
+    }
+}
+
 fn action(id: &str, label: impl Into<String>) -> Item {
     Item::Action {
         id: id.into(),
@@ -99,6 +131,13 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
     if s.recording.is_none() && s.blocked.is_some() {
         items.push(action("fix", "Fix…"));
     }
+    let toggle = if s.recording.is_some() {
+        wording("Stop Dictation", "Stop dictation")
+    } else {
+        wording("Start Dictation", "Start dictation")
+    };
+    // Tauri accelerators register actions; label text avoids a second recording shortcut.
+    items.push(action("dictate", format!("{toggle}   {}", s.shortcut)));
     if let Some((id, alternative)) = &s.kept {
         let label = wording("Retry Last Dictation", "Retry last dictation");
         let mut retry = action(
@@ -117,13 +156,22 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
             wording("Discard Last Recording", "Discard last recording"),
         ));
     }
-    let toggle = if s.recording.is_some() {
-        wording("Stop Dictation", "Stop dictation")
-    } else {
-        wording("Start Dictation", "Start dictation")
-    };
-    // Tauri accelerators register actions; label text avoids a second recording shortcut.
-    items.push(action("dictate", format!("{toggle}   {}", s.shortcut)));
+    for &(generation, failed) in &s.unsaved {
+        let name = wording("Unsaved Dictation", "Unsaved dictation");
+        let copy = if failed {
+            wording("Copy Failed — Try Again", "Copy failed — try again")
+        } else {
+            "Copy".into()
+        };
+        items.push(submenu(
+            &format!("held_{generation}"),
+            format!("{name} #{generation}"),
+            vec![
+                action(&format!("held_copy_{generation}"), copy),
+                action(&format!("held_discard_{generation}"), "Discard"),
+            ],
+        ));
+    }
     items.push(Item::Separator);
     let mut styles = ["Off", "Clean", "Writing", "Notes", "Message", "Code"]
         .into_iter()
@@ -156,23 +204,30 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         ),
     ]);
     items.push(submenu("models", format!("Engine: {}", s.engine), engines));
+    let system = wording("System Default", "System default");
     let mut mics = vec![check(
         "microphone_default",
-        wording("System Default", "System default"),
+        match &s.default_mic {
+            Some(name) => format!("{system} ({name})"),
+            None => system.clone(),
+        },
         s.mic.is_none(),
     )];
-    mics.extend(s.devices.iter().map(|name| {
-        check(
-            &format!("microphone_{name}"),
-            name,
-            s.mic.as_ref() == Some(name),
-        )
-    }));
-    let mic = s
-        .mic
-        .as_deref()
-        .map(crate::pill::context::mic_display_name)
-        .unwrap_or_else(|| wording("System Default", "System default"));
+    mics.extend(
+        s.devices
+            .iter()
+            .map(|name| check(&named_mic_id(name), name, s.mic.as_ref() == Some(name))),
+    );
+    if let Some(away) = s.mic.as_ref().filter(|name| !s.devices.contains(name)) {
+        mics.push(Item::Action {
+            id: named_mic_id(away),
+            label: format!("{away} (not connected)"),
+            enabled: false,
+            checked: Some(true),
+            accelerator: None,
+        });
+    }
+    let mic = mic_in_use(s).unwrap_or(system);
     items.push(submenu("microphones", format!("Microphone: {mic}"), mics));
     let current_language = s
         .languages
@@ -189,64 +244,18 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         format!("Language: {current_language}"),
         languages,
     ));
-    let hold = wording("Hold to Talk", "Hold to talk");
-    let toggle = wording("Press to Start and Stop", "Press to start and stop");
-    items.push(submenu(
-        "recording_mode",
-        format!("Mode: {}", if s.hold { &hold } else { &toggle }),
-        vec![
-            check("recording_mode_push_to_talk", hold, s.hold),
-            check("recording_mode_toggle", toggle, !s.hold),
-        ],
-    ));
-    items.push(check(
-        "live_preview",
-        wording("Live Preview", "Live preview"),
-        s.preview,
-    ));
     items.push(Item::Separator);
-    for (id, label) in [
-        (
-            "copy_last_transcription",
-            wording("Copy Last Transcript", "Copy last transcript"),
-        ),
-        (
-            "paste_last",
-            wording("Paste Last Transcript", "Paste last transcript"),
-        ),
-    ] {
-        items.push(if s.recent.is_empty() {
-            disabled(id, label)
-        } else {
-            action(id, label)
-        });
-    }
-    items.push(submenu(
-        "recent",
-        "Recent",
-        if s.recent.is_empty() {
-            vec![disabled(
-                "empty_history",
-                wording("No Transcripts Yet", "No transcripts yet"),
-            )]
-        } else {
-            s.recent
-                .iter()
-                .take(5)
-                .map(|(id, label)| action(&format!("recent_copy_{id}"), label))
-                .collect()
-        },
-    ));
-    items.push(action(
-        "nav_file",
-        wording("Transcribe a File…", "Transcribe a file…"),
-    ));
+    let copy_label = wording("Copy Last Dictation", "Copy last dictation");
+    items.push(if s.has_history {
+        action("copy_last_transcription", copy_label)
+    } else {
+        disabled("copy_last_transcription", copy_label)
+    });
     items.push(Item::Separator);
     items.push(action(
         "nav_home",
         wording("Open Voicetypr", "Open Voicetypr"),
     ));
-    items.push(action("nav_insights", "Insights"));
     let mut settings = action("nav_settings", "Settings…");
     if let Item::Action { accelerator, .. } = &mut settings {
         *accelerator = Some("CmdOrCtrl+,".into());
@@ -258,10 +267,6 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
     } else {
         disabled("check_updates", updates_label)
     });
-    items.push(action(
-        "nav_help",
-        wording("Help & Feedback", "Help & feedback"),
-    ));
     items.push(Item::Separator);
     let mut quit = action("quit", "Quit Voicetypr");
     if !s.windows {
@@ -332,22 +337,89 @@ mod tests {
                     "models",
                     "microphones",
                     "languages",
-                    "recording_mode",
-                    "live_preview",
                     "copy_last_transcription",
-                    "paste_last",
-                    "recent",
-                    "nav_file",
                     "nav_home",
-                    "nav_insights",
                     "nav_settings",
                     "check_updates",
-                    "nav_help",
                     "quit"
                 ]
             );
         }
     }
+    #[test]
+    fn lean_menu_has_no_removed_items_and_keeps_order_with_kept_clip() {
+        let items = build(&Snapshot {
+            blocked: Some("Microphone missing".into()),
+            kept: Some(("clip".into(), Some("Whisper Tiny".into()))),
+            has_history: true,
+            updates: true,
+            ..Default::default()
+        });
+        let ids = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Action { id, .. } | Item::Submenu { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                "status",
+                "fix",
+                "dictate",
+                "retry_clip",
+                "discard_clip",
+                "polish",
+                "models",
+                "microphones",
+                "languages",
+                "copy_last_transcription",
+                "nav_home",
+                "nav_settings",
+                "check_updates",
+                "quit"
+            ]
+        );
+        for removed in [
+            "live_preview",
+            "recording_mode",
+            "nav_file",
+            "recent",
+            "paste_last",
+            "nav_insights",
+            "nav_help",
+        ] {
+            assert!(!ids.contains(&removed));
+        }
+        assert!(matches!(
+            item(&items, "copy_last_transcription"),
+            Item::Action { enabled: true, .. }
+        ));
+        assert!(matches!(
+            item(&build(&Snapshot::default()), "copy_last_transcription"),
+            Item::Action { enabled: false, .. }
+        ));
+    }
+    #[test]
+    fn unsaved_dictation_actions_address_only_the_numbered_take() {
+        for windows in [false, true] {
+            let items = build(&Snapshot {
+                windows,
+                unsaved: vec![(42, false), (17, true)],
+                ..Default::default()
+            });
+            let ready = item(&items, "held_42");
+            assert!(label(ready).ends_with(" #42"));
+            assert_eq!(label(item(children(ready), "held_copy_42")), "Copy");
+            assert_eq!(label(item(children(ready), "held_discard_42")), "Discard");
+            let failed = children(item(&items, "held_17"));
+            let retry = label(item(failed, "held_copy_17"));
+            assert!(retry.to_lowercase().contains("try again"));
+            assert_eq!(label(item(failed, "held_discard_17")), "Discard");
+        }
+    }
+
     #[test]
     fn recording_has_stop_and_clock_without_fix() {
         let s = Snapshot {
@@ -380,6 +452,45 @@ mod tests {
         assert_eq!(
             label(item(&items, "discard_opaque")),
             "Discard Last Recording"
+        );
+    }
+    #[test]
+    fn the_microphone_menu_names_the_input_a_dictation_would_use() {
+        let mut s = Snapshot {
+            devices: vec![
+                "Wireless Microphone".into(),
+                "MacBook Pro Microphone".into(),
+            ],
+            default_mic: Some("MacBook Pro Microphone".into()),
+            ..Snapshot::default()
+        };
+        let items = build(&s);
+        let mics = item(&items, "microphones");
+        assert_eq!(label(mics), "Microphone: MacBook Pro Microphone");
+        assert_eq!(
+            label(item(children(mics), "microphone_default")),
+            "System Default (MacBook Pro Microphone)"
+        );
+
+        s.default_mic = Some("Wireless Microphone".into());
+        assert_eq!(
+            label(item(&build(&s), "microphones")),
+            "Microphone: Wireless Microphone"
+        );
+
+        s.mic = Some("AirPods Pro".into());
+        let items = build(&s);
+        let mics = item(&items, "microphones");
+        assert_eq!(label(mics), "Microphone: Wireless Microphone");
+        assert!(matches!(
+            item(children(mics), "microphone_AirPods Pro"),
+            Item::Action { label, enabled: false, checked: Some(true), .. } if label == "AirPods Pro (not connected)"
+        ));
+
+        s.devices.push("AirPods Pro".into());
+        assert_eq!(
+            label(item(&build(&s), "microphones")),
+            "Microphone: AirPods Pro"
         );
     }
     #[test]

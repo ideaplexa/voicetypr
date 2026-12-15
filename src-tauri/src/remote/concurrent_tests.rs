@@ -64,6 +64,13 @@ mod tests {
     }
 
     impl ServerContext for DelayedMockContext {
+        fn license_cache(
+            &self,
+        ) -> std::sync::Arc<tokio::sync::RwLock<crate::commands::license::RuntimeLicenseCache>>
+        {
+            crate::remote::http::licensed_host_cache()
+        }
+
         fn get_model_name(&self) -> String {
             self.model_name.clone()
         }
@@ -146,8 +153,6 @@ mod tests {
         });
 
         let addr = addr_rx.await.expect("Server failed to start");
-        sleep(Duration::from_millis(50)).await; // Give server time to be ready
-
         (addr, shutdown_tx, handle)
     }
 
@@ -159,7 +164,7 @@ mod tests {
     /// - Both should complete, with one waiting for the other
     #[tokio::test]
     async fn test_concurrent_transcription_requests_serialize() {
-        // Use 100ms delay to make timing measurable
+        // Keep the mock busy long enough to expose concurrent engine entry.
         let ctx = Arc::new(RwLock::new(DelayedMockContext::new(100)));
         let (addr, shutdown_tx, handle) = start_test_server(ctx.clone()).await;
 
@@ -170,8 +175,6 @@ mod tests {
         let audio_data = vec![0u8; 1000];
 
         // Start two concurrent requests
-        let start = Instant::now();
-
         let client1 = client.clone();
         let url1 = url.clone();
         let audio1 = audio_data.clone();
@@ -201,22 +204,12 @@ mod tests {
         // Wait for both to complete
         let (result1, result2) = tokio::join!(req1, req2);
 
-        let elapsed = start.elapsed();
-
         // Both should succeed
         let response1 = result1.expect("Task 1 panicked").expect("Request 1 failed");
         let response2 = result2.expect("Task 2 panicked").expect("Request 2 failed");
 
         assert!(response1.status().is_success(), "Request 1 should succeed");
         assert!(response2.status().is_success(), "Request 2 should succeed");
-
-        // Elapsed time should be at least 200ms (2 x 100ms) due to serialization
-        // Allow some margin for network/scheduling overhead
-        assert!(
-            elapsed >= Duration::from_millis(180),
-            "Requests should serialize: elapsed {:?} should be >= 180ms",
-            elapsed
-        );
 
         // Verify both completed
         let ctx_guard = ctx.read().await;

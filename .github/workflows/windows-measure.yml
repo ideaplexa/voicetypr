@@ -1,0 +1,156 @@
+name: Windows measure build
+
+# Build-only: a portable Windows folder (voicetypr.exe, the Vulkan GPU sidecar and
+# the CPU ONNX Runtime) with its own identifier, com.ideaplexa.voicetypr.measure,
+# and the product name "Voicetypr Measure". Its settings, models, licence cache and
+# history live in their own folder, it never updates itself, and it never touches
+# an installed Voicetypr. Benches run on it (VOIC-25, MOI-1278). This workflow never
+# signs, tags, releases or publishes anything; the folder is a workflow artifact.
+#
+# Runs from the Actions tab ("Run workflow") and on pull requests that change it.
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - .github/workflows/windows-measure.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-measure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-measure:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: D:\b\app
+      VULKAN_RUNTIME_VERSION: 1.3.296.0
+      MEASURE_ID: com.ideaplexa.voicetypr.measure
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set GGML CPU baseline
+        uses: ./.github/actions/ggml-cpu-baseline
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22.19.0'
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.13.1 --activate
+          pnpm --version
+
+      - name: Prepare cargo target dir
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR | Out-Null
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          env-vars: GGML CMAKE
+          shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
+          save-if: false
+          workspaces: |
+            src-tauri -> ../../../../b/app
+            sidecar/whisper-vulkan -> ../../../../../b/vulkan
+
+      - name: Install Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@d17de7e2f5e50efb5d2123efed18497d3c58c533  # v1.7.0
+        with:
+          vulkan_version: 1.3.296.0
+          install_runtime: true
+          cache: true
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Whisper Vulkan sidecar
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: D:\b\vulkan
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release
+          if ($LASTEXITCODE -ne 0) { throw "Whisper Vulkan sidecar build failed: $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force -Path "sidecar/whisper-vulkan/dist" | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR/release/whisper-vulkan-sidecar.exe" "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
+
+      - name: Stage Visual C++ runtime DLLs and the CPU ONNX Runtime
+        shell: pwsh
+        run: |
+          pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
+          if ($LASTEXITCODE -ne 0) { throw "Visual C++ runtime staging failed: $LASTEXITCODE" }
+          node scripts/stage-windows-ort.cjs
+          if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime staging failed: $LASTEXITCODE" }
+
+      # Same main-executable flags as the release build. The overlay gives the build its
+      # own identifier and name and points the updater at an address that never answers,
+      # so it can never fetch or install a real Voicetypr update.
+      - name: Build the measure app (release, no installer)
+        env:
+          VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
+          $overlay = @{
+            identifier = $env:MEASURE_ID
+            productName = "Voicetypr Measure"
+            plugins = @{ updater = @{ endpoints = @("https://127.0.0.1:9/voicetypr-measure-never-updates.json") } }
+          } | ConvertTo-Json -Depth 6 -Compress
+          Set-Content -Path measure.conf.json -Value $overlay -Encoding utf8NoBOM
+          pnpm tauri build --no-bundle --ci --config src-tauri/tauri.windows.conf.json --config measure.conf.json
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
+
+      - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
+        shell: bash
+        run: bash scripts/check-whisper-release-flags.sh D:/b/app/release/build D:/b/vulkan/release/build
+
+      - name: Assemble the portable folder
+        shell: pwsh
+        run: |
+          $out = "D:\voicetypr-measure"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR/release/voicetypr.exe" $out
+          Copy-Item "D:/b/vulkan/release/whisper-vulkan-sidecar.exe" $out
+          Copy-Item "src-tauri/windows/resources/vcredist/*.dll" $out
+          New-Item -ItemType Directory -Force -Path "$out/notices" | Out-Null
+          Copy-Item "src-tauri/models/onnxruntime/*" "$out/notices"
+          Copy-Item "src-tauri/models/silero/LICENSE" "$out/notices/silero-LICENSE"
+          foreach ($dll in "onnxruntime.dll", "vcruntime140.dll", "vcomp140.dll") {
+            if (-not (Test-Path "$out/$dll")) { throw "$dll is missing from the measure folder" }
+          }
+          Get-ChildItem $out -Recurse | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Check the folder runs under its own identifier only
+        shell: pwsh
+        run: |
+          $exe = "D:\voicetypr-measure\voicetypr.exe"
+          $measure = Join-Path $env:APPDATA $env:MEASURE_ID
+          $real = Join-Path $env:APPDATA "com.ideaplexa.voicetypr"
+          if (Test-Path $measure) { throw "$measure exists before the check" }
+          & $exe models --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "voicetypr.exe models failed: $LASTEXITCODE" }
+          if (-not (Test-Path $measure)) { throw "The measure build did not use $env:MEASURE_ID" }
+          if (Test-Path $real) { throw "The measure build wrote to the real identifier's folder" }
+          Get-ChildItem $measure | Select-Object Name
+
+      - name: Upload the measure folder
+        uses: actions/upload-artifact@v6
+        with:
+          name: voicetypr-measure-windows-x64
+          path: D:\voicetypr-measure
+          if-no-files-found: error
+          retention-days: 30

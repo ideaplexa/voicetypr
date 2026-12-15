@@ -1,4 +1,5 @@
 use crate::ai::settings_migration::migrate_ai_settings_before_key_cache;
+use ai::native_settings::{update_native_ai_fast_mode, update_native_ai_reasoning};
 use chrono::Local;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -17,11 +18,19 @@ mod audio;
 pub mod cli;
 mod cloud_stt;
 mod commands;
+mod context_capture;
+mod dictate_cli;
+mod hands_free;
+mod insertion;
 mod license;
+pub mod local_polish;
 mod media;
 mod menu;
 mod observability;
+mod onnx_runtime;
+mod outcome;
 mod parakeet;
+mod perf;
 mod pill;
 mod product_analytics;
 pub mod provider_capabilities;
@@ -33,7 +42,12 @@ mod secure_store;
 mod simple_cache;
 mod state;
 mod state_machine;
+mod store_lock;
 mod telemetry;
+#[cfg(target_os = "macos")]
+mod titlebar;
+mod tls;
+pub use tls::initialize_tls;
 pub mod transcription;
 mod tray_status;
 mod trigger;
@@ -57,71 +71,33 @@ pub fn hide_dock_icon(app: &tauri::AppHandle) {
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     log::debug!("Dock icon hidden (ActivationPolicy::Accessory)");
 }
-#[cfg(target_os = "macos")]
-fn align_main_window_controls(window: &tauri::WebviewWindow) {
-    use objc2::msg_send;
-    use objc2_app_kit::{NSView, NSWindow, NSWindowButton};
-    const TITLEBAR_HEIGHT: f64 = 36.0;
-    const TRAFFIC_LIGHT_LEFT: f64 = 12.0;
-    const TRAFFIC_LIGHT_VERTICAL_OFFSET: f64 = 2.0;
-
-    let Ok(ns_window) = window.ns_window() else {
-        log::warn!("Could not access the main NSWindow to align window controls");
-        return;
-    };
-
-    // SAFETY: Tauri owns this NSWindow for the lifetime of `window`, and setup,
-    // show, and window callbacks all execute on the AppKit main thread.
-    unsafe {
-        let ns_window = &*(ns_window.cast::<NSWindow>());
-        let Some(close) = ns_window.standardWindowButton(NSWindowButton::CloseButton) else {
-            return;
-        };
-        let Some(minimize) = ns_window.standardWindowButton(NSWindowButton::MiniaturizeButton)
-        else {
-            return;
-        };
-        let Some(zoom) = ns_window.standardWindowButton(NSWindowButton::ZoomButton) else {
-            return;
-        };
-        let Some(button_container) = close.superview() else {
-            return;
-        };
-        let Some(titlebar_container) = button_container.superview() else {
-            return;
-        };
-
-        let close_frame = NSView::frame(&close);
-        let mut titlebar_frame = NSView::frame(&titlebar_container);
-        titlebar_frame.size.height = TITLEBAR_HEIGHT;
-        titlebar_frame.origin.y = ns_window.frame().size.height - TITLEBAR_HEIGHT;
-        let _: () = msg_send![&titlebar_container, setFrame: titlebar_frame];
-        let mut button_container_frame = NSView::frame(&button_container);
-        button_container_frame.origin.y = (TITLEBAR_HEIGHT - button_container_frame.size.height)
-            / 2.0
-            - TRAFFIC_LIGHT_VERTICAL_OFFSET;
-        button_container.setFrameOrigin(button_container_frame.origin);
-
-        let horizontal_step = NSView::frame(&minimize).origin.x - close_frame.origin.x;
-        for (index, button) in [close, minimize, zoom].into_iter().enumerate() {
-            let mut origin = NSView::frame(&button).origin;
-            origin.x = TRAFFIC_LIGHT_LEFT + index as f64 * horizontal_step;
-            button.setFrameOrigin(origin);
-        }
-    }
+fn should_start_hidden(has_model: bool, onboarding_completed: bool, remote_active: bool) -> bool {
+    has_model && onboarding_completed && !remote_active
 }
 
 /// Show the main window and keep the macOS Dock icon in sync. Single entry point so
 /// no caller forgets to reveal the Dock icon when the window becomes visible.
+/// The single-instance callback and async startup checks can run on workers.
 fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        #[cfg(target_os = "macos")]
-        align_main_window_controls(&window);
-        let _ = window.set_focus();
-        #[cfg(target_os = "macos")]
-        show_dock_icon(app);
+    let main_thread_app = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            if let Some(window) = main_thread_app.get_webview_window("main") {
+                let _ = window.unminimize();
+                crate::utils::window_fit::fit_to_work_area(&window);
+                if window.show().is_ok() {
+                    crate::pill::level::main_window_visibility_changed(&window, true);
+                }
+                #[cfg(target_os = "macos")]
+                titlebar::align(&window);
+                let _ = window.set_focus();
+                #[cfg(target_os = "macos")]
+                show_dock_icon(&main_thread_app);
+            }
+        })
+        .is_err()
+    {
+        log::warn!("Could not schedule main window display on the main thread");
     }
 }
 
@@ -148,6 +124,7 @@ fn hide_main_window(app: &tauri::AppHandle) -> bool {
         log::error!("Failed to hide main window: {}", e);
         return false;
     }
+    crate::pill::level::main_window_visibility_changed(&window, false);
     #[cfg(target_os = "macos")]
     hide_dock_icon(app);
     true
@@ -299,25 +276,24 @@ use commands::{
     ai::{
         cache_ai_api_key, clear_ai_api_key_cache, disable_ai_enhancement, get_ai_settings,
         get_ai_settings_for_provider, get_enhancement_options, get_openai_config,
-        get_writing_settings, list_ai_providers, list_provider_models, probe_agent_cli,
-        set_openai_config, test_openai_endpoint, update_agent_cli_fast_mode,
-        update_agent_cli_reasoning, update_ai_settings, update_enhancement_options,
-        update_writing_settings, validate_ai_api_key,
+        get_spoken_punctuation_commands, get_writing_settings, list_ai_providers,
+        list_provider_models, probe_agent_cli, set_openai_config, test_openai_endpoint,
+        update_agent_cli_fast_mode, update_agent_cli_reasoning, update_ai_settings,
+        update_enhancement_options, update_writing_settings, validate_ai_api_key,
     },
     audio::*,
     cli_tool::{cli_tool_status, install_cli_tool, repair_cli_tool, uninstall_cli_tool},
     clipboard::{copy_image_to_clipboard, save_image_to_file},
-    debug::{debug_transcription_flow, test_transcription_event},
     device::get_device_id,
     distribution::get_distribution_info,
     keyring::{keyring_delete, keyring_get, keyring_has, keyring_set},
     license::*,
-    logs::{clear_old_logs, get_latest_log_for_bug_report, get_log_directory, open_logs_folder},
+    logs::{get_latest_log_for_bug_report, get_log_directory, open_logs_folder},
     model::{
         activate_live_preview, cancel_download, delete_model, download_eou_model, download_model,
         download_parakeet_vocabulary_model, eou_model_status, get_active_stream_capabilities,
-        get_model_status, get_parakeet_vocabulary_status, list_downloaded_models, preload_model,
-        set_cloud_stt_model, verify_model,
+        get_model_load_state, get_model_status, get_parakeet_vocabulary_status,
+        list_downloaded_models, preload_model, set_cloud_stt_model, verify_model,
     },
     permissions::{
         check_accessibility_permission, check_microphone_permission, open_accessibility_settings,
@@ -326,13 +302,13 @@ use commands::{
     },
     remote::{
         add_remote_server, check_remote_server_status, discover_remote_servers,
-        get_active_remote_server, get_firewall_status, get_local_ips, get_local_machine_id,
-        get_remote_transcription_control, get_sharing_status, list_remote_servers,
-        open_firewall_settings, refresh_active_remote_server_status, refresh_remote_servers,
-        remove_remote_server, set_active_remote_server, start_sharing, stop_sharing,
-        test_remote_connection, test_remote_server, transcribe_remote,
-        update_remote_model_control_enabled, update_remote_server,
-        update_remote_transcription_control,
+        get_active_remote_server, get_file_peer, get_firewall_status, get_local_ips,
+        get_local_machine_id, get_remote_transcription_control, get_sharing_status,
+        list_remote_servers, open_firewall_settings, refresh_active_remote_server_status,
+        refresh_remote_servers, remove_remote_server, set_active_remote_server,
+        source_choice_required, start_sharing, stop_sharing, test_remote_connection,
+        test_remote_server, transcribe_remote, update_remote_model_control_enabled,
+        update_remote_server, update_remote_transcription_control,
     },
     reset::reset_app_data,
     settings::*,
@@ -345,7 +321,7 @@ use commands::{
     },
     system_info::get_system_specs,
     text::*,
-    updater::{check_for_app_update, install_app_update},
+    updater::{check_for_app_update, install_app_update, restart_after_update},
     usage_stats::get_usage_stats,
     utils::{export_transcriptions, get_application_icon, save_transcript_file},
     window::*,
@@ -367,6 +343,7 @@ pub use state::{
 /// Shared log filter predicate applied to every tauri_plugin_log target.
 /// Drops noisy third-party logs:
 /// - Audio crates (always): whisper_rs, cpal, rubato, hound, audio::level_meter
+/// - Symphonia crates (always): their probe and demuxers log bytes read from the file
 /// - HTTP/transport crates below Warn: h2, hyper, hyper_util, reqwest, tower
 fn log_filter_predicate(metadata: &log::Metadata) -> bool {
     let target = metadata.target();
@@ -376,6 +353,7 @@ fn log_filter_predicate(metadata: &log::Metadata) -> bool {
         || target.contains("cpal")
         || target.contains("rubato")
         || target.contains("hound")
+        || target.starts_with("symphonia")
     {
         return false;
     }
@@ -404,6 +382,18 @@ fn setup_logging() -> tauri_plugin_log::Builder {
     };
 
     LogBuilder::default()
+        // Same line shape as the plugin's default format (UTC date and time),
+        // with the message scrubbed before any sink sees it.
+        .format(|out, message, record| {
+            let message = crate::utils::ring_log::scrub_log_message(&message.to_string());
+            out.finish(format_args!(
+                "{}[{}][{}] {}",
+                chrono::Utc::now().format("[%Y-%m-%d][%H:%M:%S]"),
+                record.target(),
+                record.level(),
+                message
+            ));
+        })
         .targets([
             Target::new(TargetKind::Stdout)
                 .filter(log_filter_predicate)
@@ -544,6 +534,8 @@ async fn retry_tray_creation(app: tauri::AppHandle) -> Result<tray_status::TrayS
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    initialize_tls();
+    audio::silero_vad::initialize_logging();
     let app_start = Instant::now();
     let app_version = env!("CARGO_PKG_VERSION");
 
@@ -555,8 +547,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         // Load .env file if it exists (development builds only)
         log_start("ENV_FILE_LOAD");
         match dotenv::dotenv() {
-            Ok(path) => {
-                log_file_operation("LOAD", &format!("{:?}", path), true, None, None);
+            Ok(_) => {
+                log::debug!("Environment file loaded");
             }
             Err(e) => {
                 log::info!("📄 No .env file found or error loading it: {}", e);
@@ -601,7 +593,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if dictate_cli::app::handle_second_instance(app, &argv) {
+                return;
+            }
             // When a second instance is launched, bring the existing window to focus
             show_main_window(app);
         }))
@@ -623,6 +618,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init());
+
+    // Windows: while a Voicetypr window has focus, the trigger engine's
+    // WH_KEYBOARD_LL hook is not called, so no shortcut works there (wry#1761).
+    // Turning off tao's Raw Input device events is the reported workaround;
+    // Voicetypr reads no device events.
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
+    }
 
     // Add NSPanel plugin on macOS
     #[cfg(target_os = "macos")]
@@ -653,11 +657,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             });
     }
 
-    builder
+    let exit_code = builder
         .setup(move |app| {
+            ai::agent_cli::initialize_private_input(app.path().app_local_data_dir()?);
+            recording::onboarding_try::discard_leftovers(app.handle());
+            recording::file_jobs::initialize_temp_dir(&app.config().identifier);
+            if let Ok(store) = app.store("settings") {
+                ai::builtin::default_on_for_fresh_install(&store);
+            }
             app.manage(commands::usage_stats::UsageStatsCache::default());
             let setup_start = Instant::now();
             log::info!("🚀 App setup START - version: {}", app_version);
+            transcription::upload_windows::log_window_in_effect();
             // Windows identity persistence must run after the single-instance
             // plugin has excluded secondary processes, before any secure reads.
             #[cfg(target_os = "windows")]
@@ -717,16 +728,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             log::info!("✅ Panic handler configured");
 
-            // Clean up old logs on startup (keep last 30 days)
+            // Clean up old logs on startup (keep the last week for bug reports)
+            let retention_days = commands::logs::LOG_RETENTION_DAYS.to_string();
             log_start("LOG_CLEANUP");
             log_with_context(log::Level::Debug, "Cleaning up old logs", &[
-                ("retention_days", "30")
+                ("retention_days", retention_days.as_str())
             ]);
 
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let cleanup_start = Instant::now();
-                match commands::logs::clear_old_logs(app_handle, 30).await {
+                match commands::logs::clear_old_logs(app_handle, commands::logs::LOG_RETENTION_DAYS).await {
                     Ok(deleted) => {
                         log_complete("LOG_CLEANUP", cleanup_start.elapsed().as_millis() as u64);
                         log_with_context(log::Level::Debug, "Log cleanup complete", &[
@@ -739,7 +751,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) => {
                         log_failed("LOG_CLEANUP", &e);
                         log_with_context(log::Level::Debug, "Log cleanup failed", &[
-                            ("retention_days", "30")
+                            ("retention_days", retention_days.as_str())
                         ]);
                         log::warn!("Failed to clean up old logs: {}", e);
                     }
@@ -764,7 +776,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let main_thread_handle = app_handle.clone();
                     let _ = app_handle.run_on_main_thread(move || {
                         if let Some(window) = main_thread_handle.get_webview_window("main") {
-                            align_main_window_controls(&window);
+                            titlebar::align(&window);
                         }
                     });
                 });
@@ -774,28 +786,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // Force a fresh online check while preserving the last successful
             // validation timestamp that anchors paid offline grace.
-            {
-                use crate::simple_cache;
-                let _ = simple_cache::remove(app.app_handle(), "license_status");
-            }
+            crate::commands::license::check_online_first();
+            crate::commands::license::follow_other_processes(app.app_handle().clone());
 
             // Initialize whisper manager
             let models_dir = app.path().app_data_dir()?.join("models");
-            log::info!("🗂️  Models directory: {:?}", models_dir);
+            log::info!("Initializing models directory");
 
             log_start("WHISPER_MANAGER_INIT");
-            log_with_context(log::Level::Debug, "Initializing Whisper manager", &[
-                ("models_dir", format!("{:?}", models_dir).as_str())
-            ]);
+            log::debug!("Initializing Whisper manager");
 
             // Ensure the models directory exists
             match std::fs::create_dir_all(&models_dir) {
                 Ok(_) => {
-                    log_file_operation("CREATE_DIR", &format!("{:?}", models_dir), true, None, None);
+                    log::debug!("Models directory ready");
                 }
                 Err(e) => {
                     let error_msg = format!("Failed to create models directory: {}", e);
-                    log_file_operation("CREATE_DIR", &format!("{:?}", models_dir), false, None, Some(&e.to_string()));
+                    log::error!("Failed to create models directory");
                     return Err(Box::new(std::io::Error::other(error_msg)));
                 }
             }
@@ -809,15 +817,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let parakeet_dir = models_dir.join("parakeet");
             if let Err(e) = std::fs::create_dir_all(&parakeet_dir) {
                 let error_msg = format!("Failed to create parakeet models directory: {}", e);
-                log_file_operation("CREATE_DIR", &format!("{:?}", parakeet_dir), false, None, Some(&e.to_string()));
+                log::error!("Failed to create Parakeet models directory");
                 return Err(Box::new(std::io::Error::other(error_msg)));
             }
 
-            log_file_operation("CREATE_DIR", &format!("{:?}", parakeet_dir), true, None, None);
+            log::debug!("Parakeet models directory ready");
             let parakeet_manager = parakeet::ParakeetManager::new(parakeet_dir);
             app.manage(parakeet_manager);
             log::info!("🦜 Parakeet manager initialized");
-
             // Manage active downloads for cancellation
             app.manage(Arc::new(Mutex::new(HashMap::<String, Arc<AtomicBool>>::new())));
 
@@ -951,8 +958,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // Initialize unified application state
             app.manage(AppState::new());
+            if release_channel::IS_PRERELEASE_BUILD {
+                if let Ok(dir) = app.path().app_local_data_dir() {
+                    if let Ok(labs) = local_polish::labs::Labs::new(&dir) {
+                        app.manage(labs);
+                    }
+                }
+            }
             app.manage(crate::pill::hit_test::PointerState::default());
             app.manage(crate::pill::icons::IconCache::default());
+            app.manage(crate::commands::history_index::HistoryIndex::default());
+            recording::storage::start_maintenance(app.handle().clone());
             log::info!("🧠 App state managed and ready");
 
             // Initialize window manager after app state is managed
@@ -961,6 +977,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             app_state.set_window_manager(window_manager);
 
             migrate_ai_settings_before_key_cache(&app.handle().clone());
+
+            if let Ok(store) = app.store("settings") {
+                if crate::commands::settings::migrate_whisper_speed_mode_default_on(
+                    &store,
+                    crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE,
+                ) {
+                    if let Err(error) = store.save() {
+                        log::warn!("Failed to save Whisper speed mode migration: {error}");
+                    }
+                }
+            }
 
             // Warm AI API key cache from secure store BEFORE startup checks run.
             // This ensures persisted credentials are visible to perform_startup_checks()
@@ -1013,26 +1040,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     pill_mode == "always"
                 );
 
+                // Pre-create the hidden pill window (idle, never focused) so the first
+                // recording only shows it. Skipped for the "never" mode.
+                let window_manager = app_handle_for_pill
+                    .state::<AppState>()
+                    .get_window_manager();
+                if let Some(window_manager) = window_manager {
+                    match window_manager.precreate_pill_window().await {
+                        Ok(true) => log::info!("Startup: pill window pre-created hidden"),
+                        Ok(false) => {}
+                        Err(e) => log::warn!("Failed to pre-create pill window: {}", e),
+                    }
+                }
+
                 // Only show pill on startup if mode is "always"
                 if pill_mode == "always" && app_handle_for_pill.store("settings").ok().and_then(|store| store.get("onboarding_completed")).and_then(|v| v.as_bool()).unwrap_or(false) {
                     log::info!("Startup: Showing pill because mode is 'always'");
                     if let Err(e) = crate::commands::window::show_pill_widget(app_handle_for_pill).await {
                         log::warn!("Failed to show pill on startup: {}", e);
-                    }
-                }
-            });
-
-            // Clean up old logs on startup (keep only today's log)
-            let app_handle_for_logs = app.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                match clear_old_logs(app_handle_for_logs, 1).await {
-                    Ok(deleted_count) => {
-                        if deleted_count > 0 {
-                            log::info!("Cleaned up {} old log files (keeping only today)", deleted_count);
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("Failed to clean up old logs: {}. App will continue normally.", e);
                     }
                 }
             });
@@ -1057,6 +1082,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             tauri::async_runtime::spawn(async move {
                 audio::device_watcher::try_start_device_watcher_if_ready(&app_handle_for_watcher).await;
             });
+
+            hands_free::start_if_armed(app.app_handle());
 
             // Create display watcher to reposition pill on monitor changes
             let display_watcher = utils::display_watcher::DisplayWatcher::new(app.app_handle().clone());
@@ -1191,47 +1218,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let app_handle = app.app_handle().clone();
                     // Use tauri::async_runtime instead of tokio directly
                     tauri::async_runtime::spawn(async move {
-                        log::info!("Attempting to preload model on startup: {}", current_model);
-
-                        // Get model path from WhisperManager
-                        let whisper_state = app_handle.state::<AsyncRwLock<whisper::manager::WhisperManager>>();
-                        let model_path = {
-                            let manager = whisper_state.read().await;
-                            manager.get_model_path(&current_model)
-                        };
-
-                        if let Some(model_path) = model_path {
-                            if crate::commands::audio::warm_whisper_gpu_sidecar_on_model_preload(
-                                &app_handle,
-                                &model_path,
-                            )
-                            .await
-                            {
-                                log::info!(
-                                    "Successfully preloaded model '{}' in Vulkan sidecar",
-                                    current_model
-                                );
-                            } else {
-                                let preload_result = {
-                                    let cache_state = app_handle.state::<AsyncMutex<TranscriberCache>>();
-                                    let mut cache = cache_state.lock().await;
-                                    let speed_mode = crate::commands::settings::read_whisper_speed_mode(&app_handle);
-                                    cache.get_or_create(&model_path, speed_mode).map(|_| ())
-                                };
-
-                                match preload_result {
-                                    Ok(()) => {
-                                        log::info!("Successfully preloaded model '{}' into cache", current_model);
-                                    }
-                                    Err(e) => {
-                                        log::warn!("Failed to preload model '{}': {}. App will continue without preloading.",
-                                                 current_model, e);
-                                    }
-                                }
-                            }
-                        } else {
-                            log::warn!("Model '{}' not found in models directory, skipping preload", current_model);
-                        }
+                        parakeet::preload::startup_whisper(app_handle, current_model).await;
                     });
                 } else if current_model_engine == "whisper" {
                     log::info!("No Whisper model configured for preloading");
@@ -1272,7 +1259,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             // Hide main window on start (menu bar only)
-            // Only a configured local/cloud model hides the main window immediately.
+            // Only completed onboarding with a configured local/cloud model hides immediately.
+            // Auto-selection can save a model while onboarding is still incomplete.
             // Remote-only sessions stay visible until startup checks verify the remote is available.
             let observability_app = app.handle().clone();
             tauri::async_runtime::spawn(async move { observability::startup(observability_app).await; });
@@ -1281,8 +1269,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .get("current_model")
                     .and_then(|v| v.as_str().map(|s| !s.is_empty()))
                     .unwrap_or(false);
+                let onboarding_completed = store
+                    .get("onboarding_completed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
 
-                has_local_or_cloud_model && active_id.is_none()
+                should_start_hidden(has_local_or_cloud_model, onboarding_completed, active_id.is_some())
             } else {
                 false
             };
@@ -1295,9 +1287,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else {
                 log::info!("👋 First launch or no source configured - keeping main window visible");
-                // Show dock icon when main window is visible
-                #[cfg(target_os = "macos")]
-                show_dock_icon(app.app_handle());
+                show_main_window(app.app_handle());
             }
 
             // Log setup completion
@@ -1310,15 +1300,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             recording::kept::retry_kept_dictation,
             recording::kept::transcribe_anyway,
             recording::kept::discard_kept_dictation,
+            recording::kept::list_kept_dictations,
+            recording::queue::commands::cancel_dictation_take,
+            recording::queue::commands::paste_held_dictation,
+            recording::queue::commands::dismiss_held_dictation,
             recording::island::island_action,
+            trigger::health::get_trigger_health,
+            trigger::shortcut_status::get_shortcut_status,
             menu::quick::island_quick_options,
             menu::quick::island_quick_set,
             start_recording,
-            stop_recording,
+            crate::pill::stop_recording_from_window,
+            commands::recording_toggle::toggle_recording,
+            commands::recording_toggle::in_app_escape,
+            trigger::capture_hold::set_hotkey_capture,
+            commands::recording_toggle::in_app_hotkey_released,
             cancel_recording,
             get_current_recording_state,
-            debug_transcription_flow,
-            test_transcription_event,
             save_transcription,
             get_audio_devices,
             get_current_audio_device,
@@ -1328,26 +1326,37 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             activate_live_preview,
             get_active_stream_capabilities,
             get_model_status,
+            get_model_load_state,
             preload_model,
             verify_model,
             set_cloud_stt_model,
             download_parakeet_vocabulary_model,
             get_parakeet_vocabulary_status,
             transcribe_audio_file,
+            commands::file_transcription_cancel::cancel_file_transcription,
             diarize_audio_file,
             get_settings,
             save_settings,
             get_transcription_acceleration_status,
             test_transcription_acceleration,
             set_audio_device,
-            validate_microphone_selection,
             set_global_shortcut,
             get_shortcut_settings,
             get_effective_primary_shortcut,
             set_primary_recording_shortcut,
             update_shortcut_settings,
+            trigger::policy::check_recording_shortcut,
             list_shortcut_actions,
             get_supported_languages,
+            commands::speech_language::get_language_status,
+            commands::engine_switch::set_speech_language,
+            commands::engine_switch::get_engine_switch,
+            commands::engine_switch::get_pending_language,
+            commands::engine_switch::dismiss_pending_language,
+            commands::engine_switch::get_model_recommendation,
+            commands::engine_switch::dismiss_engine_switch,
+            commands::engine_switch::undo_engine_switch,
+            commands::engine_switch::switch_when_downloaded,
             set_model_from_tray,
             update_tray_menu,
             get_tray_status,
@@ -1366,6 +1375,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             show_in_folder,
             get_transcription_history,
             get_usage_stats,
+            commands::release_notes::get_release_notes,
             get_transcription_count,
             delete_transcription_entry,
             clear_all_transcriptions,
@@ -1374,6 +1384,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_application_icon,
             crate::pill::hit_test::pill_set_hit_regions,
             crate::pill::pill_get_geometry,
+            crate::pill::level::set_audio_meter_active,
             crate::pill::icons::pill_app_icon,
             show_pill_widget,
             hide_pill_widget,
@@ -1381,16 +1392,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             recreate_pill_widget,
             commands::pill_feedback::pill_feedback_visible,
             commands::pill_feedback::pill_feedback_ready,
+            perf::perf_enabled,
+            perf::perf_island_visible,
+            perf::perf_pill_summary,
             focus_main_window,
             check_accessibility_permission,
             request_accessibility_permission,
             open_accessibility_settings,
             open_microphone_settings,
             check_microphone_permission,
+            audio::mic_test::get_microphone_permission_status,
+            audio::mic_test::start_microphone_test,
+            audio::mic_test::stop_microphone_test,
+            recording::onboarding_try::arm_onboarding_try,
+            recording::onboarding_try::get_onboarding_try,
+            recording::onboarding_try::start_onboarding_try,
+            recording::onboarding_try::stop_onboarding_try,
+            recording::onboarding_try::cancel_onboarding_try,
             request_microphone_permission,
             test_automation_permission,
             check_license_status,
             revalidate_license,
+            start_trial,
             restore_license,
             activate_license,
             deactivate_license,
@@ -1401,8 +1424,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             save_image_to_file,
             copy_text_to_clipboard,
             commands::original::copy_last_original,
+            commands::dictionary_suggestions::update_transcription_text,
+            commands::dictionary_suggestions::list_dictionary_suggestions,
+            commands::first_week::set_first_week_progress,
+            commands::dictionary_suggestions::set_dictionary_suggestion_status,
             get_ai_settings,
             get_ai_settings_for_provider,
+            ai::starting_style::polish_can_run,
+            ai::starting_style::polish_status,
             cache_ai_api_key,
             validate_ai_api_key,
             set_openai_config,
@@ -1412,11 +1441,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             update_ai_settings,
             update_agent_cli_reasoning,
             update_agent_cli_fast_mode,
+            update_native_ai_reasoning,
+            update_native_ai_fast_mode,
             disable_ai_enhancement,
             get_enhancement_options,
             update_enhancement_options,
             get_writing_settings,
             update_writing_settings,
+            get_spoken_punctuation_commands,
             list_ai_providers,
             list_provider_models,
             probe_agent_cli,
@@ -1437,6 +1469,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             get_distribution_info,
             check_for_app_update,
             install_app_update,
+            restart_after_update,
             get_system_specs,
             // CLI launcher (voicetypr on PATH)
             install_cli_tool,
@@ -1473,17 +1506,54 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             test_remote_connection,
             test_remote_server,
             set_active_remote_server,
+            commands::place::apply_dictation_place,
             get_active_remote_server,
+            get_file_peer,
+            source_choice_required,
             transcribe_remote,
             refresh_remote_servers,
             check_remote_server_status,
             get_remote_transcription_control,
             update_remote_transcription_control,
         ])
+        .on_page_load(|webview, payload| {
+            // A reload or crash recovery skips React cleanup; drop the meter flag.
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                crate::pill::level::reset_main_meter();
+                crate::recording::onboarding_try::window_gone();
+            }
+        })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::Moved(_)
+                        | tauri::WindowEvent::Focused(_)
+                        | tauri::WindowEvent::ThemeChanged(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                if let Some(webview) = window.app_handle().get_webview_window("main") {
+                    titlebar::align(&webview);
+                }
+            }
+            if let ("main", tauri::WindowEvent::Focused(focused)) = (window.label(), event) {
+                recording::onboarding_try::focus_changed(*focused);
+                // A field left capturing must not keep the shortcuts held.
+                if !*focused {
+                    trigger::capture_hold::release_capture_hold(window.app_handle());
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Only hide the window instead of closing it (except for pill)
                 if window.label() == "main" {
+                    audio::mic_test::stop_all();
+                    recording::onboarding_try::focus_changed(false);
+                    trigger::capture_hold::release_capture_hold(window.app_handle());
                     // Close-to-tray ONLY when a tray icon exists. If tray creation
                     // failed at startup, prevent_close + hide would strand the app as a
                     // background process with no way back -> let the close proceed (quit).
@@ -1513,30 +1583,62 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("Voicetypr failed to start: {}", e);
             Box::new(e)
         })?
-        .run(|app_handle, event| match event {
+        .run_return(|app_handle, event| match event {
+            tauri::RunEvent::ExitRequested { code, .. } => audio::vad_shadow::note_exit_request(code),
             // #28: unload every in-process Whisper model (and its Metal GPU buffers) before
             // the process tears down. On Apple Silicon the ggml-metal device destructor
             // asserts at exit if a model's residency set is still live, aborting the process
             // (SIGABRT) on quit — after transcription already succeeded. Two owners must be
             // emptied: the local dictation cache (managed `TranscriberCache`), and the
-            // strong-host remote server's OWN cache (inside `RealTranscriptionContext`) —
-            // stopping the server joins its tasks and drops that context. Both harmless on
-            // non-Apple platforms: they just release resources a moment early.
+            // strong-host remote server's cache, dropped by stopping/joining its tasks.
             tauri::RunEvent::Exit => {
-                tauri::async_runtime::block_on(async move {
+                let env = app_handle.env();
+                audio::vad_shadow::set_exit_cleanup(audio::vad_shadow::ExitCleanup {
+                    #[cfg(target_os = "macos")]
+                    restore_media: Box::new(crate::commands::audio::cleanup_media_pause_on_exit),
+                    #[cfg(not(target_os = "macos"))]
+                    restore_media: Box::new(|| {}),
+                    relaunch: Box::new(move || audio::vad_shadow::launch_replacement(&env)),
+                });
+                let mut vad_quit = audio::vad_shadow::begin_shutdown();
+                app_handle.state::<AppState>().close_dictation_for_exit();
+                #[cfg(target_os = "windows")]
+                let clipboard_exit_started = Instant::now();
+                recording::onboarding_try::forget_on_exit();
+                let local_polish = app_handle.try_state::<local_polish::labs::Labs>();
+                if let Some(local_polish) = &local_polish { local_polish.close(); }
+                // No hook restart during teardown. Lock-free; the engine itself
+                // is not stopped here (it never was): process exit ends its threads.
+                app_handle
+                    .state::<AppState>()
+                    .trigger_engine
+                    .close_for_exit();
+                tauri::async_runtime::block_on(async {
                     if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
                         cache.lock().await.clear();
                     }
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                    if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
+                        parakeet.shutdown().await;
+                    }
+                    vad_quit.drain();
                     if let Some(remote) = app_handle
                         .try_state::<AsyncMutex<crate::remote::lifecycle::RemoteServerManager>>()
                     {
                         remote.lock().await.stop().await;
                     }
+                    if let Some(local_polish) = local_polish {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), local_polish.reap_on_exit()).await;
+                    }
                 });
-                #[cfg(target_os = "macos")]
-                crate::commands::audio::cleanup_media_pause_on_exit();
+                audio::vad_shadow::restore_media_once();
                 recording::kept::cleanup();
+                crate::commands::ai_lifecycle::cancel_recording();
                 product_analytics::shutdown();
+                #[cfg(target_os = "windows")]
+                commands::text::drain_clipboard_for_exit(clipboard_exit_started);
+                vad_quit.finish_restart(app_handle);
+                vad_quit.finish();
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { has_visible_windows, .. } => {
@@ -1546,11 +1648,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => {}
         });
-
-    // Log successful application startup
-    log_lifecycle_event("APPLICATION_READY", Some(app_version), None);
-
-    Ok(())
+    audio::vad_shadow::finish_event_loop(exit_code);
 }
 
 /// Perform essential startup checks
@@ -1585,6 +1683,8 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
             );
         }
     }
+
+    parakeet::preload::recover_downloads(&app).await;
 
     let availability = crate::recognition::emit_recognition_availability(&app).await;
 
@@ -1741,7 +1841,13 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                         let model_known = models.iter().any(|m| m.name == current_model);
                         if let Some(status) = models.iter().find(|m| m.name == current_model) {
                             _model_available = status.downloaded;
-                            if status.downloaded {
+                            if parakeet::preload::selected_parakeet_preload_candidate(
+                                &engine,
+                                &current_model,
+                                status.downloaded,
+                            )
+                            .is_some()
+                            {
                                 autoload_parakeet_model = Some(current_model.clone());
                             }
                         }
@@ -1825,8 +1931,18 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
 
     if let Some(model_name) = autoload_parakeet_model {
         if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {
-            match parakeet_manager.load_model(&app, &model_name).await {
-                Ok(_) => {
+            let load_seq = parakeet::preload::begin_load(&app, &model_name);
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            let load_result = parakeet_manager
+                .preload_selected_onnx(&app, &model_name)
+                .await;
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+            let load_result = parakeet_manager
+                .load_model(&app, &model_name)
+                .await
+                .map(|()| parakeet::manager::PreloadOutcome::Loaded);
+            match load_result {
+                Ok(parakeet::manager::PreloadOutcome::Loaded) => {
                     log::info!("✅ Parakeet model '{}' autoloaded from cache", model_name);
                     match parakeet_manager.warmup(&app).await {
                         Ok(Some(ms)) => {
@@ -1838,7 +1954,8 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                         }
                     }
                 }
-                Err(err) => {
+                Ok(parakeet::manager::PreloadOutcome::Superseded) => {}
+                Err(ref err) => {
                     log::warn!(
                         "Failed to autoload Parakeet model '{}': {}",
                         model_name,
@@ -1851,6 +1968,7 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
                     let _ = app.emit("parakeet-unavailable", message.clone());
                 }
             }
+            parakeet::preload::end_load(&app, load_seq, load_result.as_ref().err());
         }
     }
 
@@ -1869,7 +1987,33 @@ async fn perform_startup_checks(app: tauri::AppHandle) {
 
 #[cfg(test)]
 mod startup_selection_tests {
-    use super::cloud_selection_is_kept;
+    use super::{cloud_selection_is_kept, should_start_hidden};
+
+    #[test]
+    fn incomplete_onboarding_with_a_model_starts_visible() {
+        assert!(!should_start_hidden(true, false, false));
+    }
+
+    #[test]
+    fn completed_onboarding_with_a_model_and_no_remote_starts_hidden() {
+        assert!(should_start_hidden(true, true, false));
+    }
+
+    #[test]
+    fn active_remote_starts_visible_until_startup_checks_finish() {
+        for has_model in [false, true] {
+            for onboarding_completed in [false, true] {
+                assert!(!should_start_hidden(has_model, onboarding_completed, true));
+            }
+        }
+    }
+
+    #[test]
+    fn no_model_starts_visible() {
+        for onboarding_completed in [false, true] {
+            assert!(!should_start_hidden(false, onboarding_completed, false));
+        }
+    }
 
     #[test]
     fn cloud_engine_selection_is_kept_at_startup() {

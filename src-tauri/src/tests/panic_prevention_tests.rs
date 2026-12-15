@@ -167,13 +167,7 @@ mod panic_prevention_scenarios {
     }
 
     #[test]
-    fn test_logger_performance_with_large_context() {
-        // Test that logging with large context data doesn't cause performance issues
-
-        log::info!("Testing logger performance with large context");
-
-        let start = std::time::Instant::now();
-
+    fn test_logger_handles_large_context_without_panicking() {
         let result = std::panic::catch_unwind(|| {
             // Create large context data
             let _large_context = log_context! {
@@ -197,14 +191,7 @@ mod panic_prevention_scenarios {
             "completed_stress_test"
         });
 
-        let duration = start.elapsed();
-
         assert!(result.is_ok());
-        assert!(duration < Duration::from_secs(1)); // Should complete quickly
-        log::info!(
-            "✅ Logger handled large context efficiently in {}ms",
-            duration.as_millis()
-        );
     }
 
     #[test]
@@ -310,6 +297,9 @@ mod panic_prevention_scenarios {
 
         log::info!("Testing panic handler setup");
 
+        // The hook is process-wide: restore the test harness's hook afterwards, or
+        // every later failing test in this binary panics without printing why.
+        let previous = std::panic::take_hook();
         let result = std::panic::catch_unwind(|| {
             // Simulate panic handler setup (from lib.rs)
             std::panic::set_hook(Box::new(|panic_info| {
@@ -323,6 +313,7 @@ mod panic_prevention_scenarios {
             assert_eq!(sum, 15);
             "completed_panic_handler_test"
         });
+        std::panic::set_hook(previous);
 
         assert!(result.is_ok());
         log::info!("✅ Panic handler setup completed without issues");

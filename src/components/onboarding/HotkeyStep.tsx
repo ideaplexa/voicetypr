@@ -1,13 +1,18 @@
 import { HotkeyInput, type BareModifierSpec } from "@/components/HotkeyInput";
 import { OnboardingPanel, StepFooter } from "@/components/onboarding/OnboardingChrome";
-import {
-  formatBareModifierLabel,
-  ONBOARDING_HOTKEY_VALIDATION,
-} from "@/components/onboarding/onboardingTypes";
+import { formatBareModifierLabel } from "@/components/onboarding/onboardingTypes";
+import { Button } from "@/components/settings/SettingsButton";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/settings/SettingsSwitch";
-import { Info, Keyboard } from "lucide-react";
+import {
+  formatSuggestedShortcut,
+  loneModifierShortcut,
+  RECORDING_CAPTURE_RULES,
+  useRecordingShortcutVerdict,
+} from "@/hooks/useRecordingShortcutVerdict";
+import type { RecordingShortcut } from "@/types/shortcuts";
+import { AlertCircle, Info, Keyboard } from "lucide-react";
 
 export function HotkeyStep({
   hotkey,
@@ -20,6 +25,7 @@ export function HotkeyStep({
   onBack,
   onNext,
   nextDisabled,
+  saving,
 }: {
   hotkey: string;
   holdToTalk: boolean;
@@ -31,7 +37,16 @@ export function HotkeyStep({
   onBack: () => void;
   onNext: () => void | Promise<void>;
   nextDisabled: boolean;
+  /** While a shortcut save runs, nothing on the step can change what it writes. */
+  saving: boolean;
 }) {
+  const candidate: RecordingShortcut | null = capturedBareModifier
+    ? loneModifierShortcut(capturedBareModifier, holdToTalk)
+    : hotkey
+      ? { kind: "combo", shortcut: hotkey }
+      : null;
+  const verdict = useRecordingShortcutVerdict(candidate);
+  const refusal = verdict?.ok === false ? verdict : null;
   return (
     <OnboardingPanel
       title="Pick your hotkey and recording mode"
@@ -40,7 +55,7 @@ export function HotkeyStep({
         <StepFooter
           onBack={onBack}
           onNext={onNext}
-          nextDisabled={nextDisabled}
+          nextDisabled={nextDisabled || (candidate !== null && verdict?.ok !== true)}
           nextLabel="Save hotkey"
         />
       }
@@ -56,22 +71,42 @@ export function HotkeyStep({
           <CardDescription>Double tap Esc cancels an active recording.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <HotkeyInput
-            value={hotkey}
-            onChange={onHotkeyChange}
-            onEditingChange={onEditingChange}
-            onBareModifier={onBareModifier}
-            allowBareModifier
-            validationRules={ONBOARDING_HOTKEY_VALIDATION}
-            placeholder={
-              capturedBareModifier
-                ? holdToTalk
-                  ? `Hold ${formatBareModifierLabel(capturedBareModifier)} · push-to-talk`
-                  : `Tap ${formatBareModifierLabel(capturedBareModifier)} · toggle on/off`
-                : undefined
-            }
-          />
-          {capturedBareModifier ? (
+          <fieldset disabled={saving} className="min-w-0">
+            <HotkeyInput
+              value={hotkey}
+              onChange={onHotkeyChange}
+              onEditingChange={onEditingChange}
+              onBareModifier={onBareModifier}
+              validationRules={RECORDING_CAPTURE_RULES}
+              placeholder={
+                capturedBareModifier
+                  ? holdToTalk
+                    ? `Hold ${formatBareModifierLabel(capturedBareModifier)} · push-to-talk`
+                    : `Tap ${formatBareModifierLabel(capturedBareModifier)} · toggle on/off`
+                  : undefined
+              }
+            />
+          </fieldset>
+          {refusal ? (
+            <Alert variant="destructive">
+              <AlertCircle className="size-4" />
+              <AlertTitle>This shortcut can’t be saved</AlertTitle>
+              <AlertDescription>
+                {refusal.message}
+                {refusal.suggested ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="mt-2"
+                    disabled={saving}
+                    onClick={() => onHotkeyChange(refusal.suggested ?? "")}
+                  >
+                    Use {formatSuggestedShortcut(refusal.suggested)}
+                  </Button>
+                ) : null}
+              </AlertDescription>
+            </Alert>
+          ) : capturedBareModifier ? (
             holdToTalk ? (
               <Alert>
                 <Info className="size-4" />
@@ -93,7 +128,7 @@ export function HotkeyStep({
             )
           ) : null}
           <div className="flex items-center gap-3">
-            <Switch id="hold-to-talk" checked={holdToTalk} onCheckedChange={onHoldToTalkChange} />
+            <Switch id="hold-to-talk" checked={holdToTalk} disabled={saving} onCheckedChange={onHoldToTalkChange} />
             <label htmlFor="hold-to-talk" className="text-sm cursor-pointer select-none">
               Hold to talk (push-to-talk)
             </label>

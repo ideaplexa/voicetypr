@@ -8,6 +8,9 @@ mod model_commands;
 mod settings_commands;
 
 #[cfg(test)]
+mod settings_store_atomic_save;
+
+#[cfg(test)]
 mod transcription_history;
 
 #[cfg(test)]
@@ -44,6 +47,9 @@ mod remote_settings_tests;
 mod remote_http_tests;
 
 #[cfg(test)]
+mod remote_host_license_tests;
+
+#[cfg(test)]
 mod remote_lifecycle_tests;
 
 #[cfg(test)]
@@ -57,6 +63,9 @@ mod audio_recording_tests;
 
 #[cfg(test)]
 mod recording_state_characterization;
+
+#[cfg(test)]
+mod take_characterization;
 
 #[cfg(test)]
 mod tray_menu_tests;

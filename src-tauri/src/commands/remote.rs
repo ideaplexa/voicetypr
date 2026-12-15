@@ -22,9 +22,12 @@ use crate::remote::server::{RemoteModelControlSnapshot, RemoteModelControlUpdate
 use crate::remote::settings::{ConnectionStatus, RemoteSettings, SavedConnection};
 use crate::whisper::manager::WhisperManager;
 
+#[path = "remote_store.rs"]
+pub(crate) mod remote_store;
+
 /// Default port for remote transcription
 pub const DEFAULT_PORT: u16 = 47842;
-const SHARING_PASSWORD_KEY: &str = "remote_sharing_password";
+pub(crate) const SHARING_PASSWORD_KEY: &str = "remote_sharing_password";
 
 fn remote_connection_password_key(server_id: &str) -> String {
     format!("remote_connection_password_{}", server_id)
@@ -39,16 +42,52 @@ fn secure_set_optional(
     key: &str,
     value: Option<&str>,
 ) -> Result<Option<String>, String> {
-    match value {
-        Some(value) if !value.is_empty() => {
-            crate::secure_store::secure_set(app, key, value)?;
-            Ok(Some(value.to_string()))
-        }
-        _ => {
-            crate::secure_store::secure_delete(app, key)?;
-            Ok(None)
-        }
+    crate::secure_store::off_the_runtime(|| {
+        // Held across the write, so a save can't move a legacy copy in after it.
+        let mut unmoved = unmoved_legacy_passwords();
+        let saved = match value {
+            Some(value) if !value.is_empty() => {
+                crate::secure_store::secure_set(app, key, value)?;
+                Some(value.to_string())
+            }
+            _ => {
+                crate::secure_store::secure_delete(app, key)?;
+                None
+            }
+        };
+        forget_legacy_password(&mut unmoved, app, key);
+        Ok(saved)
+    })
+}
+
+/// Held for the whole of a change to a saved password, from reading the one
+/// it replaces to its rollback, so this app's changes never interleave.
+static PASSWORD_CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Puts back the password a failed change replaced, unless another change
+/// has saved a newer one since: only while `saved`, what this change wrote,
+/// is still the stored value.
+fn roll_back_password(
+    app: &AppHandle,
+    key: &str,
+    saved: Option<&str>,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    let previous = previous.filter(|value| !value.is_empty());
+    if !crate::secure_store::secure_compare_and_set(app, key, saved, previous)? {
+        log::info!("Kept a newer password instead of rolling back a failed change");
     }
+    Ok(())
+}
+
+/// Saves a password found in an older settings format only if none is saved
+/// yet, so a password another process saved meanwhile is kept. Returns the
+/// password now saved. Runs on the main thread at startup, so it doesn't wait
+/// for another process: a busy store leaves the old record for next launch.
+fn migrate_password(app: &AppHandle, key: &str, legacy: &str) -> Result<Option<String>, String> {
+    crate::secure_store::secure_update_without_waiting(app, key, |current| {
+        current.or_else(|| (!legacy.is_empty()).then(|| legacy.to_string()))
+    })
 }
 
 fn set_connection_password(
@@ -64,7 +103,13 @@ fn get_connection_password(app: &AppHandle, server_id: &str) -> Result<Option<St
 }
 
 fn delete_connection_password(app: &AppHandle, server_id: &str) -> Result<(), String> {
-    crate::secure_store::secure_delete(app, &remote_connection_password_key(server_id))
+    let key = remote_connection_password_key(server_id);
+    crate::secure_store::off_the_runtime(|| {
+        let mut unmoved = unmoved_legacy_passwords();
+        crate::secure_store::secure_delete(app, &key)?;
+        forget_legacy_password(&mut unmoved, app, &key);
+        Ok(())
+    })
 }
 
 fn ensure_sharing_engine_supported(engine: &str) -> Result<(), String> {
@@ -162,10 +207,16 @@ pub struct SharingStatusView {
     pub password_configured: bool,
     pub binding_results: Vec<BindingResult>,
     pub allow_model_control: bool,
+    /// Set when this host refuses transcription on its license.
+    pub host_license_refusal: Option<&'static str>,
 }
 
 impl SharingStatusView {
-    fn from_parts(status: SharingStatus, allow_model_control: bool) -> Self {
+    fn from_parts(
+        status: SharingStatus,
+        allow_model_control: bool,
+        host_license_refusal: Option<&'static str>,
+    ) -> Self {
         Self {
             enabled: status.enabled,
             port: status.port,
@@ -175,6 +226,7 @@ impl SharingStatusView {
             password_configured: status.password_configured,
             binding_results: status.binding_results,
             allow_model_control,
+            host_license_refusal,
         }
     }
 }
@@ -196,6 +248,7 @@ pub async fn start_sharing(
     whisper_manager: State<'_, AsyncRwLock<WhisperManager>>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<(), String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let port = port.unwrap_or(DEFAULT_PORT);
     let preserve_password = preserve_password.unwrap_or(false);
 
@@ -205,7 +258,8 @@ pub async fn start_sharing(
         model_control::set_model_control_enabled(settings.server_config.allow_model_control);
     }
 
-    let previous_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?;
+    let previous_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?
+        .or_else(|| unmoved_legacy_password(SHARING_PASSWORD_KEY));
     let password = if preserve_password {
         previous_password.clone()
     } else {
@@ -238,17 +292,19 @@ pub async fn start_sharing(
 
     // Get model path based on engine
     let (current_model, model_path, engine) = {
-        let manager = whisper_manager.read().await;
-
         // If no model explicitly selected, find first downloaded model (whisper only for auto-select)
         let model_name = if stored_model.is_empty() {
-            manager
+            whisper_manager
+                .read()
+                .await
                 .get_first_downloaded_model()
                 .ok_or("No model downloaded. Please download a model first.")?
         } else {
             stored_model
         };
 
+        // The read guard above is gone: taking a second one while a writer
+        // waits would deadlock.
         let (path, engine) =
             resolve_shareable_model_config(&app, &model_name, &stored_engine).await?;
 
@@ -269,12 +325,17 @@ pub async fn start_sharing(
         )
         .await?;
 
-    if !preserve_password {
-        if let Err(error) = secure_set_optional(&app, SHARING_PASSWORD_KEY, password.as_deref()) {
-            manager.stop().await;
-            return Err(error);
+    let saved_password = if preserve_password {
+        None
+    } else {
+        match secure_set_optional(&app, SHARING_PASSWORD_KEY, password.as_deref()) {
+            Ok(saved) => saved,
+            Err(error) => {
+                manager.stop().await;
+                return Err(error);
+            }
         }
-    }
+    };
 
     // Persist the sharing enabled state so it auto-starts on next launch
     let save_result = {
@@ -305,9 +366,12 @@ pub async fn start_sharing(
 
     if let Err(error) = save_result {
         if !preserve_password {
-            if let Err(rollback_error) =
-                secure_set_optional(&app, SHARING_PASSWORD_KEY, previous_password.as_deref())
-            {
+            if let Err(rollback_error) = roll_back_password(
+                &app,
+                SHARING_PASSWORD_KEY,
+                saved_password.as_deref(),
+                previous_password.as_deref(),
+            ) {
                 log::warn!(
                     "🌐 [SHARING] Failed to roll back sharing password after save failure: {}",
                     rollback_error
@@ -372,8 +436,10 @@ pub async fn stop_sharing(
 /// Get the current sharing status
 #[tauri::command]
 pub async fn get_sharing_status(
+    app: AppHandle,
     server_manager: State<'_, AsyncMutex<RemoteServerManager>>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
+    app_state: State<'_, crate::AppState>,
 ) -> Result<SharingStatusView, String> {
     let status = {
         let manager = server_manager.lock().await;
@@ -383,7 +449,17 @@ pub async fn get_sharing_status(
         let settings = remote_settings.lock().await;
         settings.server_config.allow_model_control
     };
-    Ok(SharingStatusView::from_parts(status, allow_model_control))
+    let observe_app = app.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::license::trial_clock::observe(&observe_app))
+        .await;
+    let license =
+        crate::license::recording_readiness::wait_for_recording_license(&app_state.license_cache)
+            .await;
+    Ok(SharingStatusView::from_parts(
+        status,
+        allow_model_control,
+        crate::remote::server::host_license_refusal(license),
+    ))
 }
 
 /// Persist host opt-in for remote model control without restarting sharing.
@@ -395,6 +471,9 @@ pub async fn update_remote_model_control_enabled(
 ) -> Result<(), String> {
     {
         let mut settings = remote_settings.lock().await;
+        if settings.route_store != crate::remote::settings::RouteStore::Ready {
+            return Err(remote_store::READ_ONLY.into());
+        }
         settings.server_config.allow_model_control = enabled;
         save_remote_settings(&app, &settings)?;
     }
@@ -447,6 +526,9 @@ pub async fn add_remote_server(
     name: Option<String>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<SavedConnection, String> {
+    if remote_settings.lock().await.route_store != crate::remote::settings::RouteStore::Ready {
+        return Err(remote_store::READ_ONLY.into());
+    }
     let local_machine_id = get_local_machine_id().ok();
 
     // Try to test connection to get server name and model, but don't require it
@@ -462,19 +544,14 @@ pub async fn add_remote_server(
         }
         Err(_) => {
             // Connection failed, but still allow adding the server
-            log::info!(
-                "Connection test failed for {}:{}, adding server anyway",
-                host,
-                port
-            );
+            log::info!("Connection test failed, adding remote server anyway");
             (name.unwrap_or_else(|| format!("{}:{}", host, port)), None)
         }
     };
 
     // Add to settings
     let mut settings = remote_settings.lock().await;
-    let mut connection =
-        settings.add_connection(host, port, None, Some(display_name), model.clone());
+    let mut connection = settings.add_connection(host, port, None, Some(display_name), model);
     let password_result = set_connection_password(&app, &connection.id, password.as_deref());
     connection.password = match password_result {
         Ok(password) => password,
@@ -491,11 +568,7 @@ pub async fn add_remote_server(
         stored.password = connection.password.clone();
     }
 
-    log::info!(
-        "Added remote server: {} (model: {:?})",
-        connection.display_name(),
-        model
-    );
+    log::info!("Added remote server");
 
     // Save settings
     save_remote_settings(&app, &settings)?;
@@ -515,47 +588,58 @@ pub async fn discover_remote_servers(
     .await
 }
 
+#[path = "remote_removal.rs"]
+mod removal;
+
 /// Remove a remote server connection
 #[tauri::command]
 pub async fn remove_remote_server(
     app: AppHandle,
-    server_id: String,
+    target: removal::Target,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
     server_manager: State<'_, AsyncMutex<RemoteServerManager>>,
-) -> Result<(), String> {
+) -> Result<removal::Outcome, String> {
+    let started = std::time::Instant::now();
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let was_active = {
         let mut settings = remote_settings.lock().await;
-        if settings.get_connection(&server_id).is_none() {
-            return Err(format!("Connection '{}' not found", server_id));
-        }
-
-        let was_active = settings.active_connection_id.as_deref() == Some(server_id.as_str());
-        settings.remove_connection(&server_id)?;
-
-        log::info!("Removed remote server: {}", server_id);
-
-        // Persist the connection removal FIRST. Only once that succeeds do we
-        // drop the secret from the secure store, so a save failure can never
-        // strand the connection without its password (unresolvable marker).
-        save_remote_settings(&app, &settings)?;
-        was_active
+        target.commit(&mut settings, |next| {
+            let record = remote_settings_record(&app, next)?;
+            app.store(remote_store::FILE)
+                .and_then(|store| store.save_changes(vec![("remote_settings", Some(record))]))
+                .map_err(|_| "Could not save the connection removal.".to_string())
+        })?
     };
     // Settings persisted — safe to forget the secret now. A failure here only
     // leaves an orphaned keychain entry (no connection references it), so warn
     // rather than fail the already-completed removal.
-    if let Err(e) = delete_connection_password(&app, &server_id) {
-        log::warn!(
-            "Failed to delete remote connection password for '{}' from secure store: {}",
-            server_id,
-            e
-        );
+    if delete_connection_password(&app, &target.id).is_err() {
+        log::warn!("Could not finish removing a saved connection password");
     }
-
+    drop(_password_change);
+    crate::commands::audio::invalidate_recording_config_cache(&app).await;
     if was_active {
-        return set_active_remote_server(app, None, remote_settings, server_manager).await;
+        let restore = {
+            let settings = remote_settings.lock().await;
+            if !target.still_removed(&settings) {
+                return Ok(removal::Outcome::Removed);
+            }
+            settings.sharing_was_active.then(|| {
+                (
+                    settings.server_config.port,
+                    settings.server_config.password.clone(),
+                )
+            })
+        };
+        if publish_remote_change(app, remote_settings, server_manager, started, restore)
+            .await
+            .is_err()
+        {
+            return Ok(removal::Outcome::SharingStateUnsaved);
+        }
     }
 
-    Ok(())
+    Ok(removal::Outcome::Removed)
 }
 
 fn apply_server_update(
@@ -588,6 +672,9 @@ fn apply_server_update(
 }
 
 fn ensure_sharing_can_start(settings: &RemoteSettings) -> Result<(), String> {
+    if settings.route_store != crate::remote::settings::RouteStore::Ready {
+        return Err(remote_store::READ_ONLY.into());
+    }
     if settings.active_connection_id.is_some() {
         return Err(
             "Network sharing is unavailable while using a remote Voicetypr instance as your model source."
@@ -626,6 +713,7 @@ pub async fn update_remote_server(
     name: Option<String>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<SavedConnection, String> {
+    let _password_change = PASSWORD_CHANGE.lock().await;
     let existing = {
         let settings = remote_settings.lock().await;
         settings
@@ -644,6 +732,7 @@ pub async fn update_remote_server(
         None
     } else {
         get_connection_password(&app, &server_id)?
+            .or_else(|| unmoved_legacy_password(&remote_connection_password_key(&server_id)))
     };
     let resolved_password = if preserve_password {
         get_connection_password(&app, &server_id)?.or(existing.password.clone())
@@ -665,6 +754,9 @@ pub async fn update_remote_server(
     // Snapshot in-memory state so a failed save restores it symmetrically with
     // the keychain rollback below.
     let settings_snapshot = settings.clone();
+    let saved_password = (!preserve_password)
+        .then(|| resolved_password.clone())
+        .flatten();
     let connection = apply_server_update(
         &mut settings,
         &server_id,
@@ -675,7 +767,7 @@ pub async fn update_remote_server(
         model,
     )?;
 
-    log::info!("Updated remote server: {}", connection.display_name());
+    log::info!("Updated remote server");
 
     match save_remote_settings(&app, &settings) {
         Ok(()) => Ok(connection),
@@ -684,9 +776,10 @@ pub async fn update_remote_server(
             // half-applied update.
             *settings = settings_snapshot;
             if !preserve_password {
-                if let Err(rollback_error) = secure_set_optional(
+                if let Err(rollback_error) = roll_back_password(
                     &app,
                     &remote_connection_password_key(&server_id),
+                    saved_password.as_deref(),
                     previous_password.as_deref(),
                 ) {
                     log::warn!(
@@ -792,12 +885,7 @@ pub async fn test_remote_server(
     }
 
     if model_changed {
-        log::info!(
-            "🔄 [REMOTE] Model changed for '{}': {:?} -> {}",
-            connection.display_name(),
-            cached_model,
-            status.model
-        );
+        log::info!("🔄 [REMOTE] Model changed");
 
         // Refresh tray menu to show new model
         if let Err(e) = crate::commands::settings::update_tray_menu(app.clone()).await {
@@ -820,6 +908,15 @@ pub(crate) async fn refresh_saved_connection_status(
     app: &AppHandle,
     server_id: &str,
 ) -> Result<SavedConnection, String> {
+    probe_saved_connection(app, server_id)
+        .await
+        .map(|(connection, _)| connection)
+}
+
+async fn probe_saved_connection(
+    app: &AppHandle,
+    server_id: &str,
+) -> Result<(SavedConnection, Option<[u8; 32]>), String> {
     let remote_settings = app.state::<AsyncMutex<RemoteSettings>>();
     let local_machine_id = get_local_machine_id().ok();
 
@@ -833,6 +930,10 @@ pub(crate) async fn refresh_saved_connection_status(
 
     let check_result = test_connection(&server.host, server.port, server.password.as_deref()).await;
 
+    let observed = check_result
+        .as_ref()
+        .ok()
+        .and_then(|status| crate::recording::origin::peer(&server, &status.machine_id));
     let (new_status, new_model, capabilities) = match check_result {
         Ok(status_response) => {
             let capabilities = status_response.capabilities.clone();
@@ -851,17 +952,24 @@ pub(crate) async fn refresh_saved_connection_status(
             }
         }
         Err(error) => {
-            log::warn!(
-                "[Remote Client] Status probe failed for '{}': {}",
-                server.display_name(),
-                error
-            );
-            (connection_status_for_remote_error(&error), None, None)
+            let status = connection_status_for_remote_error(&error);
+            log::warn!("[Remote Client] Status probe failed: {:?}", status);
+            (status, None, None)
         }
     };
 
     let (updated_server, was_active) = {
         let mut settings = remote_settings.lock().await;
+        if !settings.get_connection(server_id).is_some_and(|c| {
+            c.host == server.host && c.port == server.port && c.created_at == server.created_at
+        }) {
+            return Err("The selected computer changed. Try again.".into());
+        }
+        if let Some(peer) = observed {
+            settings.observed_peers.insert(server_id.to_owned(), peer);
+        } else {
+            settings.observed_peers.remove(server_id);
+        }
         let was_active = settings.active_connection_id.as_deref() == Some(server_id);
         settings.update_connection_status(
             server_id,
@@ -904,42 +1012,39 @@ pub(crate) async fn refresh_saved_connection_status(
     }
 
     log::debug!("🔄 [REMOTE] Server {} status: {:?}", server_id, new_status);
-    Ok(updated_server)
+    Ok((updated_server, observed))
 }
 
 pub(crate) async fn refresh_active_remote_server_status_impl(
     app: &AppHandle,
     remote_settings: &AsyncMutex<RemoteSettings>,
 ) -> Result<Option<SavedConnection>, String> {
-    let active_remote_id = {
+    refresh_active_with(remote_settings, async |id| {
+        refresh_saved_connection_status(app, id).await
+    })
+    .await
+}
+
+async fn refresh_active_with(
+    remote_settings: &AsyncMutex<RemoteSettings>,
+    probe: impl AsyncFnOnce(&str) -> Result<SavedConnection, String>,
+) -> Result<Option<SavedConnection>, String> {
+    let id = {
         let settings = remote_settings.lock().await;
-        settings.active_connection_id.clone()
+        let Some(active) = settings.get_active_connection() else {
+            return Ok(None);
+        };
+        active.id.clone()
     };
-
-    let Some(active_remote_id) = active_remote_id else {
-        return Ok(None);
-    };
-
-    let has_active_connection = {
-        let settings = remote_settings.lock().await;
-        settings.get_connection(&active_remote_id).is_some()
-    };
-
-    if !has_active_connection {
-        let mut settings = remote_settings.lock().await;
-        settings.active_connection_id = None;
-        save_remote_settings(app, &settings)?;
-        let availability = crate::recognition::emit_recognition_availability(app).await;
-        if let Err(error) =
-            crate::recognition::auto_select_model_if_needed(app, &availability).await
-        {
-            log::warn!("Failed to reconcile onboarding/model selection after clearing orphaned active remote: {}", error);
-        }
+    let refreshed = probe(&id).await;
+    let settings = remote_settings.lock().await;
+    if settings
+        .get_active_connection()
+        .is_none_or(|active| active.id != id)
+    {
         return Ok(None);
     }
-
-    let refreshed = refresh_saved_connection_status(app, &active_remote_id).await?;
-    Ok(Some(refreshed))
+    refreshed.map(Some)
 }
 
 /// Refresh only the active remote server status, if one is selected
@@ -1098,7 +1203,7 @@ pub async fn set_active_remote_server(
     let mut restore_password: Option<String> = None;
 
     // If selecting a remote server, validate it first and refresh its status before side effects
-    if let Some(id) = &server_id {
+    let selection_manager = if let Some(id) = &server_id {
         {
             let settings = remote_settings.lock().await;
             ensure_remote_selection_is_allowed(&settings, id)?;
@@ -1113,7 +1218,7 @@ pub async fn set_active_remote_server(
             "⏱️ [TIMING] Acquiring server_manager lock... (+{}ms)",
             cmd_start.elapsed().as_millis()
         );
-        let manager = server_manager.lock().await;
+        let mut manager = server_manager.lock().await;
         log::info!(
             "⏱️ [TIMING] server_manager lock acquired (+{}ms)",
             cmd_start.elapsed().as_millis()
@@ -1124,12 +1229,10 @@ pub async fn set_active_remote_server(
             restore_port = status.port;
             restore_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?;
 
-            drop(manager); // Release lock before calling stop
             log::info!(
                 "⏱️ [TIMING] Stopping network sharing... (+{}ms)",
                 cmd_start.elapsed().as_millis()
             );
-            let mut manager = server_manager.lock().await;
             manager.stop().await;
             log::info!(
                 "⏱️ [TIMING] Network sharing stopped (+{}ms)",
@@ -1164,6 +1267,7 @@ pub async fn set_active_remote_server(
             );
             log::info!("🔔 [SHARING] Emitted sharing-status-changed event (auto-disabled for remote server)");
         }
+        Some(manager)
     } else {
         // Clearing remote server - check if we should restore sharing
         log::info!(
@@ -1184,7 +1288,8 @@ pub async fn set_active_remote_server(
                 cmd_start.elapsed().as_millis()
             );
         }
-    }
+        None
+    };
 
     // Update settings (scoped to release lock before tray update)
     {
@@ -1204,6 +1309,7 @@ pub async fn set_active_remote_server(
 
         if let Some(id) = &server_id {
             settings.set_active_connection(Some(id.clone()))?;
+            crate::commands::engine_switch::forget(&app);
             log::info!("🔧 [REMOTE] Active remote server set to: {}", id);
         } else {
             settings.set_active_connection(None)?;
@@ -1226,7 +1332,27 @@ pub async fn set_active_remote_server(
             cmd_start.elapsed().as_millis()
         );
     }
+    drop(selection_manager);
 
+    crate::commands::audio::invalidate_recording_config_cache(&app).await;
+    let restore =
+        should_restore_sharing.then_some((restore_port.unwrap_or(DEFAULT_PORT), restore_password));
+    publish_remote_change(app, remote_settings, server_manager, cmd_start, restore).await
+}
+
+async fn publish_remote_change(
+    app: AppHandle,
+    remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
+    server_manager: State<'_, AsyncMutex<RemoteServerManager>>,
+    cmd_start: std::time::Instant,
+    restore: Option<(u16, Option<String>)>,
+) -> Result<(), String> {
+    // Source selection is already effective, even if sharing restoration below
+    // returns early. Refresh consumers before doing that optional work.
+    let _ = app.emit(
+        "sharing-status-changed",
+        serde_json::json!({ "refresh": true }),
+    );
     let availability = crate::recognition::emit_recognition_availability(&app).await;
     if let Err(error) = crate::recognition::auto_select_model_if_needed(&app, &availability).await {
         log::warn!(
@@ -1236,8 +1362,9 @@ pub async fn set_active_remote_server(
     }
 
     // Restore sharing if we were using it before switching to remote
-    if should_restore_sharing {
-        let port = restore_port.unwrap_or(DEFAULT_PORT);
+    let should_restore_sharing = restore.is_some();
+    let mut flag_save = Ok(());
+    if let Some((port, restore_password)) = restore {
         log::info!(
             "⏱️ [TIMING] Auto-restoring network sharing on port {} (+{}ms)",
             port,
@@ -1275,8 +1402,7 @@ pub async fn set_active_remote_server(
             Some(current_model)
         }) else {
             log::warn!("⏱️ [TIMING] Skipping sharing restore: no downloaded models available");
-            let manager = server_manager.lock().await;
-            let status = manager.get_status();
+            let status = server_manager.lock().await.get_status();
             let _ = app.emit(
                 "sharing-status-changed",
                 serde_json::json!({
@@ -1309,8 +1435,7 @@ pub async fn set_active_remote_server(
                 Ok(config) => config,
                 Err(e) => {
                     log::warn!("⏱️ [TIMING] Skipping sharing restore: {}", e);
-                    let manager = server_manager.lock().await;
-                    let status = manager.get_status();
+                    let status = server_manager.lock().await.get_status();
                     let _ = app.emit(
                         "sharing-status-changed",
                         serde_json::json!({
@@ -1337,6 +1462,13 @@ pub async fn set_active_remote_server(
             "⏱️ [TIMING] server_manager lock acquired (+{}ms)",
             cmd_start.elapsed().as_millis()
         );
+
+        {
+            let settings = remote_settings.lock().await;
+            if settings.active_connection_id.is_some() || !settings.sharing_was_active {
+                return Ok(());
+            }
+        }
 
         log::info!(
             "⏱️ [TIMING] Starting server... (+{}ms)",
@@ -1369,7 +1501,7 @@ pub async fn set_active_remote_server(
             {
                 let mut settings = remote_settings.lock().await;
                 settings.sharing_was_active = false;
-                save_remote_settings(&app, &settings)?;
+                flag_save = save_remote_settings(&app, &settings);
             }
 
             // Emit event to notify frontend of sharing status change
@@ -1440,7 +1572,35 @@ pub async fn set_active_remote_server(
         "⏱️ [TIMING] set_active_remote_server COMPLETE - total: {}ms",
         cmd_start.elapsed().as_millis()
     );
-    Ok(())
+    flag_save
+}
+
+#[tauri::command]
+pub async fn source_choice_required(
+    remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
+) -> Result<bool, String> {
+    let settings = remote_settings.lock().await;
+    Ok(settings.route_store == crate::remote::settings::RouteStore::Unconfirmed)
+}
+
+#[derive(serde::Serialize)]
+pub struct FilePeer {
+    id: String,
+    binding: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_file_peer(
+    remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
+) -> Result<Option<FilePeer>, String> {
+    let settings = remote_settings.lock().await;
+    if settings.route_store == crate::remote::settings::RouteStore::Unconfirmed {
+        return Err(crate::recording::origin::REFUSED.into());
+    }
+    Ok(settings.active_connection_id.as_ref().map(|id| FilePeer {
+        id: id.clone(),
+        binding: settings.observed_peers.get(id).map(hex::encode),
+    }))
 }
 
 /// Get the currently active remote server ID
@@ -1457,27 +1617,30 @@ pub async fn get_active_remote_server(
     Ok(active_id)
 }
 
-pub(crate) async fn resolve_remote_request_context(
+pub(crate) async fn recording_request_context(
     app: &AppHandle,
     target_server_id: &str,
     transcript_language: Option<&str>,
-) -> Option<String> {
-    let connection = refresh_saved_connection_status(app, target_server_id)
-        .await
-        .ok()?;
-
-    if !matches!(connection.status, ConnectionStatus::Online) {
-        return None;
+    origin: Option<&crate::recording::origin::Origin>,
+) -> Result<Option<String>, String> {
+    let probe = probe_saved_connection(app, target_server_id).await;
+    if let Some(origin) = origin {
+        origin.verify_probe(probe.as_ref().ok().and_then(|(connection, observed)| {
+            observed.filter(|_| connection.status == ConnectionStatus::Online)
+        }))?;
     }
-
-    let capabilities = connection.capabilities.as_ref()?;
-    if capabilities.accepts_request_context
-        && capabilities.supports_initial_prompt
-        && capabilities.max_context_bytes > 0
-    {
-        crate::commands::audio::compile_remote_request_context(app, transcript_language)
+    if probe.is_ok_and(|(connection, _)| {
+        connection.status == ConnectionStatus::Online
+            && connection.capabilities.is_some_and(|c| {
+                c.accepts_request_context && c.supports_initial_prompt && c.max_context_bytes > 0
+            })
+    }) {
+        Ok(crate::commands::audio::compile_remote_request_context(
+            app,
+            transcript_language,
+        ))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -1490,9 +1653,18 @@ pub(crate) async fn resolve_remote_request_context(
 pub async fn transcribe_remote(
     app: AppHandle,
     server_id: String,
+    peer_binding: String,
     audio_path: String,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<String, String> {
+    // History passes the recordings-dir path used by maintenance, not its
+    // canonical alias. Lease before settings can suspend; RAII also covers errors.
+    let _source_lease = crate::recording::kept::protect_path(std::path::Path::new(&audio_path));
+    crate::recording::island::validate_recording_license(&app).await?;
+    let mut bytes = [0; 32];
+    hex::decode_to_slice(peer_binding, &mut bytes)
+        .map_err(|_| crate::recording::origin::REFUSED)?;
+    let origin = crate::recording::origin::Origin::Peer(bytes);
     // Get the connection info
     let connection = {
         let settings = remote_settings.lock().await;
@@ -1502,13 +1674,10 @@ pub async fn transcribe_remote(
             .ok_or_else(|| format!("Server '{}' not found", server_id))?
     };
 
-    let display_name = connection.display_name();
-    log::info!(
-        "[Remote Client] Starting remote transcription to '{}' ({}:{})",
-        display_name,
-        connection.host,
-        connection.port
-    );
+    origin
+        .check_peer(&app, &server_id, &connection.host, connection.port)
+        .await?;
+    log::info!("[Remote Client] Starting remote transcription");
 
     // Security: constrain audio_path to the app's recordings directory so a
     // compromised renderer cannot read and exfiltrate arbitrary files
@@ -1538,13 +1707,10 @@ pub async fn transcribe_remote(
         std::fs::read(&audio_path).map_err(|e| format!("Failed to read audio file: {}", e))?;
 
     let audio_size_kb = audio_data.len() as f64 / 1024.0;
-    log::info!(
-        "[Remote Client] Sending {:.1} KB audio to '{}'",
-        audio_size_kb,
-        display_name
-    );
+    log::info!("[Remote Client] Sending {:.1} KB audio", audio_size_kb);
 
     let timeout_ms = timeout_ms_for_wav_file(&audio_path, TranscriptionSource::Upload);
+    drop(_source_lease); // Audio and WAV metadata are now owned by this request.
 
     let store = app.store("settings").map_err(|e| e.to_string())?;
     let legacy_speech_language = store
@@ -1563,7 +1729,8 @@ pub async fn transcribe_remote(
         .and_then(|v| v.as_str().map(|s| s.to_string()));
     drop(store);
 
-    let uses_personal_dictation = crate::writing::effective_personal_dictation_mode(&app)?;
+    let uses_personal_dictation =
+        crate::writing::job_pipeline_config(&app, None)?.personal_dictation();
     let transcription_task = if uses_personal_dictation {
         crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
     } else {
@@ -1580,17 +1747,20 @@ pub async fn transcribe_remote(
     let translate_to_english =
         transcription_task == crate::commands::settings::TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH;
     let request_context =
-        resolve_remote_request_context(&app, &server_id, spoken_language.as_deref()).await;
+        recording_request_context(&app, &server_id, spoken_language.as_deref(), Some(&origin))
+            .await?;
     let request = TranscriptionRequest::new(audio_data, TranscriptionSource::Upload)
         .with_language_and_task(spoken_language.clone(), Some(transcription_task))
         .with_context(request_context);
+    origin
+        .check_peer(&app, &server_id, &server_conn.host, server_conn.port)
+        .await?;
     let response = client::transcribe_audio(&server_conn, request, timeout_ms)
         .await
         .map_err(|e| e.to_string())?;
 
     log::info!(
-        "[Remote Client] Transcription COMPLETED from '{}': {} chars received",
-        display_name,
+        "[Remote Client] Transcription COMPLETED: {} chars received",
         response.text.len()
     );
 
@@ -1619,7 +1789,7 @@ async fn test_connection(
 ) -> Result<StatusResponse, RemoteClientError> {
     let conn = RemoteServerConnection::new(host.to_string(), port, password.map(String::from));
 
-    log::info!("[Remote Client] Testing connection to {}:{}", host, port);
+    log::info!("[Remote Client] Testing connection");
 
     client::test_connection(&conn).await
 }
@@ -1632,16 +1802,101 @@ pub(crate) fn connection_status_for_remote_error(error: &RemoteClientError) -> C
     }
 }
 
+/// Plaintext passwords from an older settings format that startup couldn't
+/// move to secure storage, by secure storage key. They live only in the
+/// settings record until moved.
+static UNMOVED_LEGACY_PASSWORDS: std::sync::Mutex<Vec<(String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn unmoved_legacy_passwords() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    UNMOVED_LEGACY_PASSWORDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The legacy password still waiting to be moved for `key`: until it is, it
+/// is the password in effect.
+fn unmoved_legacy_password(key: &str) -> Option<String> {
+    crate::secure_store::off_the_runtime(|| {
+        unmoved_legacy_passwords()
+            .iter()
+            .find(|(pending, _)| pending == key)
+            .map(|(_, password)| password.clone())
+    })
+}
+
+/// The user set or removed this password, or it was moved, so its legacy
+/// copies are no longer ones to keep or move. The older settings copy is
+/// deleted without an explicit save; the store's autosave writes it, as it
+/// does for every settings change.
+fn forget_legacy_password(unmoved: &mut Vec<(String, String)>, app: &AppHandle, key: &str) {
+    unmoved.retain(|(pending, _)| pending != key);
+    if key == SHARING_PASSWORD_KEY {
+        if let Ok(settings_store) = app.store("settings") {
+            settings_store.delete("sharing_password");
+        }
+    }
+}
+
+/// Moves what it can of the legacy passwords to secure storage and writes the
+/// rest back into the record being saved, which otherwise keeps only whether
+/// a password is set.
+fn keep_unmoved_legacy_passwords(app: &AppHandle, record: &mut serde_json::Value) {
+    crate::secure_store::off_the_runtime(|| keep_unmoved_in(app, record));
+}
+
+fn keep_unmoved_in(app: &AppHandle, record: &mut serde_json::Value) {
+    let mut unmoved = unmoved_legacy_passwords();
+    let moved: Vec<String> = unmoved
+        .iter()
+        .filter(|(key, password)| migrate_password(app, key, password).is_ok())
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in moved {
+        forget_legacy_password(&mut unmoved, app, &key);
+    }
+    for (key, password) in unmoved.iter() {
+        let holder = if key == SHARING_PASSWORD_KEY {
+            record.get_mut("server_config")
+        } else {
+            record
+                .get_mut("saved_connections")
+                .and_then(|connections| connections.as_array_mut())
+                .and_then(|connections| {
+                    connections.iter_mut().find(|connection| {
+                        connection
+                            .get("id")
+                            .and_then(|id| id.as_str())
+                            .is_some_and(|id| remote_connection_password_key(id) == *key)
+                    })
+                })
+        };
+        if let Some(holder) = holder.and_then(|holder| holder.as_object_mut()) {
+            holder.insert("password".to_string(), password.clone().into());
+        }
+    }
+}
+
+fn remote_settings_record(
+    app: &AppHandle,
+    settings: &RemoteSettings,
+) -> Result<serde_json::Value, String> {
+    let mut record = serde_json::to_value(settings)
+        .map_err(|e| format!("Failed to serialize settings: {}", e))?;
+    keep_unmoved_legacy_passwords(app, &mut record);
+    Ok(record)
+}
+
 /// Save remote settings to the store
 pub fn save_remote_settings(app: &AppHandle, settings: &RemoteSettings) -> Result<(), String> {
+    if !remote_store::may_write(settings)? {
+        return Ok(());
+    }
     let store = app
-        .store("voicetypr-store.json")
+        .store(remote_store::FILE)
         .map_err(|e| format!("Failed to access store: {}", e))?;
 
-    let settings_json = serde_json::to_value(settings)
-        .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-
-    store.set("remote_settings", settings_json);
+    store.set("remote_settings", remote_settings_record(app, settings)?);
     store
         .save()
         .map_err(|e| format!("Failed to save store: {}", e))?;
@@ -1668,38 +1923,27 @@ pub(crate) fn normalize_loaded_active_remote_status(settings: &mut RemoteSetting
 }
 
 pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
-    log::info!("🔧 [REMOTE] load_remote_settings called");
-
-    let store = match app.store("voicetypr-store.json") {
-        Ok(s) => s,
-        Err(e) => {
-            log::warn!(
-                "🔧 [REMOTE] Failed to open store: {:?}, returning default",
-                e
-            );
-            return RemoteSettings::default();
-        }
-    };
-
-    let raw_value = store.get("remote_settings");
-    log::info!(
-        "🔧 [REMOTE] Raw store value exists: {}",
-        raw_value.is_some()
-    );
+    let (mut settings, raw_value) = remote_store::read(app);
+    settings.direct_provider = crate::commands::audio::route::stored_provider(app);
+    if settings.route_store != crate::remote::settings::RouteStore::Ready {
+        return settings;
+    }
 
     let server_had_password_marker = remote_settings_has_server_password_marker(raw_value.as_ref());
     let connection_password_markers =
         remote_settings_connection_password_markers(raw_value.as_ref());
 
-    let mut settings: RemoteSettings = raw_value
-        // Legacy records can still contain plaintext passwords before migration.
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
     let mut migrated_legacy_secret = false;
+    // Saving the settings drops plaintext passwords from them, so it waits
+    // until every one of them is in secure storage.
+    unmoved_legacy_passwords().clear();
+    let mut unmoved = Vec::new();
 
+    let mut sharing_password_secured = false;
     match secure_get_optional(app, SHARING_PASSWORD_KEY) {
         Ok(Some(stored_password)) => {
             settings.server_config.password = Some(stored_password);
+            sharing_password_secured = true;
         }
         Ok(None)
             if settings
@@ -1708,13 +1952,14 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 .as_ref()
                 .is_some_and(|p| !p.is_empty()) =>
         {
-            match secure_set_optional(
-                app,
-                SHARING_PASSWORD_KEY,
-                settings.server_config.password.as_deref(),
-            ) {
-                Ok(_) => migrated_legacy_secret = true,
+            let legacy = settings.server_config.password.clone().unwrap_or_default();
+            match migrate_password(app, SHARING_PASSWORD_KEY, &legacy) {
+                Ok(saved) => {
+                    settings.server_config.password = saved;
+                    migrated_legacy_secret = true;
+                }
                 Err(error) => {
+                    unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy));
                     log::warn!(
                         "🔧 [REMOTE] Failed to migrate sharing password to secure store: {}",
                         error
@@ -1733,6 +1978,14 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
         }
         Ok(None) => {}
         Err(error) => {
+            if let Some(legacy) = settings
+                .server_config
+                .password
+                .clone()
+                .filter(|p| !p.is_empty())
+            {
+                unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy));
+            }
             log::warn!(
                 "🔧 [REMOTE] Failed to read sharing password from secure store: {}",
                 error
@@ -1750,24 +2003,40 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 .get("sharing_password")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
             {
-                match secure_set_optional(app, SHARING_PASSWORD_KEY, Some(&legacy_password)) {
-                    Ok(migrated) => {
-                        settings.server_config.password = migrated;
-                        settings_store.delete("sharing_password");
-                        let _ = settings_store.save();
-                        migrated_legacy_secret = true;
-                    }
-                    Err(error) => {
-                        log::warn!(
+                if legacy_password.is_empty() {
+                    settings_store.delete("sharing_password");
+                    let _ = settings_store.save();
+                    migrated_legacy_secret = true;
+                } else {
+                    match migrate_password(app, SHARING_PASSWORD_KEY, &legacy_password) {
+                        Ok(migrated) => {
+                            settings.server_config.password = migrated;
+                            settings_store.delete("sharing_password");
+                            let _ = settings_store.save();
+                            migrated_legacy_secret = true;
+                        }
+                        Err(error) => {
+                            log::warn!(
                             "🔧 [REMOTE] Failed to migrate legacy sharing password to secure store: {}; disabling auto-start to fail closed",
                             error
                         );
-                        settings.server_config.password = None;
-                        settings.server_config.enabled = false;
-                        settings.sharing_was_active = false;
-                        migrated_legacy_secret = true;
+                            unmoved.push((SHARING_PASSWORD_KEY.to_string(), legacy_password));
+                            settings.server_config.password = None;
+                            settings.server_config.enabled = false;
+                            settings.sharing_was_active = false;
+                            migrated_legacy_secret = true;
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    // A legacy copy left behind when its move finished on a later save.
+    if sharing_password_secured {
+        if let Ok(settings_store) = app.store("settings") {
+            if settings_store.delete("sharing_password") {
+                let _ = settings_store.save();
             }
         }
     }
@@ -1778,9 +2047,18 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
                 connection.password = Some(stored_password);
             }
             Ok(None) if connection.password.as_ref().is_some_and(|p| !p.is_empty()) => {
-                match set_connection_password(app, &connection.id, connection.password.as_deref()) {
-                    Ok(_) => migrated_legacy_secret = true,
+                let legacy = connection.password.clone().unwrap_or_default();
+                match migrate_password(
+                    app,
+                    &remote_connection_password_key(&connection.id),
+                    &legacy,
+                ) {
+                    Ok(saved) => {
+                        connection.password = saved;
+                        migrated_legacy_secret = true;
+                    }
                     Err(error) => {
+                        unmoved.push((remote_connection_password_key(&connection.id), legacy));
                         log::warn!(
                             "🔧 [REMOTE] Failed to migrate password for saved connection '{}': {}",
                             connection.id,
@@ -1798,6 +2076,9 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
             }
             Ok(None) => {}
             Err(error) => {
+                if let Some(legacy) = connection.password.clone().filter(|p| !p.is_empty()) {
+                    unmoved.push((remote_connection_password_key(&connection.id), legacy));
+                }
                 log::warn!(
                     "🔧 [REMOTE] Failed to read password for saved connection '{}': {}",
                     connection.id,
@@ -1808,6 +2089,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     }
 
     normalize_loaded_active_remote_status(&mut settings);
+    *unmoved_legacy_passwords() = unmoved;
     if migrated_legacy_secret {
         let _ = save_remote_settings(app, &settings);
     }
@@ -1827,7 +2109,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
 /// Used to prevent adding self as a remote server
 #[tauri::command]
 pub fn get_local_machine_id() -> Result<String, String> {
-    crate::license::device::get_device_hash()
+    crate::remote::discovery::sharing_machine_id()
 }
 
 // ============================================================================
@@ -1988,6 +2270,39 @@ pub fn open_firewall_settings() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn refreshing_a_removed_peer_cannot_clear_a_newer_choice_or_hold_the_route_lock() {
+        let mut settings = RemoteSettings::default();
+        let a = settings.add_connection("127.0.0.1".into(), 1001, None, None, None);
+        let b = settings.add_connection("127.0.0.1".into(), 1002, None, None, None);
+        settings.set_active_connection(Some(a.id.clone())).unwrap();
+        let remote = AsyncMutex::new(settings);
+        let refreshed = refresh_active_with(&remote, async |id| {
+            let mut settings = remote.try_lock().unwrap();
+            settings.set_active_connection(Some(b.id.clone())).unwrap();
+            settings.remove_connection(id).unwrap();
+            Err("removed".into())
+        })
+        .await
+        .unwrap();
+        assert!(refreshed.is_none());
+        let active = refresh_active_with(&remote, async |id| {
+            let settings = remote.try_lock().unwrap();
+            Ok(settings.get_connection(id).unwrap().clone())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(active.id, b.id);
+        remote.lock().await.remove_connection(&b.id).unwrap();
+        assert!(
+            refresh_active_with(&remote, async |_| panic!("removed peer was probed"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn test_default_port() {

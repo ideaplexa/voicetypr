@@ -3,7 +3,12 @@ body { font-family:"Geist Variable",Geist,system-ui,sans-serif }
 button { font:inherit }
 .pill-root { position:fixed;inset:0;pointer-events:none;color:rgba(255,255,255,.92);font-size:12.5px;line-height:normal;--sage:#8FD1A8;--amber:#F2B35B;--t2:rgba(255,255,255,.55) }
 .pill-root * { box-sizing:border-box }
-.pill-surface { position:absolute;left:var(--pill-anchor-x,220px);top:var(--pill-anchor-y,414px);transform:translate(-50%,-100%);pointer-events:auto;background:#121316;border:1px solid rgba(0,0,0,.45);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16),0 12px 34px rgba(0,0,0,.30);overflow:clip;user-select:none;transition:box-shadow .2s ease,background-color .2s ease }
+.pill-surface { position:absolute;left:var(--pill-anchor-x,220px);top:var(--pill-anchor-y,414px);transform:translate(-50%,-100%);pointer-events:auto;background:#121316;border:1px solid rgba(0,0,0,.45);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16);overflow:clip;user-select:none;transition:box-shadow .2s ease,background-color .2s ease }
+/* Plan 082 F6: the surface is the clip. Its content lives in a fixed target-sized box (.pill-content) and moves only by
+   translate/scale, so resizing the surface never relays out a descendant. The drop shadow is its own element and
+   scales with the shape. */
+.pill-content { position:absolute;left:0;top:0 }
+.pill-shadow { position:absolute;pointer-events:none;box-shadow:0 12px 34px rgba(0,0,0,.30);transform-origin:0 0 }
 .pill-root[data-pill-position^="top-"] .pill-surface { transform:translate(-50%,0) }
 .pill-root[data-pill-position$="-left"] .pill-surface { transform:translate(0,-100%) }
 .pill-root[data-pill-position$="-right"] .pill-surface { transform:translate(-100%,-100%) }
@@ -22,15 +27,16 @@ button { font:inherit }
 .layer.fill { right:0;width:auto }
 .layer[aria-hidden="true"] { pointer-events:none }
 .appico { position:absolute;display:flex;align-items:center;justify-content:center;background:#35383b;overflow:hidden;font-size:11px;font-weight:600 }
+.appico.has-image { background:transparent;box-shadow:none;overflow:visible }
 .appico img { position:absolute;inset:0;width:100%;height:100%;object-fit:contain }
-.glyph { position:absolute;width:260px;height:24px;pointer-events:none }
-.aibadge { position:absolute;width:12px;height:12px;border-radius:50%;background:var(--sage);color:#17271d;box-shadow:0 0 0 2px #121316;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;pointer-events:none;font-style:normal }
+.glyph { position:absolute;left:0;top:0;width:260px;height:24px;pointer-events:none }
+.aibadge { position:absolute;left:0;top:0;width:12px;height:12px;border-radius:50%;background:var(--sage);color:#17271d;box-shadow:0 0 0 2px #121316;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;pointer-events:none;font-style:normal }
 .aibadge.amber { background:var(--amber);color:#372711 }
 .row { height:32px;display:flex;align-items:center;gap:8px }
 .mono { font-family:"Geist Mono Variable",monospace;font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums }
 .dim { color:var(--t2) }
 .start { top:0;bottom:auto;flex-direction:column;align-items:stretch;gap:10px;padding:12px 14px;right:0;width:auto }
-.start-row { height:28px;display:flex;align-items:center;justify-content:space-between }
+.start-row { height:28px;display:flex;align-items:center;justify-content:space-between;padding-right:72px }
 .start-row>span:first-child { width:28px }
 .chips { display:flex;gap:4px;min-width:0;justify-content:space-between }
 .chip { display:inline-flex;align-items:center;gap:4px;background:rgba(255,255,255,.07);border-radius:8px;padding:4px 6px;font-size:11px;color:rgba(255,255,255,.75);border:0;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;flex:none }
@@ -41,11 +47,17 @@ button { font:inherit }
 .listening-row { padding:0 12px 0 42px }
 .wslot { flex:1;min-width:0 }
 .pill-timer { flex:none }
-.ctl { display:inline-flex;gap:4px;overflow:hidden;margin-left:-8px;flex:none }
-.ctl .round:first-child { margin-left:6px }
+/* Pending capture has neither a clock nor audio-driven motion. */
+.opening-label { white-space:nowrap }
+.listening-row { position:relative }
+.ctl { position:absolute;height:24px;display:inline-flex;align-items:center;gap:4px }
+.ctl .round { width:24px;height:24px;border-radius:12px }
+.ctl .stop { background:rgba(143,209,168,.18);color:var(--sage) }
+.ctl .cancel { background:transparent;color:var(--t2) }
+.ctl .cancel:focus-visible { opacity:1!important }
 .round { width:26px;height:26px;border-radius:13px;display:inline-flex;align-items:center;justify-content:center;background:rgba(255,255,255,.08);border:0;color:rgba(255,255,255,.92);cursor:pointer;padding:0;flex:none;font-size:16px;line-height:1 }
 .round:hover,.round.hov { background:rgba(255,255,255,.2) }
-.round:disabled { opacity:.4;cursor:default }
+.round:disabled,.act:disabled { opacity:.4;cursor:default }
 .words-layer { bottom:32px }
 .pill-preview { height:30px;padding:9px 13px 0;font-size:12.5px;white-space:nowrap;overflow:clip;direction:rtl;text-align:right;width:100%;mask-image:linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 13px),transparent) }
 .pill-preview-line { direction:ltr;unicode-bidi:isolate }
@@ -56,13 +68,21 @@ button { font:inherit }
 .result-row { width:100%;padding:0 14px 0 60px }
 .done-label { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis }
 .done-count { margin-left:auto;flex:none }
-.hint-row { padding:0 12px 0 38px;width:100%;font-size:12.5px;gap:4px }
-.hint-row>span:first-child { flex:1 }
-.drain { position:absolute;left:38px;right:12px;bottom:4px;height:2px;border-radius:1px;background:rgba(255,255,255,.14);overflow:hidden }
-.drain i { display:block;height:100%;background:rgba(255,255,255,.72);animation:hint-drain 2s linear forwards;transform-origin:left }
-@keyframes hint-drain { from { transform:scaleX(1) } to { transform:scaleX(0) } }
-.hold { position:absolute;left:16px;right:16px;bottom:4px;height:2px;background:rgba(255,255,255,.05);overflow:hidden }
-.hold i { display:block;height:100%;background:rgba(255,255,255,.2);animation:hint-drain 2.4s linear forwards;transform-origin:left }
+/* Terminal cards (Pasted, Copied, ...): glyph + text + count are one group, centred between the app icon and the
+   right edge. The renderer sets --grp-x (the text's left edge) from the measured group; 60px is the old left-hug. */
+.done .result-row,.notice .result-row { padding-left:var(--grp-x,60px) }
+.done .result-row { gap:5px }
+.done .done-label,.notice .notice-title { flex:0 1 auto }
+.done .done-count,.notice .notice-count { margin-left:0 }
+/* A timed card's own outline is its countdown (plan 082 G1): one rounded stroke that drains over the lease. The
+   path is sized in JS (outline-clock.ts) and the CSS animation does the rest. */
+.outline-clock { position:absolute;left:0;top:0;pointer-events:none;overflow:visible;--clock:rgba(255,255,255,.72) }
+.outline-clock.amber { --clock:var(--amber) }
+.outline-clock.red { --clock:#F28B7A }
+.outline-clock.sage { --clock:var(--sage) }
+.outline-clock path { fill:none;stroke:var(--clock);stroke-width:2;stroke-dasharray:1 1;stroke-dashoffset:0;animation:outline-drain 2s linear forwards }
+@keyframes outline-drain { from { stroke-dashoffset:var(--clock-from,0) } to { stroke-dashoffset:1 } }
+.feedback-card.back .outline-clock { visibility:hidden }
 .notice { top:0;bottom:auto;flex-direction:column;align-items:stretch }
 .acts { display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:0 12px 10px }
 .notice-sub { font-size:11.5px;white-space:normal;text-wrap:pretty;flex:1 1 auto;min-width:0 }
@@ -79,13 +99,12 @@ button { font:inherit }
 .pill-root[data-pill-position^="top-"] .words-layer { top:32px }
 .pill-root[data-pill-position^="top-"] .start,.pill-root[data-pill-position^="top-"] .notice { top:auto;bottom:0;flex-direction:column-reverse }
 .pill-root[data-pill-position^="top-"] .peek { flex-direction:column-reverse;padding:0 10px 8px }
-.pill-root[data-pill-position^="top-"] .drain { bottom:auto;top:4px }
 .pill-root[data-pill-position^="top-"] .acts { padding:10px 12px 0 }
 .pill-announcement { position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none }
 button:focus-visible { outline:2px solid var(--sage);outline-offset:-2px }
-@media(prefers-reduced-motion:reduce) { .core,.hold i,.drain i { animation:none } .pill-surface,.chip { transition:none } }
-.pill-surface.amber { box-shadow:inset 0 0 0 1px rgba(242,179,91,.66),0 12px 34px rgba(0,0,0,.30) }
-.pill-surface.red { box-shadow:inset 0 0 0 1px rgba(242,139,122,.66),0 12px 34px rgba(0,0,0,.30);background:#24151A }
+@media(prefers-reduced-motion:reduce) { .core,.outline-clock path { animation:none } .pill-surface,.chip { transition:none } }
+.pill-surface.amber { box-shadow:inset 0 0 0 1px rgba(242,179,91,.66) }
+.pill-surface.red { box-shadow:inset 0 0 0 1px rgba(242,139,122,.66);background:#24151A }
 .notice-title { flex:1;min-width:0 }
 .notice-count { margin-left:auto;padding-left:12px;flex:none }
 .pill-timer,.start-time,.work-time,.hint-time { min-width:4ch;text-align:right }
@@ -114,6 +133,11 @@ button:focus-visible { outline:2px solid var(--sage);outline-offset:-2px }
 .feedback-card.amber { box-shadow:inset 0 0 0 1px rgba(242,179,91,.66),0 12px 34px rgba(0,0,0,.3) }
 .feedback-card.red { background:#24151a;box-shadow:inset 0 0 0 1px rgba(242,139,122,.66),0 12px 34px rgba(0,0,0,.3) }
 .card-glyph { color:var(--t2);display:flex;align-items:center;min-height:18px }
+.card-glyph .appico { position:relative;width:14px;height:14px;border-radius:4px;font-size:9px }
+.feedback-card.close-on-title { row-gap:6px }
+.close-on-title .card-bottom { padding-left:25px;flex-wrap:nowrap }
+.close-on-title .card-bottom small { white-space:nowrap }
+.close-on-title > .card-dismiss { margin-left:0 }
 .amber .card-glyph { color:var(--amber) }
 .red .card-glyph { color:#f28b7a }
 .card-text { display:flex;flex-direction:column;gap:5px;min-width:0 }
@@ -165,3 +189,35 @@ button:focus-visible { outline:2px solid var(--sage);outline-offset:-2px }
 .pick-error { font-size:11px;color:#ff8c79;padding:4px 8px }
 .quick-label { min-width:0;overflow:hidden;text-overflow:ellipsis }
 .quick-icon,.quick-chevron { display:inline-flex;flex:none }
+
+
+/* Dictation queue rows (MOI-1284): a small capsule per take, in start order beside the capsule. */
+.take-rows { position:absolute;pointer-events:none;z-index:2 }
+.take-row { position:absolute;left:0;bottom:0;width:236px;height:30px;box-sizing:border-box;border-radius:15px;background:#121316;border:1px solid rgba(0,0,0,.45);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),0 4px 12px rgba(0,0,0,.16);white-space:nowrap;pointer-events:auto;user-select:none;transition:transform .3s cubic-bezier(.3,1.3,.5,1) }
+.take-rows[data-anchor$="-center"] .take-row { translate:-50% }
+.take-rows[data-anchor$="-right"] .take-row { left:auto;right:0 }
+.take-rows[data-anchor^="top-"] .take-row { bottom:auto;top:0 }
+.take-row .appico { left:12px;top:5px;width:18px;height:18px;border-radius:5px }
+.take-row .ph { position:absolute;left:42px;top:6px;width:16px;height:16px;display:flex;align-items:center;justify-content:center;color:var(--t2) }
+.take-row .ph svg { width:16px;height:16px }
+.take-row[data-phase="wait"] .ph svg { width:14px;height:14px }
+.take-row[data-phase="pasted"] .ph svg * { fill:none;stroke:var(--sage);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round }
+.take-row .lbl { position:absolute;left:64px;line-height:28px }
+.take-row[data-phase="wait"] .lbl,.take-row .lbl span { color:var(--t2) }
+.take-row[data-ready] .ph,.take-row[data-ready] .lbl { color:rgba(255,255,255,.92) }
+.take-row[data-phase="need"] { box-shadow:inset 0 0 0 1px rgba(242,179,91,.66),0 4px 12px rgba(0,0,0,.16) }
+.take-row[data-phase="need"] .ph { color:var(--amber) }
+.take-row[data-phase="need"] .ph svg { width:14px;height:14px }
+.take-row .t { position:absolute;right:12px;line-height:28px }
+.take-row .take-cancel { display:none;position:absolute;right:2px;top:2px;width:24px;height:24px;border-radius:12px;background:rgba(255,255,255,.2) }
+.take-row.hov .take-cancel:not([hidden]) { display:inline-flex }
+.take-row.hov .t { right:34px }
+.take-row .spin { animation:take-spin .9s linear infinite }
+.take-row[data-phase="polishing"] .spin { animation-duration:1.5s }
+@keyframes take-spin { to { transform:rotate(360deg) } }
+.take-row .drain { position:absolute;inset:-1px;width:236px;height:30px;pointer-events:none;overflow:visible }
+.take-row .drain rect { fill:none;stroke:var(--sage);stroke-width:2;stroke-dasharray:1 1;animation:outline-drain linear forwards }
+.take-more { position:absolute;left:0;bottom:0;translate:-50%;color:#6b6b70;font-size:11px;line-height:14px;white-space:nowrap }
+.take-rows[data-anchor^="top-"] .take-more { bottom:auto;top:0 }
+.take-rows[data-anchor$="-right"] .take-more { left:auto;right:0;translate:none }
+@media(prefers-reduced-motion:reduce) { .take-row,.take-row .spin,.take-row .drain rect { transition:none;animation:none } }

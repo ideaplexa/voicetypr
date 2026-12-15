@@ -11,6 +11,14 @@ pub struct Trace {
     pub id: String,
     pub properties: Vec<(&'static str, Value)>,
 }
+impl Trace {
+    pub(crate) fn consent_epoch(&self) -> Option<u64> {
+        self.properties
+            .iter()
+            .find(|(key, _)| *key == "_take_epoch")
+            .and_then(|(_, value)| value.as_u64())
+    }
+}
 #[derive(Default)]
 struct TraceRegistry {
     ring: VecDeque<Trace>,
@@ -62,12 +70,16 @@ pub fn pin(generation: u64) -> Option<TraceLease> {
     }
 }
 pub fn begin(generation: u64) {
+    let epoch = crate::product_analytics::consent_epoch();
     push_trace(
         &mut TRACES.lock().ring,
         Trace {
             generation,
             id: uuid::Uuid::new_v4().to_string(),
-            properties: vec![],
+            properties: epoch
+                .map(|value| ("_take_epoch", Value::from(value)))
+                .into_iter()
+                .collect(),
         },
     );
 }
@@ -127,10 +139,12 @@ pub const BLOCKED: &[&str] = &[
     "license_check_failed",
     "license_verify_required",
     "trial_ended",
+    "trial_not_started",
     "no_engine",
     "cloud_key_missing",
     "cloud_key_rejected",
     "soniox_storage_full",
+    "disk_full",
     "mic_permission_denied",
     "mic_missing",
     "mic_busy",
@@ -147,6 +161,7 @@ pub const ACTIONS: &[&str] = &[
     "open_mic_settings",
     "choose_mic",
     "open_accessibility",
+    "open_agent_note",
     "dictate",
     "stop",
     "cancel",
@@ -156,6 +171,7 @@ pub const ACTIONS: &[&str] = &[
     "paste",
 ];
 pub const RECOVERY: &[&str] = &[
+    "unknown",
     "cloud_failed",
     "network_offline",
     "model_missing",
@@ -163,9 +179,14 @@ pub const RECOVERY: &[&str] = &[
     "no_speech",
     "integrity",
     "mic_dropped_empty",
+    "engine_timed_out",
+    "engine_failed",
+    "key_rejected",
+    "incomplete",
     "none",
 ];
 pub const SOURCE: &[&str] = &["island", "tray", "app"];
+pub const FREE_DISK: &[&str] = &["under_16mb", "16_32mb", "32_67mb", "over_67mb", "unknown"];
 pub const ENGINE: &[&str] = &["whisper", "parakeet", "cloud", "remote", "none"];
 pub const SETTINGS: &[&str] = &[
     "polish",
@@ -193,9 +214,12 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "mic_dropped",
                 "mic_silent",
                 "storage_failed",
+                "disk_full",
+                "write_failed",
                 "translate_failed",
                 "model_fallback",
                 "gpu_fallback",
+                "parakeet_preparing",
                 "polish_skipped",
                 "recording_too_short",
                 "escape_hint",
@@ -210,13 +234,23 @@ pub fn schema(name: &str) -> Option<Schema> {
                 "silence_discarded",
                 "recording_failed",
                 "copy_failed",
+                "paste_failed",
+                "text_lost",
                 "transcription_failed",
                 "history_retry",
                 "shortcut_throttled",
                 "no_speech",
+                "nothing_in_history",
+                "copy_last_failed",
+                "paste_last_failed",
+                "paste_last_copied",
+                "cancel_failed",
+                "polish_toggle_failed",
+                "open_dashboard_failed",
             ],
         )],
         "dictation_blocked" => &[("kind", BLOCKED)],
+        "disk_full" => &[("stage", &["start", "mid_take"]), ("free_disk", FREE_DISK)],
         "island_action" => &[("action", ACTIONS), ("source", &["island", "tray"])],
         "recovery_resolved" => &[
             ("kind", RECOVERY),
@@ -258,6 +292,39 @@ pub fn schema(name: &str) -> Option<Schema> {
             ("source", SOURCE),
         ],
         "pill_native_error" => &[("code", NATIVE_CODES)],
+        "vad_shadow" => &[
+            (
+                "status",
+                &[
+                    "complete",
+                    "budget",
+                    "busy",
+                    "unavailable",
+                    "unsupported",
+                    "runtime_unsupported",
+                    "empty",
+                    "too_long",
+                    "model_invalid",
+                ],
+            ),
+            (
+                "current_gate",
+                &[
+                    "speech_positive",
+                    "high_confidence_no_input",
+                    "high_confidence_no_speech",
+                    "uncertain",
+                ],
+            ),
+            ("gate_skipped", &[]),
+            ("agreement", &["agree", "disagree", "unknown"]),
+            ("runtime_ms", &[]),
+            ("frames", &[]),
+            ("analyzed_ms", &[]),
+            ("speech_ms", &[]),
+            ("probability_mean_milli", &[]),
+            ("probability_max_milli", &[]),
+        ],
         _ => return None,
     })
 }
@@ -279,7 +346,18 @@ pub fn validated(event: &Event) -> Option<Vec<(&'static str, Value)>> {
                     return None;
                 }
             } else if vocabulary.is_empty() {
-                value.as_u64().filter(|n| *n <= 86_400_000)?;
+                let max = if event.event_name() == "vad_shadow" {
+                    match *key {
+                        "gate_skipped" => 1,
+                        "probability_mean_milli" | "probability_max_milli" => 1000,
+                        "frames" => 3750,
+                        "analyzed_ms" | "speech_ms" => 120_000,
+                        _ => 86_400_000,
+                    }
+                } else {
+                    86_400_000
+                };
+                value.as_u64().filter(|n| *n <= max)?;
             } else if !vocabulary.contains(&value.as_str()?) {
                 return None;
             }
@@ -456,6 +534,7 @@ mod tests {
             "app_updated",
             "island_state",
             "dictation_blocked",
+            "disk_full",
             "island_action",
             "recovery_resolved",
             "quick_setting_changed",
@@ -464,6 +543,7 @@ mod tests {
             "share_card_action",
             "settings_opened",
             "pill_native_error",
+            "vad_shadow",
         ] {
             let mut event = Event::new(String::from(name), String::from("id"));
             for (key, vocabulary) in schema(name).unwrap() {
@@ -493,6 +573,32 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn vad_probabilities_are_numbers_and_unknown_fields_are_removed() {
+        let mut event = Event::new("vad_shadow".to_string(), "id".to_string());
+        for (key, vocabulary) in schema("vad_shadow").unwrap() {
+            event
+                .insert_prop(
+                    *key,
+                    if vocabulary.is_empty() {
+                        Value::from(1)
+                    } else {
+                        Value::from(vocabulary[0])
+                    },
+                )
+                .unwrap();
+        }
+        event.insert_prop("audio", "/private/capture.wav").unwrap();
+        let safe = validated(&event).unwrap();
+        assert!(!safe.iter().any(|(key, _)| *key == "audio"));
+        event.insert_prop("probability_max_milli", 1001).unwrap();
+        assert!(validated(&event).is_none());
+        event
+            .insert_prop("probability_max_milli", "private words")
+            .unwrap();
+        assert!(validated(&event).is_none());
+    }
+
     #[test]
     fn trace_is_random_and_threads_by_generation() {
         let mut traces = VecDeque::new();
@@ -530,7 +636,7 @@ mod tests {
 }
 
 pub const COMPLETION_SCHEMA: Schema = &[
-    ("start_source", &["hotkey", "pointer", "tray"]),
+    ("start_source", &["hotkey", "pointer", "tray", "cli"]),
     ("mode", &["hold", "toggle"]),
     ("start_card_shown", &[]),
     ("island_start_details", &["always", "changed", "never"]),
@@ -548,7 +654,20 @@ pub const COMPLETION_SCHEMA: Schema = &[
         ],
     ),
     ("polish_skip_used", &[]),
-    ("polish_guard_reason", &["meta_reply", "answered", "none"]),
+    (
+        "polish_guard_reason",
+        &[
+            "meta_reply",
+            "answered",
+            "changed_number",
+            "changed_negation",
+            "changed_language",
+            "changed_content",
+            "changed_sentences",
+            "long_unpunctuated",
+            "none",
+        ],
+    ),
     ("polish_keep_words", &[]),
     (
         "polish_style",

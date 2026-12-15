@@ -48,7 +48,7 @@ pub(crate) fn migrate_ai_settings_before_key_cache<R: tauri::Runtime>(app: &taur
 pub(crate) fn migrate_ai_settings_values(
     values: &mut serde_json::Map<String, serde_json::Value>,
 ) -> bool {
-    let mut changed = false;
+    let mut changed = migrate_removed_agent_cli_provider(values);
 
     let provider = values
         .get("ai_provider")
@@ -83,6 +83,25 @@ pub(crate) fn migrate_ai_settings_values(
                 models.insert("gemini".to_string(), google_model);
             }
             changed = true;
+        }
+    }
+
+    if let Some(models) = values
+        .get_mut("ai_models_by_provider")
+        .and_then(|v| v.as_object_mut())
+    {
+        for (provider, saved) in models.iter_mut() {
+            if crate::ai::catalog::is_native_provider(provider) {
+                if let Some(model) = saved
+                    .as_str()
+                    .and_then(|model| crate::ai::catalog::resolve_model(provider, model))
+                {
+                    if saved.as_str() != Some(model.as_str()) {
+                        *saved = serde_json::json!(model);
+                        changed = true;
+                    }
+                }
+            }
         }
     }
 
@@ -168,6 +187,43 @@ pub(crate) fn migrate_ai_settings_values(
     changed
 }
 
+/// Removed CLI selections (including legacy Cursor) fall back to Claude Code.
+fn migrate_removed_agent_cli_provider(
+    values: &mut serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    const REMOVED_PROVIDERS: [&str; 4] = ["cline", "droid", "grok", "cursor"];
+    let Some(old) = values
+        .get("ai_provider")
+        .and_then(|value| value.as_str())
+        .filter(|provider| REMOVED_PROVIDERS.contains(provider))
+        .map(str::to_string)
+    else {
+        return false;
+    };
+
+    let claude_model = values
+        .get_mut("ai_models_by_provider")
+        .and_then(|value| value.as_object_mut())
+        .map(|models| {
+            for provider in REMOVED_PROVIDERS {
+                models.remove(provider);
+            }
+            models
+                .get(crate::ai::providers::PROVIDER_CLAUDE_CODE)
+                .and_then(|model| model.as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+        .unwrap_or_default();
+    values.insert(
+        "ai_provider".to_string(),
+        serde_json::json!(crate::ai::providers::PROVIDER_CLAUDE_CODE),
+    );
+    values.insert("ai_model".to_string(), serde_json::json!(claude_model));
+    log::info!("Polish provider {old} was removed; switched to Claude Code");
+    true
+}
+
 fn ai_model_is_valid_for_provider(provider: &str, model: &str) -> bool {
     if provider == "custom" || crate::ai::catalog::runtime_kind(provider) == Some("agent_cli") {
         return !model.trim().is_empty();
@@ -181,6 +237,38 @@ fn ai_model_is_valid_for_provider(provider: &str, model: &str) -> bool {
 mod ai_settings_migration_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn removed_cli_providers_keep_enabled_and_use_claude_model_memory() {
+        for provider in ["cline", "droid", "grok", "cursor"] {
+            for enabled in [true, false] {
+                for claude_model in [None, Some("sonnet")] {
+                    let mut models = json!({
+                        "cline": "old-cline",
+                        "droid": "old-droid",
+                        "grok": "old-grok",
+                        "cursor": "old-cursor",
+                        "custom": "keep"
+                    });
+                    if let Some(model) = claude_model {
+                        models["claude-code"] = json!(model);
+                    }
+                    let mut values = values_with_enabled(enabled, provider, "old-model", models);
+                    assert!(migrate_ai_settings_values(&mut values));
+                    assert_eq!(values["ai_provider"], json!("claude-code"));
+                    assert_eq!(values["ai_enabled"], json!(enabled));
+                    assert_eq!(values["ai_model"], json!(claude_model.unwrap_or("")));
+                    assert_eq!(values["ai_models_by_provider"]["custom"], json!("keep"));
+                    for removed in ["cline", "droid", "grok", "cursor"] {
+                        assert!(values["ai_models_by_provider"].get(removed).is_none());
+                    }
+                    let migrated = values.clone();
+                    assert!(!migrate_ai_settings_values(&mut values));
+                    assert_eq!(values, migrated);
+                }
+            }
+        }
+    }
 
     fn values(
         provider: &str,
@@ -202,6 +290,65 @@ mod ai_settings_migration_tests {
         values.insert("ai_model".to_string(), json!(model));
         values.insert("ai_models_by_provider".to_string(), models);
         values
+    }
+
+    fn assert_removed_provider_migration(provider: &str) {
+        for enabled in [true, false] {
+            for saved_claude_model in ["", "claude-haiku-5-5"] {
+                let mut values = values_with_enabled(
+                    enabled,
+                    provider,
+                    "old-model",
+                    json!({
+                        "cline": "old-model",
+                        "droid": "old-model",
+                        "grok": "old-model",
+                        "cursor": "old-model",
+                        "claude-code": saved_claude_model,
+                        "codex": "keep-model"
+                    }),
+                );
+                assert!(migrate_ai_settings_values(&mut values), "{provider}");
+                assert_eq!(values["ai_provider"], json!("claude-code"), "{provider}");
+                assert_eq!(values["ai_model"], json!(saved_claude_model), "{provider}");
+                assert_eq!(values["ai_enabled"], json!(enabled), "{provider}");
+                assert_eq!(
+                    values["ai_models_by_provider"],
+                    json!({"claude-code": saved_claude_model, "codex": "keep-model"}),
+                    "{provider}"
+                );
+                assert_eq!(values.get("ai_model_needs_reselection"), None, "{provider}");
+                let first = values.clone();
+                assert!(!migrate_ai_settings_values(&mut values), "{provider}");
+                assert_eq!(values, first, "{provider}");
+            }
+        }
+        // No saved model map is also valid: Claude Code chooses its default.
+        let mut values = values(provider, "old-model", json!(null));
+        assert!(migrate_ai_settings_values(&mut values), "{provider}");
+        assert_eq!(values["ai_provider"], json!("claude-code"), "{provider}");
+        assert_eq!(values["ai_model"], json!(""), "{provider}");
+        assert_eq!(values["ai_enabled"], json!(true), "{provider}");
+    }
+
+    #[test]
+    fn migrates_removed_cline_provider() {
+        assert_removed_provider_migration("cline");
+    }
+
+    #[test]
+    fn migrates_removed_droid_provider() {
+        assert_removed_provider_migration("droid");
+    }
+
+    #[test]
+    fn migrates_removed_grok_provider() {
+        assert_removed_provider_migration("grok");
+    }
+
+    #[test]
+    fn migrates_removed_cursor_provider_defensively() {
+        assert_removed_provider_migration("cursor");
     }
 
     #[test]
@@ -351,6 +498,44 @@ mod ai_settings_migration_tests {
             values["enhancement_options"],
             json!({ "preset": "PersonalDictation" })
         );
+    }
+
+    #[test]
+    fn saved_haiku_stays_selected_and_native_model_memory_is_normalized_once() {
+        for enabled in [false, true] {
+            let mut values = values_with_enabled(
+                enabled,
+                "anthropic",
+                "claude-haiku-5-5",
+                json!({
+                    "anthropic": "claude-haiku-5-5",
+                    "gemini": "removed-gemini-model",
+                    "openai": "removed-openai-model",
+                    "claude-code": "sonnet",
+                    "pi": "",
+                    "omp": "",
+                    "codex": "gpt-6-luna"
+                }),
+            );
+            assert!(migrate_ai_settings_values(&mut values));
+            assert_eq!(values["ai_model"], json!("claude-haiku-5-5"));
+            assert_eq!(values["ai_enabled"], json!(enabled));
+            assert_eq!(
+                values["ai_models_by_provider"],
+                json!({
+                    "anthropic": "claude-haiku-5-5",
+                    "gemini": "gemini-3.5-flash-lite",
+                    "openai": "gpt-6-luna",
+                    "claude-code": "sonnet",
+                    "pi": "",
+                    "omp": "",
+                    "codex": "gpt-6-luna"
+                })
+            );
+            let first = values.clone();
+            assert!(!migrate_ai_settings_values(&mut values));
+            assert_eq!(values, first);
+        }
     }
 
     #[test]

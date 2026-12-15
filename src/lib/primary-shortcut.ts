@@ -20,6 +20,20 @@ export function loadEffectivePrimaryShortcut(): Promise<EffectivePrimaryShortcut
   return invoke<EffectivePrimaryShortcut>("get_effective_primary_shortcut");
 }
 
+const ONBOARDING_PRIMARY_ID = "onboarding-primary-hold";
+
+/**
+ * Ids the primary-shortcut writer mints for its lone-modifier row:
+ * `onboarding-primary-hold`, or `onboarding-primary-hold-N` when that id was taken.
+ * Mirrors `is_onboarding_primary_id` in src-tauri/src/trigger/mapping.rs.
+ */
+export function isOnboardingPrimaryId(id: string): boolean {
+  const trimmed = id.trim();
+  if (trimmed === ONBOARDING_PRIMARY_ID) return true;
+  const n = trimmed.startsWith(`${ONBOARDING_PRIMARY_ID}-`) ? trimmed.slice(ONBOARDING_PRIMARY_ID.length + 1) : "";
+  return /^\+?\d+$/.test(n) && Number(n) <= 0xffffffff;
+}
+
 /** Resolve the recording trigger and behavior that the user actually has active. */
 export function findActivePrimaryBinding(bindings: ShortcutBinding[]): ShortcutBinding | null {
   const eligible = bindings.filter((binding) =>
@@ -27,7 +41,7 @@ export function findActivePrimaryBinding(bindings: ShortcutBinding[]): ShortcutB
     (binding.action === "hold_to_record" || binding.action === "toggle_recording") &&
     (binding.trigger_kind === "modifier_hold" || binding.trigger_kind === "isolated_tap"),
   );
-  return eligible.find((binding) => binding.id === "onboarding-primary-hold") ?? eligible[0] ?? null;
+  return eligible.find((binding) => isOnboardingPrimaryId(binding.id)) ?? eligible[0] ?? null;
 }
 
 export function resolvePrimaryShortcut(

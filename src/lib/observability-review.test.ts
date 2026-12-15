@@ -37,7 +37,10 @@ describe('O1 review integration contracts', () => {
     expect(transaction).toContain('CONSENT_MUTATION_LOCK');
     expect(transaction.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(transaction.indexOf('migrated_consent'));
     expect(transaction).toContain('store.save()');
-    expect(section(source, 'pub async fn save_settings(', 'pub async fn set_global_shortcut(')).toContain('persist_generic_settings(&store).await?');
+    const save = section(source, 'pub async fn save_settings(', 'pub async fn set_global_shortcut(');
+    expect(save).toContain('CONSENT_MUTATION_LOCK');
+    expect(save.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(save.indexOf('stage_generic_migrations(store)'));
+    expect(save.indexOf('stage_generic_migrations(store)')).toBeLessThan(save.indexOf('drop(consent_guard)'));
     expect(rust('commands/telemetry')).toContain('CONSENT_MUTATION_LOCK.lock().await');
   });
   it('revokes the epoch before synchronously draining the SDK queue', () => {
@@ -78,8 +81,8 @@ describe('O1 review integration contracts', () => {
     expect(audio).toContain('DeliveryJourneyGuard::new(task_generation)');
     expect(audio).not.toMatch(/product_analytics::capture\(/);
     expect(audio).not.toContain('island_notice::notice(');
-    expect(rust('commands/island_notice')).toContain('Some(generation)');
-    expect(audio.match(/writing::process_transcription_at\(/g)).toHaveLength(2);
+    expect(rust('outcome/wire')).toContain('Some(generation)');
+    expect(audio.match(/writing::process_(?:upload_)?transcription_at\(/g)).toHaveLength(2);
     const polish = section(rust('commands/ai'), 'pub async fn polish_text_typed(', '#[derive(Debug, Serialize');
     expect(polish).not.toContain('current_recording_generation');
     expect(polish).toContain('generation: u64');
@@ -87,7 +90,7 @@ describe('O1 review integration contracts', () => {
   });
   it('claims one retry terminal and distinguishes cancellation from failure', () => {
     const source = rust('recording/kept');
-    const retry = section(source, 'async fn retry(', 'fn retry_setup');
+    const retry = section(source, 'async fn retry<', 'fn retry_setup');
     expect(retry).toContain('Err(RetryError::Cancelled)');
     expect(retry).toContain('if claim_terminal(&lease.terminal)');
     expect(retry).toContain('if resolution == "retried_failed"');

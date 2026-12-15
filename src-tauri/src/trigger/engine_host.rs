@@ -1,14 +1,18 @@
 //! Engine lifecycle + binding application for the host app.
 
+use crate::commands::recording_runtime::RecordingRuntime;
 use keytrigger::KeyPhase;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_store::StoreExt;
 
 use crate::commands::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutTrigger, TriggerKind};
 use crate::state::app_state::AppState;
 use crate::{RecordingMode, RecordingState};
 
+use super::health::{TriggerFailure, TriggerHealth};
+use super::mapping::{installed_trigger, island_escape_trigger};
 use super::{mapping, EngineBinding};
+
+static REBUILD_BINDINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Recompute the engine's binding set from the full binding list and apply it.
 ///
@@ -18,8 +22,16 @@ use super::{mapping, EngineBinding};
 /// HoldToRecord/PushToTalk and ToggleRecording when recording mode changes) —
 /// otherwise a mid-hold binding is never released and recording stays stuck.
 /// `dispatch_action(Released)` is idempotent, so releasing unconditionally is safe.
-pub fn apply_engine_bindings(app: &AppHandle, bindings: &[ShortcutBinding]) {
+pub fn apply_engine_bindings<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    bindings: &[ShortcutBinding],
+) {
     let app_state = app.state::<AppState>();
+    let old_bindings: Vec<EngineBinding> = app_state
+        .engine_bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
 
     let mut new_bindings: Vec<EngineBinding> = Vec::new();
     let mut triggers = Vec::new();
@@ -29,74 +41,126 @@ pub fn apply_engine_bindings(app: &AppHandle, bindings: &[ShortcutBinding]) {
     {
         match installed_trigger(binding) {
             Some(trigger) => {
+                let engine_id = engine_id(&old_bindings, binding, trigger);
+                triggers.push((engine_id.clone(), trigger));
                 new_bindings.push(EngineBinding {
                     id: binding.id.clone(),
+                    engine_id,
                     action: binding.action,
                     trigger: binding.trigger,
+                    key: trigger,
                 });
-                triggers.push((binding.id.clone(), trigger));
             }
             None => {
                 // A binding that survived validation/rebuild but still resolves
                 // to no trigger is a silent failure waiting to happen — its id
                 // would vanish from the engine with no signal. Surface it.
                 log::warn!(
-                    "keytrigger: dropping binding '{}' ({:?}, shortcut={:?}) — no resolvable trigger; not installed",
+                    "keytrigger: dropping binding '{}' ({:?}) — no resolvable trigger; not installed",
                     binding.id,
                     binding.trigger_kind,
-                    binding.shortcut,
                 );
             }
         }
     }
 
-    // Old bindings needing a synthetic Released BEFORE the swap: ids that are
-    // gone, OR ids that persist with a changed action/trigger (e.g. `primary`
-    // flipping recording mode). Released with the OLD binding so it routes
-    // through the correct old hold/PTT handler; `dispatch_action(Released)`
-    // is idempotent.
-    let needs_release: Vec<EngineBinding> = match app_state.engine_bindings.lock() {
-        Ok(guard) => bindings_needing_release(&guard, &new_bindings),
-        Err(error) => {
-            log::error!("keytrigger: engine_bindings lock poisoned: {}", error);
-            Vec::new()
-        }
-    };
-    for binding in &needs_release {
-        crate::recording::hotkeys::dispatch_action(
-            app,
-            app_state.inner(),
-            &binding.id,
-            binding.action,
-            binding.trigger,
-            KeyPhase::Released,
-        );
-    }
-
+    // Old bindings needing a synthetic Released: ids that are gone, OR ids
+    // that persist with a changed action/trigger/key (e.g. `primary` flipping
+    // recording mode). Released with the OLD binding so it routes through the
+    // correct old handler; `dispatch_action(Released)` is idempotent.
+    let needs_release = bindings_needing_release(&old_bindings, &new_bindings);
+    #[cfg(target_os = "macos")]
+    let recording_ids: Vec<String> = new_bindings
+        .iter()
+        .filter(|b| {
+            matches!(
+                b.action,
+                ShortcutAction::ToggleRecording
+                    | ShortcutAction::HoldToRecord
+                    | ShortcutAction::DictateAndSend
+            )
+        })
+        .map(|b| b.engine_id.clone())
+        .collect();
+    // Swap first: a press dispatched from the old map is admitted only while
+    // its binding is still installed, so once a hold is retired below no
+    // press can take it again.
     match app_state.engine_bindings.lock() {
         Ok(mut guard) => *guard = new_bindings,
         Err(error) => log::error!("keytrigger: engine_bindings lock poisoned: {}", error),
     }
 
+    // A hold whose binding changes mid-take ends without its key-up: that
+    // take stops with no post-roll. Other bindings, and a hold the onboarding
+    // try owns, release as before.
+    let onboarding_try = crate::recording::hotkeys::first_try_owns_hold(
+        app_state.inner(),
+        R::native(app).is_some_and(crate::recording::onboarding_try::step_in_front),
+    );
+    let mut stop = None;
+    for binding in &needs_release {
+        if binding.action == ShortcutAction::HoldToRecord
+            && binding.trigger == ShortcutTrigger::Hold
+            && !onboarding_try
+        {
+            stop = stop.or(
+                crate::recording::hotkeys::release_hold_binding_without_key_up(
+                    app_state.inner(),
+                    &binding.engine_id,
+                ),
+            );
+        } else if let Some(app) = R::native(app) {
+            crate::recording::hotkeys::dispatch_action(
+                app,
+                app_state.inner(),
+                &binding.engine_id,
+                binding.action,
+                binding.trigger,
+                KeyPhase::Released,
+            );
+        }
+    }
+    if let (Some(generation), Some(app)) = (stop, R::native(app)) {
+        crate::recording::hotkeys::stop_take_without_post_roll(app, generation);
+    }
+
     // Chord is an existing pass-through trigger, unlike SingleKey/ComboExact.
     // Observe Escape for the non-key island without swallowing it in the target app.
     triggers.push(("island-escape-observer".into(), island_escape_trigger()));
+    #[cfg(target_os = "macos")]
+    {
+        let recording: Vec<_> = triggers
+            .iter()
+            .filter(|(id, _)| recording_ids.contains(id))
+            .cloned()
+            .collect();
+        if let Some(app) = R::native(app) {
+            super::secure_input::bindings(app, &recording);
+        }
+    }
     app_state.trigger_engine.set_bindings(triggers);
 }
 
-fn installed_trigger(binding: &ShortcutBinding) -> Option<keytrigger::Trigger> {
-    if binding.id == "escape-cancel" {
-        Some(island_escape_trigger())
-    } else {
-        mapping::to_trigger(binding)
+/// The id the engine emits for `binding`. A hold binding keeps its engine id
+/// while it is unchanged and gets a new one when it changes, so a press the
+/// old matcher emitted can never be taken for the new binding's.
+fn engine_id(old: &[EngineBinding], binding: &ShortcutBinding, key: keytrigger::Trigger) -> String {
+    static HOLD_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if binding.action != ShortcutAction::HoldToRecord || binding.trigger != ShortcutTrigger::Hold {
+        return binding.id.clone();
     }
-}
-
-fn island_escape_trigger() -> keytrigger::Trigger {
-    keytrigger::Trigger::Chord {
-        mods: keytrigger::ModSet::empty(),
-        key: keytrigger::KeySpec::Named(keytrigger::NamedKey::Escape),
-    }
+    old.iter()
+        .find(|b| {
+            b.id == binding.id
+                && b.action == binding.action
+                && b.trigger == binding.trigger
+                && b.key == key
+        })
+        .map(|b| b.engine_id.clone())
+        .unwrap_or_else(|| {
+            let revision = HOLD_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format!("{}#{revision}", binding.id)
+        })
 }
 
 /// Old bindings that need a synthetic `Released` dispatched before the app-map
@@ -109,7 +173,11 @@ fn bindings_needing_release(old: &[EngineBinding], new: &[EngineBinding]) -> Vec
     old.iter()
         .filter(|old_b| match new.iter().find(|n| n.id == old_b.id) {
             None => true,
-            Some(new_b) => new_b.action != old_b.action || new_b.trigger != old_b.trigger,
+            Some(new_b) => {
+                new_b.action != old_b.action
+                    || new_b.trigger != old_b.trigger
+                    || new_b.key != old_b.key
+            }
         })
         .cloned()
         .collect()
@@ -118,71 +186,88 @@ fn bindings_needing_release(old: &[EngineBinding], new: &[EngineBinding]) -> Vec
 /// Rebuild the complete native-engine binding list from persisted settings and runtime state.
 ///
 /// Decision logic lives in [`plan_engine_bindings`] (pure, unit-tested). This
-/// wrapper loads persisted state, runs the plan, performs the one-time durable
-/// bare-modifier-primary migration it requests, and applies the result.
-pub fn rebuild_engine_bindings(app: &AppHandle) {
-    let settings = match crate::commands::shortcuts::load_shortcut_settings(app) {
-        Ok(settings) => settings,
-        Err(error) => {
-            log::error!("keytrigger: failed to load shortcut settings: {}", error);
+/// wrapper loads one locked snapshot of the recording keys, runs the plan,
+/// performs the durable stale-primary repair it requests on that exact row
+/// (under the recording-keys writer lock), and applies the result.
+pub fn rebuild_engine_bindings<R: RecordingRuntime>(app: &AppHandle<R>) {
+    rebuild_bindings(app, None);
+}
+
+pub(crate) fn rebuild_engine_bindings_for_generation<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    generation: u64,
+) {
+    rebuild_bindings(app, Some(generation));
+}
+
+fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<u64>) {
+    // Serialize snapshot + apply, not just individual engine-map writes.
+    // A replacement's rebuild follows an already-running old rebuild; an old
+    // start arriving later cannot overwrite the replacement's Escape binding.
+    // Do not take the start ownership lock here: synthetic releases re-enter it.
+    let _rebuild = REBUILD_BINDINGS.lock().unwrap_or_else(|e| e.into_inner());
+    if generation.is_some_and(crate::commands::audio::recording_generation_is_stale) {
+        return;
+    }
+    // One locked snapshot of every recording key, so a concurrent save can't be
+    // seen half-written.
+    let keys = match crate::trigger::policy::read_recording_keys(app) {
+        Ok(keys) => keys,
+        Err(_) => {
+            log::error!("keytrigger: failed to load shortcut settings: unreadable recording keys");
             return;
         }
     };
-
-    let store = app.store("settings").ok();
-    let hotkey = store
-        .as_ref()
-        .and_then(|store| store.get("hotkey"))
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| crate::commands::shortcuts::FALLBACK_PRIMARY.to_string());
-    let recording_mode_str = store
-        .as_ref()
-        .and_then(|store| store.get("recording_mode"))
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let recording_mode = if recording_mode_str == "push_to_talk" {
+    // The recording guard follows the store from the same snapshot the
+    // bindings are planned from, so the last rebuild, which reads the last
+    // save, decides it; never a save's own late copy.
+    crate::commands::shortcuts::sync_runtime_recording_mode(
+        &app.state::<AppState>(),
+        &keys.recording_mode,
+    );
+    let recording_mode = if keys.recording_mode == "push_to_talk" {
         RecordingMode::PushToTalk
     } else {
         RecordingMode::Toggle
     };
-    let use_different_ptt_key = store
-        .as_ref()
-        .and_then(|store| store.get("use_different_ptt_key"))
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let ptt_hotkey = store
-        .as_ref()
-        .and_then(|store| store.get("ptt_hotkey"))
-        .and_then(|value| value.as_str().map(str::to_string));
-    let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app));
+    // Takes still finishing keep Esc after the newest one was cancelled.
+    let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app))
+        || crate::recording::queue::older_unfinished(&app.state::<AppState>());
+    let report = crate::trigger::validity::StoredShortcutReport::of(
+        &keys,
+        crate::commands::shortcuts::stored_unreadable_rows(app),
+    );
+    crate::trigger::shortcut_status::publish(
+        app,
+        crate::trigger::shortcut_status::ShortcutStatus::of(&report, &keys),
+    );
+    crate::trigger::validity::record(&report);
 
-    let (bindings, stale_id) = plan_engine_bindings(
-        &settings.bindings,
-        &hotkey,
+    let (bindings, stale_index) = plan_engine_bindings(
+        &keys.bindings,
+        &keys.hotkey,
         recording_mode,
-        use_different_ptt_key,
-        ptt_hotkey.as_deref(),
+        keys.use_different_ptt_key,
+        keys.ptt_hotkey.as_deref(),
         escape_cancel_active,
     );
 
-    // One-time durable migration (Issue A): when the combo hotkey is
-    // authoritative, persist-disable only the onboarding-owned stale primary.
-    // Later rebuilds leave additional recording bindings untouched.
-    if let Some(id) = stale_id {
-        let mut repaired = settings;
-        if let Some(binding) = repaired.bindings.iter_mut().find(|b| b.id == id) {
-            binding.enabled = false;
-            match crate::commands::shortcuts::save_shortcut_settings(app, &repaired) {
-                Ok(()) => log::info!(
-                    "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
-                    id
-                ),
-                Err(error) => log::warn!(
-                    "keytrigger: failed to persist bare-modifier primary migration for '{}': {}",
-                    id,
-                    error
-                ),
-            }
+    // Durable repair (Issue A): when the combo hotkey is authoritative,
+    // persist-disable only the onboarding-owned stale primary row the plan
+    // selected. Later rebuilds leave additional recording bindings untouched.
+    if let Some((index, planned)) =
+        stale_index.and_then(|index| keys.bindings.get(index).map(|planned| (index, planned)))
+    {
+        match crate::trigger::policy::disable_stale_onboarding_binding(app, index, planned) {
+            Ok(true) => log::info!(
+                "keytrigger: disabled stale bare-modifier primary '{}' — combo hotkey is authoritative",
+                planned.id
+            ),
+            Ok(false) => {}
+            Err(_) => log::warn!(
+                "keytrigger: failed to persist bare-modifier primary repair for '{}': save failed",
+                planned.id
+            ),
         }
     }
 
@@ -202,13 +287,13 @@ fn escape_cancel_eligible(state: RecordingState) -> bool {
 /// Pure decision core for [`rebuild_engine_bindings`]. Given the persisted
 /// bindings and runtime state, returns:
 ///   * the final engine binding list to install, and
-///   * the id of the onboarding-owned stale bare-modifier primary to
-///     persist-disable as a one-time migration, or `None`.
+///   * the index in `persisted` of the onboarding-owned stale bare-modifier
+///     primary row to persist-disable, or `None`.
 ///
-/// When the combo `hotkey` is non-empty it is authoritative: the combo
+/// When the combo `hotkey` is non-empty and installable it is authoritative: the combo
 /// `primary` always wins, and a stale enabled bare-modifier recording binding
 /// (left by an older migration) is repaired by removing that single primary
-/// candidate from this rebuild and flagging it for persistence. When `hotkey`
+/// candidate row from this rebuild and flagging it for persistence. When `hotkey`
 /// is empty, a remaining bare-modifier primary owns recording and no combo is
 /// synthesized (default-combo fallback otherwise). Other bare-modifier bindings
 /// the user added as additional shortcuts are never touched.
@@ -221,81 +306,60 @@ fn plan_engine_bindings(
     use_different_ptt_key: bool,
     ptt_hotkey: Option<&str>,
     escape_cancel_active: bool,
-) -> (Vec<ShortcutBinding>, Option<String>) {
+) -> (Vec<ShortcutBinding>, Option<usize>) {
     // Persisted bindings may predate current validation rules; the update/save
     // path rejects them, but at startup we read straight from the store. Skip
-    // (and warn) any enabled binding that fails per-binding validation so it is
-    // not installed into the engine. At minimum this excludes a custom combo
-    // that resolves to bare `SingleKey(Escape)` — Escape is reserved for the
+    // any enabled binding `persisted_shortcut_status` rejects so it is not
+    // installed (the rebuild reports them once). At minimum this excludes a
+    // custom combo that resolves to bare `SingleKey(Escape)`, reserved for the
     // synthesized `escape-cancel`. The synthesized escape-cancel/primary/ptt
     // ids are appended below and bypass this gate.
-    let mut bindings: Vec<ShortcutBinding> = persisted
+    let installable: Vec<(usize, &ShortcutBinding)> = persisted
         .iter()
-        .filter(|binding| {
+        .enumerate()
+        .filter(|(_, binding)| {
             if !binding.enabled {
                 return false;
             }
-            if let Err(error) = mapping::validate(binding) {
-                log::warn!(
-                    "keytrigger: skipping invalid persisted binding '{}' at rebuild: {}",
-                    binding.id,
-                    error
-                );
-                return false;
-            }
-            if binding.trigger_kind == TriggerKind::Combo
-                && crate::commands::key_normalizer::normalize_shortcut_keys(&binding.shortcut)
-                    == "Escape"
-            {
-                log::warn!(
-                    "keytrigger: skipping persisted binding '{}' at rebuild: Escape is reserved",
-                    binding.id
-                );
-                return false;
-            }
-            true
+            crate::trigger::validity::binding_is_usable(binding)
         })
-        .cloned()
         .collect();
 
     // Issue A: a non-empty combo hotkey makes the combo `primary` authoritative.
     // A stale enabled bare-modifier recording binding left by an older migration
     // would otherwise suppress combo synthesis below; repair it by removing the
-    // onboarding-owned primary from this rebuild and flagging it for a durable
-    // disable. Additional bare-modifier shortcuts are preserved.
-    let stale_id = stale_primary_candidate(&bindings, hotkey);
-    if let Some(id) = &stale_id {
-        bindings.retain(|b| b.id != *id);
-    }
+    // onboarding-owned primary from this rebuild and flagging that exact row
+    // for a durable disable. Additional bare-modifier shortcuts are preserved.
+    let stale_index = stale_primary_candidate(&installable, hotkey);
+    let mut bindings: Vec<ShortcutBinding> = installable
+        .into_iter()
+        .filter(|(index, _)| Some(*index) != stale_index)
+        .map(|(_, binding)| binding.clone())
+        .collect();
 
-    // Synthesize the combo `primary` when the combo owns recording. With a
-    // non-empty hotkey the combo always wins (the repair above removed any
-    // stale bare-modifier primary). With an empty hotkey, a remaining
-    // bare-modifier primary owns recording and we synthesize no combo; otherwise
-    // fall back to the default combo so the user always has a way to start
-    // recording.
-    let combo_owns_primary = !hotkey.trim().is_empty();
-    let has_bare_modifier_primary = bindings.iter().any(|binding| {
-        binding.enabled
-            && matches!(
-                binding.action,
-                ShortcutAction::HoldToRecord | ShortcutAction::ToggleRecording
-            )
-            && matches!(
-                binding.trigger_kind,
-                TriggerKind::ModifierHold | TriggerKind::IsolatedTap
-            )
-    });
-    if combo_owns_primary || !has_bare_modifier_primary {
+    // Synthesize the combo `primary` when the combo owns recording. A set
+    // combo the engine can install always wins (the repair above removed the
+    // stale bare-modifier row). Otherwise a remaining bare-modifier primary owns
+    // recording and we synthesize no combo, or we fall back to the default
+    // combo so the user always has a way to start recording.
+    let combo_owns_primary = mapping::combo_is_authoritative(hotkey);
+    let has_bare_modifier_primary = bindings.iter().any(mapping::records_as_lone_modifier);
+    let fallback_allowed = mapping::fallback_primary_allowed(hotkey, persisted);
+    if !combo_owns_primary && !has_bare_modifier_primary && !fallback_allowed {
+        log::warn!(
+            "keytrigger: no recording shortcut installed: reason=fallback_taken_by_custom_binding"
+        );
+    }
+    if combo_owns_primary || (!has_bare_modifier_primary && fallback_allowed) {
         // Default-combo fallback: if the stored hotkey is empty/blank and there
         // is no bare-modifier primary either, the user would otherwise be left
         // with NO way to start recording by hotkey. The retired
         // global-shortcut startup fell back to this same default for that
         // inconsistent state.
-        let combo_hotkey = if hotkey.trim().is_empty() {
-            crate::commands::shortcuts::FALLBACK_PRIMARY.to_string()
-        } else {
+        let combo_hotkey = if combo_owns_primary {
             hotkey.to_string()
+        } else {
+            crate::commands::shortcuts::FALLBACK_PRIMARY.to_string()
         };
         let hold_to_record = recording_mode == RecordingMode::PushToTalk;
         bindings.push(ShortcutBinding {
@@ -320,12 +384,16 @@ fn plan_engine_bindings(
 
     if recording_mode == RecordingMode::PushToTalk && use_different_ptt_key {
         if let Some(ptt_hotkey) = ptt_hotkey.filter(|value| !value.trim().is_empty()) {
+            let usable = crate::trigger::validity::persisted_shortcut_status(
+                crate::trigger::validity::StoredShortcut::Combo(ptt_hotkey),
+            )
+            .is_ok();
             // A hold key equal to the primary is just the primary (already Hold).
             let same_as_primary = bindings.iter().any(|binding| {
                 binding.id == "primary"
                     && crate::trigger::mapping::same_shortcut(&binding.shortcut, ptt_hotkey)
             });
-            if !same_as_primary {
+            if usable && !same_as_primary {
                 bindings.push(ShortcutBinding {
                     id: "ptt".to_string(),
                     action: ShortcutAction::HoldToRecord,
@@ -357,14 +425,18 @@ fn plan_engine_bindings(
         });
     }
 
-    (bindings, stale_id)
+    (bindings, stale_index)
 }
 
 /// Identify only the onboarding-owned stale primary. Once it is disabled,
 /// subsequent rebuilds return `None` even if additional recording bindings
-/// remain enabled. Pure (no app state).
-fn stale_primary_candidate(bindings: &[ShortcutBinding], hotkey: &str) -> Option<String> {
-    if hotkey.trim().is_empty() {
+/// remain enabled. A stored combo the engine cannot install is not
+/// authoritative, so the modifier is kept. Pure (no app state).
+fn stale_primary_candidate(
+    installable: &[(usize, &ShortcutBinding)],
+    hotkey: &str,
+) -> Option<usize> {
+    if !mapping::combo_is_authoritative(hotkey) {
         return None;
     }
     let is_primary_candidate = |b: &ShortcutBinding| {
@@ -380,41 +452,135 @@ fn stale_primary_candidate(bindings: &[ShortcutBinding], hotkey: &str) -> Option
     };
     // Only the onboarding-owned primary is migrated. Once disabled, later
     // rebuilds must never consume an additional user recording shortcut.
-    bindings
+    installable
         .iter()
-        .find(|b| b.id == "onboarding-primary-hold" && is_primary_candidate(b))
-        .map(|b| b.id.clone())
+        .find(|(_, b)| mapping::is_onboarding_primary_id(&b.id) && is_primary_candidate(b))
+        .map(|(index, _)| *index)
 }
 
-/// Attempt to start the native trigger engine. On macOS without Accessibility
-/// the tap fails to create and `start` returns an error; we log and rely on a
-/// retry when `accessibility-granted` fires. Idempotent.
-pub fn start_engine(app: &AppHandle) {
+/// Attempt to start the native trigger engine and record the outcome in
+/// [`super::health`]. On macOS without Accessibility the tap fails to create;
+/// a retry follows when `accessibility-granted` fires. Idempotent.
+pub fn start_engine(app: &AppHandle) -> TriggerHealth {
     let app_state = app.state::<AppState>();
     if app_state.trigger_engine.is_running() {
-        return;
+        return TriggerHealth::Running;
     }
-    let handle = app.clone();
+    let (on_event, callbacks) = engine_callbacks(app);
+    let outcome = app_state
+        .trigger_engine
+        .start_supervised(on_event, callbacks);
+    record_start(app, outcome);
+    super::health::get_trigger_health()
+}
+
+/// Restart after the source of engine `exited_epoch` exited on its own. The
+/// engine refuses it if anything started or stopped the engine since, or the
+/// app is exiting; only an admitted restart is charged to the budget.
+pub(crate) fn restart_engine(app: &AppHandle, exited_epoch: u64, exit: keytrigger::SourceExit) {
+    let app_state = app.state::<AppState>();
+    let (on_event, callbacks) = engine_callbacks(app);
+    let admit = || match exit {
+        keytrigger::SourceExit::Reinstall => true,
+        keytrigger::SourceExit::Unexpected => super::health::admit_restart(),
+    };
     match app_state
         .trigger_engine
-        .start(move |ev| super::dispatch::on_engine_event(&handle, ev))
+        .restart_after_exit(exited_epoch, admit, on_event, callbacks)
     {
-        Ok(()) => log::info!("keytrigger: native trigger engine started"),
-        // Two authorized checks can race before either observes `is_running`.
-        // TriggerEngine serializes startup internally, so this is the expected
-        // idempotent outcome rather than a failed permission retry.
-        Err(keytrigger::EngineError::AlreadyRunning) => {}
-        Err(error) => log::warn!(
-            "keytrigger: trigger engine not started ({}); will retry on permission grant",
-            error
-        ),
+        // Still exited from that start: the budget refused it.
+        keytrigger::RestartOutcome::NotAdmitted
+            if app_state.trigger_engine.health() == keytrigger::EngineHealth::Exited =>
+        {
+            log::warn!(
+                "keytrigger: event source exited again soon after a restart; not restarting"
+            );
+            super::health::publish(
+                app,
+                exited_epoch,
+                TriggerHealth::Failed(TriggerFailure::SourceExited),
+            );
+        }
+        keytrigger::RestartOutcome::NotAdmitted => {
+            log::info!("keytrigger: restart not needed any more");
+        }
+        keytrigger::RestartOutcome::Admitted(outcome) => record_start(app, outcome),
     }
 }
+
+fn engine_callbacks(
+    app: &AppHandle,
+) -> (
+    impl Fn(keytrigger::TriggerEvent) + Send + 'static,
+    keytrigger::EngineCallbacks,
+) {
+    let handle = app.clone();
+    let status_handle = app.clone();
+    let exit_handle = app.clone();
+    let lost_handle = app.clone();
+    let missed_handle = app.clone();
+    (
+        move |ev| super::dispatch::on_engine_event(&handle, ev),
+        keytrigger::EngineCallbacks {
+            on_secure_input: Box::new(move |state| {
+                #[cfg(target_os = "macos")]
+                crate::recording::secure_input::changed(&status_handle, state);
+                #[cfg(not(target_os = "macos"))]
+                let _ = (&status_handle, state);
+            }),
+            on_source_exited: Box::new(move |epoch, exit| {
+                super::health::source_exited(&exit_handle, epoch, exit)
+            }),
+            on_key_up_lost: Box::new(move |id| {
+                let state = missed_handle.state::<AppState>();
+                if !crate::recording::hotkeys::first_try_owns_hold(
+                    &state,
+                    crate::recording::onboarding_try::step_in_front(&missed_handle),
+                ) {
+                    if let Some(take) =
+                        crate::recording::hotkeys::release_hold_binding_without_key_up(&state, id)
+                    {
+                        crate::recording::hotkeys::stop_take_without_post_roll(
+                            &missed_handle,
+                            take,
+                        );
+                    }
+                }
+            }),
+            on_key_ups_lost: Box::new(move || {
+                crate::recording::hotkeys::key_ups_lost(&lost_handle)
+            }),
+        },
+    )
+}
+
+fn record_start(app: &AppHandle, outcome: keytrigger::StartOutcome) {
+    let health = match outcome.result {
+        Ok(()) => {
+            log::info!("keytrigger: native trigger engine started");
+            TriggerHealth::Running
+        }
+        // Two authorized checks can race before either observes `is_running`.
+        // TriggerEngine serializes startup, so this means it is running.
+        Err(keytrigger::EngineError::AlreadyRunning) => TriggerHealth::Running,
+        Err(error) => {
+            log::warn!("keytrigger: trigger engine not started ({})", error);
+            TriggerHealth::Failed(TriggerFailure::StartFailed)
+        }
+    };
+    super::health::publish(app, outcome.epoch, health);
+}
+
+#[cfg(test)]
+mod primary_tests;
+
+#[cfg(test)]
+mod upgrade_tests;
 
 #[cfg(test)]
 mod tests {
     use super::{
-        bindings_needing_release, escape_cancel_eligible, plan_engine_bindings,
+        bindings_needing_release, engine_id, escape_cancel_eligible, plan_engine_bindings,
         stale_primary_candidate,
     };
     use crate::commands::shortcuts::{
@@ -506,9 +672,67 @@ mod tests {
     fn binding(id: &str, action: ShortcutAction, trigger: ShortcutTrigger) -> EngineBinding {
         EngineBinding {
             id: id.to_string(),
+            engine_id: id.to_string(),
             action,
             trigger,
+            key: f13(),
         }
+    }
+
+    fn f13() -> keytrigger::Trigger {
+        keytrigger::Trigger::SingleKey {
+            key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F13),
+        }
+    }
+
+    #[test]
+    fn a_binding_moved_to_another_key_under_the_same_id_is_released() {
+        let old = vec![binding(
+            "hold",
+            ShortcutAction::HoldToRecord,
+            ShortcutTrigger::Hold,
+        )];
+        let moved = vec![EngineBinding {
+            engine_id: "hold#9".into(),
+            key: keytrigger::Trigger::SingleKey {
+                key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F14),
+            },
+            ..old[0].clone()
+        }];
+        assert_eq!(bindings_needing_release(&old, &moved).len(), 1);
+        assert!(bindings_needing_release(&old, &old).is_empty());
+    }
+
+    #[test]
+    fn a_hold_binding_gets_a_new_engine_id_only_when_it_changes() {
+        let row = crate::commands::shortcuts::ShortcutBinding {
+            id: "hold".into(),
+            action: ShortcutAction::HoldToRecord,
+            shortcut: String::new(),
+            trigger: ShortcutTrigger::Hold,
+            enabled: true,
+            allow_risky_combo: false,
+            trigger_kind: crate::commands::shortcuts::TriggerKind::Combo,
+            modifier: None,
+        };
+        let first = engine_id(&[], &row, f13());
+        assert_ne!(first, "hold");
+        let old = vec![EngineBinding {
+            engine_id: first.clone(),
+            ..binding("hold", ShortcutAction::HoldToRecord, ShortcutTrigger::Hold)
+        }];
+        assert_eq!(engine_id(&old, &row, f13()), first);
+        let f14 = keytrigger::Trigger::SingleKey {
+            key: keytrigger::KeySpec::Named(keytrigger::NamedKey::F14),
+        };
+        assert_ne!(engine_id(&old, &row, f14), first);
+        let toggle = crate::commands::shortcuts::ShortcutBinding {
+            id: "open".into(),
+            action: ShortcutAction::OpenDashboard,
+            trigger: ShortcutTrigger::Pressed,
+            ..row
+        };
+        assert_eq!(engine_id(&old, &toggle, f13()), "open");
     }
 
     /// Fix E: a stable id (`primary`) that persists but flips its action/trigger
@@ -629,7 +853,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(stale_id.as_deref(), Some("onboarding-primary-hold"));
+        assert_eq!(stale_id, Some(0), "the onboarding-primary-hold row");
         assert!(
             !bindings.iter().any(|b| b.id == "onboarding-primary-hold"),
             "stale bare primary must not be installed"
@@ -675,7 +899,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(stale_id.as_deref(), Some("onboarding-primary-hold"));
+        assert_eq!(stale_id, Some(0), "the onboarding-primary-hold row");
         assert!(
             !bindings.iter().any(|b| b.id == "onboarding-primary-hold"),
             "stale isolated-tap primary must not be installed"
@@ -733,7 +957,7 @@ mod tests {
             false,
         );
 
-        assert_eq!(stale_id.as_deref(), Some("onboarding-primary-hold"));
+        assert_eq!(stale_id, Some(0), "the onboarding-primary-hold row");
         let extra_installed = bindings
             .iter()
             .find(|b| b.id == "my-extra-mod")
@@ -798,12 +1022,10 @@ mod tests {
     /// bare-modifier recording binding exists.
     #[test]
     fn stale_primary_candidate_returns_none_for_empty_hotkey() {
+        let onboarding = modifier_hold_binding("onboarding-primary-hold");
+        assert_eq!(stale_primary_candidate(&[(0, &onboarding)], ""), None);
         assert_eq!(
-            stale_primary_candidate(&[modifier_hold_binding("onboarding-primary-hold")], ""),
-            None
-        );
-        assert_eq!(
-            stale_primary_candidate(&[modifier_hold_binding("onboarding-primary-hold")], "   "),
+            stale_primary_candidate(&[(0, &onboarding)], "   "),
             None,
             "whitespace-only hotkey is treated as empty"
         );

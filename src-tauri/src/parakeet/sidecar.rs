@@ -4,6 +4,7 @@ use super::error::ParakeetError;
 use super::messages::{
     ParakeetCommand, ParakeetResponse, ParakeetStreamConfig, ParakeetStreamEngine,
 };
+use crate::utils::ring_log::redact_all_paths;
 use base64::{engine::general_purpose, Engine as _};
 use log::{debug, error, warn};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,17 +12,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::async_runtime::{Receiver, RwLock};
 use tauri::AppHandle;
-use tauri_plugin_shell::{
-    process::{CommandChild, CommandEvent},
-    ShellExt,
-};
-use tokio::sync::RwLockWriteGuard;
+use tauri_plugin_shell::{process::CommandEvent, ShellExt};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Child;
+use tokio::sync::OwnedRwLockWriteGuard;
 
 use crate::utils::logger::log_performance;
 
 const STREAM_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_FINALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Bounded queue for cosmetic preview PCM only. Chunks typically arrive every
 /// ~100–320 ms (see `chunk_ms` / preview cadence); capacity 64 keeps ~6–20 s of
 /// preview backlog without unbounded RAM growth while the sidecar drains stdin.
@@ -37,12 +38,39 @@ pub struct ParakeetStreamPartial {
     pub confidence: Option<f32>,
 }
 
+/// Ack for one `stream_warm`: the warm's ms, or `None` when it did not run.
+type StreamWarmAck = tokio::sync::oneshot::Sender<Option<u64>>;
+pub(super) type StreamActive = Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub struct ParakeetStreamHandle {
     chunk_tx: tokio::sync::mpsc::Sender<Vec<i16>>,
     terminal_tx: tokio::sync::mpsc::Sender<StreamTerminalControl>,
+    warm_tx: tokio::sync::mpsc::Sender<StreamWarmAck>,
     stream_finalizing: Arc<AtomicBool>,
     final_rx:
         tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<Result<String, ParakeetError>>>>,
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[derive(Clone)]
+pub(crate) struct StreamWarmer {
+    warm_tx: tokio::sync::mpsc::Sender<StreamWarmAck>,
+    stream_finalizing: Arc<AtomicBool>,
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+impl StreamWarmer {
+    /// The stream still takes audio: not finalizing, cancelled or ended.
+    pub(crate) fn open(&self) -> bool {
+        !self.stream_finalizing.load(Ordering::SeqCst) && !self.warm_tx.is_closed()
+    }
+
+    /// Resolves when the sidecar ran the warm, skipped it, or the stream ended.
+    pub(crate) async fn warm(&self) -> Option<u64> {
+        let (ack, done) = tokio::sync::oneshot::channel();
+        self.warm_tx.try_send(ack).ok()?;
+        done.await.ok().flatten()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,6 +89,8 @@ pub struct ParakeetStreamOpenRequest {
     pub engine: ParakeetStreamEngine,
     pub chunk_ms: Option<u16>,
     pub config: Option<ParakeetStreamConfig>,
+    pub warm: bool,
+    pub(super) active: Option<StreamActive>,
 }
 
 impl ParakeetStreamHandle {
@@ -83,6 +113,15 @@ impl ParakeetStreamHandle {
 
     pub fn send_chunk(&self, samples: &[i16]) -> Result<(), ParakeetError> {
         Self::try_send_preview_chunk(&self.chunk_tx, &self.stream_finalizing, samples)
+    }
+
+    /// Asks the sidecar for one keep-warm between this stream's live decodes.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub(crate) fn warmer(&self) -> StreamWarmer {
+        StreamWarmer {
+            warm_tx: self.warm_tx.clone(),
+            stream_finalizing: self.stream_finalizing.clone(),
+        }
     }
 
     pub async fn finalize(&self) -> Result<String, ParakeetError> {
@@ -108,13 +147,14 @@ impl ParakeetStreamHandle {
     }
 
     pub fn cancel(&self) {
+        self.stream_finalizing.store(true, Ordering::SeqCst);
         let _ = self.terminal_tx.try_send(StreamTerminalControl::Cancel);
     }
 }
 
 impl Drop for ParakeetStreamHandle {
     fn drop(&mut self) {
-        let _ = self.terminal_tx.try_send(StreamTerminalControl::Cancel);
+        self.cancel();
     }
 }
 
@@ -150,6 +190,26 @@ fn extract_json_payload(raw: &str) -> Option<&str> {
 }
 
 fn parse_response_line(raw: &str) -> Result<ParakeetResponse, ParakeetError> {
+    parse_unscrubbed_response_line(raw).map(|response| match response {
+        ParakeetResponse::Error {
+            code,
+            message,
+            details,
+        } => ParakeetResponse::Error {
+            code,
+            message: redact_all_paths(&message),
+            details,
+        },
+        ParakeetResponse::Warmed { warmed, ms, error } => ParakeetResponse::Warmed {
+            warmed,
+            ms,
+            error: error.as_deref().map(redact_all_paths),
+        },
+        other => other,
+    })
+}
+
+fn parse_unscrubbed_response_line(raw: &str) -> Result<ParakeetResponse, ParakeetError> {
     match serde_json::from_str::<ParakeetResponse>(raw) {
         Ok(response) => Ok(response),
         Err(_) => {
@@ -167,35 +227,26 @@ fn parse_response_line(raw: &str) -> Result<ParakeetResponse, ParakeetError> {
     }
 }
 
-fn log_parakeet_stderr(line: &str) {
-    let lower = line.to_ascii_lowercase();
+fn log_parakeet_stderr(raw: &str) {
+    let lower = raw.to_ascii_lowercase();
     let looks_like_error = lower.contains("error")
         || lower.contains("fail")
         || lower.contains("rate limit")
         || lower.contains("huggingface")
-        || line.contains('❌');
-    if is_benign_coreml_shape_probe(line) {
+        || raw.contains('❌');
+    let line = &redact_all_paths(raw);
+    if is_benign_coreml_shape_probe(raw) {
         log::info!(
             "Parakeet sidecar: Core ML shape probe emitted a benign diagnostic; model loading continued"
         );
+    // The sidecar writes no recognized text to stderr, and each line is cut at
+    // its first path-like token before it is logged, so its diagnostics
+    // stay in the log: without them a Parakeet failure cannot be diagnosed.
     } else if looks_like_error {
         warn!("Parakeet sidecar: {}", line);
     } else {
         log::info!("Parakeet sidecar: {}", line);
     }
-}
-
-fn write_command_to_child(
-    child: &mut Option<CommandChild>,
-    command: &ParakeetCommand,
-) -> Result<(), ParakeetError> {
-    let mut payload = serde_json::to_string(command)?;
-    payload.push('\n');
-    child
-        .as_mut()
-        .ok_or(ParakeetError::Terminated)?
-        .write(payload.as_bytes())
-        .map_err(|e| ParakeetError::SpawnError(e.to_string()))
 }
 
 fn response_from_command_event(
@@ -325,20 +376,23 @@ where
 
 pub struct ParakeetSidecar {
     rx: Receiver<CommandEvent>,
-    child: Option<CommandChild>,
+    child: Option<Child>,
 }
+
+#[cfg(all(test, unix))]
+mod blocked_preview_tests;
+mod transport;
 
 impl ParakeetSidecar {
     pub async fn spawn(app: &AppHandle, binary_name: &str) -> Result<Self, ParakeetError> {
         let spawn_start = Instant::now();
         // In Tauri v2, use the shell plugin and pass just the filename.
         // The externalBin entry in tauri.conf.json must include this binary.
-        let (rx, child) = app
+        let command = app
             .shell()
             .sidecar(binary_name)
-            .map_err(|e| ParakeetError::SpawnError(e.to_string()))?
-            .spawn()
             .map_err(|e| ParakeetError::SpawnError(e.to_string()))?;
+        let sidecar = Self::start(command.into())?;
         log_performance(
             "PARAKEET_SPAWN",
             spawn_start.elapsed().as_millis() as u64,
@@ -347,13 +401,14 @@ impl ParakeetSidecar {
 
         log::info!(
             "Spawned Parakeet sidecar pid={} name={}",
-            child.pid(),
+            sidecar
+                .child
+                .as_ref()
+                .and_then(Child::id)
+                .unwrap_or_default(),
             binary_name
         );
-        Ok(Self {
-            rx,
-            child: Some(child),
-        })
+        Ok(sidecar)
     }
 
     pub async fn request(
@@ -364,14 +419,59 @@ impl ParakeetSidecar {
             .await
     }
 
-    fn write_command(&mut self, command: &ParakeetCommand) -> Result<(), ParakeetError> {
-        let mut payload = serde_json::to_string(command)?;
-        payload.push('\n');
+    async fn write_command(&mut self, command: &ParakeetCommand) -> Result<(), ParakeetError> {
+        let mut payload = serde_json::to_vec(command)?;
+        payload.push(b'\n');
         self.child
             .as_mut()
+            .and_then(|child| child.stdin.as_mut())
             .ok_or(ParakeetError::Terminated)?
-            .write(payload.as_bytes())
-            .map_err(|e| ParakeetError::SpawnError(e.to_string()))
+            .write_all(&payload)
+            .await
+            .map_err(|_| {
+                warn!("Parakeet sidecar stdin closed; treating the child as terminated");
+                ParakeetError::Terminated
+            })
+    }
+
+    async fn write_stream_commands(
+        &mut self,
+        commands: &[ParakeetCommand],
+    ) -> Result<(), ParakeetError> {
+        tokio::time::timeout(STREAM_WRITE_TIMEOUT, async {
+            for command in commands {
+                self.write_command(command).await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| ParakeetError::Timeout {
+            operation: "stream_write".into(),
+            timeout_secs: STREAM_WRITE_TIMEOUT.as_secs(),
+        })?
+    }
+
+    async fn write_warm(
+        &mut self,
+        command: &ParakeetCommand,
+        active: impl Fn() -> bool,
+    ) -> Result<bool, ParakeetError> {
+        let mut payload = serde_json::to_vec(command)?;
+        payload.push(b'\n');
+        let stdin = self
+            .child
+            .as_mut()
+            .and_then(|child| child.stdin.as_mut())
+            .ok_or(ParakeetError::Terminated)?;
+        tokio::time::timeout(
+            STREAM_WRITE_TIMEOUT,
+            transport::write_while_active(stdin, &payload, active),
+        )
+        .await
+        .map_err(|_| ParakeetError::Timeout {
+            operation: command.operation_name().into(),
+            timeout_secs: STREAM_WRITE_TIMEOUT.as_secs(),
+        })?
     }
 
     async fn next_protocol_response(&mut self) -> Result<ParakeetResponse, ParakeetError> {
@@ -422,30 +522,38 @@ impl ParakeetSidecar {
     pub async fn request_with_progress_and_cancel<F>(
         &mut self,
         command: &ParakeetCommand,
-        mut progress_callback: Option<&mut F>,
+        progress_callback: Option<&mut F>,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<ParakeetResponse, ParakeetError>
     where
         F: FnMut(f32, Option<&str>),
     {
-        let mut payload = serde_json::to_string(command)?;
-        payload.push('\n');
-        self.child
-            .as_mut()
-            .ok_or(ParakeetError::Terminated)?
-            .write(payload.as_bytes())
-            .map_err(|e| ParakeetError::SpawnError(e.to_string()))?;
+        if let Some(cancel) = &cancel_flag {
+            tokio::select! {
+                result = self.write_command(command) => result?,
+                () = async {
+                    while !cancel.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                } => return Err(cancelled_error()),
+            }
+        } else {
+            self.write_command(command).await?;
+        }
+        self.read_response(progress_callback, cancel_flag).await
+    }
 
+    async fn read_response<F: FnMut(f32, Option<&str>)>(
+        &mut self,
+        mut progress_callback: Option<&mut F>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<ParakeetResponse, ParakeetError> {
         loop {
             if cancel_flag
                 .as_ref()
                 .is_some_and(|flag| flag.load(Ordering::Relaxed))
             {
-                if let Some(child) = self.child.take() {
-                    if let Err(err) = child.kill() {
-                        warn!("Failed to kill Parakeet sidecar during cancellation: {err:?}");
-                    }
-                }
+                self.child.take();
                 return Err(ParakeetError::SidecarError {
                     code: "cancelled".to_string(),
                     message: "Cancelled by user".to_string(),
@@ -527,17 +635,90 @@ impl ParakeetSidecar {
     }
 
     pub fn kill(self) {
-        if let Some(child) = self.child {
-            if let Err(err) = child.kill() {
+        if let Some(mut child) = self.child {
+            if let Err(err) = child.start_kill() {
                 warn!("Failed to kill Parakeet sidecar: {err:?}");
             }
         }
     }
 }
 
+/// The sidecar slot owned by one in-flight request. Once the request's command
+/// may have reached the child (`armed`), dropping this without a clean reply,
+/// including when the whole task is aborted (Escape), retires the child so no
+/// later request can read this request's late output.
+struct HeldSlot {
+    /// Declared before `guard` so the load marker clears before the slot is released.
+    loading: Option<LoadingModel>,
+    guard: OwnedRwLockWriteGuard<Option<ParakeetSidecar>>,
+    armed: bool,
+}
+
+impl Drop for HeldSlot {
+    fn drop(&mut self) {
+        if self.armed {
+            ParakeetClient::clear_sidecar(&mut self.guard);
+        }
+    }
+}
+
+fn is_cancelled(cancel: Option<&Arc<AtomicBool>>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn cancelled_error() -> ParakeetError {
+    ParakeetError::SidecarError {
+        code: "cancelled".to_string(),
+        message: "Cancelled by user".to_string(),
+    }
+}
+
+/// Waits for the sidecar slot, giving up as soon as the request is cancelled.
+async fn acquire_slot(
+    inner: Arc<RwLock<Option<ParakeetSidecar>>>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<OwnedRwLockWriteGuard<Option<ParakeetSidecar>>, ParakeetError> {
+    let acquire = inner.write_owned();
+    tokio::pin!(acquire);
+    loop {
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        tokio::select! {
+            guard = &mut acquire => return Ok(guard),
+            _ = tokio::time::sleep(Duration::from_millis(100)), if cancel.is_some() => {}
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub(crate) enum SlotRun {
+    Busy,
+    Closed,
+    NoChild,
+    Ran(Result<ParakeetResponse, ParakeetError>),
+}
+
 pub struct ParakeetClient {
     binary_name: String,
     inner: Arc<RwLock<Option<ParakeetSidecar>>>,
+    loading_model: Arc<AtomicBool>,
+}
+
+/// Marks the sidecar as loading a model while an admitted load holds the slot.
+struct LoadingModel(Arc<AtomicBool>);
+
+impl LoadingModel {
+    fn start(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag.clone())
+    }
+}
+
+impl Drop for LoadingModel {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl ParakeetClient {
@@ -545,23 +726,17 @@ impl ParakeetClient {
         Self {
             binary_name: binary_name.into(),
             inner: Arc::new(RwLock::new(None)),
+            loading_model: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    async fn ensure(
-        &self,
-        app: &AppHandle,
-    ) -> Result<RwLockWriteGuard<'_, Option<ParakeetSidecar>>, ParakeetError> {
-        let mut guard = self.inner.write().await;
-        if guard.is_none() {
-            let sidecar = ParakeetSidecar::spawn(app, &self.binary_name).await?;
-            guard.replace(sidecar);
-        }
-        Ok(guard)
+    /// True while an admitted model load holds the sidecar, not while it waits.
+    pub fn is_loading_model(&self) -> bool {
+        self.loading_model.load(Ordering::SeqCst)
     }
 
-    fn clear_sidecar(guard: &mut RwLockWriteGuard<'_, Option<ParakeetSidecar>>) {
-        if let Some(sidecar) = guard.take() {
+    fn clear_sidecar(slot: &mut Option<ParakeetSidecar>) {
+        if let Some(sidecar) = slot.take() {
             sidecar.kill();
         }
     }
@@ -571,32 +746,13 @@ impl ParakeetClient {
         app: &AppHandle,
         command: &ParakeetCommand,
     ) -> Result<ParakeetResponse, ParakeetError> {
-        let mut guard = self.ensure(app).await?;
-        let response = match guard.as_mut() {
-            Some(sidecar) => timed_request(command, sidecar.request(command)).await,
-            None => return Err(ParakeetError::Terminated),
-        };
-
-        match response {
-            Err(ParakeetError::Timeout { .. }) => {
-                Self::clear_sidecar(&mut guard);
-                response
-            }
-            Err(ParakeetError::Terminated) => {
-                Self::clear_sidecar(&mut guard);
-                drop(guard);
-                let mut guard = self.ensure(app).await?;
-                let response = match guard.as_mut() {
-                    Some(sidecar) => timed_request(command, sidecar.request(command)).await,
-                    None => Err(ParakeetError::Terminated),
-                };
-                if matches!(response, Err(ParakeetError::Timeout { .. })) {
-                    Self::clear_sidecar(&mut guard);
-                }
-                response
-            }
-            other => other,
-        }
+        self.send_holding_slot(
+            command,
+            None,
+            |_, _| {},
+            || ParakeetSidecar::spawn(app, &self.binary_name),
+        )
+        .await
     }
 
     pub async fn send_with_progress_and_cancel<F>(
@@ -609,23 +765,190 @@ impl ParakeetClient {
     where
         F: FnMut(f32, Option<&str>),
     {
+        self.send_holding_slot(command, cancel_flag, progress_callback, || {
+            ParakeetSidecar::spawn(app, &self.binary_name)
+        })
+        .await
+    }
+
+    /// Shadow work: runs `command` only when the sidecar is already running and
+    /// its slot is free this instant. It never waits behind another request or a
+    /// live stream and never spawns a child (a child that dies is replaced by the
+    /// next ordinary request). `Ok(None)` when it did not run.
+    #[cfg(target_os = "macos")]
+    pub async fn send_if_idle(
+        &self,
+        command: &ParakeetCommand,
+    ) -> Result<Option<ParakeetResponse>, ParakeetError> {
+        let Ok(guard) = self.inner.clone().try_write_owned() else {
+            return Ok(None);
+        };
+        if guard.is_none() {
+            return Ok(None);
+        }
+        self.run_holding(
+            guard,
+            command,
+            None,
+            |_, _| {},
+            || async { Err(ParakeetError::Terminated) },
+        )
+        .await
+        .map(Some)
+    }
+
+    /// Background work such as a keep-warm inference: waits at most `wait`
+    /// for the slot and never spawns a child.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    pub(crate) async fn send_when_free(
+        &self,
+        command: &ParakeetCommand,
+        wait: Duration,
+        active: impl Fn() -> bool,
+    ) -> SlotRun {
+        let guard = if wait.is_zero() {
+            let Ok(guard) = self.inner.clone().try_write_owned() else {
+                return SlotRun::Busy;
+            };
+            guard
+        } else {
+            tokio::select! {
+                result = tokio::time::timeout(wait, self.inner.clone().write_owned()) => {
+                    let Ok(guard) = result else { return SlotRun::Busy };
+                    guard
+                }
+                () = async {
+                    while active() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                } => return SlotRun::Closed,
+            }
+        };
+        if !active() {
+            return SlotRun::Closed;
+        }
+        let mut slot = HeldSlot {
+            loading: None,
+            guard,
+            armed: false,
+        };
+        let Some(sidecar) = slot.guard.as_mut() else {
+            return SlotRun::NoChild;
+        };
+        slot.armed = true;
+        match sidecar.write_warm(command, active).await {
+            Ok(false) => {
+                slot.armed = false;
+                return SlotRun::Closed;
+            }
+            Err(error) => return SlotRun::Ran(Err(error)),
+            Ok(true) => {}
+        }
+        let response = timed_request(
+            command,
+            sidecar.read_response(None::<&mut fn(f32, Option<&str>)>, None),
+        )
+        .await;
+        slot.armed = !matches!(response, Ok(_) | Err(ParakeetError::SidecarError { .. }));
+        SlotRun::Ran(response)
+    }
+
+    /// Runs one request while owning the sidecar slot. The slot is held
+    /// outside the deadline-bounded attempts (see [`HeldSlot`]), so a request
+    /// that ends without a clean reply, whether by timeout, cancel, crash,
+    /// a pipe or protocol error, or its task being aborted, retires exactly the
+    /// child it used before any other request can reach it. A request that is
+    /// cancelled or runs out of time while still waiting for the slot, for
+    /// example behind a live stream, returns and touches nothing.
+    async fn send_holding_slot<F, S, SFut>(
+        &self,
+        command: &ParakeetCommand,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        progress_callback: F,
+        spawn: S,
+    ) -> Result<ParakeetResponse, ParakeetError>
+    where
+        F: FnMut(f32, Option<&str>),
+        S: Fn() -> SFut,
+        SFut: std::future::Future<Output = Result<ParakeetSidecar, ParakeetError>>,
+    {
+        // Admission: wait for the slot (given up on cancel) before any attempt's
+        // deadline starts, so an admitted command always gets its full execution
+        // budget. A cancellable transcription request waits as long as its user
+        // lets it: its pill says what it waits for. Any other wait is bounded by
+        // the command's own budget.
+        let timeout_secs = command.request_timeout_secs();
+        let admission = crate::transcription::engine_clock::queue(acquire_slot(
+            self.inner.clone(),
+            cancel_flag.as_ref(),
+        ));
+        let guard = if cancel_flag.is_some()
+            && crate::transcription::engine_clock::current()
+                .is_some_and(|clock| clock.pauses_while_queued())
+        {
+            admission.await?
+        } else {
+            match tokio::time::timeout(Duration::from_secs(timeout_secs), admission).await {
+                Ok(guard) => guard?,
+                Err(_) => {
+                    return Err(ParakeetError::Timeout {
+                        operation: command.operation_name().to_string(),
+                        timeout_secs,
+                    })
+                }
+            }
+        };
+        self.run_holding(guard, command, cancel_flag, progress_callback, spawn)
+            .await
+    }
+
+    /// Runs one request in the slot `guard` holds; see [`Self::send_holding_slot`].
+    async fn run_holding<F, S, SFut>(
+        &self,
+        guard: OwnedRwLockWriteGuard<Option<ParakeetSidecar>>,
+        command: &ParakeetCommand,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        progress_callback: F,
+        spawn: S,
+    ) -> Result<ParakeetResponse, ParakeetError>
+    where
+        F: FnMut(f32, Option<&str>),
+        S: Fn() -> SFut,
+        SFut: std::future::Future<Output = Result<ParakeetSidecar, ParakeetError>>,
+    {
         // The progress callback is shared across the (at most two) sequential
-        // attempts. Wrap it so each attempt future can borrow it mutably without
-        // holding one long-lived `&mut` across both `make_request` invocations —
-        // the two attempts never overlap, so the lock is uncontended.
+        // attempts; the two attempts never overlap, so the lock is uncontended.
         let progress = Arc::new(tokio::sync::Mutex::new(progress_callback));
+        let held = Arc::new(tokio::sync::Mutex::new(Some(HeldSlot {
+            loading: matches!(command, ParakeetCommand::LoadModel { .. })
+                .then(|| LoadingModel::start(&self.loading_model)),
+            guard,
+            armed: false,
+        })));
+        let attempt_slot = held.clone();
+        let spawn = &spawn;
         let make_request = move |is_retry: bool, cancel: Option<Arc<AtomicBool>>| {
             let progress = progress.clone();
+            let held = attempt_slot.clone();
             async move {
-                let mut guard = self.ensure(app).await?;
+                let mut slot = held.lock().await;
+                let Some(held_slot) = slot.as_mut() else {
+                    return Err(ParakeetError::Terminated);
+                };
                 if is_retry {
-                    // Previous attempt's sidecar died (Terminated): kill it so
-                    // `ensure` respawns a fresh process.
-                    Self::clear_sidecar(&mut guard);
-                    drop(guard);
-                    guard = self.ensure(app).await?;
+                    // The previous attempt's child died; this request still
+                    // owns the slot, so it replaces that child and no other.
+                    Self::clear_sidecar(&mut held_slot.guard);
+                    held_slot.armed = false;
                 }
-                let response = match guard.as_mut() {
+                if held_slot.guard.is_none() {
+                    held_slot.guard.replace(spawn().await?);
+                }
+                if is_cancelled(cancel.as_ref()) {
+                    return Err(cancelled_error());
+                }
+                held_slot.armed = true;
+                match held_slot.guard.as_mut() {
                     Some(sidecar) => {
                         let mut cb = progress.lock().await;
                         sidecar
@@ -633,29 +956,26 @@ impl ParakeetClient {
                             .await
                     }
                     None => Err(ParakeetError::Terminated),
-                };
-                response
+                }
             }
         };
 
         // Delegate the dispatch: it wraps BOTH attempts in `timed_request`
         // (deadline enforced even on the cancel path) and retries once on
-        // Terminated-while-not-cancelled. This centralises the deadline-on-cancel
-        // invariant so it is unit-testable without spawning a real process.
+        // Terminated-while-not-cancelled.
         let response = dispatch_cancellable(command, cancel_flag, make_request).await;
 
-        // Lifecycle: kill the sidecar when it is left unusable — deadline
-        // exceeded (the process may be wedged) or the user cancelled (the
-        // sidecar's cancel loop already tried to kill it; clear for a clean slate
-        // so the next command spawns fresh).
-        let clear_after = match &response {
-            Err(ParakeetError::Timeout { .. }) => true,
-            Err(ParakeetError::SidecarError { code, .. }) => code.as_str() == "cancelled",
+        // Only a reply the child finished cleanly (a result, or its own error
+        // response) leaves it in sync; anything else retires it on drop.
+        let clean = match &response {
+            Ok(_) => true,
+            Err(ParakeetError::SidecarError { code, .. }) => code.as_str() != "cancelled",
             _ => false,
         };
-        if clear_after {
-            let mut guard = self.inner.write().await;
-            Self::clear_sidecar(&mut guard);
+        if let Some(mut slot) = held.lock().await.take() {
+            if clean {
+                slot.armed = false;
+            }
         }
 
         response
@@ -664,12 +984,11 @@ impl ParakeetClient {
     pub async fn open_stream<F>(
         &self,
         request: ParakeetStreamOpenRequest,
-        mut partial_callback: F,
+        partial_callback: F,
     ) -> Result<ParakeetStreamHandle, ParakeetError>
     where
         F: FnMut(ParakeetStreamPartial) + Send + 'static,
     {
-        let inner = self.inner.clone();
         let binary_name = self.binary_name.clone();
         let ParakeetStreamOpenRequest {
             app,
@@ -681,26 +1000,60 @@ impl ParakeetClient {
             engine,
             chunk_ms,
             config,
+            warm,
+            active,
         } = request;
+        let command = ParakeetCommand::StartStream {
+            model_id,
+            model_version,
+            language,
+            sample_rate,
+            channels,
+            engine,
+            chunk_ms,
+            config,
+            warm,
+        };
+        self.open_stream_with(command, active, partial_callback, async move {
+            ParakeetSidecar::spawn(&app, &binary_name).await
+        })
+        .await
+    }
+
+    async fn open_stream_with(
+        &self,
+        start_command: ParakeetCommand,
+        active: Option<StreamActive>,
+        mut partial_callback: impl FnMut(ParakeetStreamPartial) + Send + 'static,
+        spawn: impl std::future::Future<Output = Result<ParakeetSidecar, ParakeetError>>
+            + Send
+            + 'static,
+    ) -> Result<ParakeetStreamHandle, ParakeetError> {
+        let inner = self.inner.clone();
         let (chunk_tx, mut chunk_rx) =
             tokio::sync::mpsc::channel::<Vec<i16>>(STREAM_PREVIEW_CHUNK_CHANNEL_CAPACITY);
         let (terminal_tx, mut terminal_rx) =
             tokio::sync::mpsc::channel(STREAM_TERMINAL_CONTROL_CHANNEL_CAPACITY);
+        let (warm_tx, mut warm_rx) =
+            tokio::sync::mpsc::channel::<StreamWarmAck>(STREAM_TERMINAL_CONTROL_CHANNEL_CAPACITY);
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<(), ParakeetError>>();
         let (final_tx, final_rx) = tokio::sync::oneshot::channel::<Result<String, ParakeetError>>();
         let open_aborted = Arc::new(AtomicBool::new(false));
         let stream_finalizing = Arc::new(AtomicBool::new(false));
+        let task_finalizing = stream_finalizing.clone();
         let task_open_aborted = open_aborted.clone();
+        let opening_take = active.clone();
 
         tauri::async_runtime::spawn(async move {
             let mut ready_tx = Some(ready_tx);
             let mut final_tx = Some(final_tx);
             let mut guard = inner.write().await;
-            if task_open_aborted.load(Ordering::Relaxed) {
+            let still_active = || active.as_ref().is_none_or(|check| check());
+            if task_open_aborted.load(Ordering::Relaxed) || !still_active() {
                 return;
             }
             if guard.is_none() {
-                match ParakeetSidecar::spawn(&app, &binary_name).await {
+                match spawn.await {
                     Ok(sidecar) => {
                         guard.replace(sidecar);
                     }
@@ -726,17 +1079,11 @@ impl ParakeetClient {
                 return;
             };
 
-            let start_command = ParakeetCommand::StartStream {
-                model_id,
-                model_version,
-                language,
-                sample_rate,
-                channels,
-                engine,
-                chunk_ms,
-                config,
-            };
-            if let Err(error) = write_command_to_child(&mut sidecar.child, &start_command) {
+            if task_open_aborted.load(Ordering::Relaxed) || !still_active() {
+                return;
+            }
+            if let Err(error) = sidecar.write_stream_commands(&[start_command]).await {
+                Self::clear_sidecar(&mut guard);
                 if let Some(tx) = ready_tx.take() {
                     let _ = tx.send(Err(error));
                 }
@@ -762,7 +1109,7 @@ impl ParakeetClient {
                                 text,
                                 is_confirmed,
                                 confidence,
-                            }) => {
+                            }) if active.is_none() => {
                                 partial_callback(ParakeetStreamPartial {
                                     text,
                                     is_confirmed,
@@ -811,7 +1158,6 @@ impl ParakeetClient {
                                 timeout_secs: STREAM_OPEN_TIMEOUT.as_secs(),
                             }));
                         }
-                        let _ = write_command_to_child(&mut sidecar.child, &ParakeetCommand::CancelStream {});
                         let _ = sidecar;
                         Self::clear_sidecar(&mut guard);
                         return;
@@ -821,6 +1167,9 @@ impl ParakeetClient {
 
             let mut accept_preview_chunks = true;
             let mut clear_after_exit = false;
+            // Acks wait in request order; the sidecar answers each in order.
+            let mut warm_acks = std::collections::VecDeque::<StreamWarmAck>::new();
+            let mut warm_open = true;
             'stream: loop {
                 tokio::select! {
                     biased;
@@ -830,24 +1179,17 @@ impl ParakeetClient {
                             Some(StreamTerminalControl::Finalize) => {
                                 accept_preview_chunks = false;
                                 chunk_rx.close();
-                                for command in finalize_terminal_command_sequence(&mut chunk_rx) {
-                                    if let Err(error) =
-                                        write_command_to_child(&mut sidecar.child, &command)
-                                    {
-                                        if let Some(tx) = final_tx.take() {
-                                            let _ = tx.send(Err(error));
-                                        }
-                                        clear_after_exit = true;
-                                        break 'stream;
+                                let commands = finalize_terminal_command_sequence(&mut chunk_rx);
+                                if let Err(error) = sidecar.write_stream_commands(&commands).await {
+                                    if let Some(tx) = final_tx.take() {
+                                        let _ = tx.send(Err(error));
                                     }
+                                    clear_after_exit = true;
+                                    break 'stream;
                                 }
                             }
                             Some(StreamTerminalControl::Cancel) => {
                                 chunk_rx.close();
-                                let _ = write_command_to_child(
-                                    &mut sidecar.child,
-                                    &ParakeetCommand::CancelStream {},
-                                );
                                 if let Some(tx) = final_tx.take() {
                                     let _ = tx.send(Err(ParakeetError::SidecarError {
                                         code: "cancelled".to_string(),
@@ -859,10 +1201,31 @@ impl ParakeetClient {
                             }
                             None => {
                                 chunk_rx.close();
-                                let _ = write_command_to_child(
-                                    &mut sidecar.child,
-                                    &ParakeetCommand::CancelStream {},
-                                );
+                                clear_after_exit = true;
+                                break;
+                            }
+                        }
+                    }
+                    ack = warm_rx.recv(), if warm_open => {
+                        let Some(ack) = ack else {
+                            warm_open = false;
+                            continue;
+                        };
+                        // Never start a warm once the stop is under way.
+                        if !accept_preview_chunks || !still_active() {
+                            let _ = ack.send(None);
+                            continue;
+                        }
+                        match sidecar.write_warm(&ParakeetCommand::StreamWarm {}, || {
+                            !task_finalizing.load(Ordering::SeqCst) && still_active()
+                        }).await {
+                            Ok(true) => warm_acks.push_back(ack),
+                            Ok(false) => { let _ = ack.send(None); }
+                            Err(error) => {
+                                let _ = ack.send(None);
+                                if let Some(tx) = final_tx.take() {
+                                    let _ = tx.send(Err(error));
+                                }
                                 clear_after_exit = true;
                                 break;
                             }
@@ -870,17 +1233,13 @@ impl ParakeetClient {
                     }
                     chunk = chunk_rx.recv(), if accept_preview_chunks => {
                         let Some(samples) = chunk else {
-                            let _ = write_command_to_child(
-                                &mut sidecar.child,
-                                &ParakeetCommand::CancelStream {},
-                            );
                             clear_after_exit = true;
                             break;
                         };
                         let command = ParakeetCommand::AudioChunk {
                             pcm_b64: encode_i16_le_base64(&samples),
                         };
-                        if let Err(error) = write_command_to_child(&mut sidecar.child, &command) {
+                        if let Err(error) = sidecar.write_stream_commands(&[command]).await {
                             if let Some(tx) = final_tx.take() {
                                 let _ = tx.send(Err(error));
                             }
@@ -897,8 +1256,14 @@ impl ParakeetClient {
                             break;
                         };
                         match response_from_command_event(event) {
-                            Ok(Some(ParakeetResponse::StreamPartial { text, is_confirmed, confidence })) => {
+                            Ok(Some(ParakeetResponse::StreamPartial { text, is_confirmed, confidence }))
+                                if active.is_none() || (!task_finalizing.load(Ordering::SeqCst) && still_active()) => {
                                 partial_callback(ParakeetStreamPartial { text, is_confirmed, confidence });
+                            }
+                            Ok(Some(ParakeetResponse::StreamWarmed { ran, ms })) => {
+                                if let Some(ack) = warm_acks.pop_front() {
+                                    let _ = ack.send(ran.then_some(ms));
+                                }
                             }
                             Ok(Some(ParakeetResponse::StreamFinal { text })) => {
                                 if let Some(tx) = final_tx.take() {
@@ -919,10 +1284,6 @@ impl ParakeetClient {
                                 if let Some(tx) = final_tx.take() {
                                     let _ = tx.send(Err(ParakeetError::SidecarError { code, message }));
                                 }
-                                let _ = write_command_to_child(
-                                    &mut sidecar.child,
-                                    &ParakeetCommand::CancelStream {},
-                                );
                                 clear_after_exit = true;
                                 break;
                             }
@@ -931,10 +1292,6 @@ impl ParakeetClient {
                                 if let Some(tx) = final_tx.take() {
                                     let _ = tx.send(Err(error));
                                 }
-                                let _ = write_command_to_child(
-                                    &mut sidecar.child,
-                                    &ParakeetCommand::CancelStream {},
-                                );
                                 clear_after_exit = true;
                                 break;
                             }
@@ -947,10 +1304,6 @@ impl ParakeetClient {
                                 timeout_secs: STREAM_INACTIVITY_TIMEOUT.as_secs(),
                             }));
                         }
-                        let _ = write_command_to_child(
-                            &mut sidecar.child,
-                            &ParakeetCommand::CancelStream {},
-                        );
                         clear_after_exit = true;
                         break;
                     }
@@ -971,12 +1324,22 @@ impl ParakeetClient {
                 })
             }
             Ok(ready) => match ready {
-                Ok(Ok(())) => Ok(ParakeetStreamHandle {
-                    chunk_tx,
-                    terminal_tx,
-                    stream_finalizing,
-                    final_rx: tokio::sync::Mutex::new(Some(final_rx)),
-                }),
+                Ok(Ok(())) => {
+                    let handle = ParakeetStreamHandle {
+                        chunk_tx,
+                        terminal_tx,
+                        warm_tx,
+                        stream_finalizing,
+                        final_rx: tokio::sync::Mutex::new(Some(final_rx)),
+                    };
+                    if opening_take.is_some_and(|active| !active()) {
+                        tauri::async_runtime::spawn(async move {
+                            let _ = handle.finalize().await;
+                        });
+                        return Err(cancelled_error());
+                    }
+                    Ok(handle)
+                }
                 Ok(Err(error)) => Err(error),
                 Err(_) => Err(ParakeetError::Terminated),
             },
@@ -998,6 +1361,24 @@ fn is_benign_coreml_shape_probe(line: &str) -> bool {
 }
 
 #[cfg(test)]
+mod swift_log_tests {
+    /// The sidecar's stderr is forwarded to the app log, and a native error's
+    /// localized text can name a file or carry other private text.
+    #[test]
+    fn the_sidecar_never_logs_localized_error_text() {
+        let source = include_str!("../../../sidecar/parakeet-swift/Sources/main.swift");
+        let leaks: Vec<_> = source
+            .lines()
+            .filter(|line| {
+                line.trim_start().starts_with("log(")
+                    && (line.contains("localizedDescription") || line.contains("\\(language)"))
+            })
+            .collect();
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
         dispatch_cancellable, drain_buffered_preview_chunks, extract_json_payload,
@@ -1005,6 +1386,26 @@ mod tests {
         request_with_timeout, ParakeetStreamHandle, StreamTerminalControl,
     };
     use crate::parakeet::error::ParakeetError;
+
+    #[test]
+    fn sidecar_diagnostics_keep_their_words_but_lose_every_absolute_path() {
+        for (raw, kept, private) in [
+            (
+                "downloadFailed: couldn't write /Users/jane/Library/Application Support/FluidAudio/Models/x.mlmodelc (No space left)",
+                "downloadFailed: couldn't write",
+                "jane",
+            ),
+            ("Error at \"/private/var/folders/ab/T/model.bin\": permission denied", "Error at", "folders"),
+            ("failed to open '/opt/models/v3' now", "failed to open", "models"),
+            ("CoreML error: file:///Volumes/disk/m.mlmodelc missing", "CoreML error:", "Volumes"),
+            (r"load failed: C:\Users\jane\AppData\Local\model", "load failed:", "jane"),
+            ("cache=~/Library/Caches/x failed", "", "Caches"),
+        ] {
+            let logged = crate::utils::ring_log::redact_all_paths(raw);
+            assert!(logged.starts_with(kept), "{logged}");
+            assert!(!logged.contains(private), "{logged}");
+        }
+    }
     use crate::parakeet::messages::{
         ParakeetCommand, ParakeetResponse, SHORT_REQUEST_TIMEOUT_SECS,
     };
@@ -1014,6 +1415,151 @@ mod tests {
 
     fn test_stream_finalizing() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_request_retires_its_child_and_a_clean_one_keeps_it() {
+        use super::{HeldSlot, ParakeetClient, ParakeetSidecar};
+        let client = ParakeetClient::new("unused");
+        for (armed, kept) in [(true, false), (false, true)] {
+            let (_events, rx) = tokio::sync::mpsc::channel(1);
+            *client.inner.write().await = Some(ParakeetSidecar { rx, child: None });
+            drop(HeldSlot {
+                loading: None,
+                guard: client.inner.clone().write_owned().await,
+                armed,
+            });
+            assert_eq!(client.inner.read().await.is_some(), kept);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_holder_never_sees_a_finished_load_as_running() {
+        use super::{HeldSlot, LoadingModel, ParakeetClient};
+        let client = std::sync::Arc::new(ParakeetClient::new("unused"));
+        let load = HeldSlot {
+            loading: Some(LoadingModel::start(&client.loading_model)),
+            guard: client.inner.clone().write_owned().await,
+            armed: false,
+        };
+        assert!(client.is_loading_model());
+        let next = {
+            let client = client.clone();
+            tokio::spawn(async move {
+                let _slot = client.inner.clone().write_owned().await;
+                client.is_loading_model()
+            })
+        };
+
+        drop(load);
+
+        assert!(!next.await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_request_waiting_behind_a_stream_returns_and_sends_nothing() {
+        use super::{ParakeetClient, ParakeetError, ParakeetSidecar};
+        let client = ParakeetClient::new("unused");
+        let (_events, rx) = tokio::sync::mpsc::channel(1);
+        *client.inner.write().await = Some(ParakeetSidecar { rx, child: None });
+        let stream_owner = client.inner.clone().write_owned().await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let escape = cancel.clone();
+
+        let (result, ()) = tokio::join!(
+            client.send_holding_slot(
+                &ParakeetCommand::Status {},
+                Some(cancel),
+                |_, _| {},
+                || async {
+                    Err(ParakeetError::SpawnError(
+                        "no spawn in this test".to_string(),
+                    ))
+                },
+            ),
+            async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                escape.store(true, Ordering::Relaxed);
+            }
+        );
+
+        assert!(matches!(
+            result,
+            Err(ParakeetError::SidecarError { ref code, .. }) if code == "cancelled"
+        ));
+        assert!(stream_owner.is_some(), "the stream keeps its sidecar");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_stuck_behind_a_stream_returns_at_its_deadline_and_leaves_the_stream_alone() {
+        use super::{ParakeetClient, ParakeetError, ParakeetSidecar};
+        let client = ParakeetClient::new("unused");
+        let (_events, rx) = tokio::sync::mpsc::channel(1);
+        *client.inner.write().await = Some(ParakeetSidecar { rx, child: None });
+        let stream_owner = client.inner.clone().write_owned().await;
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(SHORT_REQUEST_TIMEOUT_SECS * 10),
+            client.send_holding_slot(
+                &ParakeetCommand::Status {},
+                None,
+                |_, _| {},
+                || async {
+                    Err(ParakeetError::SpawnError(
+                        "no spawn in this test".to_string(),
+                    ))
+                },
+            ),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Ok(Err(ParakeetError::Timeout { .. }))),
+            "the waiter returns at its own deadline"
+        );
+        assert!(stream_owner.is_some(), "the stream keeps its sidecar");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dictation_load_queued_behind_a_cold_compile_gets_the_sidecar_when_it_ends() {
+        use super::{ParakeetClient, ParakeetError, ParakeetSidecar};
+        let client = ParakeetClient::new("unused");
+        let (_events, rx) = tokio::sync::mpsc::channel(1);
+        *client.inner.write().await = Some(ParakeetSidecar { rx, child: None });
+        let launch_load = client.inner.clone().write_owned().await;
+        let compile = Duration::from_secs(106);
+        tokio::spawn(async move {
+            tokio::time::sleep(compile).await;
+            drop(launch_load);
+        });
+        let started = tokio::time::Instant::now();
+
+        let result = client
+            .send_holding_slot(
+                &ParakeetCommand::LoadModel {
+                    model_id: "parakeet-tdt-0.6b-v3".to_string(),
+                    model_version: Some("v3".to_string()),
+                    force_download: Some(false),
+                    local_path: None,
+                    cache_dir: None,
+                    precision: "bf16".to_string(),
+                    attention: "local".to_string(),
+                    local_attention_context: 256,
+                    chunk_duration: None,
+                    overlap_duration: None,
+                    eager_unload: None,
+                },
+                None,
+                |_, _| {},
+                || async { Err(ParakeetError::SpawnError("reached the sidecar".to_string())) },
+            )
+            .await;
+
+        assert!(
+            matches!(&result, Err(ParakeetError::SpawnError(m)) if m == "reached the sidecar"),
+            "the queued load reaches the sidecar instead of timing out: {result:?}"
+        );
+        assert!(started.elapsed() >= compile);
     }
 
     #[test]
@@ -1079,19 +1625,21 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn request_with_timeout_returns_typed_timeout_for_pending_receive() {
-        let started = tokio::time::Instant::now();
-        let err = request_with_timeout(
-            "status".to_string(),
-            SHORT_REQUEST_TIMEOUT_SECS,
-            Duration::from_millis(10),
-            std::future::pending::<Result<ParakeetResponse, ParakeetError>>(),
+        let err = tokio::time::timeout(
+            Duration::from_secs(1),
+            request_with_timeout(
+                "status".to_string(),
+                SHORT_REQUEST_TIMEOUT_SECS,
+                Duration::from_millis(10),
+                std::future::pending::<Result<ParakeetResponse, ParakeetError>>(),
+            ),
         )
         .await
+        .expect("the request did not time out")
         .expect_err("expected timeout");
 
-        assert!(started.elapsed() < Duration::from_secs(1));
         assert!(matches!(
             err,
             ParakeetError::Timeout {
@@ -1203,6 +1751,7 @@ mod tests {
         let (chunk_tx, _chunk_rx) = tokio::sync::mpsc::channel(4);
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
@@ -1222,6 +1771,7 @@ mod tests {
         let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel(4);
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
@@ -1257,6 +1807,7 @@ mod tests {
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let stream_finalizing = Arc::new(AtomicBool::new(true));
         let handle = ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing,
@@ -1273,6 +1824,7 @@ mod tests {
         drop(chunk_rx);
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
@@ -1288,6 +1840,7 @@ mod tests {
         let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel(1);
         let (terminal_tx, _terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
@@ -1308,6 +1861,7 @@ mod tests {
         let (chunk_tx, _chunk_rx) = tokio::sync::mpsc::channel(1);
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
         let handle = ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
@@ -1329,6 +1883,7 @@ mod tests {
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
         let (final_tx, final_rx) = tokio::sync::oneshot::channel::<Result<String, ParakeetError>>();
         let handle = ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
@@ -1352,6 +1907,7 @@ mod tests {
         let (terminal_tx, mut terminal_rx) = tokio::sync::mpsc::channel(8);
         let (final_tx, final_rx) = tokio::sync::oneshot::channel::<Result<String, ParakeetError>>();
         let handle = Arc::new(ParakeetStreamHandle {
+            warm_tx: tokio::sync::mpsc::channel(1).0,
             chunk_tx,
             terminal_tx,
             stream_finalizing: test_stream_finalizing(),
@@ -1386,6 +1942,25 @@ mod tests {
                 assert!((segments[0].start - 0.5).abs() < f32::EPSILON);
                 assert!((segments[0].end - 2.25).abs() < f32::EPSILON);
             }
+            other => panic!("unexpected response: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn sidecar_errors_and_warmup_failures_carry_no_path() {
+        let raw = r#"{"type":"error","code":"file_not_found","message":"Audio file not found: /Users/maya/rec.wav"}"#;
+        match parse_response_line(raw).unwrap() {
+            ParakeetResponse::Error { message, .. } => {
+                assert_eq!(message, "Audio file not found: [PATH_REDACTED]")
+            }
+            other => panic!("unexpected response: {:?}", other),
+        }
+        let raw = r#"{"type":"warmed","warmed":false,"ms":0,"error":"couldn't be saved in ~/Library/Caches/warm.wav"}"#;
+        match parse_response_line(raw).unwrap() {
+            ParakeetResponse::Warmed { error, .. } => assert_eq!(
+                error.as_deref(),
+                Some("couldn't be saved in [PATH_REDACTED]")
+            ),
             other => panic!("unexpected response: {:?}", other),
         }
     }

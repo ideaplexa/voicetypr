@@ -1,14 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Button } from "@/components/settings/SettingsButton";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { PageHeader, SettingsPage } from "@/components/settings/settings-ui";
+import { SectionIntro } from "@/components/discovery/SectionIntro";
 import { DictionaryTabs } from "@/components/settings/DictionaryTabs";
+import { DictionarySuggestions } from "@/components/settings/DictionarySuggestions";
+import { useDictionarySuggestions } from "@/state/dictionarySuggestions";
 import { useWritingSettings } from "@/state/writingSettings";
 import type { CustomWord, Snippet, TextReplacementRule } from "@/types/writing";
 import {
   dictionaryEntryError,
+  dictionaryLanguageError,
+  normalizeDictionaryLanguage,
   type DictionaryEntry,
   type DictionaryKind,
 } from "@/lib/dictionary-validation";
@@ -51,9 +56,11 @@ export function DictionarySection() {
   const [tab, setTab] = useState<DictionaryTab>("words");
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<Editor | null>(null);
+  const loadSuggestions = useDictionarySuggestions((state) => state.load);
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadSuggestions();
+  }, [load, loadSuggestions]);
   const list = (kind: DictionaryTab): DictionaryEntry[] =>
     kind === "words"
       ? settings.custom_words
@@ -64,7 +71,6 @@ export function DictionarySection() {
     !editing ||
     editing.source === null ||
     list(editing.kind)[editing.sourceIndex] === editing.source;
-  if (!sourcePresent && editing) setEditing(null);
   const activeEditor = sourcePresent && editing?.kind === tab ? editing : null;
   const changeTab = (next: DictionaryTab) => {
     setTab(next);
@@ -112,11 +118,12 @@ export function DictionarySection() {
       setEditing(null);
       return;
     }
+    const draft = { ...activeEditor.draft, language: normalizeDictionaryLanguage(activeEditor.draft.language) };
     updateList(
       tab,
       activeEditor.source
-        ? existing.map((item) => (item === activeEditor.source ? activeEditor.draft : item))
-        : [...existing, activeEditor.draft],
+        ? existing.map((item) => (item === activeEditor.source ? draft : item))
+        : [...existing, draft],
     );
     setEditing(null);
   };
@@ -128,32 +135,34 @@ export function DictionarySection() {
     if (editing?.source === item) setEditing(null);
   };
   const normalized = search.trim().toLocaleLowerCase();
-  const visible =
-    tab === "words"
-      ? settings.custom_words.map((item, index) => ({
-          item,
-          index,
-          values: [
-            item.phrase,
-            item.spoken_form ?? "",
-            item.language ?? "",
-            item.enabled ? "On" : "Off",
-          ],
-        }))
-      : tab === "corrections"
-        ? settings.replacements.map((item, index) => ({
+  const filtered = useMemo(() => {
+    const rows =
+      tab === "words"
+        ? settings.custom_words.map((item, index) => ({
             item,
             index,
-            values: [item.from, item.to, item.language ?? "", item.enabled ? "On" : "Off"],
+            values: [
+              item.phrase,
+              item.spoken_form ?? "",
+              item.language ?? "",
+              item.enabled ? "On" : "Off",
+            ],
           }))
-        : settings.snippets.map((item, index) => ({
-            item,
-            index,
-            values: [item.trigger, item.body, item.language ?? "", item.enabled ? "On" : "Off"],
-          }));
-  const filtered = visible.filter((row) =>
-    row.values.some((value) => value.toLocaleLowerCase().includes(normalized)),
-  );
+        : tab === "corrections"
+          ? settings.replacements.map((item, index) => ({
+              item,
+              index,
+              values: [item.from, item.to, item.language ?? "", item.enabled ? "On" : "Off"],
+            }))
+          : settings.snippets.map((item, index) => ({
+              item,
+              index,
+              values: [item.trigger, item.body, item.language ?? "", item.enabled ? "On" : "Off"],
+            }));
+    return rows.filter((row) =>
+      row.values.some((value) => value.toLocaleLowerCase().includes(normalized)),
+    );
+  }, [tab, normalized, settings.custom_words, settings.replacements, settings.snippets]);
   const label = tab === "words" ? "word" : tab === "corrections" ? "correction" : "snippet";
   const error = activeEditor
     ? dictionaryEntryError(tab, activeEditor.draft, settings, activeEditor.source)
@@ -170,6 +179,8 @@ export function DictionarySection() {
           </Button>
         }
       />
+      <SectionIntro art="suggestion" line="Fix a word in History and it shows up here as a suggestion." />
+      <DictionarySuggestions />
       <DictionaryTabs
         value={tab}
         onValueChange={changeTab}
@@ -221,7 +232,7 @@ export function DictionarySection() {
                       {column}
                     </th>
                   ))}
-                  <th scope="col" className="w-24 px-4 py-[11px] font-medium">
+                  <th scope="col" className="w-24 px-4 py-[9px] font-medium">
                     Actions
                   </th>
                 </tr>
@@ -232,6 +243,7 @@ export function DictionarySection() {
                     key={`${tab}-${entryId(item)}`}
                     index={index}
                     values={values}
+                    languageWarning={!!dictionaryLanguageError(item.language)}
                     editing={activeEditor?.source === item}
                     onEdit={() =>
                       activeEditor?.source === item ? setEditing(null) : newEditor(tab, item)
@@ -302,12 +314,14 @@ export function DictionarySection() {
 function Row({
   index,
   values,
+  languageWarning,
   editing,
   onEdit,
   onDelete,
 }: {
   index: number;
   values: string[];
+  languageWarning: boolean;
   editing: boolean;
   onEdit: () => void;
   onDelete: () => void;
@@ -321,6 +335,11 @@ function Row({
           title={value}
         >
           {value || "—"}
+          {column === 2 && languageWarning ? (
+            <span role="status" className="block whitespace-normal text-xs text-destructive">
+              Unsupported language scope; preserved.
+            </span>
+          ) : null}
         </td>
       ))}
       <td className="px-2 py-1.5">
@@ -353,22 +372,29 @@ function FieldInput({
   value,
   onChange,
   placeholder,
+  error,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  error?: string | null;
 }) {
+  const id = useId();
   return (
-    <label className="min-w-0 flex-1 text-xs text-muted-foreground">
-      {label}
+    <div className="min-w-0 flex-1 text-xs text-muted-foreground">
+      <label htmlFor={id}>{label}</label>
       <Input
+        id={id}
+        aria-invalid={!!error}
+        aria-describedby={error ? `${id}-error` : undefined}
         className="mt-1 bg-card text-sm"
         value={value}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
       />
-    </label>
+      {error ? <p id={`${id}-error`} className="mt-1 text-xs text-destructive">{error}</p> : null}
+    </div>
   );
 }
 function EnabledField({
@@ -409,6 +435,7 @@ function WordFields({
       />
       <FieldInput
         label="Language"
+        error={dictionaryLanguageError(item.language)}
         value={item.language ?? ""}
         placeholder="Language code (optional, e.g. en)"
         onChange={(language) => onChange(index, { language: language || null })}
@@ -442,6 +469,7 @@ function CorrectionFields({
       />
       <FieldInput
         label="Language"
+        error={dictionaryLanguageError(item.language)}
         value={item.language ?? ""}
         placeholder="Language code (optional, e.g. en)"
         onChange={(language) => onChange(index, { language: language || null })}
@@ -481,6 +509,7 @@ function SnippetFields({
         </label>
         <FieldInput
           label="Language"
+          error={dictionaryLanguageError(item.language)}
           value={item.language ?? ""}
           placeholder="Language code (optional, e.g. en)"
           onChange={(language) => onChange(index, { language: language || null })}

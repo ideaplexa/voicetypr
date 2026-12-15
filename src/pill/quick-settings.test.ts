@@ -5,14 +5,15 @@ import { quickFixture } from '@/ui-preview/pill-quick';
 import { PickGuard, pickPlacement, quickRows, dotCentre } from '@/pill/quick-settings';
 import { pillHarness } from '@/pill/test-harness';
 import type { PillIndicatorPosition } from '@/types';
+import type { Rect } from '@/pill/shape';
 
 let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; vi.useRealTimers(); vi.restoreAllMocks(); });
 function renderer(mac = true) {
   vi.useFakeTimers(); vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(null);
   const host=document.createElement('div'); document.body.append(host);
-  const start=vi.fn(async()=>true), quickSet=vi.fn(async()=>{}), regions=vi.fn();
-  const island=createIsland(host,{mac, actions:{start,quickSet,stop:async()=>{},cancel:async()=>{},dismiss:async()=>{}},icon:async()=>null,hitRegions:regions,setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window)});
+  const start=vi.fn(async()=>true), quickSet=vi.fn(async()=>{}), regions=vi.fn<(rects: Rect[], actionRects: Rect[]) => void>();
+  const island=createIsland(host,{mac, actions:{toggle:start,quickSet,stop:async()=>{},cancel:async()=>{},dismiss:async()=>{}},icon:async()=>null,hitRegions:regions,setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window)});
   island.settings({pill_indicator_mode:'always'}); island.quickOptions(quickFixture(!mac));
   const get=<T extends HTMLElement=HTMLElement>(selector:string)=>host.querySelector<T>(selector)!;
   const settle=async(ms=800)=>{await vi.advanceTimersByTimeAsync(ms);};
@@ -28,17 +29,18 @@ describe('P5 quick settings',()=>{
     await h.settle(329);expect(h.island.machine.state).toBe('rest');await h.settle(1);expect(h.island.machine.state).toBe('peek');
   });
   it('fast motion resets slow dwell and stationary native events can open',async()=>{
-    const h=renderer();vi.spyOn(h.get('.pill-surface'),'getBoundingClientRect').mockReturnValue(new DOMRect(100,100,12,12));
-    h.island.pointer({inside:true,x:101,y:101});await h.settle(300);
-    h.island.pointer({inside:true,x:111,y:101});await h.settle(10);
-    h.island.pointer({inside:true,x:101,y:101});await h.settle(449);expect(h.island.machine.state).toBe('rest');await h.settle(1);expect(h.island.machine.state).toBe('peek');
+    // The rest dot is anchored bottom-centre at (231, 425), so it spans x 225..237, y 413..425.
+    const h=renderer();
+    h.island.pointer({inside:true,x:226,y:414});await h.settle(300);
+    h.island.pointer({inside:true,x:236,y:414});await h.settle(10);
+    h.island.pointer({inside:true,x:226,y:414});await h.settle(449);expect(h.island.machine.state).toBe('rest');await h.settle(1);expect(h.island.machine.state).toBe('peek');
   });
   it('closes exactly 400ms after leaving and cancels close on reentry',async()=>{
     const h=renderer();await h.peek();h.island.pointer({inside:false});await h.settle(399);expect(h.island.machine.state).toBe('peek');
     h.island.pointer({inside:true});await h.settle(50);expect(h.island.machine.state).toBe('peek');h.island.pointer({inside:false});await h.settle(400);expect(h.island.machine.state).toBe('rest');
   });
   it('empty peek and record click use the same real start action',async()=>{
-    const h=renderer();await h.peek();fireEvent.click(h.get('.record'));await h.settle(0);fireEvent.click(h.get('.peek-row'));expect(h.start).toHaveBeenCalledTimes(2);
+    const h=renderer();await h.peek();fireEvent.click(h.get('.record'));await h.settle(300);fireEvent.click(h.get('.peek-row'));expect(h.start).toHaveBeenCalledTimes(2);
   });
   it.each(['polish','engine','mic','language'] as const)('picks %s through shared IPC after the 250ms guard',async kind=>{
     const h=renderer();await h.peek();fireEvent.click(h.get(kind==='polish'?'.peek-style':`.peek-${kind}`));
@@ -53,6 +55,28 @@ describe('P5 quick settings',()=>{
   it('errors retain the selection, reenable rows and show content-free copy',async()=>{
     const h=renderer();h.quickSet.mockRejectedValueOnce(new Error('secret'));await h.peek();fireEvent.click(h.get('.peek-style'));await h.settle(250);fireEvent.click(h.get('.pick-option'));await h.settle(0);
     expect(h.get('.pick-error').hidden).toBe(false);expect(h.get('.pick-error').textContent).not.toContain('secret');expect(h.get<HTMLButtonElement>('.pick-option').disabled).toBe(false);
+  });
+  it('refreshes settled action regions when picker rows change or scroll',async()=>{
+    const h=renderer();await h.peek();fireEvent.click(h.get('.peek-style'));await h.settle(1000);
+    const surface=h.regions.mock.lastCall![0][0];
+    let y=surface.y+50;
+    const original=HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(function(this:HTMLElement){
+      if(this.matches('.pick-option[data-id="style_Off"]'))return new DOMRect(surface.x+15,y,100,20);
+      if(this.matches('.pick-list,.pill-surface'))return new DOMRect(surface.x,surface.y,surface.width,surface.height);
+      return original.call(this);
+    });
+    h.island.quickOptions(quickFixture());await h.settle(500);
+    const rect=()=>({x:surface.x+15,y,width:100,height:20});
+    expect(h.regions.mock.lastCall![1]).toEqual([rect()]);
+    let reject=(_error:Error)=>{};
+    h.quickSet.mockImplementationOnce(()=>new Promise<void>((_resolve,fail)=>{reject=fail;}));
+    fireEvent.click(h.get('.pick-option[data-id="style_Off"]'));await h.settle(100);
+    expect(h.regions.mock.lastCall![1]).toEqual([]);
+    reject(new Error('Unavailable'));await h.settle(100);
+    expect(h.regions.mock.lastCall![1]).toEqual([rect()]);
+    y+=10;fireEvent.scroll(h.get('.pick-list'));await h.settle(100);
+    expect(h.regions.mock.lastCall![1]).toEqual([rect()]);
   });
   it('shows disabled engine group headers and back returns to peek',async()=>{
     const h=renderer(false);await h.peek();fireEvent.click(h.get('.peek-engine'));expect([...h.host.querySelectorAll<HTMLButtonElement>('.pick-option:disabled')].map(el=>el.textContent)).toEqual(['On this PC✓','Cloud✓','Network✓']);
@@ -77,16 +101,60 @@ describe('P5 quick settings',()=>{
   it.each(['toggle','push_to_talk'])('the next island click stops a pointer take in %s mode',async recording_mode=>{
     const h=pillHarness({recording_mode});cleanup=()=>h.destroy();await h.settle(0);
     h.emit('pill-pointer',{inside:true});await h.settle(120);fireEvent.click(h.get('.pill-rest-dot'));await h.settle(0);
-    h.emit('recording-started');await h.settle(500);fireEvent.click(h.get('.listening-row'));await h.settle(0);
-    expect(h.invoke).toHaveBeenCalledWith('stop_recording');
-    expect(h.invoke.mock.calls.filter(([cmd])=>cmd==='start_recording')).toHaveLength(1);
+    h.emit('recording-state-changed',{state:'recording',generation:7});h.emit('recording-started');await h.settle(500);fireEvent.click(h.get('.listening-row'));await h.settle(0);
+    expect(h.invoke).toHaveBeenCalledWith('stop_recording',{generation:7});
+    expect(h.invoke.mock.calls.filter(([cmd])=>cmd==='toggle_recording')).toHaveLength(1);
+    expect(h.invoke.mock.calls.some(([cmd])=>cmd==='start_recording')).toBe(false);
+  });
+  it('a deliberate second click while the first start is still validating cancels it through the backend toggle',async()=>{
+    const h=pillHarness();cleanup=()=>h.destroy();await h.settle(0);
+    const invoke=h.invoke.getMockImplementation()!;
+    // The backend owns the pending start: the first toggle awaits the license
+    // wait, the second cancels it, which settles the first as not started.
+    let release:(()=>void)|undefined;const routes:string[]=[];
+    h.invoke.mockImplementation(async cmd=>{
+      if(cmd!=='toggle_recording')return invoke(cmd);
+      if(!release){await new Promise<void>(resolve=>{release=resolve;});routes.push('no_change');return 'no_change';}
+      release();routes.push('cancelled_pending_start');return 'cancelled_pending_start';
+    });
+    h.emit('pill-pointer',{inside:true});await h.settle(120);
+    fireEvent.click(h.get('.pill-rest-dot'));await h.settle(100);
+    fireEvent.click(h.get('.pill-rest-dot'));await h.settle(0);
+    expect(h.invoke.mock.calls.filter(([cmd])=>cmd==='toggle_recording')).toHaveLength(1); // double-click debounce
+    await h.settle(200);
+    // No recording-state event arrived: the island is still at rest (backend Idle).
+    expect(['idle','peek']).toContain(h.get('.pill-root').dataset.state);
+    fireEvent.click(h.get('.pill-rest-dot'));await h.settle(0);
+    const toggles=h.invoke.mock.calls.filter(([cmd])=>cmd==='toggle_recording');
+    expect(toggles).toEqual([['toggle_recording',{source:'pointer'}],['toggle_recording',{source:'pointer'}]]);
+    expect(h.invoke.mock.calls.some(([cmd])=>cmd==='start_recording'||cmd==='stop_recording')).toBe(false);
+    expect(routes).toEqual(['cancelled_pending_start','no_change']);
+    const calls=h.invoke.mock.calls as unknown as Array<[string,{properties?:{action?:string}}?]>;
+    const actions=calls.filter(([cmd])=>cmd==='record_observability_event').map(([,args])=>args?.properties?.action);
+    expect(actions).toEqual(['cancel']);
+    expect(h.root.textContent).not.toContain('Recording failed');
+  });
+  it('an older failed click cannot cover a newer click with a failure card',async()=>{
+    const h=pillHarness();cleanup=()=>h.destroy();await h.settle(0);
+    const invoke=h.invoke.getMockImplementation()!;
+    let fail:((error:Error)=>void)|undefined;
+    h.invoke.mockImplementation(async cmd=>{
+      if(cmd!=='toggle_recording')return invoke(cmd);
+      if(!fail)return new Promise((_resolve,reject)=>{fail=reject;});
+      return 'start';
+    });
+    h.emit('pill-pointer',{inside:true});await h.settle(120);
+    fireEvent.click(h.get('.pill-rest-dot'));await h.settle(300);
+    fireEvent.click(h.get('.pill-rest-dot'));await h.settle(0);
+    fail?.(new Error('late'));await h.settle(1500);
+    expect(h.root.textContent).not.toContain('Recording failed');
   });
   it.each(['toggle','push_to_talk'])('pointer start supplies its source and surfaces failures in %s mode',async recording_mode=>{
     const h=pillHarness({recording_mode});cleanup=()=>h.destroy();await h.settle(0);
     const invoke=h.invoke.getMockImplementation()!;
-    h.invoke.mockImplementation(async cmd=>{if(cmd==='start_recording')throw new Error('private provider payload');return invoke(cmd);});
+    h.invoke.mockImplementation(async cmd=>{if(cmd==='toggle_recording')throw new Error('private provider payload');return invoke(cmd);});
     h.emit('pill-pointer',{inside:true});await h.settle(120);fireEvent.click(h.get('.pill-rest-dot'));await h.settle(1500);
-    expect(h.invoke).toHaveBeenCalledWith('start_recording',{source:'pointer'});
+    expect(h.invoke).toHaveBeenCalledWith('toggle_recording',{source:'pointer'});
     expect(h.root.textContent).toContain('Recording failed');expect(h.root.textContent).not.toContain('private provider payload');
   });
   it('same Polish list opens from start without ending recording',async()=>{
@@ -118,8 +186,8 @@ describe('P5 quick settings',()=>{
     expect(h.get('.pill-root').dataset.pillPosition).toBe('top-right');expect(h.get('.pill-root').style.getPropertyValue('--pill-anchor-x')).toBe('451px');
   });
   it('hit target extends only upward and includes every expanded shape',async()=>{
-    const h=renderer();vi.spyOn(h.get('.pill-surface'),'getBoundingClientRect').mockReturnValue(new DOMRect(100,100,12,12));await h.settle();
-    expect(h.regions).toHaveBeenLastCalledWith([{x:96,y:92,width:20,height:20}]);await h.peek();expect(h.regions).toHaveBeenLastCalledWith([{x:100,y:100,width:12,height:12}]);
+    const h=renderer();await h.settle();
+    expect(h.regions).toHaveBeenLastCalledWith([{x:221,y:405,width:20,height:20}],[]);await h.peek();await h.settle(1500);expect(h.regions).toHaveBeenLastCalledWith([{x:42,y:366,width:378,height:70}],[]);
   });
   it('settled peek and rest do not maintain requestAnimationFrame loops',async()=>{
     const h=renderer();const raf=vi.spyOn(window,'requestAnimationFrame');await h.peek();await h.settle(2000);raf.mockClear();await h.settle(500);expect(raf).not.toHaveBeenCalled();h.island.rest();await h.settle(2000);raf.mockClear();await h.settle(500);expect(raf).not.toHaveBeenCalled();

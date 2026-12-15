@@ -2,22 +2,90 @@
 
 ## CI
 
-- `ci.yml`: change classifier → workflow lint → frontend (oxlint, tsc, vitest,
-  build) → `native-ci.yml` (macOS: cargo test, workspace clippy, release build;
-  Windows: clippy, `run-tests.ps1`, CPU build, no-Vulkan-import check). Native
+- `ci.yml`: change classifier and workflow lint run in parallel; frontend
+  (oxlint, tsc, vitest, build) runs after classification; then `native-ci.yml`
+  (macOS: `cargo test --workspace`, workspace clippy, release build; Windows:
+  clippy, `run-tests.ps1` (workspace unit and integration test executables, no
+  doctests), NSIS installer build, no-Vulkan-import check, installer install
+  check). Native
   jobs skip draft PRs; `windows-check.yml` is a faster Windows lane you can
   dispatch on any branch.
+- Runner capacity: GitHub cancels a hosted job it cannot give a runner within
+  about 15 minutes ("not acquired by Runner", no steps). After every run whose
+  native jobs were due, CI's `runner-capacity` job names each failed job in the
+  run summary as runner capacity or a real failure. It does not go by the
+  native job's result: with one native job cancelled unacquired and the other
+  passed, GitHub reports that result as neither failure nor cancelled. Its step
+  never fails the run. If every failure was runner capacity, it
+  dispatches `ci-runner-retry.yml`, which waits for the run to finish and
+  re-runs its failed jobs once. A second miss is left for a person. GitHub
+  dispatches only workflows the default branch has, so `ci-runner-retry.yml`
+  must also exist on `main`; the dispatched run uses the copy on the run's
+  branch.
+- Batch runs and the Rust cache: accepted PRs are proven together by a full
+  CI run dispatched on the one branch `b9/batch`, force-updated for each batch.
+  A run can read only caches saved on its own ref or the default branch, and
+  each native Rust cache is about 2 GB against the repository's 10 GB, so when
+  every PR saved, the caches evicted each other and native jobs started cold.
+  The native jobs now save their Rust cache only on `b9/batch`; each batch
+  restores the previous batch's dependencies. PR runs still build cold. Native
+  job limits are 150 minutes: a cold macOS job takes 52 to 90 minutes and a
+  Windows job 82 to 114.
 
 ## Releasing
 
 - `release.yml` (manual dispatch): `channel` stable|beta, `release_type`
   current|patch|minor|major, `beta_number`, `dry_run`.
-  - Stable commits the version bump and tag to `main`; beta pushes only the tag.
+  - Every dispatch, including `dry_run`, requires one completed successful
+    `ci.yml` run on the exact dispatched commit with successful jobs `changes`,
+    `workflow`, `frontend`, `native / build-macos`, and
+    `native / build-windows`. A workflow success with skipped application or
+    native jobs is not enough. The gate uses the default `GITHUB_TOKEN` with
+    `actions: read` and `contents: read`; there is no override.
+    `native-ci.yml` supplies the two reusable native jobs; `windows-check.yml`
+    is optional and does not replace the full Windows installer lane. CI runs
+    on pushes to main, `hotfix/**` and `release/**` and on pull requests into
+    them; dispatch CI manually for any other branch and wait for all required
+    jobs to succeed before dispatching release.
+    If the commit changes, rerun CI for the new SHA.
+  - Stable pushes the version bump and tag to the dispatched branch (`main` or
+    `hotfix/*`); beta pushes only the tag, leaving the branch unchanged.
   - The release is created as a **draft**; publishing is a separate,
     founder-approved step (`gh release edit <tag> --draft=false`).
-  - The job fails if `main` moves during the build — don't push to `main`
-    while a release runs.
+  - The job fails if the dispatched branch moves during the build — don't push
+    to that branch while a release runs.
   - `CHANGELOG.md` is edited by hand before releasing.
+  - **Updater highlights are not the release body.** `latest.json` → `notes`
+    must contain a short, plain summary (3–5 Markdown bullets), never the full
+    release body, headings, images or a commit list. Full notes live only on
+    the GitHub release page. Example:
+    ```text
+    - More reliable back-to-back dictation.
+    - Clearer update controls and release highlights.
+    - Fixes for microphone recovery.
+    ```
+  - The workflow defaults `notes` to `See the release notes for vX`. Before
+    publishing the draft, the release operator should replace this field in
+    its `latest.json` asset with reviewed highlights and re-upload that asset
+    (preserve version, signatures, URLs and publication date). Do this before
+    publishing so the rolling beta channel copies the same summary.
+    A placeholder, missing notes or an offline request gets a friendly generic
+    overview in What's new, always with a link to the installed release.
+    The tagged manifest download is capped at **64 KiB**, including responses
+    without a trustworthy Content-Length; oversized or malformed responses use
+    that same fallback. Keep the complete JSON asset within this limit.
+  - What's new reads `notes` from the **installed version's tagged**
+    `releases/download/v<version>/latest.json`, never a rolling channel or the
+    GitHub release body. The workflow stages the full generated/existing body
+    in a separate `release-body` artifact for `body_path`; do not reconstruct
+    it from manifest notes. The update confirmation never displays `notes`.
+  - Update confirmation actions are **Update**, **View notes**, and **Cancel**.
+    Cancel defers installation and keeps the update available. Its literal
+    caption is required for macOS Escape: rfd 0.16.0 adds custom NSAlert buttons
+    without key equivalents, and AppKit automatically binds Escape to "Cancel".
+    On Windows, rfd enables TaskDialog cancellation; Escape returns `IDCANCEL`,
+    mapped through tauri-plugin-dialog to the cancel caption, never Update.
+  - Both macOS DMGs are separately notarized, stapled and Gatekeeper-checked before upload, including in dry runs.
 - `update-beta-channel.yml` updates the rolling `beta` prerelease manifest when
   a release is published (the public URL is CDN-cached for a few minutes).
   Updater endpoints (`commands/updater.rs`): stable
@@ -28,6 +96,62 @@
   Microsoft-signed; the direct Windows installer is not Authenticode-signed
   yet (SmartScreen warning).
 
+## Windows runtime (direct installer)
+
+- Windows x64 Parakeet uses the official Microsoft ONNX Runtime 1.28.0 CPU
+  DLL, staged by `scripts/stage-windows-ort.cjs` using the pinned archive/DLL
+  SHA256 values in `src-tauri/models/onnxruntime/provenance.json`. NSIS and MSIX
+  put `onnxruntime.dll` beside the executable with its notices. Loading is lazy
+  and CPU-admitted; no static ORT or DirectML. CI checks native imports and the
+  main executable's linker MAP to enforce that design.
+- Windows builds use `.github/actions/ggml-cpu-baseline`; Windows artifact
+  uploaders must pass `.github/actions/ivy-bridge-smoke` (Intel SDE, no AVX2)
+  first. This CLI admission check is not real-speech or installed-app smoke.
+- No `vc_redist.x64.exe` and no Vulkan runtime installer ship or run.
+  `voicetypr.exe` is built with the static CRT, but whisper-rs OpenMP imports
+  `vcomp140.dll`, so the build stages the Visual C++ runtime DLLs (CRT + OpenMP)
+  from the Visual Studio redist folder:
+  `pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist`
+  (run by `release.yml`, `native-ci.yml` and `scripts/release-windows.ps1`; it
+  fails if `vcomp140.dll` or `vcruntime140.dll` is missing). The folder is
+  gitignored and bundled via `tauri.windows.conf.json`.
+- `src-tauri/windows/installer-hooks.nsh` copies those DLLs beside
+  `voicetypr.exe` after install (app directory precedes System32 in the DLL
+  search order), aborts with a clear message if `vcomp140.dll` or
+  `vcruntime140.dll` is absent, and deletes them on uninstall by iterating the
+  bundled folder.
+- The Vulkan loader (`vulkan-1.dll`) comes from the GPU driver. Without it the
+  app falls back to CPU and says Vulkan is not installed.
+- `scripts/check-windows-install.ps1 -Installer <setup.exe>` runs in
+  `release.yml` (before signing/staging) and `native-ci.yml`: silent install,
+  `dumpbin /dependents` of `voicetypr.exe`, the sidecar and every installed DLL
+  (each import must be a Windows system DLL on the script's allowlist or ship in
+  the install dir; Visual C++ runtime DLLs are never allowlisted), `voicetypr.exe
+  --version` exits 0, silent uninstall leaves none of the runtime DLLs. If it
+  flags a genuine Windows system DLL, add it to the allowlist in the script.
+  The runner has a system redist, so the dependency check is the real proof; a
+  fresh VM without VC++ stays NEEDS-SMOKE (`plans/082`, B.2).
+- The manual `scripts/release-windows.ps1` path runs those installer, Vulkan
+  import, lazy-ORT import/MAP and Ivy Bridge checks before signing or uploading.
+  It requires PowerShell 7 (`pwsh`), `dumpbin`, 7-Zip (`7z`) on PATH, network access for pinned Intel
+  SDE and the speech sample, and a Windows x64 build with its linker MAP.
+  `-SkipBuild` still runs the checks and requires the staged installer to match
+  the current build output; the installed executable must match the checked
+  executable. A failed check or asset upload stops the script with an error;
+  earlier successful uploads are not rolled back.
+- `sidecar/parakeet-swift/build.sh` fails if the sidecar cannot answer its
+  protocol check. Vitest excludes the ignored `agent/` tooling tree.
+- `windows-check.yml` only stubs the resources (`vcredist/placeholder.dll`,
+  `voicetypr.pdb`, a sidecar) so clippy and tests compile; it builds no installer.
+
+macOS native builds apply the CPU-only whisper.cpp VAD patch and the hidden
+Whisper `eager_final` window feed (`src-tauri/cmake/whisper-eager-v1.*`, which
+includes the VAD patch) through `.cargo/config.toml`. Preserve
+`--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1` when
+appending Rust linker flags and keep the cache epoch (`v0-rust-whisper-eager-v1`)
+separate from pre-patch artifacts; the native link sentinels reject stale
+archives. No ORT ships on Mac.
+
 ## Discipline
 
 - Claim non-trivial work in `plans/README.md`; plans are `NNN-slug.md` (letter
@@ -35,3 +159,6 @@
   go in `plans/SMOKE.md`; `NEEDS-SMOKE` means code-frozen and unverified.
 - Any code change after a beta is published needs a new `X.Y.Z-beta.N+1`.
   Stable promotes the tested final beta without unrelated changes.
+- Every release must be significant (founder rule): batch finished work into
+  one beta instead of shipping one small fix at a time, since each release
+  goes through the full build, check and publish steps.

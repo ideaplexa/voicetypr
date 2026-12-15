@@ -4,21 +4,24 @@ use active_win_pos_rs::get_active_window;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
-use crate::ai::error::{user_facing_message, AiProviderError};
+use crate::ai::error::{persisted_message, AiProviderError};
+use crate::ai::language_intent::{present_language, TranslationIntent};
 use crate::ai::prompts::EnhancementPreset;
 use crate::commands::settings::{
     normalize_final_text_language, normalize_transcription_task,
     FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
 };
-use crate::transcription::TranscriptionResult;
-use crate::whisper::languages::validate_language;
+use crate::recording::take::TakeId;
+use crate::transcription::{TranscriptionResult, TranscriptionTask};
+use crate::whisper::languages::is_language_supported;
 
 use super::{
-    apply_final_restoration_guard, apply_library_rules, category_label, category_prompt_hint,
-    classify, compile_context_for_target, load_writing_settings, sanitize_transcript,
+    apply_final_restoration_guard, apply_library_rules, apply_spoken_punctuation, category_label,
+    category_prompt_hint, classify, compile_context_for_target, format_for_transcription,
+    load_writing_settings, protected_terms, sanitize_transcript, should_run_format_stage,
     AiExecutionMetadata, AppCategory, AppFormattingRule, AppliedWritingOperation, ContextHint,
-    ProviderContextTarget, WritingError, WritingOperationKind, WritingProfile, WritingResult,
-    WritingSettings, WritingStageTimings, WritingWarning,
+    FormatStageSettings, ProviderContextTarget, WritingError, WritingOperationKind, WritingProfile,
+    WritingResult, WritingSettings, WritingStageTimings, WritingWarning,
 };
 
 fn enabled_app_rules(settings: &WritingSettings) -> impl Iterator<Item = &AppFormattingRule> {
@@ -32,6 +35,8 @@ fn enabled_app_rules(settings: &WritingSettings) -> impl Iterator<Item = &AppFor
 pub struct PipelineAiState {
     pub stored_ai_enabled: bool,
     pub has_model_and_key: bool,
+    /// Voicetypr's built-in Polish is on and eligible (see `ai::builtin`).
+    pub builtin_polish: bool,
 }
 
 impl PipelineAiState {
@@ -40,6 +45,7 @@ impl PipelineAiState {
         Self {
             stored_ai_enabled: ai_enabled,
             has_model_and_key: true,
+            builtin_polish: false,
         }
     }
 }
@@ -48,6 +54,8 @@ pub struct EffectiveConfig {
     pub preset: EnhancementPreset,
     pub final_text_language: String,
     pub ai_effective: bool,
+    /// Polish runs through Voicetypr's built-in provider, not the user's own.
+    pub builtin_polish: bool,
     pub category_hint: Option<AppCategory>,
 }
 
@@ -154,7 +162,9 @@ pub fn resolve_pipeline_config(
     active_app: Option<&ContextHint>,
     ai_state: PipelineAiState,
 ) -> EffectiveConfig {
-    let ai_effective = ai_state.stored_ai_enabled && ai_state.has_model_and_key;
+    let own_provider_effective = ai_state.stored_ai_enabled && ai_state.has_model_and_key;
+    let builtin_polish = ai_state.builtin_polish && !own_provider_effective;
+    let ai_effective = own_provider_effective || builtin_polish;
     let matched_rule = matching_app_formatting_preset(settings, active_app);
     // Explicit per-app rule wins: suppress the auto category nudge based on
     // the raw rule match, not the AI-filtered preset, so a matching rule still
@@ -171,7 +181,8 @@ pub fn resolve_pipeline_config(
         preset = EnhancementPreset::PersonalDictation;
     }
 
-    let final_text_language = if preset == EnhancementPreset::PersonalDictation {
+    // Built-in Polish cleans up; it never translates.
+    let final_text_language = if preset == EnhancementPreset::PersonalDictation || builtin_polish {
         FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string()
     } else {
         final_text_language.into()
@@ -180,8 +191,15 @@ pub fn resolve_pipeline_config(
         preset,
         final_text_language,
         ai_effective,
+        builtin_polish,
         category_hint,
     }
+}
+
+/// Whether Polish (the user's AI switch or built-in Polish) would run on the next transcript.
+pub(crate) fn polish_enabled(app: &AppHandle) -> Result<bool, String> {
+    let state = read_pipeline_config_inputs(app)?.ai_state;
+    Ok(state.stored_ai_enabled || state.builtin_polish)
 }
 
 fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, String> {
@@ -190,10 +208,12 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
         .get("ai_enabled")
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
+    let has_model_and_key = crate::commands::ai::has_ai_model_and_key(app)?;
+    let builtin_polish = crate::ai::builtin::active(app, has_model_and_key);
     let stored_options = store.get("enhancement_options");
     let options = crate::ai::prompts::enhancement_options_for_ai_enabled(
         stored_options.as_ref(),
-        ai_enabled,
+        ai_enabled || builtin_polish,
     )?;
     let global_preset = options.preset;
     let legacy_translate_to_english = store
@@ -214,7 +234,8 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
         normalize_final_text_language(stored_final_text_language.as_deref(), &transcription_task);
     let ai_state = PipelineAiState {
         stored_ai_enabled: ai_enabled,
-        has_model_and_key: crate::commands::ai::has_ai_model_and_key(app)?,
+        has_model_and_key,
+        builtin_polish,
     };
 
     Ok(PipelineConfigInputs {
@@ -224,30 +245,112 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
     })
 }
 
-pub fn effective_pipeline_config(app: &AppHandle) -> Result<EffectiveConfig, String> {
-    let settings = load_writing_settings(app)?;
-    let inputs = read_pipeline_config_inputs(app)?;
-    let active_app = capture_active_app_context();
+/// Which app a take is for: the app pinned on its queue record at start, read
+/// without consuming it. A take whose pin never landed (the lookup was busy or
+/// failed, or Secure Input was on) is for the app in front, where its text
+/// lands, except while focus is away at an older take's field (a return,
+/// MOI-1486): the app in front is then that take's, so this one has none.
+/// Its stop decision, Polishing state, writing style, Polish and Enter
+/// all ask here, so they cannot disagree; Enter passes no app in front, so it
+/// only ever submits in the app the take started in.
+pub(crate) fn take_app(
+    take: TakeId,
+    in_front: impl FnOnce() -> Option<ContextHint>,
+) -> Option<ContextHint> {
+    crate::recording::queue::hint(take.generation())
+        .or_else(|| crate::insertion::return_to_field::unless_returning(in_front).flatten())
+}
 
-    Ok(resolve_pipeline_config(
-        &settings,
+/// The app a job belongs to: a take's [`take_app`]. A file, CLI or History job
+/// has none and never asks what is in front.
+fn job_app(
+    take: Option<TakeId>,
+    in_front: impl FnOnce() -> Option<ContextHint>,
+) -> Option<ContextHint> {
+    take.and_then(|take| take_app(take, in_front))
+}
+
+/// A job's app and the writing config it shapes.
+fn app_and_config(
+    take: Option<TakeId>,
+    in_front: impl FnOnce() -> Option<ContextHint>,
+    settings: &WritingSettings,
+    inputs: PipelineConfigInputs,
+) -> (Option<ContextHint>, EffectiveConfig) {
+    let app = job_app(take, in_front);
+    let config = resolve_pipeline_config(
+        settings,
         inputs.global_preset,
         inputs.final_text_language,
-        active_app.as_ref(),
+        app.as_ref(),
         inputs.ai_state,
+    );
+    (app, config)
+}
+
+fn config_for_job(
+    take: Option<TakeId>,
+    in_front: impl FnOnce() -> Option<ContextHint>,
+    settings: &WritingSettings,
+    inputs: PipelineConfigInputs,
+) -> EffectiveConfig {
+    app_and_config(take, in_front, settings, inputs).1
+}
+
+/// The writing config for a take (shaped by its start app) or a file job (no app).
+pub fn job_pipeline_config(
+    app: &AppHandle,
+    take: Option<TakeId>,
+) -> Result<EffectiveConfig, String> {
+    let settings = load_writing_settings(app)?;
+    let inputs = read_pipeline_config_inputs(app)?;
+    Ok(config_for_job(
+        take,
+        capture_active_app_context,
+        &settings,
+        inputs,
     ))
 }
 
-/// Resolves whether the effective writing mode is Personal Dictation for the current
-/// foreground app, using the same preset resolution as `process_transcription`.
-pub fn effective_personal_dictation_mode(app: &AppHandle) -> Result<bool, String> {
-    Ok(effective_pipeline_config(app)?.preset == EnhancementPreset::PersonalDictation)
+impl EffectiveConfig {
+    /// Personal Dictation keeps the speaker's words, so it never asks the engine to translate.
+    pub fn personal_dictation(&self) -> bool {
+        self.preset == EnhancementPreset::PersonalDictation
+    }
+
+    /// Whether Polish will run, which the pill shows as "enhancing".
+    pub fn polishes(&self) -> bool {
+        self.preset.requires_ai_formatting() && self.ai_effective
+    }
+}
+
+/// Supported base code, optionally followed by an ISO region (two letters or three digits).
+pub(super) fn supported_language_base(value: &str) -> Option<String> {
+    let lowercase = value.trim().to_ascii_lowercase();
+    let mut parts = lowercase.split(['-', '_']);
+    let base = parts.next()?;
+    if !is_language_supported(base) {
+        return None;
+    }
+    if let Some(region) = parts.next() {
+        let valid_region = (region.len() == 2
+            && region.bytes().all(|byte| byte.is_ascii_alphabetic()))
+            || (region.len() == 3 && region.bytes().all(|byte| byte.is_ascii_digit()));
+        if !valid_region || parts.next().is_some() {
+            return None;
+        }
+    }
+    Some(base.to_string())
 }
 
 pub(crate) fn normalize_language_scope(value: Option<&str>) -> Option<String> {
     value.and_then(|value| {
         let trimmed = value.trim();
-        (!trimmed.is_empty()).then(|| validate_language(Some(trimmed)).to_string())
+        if trimmed.is_empty() {
+            return None;
+        }
+        // Preserve legacy invalid scopes instead of reinterpreting them.
+        Some(supported_language_base(trimmed).unwrap_or_else(|| value.to_string()))
     })
 }
 
@@ -255,19 +358,22 @@ fn resolve_output_language(
     profile: &WritingProfile,
     transcription: &TranscriptionResult,
 ) -> String {
-    if profile.final_text_language == FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT {
-        transcription
-            .transcript_language
-            .clone()
-            .or_else(|| {
-                transcription
-                    .task
-                    .fallback_transcript_language(transcription.spoken_language.as_deref())
-            })
-            .unwrap_or_else(|| "en".to_string())
-    } else {
-        profile.final_text_language.clone()
-    }
+    present_language(Some(&profile.final_text_language))
+        .map(str::to_string)
+        .or_else(|| effective_transcript_language(transcription))
+        .unwrap_or_else(|| FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string())
+}
+
+pub(crate) fn effective_transcript_language(transcription: &TranscriptionResult) -> Option<String> {
+    present_language(transcription.transcript_language.as_deref())
+        .map(str::to_string)
+        .or_else(|| {
+            transcription
+                .task
+                .fallback_transcript_language(present_language(
+                    transcription.spoken_language.as_deref(),
+                ))
+        })
 }
 
 pub(crate) fn language_scope_matches(
@@ -275,7 +381,12 @@ pub(crate) fn language_scope_matches(
     transcript_language: Option<&str>,
 ) -> bool {
     match scope {
-        Some(scope) => transcript_language == Some(scope),
+        Some(scope) => supported_language_base(scope).is_some_and(|base| {
+            transcript_language
+                .and_then(supported_language_base)
+                .as_deref()
+                == Some(base.as_str())
+        }),
         None => true,
     }
 }
@@ -284,8 +395,11 @@ pub(crate) fn language_scope_matches(
 /// local history metadata and may drive explicit App Rules; AI availability only
 /// controls whether the derived coarse category is added to a Polish prompt.
 pub fn capture_active_app_context() -> Option<ContextHint> {
+    if keytrigger::backend::secure_input_enabled() {
+        return None;
+    }
     let window = get_active_window().ok()?;
-    if window.app_name.trim().is_empty() {
+    if window.app_name.trim().is_empty() || keytrigger::backend::secure_input_enabled() {
         return None;
     }
 
@@ -318,7 +432,7 @@ fn record_output_language_transform_fallback(
     // it, remote STT, pre-detection models), fall back to the "same as
     // transcript" sentinel rather than falsely reporting a target language the
     // transform never produced.
-    *output_language = match transcript_language {
+    *output_language = match present_language(transcript_language) {
         Some(language) => language.to_string(),
         None => FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
     };
@@ -341,9 +455,11 @@ struct SmartFormattingRequest<'a> {
     text: &'a str,
     transcript_language: Option<String>,
     output_language: &'a mut String,
+    translation_target: Option<&'a str>,
     config: &'a EffectiveConfig,
     settings: &'a WritingSettings,
     needs_output_language_transform: bool,
+    local_polish: bool,
     applied_operations: &'a mut Vec<AppliedWritingOperation>,
     warnings: &'a mut Vec<WritingWarning>,
 }
@@ -357,6 +473,63 @@ struct SmartFormattingOutcome {
 }
 
 async fn run_smart_formatting(
+    request: SmartFormattingRequest<'_>,
+) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
+    crate::local_polish::labs::dispatch(
+        request.local_polish,
+        request,
+        run_local_polish,
+        run_configured_polish,
+    )
+    .await
+}
+
+async fn run_local_polish(
+    request: SmartFormattingRequest<'_>,
+) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
+    use crate::local_polish::labs;
+    let cancel = crate::commands::ai_lifecycle::polish_cancellation();
+    let attempt = if let Some(labs) = request.app.try_state::<labs::Labs>() {
+        labs.attempt(&request.app, request.text, &cancel).await
+    } else {
+        labs::complete_once(request.text, &cancel, |_, _| async {
+            Err(labs::Reason::Corrupt)
+        })
+        .await
+    };
+    let provider_id = "local-polish".to_string();
+    let model_id = "lfm25-350m-r3-q8".to_string();
+    let added_ms = attempt.added_ms;
+    let enhanced = attempt
+        .report(|counter| log::info!("{counter}"))
+        .map_err(|reason| crate::commands::ai::AiPolishAttemptError {
+            error: match reason {
+                labs::Reason::Guard(reason) => AiProviderError::OutputGuard(reason),
+                labs::Reason::Timeout | labs::Reason::Warming => AiProviderError::Timeout,
+                labs::Reason::Denied => AiProviderError::Canceled,
+                labs::Reason::Unsupported => AiProviderError::UnsupportedProvider,
+                _ => AiProviderError::BadResponse,
+            },
+            provider_id: provider_id.clone(),
+            model_id: model_id.clone(),
+        })?;
+    if enhanced != request.text {
+        request.applied_operations.push(AppliedWritingOperation {
+            kind: WritingOperationKind::AiCleanup,
+            detail: String::new(),
+        });
+    }
+    Ok((
+        enhanced,
+        added_ms,
+        AiExecutionMetadata {
+            provider_id,
+            model_id,
+        },
+    ))
+}
+
+async fn run_configured_polish(
     request: SmartFormattingRequest<'_>,
 ) -> Result<(String, u64, AiExecutionMetadata), crate::commands::ai::AiPolishAttemptError> {
     let options = crate::ai::EnhancementOptions {
@@ -377,25 +550,57 @@ async fn run_smart_formatting(
             )
         })
     });
-    match crate::commands::ai::polish_text_typed(
-        &request.app,
-        request.text,
-        &options,
-        Some(request.output_language.as_str()),
-        request.transcript_language.as_deref(),
-        ai_context.as_deref(),
-        app_category_hint.as_deref(),
-        request.needs_output_language_transform,
-        request.generation,
-    )
-    .await
+    // The built-in model would have to guess where a long unpunctuated
+    // stretch splits into sentences, and the guard rejects every end it adds
+    // there; the speaker's words stay without spending the call.
+    if request.config.builtin_polish
+        && !request.needs_output_language_transform
+        && crate::ai::output_guard::long_unpunctuated(request.text)
     {
+        let reason = crate::ai::output_guard::OutputGuardReason::LongUnpunctuated;
+        crate::observability::update(
+            request.generation,
+            "polish_guard_reason",
+            serde_json::json!(reason.code()),
+        );
+        return Err(crate::commands::ai::AiPolishAttemptError {
+            error: AiProviderError::OutputGuard(reason),
+            provider_id: String::new(),
+            model_id: String::new(),
+        });
+    }
+    let result = if request.config.builtin_polish {
+        crate::ai::builtin::polish(
+            &request.app,
+            request.text,
+            request.config.preset,
+            request.transcript_language.as_deref(),
+            request.settings.spoken_punctuation,
+        )
+        .await
+    } else {
+        crate::commands::ai::polish_text_typed(
+            &request.app,
+            request.text,
+            &options,
+            request.translation_target,
+            request.transcript_language.as_deref(),
+            ai_context.as_deref(),
+            app_category_hint.as_deref(),
+            request.needs_output_language_transform,
+            request.settings.spoken_punctuation,
+            request.generation,
+        )
+        .await
+    };
+    match result {
         Ok(result) => {
             let crate::ai::contract::AiPolishResult {
                 output_text: enhanced,
                 provider_id,
                 model_id,
                 duration_ms,
+                ..
             } = result;
             if enhanced.trim().is_empty() {
                 return Err(crate::commands::ai::AiPolishAttemptError {
@@ -467,14 +672,14 @@ fn resolve_smart_formatting_outcome(
         }),
         Err(error) if needs_output_language_transform => Err(WritingError::TranslationFailed {
             target_language: output_language.to_string(),
-            detail: user_facing_message(&error.error).to_string(),
+            detail: persisted_message(&error.error).into_owned(),
         }),
         Err(error) => {
             warnings.push(WritingWarning {
                 code: "ai_formatting_failed".to_string(),
                 message: format!(
                     "AI formatting failed ({}); used deterministic text instead",
-                    user_facing_message(&error.error)
+                    persisted_message(&error.error)
                 ),
             });
             let execution = (!error.provider_id.is_empty()).then_some(AiExecutionMetadata {
@@ -492,41 +697,86 @@ fn resolve_smart_formatting_outcome(
     }
 }
 
+/// A built-in Polish failure pastes the fallback text without a notice: no
+/// error reaches the pill or the window, and no warning is kept in History.
+/// A guard rejection is not a failure of the service: the user is told why
+/// their words were kept, as with their own provider.
+fn reported_polish_error(
+    error: Option<AiProviderError>,
+    builtin_polish: bool,
+    warnings: &mut Vec<WritingWarning>,
+) -> Option<AiProviderError> {
+    if !builtin_polish {
+        return error;
+    }
+    warnings.retain(|warning| warning.code != "ai_formatting_failed");
+    error.filter(|error| matches!(error, AiProviderError::OutputGuard(_)))
+}
+
 pub async fn process_transcription(
     app: AppHandle,
     transcription: TranscriptionResult,
 ) -> Result<WritingResult, WritingError> {
-    process_transcription_at(app, transcription, 0).await
+    process_transcription_with_options(app, transcription, 0, None, false, false).await
 }
 
 pub async fn process_transcription_at(
     app: AppHandle,
     transcription: TranscriptionResult,
     generation: u64,
+    desktop_dictation: bool,
+) -> Result<WritingResult, WritingError> {
+    let take = (generation != 0).then(|| TakeId::new(generation));
+    process_transcription_with_options(
+        app,
+        transcription,
+        generation,
+        take,
+        false,
+        desktop_dictation,
+    )
+    .await
+}
+
+/// A file job. Only a kept retry is a take; any other upload never reads a
+/// take's pinned app.
+pub(crate) async fn process_upload_transcription_at(
+    app: AppHandle,
+    transcription: TranscriptionResult,
+    generation: u64,
+    take: Option<TakeId>,
+) -> Result<WritingResult, WritingError> {
+    process_transcription_with_options(app, transcription, generation, take, false, false).await
+}
+
+pub(crate) async fn process_diarized_transcription_at(
+    app: AppHandle,
+    transcription: TranscriptionResult,
+    generation: u64,
+    take: Option<TakeId>,
+) -> Result<WritingResult, WritingError> {
+    process_transcription_with_options(app, transcription, generation, take, true, false).await
+}
+
+async fn process_transcription_with_options(
+    app: AppHandle,
+    transcription: TranscriptionResult,
+    generation: u64,
+    take: Option<TakeId>,
+    preserve_speakers: bool,
+    desktop_dictation: bool,
 ) -> Result<WritingResult, WritingError> {
     let settings = load_writing_settings(&app).map_err(WritingError::Config)?;
     let inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
-    let ai_enabled = inputs.ai_state.stored_ai_enabled;
-    let mut active_app = app
-        .try_state::<crate::state::AppState>()
-        .and_then(|state| state.take_recording_app_context())
-        .or_else(capture_active_app_context);
-    let pipeline_config = resolve_pipeline_config(
-        &settings,
-        inputs.global_preset,
-        inputs.final_text_language,
-        active_app.as_ref(),
-        inputs.ai_state,
-    );
+    let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
+    let task_translates = transcription.task == TranscriptionTask::TranslateToEnglish;
+    let (mut active_app, pipeline_config) =
+        app_and_config(take, capture_active_app_context, &settings, inputs);
     // Stamp resolved category for transparency (history badge).
     if let Some(hint) = &mut active_app {
         hint.category = pipeline_config.category_hint;
     }
-    let transcript_language = transcription.transcript_language.clone().or_else(|| {
-        transcription
-            .task
-            .fallback_transcript_language(transcription.spoken_language.as_deref())
-    });
+    let transcript_language = effective_transcript_language(&transcription);
     let output_profile = WritingProfile {
         mode: pipeline_config.preset,
         final_text_language: pipeline_config.final_text_language.clone(),
@@ -535,15 +785,30 @@ pub async fn process_transcription_at(
     let mut applied_operations = Vec::new();
     let mut warnings = Vec::new();
     let deterministic_start = Instant::now();
-    let cleaned_text = sanitize_transcript(&transcription.raw_text);
+    let cleaned_text = sanitize_transcript(
+        &transcription.raw_text,
+        transcription.whisper_style_hint_sent,
+    );
     if cleaned_text.as_ref() != transcription.raw_text {
         applied_operations.push(AppliedWritingOperation {
             kind: WritingOperationKind::TranscriptCleanup,
             detail: "Applied transcript cleanup".to_string(),
         });
     }
+    let spoken_punctuation_text = settings
+        .spoken_punctuation
+        .then(|| apply_spoken_punctuation(cleaned_text.as_ref(), transcript_language.as_deref()))
+        .flatten();
+    if spoken_punctuation_text.is_some() {
+        applied_operations.push(AppliedWritingOperation {
+            kind: WritingOperationKind::VoiceCommand,
+            detail: "Applied spoken punctuation".to_string(),
+        });
+    }
     let library_result = apply_library_rules(
-        cleaned_text.as_ref(),
+        spoken_punctuation_text
+            .as_deref()
+            .unwrap_or(cleaned_text.as_ref()),
         &settings,
         transcript_language.as_deref(),
         &mut applied_operations,
@@ -565,12 +830,24 @@ pub async fn process_transcription_at(
     // OutputLanguageRequiresAi guard or an AI run). In "same as transcript" mode
     // the user has not requested a language change, so an unknown source language
     // is left untouched (pass-through) rather than forcing a spurious error.
-    let needs_output_language_transform = match transcript_language.as_deref() {
-        Some(language) => language != output_language,
-        None => pipeline_config.final_text_language != FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
-    };
+    let translation_intent = TranslationIntent::resolve(
+        transcript_language.as_deref(),
+        Some(&pipeline_config.final_text_language),
+    );
+    let needs_output_language_transform = translation_intent.target().is_some();
+    if preserve_speakers && needs_output_language_transform {
+        record_output_language_transform_fallback(
+            &mut warnings,
+            &mut output_language,
+            transcript_language.as_deref(),
+            "diarized_translation_skipped",
+            "Speaker labels preserved; output language was not transformed".to_string(),
+        );
+    }
+    let needs_output_language_transform = needs_output_language_transform && !preserve_speakers;
 
-    let can_run_ai_formatting = pipeline_config.ai_effective
+    let can_run_ai_formatting = !preserve_speakers
+        && pipeline_config.ai_effective
         && pipeline_config.preset != EnhancementPreset::PersonalDictation;
 
     if needs_output_language_transform && !can_run_ai_formatting && !library_result.literal_locked {
@@ -591,6 +868,7 @@ pub async fn process_transcription_at(
     }
 
     if pipeline_config.preset.requires_ai_formatting()
+        && !preserve_speakers
         && !pipeline_config.ai_effective
         && !library_result.literal_locked
     {
@@ -614,8 +892,23 @@ pub async fn process_transcription_at(
     }
 
     let should_run_ai = can_run_ai_formatting && !library_result.literal_locked;
+    let local_polish = should_run_ai
+        && crate::local_polish::labs::local_selected(crate::local_polish::labs::Selection {
+            flag: crate::local_polish::labs::flag_on(&app),
+            beta: crate::release_channel::IS_PRERELEASE_BUILD,
+            desktop: desktop_dictation
+                && take.is_some()
+                && transcription.source
+                    == crate::transcription::TranscriptionSource::DesktopRecording,
+            byok: ai_enabled && !pipeline_config.builtin_polish,
+            builtin: pipeline_config.builtin_polish,
+            preset: pipeline_config.preset,
+            translate: task_translates || needs_output_language_transform,
+            keep_words: crate::ai::keep_words::read(&app),
+        });
 
     let mut ai_error = None;
+    let mut ai_polish_failed = false;
     let mut ai_polish_ms = None;
     let mut ai_execution = None;
     let mut final_text = if library_result.literal_locked {
@@ -637,9 +930,11 @@ pub async fn process_transcription_at(
             text: &library_result.text,
             transcript_language: transcript_language.clone(),
             output_language: &mut output_language,
+            translation_target: translation_intent.target(),
             config: &pipeline_config,
             settings: &settings,
             needs_output_language_transform,
+            local_polish,
             applied_operations: &mut applied_operations,
             warnings: &mut warnings,
         })
@@ -669,7 +964,12 @@ pub async fn process_transcription_at(
             }
         };
         let ai_failed = outcome.error.is_some();
-        ai_error = outcome.error;
+        ai_polish_failed = ai_failed;
+        ai_error = reported_polish_error(
+            outcome.error,
+            pipeline_config.builtin_polish && !local_polish,
+            &mut warnings,
+        );
         ai_polish_ms = outcome.duration_ms.or(Some(attempted_ai_polish_ms));
         ai_execution = outcome.execution;
         if let Some(duration_ms) = ai_polish_ms {
@@ -681,7 +981,38 @@ pub async fn process_transcription_at(
         }
         outcome.text
     } else {
-        library_result.text.clone()
+        // Polish is not rewriting this take: the shared local formatting stage
+        // is the only thing between the engine text and the paste.
+        debug_assert!(should_run_format_stage(
+            library_result.literal_locked,
+            should_run_ai
+        ));
+        let format_started = Instant::now();
+        let formatted = format_for_transcription(
+            &library_result.text,
+            &transcription,
+            transcript_language.as_deref(),
+            FormatStageSettings {
+                paragraphs: crate::commands::settings::read_transcript_paragraphs(&app),
+                remove_fillers: crate::commands::settings::read_transcript_remove_fillers(&app),
+            },
+            &protected_terms(&settings, transcript_language.as_deref()),
+        );
+        log::info!(
+            "transcription_stage_timing stage=format duration_ms={} changed={}",
+            format_started.elapsed().as_millis(),
+            formatted.is_some()
+        );
+        match formatted {
+            Some(text) => {
+                applied_operations.push(AppliedWritingOperation {
+                    kind: WritingOperationKind::FormatTranscript,
+                    detail: "Formatted transcript".to_string(),
+                });
+                text
+            }
+            None => library_result.text.clone(),
+        }
     };
 
     let (guarded_text, guard_operations) = apply_final_restoration_guard(
@@ -692,14 +1023,14 @@ pub async fn process_transcription_at(
     );
     final_text = guarded_text;
     applied_operations.extend(guard_operations);
-    let ai_applied = should_run_ai && ai_error.is_none() && final_text != library_result.text;
+    let ai_applied = should_run_ai && !ai_polish_failed && final_text != library_result.text;
     let ai_outcome = classify_ai_formatting_outcome(
         ai_enabled,
         pipeline_config.preset,
         library_result.literal_locked,
         ai_applied,
         needs_output_language_transform,
-        ai_error.is_some(),
+        ai_polish_failed,
     );
     log_ai_formatting_decision(
         ai_enabled,
@@ -734,6 +1065,115 @@ mod tests {
     use crate::ai::prompts::EnhancementPreset;
     use crate::transcription::{TranscriptionJob, TranscriptionSource, TranscriptionTask};
 
+    #[test]
+    fn translation_fixtures_reach_the_production_prompt_without_invented_language() {
+        for case in crate::ai::translation_fixtures::fixtures() {
+            let mut transcription = make_result(
+                case.input,
+                case.language,
+                case.language,
+                TranscriptionTask::Transcribe,
+            );
+            transcription.engine = case.engine.into();
+            let profile = WritingProfile {
+                mode: EnhancementPreset::CleanDictation,
+                final_text_language: case
+                    .target
+                    .unwrap_or(FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT)
+                    .into(),
+            };
+            let source = effective_transcript_language(&transcription);
+            let intent =
+                TranslationIntent::resolve(source.as_deref(), Some(&profile.final_text_language));
+            assert_eq!(
+                intent, case.expected,
+                "{} {} {}",
+                case.id, case.engine, case.flags
+            );
+            let output_language = resolve_output_language(&profile, &transcription);
+            if source.is_none() && present_language(case.target).is_none() {
+                assert_eq!(
+                    output_language, FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
+                    "{}",
+                    case.id
+                );
+            }
+            let prompt = crate::ai::polish::assemble_prompt(
+                &crate::ai::EnhancementOptions {
+                    preset: profile.mode,
+                },
+                intent.target(),
+                source.as_deref(),
+                None,
+                None,
+                false,
+            );
+            assert_eq!(
+                prompt.contains("translate it into"),
+                intent.target().is_some(),
+                "{}",
+                case.id
+            );
+            if source.is_none() && intent == TranslationIntent::Preserve {
+                assert!(!prompt.contains("English"), "{}", case.id);
+            }
+        }
+        for language in ["", " \t "] {
+            let transcription = make_result(
+                "Bonjour.",
+                Some("fr-CA"),
+                Some(language),
+                TranscriptionTask::Transcribe,
+            );
+            assert_eq!(
+                effective_transcript_language(&transcription).as_deref(),
+                Some("fr-CA")
+            );
+            let mut output_language = "fr".to_string();
+            record_output_language_transform_fallback(
+                &mut Vec::new(),
+                &mut output_language,
+                Some(language),
+                "fixture",
+                "fixture".into(),
+            );
+            assert_eq!(output_language, FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT);
+        }
+    }
+
+    #[test]
+    fn dictionary_scopes_match_regional_transcripts_by_base() {
+        for language in ["de", "de-AT", "de-CH", "de_DE", " DE-at "] {
+            assert_eq!(
+                normalize_language_scope(Some(language)).as_deref(),
+                Some("de")
+            );
+            assert!(language_scope_matches(Some("de"), Some(language)));
+            assert!(language_scope_matches(Some("de-AT"), Some(language)));
+            assert!(!language_scope_matches(Some("en"), Some(language)));
+        }
+        assert!(language_scope_matches(Some("en"), Some("en-GB")));
+        assert!(language_scope_matches(Some("es"), Some("es-419")));
+        assert!(language_scope_matches(None, None));
+        assert!(!language_scope_matches(Some("de"), None));
+        assert!(!language_scope_matches(Some("invalid"), Some("invalid")));
+        for value in [
+            "d",
+            "auto",
+            "de-",
+            "de-AT-extra",
+            "de_AT_extra",
+            "de-A",
+            "de-1234",
+            "de-äö",
+            "en-1A",
+            "zz-US",
+            "zh-Hant",
+        ] {
+            assert!(supported_language_base(value).is_none(), "{value}");
+        }
+    }
+
     fn make_result(
         raw_text: &str,
         spoken_language: Option<&str>,
@@ -756,6 +1196,147 @@ mod tests {
             provider_id: "openai".to_string(),
             model_id: "gpt-6-luna".to_string(),
         }
+    }
+
+    // AppHandle here uses the native Wry runtime, so a MockRuntime handle cannot
+    // call process_transcription. Exercise its real deterministic stages in order.
+    fn deterministic_output(transcription: &TranscriptionResult) -> String {
+        let settings = WritingSettings::default();
+        let cleaned = sanitize_transcript(
+            &transcription.raw_text,
+            transcription.whisper_style_hint_sent,
+        );
+        let library = apply_library_rules(
+            &cleaned,
+            &settings,
+            transcription.transcript_language.as_deref(),
+            &mut Vec::new(),
+        );
+        let formatted = format_for_transcription(
+            &library.text,
+            transcription,
+            transcription.transcript_language.as_deref(),
+            FormatStageSettings {
+                paragraphs: true,
+                remove_fillers: true,
+            },
+            &protected_terms(&settings, transcription.transcript_language.as_deref()),
+        );
+        let text = formatted.unwrap_or(library.text);
+        apply_final_restoration_guard(&text, &library.provenance, library.literal_locked, false).0
+    }
+
+    fn english_result(text: &str) -> TranscriptionResult {
+        make_result(text, Some("en"), Some("en"), TranscriptionTask::Transcribe)
+    }
+
+    #[test]
+    fn beta5_residual_grammatical_in_doubles_survive_pipeline_stages() {
+        for input in [
+            "Come in in the morning.",
+            "Log in in settings.",
+            "Plug it in in the kitchen.",
+        ] {
+            assert_eq!(deterministic_output(&english_result(input)), input);
+        }
+    }
+
+    #[test]
+    fn beta5_residual_cutoffs_require_prose_restart_boundaries() {
+        for (input, expected) in [
+            ("Compare A- A+ grades.", "Compare A- A+ grades."),
+            (
+                "Keep a- /abc and b- b_ tokens.",
+                "Keep a- /abc and b- b_ tokens.",
+            ),
+            ("I- I think th- the plan works.", "I think the plan works."),
+        ] {
+            assert_eq!(deterministic_output(&english_result(input)), expected);
+        }
+    }
+
+    #[test]
+    fn beta5_residual_filler_units_keep_unicode_quantities() {
+        for input in [
+            "Use a 10 um filter.",
+            "Use a ½ mm shim.",
+            "Use a ٢ um filter.",
+            "Use mm ½ and um ٢ units.",
+            "Use a 10 mm bolt.",
+        ] {
+            assert_eq!(deterministic_output(&english_result(input)), input);
+        }
+        assert_eq!(
+            deterministic_output(&english_result("Um, I um need a filter.")),
+            "I need a filter."
+        );
+    }
+
+    #[test]
+    fn beta5_residual_fenced_code_is_verbatim_between_formatted_prose() {
+        let input = "before  code .\n  ```sh  \necho i\n  um  the the .  \n```\nthen  i go .";
+        let expected = "Before code.\n  ```sh  \necho i\n  um  the the .  \n```\nthen I go.";
+        assert_eq!(deterministic_output(&english_result(input)), expected);
+        let unclosed = "before .\n````sh\necho  i\n```\necho  i";
+        let expected = "Before.\n````sh\necho  i\n```\necho  i";
+        assert_eq!(deterministic_output(&english_result(unclosed)), expected);
+    }
+
+    #[test]
+    fn beta5_residual_hint_sentence_without_prompt_provenance_is_speech() {
+        let text = format!("{} Send it now.", super::super::WHISPER_STYLE_HINT);
+        for engine in [
+            "parakeet", "soniox", "deepgram", "openai", "groq", "cohere", "remote", "whisper",
+        ] {
+            let mut transcription = english_result(&text);
+            transcription.engine = engine.to_string();
+            assert_eq!(
+                deterministic_output(&transcription),
+                text,
+                "engine: {engine}"
+            );
+        }
+        let mut echoed = english_result(&text);
+        echoed.whisper_style_hint_sent = true;
+        assert_eq!(deterministic_output(&echoed), "Send it now.");
+    }
+
+    #[test]
+    fn cli_error_content_stays_out_of_warnings_and_translation_details() {
+        let cli_error = AiProviderError::AgentCli("failed: CANARY-TRANSCRIPT-123".to_string());
+        let mut warnings = Vec::new();
+        let outcome = resolve_smart_formatting_outcome(
+            Err(attempt_error(cli_error.clone())),
+            "library text",
+            false,
+            Some("en"),
+            "en",
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(outcome.error, Some(cli_error.clone()));
+        assert_eq!(
+            warnings[0].message,
+            "AI formatting failed (agent CLI error); used deterministic text instead"
+        );
+        assert!(!serde_json::to_string(&warnings)
+            .unwrap()
+            .contains("CANARY-TRANSCRIPT-123"));
+
+        let error = resolve_smart_formatting_outcome(
+            Err(attempt_error(cli_error)),
+            "library text",
+            true,
+            Some("en"),
+            "fr",
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(!error.to_string().contains("CANARY-TRANSCRIPT-123"));
+        let WritingError::TranslationFailed { detail, .. } = error else {
+            panic!("expected translation failure");
+        };
+        assert_eq!(detail, "agent CLI error");
     }
 
     #[test]
@@ -849,6 +1430,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -867,6 +1449,108 @@ mod tests {
 
         assert_eq!(effective.preset, EnhancementPreset::Message);
         assert!(effective.preset.requires_ai_formatting());
+    }
+
+    #[test]
+    fn built_in_polish_cleans_up_without_a_provider_and_never_translates() {
+        let effective = resolve_pipeline_config(
+            &WritingSettings::default(),
+            EnhancementPreset::CleanDictation,
+            "de",
+            None,
+            PipelineAiState {
+                stored_ai_enabled: false,
+                has_model_and_key: false,
+                builtin_polish: true,
+            },
+        );
+        assert!(effective.ai_effective);
+        assert!(effective.builtin_polish);
+        assert_eq!(effective.preset, EnhancementPreset::CleanDictation);
+        assert_eq!(
+            effective.final_text_language,
+            FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT
+        );
+    }
+
+    #[test]
+    fn a_built_in_polish_failure_falls_back_without_a_notice() {
+        let mut warnings = Vec::new();
+        let outcome = resolve_smart_formatting_outcome(
+            Err(crate::commands::ai::AiPolishAttemptError {
+                error: AiProviderError::ServiceUnavailable,
+                provider_id: "voicetypr".to_string(),
+                model_id: String::new(),
+            }),
+            "engine text",
+            false,
+            Some("en"),
+            "en",
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(outcome.text, "engine text");
+        assert_eq!(
+            reported_polish_error(outcome.error.clone(), true, &mut warnings),
+            None
+        );
+        assert!(warnings.is_empty());
+
+        let mut own_warnings = vec![WritingWarning {
+            code: "ai_formatting_failed".to_string(),
+            message: String::new(),
+        }];
+        assert_eq!(
+            reported_polish_error(outcome.error, false, &mut own_warnings),
+            Some(AiProviderError::ServiceUnavailable),
+            "the user's own provider still reports its failures"
+        );
+        assert_eq!(own_warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_built_in_polish_that_changed_the_meaning_says_why_the_words_were_kept() {
+        let rejected =
+            AiProviderError::OutputGuard(crate::ai::output_guard::OutputGuardReason::ChangedNumber);
+        assert_eq!(
+            reported_polish_error(Some(rejected.clone()), true, &mut Vec::new()),
+            Some(rejected)
+        );
+    }
+
+    #[test]
+    fn own_provider_wins_over_built_in_polish() {
+        let effective = resolve_pipeline_config(
+            &WritingSettings::default(),
+            EnhancementPreset::Writing,
+            "de",
+            None,
+            PipelineAiState {
+                stored_ai_enabled: true,
+                has_model_and_key: true,
+                builtin_polish: true,
+            },
+        );
+        assert!(effective.ai_effective);
+        assert!(!effective.builtin_polish);
+        assert_eq!(effective.final_text_language, "de");
+    }
+
+    #[test]
+    fn without_built_in_polish_or_a_provider_the_engine_text_is_kept() {
+        let effective = resolve_pipeline_config(
+            &WritingSettings::default(),
+            EnhancementPreset::CleanDictation,
+            FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
+            None,
+            PipelineAiState {
+                stored_ai_enabled: false,
+                has_model_and_key: false,
+                builtin_polish: false,
+            },
+        );
+        assert!(!effective.ai_effective);
+        assert_eq!(effective.preset, EnhancementPreset::PersonalDictation);
     }
 
     #[test]
@@ -1033,11 +1717,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: true,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::PersonalDictation,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1078,6 +1764,7 @@ mod tests {
                 app_name: "cursor".to_string(),
                 preset: EnhancementPreset::Code,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1107,11 +1794,13 @@ mod tests {
                     app_name: "slack".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: false,
+                    press_enter: false,
                 },
                 AppFormattingRule {
                     app_name: "mail".to_string(),
                     preset: EnhancementPreset::Writing,
                     enabled: true,
+                    press_enter: false,
                 },
             ],
             ..WritingSettings::default()
@@ -1141,6 +1830,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1169,6 +1859,7 @@ mod tests {
                 app_name: "notes".to_string(),
                 preset: EnhancementPreset::PersonalDictation,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1197,6 +1888,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1236,6 +1928,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1259,6 +1952,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1290,6 +1984,7 @@ mod tests {
                 app_name: "slack".to_string(),
                 preset: EnhancementPreset::Message,
                 enabled: true,
+                press_enter: false,
             }],
             ..WritingSettings::default()
         };
@@ -1351,5 +2046,205 @@ mod tests {
             PipelineAiState::from_validated_ai_enabled(true),
         );
         assert_eq!(effective.category_hint, None);
+    }
+
+    #[test]
+    fn a_file_job_has_no_destination_app_and_reads_no_pin() {
+        assert_eq!(
+            job_app(None, || panic!("a file job must not read any app")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_take_uses_the_app_pinned_at_its_start() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let slack = ContextHint {
+            app_name: Some("Slack".into()),
+            ..ContextHint::default()
+        };
+        let take = crate::recording::queue::test_take();
+        crate::recording::queue::set_hint(take.generation(), slack.clone());
+        let found = job_app(Some(take), || {
+            panic!("a pinned take must not read the app in front")
+        });
+        assert_eq!(found, Some(slack));
+    }
+
+    mod take_app {
+        use super::*;
+
+        fn hint(name: &str) -> ContextHint {
+            ContextHint {
+                app_name: Some(name.into()),
+                ..ContextHint::default()
+            }
+        }
+
+        fn rule(app: &str, preset: EnhancementPreset) -> AppFormattingRule {
+            AppFormattingRule {
+                app_name: app.into(),
+                preset,
+                enabled: true,
+                press_enter: false,
+            }
+        }
+
+        /// `test_take` advances the global recording generation, which lifecycle tests assert on.
+        fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+            crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// A take whose queue record holds `app` as its start app.
+        fn started_in(app: &str) -> TakeId {
+            let take = crate::recording::queue::test_take();
+            crate::recording::queue::set_hint(take.generation(), hint(app));
+            take
+        }
+
+        fn inputs(global_preset: EnhancementPreset) -> PipelineConfigInputs {
+            PipelineConfigInputs {
+                global_preset,
+                final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.into(),
+                ai_state: PipelineAiState::from_validated_ai_enabled(true),
+            }
+        }
+
+        /// The take's config while `in_front` is the app in front at decision time.
+        fn decided(
+            take: Option<TakeId>,
+            in_front: &str,
+            settings: &WritingSettings,
+            global: EnhancementPreset,
+        ) -> EffectiveConfig {
+            let in_front = hint(in_front);
+            config_for_job(take, || Some(in_front), settings, inputs(global))
+        }
+
+        #[test]
+        fn transcribe_or_translate_at_stop_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let global = EnhancementPreset::Writing;
+            assert!(
+                decided(Some(started_in("Slack")), "Notes", &settings, global).personal_dictation()
+            );
+            assert!(
+                !decided(Some(started_in("Notes")), "Slack", &settings, global)
+                    .personal_dictation()
+            );
+        }
+
+        #[test]
+        fn the_enhancing_state_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let global = EnhancementPreset::Writing;
+            assert!(!decided(Some(started_in("Slack")), "Notes", &settings, global).polishes());
+            assert!(decided(Some(started_in("Notes")), "Slack", &settings, global).polishes());
+        }
+
+        #[test]
+        fn the_polish_prefetch_prompt_follows_the_start_app_not_the_one_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings::default();
+            let global = EnhancementPreset::CleanDictation;
+            let config = decided(Some(started_in("Slack")), "Cursor", &settings, global);
+            assert_eq!(config.category_hint, Some(classify(&hint("Slack"))));
+            assert_ne!(config.category_hint, Some(classify(&hint("Cursor"))));
+        }
+
+        #[test]
+        fn a_take_whose_pin_never_landed_reads_the_app_in_front_as_before() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let unpinned = crate::recording::queue::test_take();
+            let config = decided(
+                Some(unpinned),
+                "Slack",
+                &settings,
+                EnhancementPreset::Writing,
+            );
+            assert!(config.personal_dictation());
+        }
+
+        #[test]
+        fn a_file_job_has_no_app_and_never_asks_what_is_in_front() {
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let config = config_for_job(
+                None,
+                || panic!("a file job must not read the app in front"),
+                &settings,
+                inputs(EnhancementPreset::Writing),
+            );
+            assert!(!config.personal_dictation());
+            assert_eq!(config.category_hint, None);
+        }
+
+        #[test]
+        fn a_take_with_no_pin_is_written_in_the_style_of_the_app_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let unpinned = crate::recording::queue::test_take();
+            let (app, config) = app_and_config(
+                Some(unpinned),
+                || Some(hint("Slack")),
+                &settings,
+                inputs(EnhancementPreset::Writing),
+            );
+            assert_eq!(app, Some(hint("Slack")));
+            assert_eq!(config.preset, EnhancementPreset::PersonalDictation);
+        }
+
+        #[test]
+        fn a_take_with_a_pin_never_reads_the_app_in_front() {
+            let _lifecycle = lifecycle();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule("slack", EnhancementPreset::PersonalDictation)],
+                ..WritingSettings::default()
+            };
+            let take = started_in("Slack");
+            // Every writing run of a take (one per speaker) gets its start app.
+            for _ in 0..2 {
+                let (app, config) = app_and_config(
+                    Some(take),
+                    || panic!("a pinned take must not read the app in front"),
+                    &settings,
+                    inputs(EnhancementPreset::Writing),
+                );
+                assert_eq!(app, Some(hint("Slack")));
+                assert_eq!(config.preset, EnhancementPreset::PersonalDictation);
+            }
+        }
+
+        #[test]
+        fn reading_the_start_app_leaves_it_for_the_take_s_writing() {
+            let _lifecycle = lifecycle();
+            let take = started_in("Slack");
+            assert_eq!(job_app(Some(take), || None), Some(hint("Slack")));
+            assert_eq!(
+                crate::recording::queue::take_hint(take.generation()),
+                Some(hint("Slack"))
+            );
+        }
     }
 }

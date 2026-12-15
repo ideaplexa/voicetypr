@@ -7,6 +7,21 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+/// Public, content-free OS flag. Never inspect the owner or protected keys.
+pub fn secure_input_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::secure_input_enabled()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+/// When the Windows hook assumes lost key-ups or reinstalls itself; pure,
+/// compiled like `vk`.
+#[cfg(any(target_os = "windows", test))]
+mod session;
 /// Pure, platform-neutral Windows virtual-key + consume-decision helpers.
 /// Compiled on Windows (the `cfg(windows)` hook, its sole non-test caller) and
 /// under `cfg(test)` on every target, so the consume logic unit-tests on macOS
@@ -51,6 +66,24 @@ impl ConsumedKeys {
             self.0.remove(&code);
             false
         }
+    }
+}
+
+/// Whether this platform's key source ever reports `key`. A trigger on a key
+/// it never reports installs but can never fire.
+pub fn can_fire(key: crate::types::KeySpec) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::can_fire(key)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::can_fire(key)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = key;
+        true
     }
 }
 

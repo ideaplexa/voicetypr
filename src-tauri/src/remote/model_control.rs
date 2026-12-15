@@ -5,13 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::async_runtime::RwLock as AsyncRwLock;
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::lifecycle::RemoteServerManager;
 use super::server::{RemoteModelControlSnapshot, ShareableRemoteModelInfo};
 use super::transcription::SharedServerState;
 use crate::commands::remote::resolve_shareable_model_config;
 use crate::parakeet::ParakeetManager;
 use crate::whisper::manager::WhisperManager;
-use tokio::sync::Mutex as AsyncMutex;
 
 static MODEL_CONTROL_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -109,18 +107,7 @@ pub async fn update_remote_shared_model(
     let (model_path, resolved_engine) =
         resolve_shareable_model_config(app, model_id, engine).await?;
 
-    shared_state.update_model(
-        model_id.to_string(),
-        model_path.clone(),
-        resolved_engine.clone(),
-    );
-
-    if let Some(server_manager) = app.try_state::<AsyncMutex<RemoteServerManager>>() {
-        let mut manager = server_manager.lock().await;
-        if manager.is_running() {
-            manager.update_model(model_path, model_id.to_string(), resolved_engine.clone());
-        }
-    }
+    shared_state.update_model(model_id.to_string(), model_path, resolved_engine.clone());
 
     let snapshot = build_remote_model_control_snapshot(app, shared_state).await?;
 

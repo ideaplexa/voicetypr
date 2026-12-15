@@ -8,9 +8,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useSettings } from "@/contexts/SettingsContext";
+import { recordingAudioDescription, recordingAudioUpdate, recordingAudioValue } from "@/lib/recording-audio-setting";
 import { createLogger } from "@/lib/logger";
+import type { AppSettings } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen } from "lucide-react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("recording-settings");
@@ -24,13 +27,30 @@ const periods = [
 
 export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
   const Row = pane ? SettingsPaneRow : SettingRow;
-  const { settings, updateSettings } = useSettings();
+  const { settings, updateSettings, inSaveQueue } = useSettings();
+  const [saving, setSaving] = useState(!!inSaveQueue);
+  useEffect(() => {
+    void inSaveQueue?.(async () => setSaving(false));
+  }, [inSaveQueue]);
   if (!settings) return null;
-  const audioValue = !settings.save_recordings
-    ? "off"
-    : settings.recording_retention_days === null
-      ? "forever"
-      : String(settings.recording_retention_days ?? 30);
+  const audioValue = recordingAudioValue(settings);
+  const saveRetention = async (field: "audio" | "history", change: Partial<AppSettings>) => {
+    const id = `retention-${field}`;
+    setSaving(true);
+    try {
+      await updateSettings(change, { publishAfterSave: true });
+      toast.dismiss(id);
+      return true;
+    } catch {
+      toast.error(`Couldn’t save your ${field} retention setting. Try again in Settings → Storage.`, {
+        id,
+        duration: Infinity,
+      });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <>
       <Row
@@ -43,6 +63,7 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
         }
         control={
           <Select
+            disabled={saving}
             items={periods}
             value={
               settings.transcription_cleanup_days == null
@@ -51,7 +72,7 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
             }
             onValueChange={(value) => {
               if (value != null)
-                void updateSettings({
+                void saveRetention("history", {
                   transcription_cleanup_days: value === "forever" ? null : parseInt(value, 10),
                 });
             }}
@@ -72,27 +93,17 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
       <Row
         className={pane ? "min-h-[60px]" : undefined}
         title={pane ? "Keep audio recordings" : "Save recording audio"}
-        description={
-          pane
-            ? "Save the audio of each dictation so you can re-transcribe it."
-            : "Keeps the original audio for re-transcription and retrying a failed transcription from History, then deletes it after your chosen period. With this off, failed recordings can't be retried."
-        }
+        description={recordingAudioDescription(audioValue)}
         control={
           <div className="flex flex-wrap items-center gap-2">
             <Select
-              items={[{ value: "off", label: "Don't save" }, ...periods]}
+              disabled={saving}
+              items={[{ value: "off", label: "Don't save" }, { value: "failed", label: "Only failed" }, ...periods]}
               value={audioValue}
               onValueChange={async (value) => {
                 if (value == null) return;
-                if (value === "off") {
-                  await updateSettings({ save_recordings: false });
-                  return;
-                }
-                await updateSettings({
-                  save_recordings: true,
-                  recording_retention_days: value === "forever" ? null : parseInt(value, 10),
-                });
-                toast.success("Recording audio will now be saved");
+                if (!(await saveRetention("audio", recordingAudioUpdate(value)))) return;
+                if (value !== "off") toast.success(value === "failed" ? "Only failed takes will be saved" : "Recording audio will now be saved");
               }}
             >
               <SelectTrigger aria-label="Save recording audio" className="w-40">
@@ -100,6 +111,7 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="off">Don&apos;t save</SelectItem>
+                <SelectItem value="failed">Only failed</SelectItem>
                 {periods.map(({ value, label }) => (
                   <SelectItem key={value} value={value}>
                     {label}
@@ -115,8 +127,8 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
                 onClick={async () => {
                   try {
                     await invoke("open_recordings_folder");
-                  } catch (error) {
-                    log.error("Failed to open recordings folder:", error);
+                  } catch {
+                    log.error("Failed to open recordings folder");
                     toast.error("Failed to open recordings folder");
                   }
                 }}

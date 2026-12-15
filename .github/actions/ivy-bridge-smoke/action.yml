@@ -1,0 +1,22 @@
+name: Ivy Bridge smoke
+description: Check the built CLI and shadow VAD CPU guard under pinned Intel SDE.
+
+inputs:
+  executable-path:
+    description: Path to the built Windows app executable.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Check CLI on Ivy Bridge (no AVX2, Intel SDE)
+      shell: pwsh
+      env:
+        VOICETYPR_EXECUTABLE: ${{ inputs.executable-path }}
+        # Intel download 684897, verified against the published Windows SHA-256.
+        SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-win.tar.xz
+        SDE_SHA256: 74e626ede09b0baa5011fc9e51b58627ea92c3fc0bae5fd7db34b490f335f651
+        # Public real speech from whisper.cpp's immutable initial-release commit.
+        JFK_URL: https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav
+        JFK_SHA256: 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e
+      run: pwsh -File scripts/check-ivy-bridge.ps1

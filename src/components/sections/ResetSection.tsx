@@ -2,6 +2,8 @@ import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import { Button } from "@/components/settings/SettingsButton";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
+import { forgetResumeStep } from "@/components/onboarding/setupSteps";
+import type { ResetResult } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -18,6 +20,8 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
 
   const handleResetOnboarding = async () => {
     try {
+      // Forgotten first, so the setup this opens starts at the welcome.
+      forgetResumeStep();
       await updateSettings({ onboarding_completed: false });
       toast.success("Onboarding reset!");
     } catch (error) {
@@ -26,9 +30,20 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
     }
   };
 
+  const restartAfterReset = async () => {
+    try {
+      await relaunch();
+    } catch (error) {
+      log.error("Failed to restart after reset:", error);
+      toast.error("Reset finished, but Voicetypr couldn't restart. Quit and reopen it.", {
+        duration: Infinity,
+      });
+    }
+  };
+
   const handleResetAppData = async () => {
     const confirmed = await ask(
-      "This action cannot be undone. This will permanently delete all your Voicetypr data except your license and API keys.\n\nThe app will restart after reset.\n\nAre you absolutely sure?",
+      "This can't be undone. It permanently deletes your settings, history, recordings and downloaded models. Your license and API keys are kept.\n\nVoicetypr restarts when the reset is done.\n\nAre you sure?",
       {
         title: "Reset App Data",
         okLabel: "Reset Everything",
@@ -41,11 +56,33 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
 
     setIsResetting(true);
     try {
-      await invoke("reset_app_data");
-      toast.success("App data reset successfully. Restarting...");
-      setTimeout(() => {
-        void relaunch();
-      }, 1000);
+      const result = await invoke<ResetResult>("reset_app_data");
+      if (!result.success) {
+        toast.error(result.errors.join("\n") || "Failed to reset app data");
+        setIsResetting(false);
+        return;
+      }
+      if (result.warnings?.length) {
+        let restartRequested = false;
+        const restartOnce = () => {
+          if (restartRequested) return;
+          restartRequested = true;
+          void restartAfterReset();
+        };
+        toast.warning(
+          "Reset finished. macOS permissions couldn't be reset; you can remove Voicetypr under System Settings → Privacy & Security.",
+          {
+            duration: Infinity,
+            action: { label: "Restart now", onClick: restartOnce },
+            onDismiss: restartOnce,
+          },
+        );
+      } else {
+        toast.success("App data reset successfully. Restarting...");
+        setTimeout(() => {
+          void restartAfterReset();
+        }, 1000);
+      }
     } catch (error) {
       log.error("Failed to reset app data:", error);
       toast.error("Failed to reset app data");
@@ -67,7 +104,7 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
         />
         <SettingsPaneRow
           title="Reset app"
-          description="Clears settings and history. Keeps your license and API keys."
+          description="Clears settings, history and downloaded models, then restarts. Keeps your license and API keys."
           control={
             <Button
               variant="destructive"

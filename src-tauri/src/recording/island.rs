@@ -1,16 +1,14 @@
 //! Island problem events and recovery policies. Never serialize provider errors.
-use crate::commands::audio::{
-    current_recording_generation, recording_license_state, RecordingLicenseState,
-    TranscriptionFailure,
-};
+use crate::commands::audio::{RecordingLicenseState, TranscriptionFailure};
 use crate::transcription::{engines::ActiveEngineSelection, error::TranscriptionErrorCode};
 use crate::AppState;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecoveryKind {
+    Unknown,
     CloudFailed,
     NetworkOffline,
     ModelMissing,
@@ -18,6 +16,15 @@ pub enum RecoveryKind {
     NoSpeech,
     Integrity,
     MicDroppedEmpty,
+    /// The local engine ran out of time (often a cold load); the same model can retry.
+    EngineTimedOut,
+    /// The local engine failed for another reason; the same model can retry.
+    EngineFailed,
+    /// The cloud provider rejected the API key; fixing the key lets it retry.
+    KeyRejected,
+    /// Audio stopped reaching the disk partway through the take: only what
+    /// was written before is kept, and only an explicit retry transcribes it.
+    Incomplete,
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
@@ -27,6 +34,11 @@ impl RecoveryKind {
             600_000
         }
     }
+    /// Whether "save failed recordings" keeps this kind on disk for days. A
+    /// take that heard nothing is not a failure, so it stays temporary.
+    pub fn saved_with_failed_recordings(self) -> bool {
+        !matches!(self, Self::NoSpeech | Self::MicDroppedEmpty)
+    }
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,10 +46,12 @@ pub enum BlockedKind {
     LicenseCheckFailed,
     LicenseVerifyRequired,
     TrialEnded,
+    TrialNotStarted,
     NoEngine,
     CloudKeyMissing,
     CloudKeyRejected,
     SonioxStorageFull,
+    DiskFull,
     MicPermissionDenied,
     MicMissing,
     MicBusy,
@@ -56,6 +70,8 @@ pub enum IslandAction {
     OpenMicSettings,
     ChooseMic,
     OpenAccessibility,
+    /// Polish, where the note for AI apps is turned on and edited.
+    OpenAgentNote,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +80,14 @@ pub enum PolishReason {
     RateLimited,
     Network,
     Guard,
+    /// The polished text changed a number, a negation, the language or what was said.
+    ChangedNumber,
+    ChangedNegation,
+    ChangedLanguage,
+    ChangedContent,
+    /// Polish never ran: the take has too many words without a sentence end
+    /// for the built-in model.
+    LongUnpunctuated,
     Error,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -73,7 +97,19 @@ pub enum Note {
         captured_ms: u64,
     },
     MicSilent,
+    MicSilentLive,
     StorageFailed,
+    /// The disk filled mid-take and the take stopped there. `captured_ms` is
+    /// how much of it is readable (0: nothing reached the disk); `None` when
+    /// its audio is kept for a retry but could not be read yet.
+    DiskFull {
+        captured_ms: Option<u64>,
+    },
+    /// Writing the audio failed for another reason mid-take; the same
+    /// `captured_ms` as [`Note::DiskFull`].
+    WriteFailed {
+        captured_ms: Option<u64>,
+    },
     TranslateFailed,
     ModelFallback {
         engine_short: String,
@@ -86,105 +122,50 @@ pub enum Note {
     PolishSkipped {
         reason: PolishReason,
     },
+    /// "Delete that" did nothing, and why.
+    CommandSkipped {
+        reason: crate::insertion::voice_keys::SkipReason,
+    },
+    /// The text was pasted but the app's Enter after pasting was not pressed, and why.
+    SendSkipped {
+        reason: crate::insertion::send::SendSkipped,
+    },
+    /// The first good paste into an AI app offers the note for AI apps, once.
+    AgentNoteOffer,
+    /// macOS is compiling Parakeet for the Neural Engine; the take waits and is kept.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    ParakeetPreparing,
 }
+/// The `dictation-note` wire shape. Only `crate::outcome` sends it.
 #[derive(Clone, Serialize)]
-struct NoteEvent {
-    generation: u64,
+pub(crate) struct NoteEvent {
+    pub(crate) generation: u64,
     #[serde(flatten)]
-    note: Note,
+    pub(crate) note: Note,
 }
-#[derive(Clone, Serialize)]
-struct BlockedEvent {
-    generation: u64,
-    kind: BlockedKind,
-    action: IslandAction,
-}
-pub fn note(app: &AppHandle, generation: u64, note: Note) {
-    if matches!(&note, Note::MicDropped { .. }) {
-        crate::telemetry::capture_error(
-            "audio_device_failed",
-            crate::telemetry::ErrorContext {
-                generation: Some(generation),
-                ..Default::default()
-            },
-        );
-    }
-    if !crate::commands::audio::recording_generation_is_stale(generation) {
-        if let Some(kind) = serde_json::to_value(&note)
-            .ok()
-            .and_then(|v| v.get("kind").and_then(|v| v.as_str()).map(str::to_owned))
-        {
-            crate::observability::emit(
-                "island_state",
-                vec![("state", kind.into())],
-                Some(generation),
-            );
-        }
-        crate::commands::pill_feedback::send(
-            app,
-            "dictation-note",
-            serde_json::to_value(NoteEvent { generation, note }).unwrap(),
-        );
-    }
-}
-pub fn blocked(app: &AppHandle, generation: u64, kind: BlockedKind, action: IslandAction) {
-    if !crate::commands::audio::recording_generation_is_stale(generation) {
-        crate::observability::emit(
-            "dictation_blocked",
-            vec![("kind", serde_json::to_value(kind).unwrap())],
-            Some(generation),
-        );
-        crate::menu::runtime::blocked(app, kind, action);
-        crate::commands::pill_feedback::cancel_terminal_hide(generation);
-        crate::commands::pill_feedback::send(
-            app,
-            "dictation-blocked",
-            serde_json::to_value(BlockedEvent {
-                generation,
-                kind,
-                action,
-            })
-            .unwrap(),
-        );
-    }
-}
-pub fn mic_blocked(app: &AppHandle, generation: u64, error: &str) {
-    crate::telemetry::capture_error("audio_device_failed", crate::telemetry::current_context());
-    let error = error.to_ascii_lowercase();
-    let (kind, action) = if error.contains("permission") || error.contains("access") {
-        (
-            BlockedKind::MicPermissionDenied,
-            IslandAction::OpenMicSettings,
-        )
-    } else if error.contains("busy") || error.contains("in use") {
-        (BlockedKind::MicBusy, IslandAction::ChooseMic)
-    } else {
-        (BlockedKind::MicMissing, IslandAction::ChooseMic)
-    };
-    blocked(app, generation, kind, action);
+/// Enumerated withdrawal, scoped to the take. Never contains capture context.
+pub fn withdraw_live_mic_silent(app: &AppHandle, generation: u64) {
+    crate::commands::pill_feedback::withdraw_live_mic_silent(app, generation);
 }
 pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason {
-    use crate::ai::error::AiProviderError;
+    use crate::ai::{error::AiProviderError, output_guard::OutputGuardReason};
     match error {
         AiProviderError::Timeout => PolishReason::Timeout,
         AiProviderError::RateLimited => PolishReason::RateLimited,
         AiProviderError::Network | AiProviderError::ServiceUnavailable => PolishReason::Network,
+        AiProviderError::OutputGuard(reason) => match reason {
+            OutputGuardReason::ChangedNumber => PolishReason::ChangedNumber,
+            OutputGuardReason::ChangedNegation => PolishReason::ChangedNegation,
+            OutputGuardReason::ChangedLanguage => PolishReason::ChangedLanguage,
+            OutputGuardReason::ChangedContent | OutputGuardReason::ChangedSentences => {
+                PolishReason::ChangedContent
+            }
+            OutputGuardReason::LongUnpunctuated => PolishReason::LongUnpunctuated,
+            OutputGuardReason::MetaReply | OutputGuardReason::Answered => PolishReason::Guard,
+        },
         _ => PolishReason::Error,
     }
 }
-pub fn too_short<R: Runtime>(app: &AppHandle<R>, generation: u64, hold: bool) {
-    crate::observability::emit(
-        "island_state",
-        vec![("state", "recording_too_short".into())],
-        Some(generation),
-    );
-    crate::commands::pill_feedback::send(
-        app,
-        "recording-too-short",
-        serde_json::json!({"generation":generation,"mode":if hold {"hold"} else {"toggle"}}),
-    );
-}
-
 /// User-initiated navigation is the only place recovery may activate a window.
 #[tauri::command]
 pub async fn island_action(app: AppHandle, action: IslandAction) -> Result<(), String> {
@@ -233,11 +214,21 @@ async fn island_action_inner(
             crate::commands::permissions::open_accessibility_settings()
         }
         _ => {
+            // The pill's Open carries the same pre-trial kind as the refusal, so the app answers alike.
+            let trial_not_started = matches!(action, IslandAction::OpenLicense)
+                && matches!(
+                    &*app.state::<AppState>().license_cache.read().await,
+                    crate::commands::license::RuntimeLicenseCache::Ready(cached)
+                        if cached.status.status == crate::license::LicenseState::None
+                );
             match action {
                 IslandAction::OpenLicense => app.emit_to(
                     "main",
                     "license-required",
-                    serde_json::json!({"action":"restore"}),
+                    serde_json::json!({
+                        "action": "restore",
+                        "kind": if trial_not_started { "trial_not_started" } else { "trial_ended" }
+                    }),
                 ),
                 IslandAction::OpenStorage => app.emit_to(
                     "main",
@@ -285,26 +276,33 @@ pub fn polish_was_guarded(result: &crate::writing::WritingResult) -> bool {
                 .any(|op| op.kind == crate::writing::WritingOperationKind::FinalGuard))
 }
 
-pub fn emit_visible_main<S: serde::Serialize + Clone>(
-    app: &AppHandle,
-    event: &str,
-    payload: S,
-) -> Result<(), tauri::Error> {
-    if app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
-    {
-        app.emit_to("main", event, payload)
-    } else {
-        Ok(())
+#[derive(Clone, Copy)]
+pub(crate) struct CaptureRecovery {
+    pub(crate) kind: RecoveryKind,
+    pub(crate) source_changed: bool,
+}
+
+impl From<RecoveryKind> for CaptureRecovery {
+    fn from(kind: RecoveryKind) -> Self {
+        Self {
+            kind,
+            source_changed: false,
+        }
     }
 }
 
+#[cfg(test)]
 pub fn recovery_for_failure(
     failure: &TranscriptionFailure,
     selection: &ActiveEngineSelection,
 ) -> Option<RecoveryKind> {
+    capture_recovery_for_failure(failure, selection).map(|recovery| recovery.kind)
+}
+
+pub(crate) fn capture_recovery_for_failure(
+    failure: &TranscriptionFailure,
+    selection: &ActiveEngineSelection,
+) -> Option<CaptureRecovery> {
     if matches!(
         failure,
         TranscriptionFailure::Local {
@@ -316,14 +314,39 @@ pub fn recovery_for_failure(
     }
     if let TranscriptionFailure::Local { message, .. } = failure {
         if message.contains("too short") {
-            return Some(RecoveryKind::NoSpeech);
+            return Some(RecoveryKind::NoSpeech.into());
         }
     }
     if !failure.is_retryable_failure() {
         return None;
     }
-    Some(match failure {
+    let kind = match failure {
         TranscriptionFailure::Remote(_) => RecoveryKind::RemoteOffline,
+        TranscriptionFailure::Local {
+            code: None,
+            message,
+        } if matches!(selection, ActiveEngineSelection::Remote { .. })
+            && message == super::origin::REFUSED =>
+        {
+            return Some(CaptureRecovery {
+                kind: RecoveryKind::RemoteOffline,
+                source_changed: true,
+            });
+        }
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::EngineUnavailable),
+            message,
+        } if matches!(selection, ActiveEngineSelection::Cloud { .. })
+            && matches!(
+                message.as_str(),
+                super::origin::REFUSED | crate::commands::audio::route::CLOUD_CHANGED
+            ) =>
+        {
+            return Some(CaptureRecovery {
+                kind: RecoveryKind::CloudFailed,
+                source_changed: true,
+            });
+        }
         TranscriptionFailure::Local {
             code: Some(TranscriptionErrorCode::TransportFailed),
             ..
@@ -336,102 +359,115 @@ pub fn recovery_for_failure(
                 ),
             ..
         } => RecoveryKind::ModelMissing,
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::Unauthorized),
+            ..
+        } => RecoveryKind::KeyRejected,
         _ if matches!(selection, ActiveEngineSelection::Cloud { .. }) => RecoveryKind::CloudFailed,
-        _ => RecoveryKind::Integrity,
-    })
+        TranscriptionFailure::Local {
+            code: Some(TranscriptionErrorCode::Timeout),
+            ..
+        } => RecoveryKind::EngineTimedOut,
+        _ => RecoveryKind::EngineFailed,
+    };
+    Some(kind.into())
 }
 
-pub async fn validate_recording_license(app: &AppHandle) -> Result<(), String> {
-    // Check cached license status (warmed during startup/license transitions - no network call)
+pub async fn validate_recording_license(app: &AppHandle) -> Result<(), crate::outcome::Told> {
+    use crate::outcome::{fail_now, Outcome, Refusal};
+    // Wait only while startup is checking. Never bypass invalid/expired licenses.
+    crate::license::trial_clock::observe(app);
     let app_state = app.state::<AppState>();
-    let license_state = recording_license_state(&*app_state.license_cache.read().await);
+    let license_state =
+        crate::license::recording_readiness::wait_for_recording_license(&app_state.license_cache)
+            .await;
 
     match license_state {
         RecordingLicenseState::CheckFailed => {
             log::warn!("Recording blocked: license check failed; recovery required");
-            let message = "License check failed. Open License and retry, or re-enter your existing license key to activate it again.";
-            blocked(
+            Err(fail_now(
                 app,
-                current_recording_generation(),
-                BlockedKind::LicenseCheckFailed,
-                IslandAction::RecheckLicense,
-            );
-            let _ = emit_visible_main(
-                app,
-                "license-required",
-                serde_json::json!({
-                    "title": "License Check Failed",
-                    "message": message,
-                    "action": "restore"
-                }),
-            );
-            return Err(message.to_string());
+                Outcome::Refused(Refusal::LicenseCheckFailed),
+                "License check failed. Open License and retry, or re-enter your existing license key to activate it again.",
+            ))
         }
         RecordingLicenseState::VerificationRequired => {
             log::warn!("Recording blocked: offline license verification window has ended");
-            blocked(
+            Err(fail_now(
                 app,
-                current_recording_generation(),
-                BlockedKind::LicenseVerifyRequired,
-                IslandAction::RecheckLicense,
-            );
-            let _ = emit_visible_main(
-                app,
-                "license-required",
-                serde_json::json!({
-                    "title": "License Verification Required",
-                    "message": "Connect to the internet and revalidate your license to continue recording.",
-                    "action": "revalidate"
-                }),
-            );
-            return Err("License verification required to record".to_string());
+                Outcome::Refused(Refusal::LicenseVerifyRequired),
+                "License verification required to record",
+            ))
         }
         RecordingLicenseState::Blocked => {
             log::warn!("Recording blocked: no active license or trial");
-
-            blocked(
-                app,
-                current_recording_generation(),
-                BlockedKind::TrialEnded,
-                IslandAction::OpenLicense,
+            let trial_not_started = matches!(
+                &*app_state.license_cache.read().await,
+                crate::commands::license::RuntimeLicenseCache::Ready(cached)
+                    if cached.status.status == crate::license::LicenseState::None
             );
-
-            let _ = emit_visible_main(
+            Err(fail_now(
                 app,
-                "license-required",
-                serde_json::json!({
-                    "title": "License Required",
-                    "message": "No active license or trial was found. If you already purchased a license, re-enter your existing key here to activate it again.",
-                    "action": "restore"
+                Outcome::Refused(if trial_not_started {
+                    Refusal::TrialNotStarted
+                } else {
+                    Refusal::TrialEnded
                 }),
-            );
-            return Err("License required to record".to_string());
+                "License required to record",
+            ))
         }
-        RecordingLicenseState::Ready => {}
+        RecordingLicenseState::Ready => Ok(()),
         RecordingLicenseState::Loading => {
             log::warn!("Recording blocked: license cache not initialized yet");
-            blocked(
+            Err(fail_now(
                 app,
-                current_recording_generation(),
-                BlockedKind::StartingUp,
-                IslandAction::RecheckLicense,
-            );
-            return Err(
-                "License status is still loading. Please try again in a moment.".to_string(),
-            );
+                Outcome::Refused(Refusal::LicenseLoading),
+                "License status is still loading. Please try again in a moment.",
+            ))
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_recovery_kind_is_in_the_observability_vocabulary() {
+        use super::RecoveryKind::*;
+        let all = [
+            Unknown,
+            CloudFailed,
+            NetworkOffline,
+            ModelMissing,
+            RemoteOffline,
+            NoSpeech,
+            Integrity,
+            MicDroppedEmpty,
+            EngineTimedOut,
+            EngineFailed,
+            KeyRejected,
+            Incomplete,
+        ];
+        for kind in all {
+            // A new kind fails to compile here until it is listed above.
+            match kind {
+                Unknown | CloudFailed | NetworkOffline | ModelMissing | RemoteOffline
+                | NoSpeech | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed
+                | KeyRejected | Incomplete => {}
+            }
+            let value = serde_json::to_value(kind).unwrap();
+            assert!(
+                crate::observability::RECOVERY.contains(&value.as_str().unwrap()),
+                "{value} missing from observability::RECOVERY"
+            );
+        }
+    }
+
     use super::*;
     #[test]
     fn dictation_paths_never_focus_the_dashboard() {
         for source in [
             include_str!("../commands/audio.rs"),
+            include_str!("delivery.rs"),
             include_str!("../cloud_stt/soniox.rs"),
         ] {
             assert!(!source.contains("focus_main_window"));
@@ -445,6 +481,46 @@ mod tests {
             (AiProviderError::RateLimited, "rate_limited"),
             (AiProviderError::Network, "network"),
             (AiProviderError::BadResponse, "error"),
+            (
+                AiProviderError::OutputGuard(crate::ai::output_guard::OutputGuardReason::Answered),
+                "guard",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedNumber,
+                ),
+                "changed_number",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedNegation,
+                ),
+                "changed_negation",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedLanguage,
+                ),
+                "changed_language",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedContent,
+                ),
+                "changed_content",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::ChangedSentences,
+                ),
+                "changed_content",
+            ),
+            (
+                AiProviderError::OutputGuard(
+                    crate::ai::output_guard::OutputGuardReason::LongUnpunctuated,
+                ),
+                "long_unpunctuated",
+            ),
         ] {
             assert_eq!(serde_json::to_value(polish_reason(&error)).unwrap(), reason);
         }
@@ -462,6 +538,14 @@ mod tests {
             Note::PolishSkipped {
                 reason: PolishReason::Guard,
             },
+            Note::CommandSkipped {
+                reason: crate::insertion::voice_keys::SkipReason::TypedSince,
+            },
+            Note::SendSkipped {
+                reason: crate::insertion::send::SendSkipped::FocusChanged,
+            },
+            Note::AgentNoteOffer,
+            Note::ParakeetPreparing,
         ] {
             let value = serde_json::to_value(NoteEvent {
                 generation: 42,

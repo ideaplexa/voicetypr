@@ -1,12 +1,9 @@
 use crate::audio::device_watcher::try_start_device_watcher_if_ready;
-use crate::commands::key_normalizer::{
-    normalize_shortcut_keys, validate_key_combination_allowing_safe_single_key,
-};
+use crate::commands::first_week::{load_first_week, FirstWeekProgress};
 use crate::commands::remote::{resolve_shareable_model_config, save_remote_settings};
 use crate::commands::shortcuts;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
 use crate::menu::should_include_remote_connection_in_tray;
-use crate::parakeet::models::AVAILABLE_MODELS;
 use crate::parakeet::ParakeetManager;
 use crate::remote::lifecycle::RemoteServerManager;
 use crate::remote::settings::{ConnectionStatus, RemoteSettings};
@@ -18,6 +15,7 @@ use tauri::async_runtime::Mutex as AsyncMutex;
 /// Generation counter for tray menu updates to prevent race conditions.
 /// Each update increments this and checks if it's still current before applying.
 static TRAY_MENU_GENERATION: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SETTINGS_SAVE_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
@@ -33,6 +31,8 @@ pub const TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH: &str = "translate_to_english"
 pub const FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT: &str = "same_as_transcript";
 pub const TRANSCRIPTION_MODE_REGULAR: &str = "regular";
 pub const TRANSCRIPTION_MODE_LIVE_PREVIEW: &str = "live_preview";
+pub const DEFAULT_WHISPER_SPEED_MODE: bool =
+    cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 pub(crate) async fn persist_settings_and_invalidate<F, M>(
     app: &AppHandle,
@@ -54,12 +54,35 @@ where
     Ok(())
 }
 
+#[path = "settings_store.rs"]
+mod settings_store;
+pub(crate) use settings_store::load_own_parakeet_v3;
+#[path = "settings_quick.rs"]
+mod settings_quick;
+pub(crate) use settings_quick::{save_quick_setting, QuickSetting};
+
+#[cfg(test)]
 pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
 ) -> Result<(), String> {
+    // Native Polish maps are owned by ai::native_settings and the AISettings
+    // payload, not Settings. Bulk settings saves must leave those keys intact.
     let _guard = crate::commands::telemetry::CONSENT_MUTATION_LOCK
         .lock()
         .await;
+    stage_generic_migrations(store);
+    if let Err(error) = store.save() {
+        // Reload remains inside the same consent transaction.
+        crate::trigger::policy::reload_settings_store(store);
+        return Err(error.to_string());
+    }
+    crate::commands::ai_lifecycle::invalidate();
+    Ok(())
+}
+
+/// Stages what every generic save migrates. Run under
+/// `CONSENT_MUTATION_LOCK`.
+pub(crate) fn stage_generic_migrations<R: tauri::Runtime>(store: &tauri_plugin_store::Store<R>) {
     // Consent belongs to its dedicated command. Generic saves migrate stored
     // choices rather than overwriting them from a potentially stale form.
     let consent = crate::telemetry::migrated_consent(Some(&json!({
@@ -68,13 +91,12 @@ pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
         "crash_reporting_enabled":store.get("crash_reporting_enabled"),
     })));
     crate::telemetry::save_consent_values(store, consent, false);
-    if let Err(error) = store.save() {
-        // Reload remains inside the same consent transaction.
-        let _ = store.reload();
-        return Err(error.to_string());
-    }
-    Ok(())
+    crate::cloud_stt::migrate_superseded_models(store);
 }
+
+/// The reason a settings save that could not be written gives the user.
+pub const SETTINGS_NOT_SAVED: &str =
+    "Voicetypr couldn't save your settings to disk, so nothing changed.";
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Settings {
@@ -82,11 +104,26 @@ pub struct Settings {
     pub current_model: String,
     pub current_model_engine: String,
     pub speech_language: String,
+    /// Every language the user speaks, `speech_language` included. The router
+    /// keeps a model that covers them all when it switches engine.
+    #[serde(default)]
+    pub spoken_languages: Vec<String>,
     pub transcription_task: String,
     pub final_text_language: String,
     pub theme: String,
     #[serde(default)]
     pub polish_keep_words: bool,
+    #[serde(default = "default_true")]
+    pub polish_context_enabled: bool,
+    /// Built-in Polish through Voicetypr's server; `None` until the user or
+    /// the first run decides, which counts as off.
+    #[serde(default)]
+    pub builtin_polish_enabled: Option<bool>,
+    #[serde(default)]
+    pub labs_local_polish_enabled: Option<bool>,
+    /// Manual store opt-in. Generic saves do not write this key.
+    #[serde(default)]
+    pub labs_own_parakeet_v3: bool,
     // Settings disclosure mode. Post-cutover this is always "recommended".
     #[serde(default = "default_settings_mode")]
     pub settings_mode: String,
@@ -96,6 +133,9 @@ pub struct Settings {
     pub onboarding_completed: bool,
     pub check_updates_automatically: bool,
     pub selected_microphone: Option<String>,
+    /// Polish style picked in onboarding; applied when Polish first turns on.
+    #[serde(default)]
+    pub starting_polish_style: Option<String>,
     // Push-to-talk support
     pub recording_mode: String, // "toggle" or "push_to_talk"
     pub use_different_ptt_key: bool,
@@ -115,16 +155,21 @@ pub struct Settings {
     pub pill_indicator_style: String,
     #[serde(default = "default_island_start_details")]
     pub island_start_details: String,
+    // Island shows words as they arrive while streaming is on (default on).
+    #[serde(default = "default_true")]
+    pub island_live_words: bool,
     #[serde(default = "default_telemetry_enabled")]
     pub telemetry_enabled: bool,
-    #[serde(default)]
-    pub island_start_details_shown: u32,
     // Pill indicator screen position
     pub pill_indicator_position: String,
     // Pill indicator offset from screen edge in pixels (10-50)
     pub pill_indicator_offset: u32,
     // Pause system media during recording
     pub pause_media_during_recording: bool,
+    /// Lets `voicetypr dictate` start and stop a dictation. Off by default: any
+    /// program running as the user could otherwise open the microphone.
+    #[serde(default)]
+    pub allow_cli_dictation: bool,
     // Automatically paste transcription text into the active window
     pub auto_paste_transcription: bool,
     // Network sharing settings
@@ -132,19 +177,29 @@ pub struct Settings {
     pub sharing_password: Option<String>,
     // Recording persistence settings
     pub save_recordings: bool,
+    #[serde(default = "recording_settings::default_save_failed")]
+    pub save_failed_recordings: bool,
     pub recording_retention_days: Option<u32>, // None = keep forever
     // Transcription hardware acceleration: "auto" | "gpu" | "cpu"
     #[serde(default = "default_transcription_acceleration")]
     pub transcription_acceleration: String,
     // Whisper context-load speed optimization. Only applied on Apple-Silicon Metal.
-    #[serde(default)]
+    #[serde(default = "default_whisper_speed_mode")]
     pub whisper_speed_mode: bool,
     // Product-facing streaming preview mode: "regular" | "live_preview"
     #[serde(default = "default_transcription_mode")]
     pub transcription_mode: String,
+    // Shared local formatting stage: paragraph breaks on long takes (pause-based).
+    #[serde(default = "default_true")]
+    pub transcript_paragraphs: bool,
+    // Shared local formatting stage: drop English fillers (um, uh) and obvious stutters.
+    #[serde(default)]
+    pub transcript_remove_fillers: bool,
     // Direct-install updater channel: "stable" | "beta"
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    #[serde(default)]
+    pub first_week: FirstWeekProgress,
 }
 
 impl Default for Settings {
@@ -154,10 +209,15 @@ impl Default for Settings {
             current_model: "".to_string(), // Empty means auto-select
             current_model_engine: "whisper".to_string(),
             speech_language: "en".to_string(),
+            spoken_languages: Vec::new(),
             transcription_task: TRANSCRIPTION_TASK_TRANSCRIBE.to_string(),
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "system".to_string(),
             polish_keep_words: false,
+            polish_context_enabled: true,
+            builtin_polish_enabled: None,
+            labs_local_polish_enabled: None,
+            labs_own_parakeet_v3: false,
             settings_mode: default_settings_mode(),
             transcription_cleanup_days: None, // None means keep forever
             pill_position: None,              // No saved position initially
@@ -165,6 +225,7 @@ impl Default for Settings {
             onboarding_completed: false,      // Default to not completed
             check_updates_automatically: true, // Default to automatic update checks; installs still require confirmation
             selected_microphone: None,         // Default to system default microphone
+            starting_polish_style: None,
             recording_mode: "toggle".to_string(), // Default to toggle mode for backward compatibility
             use_different_ptt_key: false,         // Default to using same key
             ptt_hotkey: None,                     // Empty until the user picks a separate hold key
@@ -175,20 +236,25 @@ impl Default for Settings {
             pill_indicator_mode: "always".to_string(), // New installs keep the resting dot visible
             pill_indicator_style: default_pill_indicator_style(),
             island_start_details: default_island_start_details(),
+            island_live_words: true,
             telemetry_enabled: true,
-            island_start_details_shown: 0,
             pill_indicator_position: "bottom-center".to_string(), // Default to bottom center of screen
             pill_indicator_offset: DEFAULT_INDICATOR_OFFSET,
             pause_media_during_recording: false, // Default to off; user opts in
-            auto_paste_transcription: true,      // Default to auto-pasting transcription
-            sharing_port: Some(47842),           // Default network sharing port
-            sharing_password: None,              // No password by default
-            save_recordings: false,              // Default to not saving recordings
-            recording_retention_days: Some(30),  // Default cleanup period when saving is enabled
+            allow_cli_dictation: false,
+            auto_paste_transcription: true, // Default to auto-pasting transcription
+            sharing_port: Some(47842),      // Default network sharing port
+            sharing_password: None,         // No password by default
+            save_recordings: false,         // Successful takes are not kept by default
+            save_failed_recordings: true,
+            recording_retention_days: Some(30), // Default cleanup period when saving is enabled
             transcription_acceleration: "auto".to_string(),
-            whisper_speed_mode: false,
+            whisper_speed_mode: DEFAULT_WHISPER_SPEED_MODE,
             transcription_mode: TRANSCRIPTION_MODE_REGULAR.to_string(),
+            transcript_paragraphs: true,
+            transcript_remove_fillers: false,
             update_channel: default_update_channel(),
+            first_week: FirstWeekProgress::default(),
         }
     }
 }
@@ -250,8 +316,47 @@ fn default_transcription_acceleration() -> String {
     "auto".to_string()
 }
 
+fn default_whisper_speed_mode() -> bool {
+    DEFAULT_WHISPER_SPEED_MODE
+}
+
+pub(crate) const WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED: &str =
+    "whisper_speed_mode_default_on_migrated";
+
+/// One-time switch of existing installs to the speed-mode default. Returns
+/// whether the store changed; later user choices are never overridden.
+pub(crate) fn migrate_whisper_speed_mode_default_on<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    platform_default: bool,
+) -> bool {
+    if !platform_default || store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_some() {
+        return false;
+    }
+    store.set("whisper_speed_mode", json!(true));
+    store.set(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED, json!(true));
+    true
+}
+
 fn default_transcription_mode() -> String {
     TRANSCRIPTION_MODE_REGULAR.to_string()
+}
+
+/// Defaults to on when never saved (old stores).
+pub(crate) fn read_transcript_paragraphs(app: &AppHandle) -> bool {
+    app.store("settings")
+        .ok()
+        .and_then(|store| store.get("transcript_paragraphs"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+/// Defaults to off when never saved (old stores).
+pub(crate) fn read_transcript_remove_fillers(app: &AppHandle) -> bool {
+    app.store("settings")
+        .ok()
+        .and_then(|store| store.get("transcript_remove_fillers"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
 }
 
 pub(crate) fn read_whisper_speed_mode(app: &AppHandle) -> bool {
@@ -259,7 +364,7 @@ pub(crate) fn read_whisper_speed_mode(app: &AppHandle) -> bool {
         .ok()
         .and_then(|store| store.get("whisper_speed_mode"))
         .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+        .unwrap_or(DEFAULT_WHISPER_SPEED_MODE)
 }
 
 pub fn normalize_transcription_mode(value: Option<&str>) -> String {
@@ -333,42 +438,6 @@ pub async fn frontend_log(message: String) {
     log::info!("[FRONTEND] {}", message);
 }
 
-/// Validate that the stored microphone selection still exists.
-/// If the selected microphone is no longer available, resets to default.
-/// Returns true if the microphone was reset, false if it was valid or already default.
-#[tauri::command]
-pub async fn validate_microphone_selection(app: AppHandle) -> Result<bool, String> {
-    use crate::audio::recorder::AudioRecorder;
-
-    let settings = get_settings(app.clone()).await?;
-
-    // If no microphone is selected (using default), nothing to validate
-    let Some(selected_mic) = settings.selected_microphone else {
-        log::debug!("No microphone selected, using system default");
-        return Ok(false);
-    };
-
-    // Get available devices
-    let available_devices = AudioRecorder::get_devices();
-
-    // Check if selected mic still exists
-    if available_devices.contains(&selected_mic) {
-        log::debug!("Selected microphone is available");
-        return Ok(false);
-    }
-
-    // Selected mic no longer exists - reset to default
-    log::info!(
-        "Selected microphone is no longer available ({} devices available), resetting to default",
-        available_devices.len()
-    );
-
-    // Clear the selection
-    set_audio_device(app.clone(), None).await?;
-
-    Ok(true)
-}
-
 pub(crate) fn resolve_pill_indicator_mode(
     stored_mode: Option<String>,
     legacy_show_pill: Option<bool>,
@@ -388,113 +457,39 @@ pub(crate) fn resolve_pill_indicator_mode(
     default_mode
 }
 
-fn recording_retention_days_from_legacy_count(count: u64) -> Option<u32> {
-    match count {
-        0 | 250 => None,
-        25 => Some(7),
-        50 => Some(30),
-        100 => Some(90),
-        _ => None,
-    }
-}
+#[path = "recording_settings.rs"]
+mod recording_settings;
+#[cfg(test)]
+use recording_settings::recording_retention_days_from_legacy_count;
+pub(crate) use recording_settings::{
+    recording_retention_days_from_store, recording_retention_days_to_value,
+};
 
-pub(crate) fn recording_retention_days_from_store(
-    store: &tauri_plugin_store::Store<tauri::Wry>,
-) -> Option<u32> {
-    if let Some(value) = store.get("recording_retention_days") {
-        if value.is_null() {
-            return None;
-        }
-        return value.as_u64().map(|n| n as u32).or(Some(30));
-    }
-
-    // Migrate old count-based retention to the new day-based policy conservatively.
-    match store
-        .get("recording_retention_count")
-        .and_then(|value| value.as_u64())
-    {
-        Some(count) => recording_retention_days_from_legacy_count(count),
-        None => {
-            if store
-                .get("recording_retention_count")
-                .map(|value| value.is_null())
-                .unwrap_or(false)
-            {
-                None
-            } else {
-                Some(30)
-            }
-        }
-    }
-}
-
-pub(crate) fn recording_retention_days_to_value(days: Option<u32>) -> serde_json::Value {
-    match days {
-        Some(days) => json!(days),
-        None => serde_json::Value::Null,
-    }
-}
-
-pub fn model_requires_english_speech(engine: &str, model_name: &str) -> bool {
-    match engine {
-        "whisper" => model_name.ends_with(".en"),
-        "parakeet" => model_name.contains("-v2"),
-        _ => false,
-    }
-}
-
+/// The language a source is asked for. Delegates to the one support table
+/// (`menu::languages::resolve`); a source that picks the language itself is
+/// still handed the choice, which it ignores.
 pub fn normalize_speech_language_for_model(
     engine: &str,
     model_name: &str,
     speech_language: &str,
 ) -> String {
-    let validated = validate_language(Some(speech_language));
-    match engine {
-        "whisper" if model_requires_english_speech(engine, model_name) => "en".to_string(),
-        "parakeet" => {
-            if let Some(definition) = AVAILABLE_MODELS.iter().find(|m| m.id == model_name) {
-                if definition.languages.contains(&validated) {
-                    validated.to_string()
-                } else {
-                    definition
-                        .languages
-                        .first()
-                        .copied()
-                        .unwrap_or("en")
-                        .to_string()
-                }
-            } else if model_requires_english_speech(engine, model_name) {
-                "en".to_string()
-            } else {
-                validated.to_string()
-            }
+    crate::menu::languages::resolve(engine, model_name, None, speech_language)
+        .used()
+        .map(str::to_string)
+        .unwrap_or_else(|| validate_language(Some(speech_language)).to_string())
+}
+
+/// Known codes only, each once: the dictation language first (choosing a
+/// language to dictate means you speak it), then the others in the user's order.
+pub fn normalize_spoken_languages(spoken: Vec<String>, speech_language: &str) -> Vec<String> {
+    let speech_language = validate_language(Some(speech_language));
+    let mut normalized: Vec<String> = Vec::new();
+    for code in std::iter::once(speech_language.to_string()).chain(spoken) {
+        if crate::whisper::languages::is_language_supported(&code) && !normalized.contains(&code) {
+            normalized.push(code);
         }
-        "soniox" => {
-            const SONIOX_SUPPORTED_LANGUAGES: &[&str] = &[
-                "en", "es", "fr", "de", "it", "pt", "nl", "ru", "zh", "ja", "ko", "ar", "hi", "tr",
-                "pl", "sv", "no", "da", "fi", "el", "cs", "ro", "hu", "sk", "uk", "he", "id", "vi",
-                "th", "ms", "tl", "fa", "ur", "bn", "ta", "te", "gu", "pa", "bg", "hr", "sr", "sl",
-                "lv", "lt", "et", "is", "ca", "gl",
-            ];
-            if SONIOX_SUPPORTED_LANGUAGES.contains(&validated) {
-                validated.to_string()
-            } else {
-                "en".to_string()
-            }
-        }
-        "cohere" => {
-            const COHERE_SUPPORTED_LANGUAGES: &[&str] = &[
-                "en", "de", "fr", "it", "es", "pt", "el", "nl", "pl", "vi", "zh", "ar", "ja", "ko",
-            ];
-            if COHERE_SUPPORTED_LANGUAGES.contains(&validated) {
-                validated.to_string()
-            } else {
-                "en".to_string()
-            }
-        }
-        "openai" | "groq" | "deepgram" => validated.to_string(),
-        _ => validated.to_string(),
     }
+    normalized
 }
 
 #[tauri::command]
@@ -540,6 +535,14 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             store.get("polish_keep_words").as_ref(),
             false,
         ),
+        polish_context_enabled: settings_store::load_polish_context(&store),
+        builtin_polish_enabled: store
+            .get(crate::ai::builtin::SETTING_KEY)
+            .and_then(|value| value.as_bool()),
+        labs_local_polish_enabled: store
+            .get(crate::local_polish::labs::FLAG)
+            .and_then(|value| value.as_bool()),
+        labs_own_parakeet_v3: load_own_parakeet_v3(&store),
         hotkey: store
             .get("hotkey")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -552,6 +555,7 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get("current_model_engine")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| Settings::default().current_model_engine.clone()),
+        spoken_languages: settings_quick::spoken_languages(&store, &speech_language),
         speech_language,
         transcription_task,
         final_text_language,
@@ -596,6 +600,12 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         selected_microphone: store
             .get("selected_microphone")
             .and_then(|v| v.as_str().map(|s| s.to_string())),
+        starting_polish_style: crate::ai::starting_style::normalize(
+            store
+                .get(crate::ai::starting_style::KEY)
+                .as_ref()
+                .and_then(|v| v.as_str()),
+        ),
         recording_mode: store
             .get("recording_mode")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -640,6 +650,10 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             "analytics_enabled":store.get("analytics_enabled"),
             "crash_reporting_enabled":store.get("crash_reporting_enabled"),
         }))),
+        island_live_words: store
+            .get("island_live_words")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
         island_start_details: normalize_island_start_details(
             store
                 .get("island_start_details")
@@ -648,11 +662,6 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
                 .unwrap_or("changed"),
         )
         .to_owned(),
-        island_start_details_shown: store
-            .get("island_start_details_shown")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0)
-            .min(5) as u32,
         pill_indicator_style: resolve_pill_indicator_style(
             store
                 .get("pill_indicator_style")
@@ -671,6 +680,10 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get("pause_media_during_recording")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| Settings::default().pause_media_during_recording),
+        allow_cli_dictation: store
+            .get("allow_cli_dictation")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| Settings::default().allow_cli_dictation),
         auto_paste_transcription: store
             .get("auto_paste_transcription")
             .and_then(|v| v.as_bool())
@@ -684,6 +697,7 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
             .get("save_recordings")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| Settings::default().save_recordings),
+        save_failed_recordings: recording_settings::load(&store),
         recording_retention_days: recording_retention_days_from_store(&store),
         transcription_acceleration: normalize_stored_transcription_acceleration(
             store
@@ -694,27 +708,33 @@ pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
         whisper_speed_mode: store
             .get("whisper_speed_mode")
             .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| Settings::default().whisper_speed_mode),
+            .unwrap_or(DEFAULT_WHISPER_SPEED_MODE),
         transcription_mode: normalize_transcription_mode(
             store
                 .get("transcription_mode")
                 .and_then(|v| v.as_str().map(|s| s.to_string()))
                 .as_deref(),
         ),
+        transcript_paragraphs: store
+            .get("transcript_paragraphs")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| Settings::default().transcript_paragraphs),
+        transcript_remove_fillers: store
+            .get("transcript_remove_fillers")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| Settings::default().transcript_remove_fillers),
         update_channel: UpdateChannel::from_preference(
             stored_update_channel.as_deref(),
             stored_update_channel_explicit,
         )
         .as_str()
         .to_string(),
+        first_week: load_first_week(&store),
     };
-    let normalized_speech_language = normalize_speech_language_for_model(
-        &settings.current_model_engine,
-        &settings.current_model,
-        &settings.speech_language,
-    );
+    // The user's choice as saved, even when the current source cannot honour
+    // it: menu::languages::resolve says so instead of rewriting it.
     let mut settings = settings;
-    settings.speech_language = normalized_speech_language;
+    settings.speech_language = validate_language(Some(&settings.speech_language)).to_string();
 
     Ok(settings)
 }
@@ -761,19 +781,161 @@ async fn sync_running_sharing_server_to_model(
     }
 }
 
+/// A model change decided from one selection: it is saved only if that
+/// selection is still the current one, checked under the save lock.
+pub(crate) struct GuardedModelChange {
+    /// The engine and model the change was decided from.
+    pub expected: (String, String),
+    /// The dictation language it was decided for, when another one voids it.
+    pub language: Option<String>,
+    /// The switch to remember for Undo once the model is stored; None forgets the last one.
+    pub remember: Option<crate::commands::engine_switch::EngineSwitch>,
+    pub(crate) language_choice: Option<crate::commands::engine_switch::ChoiceGuard>,
+}
+
+impl GuardedModelChange {
+    /// Whether the selection and language it was decided from are still the stored ones.
+    pub(crate) fn holds(&self, selected: &(String, String), language: &str) -> bool {
+        *selected == self.expected && self.language.as_deref().is_none_or(|l| l == language)
+    }
+
+    /// Only the model, its engine and the language come from the change; the rest
+    /// is what is stored now, so a snapshot read before the decision puts nothing back.
+    /// Built-in Polish is left alone: an opt-out saved meanwhile is never undone.
+    pub(crate) fn applied(&self, decided: Settings, stored: Settings) -> Settings {
+        Settings {
+            current_model: decided.current_model,
+            current_model_engine: decided.current_model_engine,
+            speech_language: decided.speech_language,
+            builtin_polish_enabled: None,
+            ..stored
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
     settings: Settings,
     update_channel_explicit: Option<bool>,
+    changed_keys: Option<Vec<String>>,
 ) -> Result<(), String> {
+    save_settings_with(app, settings, update_channel_explicit, changed_keys, None)
+        .await
+        .map(|_| ())
+}
+
+/// Saves `settings` only while the selection is still `change.expected` and no
+/// remote source is active. `Ok(false)`: the user chose something else meanwhile,
+/// nothing was saved.
+pub(crate) async fn save_settings_guarded(
+    app: AppHandle,
+    settings: Settings,
+    change: GuardedModelChange,
+) -> Result<bool, String> {
+    save_settings_with(app, settings, None, None, Some(change)).await
+}
+
+pub(crate) async fn when_local_selection_is(
+    app: &AppHandle,
+    expected: &Settings,
+    work: impl FnOnce() -> bool,
+) -> Result<bool, String> {
+    let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
+    let current = get_settings(app.clone()).await?;
+    if current.current_model != expected.current_model
+        || current.current_model_engine != expected.current_model_engine
+        || current.speech_language != expected.speech_language
+        || crate::commands::speech_language::is_remote(app).await
+    {
+        return Ok(false);
+    }
+    Ok(work())
+}
+
+async fn save_settings_with(
+    app: AppHandle,
+    mut settings: Settings,
+    update_channel_explicit: Option<bool>,
+    changed_keys: Option<Vec<String>>,
+    guarded: Option<GuardedModelChange>,
+) -> Result<bool, String> {
+    // Switching built-in Polish off takes effect before any other save or check
+    // runs, so a dictation that ends meanwhile sends nothing.
+    // Under the lock a save stages in, so it never lands between that
+    // save's check and write below.
+    if guarded.is_none() && settings.builtin_polish_enabled == Some(false) {
+        if let Ok(store) = app.store("settings") {
+            crate::trigger::policy::with_recording_keys_lock(|| {
+                store.set(crate::ai::builtin::SETTING_KEY, json!(false));
+            });
+        }
+    }
+    let _save_guard = SETTINGS_SAVE_LOCK.lock().await;
     let store = app.store("settings").map_err(|e| e.to_string())?;
+    // Polish switched off by a later action while this save waits stays off.
+    let builtin_polish_at_start = store.get(crate::ai::builtin::SETTING_KEY);
+    // Only the action that changed the Polish switch writes it, so a save
+    // made from an older copy never switches Polish back on.
+    let polish_changed = changed_keys
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|key| key == "builtin_polish_enabled");
+
+    let stored_selection = || {
+        let defaults = Settings::default();
+        let stored = |key: &str, default: String| {
+            store
+                .get(key)
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or(default)
+        };
+        (
+            stored("current_model_engine", defaults.current_model_engine),
+            stored("current_model", defaults.current_model),
+        )
+    };
+    // As get_settings reads it, so an unchanged legacy value is not a new language.
+    let stored_speech_language = || {
+        store
+            .get("speech_language")
+            .or_else(|| store.get("language"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| Settings::default().speech_language)
+    };
+    let mut remember = None;
+    let mut guarded_selection = None;
+    let mut language_choice = None;
+    if let Some(change) = guarded {
+        let current = stored_selection();
+        let fresh = get_settings(app.clone()).await?;
+        if !change.holds(&current, &fresh.speech_language)
+            || crate::commands::speech_language::is_remote(&app).await
+        {
+            return Ok(false);
+        }
+        settings = change.applied(settings, fresh);
+        remember = change.remember;
+        language_choice = change.language_choice;
+        guarded_selection = Some(current);
+    }
+    let old_speech_language = stored_speech_language();
+    let (old_engine, old_model) = stored_selection();
+    if guarded_selection.is_none() {
+        if let Some(keys) = changed_keys.as_deref() {
+            if !keys
+                .iter()
+                .any(|key| key == "current_model" || key == "current_model_engine")
+            {
+                settings.current_model.clone_from(&old_model);
+                settings.current_model_engine.clone_from(&old_engine);
+            }
+            settings_quick::preserve_unchanged(&store, &mut settings, keys, &old_speech_language);
+        }
+    }
 
     // Check if model, recording mode, onboarding, and pill indicator mode changed
-    let old_model = store
-        .get("current_model")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
 
     let old_onboarding_completed = store
         .get("onboarding_completed")
@@ -811,204 +973,287 @@ pub async fn save_settings(
         normalize_transcription_mode(Some(&settings.transcription_mode));
     let normalized_update_channel = UpdateChannel::from_stored(Some(&settings.update_channel));
 
-    let normalized_hotkey = normalize_shortcut_keys(&settings.hotkey);
-    if !normalized_hotkey.is_empty() {
-        validate_key_combination_allowing_safe_single_key(&normalized_hotkey)
-            .map_err(|e| format!("Invalid hotkey: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_hotkey)
-            .map_err(|e| format!("Invalid hotkey '{}': {}", settings.hotkey, e))?;
-    }
-
-    let app_state = app.state::<crate::AppState>();
-    let recording_mode = match settings.recording_mode.as_str() {
-        "push_to_talk" => crate::RecordingMode::PushToTalk,
-        _ => crate::RecordingMode::Toggle,
+    // Checked now, written only at the commit point below, so a save that fails
+    // before then never leaves recording keys staged in the shared store.
+    // The settings carry every key as the caller last read it; a recording key
+    // is written only when this action changed it, so a save made from an
+    // older copy never puts back a shortcut saved since.
+    let next_recording_keys = |saved: &crate::trigger::policy::RecordingKeys| {
+        Ok(recording_keys_changed_by(
+            &settings,
+            changed_keys.as_deref().unwrap_or_default(),
+            saved,
+        ))
     };
+    crate::trigger::policy::check_recording_keys_now(&app, next_recording_keys)?;
+    // Preserve the only copy if migration or secure-store access failed.
+    let drop_legacy_sharing_password = store.get("sharing_password").is_none()
+        || matches!(
+            crate::secure_store::secure_get(&app, super::remote::SHARING_PASSWORD_KEY),
+            Ok(Some(_))
+        );
 
-    let ptt_hotkey_for_validation =
-        if recording_mode == crate::RecordingMode::PushToTalk && settings.use_different_ptt_key {
-            // A hold key equal to the primary is just the primary.
-            settings.ptt_hotkey.as_deref().filter(|value| {
-                !value.trim().is_empty()
-                    && !crate::trigger::mapping::same_shortcut(value, &settings.hotkey)
-            })
-        } else {
-            None
-        };
-    if let Some(ptt_hotkey) = ptt_hotkey_for_validation {
-        let normalized_ptt = normalize_shortcut_keys(ptt_hotkey);
-        validate_key_combination_allowing_safe_single_key(&normalized_ptt)
-            .map_err(|e| format!("Invalid push-to-talk hotkey: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_ptt)
-            .map_err(|e| format!("Invalid push-to-talk hotkey '{}': {}", ptt_hotkey, e))?;
-    }
-    shortcuts::validate_shortcut_settings(
-        shortcuts::load_shortcut_settings(&app)?,
-        &shortcuts::ExistingShortcutStrings {
-            primary_hotkey: Some(settings.hotkey.clone()),
-            ptt_hotkey: ptt_hotkey_for_validation.map(str::to_string),
-        },
-    )?;
-    store.set("hotkey", json!(settings.hotkey));
-    store.set("current_model", json!(settings.current_model));
-    store.set("current_model_engine", json!(settings.current_model_engine));
-
-    let validated_speech_language = normalize_speech_language_for_model(
-        &settings.current_model_engine,
-        &settings.current_model,
-        &settings.speech_language,
-    );
-    let normalized_transcription_task =
-        normalize_transcription_task(Some(&settings.transcription_task), false);
-    let normalized_final_text_language = normalize_final_text_language(
-        Some(&settings.final_text_language),
-        &normalized_transcription_task,
-    );
-    store.set("speech_language", json!(validated_speech_language));
-    store.set("transcription_task", json!(normalized_transcription_task));
-    store.set("final_text_language", json!(normalized_final_text_language));
-    // Keep legacy keys in sync during migration.
-    store.set("language", json!(validated_speech_language));
-    store.set(
-        "translate_to_english",
-        json!(task_uses_translate_to_english(
-            &normalized_transcription_task
-        )),
-    );
-
-    store.set("theme", json!(settings.theme));
-    store.set(
-        "settings_mode",
-        json!(normalize_settings_mode(Some(&settings.settings_mode))),
-    );
-    store.set(
-        "transcription_cleanup_days",
-        json!(settings.transcription_cleanup_days),
-    );
-    store.set("launch_at_startup", json!(settings.launch_at_startup));
-    store.set("onboarding_completed", json!(settings.onboarding_completed));
-    store.set(
-        "check_updates_automatically",
-        json!(settings.check_updates_automatically),
-    );
-    store.set("selected_microphone", json!(settings.selected_microphone));
-
-    // Save push-to-talk settings
-    store.set("recording_mode", json!(settings.recording_mode.clone()));
-    store.set(
-        "use_different_ptt_key",
-        json!(settings.use_different_ptt_key),
-    );
-    if let Some(ref ptt_hotkey) = settings.ptt_hotkey {
-        store.set("ptt_hotkey", json!(ptt_hotkey));
-    }
-    store.set(
-        "keep_transcription_in_clipboard",
-        json!(settings.keep_transcription_in_clipboard),
-    );
-    store.set(
-        "play_sound_on_recording",
-        json!(settings.play_sound_on_recording),
-    );
-    store.set(
-        "play_sound_on_transcription_complete",
-        json!(settings.play_sound_on_transcription_complete),
-    );
-    store.set(
-        "play_sound_on_paste_success",
-        json!(settings.play_sound_on_paste_success),
-    );
-    store.delete("play_sound_on_recording_end");
-    save_pill_indicator_mode(&store, &settings.pill_indicator_mode);
-    store.set(
-        "island_start_details",
-        json!(normalize_island_start_details(
-            &settings.island_start_details
-        )),
-    );
-    // The start counter is backend-owned; a stale settings form must not reset it.
-    let shown = store
-        .get("island_start_details_shown")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0)
-        .min(5);
-    store.set("island_start_details_shown", json!(shown));
-    store.set(
-        "pill_indicator_style",
-        json!(resolve_pill_indicator_style(Some(
-            settings.pill_indicator_style.clone()
-        ))),
-    );
-    store.set(
-        "pill_indicator_position",
-        json!(settings.pill_indicator_position),
-    );
-    store.set(
-        "pill_indicator_offset",
-        json!(settings
-            .pill_indicator_offset
-            .clamp(MIN_INDICATOR_OFFSET, MAX_INDICATOR_OFFSET)),
-    );
-    store.set(
-        "pause_media_during_recording",
-        json!(settings.pause_media_during_recording),
-    );
-    store.set(
-        "auto_paste_transcription",
-        json!(settings.auto_paste_transcription),
-    );
-    store.set(
-        "transcription_acceleration",
-        json!(&normalized_transcription_acceleration),
-    );
-    store.set("polish_keep_words", json!(settings.polish_keep_words));
-    store.set("whisper_speed_mode", json!(settings.whisper_speed_mode));
-    store.set("transcription_mode", json!(&normalized_transcription_mode));
-    match update_channel_to_persist(
-        stored_update_channel.as_deref(),
-        stored_update_channel_explicit,
-        update_channel_explicit.unwrap_or(false),
-        normalized_update_channel,
-    ) {
-        Some(channel) => {
-            store.set("update_channel", json!(channel.as_str()));
-            store.set(UPDATE_CHANNEL_EXPLICIT_KEY, json!(true));
-        }
-        None => {
-            store.delete("update_channel");
-            store.delete(UPDATE_CHANNEL_EXPLICIT_KEY);
-        }
-    }
-
-    // Network sharing settings
-    if let Some(port) = settings.sharing_port {
-        store.set("sharing_port", json!(port));
-    }
-    store.delete("sharing_password");
-
+    // The sharing settings live in another file, saved first so a failure
+    // there leaves every setting as it was.
+    let mut remote_port_change = None;
     if let Some(remote_state) = app.try_state::<AsyncMutex<RemoteSettings>>() {
         let mut remote_settings = remote_state.lock().await;
-        if let Some(port) = settings.sharing_port {
+        let previous = remote_settings.server_config.port;
+        if let Some(port) = settings.sharing_port.filter(|_| {
+            remote_settings.route_store == crate::remote::settings::RouteStore::Ready
+                || changed_keys
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|key| key == "sharing_port")
+        }) {
             remote_settings.server_config.port = port;
         }
-        save_remote_settings(&app, &remote_settings)?;
+        if save_remote_settings(&app, &remote_settings).is_err() {
+            remote_settings.server_config.port = previous;
+            log::warn!("Settings: the sharing settings could not be written; nothing changed");
+            return Err(SETTINGS_NOT_SAVED.to_string());
+        }
+        remote_port_change = Some((previous, remote_settings.server_config.port));
     }
 
-    // Recording persistence settings
-    store.set("save_recordings", json!(settings.save_recordings));
-    store.set(
-        "recording_retention_days",
-        recording_retention_days_to_value(settings.recording_retention_days),
-    );
+    // Every setting, recording keys included, is staged and written in one
+    // save: it lands whole or not at all.
+    let consent_guard = crate::commands::telemetry::CONSENT_MUTATION_LOCK
+        .lock()
+        .await;
+    // A guarded change is checked again with nothing left to wait on before
+    // staging: a model, language or source chosen while this save waited voids it.
+    let still_holds = match &guarded_selection {
+        Some(selection) => {
+            !crate::commands::speech_language::is_remote(&app).await
+                && stored_selection() == *selection
+                && stored_speech_language() == old_speech_language
+        }
+        None => true,
+    };
+    let validated_speech_language = validate_language(Some(&settings.speech_language));
+    let commit = || {
+        crate::trigger::policy::write_recording_keys_with(
+            &app,
+            next_recording_keys,
+            |store| {
+                store.set("current_model", json!(settings.current_model));
+                store.set("current_model_engine", json!(settings.current_model_engine));
 
-    // Save pill position if provided
-    if let Some((x, y)) = settings.pill_position {
-        store.set("pill_position", json!([x, y]));
+                let normalized_transcription_task =
+                    normalize_transcription_task(Some(&settings.transcription_task), false);
+                let normalized_final_text_language = normalize_final_text_language(
+                    Some(&settings.final_text_language),
+                    &normalized_transcription_task,
+                );
+                store.set("speech_language", json!(validated_speech_language));
+                // Empty until the user sets them, so a default never reads as a language they declared.
+                if !settings.spoken_languages.is_empty() {
+                    store.set(
+                        "spoken_languages",
+                        json!(normalize_spoken_languages(
+                            settings.spoken_languages.clone(),
+                            validated_speech_language
+                        )),
+                    );
+                }
+                store.set("transcription_task", json!(normalized_transcription_task));
+                store.set("final_text_language", json!(normalized_final_text_language));
+                // Keep legacy keys in sync during migration.
+                store.set("language", json!(validated_speech_language));
+                store.set(
+                    "translate_to_english",
+                    json!(task_uses_translate_to_english(
+                        &normalized_transcription_task
+                    )),
+                );
+
+                store.set("theme", json!(settings.theme));
+                store.set(
+                    "settings_mode",
+                    json!(normalize_settings_mode(Some(&settings.settings_mode))),
+                );
+                store.set(
+                    "transcription_cleanup_days",
+                    json!(settings.transcription_cleanup_days),
+                );
+                store.set("launch_at_startup", json!(settings.launch_at_startup));
+                store.set("onboarding_completed", json!(settings.onboarding_completed));
+                store.set(
+                    "check_updates_automatically",
+                    json!(settings.check_updates_automatically),
+                );
+                store.set("selected_microphone", json!(settings.selected_microphone));
+                match crate::ai::starting_style::normalize(
+                    settings.starting_polish_style.as_deref(),
+                ) {
+                    Some(style) => store.set(crate::ai::starting_style::KEY, json!(style)),
+                    None => {
+                        store.delete(crate::ai::starting_style::KEY);
+                    }
+                }
+
+                store.set(
+                    "keep_transcription_in_clipboard",
+                    json!(settings.keep_transcription_in_clipboard),
+                );
+                store.set(
+                    "play_sound_on_recording",
+                    json!(settings.play_sound_on_recording),
+                );
+                store.set(
+                    "play_sound_on_transcription_complete",
+                    json!(settings.play_sound_on_transcription_complete),
+                );
+                store.set(
+                    "play_sound_on_paste_success",
+                    json!(settings.play_sound_on_paste_success),
+                );
+                store.delete("play_sound_on_recording_end");
+                save_pill_indicator_mode(store, &settings.pill_indicator_mode);
+                store.set(
+                    "island_start_details",
+                    json!(normalize_island_start_details(
+                        &settings.island_start_details
+                    )),
+                );
+                store.set("island_live_words", json!(settings.island_live_words));
+                // Retired "first 5 dictations" counter (Smart now reacts to changes only).
+                store.delete("island_start_details_shown");
+                store.set(
+                    "pill_indicator_style",
+                    json!(resolve_pill_indicator_style(Some(
+                        settings.pill_indicator_style.clone()
+                    ))),
+                );
+                store.set(
+                    "pill_indicator_position",
+                    json!(settings.pill_indicator_position),
+                );
+                store.set(
+                    "pill_indicator_offset",
+                    json!(settings
+                        .pill_indicator_offset
+                        .clamp(MIN_INDICATOR_OFFSET, MAX_INDICATOR_OFFSET)),
+                );
+                store.set(
+                    "pause_media_during_recording",
+                    json!(settings.pause_media_during_recording),
+                );
+                store.set("allow_cli_dictation", json!(settings.allow_cli_dictation));
+                store.set(
+                    "auto_paste_transcription",
+                    json!(settings.auto_paste_transcription),
+                );
+                store.set(
+                    "transcription_acceleration",
+                    json!(&normalized_transcription_acceleration),
+                );
+                store.set("polish_keep_words", json!(settings.polish_keep_words));
+                settings_store::save_polish_context(store, settings.polish_context_enabled);
+                if let Some(enabled) = settings.builtin_polish_enabled {
+                    if !enabled
+                        || (polish_changed
+                            && store.get(crate::ai::builtin::SETTING_KEY)
+                                == builtin_polish_at_start)
+                    {
+                        store.set(crate::ai::builtin::SETTING_KEY, json!(enabled));
+                    }
+                }
+                crate::local_polish::labs::save_flag(store, settings.labs_local_polish_enabled);
+                store.set("whisper_speed_mode", json!(settings.whisper_speed_mode));
+                store.set("transcription_mode", json!(&normalized_transcription_mode));
+                store.set(
+                    "transcript_paragraphs",
+                    json!(settings.transcript_paragraphs),
+                );
+                store.set(
+                    "transcript_remove_fillers",
+                    json!(settings.transcript_remove_fillers),
+                );
+                match update_channel_to_persist(
+                    stored_update_channel.as_deref(),
+                    stored_update_channel_explicit,
+                    update_channel_explicit.unwrap_or(false),
+                    normalized_update_channel,
+                ) {
+                    Some(channel) => {
+                        store.set("update_channel", json!(channel.as_str()));
+                        store.set(UPDATE_CHANNEL_EXPLICIT_KEY, json!(true));
+                    }
+                    None => {
+                        store.delete("update_channel");
+                        store.delete(UPDATE_CHANNEL_EXPLICIT_KEY);
+                    }
+                }
+
+                // Network sharing settings
+                if let Some(port) = settings.sharing_port {
+                    store.set("sharing_port", json!(port));
+                }
+                if drop_legacy_sharing_password {
+                    store.delete("sharing_password");
+                }
+
+                // Recording persistence settings
+                recording_settings::save(store, &settings);
+                store.set(
+                    "recording_retention_days",
+                    recording_retention_days_to_value(settings.recording_retention_days),
+                );
+
+                // Save pill position if provided
+                if let Some((x, y)) = settings.pill_position {
+                    store.set("pill_position", json!([x, y]));
+                }
+
+                stage_generic_migrations(store);
+                Ok(())
+            },
+            SETTINGS_NOT_SAVED,
+        )
+    };
+    let committed = still_holds
+        .then(|| crate::commands::engine_switch::while_choice_is_current(language_choice, commit))
+        .flatten();
+    drop(consent_guard);
+    if !matches!(committed, Some(Ok(_))) {
+        if committed.is_some() {
+            crate::commands::audio::invalidate_recording_config_cache(&app).await;
+        }
+        // Put back the port this save wrote, unless a later change replaced it.
+        if let (Some((previous, written)), Some(remote_state)) = (
+            remote_port_change,
+            app.try_state::<AsyncMutex<RemoteSettings>>(),
+        ) {
+            let mut remote_settings = remote_state.lock().await;
+            if written != previous && remote_settings.server_config.port == written {
+                remote_settings.server_config.port = previous;
+                if save_remote_settings(&app, &remote_settings).is_err() {
+                    log::warn!("Sharing port could not be put back after a failed settings save");
+                }
+            }
+        }
+        // None: the guarded change no longer holds, so nothing was saved.
+        return committed.map_or(Ok(false), |result| result.map(|_| false));
     }
-
-    persist_generic_settings(&store).await?;
-
-    crate::commands::shortcuts::sync_runtime_recording_mode(&app_state, &settings.recording_mode);
+    if let Some(remote) = app.try_state::<AsyncMutex<RemoteSettings>>() {
+        let mut remote = remote.lock().await;
+        remote.direct_provider = crate::commands::audio::route::stored_provider(&app);
+        if let Some(keys) = changed_keys.as_deref() {
+            remote.confirm_model_choice(keys, &settings.current_model);
+        }
+    }
+    crate::commands::audio::invalidate_recording_config_cache(&app).await;
+    crate::local_polish::labs::sync_admission(&app);
+    // The save is committed: a switch it made is remembered for Undo, any other
+    // model change makes the last one stale, and a new language alone voids it too.
+    if old_model != settings.current_model || old_engine != settings.current_model_engine {
+        crate::commands::engine_switch::remember(&app, remember);
+    } else if old_speech_language != validated_speech_language {
+        crate::commands::engine_switch::remember(&app, None);
+    }
 
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
 
@@ -1020,8 +1265,6 @@ pub async fn save_settings(
         );
     }
 
-    // This command reloads on save failure and rebuilds bindings after save; keep one explicit invalidation.
-    crate::commands::audio::invalidate_recording_config_cache(&app).await;
     crate::menu::runtime::refresh(&app);
 
     // Preload new model and update tray menu if model changed
@@ -1043,26 +1286,7 @@ pub async fn save_settings(
             // Warm the selected Parakeet model in the background.
             let app_clone = app.clone();
             let model_name = settings.current_model.clone();
-            tokio::spawn(async move {
-                let parakeet_manager = app_clone.state::<ParakeetManager>();
-                match parakeet_manager.load_model(&app_clone, &model_name).await {
-                    Ok(_) => {
-                        log::info!("Successfully preloaded new model: {}", model_name);
-                        match parakeet_manager.warmup(&app_clone).await {
-                            Ok(Some(ms)) => log::info!(
-                                "Successfully warmed new Parakeet model '{}' in {}ms",
-                                model_name,
-                                ms
-                            ),
-                            Ok(None) => {
-                                log::info!("Parakeet warmup skipped for '{}'", model_name)
-                            }
-                            Err(e) => log::warn!("Failed to warm new Parakeet model: {}", e),
-                        }
-                    }
-                    Err(e) => log::warn!("Failed to preload new model: {}", e),
-                }
-            });
+            crate::parakeet::preload::selected_in_background(app_clone, model_name);
         } else if !is_cloud_engine {
             // Preload the new Whisper model
             let app_clone = app.clone();
@@ -1072,7 +1296,10 @@ pub async fn save_settings(
                     app_clone.state::<AsyncRwLock<crate::whisper::manager::WhisperManager>>();
                 match preload_model(app_clone.clone(), model_name.clone(), whisper_state).await {
                     Ok(_) => log::info!("Successfully preloaded new model: {}", model_name),
-                    Err(e) => log::warn!("Failed to preload new model: {}", e),
+                    Err(e) => log::warn!(
+                        "Failed to preload new model: {}",
+                        crate::utils::ring_log::redact_all_paths(&e)
+                    ),
                 }
             });
         } else {
@@ -1206,18 +1433,50 @@ pub async fn save_settings(
         log::warn!("Failed to emit settings-changed event: {}", e);
     }
 
-    Ok(())
+    Ok(true)
+}
+
+/// The recording keys after a settings save that changed `changed` (settings
+/// field names): each recording key the action did not change stays as saved.
+pub(crate) fn recording_keys_changed_by(
+    settings: &Settings,
+    changed: &[String],
+    saved: &crate::trigger::policy::RecordingKeys,
+) -> crate::trigger::policy::RecordingKeys {
+    let changed = |key: &str| changed.iter().any(|name| name == key);
+    crate::trigger::policy::RecordingKeys {
+        hotkey: if changed("hotkey") {
+            settings.hotkey.clone()
+        } else {
+            saved.hotkey.clone()
+        },
+        recording_mode: if changed("recording_mode") {
+            settings.recording_mode.clone()
+        } else {
+            saved.recording_mode.clone()
+        },
+        use_different_ptt_key: if changed("use_different_ptt_key") {
+            settings.use_different_ptt_key
+        } else {
+            saved.use_different_ptt_key
+        },
+        ptt_hotkey: if changed("ptt_hotkey") {
+            settings
+                .ptt_hotkey
+                .clone()
+                .or_else(|| saved.ptt_hotkey.clone())
+        } else {
+            saved.ptt_hotkey.clone()
+        },
+        ..saved.clone()
+    }
 }
 
 #[tauri::command]
 pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
     log::info!(
-        "Updating global shortcut to: {}",
-        if shortcut.is_empty() {
-            "<clear>"
-        } else {
-            &shortcut
-        }
+        "Updating global shortcut ({})",
+        if shortcut.is_empty() { "clear" } else { "set" }
     );
 
     if shortcut.len() > 100 {
@@ -1225,52 +1484,14 @@ pub async fn set_global_shortcut(app: AppHandle, shortcut: String) -> Result<(),
         return Err("Invalid shortcut format".to_string());
     }
 
-    let normalized_shortcut = normalize_shortcut_keys(&shortcut);
-    if !normalized_shortcut.is_empty() {
-        validate_key_combination_allowing_safe_single_key(&normalized_shortcut)
-            .map_err(|e| format!("Invalid key combination: {}", e))?;
-        crate::trigger::mapping::parse_combo(&normalized_shortcut)
-            .map_err(|_| "Invalid shortcut format".to_string())?;
-    }
-
-    let store = app.store("settings").map_err(|e| {
-        log::error!("Failed to get settings store: {}", e);
-        "Failed to access settings store".to_string()
+    // Saves inside the writer lock; a failed save is rolled back there, so
+    // rebuild_engine_bindings cannot apply a change that was not persisted.
+    crate::trigger::policy::write_recording_keys(&app, |saved| {
+        Ok(crate::trigger::policy::RecordingKeys {
+            hotkey: shortcut,
+            ..saved.clone()
+        })
     })?;
-
-    let recording_mode = store
-        .get("recording_mode")
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "toggle".to_string());
-    let ptt_hotkey = if recording_mode == "push_to_talk"
-        && store
-            .get("use_different_ptt_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-    {
-        store
-            .get("ptt_hotkey")
-            .and_then(|value| value.as_str().map(str::to_string))
-            .filter(|value| !value.trim().is_empty())
-    } else {
-        None
-    };
-
-    shortcuts::validate_shortcut_settings(
-        shortcuts::load_shortcut_settings(&app)?,
-        &shortcuts::ExistingShortcutStrings {
-            primary_hotkey: Some(shortcut.clone()),
-            ptt_hotkey,
-        },
-    )?;
-
-    store.set("hotkey", json!(shortcut));
-    if let Err(error) = store.save() {
-        // Discard the uncommitted hotkey so rebuild_engine_bindings cannot
-        // apply a change the user's save failed to persist.
-        let _ = store.reload();
-        return Err(format!("Failed to save settings: {}", error));
-    }
 
     crate::trigger::engine_host::rebuild_engine_bindings(&app);
     log::info!("Successfully updated global shortcut");
@@ -1329,12 +1550,11 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
 
         // Stop network sharing if enabled (can't share while using remote)
         // and remember that it was active for auto-restore later
-        if let Some(server_manager) = app.try_state::<AsyncMutex<RemoteServerManager>>() {
-            let manager = server_manager.lock().await;
+        let server_manager = app.try_state::<AsyncMutex<RemoteServerManager>>();
+        let selection_manager = if let Some(server_manager) = &server_manager {
+            let mut manager = server_manager.lock().await;
             if manager.get_status().enabled {
-                drop(manager); // Release lock before calling stop
                 log::info!("🔧 [TRAY] Stopping network sharing - selecting remote server (will remember for auto-restore)");
-                let mut manager = server_manager.lock().await;
                 manager.stop().await;
 
                 // Set flag to remember sharing was active
@@ -1344,7 +1564,10 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
                 save_remote_settings(&app, &settings)?;
                 log::info!("🔧 [TRAY] Network sharing stopped, sharing_was_active flag set");
             }
-        }
+            Some(manager)
+        } else {
+            None
+        };
 
         // Set the remote server as active
         let remote_state = app.state::<AsyncMutex<RemoteSettings>>();
@@ -1352,7 +1575,10 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
             let mut settings = remote_state.lock().await;
             settings.set_active_connection(Some(connection_id.to_string()))?;
             save_remote_settings(&app, &settings)?;
+            crate::commands::engine_switch::forget(&app);
         }
+        drop(selection_manager);
+        crate::commands::audio::invalidate_recording_config_cache(&app).await;
 
         // Update the tray menu to reflect the new selection
         update_tray_menu(app.clone()).await?;
@@ -1394,6 +1620,7 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
 
         save_remote_settings(&app, &settings)?;
     }
+    crate::commands::audio::invalidate_recording_config_cache(&app).await;
 
     if let Err(e) = app.emit("sharing-status-changed", json!({ "refresh": true })) {
         log::warn!("Failed to emit sharing-status-changed event: {}", e);
@@ -1492,11 +1719,14 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
     // Update the model
     settings.current_model = model_name.clone();
     settings.current_model_engine = engine.clone();
-    if model_requires_english_speech(&engine, &model_name) {
-        settings.speech_language = "en".to_string();
-    }
     // Save settings (this will also preload the model)
-    save_settings(app.clone(), settings, None).await?;
+    save_settings(
+        app.clone(),
+        settings,
+        None,
+        Some(vec!["current_model".into(), "current_model_engine".into()]),
+    )
+    .await?;
 
     // Keep a running sharing server truthful after the selected model changes
     sync_running_sharing_server_to_model(&app, &model_name, &engine).await?;
@@ -1620,46 +1850,35 @@ pub async fn update_tray_menu_with_generation(
 /// Set the selected microphone device
 #[tauri::command]
 pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Result<(), String> {
-    log::info!("Setting audio device to: {:?}", device_name);
+    log::info!("Changing audio device");
 
-    // Get current settings
-    let mut settings = get_settings(app.clone()).await?;
+    if get_settings(app.clone()).await?.selected_microphone == device_name {
+        return Ok(());
+    }
 
-    // Check if recording is in progress and stop it
+    // Use cancellation, not a bare recorder stop: it owns capture-file release,
+    // writer finalization, media restoration and the recording generation.
     let recorder_state = app.state::<crate::commands::audio::RecorderState>();
-    {
-        let mut recorder = recorder_state
-            .inner()
-            .0
-            .lock()
-            .map_err(|e| format!("Failed to acquire recorder lock: {}", e))?;
+    let recording = recorder_state
+        .inner()
+        .0
+        .lock()
+        .map_err(|e| format!("Failed to acquire recorder lock: {}", e))?
+        .is_recording();
+    if recording {
+        // The take is cancelled (stop rules unchanged); say so instead of
+        // leaving the island on a capture that no longer exists.
+        let generation = crate::commands::audio::current_recording_generation();
+        log::info!("Cancelling the current take because the microphone changed");
+        crate::commands::audio::cancel_recording(app.clone()).await?;
+        crate::outcome::present(
+            &app,
+            crate::outcome::Scope::take(generation),
+            crate::outcome::Outcome::TakeEnded(crate::outcome::TakeEnded::MicrophoneChanged),
+        );
+    }
 
-        if recorder.is_recording() {
-            log::info!("Recording in progress, stopping it before changing microphone");
-
-            // Update state to notify UI
-            crate::update_recording_state(&app, crate::RecordingState::Stopping, None);
-
-            match recorder.stop_recording() {
-                Ok(msg) => {
-                    log::info!("Recording stopped: {}", msg);
-                    // Update state to idle after successful stop
-                    crate::update_recording_state(&app, crate::RecordingState::Idle, None);
-                }
-                Err(e) => {
-                    log::warn!("Failed to stop recording: {}", e);
-                    // Update state to error if stop failed
-                    crate::update_recording_state(&app, crate::RecordingState::Error, Some(e));
-                }
-            }
-        }
-    } // Lock released here
-
-    // Update the selected microphone
-    settings.selected_microphone = device_name.clone();
-
-    // Save the updated settings
-    save_settings(app.clone(), settings, None).await?;
+    save_quick_setting(&app, QuickSetting::Microphone(device_name)).await?;
 
     // Update tray menu to reflect the change
     update_tray_menu(app.clone()).await?;
@@ -1669,7 +1888,7 @@ pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Re
         log::warn!("Failed to emit audio-device-changed event: {}", e);
     }
 
-    log::info!("Audio device successfully set to: {:?}", device_name);
+    log::info!("Audio device changed");
     Ok(())
 }
 

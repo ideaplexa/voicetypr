@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,13 @@ impl SidecarRequest<'_> {
         }
     }
 
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Probe { .. } => "probe",
+            Self::Transcribe { .. } => "transcription",
+        }
+    }
+
     fn response_timeout(&self) -> Duration {
         match self {
             Self::Probe { .. } => CONTROL_REQUEST_TIMEOUT,
@@ -152,6 +160,17 @@ impl SidecarResponse {
         }
     }
 
+    /// The variant alone: its fields can hold a transcript.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Health { .. } => "health",
+            Self::Probe { .. } => "probe",
+            Self::Transcription { .. } => "transcription",
+            Self::Shutdown { .. } => "shutdown",
+            Self::Error { .. } => "error",
+        }
+    }
+
     fn ok(&self) -> bool {
         match self {
             Self::Health { ok, .. }
@@ -170,10 +189,10 @@ struct GpuSidecarProcess {
 }
 
 impl GpuSidecarProcess {
-    async fn spawn(app: &AppHandle) -> Result<Self, String> {
+    async fn spawn(app: &AppHandle, request_kind: &'static str) -> Result<Self, String> {
         let path = resolve_sidecar_binary(app)?;
         ensure_vulkan_loader_available()?;
-        log::info!("Spawning Whisper Vulkan sidecar: {}", path.display());
+        log::info!("Spawning Whisper Vulkan sidecar for a {request_kind} request");
 
         let mut command = Command::new(&path);
         command
@@ -203,8 +222,13 @@ impl GpuSidecarProcess {
         if let Some(stderr) = child.stderr.take() {
             tauri::async_runtime::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
+                // whisper.cpp narrates every model load on stderr and its lines
+                // carry model paths: log only that a line reported a problem.
                 while let Ok(Some(line)) = lines.next_line().await {
-                    log::warn!("Whisper Vulkan sidecar stderr: {}", line);
+                    let lower = line.to_ascii_lowercase();
+                    if lower.contains("error") || lower.contains("fail") {
+                        log::warn!("Whisper Vulkan sidecar reported an error on stderr");
+                    }
                 }
             });
         }
@@ -235,12 +259,7 @@ impl GpuSidecarProcess {
             .map_err(|_| "Vulkan sidecar request timed out".to_string())?
             .map_err(|err| format!("failed to read Vulkan sidecar response: {err}"))?
             .ok_or_else(|| "Vulkan sidecar exited before responding".to_string())?;
-        serde_json::from_str::<SidecarResponse>(&line).map_err(|err| {
-            format!(
-                "failed to parse Vulkan sidecar response: {err}; response_bytes={}",
-                line.len()
-            )
-        })
+        parse_response(&line)
     }
 
     async fn kill_and_wait(&mut self) {
@@ -272,6 +291,9 @@ pub struct GpuTranscribeRequest<'a> {
     pub translate: bool,
     pub initial_prompt: Option<&'a str>,
     pub mode: &'a str,
+    /// The cancellation flag of the take or upload this request serves. Only an
+    /// abort for this same flag can stop the request.
+    pub owner: Arc<AtomicBool>,
 }
 
 pub struct GpuSidecarClient {
@@ -280,6 +302,32 @@ pub struct GpuSidecarClient {
     status: AsyncRwLock<AccelerationRuntimeStatus>,
     abort_requested: AtomicBool,
     abort_notify: tokio::sync::Notify,
+    active_owner: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+}
+
+/// Holds the sidecar for one request. A request dropped while it waits for its
+/// reply (its task was aborted) discards the process, so a child still decoding
+/// an abandoned request never serves the next one.
+struct ProcessLease<'a, T> {
+    process: tokio::sync::MutexGuard<'a, Option<T>>,
+    awaiting_reply: bool,
+}
+
+impl<T> Drop for ProcessLease<'_, T> {
+    fn drop(&mut self) {
+        if self.awaiting_reply && self.process.take().is_some() {
+            log::info!("Discarding Whisper Vulkan sidecar after an abandoned request");
+        }
+    }
+}
+
+/// Marks whose request holds the sidecar; clears it however the request ends.
+struct ActiveRequest<'a>(&'a GpuSidecarClient);
+
+impl Drop for ActiveRequest<'_> {
+    fn drop(&mut self) {
+        *self.0.active_owner() = None;
+    }
 }
 
 impl Default for GpuSidecarClient {
@@ -296,7 +344,47 @@ impl GpuSidecarClient {
             status: AsyncRwLock::new(AccelerationRuntimeStatus::default()),
             abort_requested: AtomicBool::new(false),
             abort_notify: tokio::sync::Notify::new(),
+            active_owner: std::sync::Mutex::new(None),
         }
+    }
+
+    fn active_owner(&self) -> std::sync::MutexGuard<'_, Option<Arc<AtomicBool>>> {
+        self.active_owner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn begin_request(&self, owner: Option<Arc<AtomicBool>>) -> ActiveRequest<'_> {
+        *self.active_owner() = owner;
+        ActiveRequest(self)
+    }
+
+    /// Start a request: clear any older abort, publish the owner, then look at
+    /// its flag. A cancel landing before publication is seen here; one landing
+    /// after it finds the owner and signals the abort.
+    fn admit(&self, owner: Option<Arc<AtomicBool>>) -> ActiveRequest<'_> {
+        self.abort_requested.store(false, Ordering::SeqCst);
+        let cancelled = owner.as_ref().map(Arc::clone);
+        let active = self.begin_request(owner);
+        if cancelled.is_some_and(|owner| owner.load(Ordering::SeqCst)) {
+            self.abort_requested.store(true, Ordering::SeqCst);
+        }
+        active
+    }
+
+    /// Abort the in-flight request only if `owner` armed it. A late abort from
+    /// an older take or another job finds a different owner and does nothing.
+    pub(crate) fn abort_request(&self, owner: &Arc<AtomicBool>) -> bool {
+        let active = self.active_owner();
+        if !active.as_ref().is_some_and(|a| Arc::ptr_eq(a, owner)) {
+            return false;
+        }
+        self.request_abort();
+        true
+    }
+
+    pub(crate) fn is_serving(&self, owner: &Arc<AtomicBool>) -> bool {
+        self.active_owner()
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(a, owner))
     }
 
     pub async fn status(&self) -> AccelerationRuntimeStatus {
@@ -304,12 +392,24 @@ impl GpuSidecarClient {
     }
 
     pub async fn abort_active_process(&self) {
+        self.request_abort();
+        self.reap_aborted_process_if(|| true).await;
+    }
+
+    pub(crate) fn request_abort(&self) {
         self.abort_requested.store(true, Ordering::SeqCst);
         self.abort_notify.notify_waiters();
+    }
 
+    pub(crate) async fn reap_aborted_process_if(&self, is_current: impl FnOnce() -> bool) {
         if let Ok(mut guard) =
             tokio::time::timeout(Duration::from_millis(250), self.process.lock()).await
         {
+            // Check after waiting AND inside the process lock. A delayed cancel
+            // must not kill a replacement's process or clear its abort flag.
+            if !is_current() {
+                return;
+            }
             if let Some(process) = guard.as_mut() {
                 log::info!("Aborting active Whisper Vulkan sidecar process");
                 process.kill_and_wait().await;
@@ -352,10 +452,7 @@ impl GpuSidecarClient {
             return false;
         }
 
-        log::info!(
-            "Warming Whisper Vulkan sidecar for preloaded model: {}",
-            model_path.display()
-        );
+        log::info!("Warming Whisper Vulkan sidecar for preloaded model");
         match self.probe(app, model_path, mode).await {
             Ok(()) => {
                 log::info!("Whisper Vulkan sidecar warmed successfully on preload");
@@ -379,10 +476,10 @@ impl GpuSidecarClient {
     ) -> Result<(), String> {
         let model_path = model_path
             .to_str()
-            .ok_or_else(|| format!("Model path contains invalid UTF-8: {:?}", model_path))?;
+            .ok_or_else(|| "Model path contains invalid UTF-8".to_string())?;
         let id = self.next_request_id();
         match self
-            .send(app, &SidecarRequest::Probe { id, model_path })
+            .send(app, &SidecarRequest::Probe { id, model_path }, None)
             .await
         {
             Ok(SidecarResponse::Probe {
@@ -405,12 +502,12 @@ impl GpuSidecarClient {
                 Ok(())
             }
             Ok(SidecarResponse::Error { code, message, .. }) => {
-                let error = format!("{code}: {message}");
+                let error = sidecar_error(&code, &message);
                 self.record_gpu_error(mode, &error).await;
                 Err(error)
             }
             Ok(other) => {
-                let error = format!("unexpected Vulkan probe response: {other:?}");
+                let error = format!("unexpected Vulkan probe response: {}", other.kind());
                 self.record_gpu_error(mode, &error).await;
                 Err(error)
             }
@@ -426,18 +523,14 @@ impl GpuSidecarClient {
         app: &AppHandle,
         request: GpuTranscribeRequest<'_>,
     ) -> Result<WhisperTranscriptionOutput, String> {
-        let model_path = request.model_path.to_str().ok_or_else(|| {
-            format!(
-                "Model path contains invalid UTF-8: {:?}",
-                request.model_path
-            )
-        })?;
-        let audio_path = request.audio_path.to_str().ok_or_else(|| {
-            format!(
-                "Audio path contains invalid UTF-8: {:?}",
-                request.audio_path
-            )
-        })?;
+        let model_path = request
+            .model_path
+            .to_str()
+            .ok_or_else(|| "Model path contains invalid UTF-8".to_string())?;
+        let audio_path = request
+            .audio_path
+            .to_str()
+            .ok_or_else(|| "Audio path contains invalid UTF-8".to_string())?;
         let id = self.next_request_id();
         let mode = request.mode;
 
@@ -452,6 +545,7 @@ impl GpuSidecarClient {
                     translate: request.translate,
                     initial_prompt: request.initial_prompt,
                 },
+                Some(request.owner.clone()),
             )
             .await
         {
@@ -491,14 +585,14 @@ impl GpuSidecarClient {
                 })
             }
             Ok(SidecarResponse::Error { code, message, .. }) => {
-                let error = format!("{code}: {message}");
+                let error = sidecar_error(&code, &message);
                 if code == "context_failed" {
                     self.record_gpu_error(mode, &error).await;
                 }
                 Err(error)
             }
             Ok(other) => {
-                let error = format!("unexpected Vulkan transcription response: {other:?}");
+                let error = format!("unexpected Vulkan transcription response: {}", other.kind());
                 self.record_gpu_error(mode, &error).await;
                 Err(error)
             }
@@ -517,13 +611,20 @@ impl GpuSidecarClient {
         &self,
         app: &AppHandle,
         request: &SidecarRequest<'_>,
+        owner: Option<Arc<AtomicBool>>,
     ) -> Result<SidecarResponse, String> {
-        let mut guard = self.process.lock().await;
-        self.abort_requested.store(false, Ordering::SeqCst);
+        let mut lease = ProcessLease {
+            process: crate::transcription::engine_clock::queue(self.process.lock()).await,
+            awaiting_reply: false,
+        };
+        let _active = self.admit(owner);
+        let guard = &mut lease.process;
         if guard.is_none() {
-            guard.replace(GpuSidecarProcess::spawn(app).await?);
+            guard.replace(GpuSidecarProcess::spawn(app, request.kind()).await?);
         }
 
+        lease.awaiting_reply = true;
+        let guard = &mut lease.process;
         let result = match guard.as_mut() {
             Some(process) => {
                 let abort_notified = self.abort_notify.notified();
@@ -540,11 +641,14 @@ impl GpuSidecarClient {
             }
             None => Err("Vulkan sidecar was not started".to_string()),
         };
+        lease.awaiting_reply = false;
+        let guard = &mut lease.process;
 
         let response = match result {
             Ok(response) => {
                 if self.abort_requested.swap(false, Ordering::SeqCst) {
                     if let Some(process) = guard.as_mut() {
+                        log::info!("Stopping Whisper Vulkan sidecar after an aborted request");
                         process.kill_and_wait().await;
                     }
                     guard.take();
@@ -554,6 +658,9 @@ impl GpuSidecarClient {
             }
             Err(error) => {
                 if let Some(process) = guard.as_mut() {
+                    if error == SIDECAR_ABORT_ERROR {
+                        log::info!("Stopping Whisper Vulkan sidecar after an aborted request");
+                    }
                     process.kill_and_wait().await;
                 }
                 guard.take();
@@ -644,6 +751,49 @@ pub(crate) fn should_attempt_vulkan_warm_on_preload(
         return false;
     }
     true
+}
+
+/// Serde quotes what it could not parse, so report only where it failed.
+fn parse_response(line: &str) -> Result<SidecarResponse, String> {
+    serde_json::from_str::<SidecarResponse>(line).map_err(|err| {
+        format!(
+            "failed to parse Vulkan sidecar response: {:?} error at column {}; response_bytes={}",
+            err.classify(),
+            err.column(),
+            line.len()
+        )
+    })
+}
+
+/// The codes the Vulkan sidecar sends with an error.
+const SIDECAR_ERROR_CODES: [&str; 5] = [
+    "stdin_read_failed",
+    "invalid_request",
+    "probe_failed",
+    "context_failed",
+    "transcription_failed",
+];
+
+/// The sidecar's error as its known code and a fixed line for the diagnostic
+/// its text maps to. The text itself never travels: whisper and OS errors can
+/// name the model or audio file, in any quoting.
+fn sidecar_error(code: &str, message: &str) -> String {
+    let known = SIDECAR_ERROR_CODES
+        .iter()
+        .find(|known| **known == code)
+        .copied()
+        .unwrap_or("unknown_code");
+    let diagnostic_line = match classify_gpu_error(&[code, message].join(": ")).code {
+        "model_missing" => "select or download a local Whisper model",
+        "vulkan_loader_missing" => "Vulkan loader missing",
+        "sidecar_missing" => "the sidecar was not started",
+        "sidecar_protocol_error" => "failed to parse its request",
+        "sidecar_timeout" => "timed out",
+        "vulkan_device_missing" => "no Vulkan device",
+        "driver_or_runtime_failed" => "Vulkan backend init failed",
+        _ => "GPU error",
+    };
+    format!("Vulkan sidecar {known}: {diagnostic_line}")
 }
 
 fn classify_gpu_error(error: &str) -> GpuDiagnostic {
@@ -804,25 +954,18 @@ fn resolve_sidecar_binary(app: &AppHandle) -> Result<PathBuf, String> {
         std::env::current_exe().ok(),
         dev_sidecar_cwd(),
     );
-    let mut tried = Vec::new();
-
     for dir in &search_dirs {
         for name in SIDECAR_CANDIDATES {
             let candidate = dir.join(name);
             if candidate.exists() {
                 return Ok(candidate);
             }
-            tried.push(candidate);
         }
     }
 
-    let searched = tried
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
     Err(format!(
-        "Whisper Vulkan sidecar not found. Searched: {searched}"
+        "Whisper Vulkan sidecar not found in {} locations",
+        search_dirs.len() * SIDECAR_CANDIDATES.len()
     ))
 }
 
@@ -875,6 +1018,97 @@ fn dev_sidecar_cwd() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sidecar_replies_never_carry_a_path_or_transcript_into_an_error() {
+        let parse = super::parse_response(r#"{"type":"private/model.bin"}"#).unwrap_err();
+        assert!(parse.starts_with("failed to parse Vulkan sidecar response"));
+        assert!(!parse.contains("private"));
+
+        let error = super::sidecar_error(
+            "context_failed",
+            r"failed to load C:\Users\me\model.bin or ./models/x.bin: no vulkan device",
+        );
+        assert_eq!(error, "Vulkan sidecar context_failed: no Vulkan device");
+
+        let reply = super::SidecarResponse::Transcription {
+            id: 1,
+            ok: true,
+            backend: "vulkan".into(),
+            text: "secret words".into(),
+            transcript_language: None,
+            segments: Vec::new(),
+            audio_duration_ms: 0,
+            processing_duration_ms: 0,
+        };
+        assert_eq!(reply.kind(), "transcription");
+    }
+
+    #[test]
+    fn quoted_paths_with_spaces_leave_no_component_in_a_sidecar_error() {
+        let windows =
+            r#"failed to load "C:\Users\Jane Doe\My Models\ggml base.en.bin": no vulkan device"#;
+        let posix =
+            "cannot open '/Users/jane doe/Library/Application Support/voice notes/take 12.wav'";
+        let uri = "file:///home/sam%20lee/Private%20Clips/clip%201.wav not found";
+        for (code, message) in [
+            ("context_failed", windows),
+            ("transcription_failed", posix),
+            ("probe_failed", uri),
+            ("C:\\Users\\Jane Doe\\code", posix),
+        ] {
+            let error = super::sidecar_error(code, message).to_ascii_lowercase();
+            for piece in [
+                "users",
+                "jane",
+                "doe",
+                "my models",
+                "ggml",
+                "base.en",
+                "library",
+                "application",
+                "support",
+                "voice notes",
+                "take 12",
+                ".wav",
+                "home",
+                "sam",
+                "private",
+                "clip",
+            ] {
+                assert!(!error.contains(piece), "{piece} leaked");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sidecar_error_keeps_the_diagnostic_its_text_maps_to() {
+        let path = r"C:\Users\Jane Doe\model.bin";
+        for (code, message) in [
+            ("context_failed", format!("{path}: no vulkan device")),
+            (
+                "context_failed",
+                format!("vulkan loader missing near {path}"),
+            ),
+            ("probe_failed", "vkCreateInstance failed".to_string()),
+            (
+                "transcription_failed",
+                format!("decode of {path} timed out"),
+            ),
+            ("transcription_failed", format!("could not read {path}")),
+            (
+                "invalid_request",
+                "model path contains invalid bytes".to_string(),
+            ),
+            ("invalid_request", "failed to parse request".to_string()),
+            ("stdin_read_failed", "broken pipe".to_string()),
+            ("something_new", "vulkan backend init failed".to_string()),
+        ] {
+            let raw = classify_gpu_error(&format!("{code}: {message}")).code;
+            let kept = classify_gpu_error(&super::sidecar_error(code, &message)).code;
+            assert_eq!(kept, raw, "{code}");
+        }
+    }
+
     use super::{
         classify_gpu_error, seconds_to_duration_ms, should_attempt_vulkan_warm_on_preload,
         sidecar_search_dirs, sidecar_segments_to_transcription_segments,
@@ -895,6 +1129,96 @@ mod tests {
             .expect("idle abort should not wait for the full timeout");
 
         assert!(!client.abort_pending());
+    }
+
+    #[test]
+    fn a_stale_abort_leaves_the_current_request_alone() {
+        let client = GpuSidecarClient::new();
+        let older_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let current_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _request = client.begin_request(Some(current_take.clone()));
+
+        assert!(!client.abort_request(&older_take));
+        assert!(!client.abort_pending());
+        assert!(client.is_serving(&current_take));
+    }
+
+    #[tokio::test]
+    async fn the_owners_abort_stops_its_request() {
+        let client = Arc::new(GpuSidecarClient::new());
+        let current_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _request = client.begin_request(Some(current_take.clone()));
+        let waiter_client = Arc::clone(&client);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            let notified = waiter_client.abort_notified_for_test();
+            ready_tx.send(()).unwrap();
+            notified.await;
+        });
+        ready_rx.await.unwrap();
+
+        assert!(client.abort_request(&current_take));
+        assert!(client.abort_pending());
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("the in-flight request is woken to abort")
+            .unwrap();
+    }
+
+    #[test]
+    fn a_request_whose_owner_was_already_cancelled_aborts_at_admission() {
+        let client = GpuSidecarClient::new();
+        let take = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let _request = client.admit(Some(take));
+        assert!(client.abort_pending());
+
+        let next = GpuSidecarClient::new();
+        let _request = next.admit(Some(Arc::new(std::sync::atomic::AtomicBool::new(false))));
+        assert!(!next.abort_pending());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_request_discards_the_process_it_was_waiting_on() {
+        let process = tokio::sync::Mutex::new(Some("decoding take A"));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let abandoned = async {
+            let mut lease = super::ProcessLease {
+                process: process.lock().await,
+                awaiting_reply: true,
+            };
+            let _ = &mut lease;
+            entered_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = abandoned => unreachable!(),
+            _ = entered_rx => {}
+        }
+        assert!(
+            process.lock().await.is_none(),
+            "take B never inherits A's child"
+        );
+
+        let finished = tokio::sync::Mutex::new(Some("idle"));
+        drop(super::ProcessLease {
+            process: finished.lock().await,
+            awaiting_reply: false,
+        });
+        assert!(
+            finished.lock().await.is_some(),
+            "a completed request keeps the warm process"
+        );
+    }
+
+    #[test]
+    fn an_abort_after_its_request_ended_is_a_no_op() {
+        let client = GpuSidecarClient::new();
+        let older_take = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        drop(client.begin_request(Some(older_take.clone())));
+
+        assert!(!client.abort_request(&older_take));
+        assert!(!client.abort_pending());
+        assert!(!client.is_serving(&older_take));
     }
 
     #[tokio::test]
@@ -955,6 +1279,24 @@ mod tests {
 
         assert_eq!(probe.response_timeout(), CONTROL_REQUEST_TIMEOUT);
         assert_eq!(transcribe.response_timeout(), DEFAULT_TRANSCRIPTION_TIMEOUT);
+        // No audio_ctx is sent: the sidecar's stock params retain full context.
+        assert!(serde_json::to_value(&transcribe)
+            .unwrap()
+            .get("audio_ctx")
+            .is_none());
+    }
+
+    #[test]
+    fn vulkan_decoder_leaves_audio_context_at_stock_default() {
+        let source = include_str!("../../../sidecar/whisper-vulkan/src/main.rs");
+        let body = source
+            .split("fn transcribe_with_context(")
+            .nth(1)
+            .unwrap()
+            .split("fn load_audio_16khz_mono(")
+            .next()
+            .unwrap();
+        assert!(!body.contains(".set_audio_ctx("));
     }
 
     #[test]

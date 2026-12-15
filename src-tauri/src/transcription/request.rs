@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -109,31 +109,77 @@ impl RequestContext {
     }
 }
 
+/// Why a token was cancelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelCause {
+    UserDiscard,
+    EngineTimeout,
+}
+
 /// Typed cancellation (replaces today's string-matched "Transcription cancelled").
-/// Backed by Arc<AtomicBool> to match the existing `cancel_flag` closures.
+/// Backed by Arc<AtomicBool> to match the existing `cancel_flag` closures, with
+/// the cause beside it.
 #[derive(Clone, Default)]
-pub struct CancellationToken(Arc<AtomicBool>);
+pub struct CancellationToken {
+    flag: Arc<AtomicBool>,
+    cause: Arc<AtomicU8>,
+}
+
+const USER_DISCARD: u8 = 1;
+const ENGINE_TIMEOUT: u8 = 2;
 
 impl CancellationToken {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn from_arc(flag: Arc<AtomicBool>) -> Self {
-        Self(flag)
+        Self {
+            flag,
+            cause: Arc::default(),
+        }
     }
 
+    /// A user discard: always the recorded cause, whatever came first.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.cause.store(USER_DISCARD, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// An engine deadline: aborts the engine, but a user discard that came
+    /// first stays the cause.
+    pub fn time_out(&self) {
+        let _ = self
+            .cause
+            .compare_exchange(0, ENGINE_TIMEOUT, Ordering::SeqCst, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Completes once the token is cancelled, for racing work that is safe to
+    /// drop (network IO).
+    pub async fn cancelled(&self) {
+        while !self.is_cancelled() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    pub fn cause(&self) -> Option<CancelCause> {
+        if !self.is_cancelled() {
+            return None;
+        }
+        Some(match self.cause.load(Ordering::SeqCst) {
+            ENGINE_TIMEOUT => CancelCause::EngineTimeout,
+            _ => CancelCause::UserDiscard,
+        })
     }
 
     /// Inner flag for delegating to APIs that take `Option<Arc<AtomicBool>>`
     /// (e.g. the Parakeet manager).
     pub fn as_arc(&self) -> Arc<AtomicBool> {
-        self.0.clone()
+        self.flag.clone()
     }
 }
 
@@ -150,6 +196,20 @@ pub struct TranscriptionRequest {
     pub initial_prompt: Option<String>,
     pub audio_ctx: Option<i32>,
     pub speed_mode_override: Option<bool>,
+    pub queue_wait: QueueWait,
+}
+
+/// What the user sees while a request queues for a local engine another job
+/// holds. Only a wait the user can see and cancel is left out of the budget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QueueWait {
+    /// No cue and no cancel: the wait counts against the budget.
+    #[default]
+    Counted,
+    /// A dictation: the pill says what it waits for and the take can be discarded.
+    Take(u64),
+    /// The Transcribe-a-file dialog: it shows Processing with Cancel.
+    FileDialog,
 }
 
 impl std::fmt::Debug for CancellationToken {
@@ -214,6 +274,7 @@ mod tests {
             initial_prompt: None,
             audio_ctx: None,
             speed_mode_override: None,
+            queue_wait: QueueWait::Counted,
         };
 
         assert_eq!(request.source, TranscriptionSource::AudioBytes);
@@ -260,6 +321,7 @@ mod tests {
             initial_prompt: Some("custom vocab".to_string()),
             audio_ctx: None,
             speed_mode_override: None,
+            queue_wait: QueueWait::Counted,
         };
 
         assert_eq!(request.initial_prompt.as_deref(), Some("custom vocab"));

@@ -50,6 +50,8 @@ impl DictationCompletionGuard {
         generation: u64,
     ) -> Self {
         use tauri_plugin_store::StoreExt;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        crate::whisper::eager_final::released(generation, stop_requested);
         let trace_lease = crate::observability::pin(generation);
         let app_state = app.state::<AppState>();
         let live_preview = app_state
@@ -82,10 +84,9 @@ impl DictationCompletionGuard {
             })
             .unwrap_or_else(|| recording_route(remote_online, "whisper", String::new()));
         let app_category = app_state
-            .recording_app_context
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(crate::writing::classify))
+            .recording_app_context_for(crate::recording::take::TakeId::new(generation))
+            .as_ref()
+            .map(crate::writing::classify)
             .unwrap_or(crate::writing::AppCategory::Other);
         let mut guard = Self::from_snapshot(
             stop_requested,
@@ -236,7 +237,7 @@ mod dictation_transport_tests {
     fn soniox_transport_follows_whether_ws_final_supplied_text() {
         let soniox = ActiveEngineSelection::Cloud {
             provider: crate::cloud_stt::CloudProvider::Soniox,
-            model_name: "stt-async-v5".to_string(),
+            model_name: "stt-async-v6".to_string(),
         };
         assert_eq!(
             dictation_transport(&soniox, Some(true)),

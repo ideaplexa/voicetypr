@@ -1,0 +1,58 @@
+{
+  "failing": [
+    "en-word-04",
+    "en-word-06",
+    "fr-word-06",
+    "pl-word-05"
+  ],
+  "per_language": {
+    "de": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 8
+    },
+    "en": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 6
+    },
+    "es": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 8
+    },
+    "fr": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 7
+    },
+    "it": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 8
+    },
+    "nl": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 8
+    },
+    "pl": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 7
+    },
+    "pt": {
+      "commands": 4,
+      "commands_converted": 4,
+      "words": 8,
+      "words_kept": 8
+    }
+  }
+}

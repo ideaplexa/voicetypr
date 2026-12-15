@@ -19,6 +19,8 @@ export interface AgentModelPickerDialogProps {
   provider: AIProviderConfig;
   groups: ModelPickerGroup[];
   selectedItem: ModelPickerGroup["items"][number] | null;
+  /** Shown instead of the CLI default when nothing is selected. */
+  emptyLabel?: string;
   disabled: boolean;
   loading: boolean;
   onSelect: (modelId: string) => void;
@@ -29,6 +31,7 @@ export function AgentModelPickerDialog({
   provider,
   groups,
   selectedItem,
+  emptyLabel = AGENT_CLI_DEFAULT_LABEL,
   disabled,
   loading,
   onSelect,
@@ -77,7 +80,7 @@ export function AgentModelPickerDialog({
         }
       >
         <span className="min-w-0 truncate text-left">
-          {selectedItem?.label ?? AGENT_CLI_DEFAULT_LABEL}
+          {selectedItem?.label ?? emptyLabel}
         </span>
         {loading ? (
           <Spinner className="h-3.5 w-3.5 shrink-0" />

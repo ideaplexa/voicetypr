@@ -47,6 +47,36 @@ pub struct ServerHandle {
 /// Generous upper bound while waiting for in-flight HTTP work during disable/restart.
 const GRACEFUL_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
+// The ONNX loader needs to evict the remote Whisper model even while the
+// manager is awaiting a draining request. Never hold this registry lock while
+// waiting for the cache or doing model work.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+static REMOTE_WHISPER_CACHE: Mutex<Option<Arc<Mutex<crate::whisper::cache::TranscriberCache>>>> =
+    Mutex::new(None);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) fn remote_whisper_cache_handle(
+) -> Option<Arc<Mutex<crate::whisper::cache::TranscriberCache>>> {
+    let handle = REMOTE_WHISPER_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    handle
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn set_remote_whisper_cache_handle(
+    handle: Option<Arc<Mutex<crate::whisper::cache::TranscriberCache>>>,
+) {
+    let previous = std::mem::replace(
+        &mut *REMOTE_WHISPER_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()),
+        handle,
+    );
+    drop(previous);
+}
+
 impl ServerHandle {
     /// Stop the server gracefully
     pub async fn stop(&mut self) {
@@ -196,14 +226,15 @@ impl RemoteServerManager {
 
         // Create the transcription context with shared state and app handle
         // App handle is needed for Parakeet engine support
-        let ctx = Arc::new(RwLock::new(
-            RealTranscriptionContext::new_with_shared_state(
-                server_name.clone(),
-                password,
-                shared_state.clone(),
-                app_handle.clone(),
-            ),
-        ));
+        let context = RealTranscriptionContext::new_with_shared_state(
+            server_name.clone(),
+            password,
+            shared_state.clone(),
+            app_handle.clone(),
+        );
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let whisper_cache = context.whisper_cache_handle();
+        let ctx = Arc::new(RwLock::new(context));
         log::info!(
             "⏱️ [SERVER TIMING] Context created (+{}ms)",
             start_time.elapsed().as_millis()
@@ -331,7 +362,7 @@ impl RemoteServerManager {
 
         let discovery_handle = match app_handle.as_ref() {
             Some(_) => {
-                let machine_id = crate::license::device::get_device_hash()
+                let machine_id = crate::remote::discovery::sharing_machine_id()
                     .unwrap_or_else(|_| "unknown".to_string());
                 match start_discovery_responder(DiscoveryResponderConfig {
                     server_name: server_name.clone(),
@@ -365,6 +396,10 @@ impl RemoteServerManager {
             binding_results,
             discovery_handle,
         });
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            set_remote_whisper_cache_handle(Some(whisper_cache));
+        }
 
         log::info!(
             "⏱️ [SERVER TIMING] Server STARTED - total: {}ms (port={}, model='{}')",
@@ -389,6 +424,10 @@ impl RemoteServerManager {
         self.config = None;
         self.shared_state = None;
         self.client_activity = None;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            set_remote_whisper_cache_handle(None);
+        }
     }
 
     /// Update the model being served (without restarting server)
@@ -453,7 +492,10 @@ impl RemoteServerManager {
             SharingStatus {
                 enabled: true,
                 port: Some(handle.port),
-                model_name: config.map(|c| c.model_name.clone()),
+                model_name: self
+                    .shared_state
+                    .as_ref()
+                    .map(SharedServerState::get_model_name),
                 server_name: config.map(|c| c.server_name.clone()),
                 active_connections,
                 password_configured: config.is_some_and(|c| c.password.is_some()),
@@ -495,6 +537,29 @@ mod tests {
         assert!(status.model_name.is_none());
         assert!(status.server_name.is_none());
         assert_eq!(status.active_connections, 0);
+    }
+
+    #[test]
+    fn sharing_status_follows_the_running_servers_model_without_a_manager_write() {
+        let mut manager = RemoteServerManager::new();
+        let shared = SharedServerState::new("first".into(), PathBuf::new(), "whisper".into());
+        manager.shared_state = Some(shared.clone());
+        manager.handle = Some(ServerHandle {
+            port: 1,
+            shutdown_txs: vec![],
+            task_handles: vec![],
+            binding_results: vec![],
+            discovery_handle: None,
+        });
+        manager.config = Some(TranscriptionServerConfig {
+            server_name: "fixture".into(),
+            password: None,
+            model_path: PathBuf::new(),
+            model_name: "first".into(),
+        });
+
+        shared.update_model("second".into(), PathBuf::new(), "whisper".into());
+        assert_eq!(manager.get_status().model_name.as_deref(), Some("second"));
     }
 
     #[tokio::test]

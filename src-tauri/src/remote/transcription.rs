@@ -2,12 +2,14 @@
 //!
 //! Implements ServerContext using actual Whisper or Parakeet transcription.
 
-use std::io::Write;
+use crate::recording::file_jobs::TempAudio;
 use std::path::{Path, PathBuf};
+
+use crate::transcription::engine_priority::{EngineUse, ENGINE};
+use crate::transcription::upload_windows;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Instant;
 use tauri::AppHandle;
-use tempfile::NamedTempFile;
 
 use super::http::ServerContext;
 use super::server::RemoteModelControlSnapshot;
@@ -115,9 +117,30 @@ pub struct RealTranscriptionContext {
     cache: Arc<StdMutex<TranscriberCache>>,
     /// AppHandle for accessing Parakeet manager (optional, needed for parakeet engine)
     app_handle: Option<AppHandle>,
+    /// The hotkey's license cache; a context without the app refuses transcription.
+    license_cache: LicenseCacheHandle,
+}
+
+type LicenseCacheHandle = Arc<tokio::sync::RwLock<crate::commands::license::RuntimeLicenseCache>>;
+
+fn license_cache_for(app_handle: Option<&AppHandle>) -> LicenseCacheHandle {
+    use tauri::Manager;
+    app_handle
+        .and_then(|app| app.try_state::<crate::AppState>())
+        .map(|state| state.license_cache.clone())
+        .unwrap_or_else(|| {
+            Arc::new(tokio::sync::RwLock::new(
+                crate::commands::license::RuntimeLicenseCache::Failed,
+            ))
+        })
 }
 
 impl RealTranscriptionContext {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) fn whisper_cache_handle(&self) -> Arc<StdMutex<TranscriberCache>> {
+        Arc::clone(&self.cache)
+    }
+
     /// Create a new transcription context with shared state and AppHandle
     pub fn new_with_shared_state(
         server_name: String,
@@ -130,6 +153,7 @@ impl RealTranscriptionContext {
             password,
             shared_state,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
+            license_cache: license_cache_for(app_handle.as_ref()),
             app_handle,
         }
     }
@@ -146,7 +170,15 @@ impl RealTranscriptionContext {
             shared_state,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
             app_handle: None,
+            license_cache: license_cache_for(None),
         }
+    }
+
+    /// Serve as a licensed host in tests that exercise the real engines.
+    #[cfg(test)]
+    pub fn licensed_for_tests(mut self) -> Self {
+        self.license_cache = crate::remote::http::licensed_host_cache();
+        self
     }
 
     /// Update the model being served
@@ -224,6 +256,15 @@ impl ServerContext for RealTranscriptionContext {
 
     fn get_password(&self) -> Option<String> {
         self.password.clone()
+    }
+
+    fn license_cache(&self) -> LicenseCacheHandle {
+        self.license_cache.clone()
+    }
+
+    fn trial_clock_observer(&self) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        let app = self.app_handle.clone()?;
+        Some(Box::new(move || crate::license::trial_clock::observe(&app)))
     }
 
     fn get_engine(&self) -> String {
@@ -312,42 +353,82 @@ impl RealTranscriptionContext {
         }
 
         // Write audio data to a temporary WAV file
-        let mut temp_file =
-            NamedTempFile::new().map_err(|e| format!("Failed to create temp file: {}", e))?;
+        let temp_file = TempAudio::new().map_err(|_| "Failed to create temporary audio")?;
 
-        temp_file
-            .write_all(audio_data)
-            .map_err(|e| format!("Failed to write audio data: {}", e))?;
-
-        temp_file
-            .flush()
-            .map_err(|e| format!("Failed to flush temp file: {}", e))?;
+        std::fs::write(temp_file.path(), audio_data)
+            .map_err(|_| "Failed to write temporary audio")?;
 
         let temp_path = temp_file.path().to_path_buf();
 
-        log::info!("Audio written to temp file: {:?}", temp_path);
-
-        // Route to appropriate transcription engine
-        let result = match engine.as_str() {
-            "parakeet" => self.transcribe_with_parakeet(
-                &temp_path,
-                &model_name,
-                &job,
-                spoken_language.map(str::to_string),
-                translate_to_english,
-            )?,
-            _ => {
-                let output = self.transcribe_with_whisper(
-                    &temp_path,
-                    &model_path,
-                    spoken_language,
+        // A LAN client's request takes the engine as a dictation does; a long
+        // one (a file the client is transcribing) yields to dictations one
+        // window at a time, as a local upload does.
+        let decode = |path: &Path, context: Option<&str>| -> Result<TranscriptionResult, String> {
+            Ok(match engine.as_str() {
+                "parakeet" => self.transcribe_with_parakeet(
+                    path,
+                    &model_name,
+                    &job,
+                    spoken_language.map(|language| {
+                        crate::commands::settings::normalize_speech_language_for_model(
+                            "parakeet",
+                            &model_name,
+                            language,
+                        )
+                    }),
                     translate_to_english,
-                    context,
-                )?;
-                TranscriptionResult::new(&job, output.raw_text)
-                    .with_transcript_language(output.transcript_language)
-                    .with_segments(output.segments)
-                    .with_audio_duration_ms(Some(output.audio_duration_ms))
+                )?,
+                _ => {
+                    let whisper_language = spoken_language.map(|language| {
+                        crate::commands::settings::normalize_speech_language_for_model(
+                            "whisper",
+                            &model_name,
+                            language,
+                        )
+                    });
+                    let output = self.transcribe_with_whisper(
+                        path,
+                        &model_path,
+                        whisper_language.as_deref(),
+                        translate_to_english,
+                        context,
+                    )?;
+                    TranscriptionResult::new(&job, output.raw_text)
+                        .with_transcript_language(output.transcript_language)
+                        .with_segments(output.segments)
+                        .with_audio_duration_ms(Some(output.audio_duration_ms))
+                }
+            })
+        };
+        let LanAudio {
+            windows: opened,
+            normalized,
+        } = LanAudio::prepare(&temp_path);
+        let decode_path = normalized
+            .as_ref()
+            .map_or(temp_path.as_path(), TempAudio::path);
+        let never_cancelled = std::sync::atomic::AtomicBool::new(false);
+        let result = match opened {
+            Ok(Some(mut windows)) => {
+                let mut parts = Vec::new();
+                let mut previous = String::new();
+                while let Some(window) = windows.next_window(&never_cancelled)? {
+                    let prompt = upload_windows::window_prompt(context, &previous);
+                    let _turn = ENGINE.acquire_blocking(EngineUse::UploadWindow);
+                    let part = decode(window.audio.path(), prompt.as_deref())?;
+                    previous.clone_from(&part.raw_text);
+                    parts.push((window.start_ms, part));
+                }
+                upload_windows::join(&job, parts)
+            }
+            Ok(None) => {
+                let _turn = ENGINE.acquire_blocking(EngineUse::Dictation);
+                decode(decode_path, context)?
+            }
+            Err(_) => {
+                let _turn =
+                    ENGINE.acquire_blocking(upload_windows::class_of_unwindowed(decode_path));
+                decode(decode_path, context)?
             }
         };
 
@@ -365,7 +446,8 @@ impl RealTranscriptionContext {
         Ok(result)
     }
 
-    /// Transcribe using Whisper model
+    /// Transcribe using Whisper model. Call only from a blocking thread, never
+    /// from an async task: Windows takes a blocking model gate and unloads ONNX.
     fn transcribe_with_whisper(
         &self,
         audio_path: &Path,
@@ -374,6 +456,13 @@ impl RealTranscriptionContext {
         translate_to_english: bool,
         context: Option<&str>,
     ) -> Result<crate::whisper::transcriber::WhisperTranscriptionOutput, String> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let _local_model_gate = crate::parakeet::onnx::LOCAL_MODEL_GATE.blocking_lock();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        if let Some(app) = &self.app_handle {
+            use tauri::Manager;
+            app.state::<ParakeetManager>().unload_onnx_blocking();
+        }
         // Get transcriber from cache (blocking lock - serializes all transcriptions)
         let transcriber = {
             let mut cache = self
@@ -384,7 +473,7 @@ impl RealTranscriptionContext {
                 .app_handle
                 .as_ref()
                 .map(crate::commands::settings::read_whisper_speed_mode)
-                .unwrap_or(false);
+                .unwrap_or(crate::commands::settings::DEFAULT_WHISPER_SPEED_MODE);
 
             cache
                 .get_or_create(model_path, speed_mode)
@@ -438,20 +527,37 @@ impl RealTranscriptionContext {
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 // First, ensure the model is loaded
-                parakeet_manager
-                    .load_model(&app_handle_clone, &model_name_owned)
-                    .await
-                    .map_err(|e| format!("Failed to load Parakeet model: {}", e))?;
+                let admission_loads_model = {
+                    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                    {
+                        ParakeetManager::uses_pilot_admission(&app_handle_clone, &model_name_owned)
+                    }
+                    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+                    {
+                        false
+                    }
+                };
+                let warm_wait_ms = parakeet_manager.wait_for_warm_ms(None).await;
+                if !admission_loads_model {
+                    parakeet_manager
+                        .load_model(&app_handle_clone, &model_name_owned)
+                        .await
+                        .map_err(|e| format!("Failed to load Parakeet model: {}", e))?;
+                }
 
                 // Perform transcription
+                let mut options = crate::parakeet::manager::ParakeetTranscriptionOptions::new(
+                    spoken_language.clone(),
+                    translate_to_english,
+                    None,
+                );
+                options.warm_wait_ms = warm_wait_ms;
                 let response = parakeet_manager
-                    .transcribe(
+                    .transcribe_with_custom_vocabulary(
                         &app_handle_clone,
                         &model_name_owned,
                         audio_path_clone,
-                        spoken_language.clone(),
-                        translate_to_english,
-                        None,
+                        options,
                     )
                     .await
                     .map_err(|e| format!("Parakeet transcription failed: {}", e))?;
@@ -479,6 +585,42 @@ impl RealTranscriptionContext {
         });
 
         result
+    }
+}
+
+/// A LAN request's audio, ready to decode: cut into windows when it is long,
+/// normalised first when it is in another format.
+struct LanAudio {
+    windows: Result<Option<upload_windows::Windows>, String>,
+    /// The normalised copy every decode reads, when the input needed one.
+    normalized: Option<TempAudio>,
+}
+
+impl LanAudio {
+    fn prepare(path: &Path) -> Self {
+        let windows = upload_windows::Windows::open(path);
+        if windows.is_ok() {
+            return Self {
+                windows,
+                normalized: None,
+            };
+        }
+        let Ok(audio) = TempAudio::new() else {
+            return Self {
+                windows,
+                normalized: None,
+            };
+        };
+        if crate::audio::decode::normalize_to_wav(path, audio.path()).is_err() {
+            return Self {
+                windows,
+                normalized: None,
+            };
+        }
+        Self {
+            windows: upload_windows::Windows::open(audio.path()),
+            normalized: Some(audio),
+        }
     }
 }
 
@@ -622,5 +764,31 @@ mod tests {
         let (engine, model) = ctx.model_status_snapshot();
         assert_eq!(engine, "parakeet");
         assert_eq!(model, "nano");
+    }
+
+    #[test]
+    fn a_short_lan_file_in_another_format_decodes_from_its_normalised_copy() {
+        let input = TempAudio::new().unwrap();
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(input.path(), spec).unwrap();
+        for at in 0..44_100 * 2 {
+            writer.write_sample(((at % 200) as i16 - 100) * 50).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let prepared = LanAudio::prepare(input.path());
+        assert!(
+            matches!(prepared.windows, Ok(None)),
+            "one second fits in a window"
+        );
+        let normalized = prepared.normalized.expect("the input is normalised");
+        assert_ne!(normalized.path(), input.path());
+        let spec = hound::WavReader::open(normalized.path()).unwrap().spec();
+        assert_eq!((spec.sample_rate, spec.channels), (16_000, 1));
     }
 }

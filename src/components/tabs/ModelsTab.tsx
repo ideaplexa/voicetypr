@@ -1,9 +1,7 @@
 import { useCallback } from "react";
-import { toast } from "sonner";
 import { ModelsSection } from "../sections/ModelsSection";
 import { useSettings } from "@/contexts/SettingsContext";
-import { useModelManagementContext } from "@/contexts/ModelManagementContext";
-import { AppSettings } from "@/types";
+import { useDownloadProgress, useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { createLogger } from "@/lib/logger";
 
 import type { SourceFilterProps } from "../sections/models/types";
@@ -14,8 +12,8 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
   const { settings, updateSettings } = useSettings();
 
   // Use the model management context
+  const downloadProgress = useDownloadProgress();
   const {
-    downloadProgress,
     downloadPhases,
     verifyingModels,
     downloadErrors,
@@ -28,23 +26,11 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
     sortedModels,
   } = useModelManagementContext();
 
-  // Save settings
-  const saveSettings = useCallback(
-    async (updates: Partial<AppSettings>) => {
-      try {
-        await updateSettings(updates);
-      } catch (error) {
-        log.error("Failed to save settings:", error);
-      }
-    },
-    [updateSettings],
-  );
-
   // Handle deleting a model with settings update
   const handleDeleteModel = useCallback(
     async (modelName: string) => {
       // delete_model failures are surfaced to the user by the hook; swallow the
-      // rethrow here so ModelCard's fire-and-forget onDelete(name) does not
+      // rethrow here so the model row's fire-and-forget onDelete(name) does not
       // become an unhandled rejection. Selection stays unchanged on failure.
       let deleted = false;
       try {
@@ -56,10 +42,15 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
 
       // If deleted model was the current one, clear selection in settings
       if (deleted && settings?.current_model === modelName) {
-        await saveSettings({ current_model: "", current_model_engine: "whisper" });
+        try {
+          await updateSettings({ current_model: "", current_model_engine: "whisper" });
+        } catch {
+          // The error can name a shortcut; it is not logged.
+          log.error("Failed to clear the removed model's selection");
+        }
       }
     },
-    [deleteModel, settings, saveSettings],
+    [deleteModel, settings, updateSettings],
   );
 
   return (
@@ -79,54 +70,12 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
       onSelect={async (modelName) => {
         if (!settings) return;
         const selectedModel = sortedModels.find(([name]) => name === modelName)?.[1];
-        const engine = selectedModel?.engine ?? "whisper";
-        const previousSpeechLanguage = settings.speech_language;
-        const parakeetSupportedLanguages = new Set([
-          "bg",
-          "cs",
-          "da",
-          "de",
-          "el",
-          "en",
-          "es",
-          "et",
-          "fi",
-          "fr",
-          "hr",
-          "hu",
-          "it",
-          "lt",
-          "lv",
-          "mt",
-          "nl",
-          "pl",
-          "pt",
-          "ro",
-          "ru",
-          "sk",
-          "sl",
-          "sv",
-          "uk",
-        ]);
-        const supportedLanguages = selectedModel?.supported_languages;
-        const requiresSpeechLanguageReset =
-          (engine === "whisper" && /\.en$/i.test(modelName) && previousSpeechLanguage !== "en") ||
-          (engine === "parakeet" &&
-            (supportedLanguages
-              ? !supportedLanguages.includes(previousSpeechLanguage)
-              : (modelName.includes("-v2") && previousSpeechLanguage !== "en") ||
-                (!modelName.includes("-v2") &&
-                  !parakeetSupportedLanguages.has(previousSpeechLanguage))));
-
-        await saveSettings({
+        // The spoken language stays the user's choice; the Models section says
+        // when the new model cannot honour it (get_language_status).
+        await updateSettings({
           current_model: modelName,
-          current_model_engine: engine,
-          ...(requiresSpeechLanguageReset ? { speech_language: "en" } : {}),
+          current_model_engine: selectedModel?.engine ?? "whisper",
         });
-
-        if (requiresSpeechLanguageReset) {
-          toast.info("Spoken language reset to English for the new model.");
-        }
       }}
       refreshModels={async () => {
         await loadModels();

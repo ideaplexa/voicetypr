@@ -33,6 +33,9 @@ describe("Dictionary", () => {
   it("adds, edits, searches and deletes words with their spoken form and language", async () => {
     const user = userEvent.setup();
     await ready();
+    expect(screen.getByRole("tab", { name: "Words 0" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Corrections 0" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Snippets 0" })).toBeInTheDocument();
     expect(screen.getByText("No words yet — add names, brands and jargon so Voicetypr spells them right.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add word" }));
     await user.type(screen.getByLabelText("Canonical"), "Voicetypr");
@@ -42,6 +45,7 @@ describe("Dictionary", () => {
     expect(useWritingSettings.getState().settings.custom_words).toEqual([
       { phrase: "Voicetypr", spoken_form: "voice typer", language: "en", enabled: true },
     ]);
+    expect(screen.getByRole("tab", { name: "Words 1" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "voice typer" })).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Search words" }), "missing");
     expect(screen.queryByRole("cell", { name: "Voicetypr" })).not.toBeInTheDocument();
@@ -54,6 +58,7 @@ describe("Dictionary", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     await user.click(screen.getByRole("button", { name: "Delete row 1" }));
     expect(useWritingSettings.getState().settings.custom_words).toEqual([]);
+    expect(screen.getByRole("tab", { name: "Words 0" })).toBeInTheDocument();
   });
 
   it("adds, edits, searches and deletes corrections", async () => {
@@ -144,6 +149,74 @@ describe("Dictionary", () => {
 });
 
 describe("Dictionary regression cases", () => {
+  it.each([
+    ["words", "custom_words", { phrase: "Legacy", language: "d", enabled: true }, "Add word", "Canonical", null],
+    ["corrections", "replacements", { from: "Legacy", to: "A", language: "d", enabled: true }, "Add rule", "Match", "Replace"],
+    ["snippets", "snippets", { trigger: "insert legacy", body: "A", language: "d", enabled: true, preserve_literal: true }, "Add saved text", "Insert", "Text to insert"],
+  ] as const)("preserves a legacy invalid %s row while saving another entry", async (kind, key, legacy, addLabel, field, otherField) => {
+    const initial = { ...defaultWritingSettings, [key]: [legacy] };
+    vi.mocked(invoke).mockImplementation(async (command) => command === "get_writing_settings" ? initial : undefined);
+    const user = userEvent.setup();
+    await ready();
+    if (kind !== "words") await user.click(screen.getByRole("tab", { name: new RegExp(`^${kind}`, "i") }));
+    expect(screen.getByRole("status")).toHaveTextContent("Unsupported language scope; preserved.");
+    await user.click(screen.getByRole("button", { name: addLabel }));
+    await user.type(screen.getByLabelText(field), "New");
+    if (otherField) await user.type(screen.getByLabelText(otherField), "B");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("update_writing_settings", {
+      settings: expect.objectContaining({ [key]: [legacy, expect.objectContaining({ language: null })] }),
+    }));
+    expect(useWritingSettings.getState().settings[key][0]).toEqual(legacy);
+  });
+
+  it("allows non-language edits to a legacy row but rejects a changed invalid scope", async () => {
+    const legacy = { phrase: "Legacy", language: "d", enabled: true };
+    vi.mocked(invoke).mockImplementation(async (command) => command === "get_writing_settings"
+      ? { ...defaultWritingSettings, custom_words: [legacy] } : undefined);
+    const user = userEvent.setup();
+    await ready();
+    await user.click(screen.getByRole("button", { name: "Edit row 1" }));
+    await user.type(screen.getByLabelText("Spoken"), "alternate");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("update_writing_settings", {
+      settings: expect.objectContaining({ custom_words: [{ ...legacy, spoken_form: "alternate" }] }),
+    }));
+    await user.click(screen.getByRole("button", { name: "Edit row 1" }));
+    await user.type(screen.getByLabelText("Language"), "x");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it.each([
+    ["words", "custom_words", "Add word", "Canonical", "Alpha", null],
+    ["corrections", "replacements", "Add rule", "Match", "Alpha", "Replace"],
+    ["snippets", "snippets", "Add saved text", "Insert", "note", "Text to insert"],
+  ] as const)("blocks invalid language saves for %s and associates the inline error with the field", async (kind, key, addLabel, field, value, otherField) => {
+    const user = userEvent.setup();
+    await ready();
+    if (kind !== "words") await user.click(screen.getByRole("tab", { name: new RegExp(`^${kind}`, "i") }));
+    await user.click(screen.getByRole("button", { name: addLabel }));
+    await user.type(screen.getByLabelText(field), value);
+    if (otherField) await user.type(screen.getByLabelText(otherField), "Test");
+    const language = screen.getByLabelText("Language");
+    await user.type(language, "d");
+    expect(language).toHaveAttribute("aria-invalid", "true");
+    expect(language).toHaveAccessibleDescription(/supported language code/);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(useWritingSettings.getState().settings[key]).toEqual([]);
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_writing_settings")).toHaveLength(0);
+    await user.clear(language);
+    await user.type(language, " DE-at ");
+    expect(language).toHaveAttribute("aria-invalid", "false");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(useWritingSettings.getState().settings[key][0]?.language).toBe("de");
+    await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_writing_settings")).toHaveLength(1));
+  });
+
   it.each([
     ["words", "custom_words", { phrase: "Alpha", enabled: true }, { phrase: "Beta", enabled: true }, "Canonical"],
     ["corrections", "replacements", { from: "Alpha", to: "A", enabled: true }, { from: "Beta", to: "B", enabled: true }, "Match"],
@@ -252,7 +325,7 @@ describe("Dictionary regression cases", () => {
 
   it("shows the Off label for an existing per-app override", () => {
     render(<EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript"
-      writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ app_name: "Slack", preset: "PersonalDictation", enabled: true }] }}
+      writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ app_name: "Slack", preset: "PersonalDictation", enabled: true, press_enter: false }] }}
       aiFormattingEnabled={false} providerContent={<p>Provider</p>} onPresetChange={() => {}}
       onFinalTextLanguageChange={() => {}} onWritingSettingsChange={() => {}} />);
     expect(screen.getByRole("combobox", { name: "Style for Slack" })).toHaveTextContent("Off");

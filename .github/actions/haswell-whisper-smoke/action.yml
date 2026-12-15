@@ -1,0 +1,25 @@
+name: Haswell Whisper smoke
+description: Transcribe real speech with the smallest Whisper model under Intel SDE as a Haswell (AVX2, no AVX-512), through the app's engine and the Vulkan sidecar.
+
+inputs:
+  sidecar-path:
+    description: Path to the built whisper-vulkan-sidecar.exe.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Transcribe on Haswell (AVX2, no AVX-512, Intel SDE)
+      shell: pwsh
+      env:
+        VOICETYPR_SIDECAR: ${{ inputs.sidecar-path }}
+        # Same pinned Intel SDE kit as the Ivy Bridge smoke.
+        SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-win.tar.xz
+        SDE_SHA256: 74e626ede09b0baa5011fc9e51b58627ea92c3fc0bae5fd7db34b490f335f651
+        # Public real speech from whisper.cpp's immutable initial-release commit.
+        JFK_URL: https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav
+        JFK_SHA256: 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e
+        # Smallest English Whisper model (MIT), pinned to a repository commit.
+        MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin
+        MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
+      run: pwsh -File scripts/check-haswell-whisper.ps1

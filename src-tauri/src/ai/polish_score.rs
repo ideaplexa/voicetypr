@@ -215,7 +215,15 @@ pub fn score(case: &GoldenCase, output: &str) -> Verdict {
     {
         failed.push("preamble");
     }
-    let fillers = filler_words(&case.input);
+    let english = case
+        .language
+        .as_deref()
+        .is_none_or(|l| l == "en" || l.starts_with("en-"));
+    let fillers = if english {
+        filler_words(&case.input)
+    } else {
+        BTreeSet::new()
+    };
     let fillers_removed = (!fillers.is_empty()).then(|| filler_words(output).is_empty());
     if fillers_removed == Some(false) {
         failed.push("fillers");
@@ -281,6 +289,20 @@ mod tests {
         for output in ["THANKS.", "Thanks..", "thanks ", "Thank you."] {
             assert!(!score(&case, output).passed);
         }
+    }
+    #[test]
+    fn english_fillers_are_only_checked_in_english() {
+        let pt: GoldenCase = serde_json::from_str(r#"{"id":"pt","input":"A polícia disse que o corpo parecia estar ali há cerca de um dia.","style":"clean","language":"pt","tags":[],"expect":{"exact":"A polícia disse que o corpo parecia estar ali há cerca de um dia."}}"#).unwrap();
+        let verdict = score(
+            &pt,
+            "A polícia disse que o corpo parecia estar ali há cerca de um dia.",
+        );
+        assert!(verdict.passed);
+        assert_eq!(verdict.fillers_removed, None);
+        let en: GoldenCase = serde_json::from_str(r#"{"id":"en","input":"um the build is ready","style":"clean","language":"en","tags":[],"expect":{}}"#).unwrap();
+        assert!(!score(&en, "um the build is ready").passed);
+        let unset: GoldenCase = serde_json::from_str(r#"{"id":"unset","input":"um the build is ready","style":"clean","tags":[],"expect":{}}"#).unwrap();
+        assert!(!score(&unset, "um the build is ready").passed);
     }
     #[test]
     fn keeps_requires_whole_identifiers_and_numbers() {

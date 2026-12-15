@@ -71,7 +71,7 @@ vi.mock("../sections/ReportProblemSection", () => ({
     <>
       <h1>Help screen</h1>
       <button onClick={() => onNavigateSettingsPane("advanced")}>Troubleshooting</button>
-      <button onClick={() => onNavigateSettingsPane("shortcuts")}>Shortcuts</button>
+      <button onClick={() => onNavigateSettingsPane("shortcuts")}>App shortcuts</button>
     </>
   ),
 }));
@@ -104,10 +104,10 @@ describe("TabContainer destinations", () => {
     ["settings", "Settings"],
     ["help", "Help screen"],
     ["license", "License screen"],
-  ])("opens %s with its existing content", (id, heading) => {
+  ])("opens %s with its existing content", async (id, heading) => {
     render(<TabContainer activeSection={id} />);
     expect(
-      screen.getByRole("heading", { name: heading, level: heading === "Settings" ? 1 : undefined }),
+      await screen.findByRole("heading", { name: heading, level: heading === "Settings" ? 1 : undefined }),
     ).toBeInTheDocument();
   });
 
@@ -122,10 +122,10 @@ describe("TabContainer destinations", () => {
     ["agent", "Settings"],
     ["advanced", "Settings"],
     ["report-problem", "Help screen"],
-  ])("keeps the %s alias reachable", (id, heading) => {
+  ])("keeps the %s alias reachable", async (id, heading) => {
     render(<TabContainer activeSection={id} />);
     expect(
-      screen.getByRole("heading", { name: heading, level: heading === "Settings" ? 1 : undefined }),
+      await screen.findByRole("heading", { name: heading, level: heading === "Settings" ? 1 : undefined }),
     ).toBeInTheDocument();
   });
 
@@ -139,19 +139,22 @@ describe("TabContainer destinations", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
-  it("passes Cloud filter to Transcription", () => {
+  it("passes Cloud filter to Transcription", async () => {
     render(<TabContainer activeSection="transcription" sourceFilter="cloud" />);
-    expect(screen.getByRole("heading", { name: "Transcription screen cloud" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Transcription screen cloud" })).toBeInTheDocument();
   });
 
   it("applies an alias after an inner Settings pane click", async () => {
     const user = userEvent.setup();
     const view = render(<TabContainer activeSection="settings" />);
-    await user.click(screen.getByRole("button", { name: "Shortcuts" }));
-    expect(screen.getByText("Shortcut controls")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "App shortcuts" }));
+    expect(await screen.findByText("Shortcut controls")).toBeInTheDocument();
     view.rerender(<TabContainer activeSection="general" />);
-    expect(screen.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByText("General controls")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "General" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(await screen.findByText("General controls")).toBeInTheDocument();
   });
 
   it("reports inner Settings pane clicks to navigation", async () => {
@@ -163,7 +166,7 @@ describe("TabContainer destinations", () => {
         onSettingsPaneChange={onSettingsPaneChange}
       />,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Shortcuts" }));
+    await userEvent.click(await screen.findByRole("button", { name: "App shortcuts" }));
     expect(onSettingsPaneChange).toHaveBeenCalledWith("shortcuts");
   });
 
@@ -181,21 +184,21 @@ describe("TabContainer destinations", () => {
   });
   it.each([
     ["Troubleshooting", "Troubleshooting controls"],
-    ["Shortcuts", "Shortcut controls"],
+    ["App shortcuts", "Shortcut controls"],
   ])("navigates Help's %s tile to its Settings pane", async (label, controls) => {
     function Shell() {
       const [activeSection, setActiveSection] = useState<ScreenId>("help");
       return <TabContainer activeSection={activeSection} onNavigate={setActiveSection} />;
     }
     render(<Shell />);
-    await userEvent.click(screen.getByRole("button", { name: label }));
-    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByText(controls)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: label }));
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByText(controls)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-current", "page");
   });
   it.each([
     ["Troubleshooting", "Troubleshooting controls"],
-    ["Shortcuts", "Shortcut controls"],
+    ["App shortcuts", "Shortcut controls"],
   ] as const)(
     "keeps Help's %s destination with the app's controlled navigation",
     async (label, controls) => {
@@ -219,8 +222,8 @@ describe("TabContainer destinations", () => {
         );
       }
       render(<Shell />);
-      await userEvent.click(screen.getByRole("button", { name: label }));
-      expect(screen.getByText(controls)).toBeInTheDocument();
+      await userEvent.click(await screen.findByRole("button", { name: label }));
+      expect(await screen.findByText(controls)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: label })).toHaveAttribute("aria-current", "page");
       expect(onNavigate).not.toHaveBeenCalled();
     },
@@ -270,7 +273,7 @@ describe("Settings modal navigation", () => {
     render(<TabContainer activeSection="home" />);
     const trigger = screen.getByRole("button", { name: "Status chip" });
     await userEvent.click(trigger);
-    expect(screen.getByRole("dialog", { name: "Shortcuts" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "App shortcuts" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Close Settings" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
@@ -293,12 +296,14 @@ describe("Settings modal navigation", () => {
     "network",
     "agent",
     "advanced",
-    "privacy",
     "storage",
-    "about",
     "license",
   ] as const)("resolves the old %s id to a modal pane", (id) => {
     expect(resolveScreen(id)).toEqual({ screen: "settings", pane: id });
+  });
+
+  it.each(["privacy", "about"] as const)("sends the retired %s id to General", (id) => {
+    expect(resolveScreen(id)).toEqual({ screen: "settings", pane: "general" });
   });
 });
 

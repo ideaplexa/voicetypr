@@ -1,12 +1,20 @@
 import { clamp, ease } from '@/pill/spring';
 import type { LayerName } from '@/pill/island';
-export const layerNames: readonly LayerName[] = ['start', 'words', 'row', 'hint', 'work', 'done', 'notice', 'note', 'peek', 'pick'];
+export const layerNames: readonly LayerName[] = ['start', 'words', 'row', 'work', 'done', 'notice', 'note', 'peek', 'pick'];
 class Layer {
   on = false; alpha = 0; from = 0; time = 0; secondTime = 0;
   private second: HTMLElement | null;
   constructor(readonly el: HTMLElement) { el.hidden = true; this.second = el.querySelector<HTMLElement>('.chips,.acts'); }
   target(on: boolean) {
     if (on === this.on) return;
+    if (this.el.dataset.layer === 'start') {
+      // The shared content box retargets immediately; keep outgoing chips laid out until they fade.
+      if (on) { this.el.style.width = ''; this.el.style.height = ''; }
+      else if (this.alpha > 0) {
+        const { offsetWidth, offsetHeight } = this.el;
+        this.el.style.width = `${offsetWidth}px`; this.el.style.height = `${offsetHeight}px`;
+      }
+    }
     this.on = on; this.from = this.alpha; this.time = this.secondTime = 0;
     this.el.hidden = false;
     this.el.inert = !on; this.el.setAttribute('aria-hidden', String(!on));
@@ -51,7 +59,7 @@ export class Layers {
   step(dt: number, reduced: boolean, width = Infinity, targetWidth = 0, height = Infinity, targetHeight = 0) {
     let moving = false;
     for (const name of layerNames) {
-      const fits = name === 'start' ? height >= 49 : name === 'words' ? height >= targetHeight - 6 : name === 'peek' ? height >= targetHeight - 1 : name === 'row' || name === 'hint' || width >= targetWidth - 4;
+      const fits = name === 'start' ? height >= 49 : name === 'words' ? height >= targetHeight - 6 : name === 'peek' ? height >= targetHeight - 1 : name === 'row' || width >= targetWidth - 4;
       moving = this.entries[name].step(dt, reduced, name !== 'start' || width >= targetWidth - 16, fits) || moving;
     }
     for (let i = this.swaps.length - 1; i >= 0; i--) {

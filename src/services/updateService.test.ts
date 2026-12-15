@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { message } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { toast } from "sonner";
 
@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/plugin-process", () => ({
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
-  ask: vi.fn(),
+  message: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-notification", () => ({
@@ -33,13 +33,14 @@ vi.mock("sonner", () => ({
   },
 }));
 
-import { UpdateService, type AppUpdateInfo } from "./updateService";
+import { UpdateService, type AppUpdateInfo } from "@/services/updateService";
 import { sendNotification, isPermissionGranted } from "@tauri-apps/plugin-notification";
 import type { DistributionInfo } from "@/types/distribution";
 import type { AppSettings } from "@/types";
 
 const JUST_UPDATED_KEY = "just_updated_version";
 const storage = new Map<string, string>();
+const restartAfterUpdate = vi.fn<() => Promise<void>>();
 
 const testSettings = (overrides: Partial<AppSettings> = {}): AppSettings => ({
   hotkey: "CmdOrCtrl+Shift+Space",
@@ -86,6 +87,7 @@ function mockDirectDistribution(update: AppUpdateInfo | null = null): void {
     if (command === "install_app_update") {
       return undefined;
     }
+    if (command === "restart_after_update") return restartAfterUpdate();
 
     return undefined;
   });
@@ -165,6 +167,66 @@ describe("UpdateService update checks", () => {
     service = UpdateService.getInstance();
   });
 
+  it("never includes manifest notes in the short, three-button prompt", async () => {
+    const body = "# Full release\n\n" + "PRIVATE_MANIFEST_BODY ".repeat(1000);
+    mockDirectDistribution({ version: "2.1.0-beta.6", body, channel: "beta" });
+    vi.mocked(message).mockResolvedValue("Cancel");
+    await service.checkForUpdatesManually();
+    expect(message).toHaveBeenCalledWith(
+      "Voicetypr 2.1.0-beta.6 is available.\n\nDownload and install it now? The app will restart when recording ends.",
+      { title: "Update Available", kind: "info", buttons: { yes: "Update", no: "View notes", cancel: "Cancel" } },
+    );
+    expect(vi.mocked(message).mock.calls[0][0]).not.toContain("PRIVATE_MANIFEST_BODY");
+    expect(service.getStatus().install).toBe("idle");
+  });
+
+  it.each(["2.1.0-beta.6", "v2.1.0-beta.6"])(
+    "View notes opens the release page externally without installing %s",
+    async (version) => {
+      mockDirectDistribution({ version, body: "- Highlights", channel: "beta" });
+      vi.mocked(message).mockResolvedValue("View notes");
+      await service.checkForUpdatesManually();
+      expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", {
+        url: "https://github.com/ideaplexa/voicetypr/releases/tag/v2.1.0-beta.6", with: null,
+      });
+      expect(invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+      expect(service.getStatus()).toMatchObject({ install: "idle", available: { version } });
+    },
+  );
+
+  it("a failed browser launch keeps the update available and reports a friendly error", async () => {
+    mockDirectDistribution({ version: "2.1.0-beta.6", body: "", channel: "beta" });
+    await service.checkNow();
+    vi.mocked(message).mockResolvedValue("View notes");
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "plugin:opener|open_url") throw new Error("opener unavailable");
+      return undefined;
+    });
+    await service.promptInstall();
+    expect(toast.error).toHaveBeenCalledWith("Couldn't open the release page. Please try again.");
+    expect(service.getStatus()).toMatchObject({ install: "idle", available: { version: "2.1.0-beta.6" } });
+    expect(invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+  });
+
+  // Both macOS Escape and Windows TaskDialog IDCANCEL resolve to the cancel caption.
+  it.each(["Cancel", "Later", "No", "Yes"])("does not install on dismissal or an unexpected result: %s", async (choice) => {
+    mockDirectDistribution({ version: "2.1.0-beta.6", body: "", channel: "beta" });
+    vi.mocked(message).mockResolvedValue(choice);
+    await service.checkForUpdatesManually();
+    expect(invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+    expect(service.getStatus()).toMatchObject({ install: "idle", available: { version: "2.1.0-beta.6" } });
+  });
+
+  it("clears the prompt lock if the native message fails", async () => {
+    mockDirectDistribution({ version: "2.1.0-beta.6", body: "", channel: "beta" });
+    vi.mocked(message).mockRejectedValueOnce(new Error("dialog failed"));
+    await service.checkForUpdatesManually();
+    expect(service.getStatus().install).toBe("idle");
+    vi.mocked(message).mockResolvedValue("Cancel");
+    await service.promptInstall();
+    expect(message).toHaveBeenCalledTimes(2);
+  });
+
   it("initializes background checks by default without installing updates", async () => {
     await service.initialize(testSettings());
 
@@ -199,6 +261,34 @@ describe("UpdateService update checks", () => {
       title: "Update Available",
       body: "Voicetypr 2.0.0 is ready to install from Settings.",
     });
+    expect(message).not.toHaveBeenCalled();
+  });
+
+  it("checkNow reports status quietly, then promptInstall opens the existing dialog", async () => {
+    const update = { version: "2.0.0-beta.3", body: "Notes", channel: "beta" } as AppUpdateInfo;
+    mockDirectDistribution(update);
+    vi.mocked(message).mockResolvedValue("Cancel");
+    const seen: boolean[] = [];
+    service.subscribe(() => seen.push(service.getStatus().checking));
+
+    const status = await service.checkNow();
+
+    expect(seen[0]).toBe(true);
+    expect(status).toMatchObject({ checking: false, available: update, result: "current" });
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(message).not.toHaveBeenCalled();
+    await service.promptInstall();
+    expect(message).toHaveBeenCalledOnce();
+  });
+
+  it("checkNow says current when there is no update and error when the check fails", async () => {
+    mockDirectDistribution(null);
+    expect(await service.checkNow()).toMatchObject({ available: null, result: "current" });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_distribution_info") return { channel: "direct", is_store_install: false, package_family_name: null };
+      throw new Error("offline");
+    });
+    expect(await service.checkNow()).toMatchObject({ checking: false, result: "error" });
   });
 
   it("manual checks still ask before installing", async () => {
@@ -207,11 +297,11 @@ describe("UpdateService update checks", () => {
       body: "Beta notes",
       channel: "beta",
     });
-    vi.mocked(ask).mockResolvedValue(false);
+    vi.mocked(message).mockResolvedValue("Cancel");
 
     await service.checkForUpdatesManually();
 
-    expect(ask).toHaveBeenCalled();
+    expect(message).toHaveBeenCalled();
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "install_app_update"),
     ).toHaveLength(0);
@@ -223,7 +313,7 @@ describe("UpdateService update checks", () => {
       body: "Beta notes",
       channel: "beta",
     });
-    vi.mocked(ask).mockResolvedValue(true);
+    vi.mocked(message).mockResolvedValue("Update");
 
     await service.checkForUpdatesManually();
 
@@ -238,11 +328,12 @@ describe("UpdateService update checks", () => {
       body: "Beta notes",
       channel: "beta",
     });
-    vi.mocked(ask).mockResolvedValue(true);
-    vi.mocked(relaunch).mockRejectedValue(new Error("relaunch failed"));
+    vi.mocked(message).mockResolvedValue("Update");
+    restartAfterUpdate.mockRejectedValueOnce(new Error("relaunch failed"));
 
     await service.checkForUpdatesManually();
-    expect(relaunch).toHaveBeenCalledTimes(1);
+    expect(restartAfterUpdate).toHaveBeenCalledTimes(1);
+    expect(relaunch).not.toHaveBeenCalled();
 
     expect(invoke).toHaveBeenCalledWith("install_app_update", {
       expectedVersion: "2.0.0-beta.3",
@@ -317,7 +408,6 @@ describe("UpdateService update checks", () => {
     const backgroundCheck = service.checkForUpdatesInBackground();
     const manualCheck = service.checkForUpdatesManually();
 
-    expect(toast.info).toHaveBeenCalledWith("Update check already in progress");
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_for_app_update"),
     ).toHaveLength(0);
@@ -333,6 +423,158 @@ describe("UpdateService update checks", () => {
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "check_for_app_update"),
     ).toHaveLength(1);
+  });
+
+  describe("channel changes, installs and shared checks", () => {
+    const beta = { version: "2.1.0-beta.6", body: "Notes", channel: "beta" } as AppUpdateInfo;
+    const direct = { channel: "direct", is_store_install: false, package_family_name: null };
+    function deferredCheck() {
+      const resolvers: Array<(value: AppUpdateInfo | null) => void> = [];
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        if (command === "get_distribution_info") return direct;
+        if (command === "check_for_app_update")
+          return new Promise<AppUpdateInfo | null>((resolve) => resolvers.push(resolve));
+        return { state: "idle" };
+      });
+      return resolvers;
+    }
+
+    it("publishes a null result so a Beta offer disappears when Stable has nothing", async () => {
+      mockDirectDistribution(beta);
+      await service.checkNow();
+      expect(service.getStatus().available).toEqual(beta);
+      mockDirectDistribution(null);
+      await service.checkNow();
+      expect(service.getStatus()).toMatchObject({ available: null, result: "current" });
+    });
+
+    it("a channel change clears the offer and drops a check started under the old channel", async () => {
+      mockDirectDistribution(beta);
+      await service.initialize(testSettings({ update_channel: "beta", check_updates_automatically: false }));
+      await service.checkNow();
+      expect(service.getStatus().available).toEqual(beta);
+
+      const resolvers = deferredCheck();
+      const old = service.checkNow();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+      service.notifyChannelChanged("stable");
+      expect(service.getStatus()).toMatchObject({ available: null, checking: false, result: "idle" });
+
+      const fresh = service.checkNow();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+      resolvers[0](beta); // the stale Beta answer arrives late
+      await old;
+      expect(service.getStatus().available).toBeNull();
+      resolvers[1](null);
+      await fresh;
+      expect(service.getStatus()).toMatchObject({ available: null, checking: false, result: "current" });
+    });
+
+    it("joins an in-flight check instead of returning a half-finished snapshot", async () => {
+      const resolvers = deferredCheck();
+      const background = service.checkForUpdatesInBackground();
+      await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+      let settled = false;
+      const click = service.checkNow().then((status) => {
+        settled = true;
+        return status;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(service.getStatus()).toMatchObject({ checking: true, result: "idle" });
+      resolvers[0](null);
+      expect(await click).toMatchObject({ checking: false, result: "current" });
+      await background;
+      expect(resolvers).toHaveLength(1);
+    });
+
+    it("a joined check that fails reports an error, never current", async () => {
+      let reject: (error: Error) => void = () => {};
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        if (command === "get_distribution_info") return direct;
+        if (command === "check_for_app_update") return new Promise((_, r) => { reject = r; });
+        return undefined;
+      });
+      const background = service.checkForUpdatesInBackground();
+      await vi.waitFor(() => expect(service.getStatus().checking).toBe(true));
+      const click = service.checkNow();
+      reject(new Error("offline"));
+      expect(await click).toMatchObject({ checking: false, result: "error" });
+      await background;
+    });
+
+    it("never starts a second install while one is prompting or installing", async () => {
+      mockDirectDistribution(beta);
+      await service.checkNow();
+      let answer: (choice: string) => void = () => {};
+      vi.mocked(message).mockImplementation(() => new Promise<string>((resolve) => { answer = resolve; }));
+      const first = service.promptInstall();
+      await vi.waitFor(() => expect(service.getStatus().install).toBe("prompting"));
+      await service.promptInstall();
+      expect(message).toHaveBeenCalledTimes(1);
+
+      let finish: () => void = () => {};
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        if (command === "install_app_update") return new Promise<void>((resolve) => { finish = resolve; });
+        if (command === "get_current_recording_state") return { state: "recording" };
+        return direct;
+      });
+      answer("Update");
+      await vi.waitFor(() => expect(service.getStatus().install).toBe("installing"));
+      await service.promptInstall();
+      expect(message).toHaveBeenCalledTimes(1);
+      finish();
+      await first;
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === "install_app_update")).toHaveLength(1);
+    });
+
+    it("after a successful install the offer becomes restart pending, with a restart action", async () => {
+      mockDirectDistribution(beta);
+      await service.checkNow();
+      vi.mocked(message).mockResolvedValue("Update");
+      service.setSessionActive(true);
+      vi.mocked(invoke).mockImplementation(async (command) =>
+        command === "get_current_recording_state" ? { state: "recording" } : command === "get_distribution_info" ? direct : undefined,
+      );
+      await service.promptInstall();
+      expect(service.getStatus()).toMatchObject({ install: "restart_pending", restartVersion: beta.version, available: null });
+      expect(relaunch).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalledWith("restart_after_update");
+      // A later check must not bring the offer back.
+      mockDirectDistribution(beta);
+      await service.checkNow();
+      expect(service.getStatus().available).toBeNull();
+      await service.restartNow();
+      expect(restartAfterUpdate).toHaveBeenCalledTimes(1);
+      expect(relaunch).not.toHaveBeenCalled();
+    });
+
+    it("keeps the installed update on a failed state read and retries the guarded restart once", async () => {
+      mockDirectDistribution(beta);
+      await service.checkNow();
+      vi.mocked(message).mockResolvedValue("Update");
+      vi.mocked(invoke).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("state unavailable"));
+      await service.promptInstall();
+      expect(invoke).toHaveBeenLastCalledWith("get_current_recording_state");
+      expect(relaunch).not.toHaveBeenCalled();
+      expect(restartAfterUpdate).not.toHaveBeenCalled();
+      expect(service.getStatus().install).toBe("restart_pending");
+      await Promise.all([service.restartNow(), service.restartNow()]);
+      expect(restartAfterUpdate).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "install_app_update")).toHaveLength(1);
+    });
+
+    it("a failed install returns to idle and keeps the offer", async () => {
+      mockDirectDistribution(beta);
+      await service.checkNow();
+      vi.mocked(message).mockResolvedValue("Update");
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        if (command === "install_app_update") throw new Error("boom");
+        return command === "get_distribution_info" ? direct : undefined;
+      });
+      await service.promptInstall();
+      expect(service.getStatus()).toMatchObject({ install: "idle", available: beta });
+    });
   });
 
   it("skips direct updater checks for Microsoft Store installs", async () => {

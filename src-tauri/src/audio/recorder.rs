@@ -3,13 +3,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use super::level_meter::AudioLevelMeter;
-use super::silence_detector::{SilenceDetector, SilenceDetectorEvent};
+use super::silence_detector::{EndOfSpeech, SilenceDetector, SilenceDetectorEvent};
 use super::stream_tap::{self, StreamTapRt, StreamTapSinkFactory, StreamTapWorkerSummary};
+use super::worker::{spawn_worker, Worker};
 
 // Type-safe recording size limits
 pub struct RecordingSize;
@@ -283,6 +283,9 @@ pub struct CaptureAudioMetrics {
     pub post_roll_interrupted: bool,
     /// A callback exceeded the silence detector's voice level during post-roll.
     pub post_roll_speech_detected: bool,
+    /// Interleaved samples captured when the stop arrived and post-roll began,
+    /// read on the recorder thread, never in the callback. `None` before a stop.
+    pub samples_at_post_roll_start: Option<u64>,
 }
 
 const SPEECH_EVIDENCE_WINDOW_MS: u64 = 5;
@@ -303,6 +306,7 @@ struct CaptureMetricsAccumulator {
     post_roll_speech_detected: AtomicBool,
     post_roll_ms: AtomicU64,
     post_roll_interrupted: AtomicBool,
+    samples_at_post_roll_start: AtomicU64,
 }
 
 impl CaptureMetricsAccumulator {
@@ -327,6 +331,7 @@ impl CaptureMetricsAccumulator {
             post_roll_speech_detected: AtomicBool::new(false),
             post_roll_ms: AtomicU64::new(0),
             post_roll_interrupted: AtomicBool::new(false),
+            samples_at_post_roll_start: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -450,6 +455,11 @@ impl CaptureMetricsAccumulator {
             post_roll_ms: self.post_roll_ms.load(Ordering::SeqCst),
             post_roll_interrupted: self.post_roll_interrupted.load(Ordering::SeqCst),
             post_roll_speech_detected: self.post_roll_speech_detected.load(Ordering::SeqCst),
+            samples_at_post_roll_start: match self.samples_at_post_roll_start.load(Ordering::SeqCst)
+            {
+                u64::MAX => None,
+                samples => Some(samples),
+            },
         }
     }
 }
@@ -508,44 +518,17 @@ pub struct AudioRecorder {
     audio_level_receiver: Arc<Mutex<Option<mpsc::Receiver<f64>>>>,
     silence_event_receiver: Arc<Mutex<Option<mpsc::Receiver<SilenceDetectorEvent>>>>,
     last_capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
+    end_of_speech: Option<EndOfSpeech>,
 }
 
-#[derive(Debug)]
-pub enum RecordingReadiness {
-    Ready { first_audio_ms: u64 },
-    Failed(String),
-}
-
-struct ReadinessReporter {
-    tx: Option<oneshot::Sender<RecordingReadiness>>,
-}
-
-impl Drop for ReadinessReporter {
-    fn drop(&mut self) {
-        report_start_failure(&mut self.tx, "Microphone initialization failed");
-    }
-}
-
-fn report_first_callback(
-    callback_seen: &AtomicBool,
-    ready_tx: &mut Option<oneshot::Sender<RecordingReadiness>>,
-    started_at: Instant,
-) -> Option<u64> {
-    if !callback_seen.load(Ordering::SeqCst) {
-        return None;
-    }
-    let first_audio_ms = started_at.elapsed().as_millis() as u64;
-    if let Some(tx) = ready_tx.take() {
-        let _ = tx.send(RecordingReadiness::Ready { first_audio_ms });
-    }
-    Some(first_audio_ms)
-}
-
-fn report_start_failure(ready_tx: &mut Option<oneshot::Sender<RecordingReadiness>>, error: &str) {
-    if let Some(tx) = ready_tx.take() {
-        let _ = tx.send(RecordingReadiness::Failed(error.to_string()));
-    }
-}
+#[path = "recorder_control.rs"]
+mod control;
+pub(crate) use control::wait_for_readiness;
+use control::{
+    claim_capture, report_first_callback, stop_after_post_roll, teardown_stream,
+    wait_for_previous_capture, ReadinessReporter, RecorderCommand,
+};
+pub use control::{CaptureInterrupt, RecordingReadiness};
 
 impl Drop for AudioRecorder {
     fn drop(&mut self) {
@@ -582,44 +565,7 @@ impl Drop for AudioRecorder {
 
 struct RecordingHandle {
     stop_tx: mpsc::Sender<RecorderCommand>,
-    thread_handle: thread::JoinHandle<Result<String, String>>,
-}
-
-#[derive(Debug)]
-enum RecorderCommand {
-    Stop { post_roll: Duration },
-}
-
-fn stop_after_post_roll(
-    command: Option<&RecorderCommand>,
-    stop_rx: &mpsc::Receiver<RecorderCommand>,
-    capture_metrics: &CaptureMetricsAccumulator,
-    stop_requested: &AtomicBool,
-) {
-    let post_roll = match command {
-        Some(RecorderCommand::Stop { post_roll }) => *post_roll,
-        None => Duration::ZERO,
-    };
-    capture_metrics
-        .post_roll_ms
-        .store(post_roll.as_millis() as u64, Ordering::SeqCst);
-    if !post_roll.is_zero() {
-        capture_metrics
-            .post_roll_active
-            .store(true, Ordering::SeqCst);
-        match stop_rx.recv_timeout(post_roll) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(RecorderCommand::Stop { .. }) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                capture_metrics
-                    .post_roll_interrupted
-                    .store(true, Ordering::SeqCst);
-            }
-        }
-        capture_metrics
-            .post_roll_active
-            .store(false, Ordering::SeqCst);
-    }
-    stop_requested.store(true, Ordering::SeqCst);
+    thread_handle: Worker<Result<String, String>>,
 }
 
 impl AudioRecorder {
@@ -629,7 +575,14 @@ impl AudioRecorder {
             audio_level_receiver: Arc::new(Mutex::new(None)),
             silence_event_receiver: Arc::new(Mutex::new(None)),
             last_capture_metrics: Arc::new(Mutex::new(None)),
+            end_of_speech: None,
         }
+    }
+
+    /// Make the next capture report a terminal silence event when the speaker
+    /// stops talking. Read the events with take_silence_event_receiver.
+    pub fn set_end_of_speech(&mut self, end_of_speech: Option<EndOfSpeech>) {
+        self.end_of_speech = end_of_speech;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -639,14 +592,12 @@ impl AudioRecorder {
         device_name: Option<String>,
         streaming_tap_enabled: bool,
         recording_generation: u64,
+        capture_interrupt: CaptureInterrupt,
         stream_cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
         stream_sink_factory: Option<StreamTapSinkFactory>,
         started_at: Instant,
     ) -> Result<oneshot::Receiver<RecordingReadiness>, String> {
-        log::info!(
-            "AudioRecorder::start_recording called with path: {}",
-            output_path
-        );
+        log::info!("AudioRecorder::start_recording called");
 
         // Acquire lock once and hold it through the entire initialization
         let mut handle_guard = self
@@ -673,16 +624,25 @@ impl AudioRecorder {
 
         let output_path = PathBuf::from(output_path);
         let (stop_tx, stop_rx) = mpsc::channel();
+        capture_interrupt.attach(stop_tx.clone());
         let (ready_tx, ready_rx) = oneshot::channel();
         let stop_tx_clone = stop_tx.clone();
         let last_capture_metrics = self.last_capture_metrics.clone();
+        let end_of_speech = self.end_of_speech;
 
         // Create audio level channel (f64 for EBU R128 loudness values)
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
         let (silence_event_tx, silence_event_rx) = mpsc::sync_channel::<SilenceDetectorEvent>(8);
-        // Spawn recording thread
-        let thread_handle = thread::spawn(move || -> Result<String, String> {
+        let (capture_released, previous_capture) = claim_capture();
+        let capture_worker = crate::commands::updater::UpdateBlocker::begin();
+        let thread_handle = spawn_worker(move |early_result| -> Result<String, String> {
+            let _capture_worker = capture_worker;
+            let _capture_released = capture_released;
+            wait_for_previous_capture(previous_capture);
             let mut readiness_reporter = ReadinessReporter { tx: Some(ready_tx) };
+            if capture_interrupt.is_interrupted() {
+                return Ok("Recording interrupted".to_string());
+            }
             let host = cpal::default_host();
             let device = if let Some(device_name) = device_name {
                 // Try to find the specified device
@@ -725,7 +685,9 @@ impl AudioRecorder {
             let chunk_capacity = max_callback_samples(&device, &config);
 
             // Initialize silence detector and level meter
-            let silence_detector = Arc::new(Mutex::new(SilenceDetector::new()));
+            let silence_detector = Arc::new(Mutex::new(
+                SilenceDetector::new().with_end_of_speech(end_of_speech),
+            ));
             let capture_metrics = Arc::new(CaptureMetricsAccumulator::new(
                 config.sample_rate().0,
                 config.channels(),
@@ -747,7 +709,12 @@ impl AudioRecorder {
                 sample_format: hound::SampleFormat::Int,
             };
 
-            let writer = hound::WavWriter::create(&output_path, spec).map_err(|e| e.to_string())?;
+            if capture_interrupt.is_interrupted() {
+                return Ok("Recording interrupted".to_string());
+            }
+            let writer = hound::WavWriter::create(&output_path, spec)
+                .map_err(|error| readiness_reporter.wav_open_failed(error))?;
+            capture_interrupt.wav_opened();
 
             let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterMsg>(WRITER_QUEUE_CAPACITY);
             // Bounded so returning a buffer is alloc-free (fixed ring buffer; no
@@ -790,8 +757,13 @@ impl AudioRecorder {
             // worker always exit and finalize the WAV.
             let finalize_flag = Arc::new(AtomicBool::new(false));
             let writer_finalize_flag = finalize_flag.clone();
-            let writer_handle = thread::spawn(move || -> Result<(), String> {
+            let writer_worker = crate::commands::updater::UpdateBlocker::begin();
+            let writer_guard = crate::recording::storage::CaptureFiles::attach_writer(&output_path);
+            let writer_handle = spawn_worker(move |_| -> Result<(), String> {
+                let _writer_worker = writer_worker;
+                let _writer_guard = writer_guard;
                 let mut writer = writer;
+                let _stop_on_panic = control::StopOnWriterPanic(&stop_tx_for_size);
                 let mut write_error = None::<String>;
 
                 loop {
@@ -816,17 +788,16 @@ impl AudioRecorder {
                     // `SampleWriter16::flush` panics only if fewer than
                     // `samples.len()` samples were written; we write exactly
                     // that many, so it cannot panic here.
-                    {
-                        let mut sample_writer = writer.get_i16_writer(samples.len() as u32);
-                        for &sample in &samples {
-                            sample_writer.write_sample(sample);
-                        }
-                        if let Err(e) = sample_writer.flush() {
-                            write_error = Some(format!("Failed to write audio samples: {}", e));
-                        }
+                    if let Err(error) = write_block(&mut writer, &samples) {
+                        write_error = Some(error);
                     }
 
+                    // Nothing more can be kept: end the take now, not when the
+                    // user stops talking into a file that no longer grows.
                     if write_error.is_some() {
+                        let _ = stop_tx_for_size.send(RecorderCommand::Stop {
+                            post_roll: Duration::ZERO,
+                        });
                         break;
                     }
 
@@ -842,9 +813,7 @@ impl AudioRecorder {
                     let _ = recycle_tx.send(samples);
                 }
 
-                writer
-                    .finalize()
-                    .map_err(|e| format!("WAV finalize failed: {e}"))?;
+                finish_writer(writer, write_error)?;
 
                 let dropped = writer_dropped.load(Ordering::SeqCst);
                 if dropped > 0 {
@@ -855,10 +824,6 @@ impl AudioRecorder {
                     return Err(format!(
                         "Recording integrity failure: dropped {dropped} audio chunks before WAV finalization"
                     ));
-                }
-
-                if let Some(error) = write_error {
-                    return Err(error);
                 }
 
                 Ok(())
@@ -907,8 +872,13 @@ impl AudioRecorder {
                 let stream_tap_rt: Option<StreamTapRt> = stream_tap_rt;
                 let capture_metrics_clone = capture_metrics.clone();
                 let first_callback_clone = first_callback.clone();
+                let capture_interrupt_rt = capture_interrupt.clone();
 
                 move |f32_samples: &[f32], i16_samples: &[i16]| {
+                    if capture_interrupt_rt.is_interrupted() {
+                        callback_drained_clone.store(true, Ordering::SeqCst);
+                        return;
+                    }
                     first_callback_clone.store(true, Ordering::SeqCst);
                     // A panic in this real-time path would unwind into CPAL's
                     // `extern "C"` WASAPI callback (CPAL wraps it in no catch_unwind)
@@ -986,76 +956,83 @@ impl AudioRecorder {
             };
 
             let build_start = Instant::now();
-            let stream = match config.sample_format() {
-                cpal::SampleFormat::F32 => {
-                    let process_audio = process_audio;
-                    let mut i16_scratch: Vec<i16> = Vec::with_capacity(chunk_capacity);
-                    device
-                        .build_input_stream(
-                            &config.config(),
-                            move |data: &[f32], _: &_| {
-                                // Convert F32 to I16 with proper clamping to avoid distortion
-                                i16_scratch.clear();
-                                i16_scratch.extend(data.iter().map(|&sample| f32_to_i16(sample)));
+            let stream = capture_interrupt.run_if_active(|| {
+                let stream = match config.sample_format() {
+                    cpal::SampleFormat::F32 => {
+                        let process_audio = process_audio;
+                        let mut i16_scratch: Vec<i16> = Vec::with_capacity(chunk_capacity);
+                        device
+                            .build_input_stream(
+                                &config.config(),
+                                move |data: &[f32], _: &_| {
+                                    // Convert F32 to I16 with proper clamping to avoid distortion
+                                    i16_scratch.clear();
+                                    i16_scratch
+                                        .extend(data.iter().map(|&sample| f32_to_i16(sample)));
 
-                                // Process audio
-                                process_audio(data, &i16_scratch);
-                            },
-                            err_fn,
-                            None,
-                        )
-                        .map_err(|e| e.to_string())?
-                }
-                cpal::SampleFormat::I16 => {
-                    let process_audio = process_audio;
-                    let mut f32_scratch: Vec<f32> = Vec::with_capacity(chunk_capacity);
-                    device
-                        .build_input_stream(
-                            &config.config(),
-                            move |data: &[i16], _: &_| {
-                                // Convert I16 to F32 for processing
-                                f32_scratch.clear();
-                                f32_scratch.extend(data.iter().map(|&sample| i16_to_f32(sample)));
+                                    // Process audio
+                                    process_audio(data, &i16_scratch);
+                                },
+                                err_fn,
+                                None,
+                            )
+                            .map_err(|e| e.to_string())?
+                    }
+                    cpal::SampleFormat::I16 => {
+                        let process_audio = process_audio;
+                        let mut f32_scratch: Vec<f32> = Vec::with_capacity(chunk_capacity);
+                        device
+                            .build_input_stream(
+                                &config.config(),
+                                move |data: &[i16], _: &_| {
+                                    // Convert I16 to F32 for processing
+                                    f32_scratch.clear();
+                                    f32_scratch
+                                        .extend(data.iter().map(|&sample| i16_to_f32(sample)));
 
-                                // Process audio
-                                process_audio(&f32_scratch, data);
-                            },
-                            err_fn,
-                            None,
-                        )
-                        .map_err(|e| e.to_string())?
-                }
-                cpal::SampleFormat::U16 => {
-                    let process_audio = process_audio;
-                    let mut f32_scratch: Vec<f32> = Vec::with_capacity(chunk_capacity);
-                    let mut i16_scratch: Vec<i16> = Vec::with_capacity(chunk_capacity);
-                    device
-                        .build_input_stream(
-                            &config.config(),
-                            move |data: &[u16], _: &_| {
-                                // Convert U16 to F32 for processing
-                                f32_scratch.clear();
-                                f32_scratch.extend(data.iter().map(|&sample| u16_to_f32(sample)));
+                                    // Process audio
+                                    process_audio(&f32_scratch, data);
+                                },
+                                err_fn,
+                                None,
+                            )
+                            .map_err(|e| e.to_string())?
+                    }
+                    cpal::SampleFormat::U16 => {
+                        let process_audio = process_audio;
+                        let mut f32_scratch: Vec<f32> = Vec::with_capacity(chunk_capacity);
+                        let mut i16_scratch: Vec<i16> = Vec::with_capacity(chunk_capacity);
+                        device
+                            .build_input_stream(
+                                &config.config(),
+                                move |data: &[u16], _: &_| {
+                                    // Convert U16 to F32 for processing
+                                    f32_scratch.clear();
+                                    f32_scratch
+                                        .extend(data.iter().map(|&sample| u16_to_f32(sample)));
 
-                                // Convert U16 to I16 for writing
-                                i16_scratch.clear();
-                                i16_scratch.extend(data.iter().map(|&sample| u16_to_i16(sample)));
+                                    // Convert U16 to I16 for writing
+                                    i16_scratch.clear();
+                                    i16_scratch
+                                        .extend(data.iter().map(|&sample| u16_to_i16(sample)));
 
-                                // Process audio
-                                process_audio(&f32_scratch, &i16_scratch);
-                            },
-                            err_fn,
-                            None,
-                        )
-                        .map_err(|e| e.to_string())?
-                }
-                _ => {
-                    return Err(format!(
-                        "Unsupported sample format: {:?}",
-                        config.sample_format()
-                    ))
-                }
-            };
+                                    // Process audio
+                                    process_audio(&f32_scratch, &i16_scratch);
+                                },
+                                err_fn,
+                                None,
+                            )
+                            .map_err(|e| e.to_string())?
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Unsupported sample format: {:?}",
+                            config.sample_format()
+                        ))
+                    }
+                };
+                Ok(stream)
+            })?;
             log::debug!(
                 "⏱️ [REC TIMING] build_input_stream={}ms (+{}ms)",
                 build_start.elapsed().as_millis(),
@@ -1063,21 +1040,27 @@ impl AudioRecorder {
             );
 
             let play_start = Instant::now();
-            stream.play().map_err(|e| {
-                log::error!("Failed to start audio stream: {}", e);
-                e.to_string()
-            })?;
+            if let Some(stream) = stream.as_ref() {
+                if capture_interrupt
+                    .run_if_active(|| {
+                        stream.play().map_err(|e| {
+                            log::error!("Failed to start audio stream: {}", e);
+                            e.to_string()
+                        })
+                    })?
+                    .is_some()
+                {
+                    // Create the preview sink only after play. Cold sink setup
+                    // must not delay frames reaching the WAV writer.
+                    let _ = play_tx.send(());
+                    log::info!("Audio stream started successfully");
+                }
+            }
             log::debug!(
                 "⏱️ [REC TIMING] stream.play={}ms (+{}ms)",
                 play_start.elapsed().as_millis(),
                 started_at.elapsed().as_millis()
             );
-            // The tap worker creates its sink only after play. Frames captured
-            // while a cold preview sink initializes still reach the WAV writer.
-            let _ = play_tx.send(());
-
-            log::info!("Audio stream started successfully");
-
             // Wait for stop signal
             let stop_reason = loop {
                 if let Some(first_audio_ms) =
@@ -1091,10 +1074,7 @@ impl AudioRecorder {
                 }
                 match stop_rx.recv_timeout(Duration::from_millis(2)) {
                     Ok(reason) => {
-                        report_start_failure(
-                            &mut readiness_reporter.tx,
-                            "Recording stopped before first audio callback",
-                        );
+                        readiness_reporter.stopped_before_ready(&first_callback, started_at);
                         break Some(reason);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1110,61 +1090,42 @@ impl AudioRecorder {
                 &stop_requested,
             );
             let drain_start = Instant::now();
-            while !callback_drained.load(Ordering::SeqCst) {
+            let mut drain_timed_out = false;
+            while !callback_drained.load(Ordering::SeqCst) && !capture_interrupt.is_interrupted() {
                 if drain_start.elapsed() > Duration::from_millis(200) {
                     log::warn!(
                         "Drain timeout: proceeding with finalization after {}ms",
                         drain_start.elapsed().as_millis()
                     );
                     callback_drained.store(true, Ordering::SeqCst);
+                    drain_timed_out = true;
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            if callback_drained.load(Ordering::SeqCst) {
+            let drain_acknowledged = callback_drained.load(Ordering::SeqCst) && !drain_timed_out;
+            if drain_acknowledged {
                 log::info!("Drain complete: callback acknowledged stop");
             }
 
-            // Pause the stream to stop audio capture
-            if let Err(e) = stream.pause() {
-                log::warn!("Failed to pause audio stream: {}", e);
-            }
-
-            // Platform-specific stream cleanup.
-            // On Windows, some USB/wireless WASAPI devices can hang during
-            // Stream::drop(). We attempt a clean drop with a timeout guard;
-            // if it hangs beyond 3 seconds, we fall back to mem::forget.
-            #[cfg(target_os = "windows")]
-            {
-                let stream_drop_result = std::sync::mpsc::channel::<()>();
-                let (drop_tx, drop_rx) = stream_drop_result;
-                // Move stream into a thread so drop doesn't block the recording thread
-                std::thread::spawn(move || {
-                    drop(stream);
-                    let _ = drop_tx.send(());
-                });
-                match drop_rx.recv_timeout(Duration::from_secs(3)) {
-                    Ok(()) => log::info!("Audio stream stopped and cleaned up"),
-                    Err(_) => log::warn!(
-                        "Audio stream drop timed out (3s). Stream resources will be reclaimed on process exit."
-                    ),
-                }
-            }
-
-            #[cfg(not(target_os = "windows"))]
-            {
-                drop(stream);
-                log::info!("Audio stream stopped and cleaned up");
-            }
+            // A callback that acknowledged the drain sends nothing more, so the
+            // stream is torn down after the result is handed over, off the path
+            // to text. Otherwise it must stop before the writer finalizes.
+            let stream = if drain_acknowledged {
+                stream
+            } else {
+                teardown_stream(stream);
+                None
+            };
 
             // Signal the writer to finalize, NON-blockingly. A blocking
             // `send(Finalize)` could stall teardown if the queue were full or
             // the writer were blocked on a slow/hung filesystem. `try_send`
             // cannot block; if the message does not fit, the following
             // `drop(writer_tx)` disconnects the channel and the writer's recv
-            // loop exits anyway, so finalize still runs either way. (The stream
-            // was already dropped above, so no new Chunks can arrive and this
-            // is the last sender.)
+            // loop exits anyway, so finalize still runs either way. (No new
+            // Chunks can arrive: the callback acknowledged the drain or the
+            // stream was already dropped above.)
             // Signal finalize via the flag BEFORE the best-effort message, so a
             // full queue or a still-alive callback sender (Windows stream-drop
             // timeout) cannot prevent the writer from finalizing.
@@ -1193,13 +1154,16 @@ impl AudioRecorder {
                 speech_detected,
             );
             let device_error = error_occurred.lock().ok().and_then(|guard| guard.clone());
-            finish_capture(&last_capture_metrics, metrics, writer_result, device_error)?;
-
-            // Return appropriate message based on stop reason
-            match stop_reason {
-                Some(RecorderCommand::Stop { .. }) => Ok("Recording stopped by user".to_string()),
-                None => Ok("Recording stopped".to_string()),
-            }
+            let message = match stop_reason {
+                Some(RecorderCommand::Stop { .. }) => "Recording stopped by user",
+                None => "Recording stopped",
+            };
+            let result =
+                finish_capture(&last_capture_metrics, metrics, writer_result, device_error)
+                    .map(|()| message.to_string());
+            let _ = early_result.send(result.clone());
+            teardown_stream(stream);
+            result
         });
 
         // Set the handle using the guard we already have
@@ -1251,29 +1215,16 @@ impl AudioRecorder {
                 .send(RecorderCommand::Stop { post_roll })
                 .ok();
 
-            // Wait for the recording thread to finish, bounded by a SINGLE
+            // Wait for the recording thread's result, bounded by a SINGLE
             // teardown deadline that covers every internal sub-budget (drain
             // post-roll + window + platform stream drop + writer finalize). See
             // [`STOP_JOIN_TIMEOUT`]. Replaces the old independent 5s poll that
             // raced the previously-unbounded writer join.
-            let thread_handle = handle.thread_handle;
-            let timeout = STOP_JOIN_TIMEOUT;
-            let start = std::time::Instant::now();
-
-            // Try to join thread with timeout by checking if it's finished
-            while start.elapsed() < timeout {
-                if thread_handle.is_finished() {
-                    match thread_handle.join() {
-                        Ok(Ok(msg)) => return Ok(msg),
-                        Ok(Err(e)) => return Err(e),
-                        Err(_) => return Err("Recording thread panicked".to_string()),
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(5));
+            match handle.thread_handle.join_within(STOP_JOIN_TIMEOUT) {
+                Some(Ok(result)) => result,
+                Some(Err(_)) => Err("Recording thread panicked".to_string()),
+                None => Err("Recording thread failed to stop within timeout".to_string()),
             }
-
-            // If we get here, the thread didn't finish within timeout
-            Err("Recording thread failed to stop within timeout".to_string())
         } else {
             Err("Not recording".to_string())
         }
@@ -1302,6 +1253,26 @@ impl AudioRecorder {
         } else {
             Err("Not recording".to_string())
         }
+    }
+
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.recording_handle.try_lock().is_ok_and(|guard| {
+            guard
+                .as_ref()
+                .is_none_or(|handle| handle.thread_handle.is_finished())
+        })
+    }
+
+    /// Whether the capture thread has returned (or never started).
+    pub fn capture_thread_finished(&self) -> bool {
+        self.recording_handle
+            .lock()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .is_none_or(|handle| handle.thread_handle.is_finished())
+            })
+            .unwrap_or(true)
     }
 
     pub fn take_silence_event_receiver(&mut self) -> Option<mpsc::Receiver<SilenceDetectorEvent>> {
@@ -1350,11 +1321,10 @@ impl AudioRecorder {
 
 /// Joins the WAV writer worker with a hard deadline.
 ///
-/// `std::thread::JoinHandle` exposes no native timed join, so we poll
-/// `is_finished()` at a short cadence. With the block-write fast path the
-/// writer drains its bounded queue in microseconds, so this completes on the
-/// first check in practice; the deadline is pure defense against a writer
-/// stalled on a pathological filesystem.
+/// The writer's exit wakes the join at once (see [`Worker`]). With the
+/// block-write fast path the writer drains its bounded queue in microseconds;
+/// the deadline is pure defense against a writer stalled on a pathological
+/// filesystem.
 ///
 /// On timeout the handle is dropped (the worker is detached) and we return an
 /// error that [`stop_error_is_unfinalized`] classifies as "do not transcribe".
@@ -1366,48 +1336,104 @@ impl AudioRecorder {
 /// (see the `stop_unfinalized` branch in the `stop_recording` command), so no
 /// half-written file is ever fed to the model or torn out from under the worker.
 fn join_writer_bounded(
-    handle: thread::JoinHandle<Result<(), String>>,
+    handle: Worker<Result<(), String>>,
     deadline: Duration,
 ) -> Result<(), String> {
-    let start = Instant::now();
-    while start.elapsed() < deadline {
-        if handle.is_finished() {
-            return match handle.join() {
-                Ok(result) => result,
-                Err(_) => Err("Writer thread panicked".to_string()),
-            };
+    match handle.join_within(deadline) {
+        Some(Ok(result)) => result,
+        Some(Err(_)) => Err("Writer thread panicked".to_string()),
+        None => {
+            log::error!(
+                "Writer did not finalize within {}ms; detaching worker (hound Drop will finalize on exit)",
+                deadline.as_millis()
+            );
+            Err("Writer thread failed to finalize within timeout".to_string())
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
-    log::error!(
-        "Writer did not finalize within {}ms; detaching worker (hound Drop will finalize on exit)",
-        deadline.as_millis()
-    );
-    Err("Writer thread failed to finalize within timeout".to_string())
 }
 
 fn join_stream_tap_bounded(
-    handle: thread::JoinHandle<StreamTapWorkerSummary>,
+    handle: Worker<StreamTapWorkerSummary>,
     deadline: Duration,
 ) -> Option<StreamTapWorkerSummary> {
-    let start = Instant::now();
-    while start.elapsed() < deadline {
-        if handle.is_finished() {
-            return match handle.join() {
-                Ok(summary) => Some(summary),
-                Err(_) => {
-                    log::warn!("Stream tap worker panicked after WAV finalization");
-                    None
-                }
-            };
+    match handle.join_within(deadline) {
+        Some(Ok(summary)) => Some(summary),
+        Some(Err(_)) => {
+            log::warn!("Stream tap worker panicked after WAV finalization");
+            None
         }
-        std::thread::sleep(Duration::from_millis(5));
+        None => {
+            log::warn!(
+                "Stream tap worker did not finish within {}ms; detaching so preview finalization cannot block the WAV stop path",
+                deadline.as_millis()
+            );
+            None
+        }
     }
-    log::warn!(
-        "Stream tap worker did not finish within {}ms; detaching so preview finalization cannot block the WAV stop path",
-        deadline.as_millis()
-    );
-    None
+}
+
+/// Prefixes of a stop error whose capture lost audio after it started: the
+/// file holds only what was written before the failure. A full disk is named
+/// apart so the user knows what to fix.
+const DISK_FULL: &str = "Recording disk full: ";
+const WRITE_FAILED: &str = "Recording write failed: ";
+
+fn disk_full(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    // ENOSPC and EDQUOT; Windows ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
+    matches!(error.kind(), StorageFull | QuotaExceeded)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(39 | 112)))
+}
+
+/// One chunk through hound's block writer; see the writer worker.
+fn write_block<W: std::io::Write + std::io::Seek>(
+    writer: &mut hound::WavWriter<W>,
+    samples: &[i16],
+) -> Result<(), String> {
+    let mut sample_writer = writer.get_i16_writer(samples.len() as u32);
+    for &sample in samples {
+        sample_writer.write_sample(sample);
+    }
+    sample_writer.flush().map_err(|e| write_failure(&e))
+}
+
+/// Write the header's sizes. A failed write names the cause better than the
+/// finalize that follows it on the same disk. A finalize that fails may also
+/// have lost buffered samples, so it is a write failure too.
+fn finish_writer<W: std::io::Write + std::io::Seek>(
+    writer: hound::WavWriter<W>,
+    write_error: Option<String>,
+) -> Result<(), String> {
+    let finalized = writer.finalize();
+    if let Some(error) = write_error {
+        return Err(error);
+    }
+    finalized.map_err(|e| match &e {
+        hound::Error::IoError(io) if disk_full(io) => write_failure(&e),
+        _ => format!("{WRITE_FAILED}WAV finalize failed: {e}"),
+    })
+}
+
+fn write_failure(error: &hound::Error) -> String {
+    match error {
+        hound::Error::IoError(io) if disk_full(io) => format!("{DISK_FULL}{error}"),
+        _ => format!("{WRITE_FAILED}{error}"),
+    }
+}
+
+/// Audio stopped reaching the disk partway through the take, for any reason:
+/// the capture is incomplete, and is never delivered as if it were whole.
+pub(crate) fn stop_error_is_incomplete(error: &str) -> bool {
+    error.starts_with(DISK_FULL)
+        || error.starts_with(WRITE_FAILED)
+        || error.contains("thread panicked")
+        || error.contains("within timeout")
+}
+
+/// The capture stopped because the disk was full: the samples written before
+/// that are on disk, and the take ended there.
+pub(crate) fn stop_error_is_disk_full(error: &str) -> bool {
+    error.starts_with(DISK_FULL)
 }
 
 /// Classifies an error returned by [`AudioRecorder::stop_recording`]. Returns true when the
@@ -1430,6 +1456,253 @@ pub(crate) fn stop_error_is_integrity_failure(error: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A disk that refuses every write with `error` (an OS error code, or
+    /// "storage full" when `None`) while `full` is set.
+    struct Disk {
+        data: std::io::Cursor<Vec<u8>>,
+        full: std::rc::Rc<std::cell::Cell<bool>>,
+        error: Option<i32>,
+    }
+    impl std::io::Write for Disk {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.full.get() {
+                return Err(match self.error {
+                    Some(code) => std::io::Error::from_raw_os_error(code),
+                    None => std::io::ErrorKind::StorageFull.into(),
+                });
+            }
+            std::io::Write::write(&mut self.data, buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl std::io::Seek for Disk {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.data, pos)
+        }
+    }
+    fn disk_writer() -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        disk_writer_with(None)
+    }
+    fn disk_writer_failing_with(
+        code: i32,
+    ) -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        disk_writer_with(Some(code))
+    }
+    fn disk_writer_with(
+        error: Option<i32>,
+    ) -> (hound::WavWriter<Disk>, std::rc::Rc<std::cell::Cell<bool>>) {
+        let full = std::rc::Rc::new(std::cell::Cell::new(false));
+        let disk = Disk {
+            data: std::io::Cursor::new(Vec::new()),
+            full: full.clone(),
+            error,
+        };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        (hound::WavWriter::new(disk, spec).unwrap(), full)
+    }
+
+    #[test]
+    fn a_full_disk_write_is_a_disk_full_stop_with_audio_on_disk() {
+        let full = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 });
+        let error = write_failure(&hound::Error::IoError(full));
+        assert!(stop_error_is_disk_full(&error));
+        assert!(!stop_error_is_unfinalized(&error));
+        assert!(!stop_error_is_integrity_failure(&error));
+        assert!(stop_error_is_incomplete(&error));
+        let io = std::io::Error::from_raw_os_error(5); // EIO
+        let other = write_failure(&hound::Error::IoError(io));
+        assert!(stop_error_is_incomplete(&other));
+        assert!(!stop_error_is_disk_full(&other));
+
+        // The disk fills mid-take: the write fails with the disk-full reason,
+        // and that reason survives the finalize that fails after it.
+        let (mut writer, disk_full) = disk_writer();
+        let chunk = vec![7_i16; 960];
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        disk_full.set(true);
+        let error = write_block(&mut writer, &chunk).unwrap_err();
+        assert!(stop_error_is_disk_full(&error));
+        assert_eq!(finish_writer(writer, Some(error.clone())), Err(error));
+
+        // A disk that fills between the last write and the header's sizes.
+        let (mut writer, disk_full) = disk_writer();
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        disk_full.set(true);
+        let error = finish_writer(writer, None).unwrap_err();
+        assert!(stop_error_is_disk_full(&error), "{error}");
+        assert!(stop_error_is_incomplete(&error));
+
+        // A whole take that writes and finalizes cleanly is complete.
+        let (mut writer, _) = disk_writer();
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        assert_eq!(finish_writer(writer, None), Ok(()));
+    }
+
+    #[test]
+    fn a_write_error_after_good_writes_is_an_incomplete_take_whatever_finalize_does() {
+        // EIO after the first chunks: the take is incomplete even though the
+        // header then finalizes, so its prefix is never pasted as the take.
+        let (mut writer, failing) = disk_writer_failing_with(5);
+        let chunk = vec![7_i16; 960];
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        failing.set(true);
+        let error = write_block(&mut writer, &chunk).unwrap_err();
+        failing.set(false);
+        assert_eq!(
+            finish_writer(writer, Some(error.clone())),
+            Err(error.clone())
+        );
+        assert!(stop_error_is_incomplete(&error));
+        assert!(!stop_error_is_disk_full(&error));
+        assert!(!stop_error_is_integrity_failure(&error));
+        // EIO at finalize alone (buffered samples may be lost): incomplete.
+        let (mut writer, failing) = disk_writer_failing_with(5);
+        assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        failing.set(true);
+        let error = finish_writer(writer, None).unwrap_err();
+        assert!(stop_error_is_incomplete(&error), "{error}");
+        assert!(!stop_error_is_disk_full(&error));
+    }
+    /// A capture file on a real (temp) disk whose writes fail with an OS
+    /// error code while `failing` holds one.
+    struct FailingFile {
+        file: std::fs::File,
+        failing: std::rc::Rc<std::cell::Cell<Option<i32>>>,
+    }
+    impl std::io::Write for FailingFile {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            match self.failing.get() {
+                Some(code) => Err(std::io::Error::from_raw_os_error(code)),
+                None => std::io::Write::write(&mut self.file, buf),
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            std::io::Write::flush(&mut self.file)
+        }
+    }
+    impl std::io::Seek for FailingFile {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.file, pos)
+        }
+    }
+
+    /// One second of good chunks through the writer worker's own write and
+    /// finish steps, then, with `code`, a chunk the disk refuses and a header
+    /// written unless `finalize_fails`. Returns what the worker returns.
+    fn take_on_disk(
+        path: &std::path::Path,
+        code: Option<i32>,
+        finalize_fails: bool,
+    ) -> Result<(), String> {
+        let failing = std::rc::Rc::new(std::cell::Cell::new(None));
+        let file = FailingFile {
+            file: std::fs::File::create(path).unwrap(),
+            failing: failing.clone(),
+        };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(file, spec).unwrap();
+        let chunk = vec![7_i16; 960];
+        for _ in 0..100 {
+            assert_eq!(write_block(&mut writer, &chunk), Ok(()));
+        }
+        let mut write_error = None;
+        if let Some(code) = code {
+            failing.set(Some(code));
+            write_error = Some(write_block(&mut writer, &chunk).unwrap_err());
+            if !finalize_fails {
+                failing.set(None);
+            }
+        }
+        finish_writer(writer, write_error)
+    }
+
+    /// A take cut short after a second of good audio is kept once, with one
+    /// note, as exactly the frames that reached the disk; never transcribed.
+    fn assert_cut_short_take_is_kept(code: i32, finalize_fails: bool, note: &str) {
+        let data = tempfile::tempdir().unwrap();
+        let files = crate::recording::storage::CaptureFiles::create(data.path()).unwrap();
+        let path = files.audio_path();
+        let error = take_on_disk(&path, Some(code), finalize_fails).unwrap_err();
+        files.writer_stopped(false);
+        assert!(stop_error_is_incomplete(&error), "{error}");
+        let stopped = crate::recording::kept::judge_stopped_capture(
+            Some(&path),
+            stop_error_is_incomplete(&error),
+            stop_error_is_disk_full(&error),
+            stop_error_is_unfinalized(&error),
+            crate::recording::storage::writer_may_be_running(&error),
+            false,
+        );
+        assert!(stopped.ends_before_delivery());
+        assert!(!stopped.lost);
+        assert_eq!(
+            stopped.keep,
+            Some(crate::recording::island::RecoveryKind::Incomplete)
+        );
+        assert_eq!(
+            serde_json::to_value(&stopped.note).unwrap(),
+            serde_json::json!({"kind": note, "captured_ms": 1000})
+        );
+        let mut kept = hound::WavReader::open(&path).unwrap();
+        assert_eq!(kept.duration(), 48_000);
+        assert!(kept.samples::<i16>().all(|sample| sample.unwrap() == 7));
+    }
+
+    #[test]
+    fn an_eio_after_good_writes_with_a_clean_finalize_is_kept_never_delivered() {
+        assert_cut_short_take_is_kept(5, false, "write_failed");
+    }
+
+    #[test]
+    fn a_full_disk_after_good_writes_is_kept_never_delivered() {
+        assert_cut_short_take_is_kept(if cfg!(windows) { 112 } else { 28 }, true, "disk_full");
+    }
+
+    #[test]
+    fn the_take_after_an_incomplete_stop_records_and_delivers_whole() {
+        let data = tempfile::tempdir().unwrap();
+        let mut recorder = AudioRecorder::new();
+        let mut take = |code: Option<i32>| {
+            let files = crate::recording::storage::CaptureFiles::create(data.path()).unwrap();
+            let path = files.audio_path();
+            assert!(!recorder.is_recording());
+            let (stop_tx, _stop_rx) = mpsc::channel::<RecorderCommand>();
+            let worker_path = path.clone();
+            let thread_handle = spawn_worker(move |_| {
+                take_on_disk(&worker_path, code, false)?;
+                Ok::<String, String>("Recording stopped".to_string())
+            });
+            *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+                stop_tx,
+                thread_handle,
+            });
+            let result = recorder.stop_recording();
+            files.writer_stopped(false);
+            assert!(!recorder.is_recording());
+            (result, path, files)
+        };
+        let (first, _, _first_files) = take(Some(5));
+        assert!(stop_error_is_incomplete(&first.unwrap_err()));
+        let (next, path, _next_files) = take(None);
+        assert_eq!(next, Ok("Recording stopped".to_string()));
+        assert_eq!(hound::WavReader::open(&path).unwrap().duration(), 48_000);
+    }
+
+    use std::thread;
+
     #[test]
     fn readiness_waits_for_first_callback_flag() {
         let flag = AtomicBool::new(false);
@@ -1450,11 +1723,59 @@ mod tests {
     fn forced_start_error_reports_failed_once() {
         let (tx, rx) = oneshot::channel();
         let mut reporter = ReadinessReporter { tx: Some(tx) };
-        report_start_failure(&mut reporter.tx, "device failed");
+        control::report_start_failure(&mut reporter.tx, "device failed");
         drop(reporter);
         assert!(
             matches!(rx.blocking_recv(), Ok(RecordingReadiness::Failed(error)) if error == "device failed")
         );
+    }
+
+    #[test]
+    fn first_callback_racing_writer_stop_does_not_report_a_microphone_failure() {
+        let first = AtomicBool::new(false);
+        let (tx, rx) = oneshot::channel();
+        let mut reporter = ReadinessReporter { tx: Some(tx) };
+        let started = Instant::now();
+        assert!(report_first_callback(&first, &mut reporter.tx, started).is_none());
+        first.store(true, Ordering::SeqCst);
+        reporter.stopped_before_ready(&first, started);
+        drop(reporter);
+        assert!(matches!(
+            rx.blocking_recv(),
+            Ok(RecordingReadiness::Ready { .. })
+        ));
+    }
+
+    #[test]
+    fn a_writer_panic_drives_stop_without_another_user_press() {
+        let (stop, rx) = mpsc::channel();
+        let data = tempfile::tempdir().unwrap();
+        let files = crate::recording::storage::CaptureFiles::create(data.path()).unwrap();
+        let path = files.audio_path();
+        let output = path.clone();
+        let handle = spawn_worker(move |_| -> Result<(), String> {
+            let _writer_guard = crate::recording::storage::CaptureFiles::attach_writer(&output);
+            let mut writer = hound::WavWriter::create(
+                &output,
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 16_000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            let _stop_on_panic = control::StopOnWriterPanic(&stop);
+            write_block(&mut writer, &[1; 1600]).unwrap();
+            panic!("injected writer panic");
+        });
+        let error = join_writer_bounded(handle, Duration::from_secs(2)).unwrap_err();
+        assert!(stop_error_is_incomplete(&error));
+        assert!(
+            matches!(rx.try_recv(), Ok(RecorderCommand::Stop { post_roll }) if post_roll.is_zero())
+        );
+        assert!(!files.writer_pending());
+        assert_eq!(hound::WavReader::open(path).unwrap().duration(), 1600);
     }
 
     #[test]
@@ -1517,6 +1838,7 @@ mod tests {
         ));
         assert!(stop_error_is_unfinalized("Recording thread panicked"));
         assert!(stop_error_is_unfinalized("Writer thread panicked"));
+        assert!(stop_error_is_incomplete("Writer thread panicked"));
         assert!(stop_error_is_unfinalized(
             "WAV finalize failed: failed to seek"
         ));
@@ -1541,8 +1863,12 @@ mod tests {
 
     #[test]
     fn stream_tap_join_timeout_detaches_slow_worker() {
-        let handle = thread::spawn(|| {
-            thread::sleep(Duration::from_millis(80));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_finished = finished.clone();
+        let handle = spawn_worker(move |_| {
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            worker_finished.store(true, Ordering::SeqCst);
             StreamTapWorkerSummary {
                 generation: 1,
                 frames: 0,
@@ -1553,11 +1879,14 @@ mod tests {
             }
         });
 
-        let started = Instant::now();
         let summary = join_stream_tap_bounded(handle, Duration::from_millis(10));
 
         assert!(summary.is_none());
-        assert!(started.elapsed() < Duration::from_millis(60));
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "the join returned only after the worker finished"
+        );
+        let _ = release_tx.send(());
     }
 
     #[test]
@@ -1755,7 +2084,7 @@ mod tests {
     fn test_wait_for_recording_end_returns_thread_result() {
         let (stop_tx, _stop_rx) = mpsc::channel();
         let thread_handle =
-            thread::spawn(|| Ok::<String, String>("Recording stopped by user".to_string()));
+            spawn_worker(|_| Ok::<String, String>("Recording stopped by user".to_string()));
         let handle = RecordingHandle {
             stop_tx,
             thread_handle,
@@ -1775,7 +2104,7 @@ mod tests {
     #[test]
     fn stop_recording_surfaces_worker_error_and_clears_handle() {
         let (stop_tx, _stop_rx) = mpsc::channel::<RecorderCommand>();
-        let thread_handle = thread::spawn(|| Err::<String, String>("device failed".to_string()));
+        let thread_handle = spawn_worker(|_| Err::<String, String>("device failed".to_string()));
         let mut recorder = AudioRecorder::new();
 
         *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
@@ -1793,7 +2122,7 @@ mod tests {
         let (stop_tx, stop_rx) = mpsc::channel();
         let stop_requested = Arc::new(AtomicBool::new(false));
         let worker_stop_requested = stop_requested.clone();
-        let thread_handle = thread::spawn(move || {
+        let thread_handle = spawn_worker(move |_| {
             let command = stop_rx.recv().unwrap();
             assert!(matches!(
                 &command,
@@ -1817,15 +2146,20 @@ mod tests {
     #[test]
     fn post_roll_delays_drain_barrier() {
         let post_roll = Duration::from_millis(60);
-        let (_stop_tx, stop_rx) = mpsc::channel();
         let command = RecorderCommand::Stop { post_roll };
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
         assert!(!stop_requested.load(Ordering::SeqCst));
-        let start = Instant::now();
-        stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() >= post_roll);
+        let mut waited = false;
+        control::stop_with_post_roll_wait(Some(&command), &metrics, &stop_requested, |duration| {
+            assert_eq!(duration, post_roll);
+            assert!(!stop_requested.load(Ordering::SeqCst));
+            assert!(metrics.post_roll_active.load(Ordering::SeqCst));
+            waited = true;
+            Err(mpsc::RecvTimeoutError::Timeout)
+        });
+        assert!(waited);
         assert!(stop_requested.load(Ordering::SeqCst));
         let snapshot = metrics.snapshot(100, 1, false);
         assert!(!snapshot.post_roll_interrupted);
@@ -1846,9 +2180,7 @@ mod tests {
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
-        let start = Instant::now();
         stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(stop_requested.load(Ordering::SeqCst));
         assert!(metrics.snapshot(100, 1, false).post_roll_interrupted);
     }
@@ -1863,11 +2195,31 @@ mod tests {
         let metrics = CaptureMetricsAccumulator::default();
         let stop_requested = AtomicBool::new(false);
 
-        let start = Instant::now();
         stop_after_post_roll(Some(&command), &stop_rx, &metrics, &stop_requested);
-        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(stop_requested.load(Ordering::SeqCst));
         assert!(metrics.snapshot(100, 1, false).post_roll_interrupted);
+    }
+
+    #[test]
+    fn post_roll_start_snapshot_is_the_sample_count_at_stop() {
+        let metrics = CaptureMetricsAccumulator::default();
+        assert_eq!(
+            metrics.snapshot(100, 1, false).samples_at_post_roll_start,
+            None
+        );
+        metrics.observe(&[0.0; 6]);
+        let command = RecorderCommand::Stop {
+            post_roll: Duration::from_millis(60),
+        };
+        let stop_requested = AtomicBool::new(false);
+        control::stop_with_post_roll_wait(Some(&command), &metrics, &stop_requested, |_| {
+            metrics.observe(&[0.0; 4]);
+            Err(mpsc::RecvTimeoutError::Timeout)
+        });
+        let snapshot = metrics.snapshot(100, 1, false);
+        assert_eq!(snapshot.samples_at_post_roll_start, Some(6));
+        assert_eq!(snapshot.sample_count, 10);
+        assert!(stop_requested.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -1910,7 +2262,7 @@ mod tests {
     fn recording_thread_finished_is_true_after_worker_self_exits() {
         let recorder = AudioRecorder::new();
         let (stop_tx, _stop_rx) = mpsc::channel::<RecorderCommand>();
-        let thread_handle = thread::spawn(|| Ok::<String, String>("stopped".to_string()));
+        let thread_handle = spawn_worker(|_| Ok::<String, String>("stopped".to_string()));
 
         let start = Instant::now();
         while !thread_handle.is_finished() {
@@ -1933,7 +2285,7 @@ mod tests {
     fn recording_thread_finished_is_false_while_worker_runs() {
         let recorder = AudioRecorder::new();
         let (stop_tx, stop_rx) = mpsc::channel::<RecorderCommand>();
-        let thread_handle = thread::spawn(move || {
+        let thread_handle = spawn_worker(move |_| {
             let _ = stop_rx.recv();
             Ok::<String, String>("stopped".to_string())
         });
@@ -2069,6 +2421,7 @@ mod tests {
             post_roll_ms: 0,
             post_roll_interrupted: false,
             post_roll_speech_detected: false,
+            samples_at_post_roll_start: None,
         };
 
         for (writer_result, device_error, expected_error) in [
@@ -2100,6 +2453,7 @@ mod tests {
             post_roll_ms: 0,
             post_roll_interrupted: false,
             post_roll_speech_detected: false,
+            samples_at_post_roll_start: None,
         };
         if let Ok(mut guard) = recorder.last_capture_metrics.lock() {
             *guard = Some(expected);

@@ -1,9 +1,15 @@
-use std::path::{Path, PathBuf};
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+use std::time::Duration;
 use std::time::Instant;
 
-use log::{trace, warn};
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+use log::trace;
+use log::warn;
 use reqwest::Client;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,11 +21,17 @@ use super::messages::{
 };
 #[cfg(target_os = "macos")]
 use super::models::get_available_models;
-use super::models::{ParakeetModelDefinition, ParakeetModelKind, AVAILABLE_MODELS};
+use super::models::{ParakeetModelDefinition, ParakeetModelKind};
 use super::sidecar::{
     ParakeetClient, ParakeetStreamHandle, ParakeetStreamOpenRequest, ParakeetStreamPartial,
 };
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use crate::utils::logger::log_performance;
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+mod warm;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod windows;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ParakeetModelStatus {
@@ -34,6 +46,9 @@ pub struct ParakeetModelStatus {
     pub recommended: bool,
     pub engine: String,
     pub supported_languages: Vec<String>,
+    pub runtime: String,
+    /// Bytes of the update offered over an earlier verified download.
+    pub update_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,11 +61,16 @@ pub struct ParakeetEouModelStatus {
 const EOU_MODEL_SIZE_BYTES: u64 = 250 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
+// The Windows ONNX backend reads only the cancel flag (no language hint,
+// translation or CTC vocabulary).
+#[cfg_attr(all(target_os = "windows", target_arch = "x86_64"), allow(dead_code))]
 pub struct ParakeetTranscriptionOptions {
     pub language: Option<String>,
     pub translate: bool,
     pub custom_vocabulary: Vec<ParakeetVocabularyTerm>,
     pub cancel_flag: Option<Arc<AtomicBool>>,
+    /// Time this take already spent waiting out a keep-warm before its load.
+    pub warm_wait_ms: u64,
 }
 
 impl ParakeetTranscriptionOptions {
@@ -64,6 +84,7 @@ impl ParakeetTranscriptionOptions {
             translate,
             custom_vocabulary: Vec::new(),
             cancel_flag,
+            warm_wait_ms: 0,
         }
     }
 }
@@ -76,13 +97,39 @@ pub struct ParakeetVocabularyStatus {
 
 pub struct ParakeetManager {
     client: ParakeetClient,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    onnx: super::onnx::session::OnnxSession,
     root_dir: PathBuf,
     last_model_load_ms: AtomicU64,
     last_inference_ms: AtomicU64,
     last_warmup_ms: AtomicU64,
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     real_transcription_active: AtomicBool,
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    keep_warm: super::keep_warm::KeepWarm,
     #[allow(dead_code)]
     http: Client,
+}
+
+#[cfg_attr(
+    not(all(target_os = "windows", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreloadOutcome {
+    Loaded,
+    Superseded,
+}
+
+impl PreloadOutcome {
+    #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+    fn for_selection(engine: Option<&str>, model: Option<&str>, expected_model: &str) -> Self {
+        if super::onnx::selected_model_matches(engine, model, "parakeet", expected_model) {
+            Self::Loaded
+        } else {
+            Self::Superseded
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -93,8 +140,10 @@ pub struct ParakeetTimingSnapshot {
     pub total_ms: u64,
 }
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 struct TranscriptionActiveGuard<'a>(&'a AtomicBool);
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 impl Drop for TranscriptionActiveGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
@@ -103,16 +152,40 @@ impl Drop for TranscriptionActiveGuard<'_> {
 
 const PARAKEET_UNAVAILABLE_EVENT: &str = "parakeet-unavailable";
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 fn fluid_audio_model_dir(home: &Path, definition: &ParakeetModelDefinition) -> PathBuf {
     home.join("Library/Application Support/FluidAudio/Models")
         .join(definition.cache_subdir)
 }
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 fn model_files_complete(model_dir: &Path, definition: &ParakeetModelDefinition) -> bool {
-    definition.files.iter().all(|file| {
-        let path = model_dir.join(file.filename);
-        path.exists()
-    })
+    let complete = |name: &str| {
+        let path = model_dir.join(name);
+        let needs_metadata = match definition.kind {
+            ParakeetModelKind::CohereTranscribe2Nano8bit
+            | ParakeetModelKind::CohereTranscribe2NanoFull => true,
+            ParakeetModelKind::TdtUltra => name == "Preprocessor.mlmodelc",
+            _ => return path.exists(),
+        };
+        let nonempty = |path: &Path| path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+        if !name.ends_with(".mlmodelc") {
+            return nonempty(&path);
+        }
+        [
+            "analytics/coremldata.bin",
+            "coremldata.bin",
+            "model.mil",
+            "weights/weight.bin",
+        ]
+        .iter()
+        .all(|asset| nonempty(&path.join(asset)))
+            && (!needs_metadata || nonempty(&path.join("metadata.json")))
+    };
+    definition
+        .files
+        .iter()
+        .all(|file| complete(file.filename) || file.alternate.is_some_and(complete))
 }
 
 pub struct ParakeetStreamRequest<'a> {
@@ -127,16 +200,40 @@ pub struct ParakeetStreamRequest<'a> {
 }
 
 impl ParakeetManager {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) fn uses_pilot_admission(app: &AppHandle, model_name: &str) -> bool {
+        super::onnx::own_v3::enabled(app, model_name)
+    }
+
     pub fn new(root_dir: PathBuf) -> Self {
         Self {
             client: ParakeetClient::new("parakeet-sidecar"),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            onnx: super::onnx::session::OnnxSession::new(),
             root_dir,
             last_model_load_ms: AtomicU64::new(0),
             last_inference_ms: AtomicU64::new(0),
             last_warmup_ms: AtomicU64::new(0),
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
             real_transcription_active: AtomicBool::new(false),
+            #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+            keep_warm: Default::default(),
             http: Client::new(),
         }
+    }
+
+    /// Waits out a keep-warm inference already holding the sidecar, with the
+    /// request's engine clock paused, until `cancel` is set.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    pub async fn wait_for_warm_ms(&self, cancel: Option<&AtomicBool>) -> u64 {
+        crate::transcription::engine_clock::queue(self.keep_warm.wait_for_warm(cancel))
+            .await
+            .as_millis() as u64
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub async fn wait_for_warm_ms(&self, _cancel: Option<&AtomicBool>) -> u64 {
+        0
     }
 
     pub fn latest_timing_snapshot(&self) -> ParakeetTimingSnapshot {
@@ -151,6 +248,7 @@ impl ParakeetManager {
         }
     }
 
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     fn real_transcription_busy(&self, app: &AppHandle) -> bool {
         if self.real_transcription_active.load(Ordering::SeqCst) {
             return true;
@@ -169,34 +267,94 @@ impl ParakeetManager {
             .unwrap_or(false)
     }
 
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     fn mark_real_transcription_active(&self) -> TranscriptionActiveGuard<'_> {
         self.real_transcription_active.store(true, Ordering::SeqCst);
         TranscriptionActiveGuard(&self.real_transcription_active)
+    }
+
+    /// The transcribe request names its model so the sidecar decodes with it
+    /// even if another job loaded a different model, or the child was respawned.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    fn transcribe_command(
+        definition: &ParakeetModelDefinition,
+        audio_path: &Path,
+        language: Option<String>,
+        translate: bool,
+        custom_vocabulary: Vec<ParakeetVocabularyTerm>,
+    ) -> ParakeetCommand {
+        ParakeetCommand::Transcribe {
+            audio_path: audio_path.to_string_lossy().to_string(),
+            model_id: Some(definition.id.to_string()),
+            model_version: Some(Self::model_version_for(definition).to_string()),
+            language,
+            translate_to_english: translate,
+            prompt: None,
+            use_word_timestamps: Some(true),
+            chunk_duration: None,
+            overlap_duration: None,
+            attention: None,
+            local_attention_context: None,
+            custom_vocabulary: (!custom_vocabulary.is_empty()).then_some(custom_vocabulary),
+        }
     }
 
     fn model_version_for(definition: &ParakeetModelDefinition) -> &'static str {
         match definition.kind {
             ParakeetModelKind::TdtV2 => "v2",
             ParakeetModelKind::TdtV3 => "v3",
+            ParakeetModelKind::TdtUltra => "ultra",
             ParakeetModelKind::UnifiedEnglish640 => "unified_640",
             ParakeetModelKind::NemotronMultilingual1120 => "nemotron_multilingual_1120",
+            ParakeetModelKind::CohereTranscribe2Nano8bit => "cohere_2_nano_8bit",
+            ParakeetModelKind::CohereTranscribe2NanoFull => "cohere_2_nano_full",
         }
     }
 
     /// Returns available Parakeet models for the current architecture.
     ///
-    /// **Platform Support**: This returns an empty list on non-macOS platforms.
-    /// Parakeet uses Apple's Neural Engine via FluidAudio, which is macOS-only.
+    /// Platform-filtered catalog: CoreML on Apple Silicon, ONNX on Windows x64.
     ///
     /// # Platform Behavior
     /// - **macOS (Apple Silicon)**: Returns all Parakeet models
     /// - **macOS (Intel)**: Returns an empty list (Parakeet requires Apple Silicon)
-    /// - **Windows/Linux**: Returns empty vector (compile-time exclusion)
+    /// - **Windows x64**: Returns the ONNX models (V3, Ultra) after CPU admission
+    /// - **Windows ARM64/Linux**: Returns empty vector
     #[allow(clippy::needless_return)]
     pub fn list_models(&self) -> Vec<ParakeetModelStatus> {
-        // Parakeet Swift/FluidAudio integration is macOS-only
-        // On non-macOS platforms, this returns empty at compile time
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let root = self.onnx_root();
+            return super::models::catalog_for_platform("windows", "x86_64")
+                .into_iter()
+                .map(|definition| ParakeetModelStatus {
+                    name: definition.id.to_string(),
+                    display_name: definition.display_name.to_string(),
+                    size: definition.estimated_size,
+                    url: super::onnx::download::model(definition.id)
+                        .and_then(|model| model.page_url())
+                        .unwrap_or_default(),
+                    sha256: String::new(),
+                    downloaded: self.is_onnx_downloaded(definition.id),
+                    update_size: super::onnx::download::model(definition.id)
+                        .and_then(|model| model.update_size(&root)),
+                    speed_score: definition.speed_score,
+                    accuracy_score: definition.accuracy_score,
+                    recommended: definition.recommended,
+                    engine: "parakeet".to_string(),
+                    supported_languages: definition
+                        .languages
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect(),
+                    runtime: "onnx".to_string(),
+                })
+                .collect();
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            all(target_os = "windows", target_arch = "x86_64")
+        )))]
         {
             return vec![];
         }
@@ -222,6 +380,8 @@ impl ParakeetManager {
                         .iter()
                         .map(|language| (*language).to_string())
                         .collect(),
+                    runtime: "coreml".to_string(),
+                    update_size: None,
                 })
                 .collect()
         }
@@ -231,12 +391,24 @@ impl ParakeetManager {
         &self,
         model_name: &str,
     ) -> Option<&'static ParakeetModelDefinition> {
-        AVAILABLE_MODELS.iter().find(|m| m.id == model_name)
+        super::models::catalog_for_platform(std::env::consts::OS, std::env::consts::ARCH)
+            .into_iter()
+            .find(|model| model.id == model_name)
     }
 
     pub async fn open_stream(
         &self,
         request: ParakeetStreamRequest<'_>,
+        partial_callback: impl FnMut(ParakeetStreamPartial) + Send + 'static,
+    ) -> Result<ParakeetStreamHandle, String> {
+        self.open_stream_for_take(request, None, partial_callback)
+            .await
+    }
+
+    pub(crate) async fn open_stream_for_take(
+        &self,
+        request: ParakeetStreamRequest<'_>,
+        generation: Option<u64>,
         partial_callback: impl FnMut(ParakeetStreamPartial) + Send + 'static,
     ) -> Result<ParakeetStreamHandle, String> {
         let ParakeetStreamRequest {
@@ -255,8 +427,24 @@ impl ParakeetManager {
         if !self.is_model_downloaded(definition) {
             return Err(format!("Parakeet model is not downloaded: {model_name}"));
         }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let warm = generation.is_none()
+            && matches!(engine, ParakeetStreamEngine::DecodeAhead)
+            && self.keep_warm.start_warm_due();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let warm = false;
 
-        self.client
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let active = generation.map(|generation| Self::warm_permission(app.clone(), generation));
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let active: Option<super::sidecar::StreamActive> = {
+            let _ = generation;
+            None
+        };
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        let app_for_rewarm = app.clone();
+        let stream = self
+            .client
             .open_stream(
                 ParakeetStreamOpenRequest {
                     app,
@@ -268,35 +456,67 @@ impl ParakeetManager {
                     engine,
                     chunk_ms,
                     config,
+                    warm,
+                    active: active.clone(),
                 },
                 partial_callback,
             )
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        if let (ParakeetStreamEngine::DecodeAhead, Some(active)) = (engine, active) {
+            self.spawn_stream_rewarm(&app_for_rewarm, stream.warmer(), active);
+        }
+        Ok(stream)
     }
 
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     pub fn model_dir(&self, model_name: &str) -> PathBuf {
         self.root_dir.join(model_name)
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    fn onnx_root(&self) -> PathBuf {
+        self.root_dir
+            .parent()
+            .unwrap_or(&self.root_dir)
+            .join("parakeet-onnx")
+    }
+
+    /// A folder verified at the current revision or at an earlier one both count.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub fn is_onnx_downloaded(&self, model_name: &str) -> bool {
+        super::onnx::download::model(model_name).is_some_and(|model| {
+            model.installed(&self.onnx_root()) != super::onnx::download::Installed::Missing
+        })
+    }
+
     /// Check if a Parakeet model is available.
     /// FluidAudio stores models in ~/Library/Application Support/FluidAudio/Models/<repo-folder>/.
+    #[cfg_attr(
+        all(target_os = "windows", target_arch = "x86_64"),
+        allow(clippy::needless_return)
+    )]
     pub fn is_model_downloaded(&self, definition: &ParakeetModelDefinition) -> bool {
-        let Some(home) = dirs::home_dir() else {
-            return false;
-        };
-
-        let fluid_audio_model_path = fluid_audio_model_dir(&home, definition);
-        let complete = model_files_complete(&fluid_audio_model_path, definition);
-
-        if complete {
-            trace!(
-                "Found complete FluidAudio model at: {:?}",
-                fluid_audio_model_path
-            );
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            return self.is_onnx_downloaded(definition.id);
         }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            let Some(home) = dirs::home_dir() else {
+                return false;
+            };
 
-        complete
+            let fluid_audio_model_path = fluid_audio_model_dir(&home, definition);
+            let complete = model_files_complete(&fluid_audio_model_path, definition);
+
+            if complete {
+                trace!("Found complete FluidAudio model for {}", definition.id);
+            }
+
+            complete
+        }
     }
 
     pub async fn download_model(
@@ -306,78 +526,107 @@ impl ParakeetManager {
         cancel_flag: Option<Arc<AtomicBool>>,
         mut progress_callback: impl FnMut(u64, u64, Option<String>) + Send + 'static,
     ) -> Result<(), String> {
-        let Some(definition) = self.get_model_definition(model_name) else {
-            return Err(format!("Unknown Parakeet model: {model_name}"));
-        };
-
-        // For Swift sidecar, delegate download to FluidAudio
-        // Send load_model command which triggers download in Swift
-        let version = Self::model_version_for(definition);
-
-        let command = ParakeetCommand::LoadModel {
-            model_id: definition.id.to_string(),
-            model_version: Some(version.to_string()),
-            force_download: Some(true),
-            local_path: None,
-            cache_dir: None,
-            precision: "bf16".to_string(),
-            attention: "full".to_string(),
-            local_attention_context: 256,
-            chunk_duration: Some(120.0),
-            overlap_duration: Some(15.0),
-            eager_unload: Some(false),
-        };
-
-        // Send to sidecar and let it handle the download
-        let estimated_size = definition.estimated_size;
-        let mut last_downloaded = 0;
-        match self
-            .send_command_with_progress_and_cancel(
-                app,
-                &command,
-                cancel_flag.clone(),
-                |progress, phase| {
-                    let progress = progress.clamp(0.0, 1.0) as f64;
-                    let downloaded = (estimated_size as f64 * progress).round() as u64;
-                    last_downloaded = downloaded;
-                    progress_callback(downloaded, estimated_size, phase.map(str::to_string));
-                },
-            )
-            .await
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
-            Ok(ParakeetResponse::Status {
-                loaded_model: Some(id),
-                ..
-            }) if id == definition.id => {
-                if cancel_flag
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-                {
-                    let _ = self.delete_model(app, model_name).await;
-                    return Err("Cancelled by user".to_string());
-                }
+            let _ = app;
+            let Some(model) = super::onnx::download::model(model_name) else {
+                return Err("This Parakeet model is not available on Windows.".into());
+            };
+            let cancel = cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+            let root = self.onnx_root();
+            let directory = model.directory(&root);
+            let unload_cancel = Arc::clone(&cancel);
+            return super::onnx::download::download_published(
+                model,
+                &self.http,
+                &root,
+                &super::onnx::MODEL_OPERATION_LOCK,
+                &super::onnx::LOCAL_MODEL_GATE,
+                self.onnx.unload_if_holding(&directory, &unload_cancel),
+                cancel,
+                move |downloaded, total| progress_callback(downloaded, total, None),
+            )
+            .await;
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            let Some(definition) = self.get_model_definition(model_name) else {
+                return Err(format!("Unknown Parakeet model: {model_name}"));
+            };
 
-                // Download/load completed for the requested version
-                if last_downloaded < estimated_size {
-                    progress_callback(estimated_size, estimated_size, Some("complete".to_string()));
+            // For Swift sidecar, delegate download to FluidAudio
+            // Send load_model command which triggers download in Swift
+            let version = Self::model_version_for(definition);
+
+            let command = ParakeetCommand::LoadModel {
+                model_id: definition.id.to_string(),
+                model_version: Some(version.to_string()),
+                force_download: Some(true),
+                local_path: None,
+                cache_dir: None,
+                precision: "bf16".to_string(),
+                attention: "full".to_string(),
+                local_attention_context: 256,
+                chunk_duration: Some(120.0),
+                overlap_duration: Some(15.0),
+                eager_unload: Some(false),
+            };
+
+            // Send to sidecar and let it handle the download
+            let estimated_size = definition.estimated_size;
+            let mut last_downloaded = 0;
+            match self
+                .send_command_with_progress_and_cancel(
+                    app,
+                    &command,
+                    cancel_flag.clone(),
+                    |progress, phase| {
+                        let progress = progress.clamp(0.0, 1.0) as f64;
+                        let downloaded = (estimated_size as f64 * progress).round() as u64;
+                        last_downloaded = downloaded;
+                        progress_callback(downloaded, estimated_size, phase.map(str::to_string));
+                    },
+                )
+                .await
+            {
+                Ok(ParakeetResponse::Status {
+                    loaded_model: Some(id),
+                    ..
+                }) if id == definition.id => {
+                    if cancel_flag
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                    {
+                        let _ = self.delete_model(app, model_name).await;
+                        return Err("Cancelled by user".to_string());
+                    }
+
+                    // Download/load completed for the requested version
+                    if last_downloaded < estimated_size {
+                        progress_callback(
+                            estimated_size,
+                            estimated_size,
+                            Some("complete".to_string()),
+                        );
+                    }
+                    Ok(())
                 }
-                Ok(())
+                Ok(ParakeetResponse::Status {
+                    loaded_model: Some(other_id),
+                    ..
+                }) => Err(format!(
+                    "Sidecar loaded '{}' but '{}' was requested",
+                    other_id, definition.id
+                )),
+                Ok(ParakeetResponse::Ok { .. }) => {
+                    Err("Unexpected OK without status payload".to_string())
+                }
+                Ok(ParakeetResponse::Error { code, message, .. }) => {
+                    Err(format!("Failed to download model: {}: {}", code, message))
+                }
+                Err(e) => Err(format!("Failed to communicate with sidecar: {}", e)),
+                _ => Err("Unexpected response from sidecar".to_string()),
             }
-            Ok(ParakeetResponse::Status {
-                loaded_model: Some(other_id),
-                ..
-            }) => Err(format!(
-                "Sidecar loaded '{}' but '{}' was requested",
-                other_id, definition.id
-            )),
-            Ok(ParakeetResponse::Ok { .. }) => {
-                Err("Unexpected OK without status payload".to_string())
-            }
-            Ok(ParakeetResponse::Error { code, message, .. }) => {
-                Err(format!("Failed to download model: {}: {}", code, message))
-            }
-            Err(e) => Err(format!("Failed to communicate with sidecar: {}", e)),
-            _ => Err("Unexpected response from sidecar".to_string()),
         }
     }
 
@@ -472,46 +721,209 @@ impl ParakeetManager {
     }
 
     pub async fn delete_model(&self, app: &AppHandle, model_name: &str) -> Result<(), String> {
-        let Some(definition) = self.get_model_definition(model_name) else {
-            return Err(format!("Unknown Parakeet model: {model_name}"));
-        };
-
-        let version = Self::model_version_for(definition);
-
-        // Send delete_model command to Swift sidecar to remove FluidAudio cached files
-        let command = ParakeetCommand::DeleteModel {
-            model_id: Some(definition.id.to_string()),
-            model_version: Some(version.to_string()),
-        };
-
-        match self.send_command(app, &command).await {
-            Ok(ParakeetResponse::Ok { .. }) | Ok(ParakeetResponse::Status { .. }) => {
-                // Successfully deleted
-            }
-            Ok(ParakeetResponse::Error { code, message, .. }) => {
-                return Err(format!("Failed to delete model: {}: {}", code, message));
-            }
-            Err(e) => {
-                return Err(format!("Failed to communicate with sidecar: {}", e));
-            }
-            _ => {
-                // Unexpected response but continue
-            }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let _ = app;
+            let Some(model) = super::onnx::download::model(model_name) else {
+                return Err("This Parakeet model is not available on Windows.".into());
+            };
+            let root = self.onnx_root();
+            let directory = model.directory(&root);
+            return super::onnx::download::delete(
+                &super::onnx::MODEL_OPERATION_LOCK,
+                &super::onnx::LOCAL_MODEL_GATE,
+                &root,
+                model,
+                self.onnx
+                    .unload_if_holding(&directory, &AtomicBool::new(false)),
+            )
+            .await;
         }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            let Some(definition) = self.get_model_definition(model_name) else {
+                return Err(format!("Unknown Parakeet model: {model_name}"));
+            };
 
-        // Remove our tracking directory if it exists (from old Python implementation)
-        let model_dir = self.model_dir(definition.id);
-        if model_dir.exists() {
-            std::fs::remove_dir_all(&model_dir).map_err(|e| {
-                format!(
-                    "Failed to delete old model directory {}: {}",
-                    model_dir.display(),
-                    e
-                )
-            })?;
+            let version = Self::model_version_for(definition);
+
+            // Send delete_model command to Swift sidecar to remove FluidAudio cached files
+            let command = ParakeetCommand::DeleteModel {
+                model_id: Some(definition.id.to_string()),
+                model_version: Some(version.to_string()),
+            };
+
+            match self.send_command(app, &command).await {
+                Ok(ParakeetResponse::Ok { .. }) | Ok(ParakeetResponse::Status { .. }) => {
+                    // Successfully deleted
+                }
+                Ok(ParakeetResponse::Error { code, message, .. }) => {
+                    return Err(format!("Failed to delete model: {}: {}", code, message));
+                }
+                Err(e) => {
+                    return Err(format!("Failed to communicate with sidecar: {}", e));
+                }
+                _ => {
+                    // Unexpected response but continue
+                }
+            }
+
+            // Remove our tracking directory if it exists (from old Python implementation)
+            let model_dir = self.model_dir(definition.id);
+            if model_dir.exists() {
+                std::fs::remove_dir_all(&model_dir)
+                    .map_err(|e| format!("Failed to delete old model directory: {}", e.kind()))?;
+            }
+
+            Ok(())
         }
+    }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub async fn unload_onnx(&self) {
+        self.onnx.unload().await;
+    }
+
+    /// Call only from a blocking thread, never from an async task.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub fn unload_onnx_blocking(&self) {
+        self.onnx.unload_blocking();
+    }
+
+    #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+    async fn lock_local_model_gate_with_cancel<'a>(
+        gate: &'a tokio::sync::Mutex<()>,
+        cancel: &AtomicBool,
+    ) -> Result<tokio::sync::MutexGuard<'a, ()>, ParakeetError> {
+        crate::transcription::engine_clock::queue(async {
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
+                }
+                tokio::select! {
+                    guard = gate.lock() => {
+                        if cancel.load(Ordering::SeqCst) {
+                            return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
+                        }
+                        return Ok(guard);
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+            }
+        })
+        .await
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    fn is_selected_onnx(app: &AppHandle, model_name: &str) -> bool {
+        use tauri_plugin_store::StoreExt;
+        app.store("settings").ok().is_some_and(|store| {
+            let engine = store
+                .get("current_model_engine")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            let model = store
+                .get("current_model")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            PreloadOutcome::for_selection(engine.as_deref(), model.as_deref(), model_name)
+                == PreloadOutcome::Loaded
+        })
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    async fn load_onnx_locked(
+        &self,
+        app: &AppHandle,
+        directory: PathBuf,
+        cancel: Arc<AtomicBool>,
+        remote_cache: Option<Arc<std::sync::Mutex<crate::whisper::cache::TranscriberCache>>>,
+    ) -> Result<(), ParakeetError> {
+        // Callers hold LOCAL_MODEL_GATE. Recheck terminal exit admission after
+        // that wait, before evicting caches or constructing a native model.
+        self.onnx
+            .ensure_not_shutdown()
+            .map_err(ParakeetError::Unavailable)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ParakeetError::Unavailable("Transcription cancelled".into()));
+        }
+        if let Some(cache) =
+            app.try_state::<tauri::async_runtime::Mutex<crate::whisper::cache::TranscriberCache>>()
+        {
+            cache.lock().await.clear();
+        }
+        if let Some(cache) = remote_cache {
+            let _ = tokio::task::spawn_blocking(move || {
+                cache
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clear();
+            })
+            .await;
+        }
+        if let Some(gpu) = app.try_state::<crate::whisper::gpu_sidecar::GpuSidecarClient>() {
+            gpu.abort_active_process().await;
+        }
+        let start = Instant::now();
+        self.onnx
+            .load(directory, cancel)
+            .await
+            .map_err(ParakeetError::Unavailable)?;
+        self.last_model_load_ms
+            .store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
         Ok(())
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub async fn preload_selected_onnx(
+        &self,
+        app: &AppHandle,
+        model_name: &str,
+    ) -> Result<PreloadOutcome, ParakeetError> {
+        if Self::is_selected_onnx(app, model_name) {
+            self.stage_published_pilot(app, model_name).await;
+        }
+        let _gate = super::onnx::LOCAL_MODEL_GATE.lock().await;
+        let remote_cache = crate::remote::lifecycle::remote_whisper_cache_handle();
+        if !Self::is_selected_onnx(app, model_name) {
+            return Ok(PreloadOutcome::Superseded);
+        }
+        if Self::uses_pilot_admission(app, model_name) {
+            self.onnx.reset_pilot_fallback();
+        }
+        let load_result = self
+            .preload_windows_locked(
+                app,
+                model_name,
+                Arc::new(AtomicBool::new(false)),
+                remote_cache,
+            )
+            .await;
+        if !Self::is_selected_onnx(app, model_name) {
+            self.onnx.unload().await;
+            return Ok(PreloadOutcome::Superseded);
+        }
+        load_result?;
+        Ok(PreloadOutcome::Loaded)
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    fn onnx_model_dir(&self, model_name: &str) -> Result<PathBuf, ParakeetError> {
+        let Some(model) = super::onnx::download::model(model_name) else {
+            return Err(ParakeetError::Unavailable(
+                "This Parakeet model is not available on Windows.".into(),
+            ));
+        };
+        let root = self.onnx_root();
+        if model.installed(&root) == super::onnx::download::Installed::Missing {
+            return Err(ParakeetError::Unavailable(
+                "Parakeet model files are missing or incomplete. Download the model again.".into(),
+            ));
+        }
+        Ok(model.directory(&root))
+    }
+
+    /// True while a model load runs in the sidecar (a cold one is the Neural Engine compile).
+    pub fn is_loading_model(&self) -> bool {
+        self.client.is_loading_model()
     }
 
     pub async fn load_model(&self, app: &AppHandle, model_name: &str) -> Result<(), ParakeetError> {
@@ -527,135 +939,170 @@ impl ParakeetManager {
         let result = self
             .load_model_with_cancel_inner(app, model_name, cancel_flag)
             .await;
-        if result.is_err() {
-            crate::telemetry::capture_model_load_failure(model_name);
+        match result {
+            Ok(()) => super::preload::loaded_after_failure(app, model_name),
+            Err(_) => crate::telemetry::capture_model_load_failure(model_name),
         }
         result
     }
+
+    // Windows returns early from a cfg block; other platforms fall through.
+    #[cfg_attr(
+        all(target_os = "windows", target_arch = "x86_64"),
+        allow(clippy::needless_return)
+    )]
     async fn load_model_with_cancel_inner(
         &self,
         app: &AppHandle,
         model_name: &str,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<(), ParakeetError> {
-        let load_start = Instant::now();
-        let Some(definition) = self.get_model_definition(model_name) else {
-            return Err(ParakeetError::SpawnError(format!(
-                "Unknown Parakeet model: {model_name}"
-            )));
-        };
-        if !self.is_model_downloaded(definition) {
-            return Err(ParakeetError::SidecarError {
-                code: "model_not_downloaded".to_string(),
-                message: format!("Parakeet model is not downloaded: {model_name}"),
-            });
-        }
-
-        let version = Self::model_version_for(definition);
-        let command = ParakeetCommand::LoadModel {
-            model_id: definition.id.to_string(),
-            model_version: Some(version.to_string()),
-            force_download: Some(false),
-            local_path: None,
-            cache_dir: None,
-            precision: "bf16".into(),
-            attention: "local".into(),
-            local_attention_context: 256,
-            chunk_duration: Some(120.0),
-            overlap_duration: Some(15.0),
-            eager_unload: Some(false),
-        };
-
-        let result = match self
-            .send_command_with_progress_and_cancel(app, &command, cancel_flag, |_, _| {})
-            .await?
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
-            ParakeetResponse::Ok { .. } => Ok(()),
-            ParakeetResponse::Status {
-                loaded_model,
-                model_version,
-                ..
-            } => {
-                let expected_v = version.to_string();
-                let ok = match (loaded_model.as_deref(), model_version.as_deref()) {
-                    (Some(id), mv) if mv == Some(expected_v.as_str()) => {
-                        // Accept exact match ("parakeet-...-v2") or prefix match for id variants
-                        id == definition.id
-                            || id == format!("{}-{}", definition.id, expected_v)
-                            || id.starts_with(definition.id)
-                    }
-                    _ => false,
-                };
-                if ok {
-                    Ok(())
-                } else {
-                    Err(ParakeetError::SidecarError {
+            let cancel = cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+            let _gate =
+                Self::lock_local_model_gate_with_cancel(&super::onnx::LOCAL_MODEL_GATE, &cancel)
+                    .await?;
+            let remote_cache = crate::remote::lifecycle::remote_whisper_cache_handle();
+            return self
+                .preload_windows_locked(app, model_name, cancel, remote_cache)
+                .await;
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            let load_start = Instant::now();
+            let Some(definition) = self.get_model_definition(model_name) else {
+                return Err(ParakeetError::SpawnError(format!(
+                    "Unknown Parakeet model: {model_name}"
+                )));
+            };
+            if !self.is_model_downloaded(definition) {
+                return Err(ParakeetError::SidecarError {
+                    code: "model_not_downloaded".to_string(),
+                    message: format!("Parakeet model is not downloaded: {model_name}"),
+                });
+            }
+
+            let version = Self::model_version_for(definition);
+            let command = ParakeetCommand::LoadModel {
+                model_id: definition.id.to_string(),
+                model_version: Some(version.to_string()),
+                force_download: Some(false),
+                local_path: None,
+                cache_dir: None,
+                precision: "bf16".into(),
+                attention: "local".into(),
+                local_attention_context: 256,
+                chunk_duration: Some(120.0),
+                overlap_duration: Some(15.0),
+                eager_unload: Some(false),
+            };
+
+            let result = match self
+                .send_command_with_progress_and_cancel(app, &command, cancel_flag, |_, _| {})
+                .await?
+            {
+                ParakeetResponse::Ok { .. } => Ok(()),
+                ParakeetResponse::Status {
+                    loaded_model,
+                    model_version,
+                    ..
+                } => {
+                    let expected_v = version.to_string();
+                    let ok = match (loaded_model.as_deref(), model_version.as_deref()) {
+                        (Some(id), mv) if mv == Some(expected_v.as_str()) => {
+                            // Accept exact match ("parakeet-...-v2") or prefix match for id variants
+                            id == definition.id
+                                || id == format!("{}-{}", definition.id, expected_v)
+                                || id.starts_with(definition.id)
+                        }
+                        _ => false,
+                    };
+                    if ok {
+                        Ok(())
+                    } else {
+                        Err(ParakeetError::SidecarError {
                         code: "load_mismatch".to_string(),
                         message: format!(
                             "Sidecar loaded '{:?}' (version {:?}) but '{}' (version {}) was requested",
                             loaded_model, model_version, definition.id, expected_v
                         ),
                     })
+                    }
                 }
+                ParakeetResponse::Error { code, message, .. } => {
+                    Err(ParakeetError::SidecarError { code, message })
+                }
+                _ => Err(ParakeetError::SidecarError {
+                    code: "unexpected_response".to_string(),
+                    message: "Unexpected response from sidecar".to_string(),
+                }),
+            };
+            if result.is_ok() {
+                let elapsed_ms = load_start.elapsed().as_millis() as u64;
+                self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
+                log_performance(
+                    "PARAKEET_MODEL_LOAD",
+                    elapsed_ms,
+                    Some(&format!("model={model_name}")),
+                );
+                self.model_loaded_for_keep_warm(app);
             }
-            ParakeetResponse::Error { code, message, .. } => {
-                Err(ParakeetError::SidecarError { code, message })
-            }
-            other => Err(ParakeetError::SidecarError {
-                code: "unexpected_response".to_string(),
-                message: format!("Unexpected response: {:?}", other),
-            }),
-        };
-        if result.is_ok() {
-            let elapsed_ms = load_start.elapsed().as_millis() as u64;
-            self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
-            log_performance(
-                "PARAKEET_MODEL_LOAD",
-                elapsed_ms,
-                Some(&format!("model={model_name}")),
-            );
+            result
         }
-        result
     }
 
+    // Windows returns early from a cfg block; other platforms fall through.
+    #[cfg_attr(
+        all(target_os = "windows", target_arch = "x86_64"),
+        allow(clippy::needless_return)
+    )]
     pub async fn warmup(&self, app: &AppHandle) -> Result<Option<u64>, ParakeetError> {
-        if self.real_transcription_busy(app) {
-            log::info!("Skipping Parakeet warmup because recording/transcription is active");
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let _ = app;
             return Ok(None);
         }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            if self.real_transcription_busy(app) {
+                log::info!("Skipping Parakeet warmup because recording/transcription is active");
+                return Ok(None);
+            }
 
-        let warmup_start = Instant::now();
-        match self.send_command(app, &ParakeetCommand::Warmup {}).await? {
-            ParakeetResponse::Warmed { warmed, ms, error } => {
-                let elapsed_ms = if ms == 0 {
-                    warmup_start.elapsed().as_millis() as u64
-                } else {
-                    ms
-                };
-                log_performance(
-                    "PARAKEET_WARMUP",
-                    elapsed_ms,
-                    Some(&format!("warmed={warmed}")),
-                );
-                if warmed {
-                    self.last_warmup_ms.store(elapsed_ms, Ordering::Relaxed);
-                    Ok(Some(elapsed_ms))
-                } else {
-                    log::warn!(
-                        "Parakeet warmup did not complete: {}",
-                        error.unwrap_or_else(|| "unknown warmup error".to_string())
+            let warmup_start = Instant::now();
+            match self.send_command(app, &ParakeetCommand::Warmup {}).await? {
+                ParakeetResponse::Warmed { warmed, ms, error } => {
+                    let elapsed_ms = if ms == 0 {
+                        warmup_start.elapsed().as_millis() as u64
+                    } else {
+                        ms
+                    };
+                    log_performance(
+                        "PARAKEET_WARMUP",
+                        elapsed_ms,
+                        Some(&format!("warmed={warmed}")),
                     );
+                    if warmed {
+                        self.last_warmup_ms.store(elapsed_ms, Ordering::Relaxed);
+                        Ok(Some(elapsed_ms))
+                    } else {
+                        log::warn!(
+                            "Parakeet warmup did not complete: {}",
+                            error.unwrap_or_else(|| "unknown warmup error".to_string())
+                        );
+                        Ok(None)
+                    }
+                }
+                ParakeetResponse::Error { code, message, .. } => {
+                    log::warn!("Parakeet warmup failed: {code}: {message}");
                     Ok(None)
                 }
+                other => Err(ParakeetError::SidecarError {
+                    code: "unexpected_response".to_string(),
+                    message: format!("Unexpected warmup response: {:?}", other),
+                }),
             }
-            ParakeetResponse::Error { code, message, .. } => {
-                log::warn!("Parakeet warmup failed: {code}: {message}");
-                Ok(None)
-            }
-            other => Err(ParakeetError::SidecarError {
-                code: "unexpected_response".to_string(),
-                message: format!("Unexpected warmup response: {:?}", other),
-            }),
         }
     }
 
@@ -679,10 +1126,23 @@ impl ParakeetManager {
         self.send_command(app, &ParakeetCommand::Status {}).await
     }
 
+    // Windows returns early from a cfg block; other platforms fall through.
+    #[cfg_attr(
+        all(target_os = "windows", target_arch = "x86_64"),
+        allow(clippy::needless_return)
+    )]
     pub async fn download_ctc_models(
         &self,
         app: &AppHandle,
     ) -> Result<ParakeetResponse, ParakeetError> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let _ = app;
+            return Err(ParakeetError::Unavailable(
+                "Parakeet CTC vocabulary is unavailable on Windows.".into(),
+            ));
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         self.send_command(app, &ParakeetCommand::DownloadCtcModels {})
             .await
     }
@@ -705,6 +1165,11 @@ impl ParakeetManager {
         .await
     }
 
+    // Windows returns early from a cfg block; other platforms fall through.
+    #[cfg_attr(
+        all(target_os = "windows", target_arch = "x86_64"),
+        allow(clippy::needless_return)
+    )]
     pub async fn transcribe_with_custom_vocabulary(
         &self,
         app: &AppHandle,
@@ -712,50 +1177,111 @@ impl ParakeetManager {
         audio_path: PathBuf,
         options: ParakeetTranscriptionOptions,
     ) -> Result<ParakeetResponse, ParakeetError> {
-        let _active_guard = self.mark_real_transcription_active();
-        let inference_start = Instant::now();
-        let command = ParakeetCommand::Transcribe {
-            audio_path: audio_path.to_string_lossy().to_string(),
-            language: options.language,
-            translate_to_english: options.translate,
-            prompt: None,
-            use_word_timestamps: Some(true),
-            chunk_duration: None,
-            overlap_duration: None,
-            attention: None,
-            local_attention_context: None,
-            custom_vocabulary: (!options.custom_vocabulary.is_empty())
-                .then_some(options.custom_vocabulary),
-        };
-
-        let result = self
-            .send_command_with_progress_and_cancel(app, &command, options.cancel_flag, |_, _| {})
-            .await;
-        if matches!(result, Ok(ParakeetResponse::Transcription { .. })) {
-            let elapsed_ms = inference_start.elapsed().as_millis() as u64;
-            self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
-            log_performance(
-                "PARAKEET_INFERENCE",
-                elapsed_ms,
-                Some(&format!(
-                    "model={model_name}, audio_path={}",
-                    audio_path.display()
-                )),
-            );
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            return self
+                .transcribe_windows(app, model_name, audio_path, options.cancel_flag)
+                .await;
         }
-        result
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            let Some(definition) = self.get_model_definition(model_name) else {
+                return Err(ParakeetError::SpawnError(format!(
+                    "Unknown Parakeet model: {model_name}"
+                )));
+            };
+            let _active_guard = self.mark_real_transcription_active();
+            let warm_wait_ms = options
+                .warm_wait_ms
+                .saturating_add(self.wait_for_warm_ms(options.cancel_flag.as_deref()).await);
+            let inference_start = Instant::now();
+            let command = Self::transcribe_command(
+                definition,
+                &audio_path,
+                options.language,
+                options.translate,
+                options.custom_vocabulary,
+            );
+
+            let result = self
+                .send_command_with_progress_and_cancel(
+                    app,
+                    &command,
+                    options.cancel_flag,
+                    |_, _| {},
+                )
+                .await;
+            if let Ok(ParakeetResponse::Transcription { duration, .. }) = &result {
+                let elapsed_ms = inference_start.elapsed().as_millis() as u64;
+                self.last_inference_ms.store(elapsed_ms, Ordering::Relaxed);
+                self.keep_warm.used();
+                log_performance(
+                    "PARAKEET_INFERENCE",
+                    elapsed_ms,
+                    Some(&format!("model={model_name}")),
+                );
+                Self::log_take_reload(
+                    model_name,
+                    warm_wait_ms,
+                    elapsed_ms,
+                    duration.unwrap_or(0.0),
+                );
+            }
+            result
+        }
     }
 
+    /// Shadow work: transcribes with `model_name` only when the sidecar is
+    /// running, idle this instant and already holding that model, so it never
+    /// waits, spawns a child or loads a model. `Ok(None)` when it did not run.
+    /// `proceed` is asked again between the two requests.
+    #[cfg(target_os = "macos")]
+    pub async fn transcribe_if_idle(
+        &self,
+        model_name: &str,
+        audio_path: &Path,
+        language: Option<String>,
+        custom_vocabulary: Vec<ParakeetVocabularyTerm>,
+        proceed: impl Fn() -> bool,
+    ) -> Result<Option<ParakeetResponse>, ParakeetError> {
+        let Some(definition) = self.get_model_definition(model_name) else {
+            return Ok(None);
+        };
+        let holds_model = matches!(
+            self.client.send_if_idle(&ParakeetCommand::Status {}).await?,
+            Some(ParakeetResponse::Status { loaded_model: Some(loaded), .. })
+                if loaded.starts_with(definition.id)
+        );
+        if !holds_model || !proceed() {
+            return Ok(None);
+        }
+        let command =
+            Self::transcribe_command(definition, audio_path, language, false, custom_vocabulary);
+        let response = self.client.send_if_idle(&command).await;
+        if matches!(response, Ok(Some(ParakeetResponse::Transcription { .. }))) {
+            self.keep_warm.used();
+        }
+        response
+    }
+
+    /// Speaker labels for an upload. Setting `cancel` stops it: a wait for the
+    /// engine gives up, and a running diarization stops its sidecar.
     pub async fn diarize(
         &self,
         app: &AppHandle,
         audio_path: PathBuf,
+        cancel: Arc<AtomicBool>,
     ) -> Result<ParakeetResponse, ParakeetError> {
         let command = ParakeetCommand::Diarize {
             audio_path: audio_path.to_string_lossy().to_string(),
         };
-
-        self.send_command(app, &command).await
+        let stop = cancel.clone();
+        diarize_in_turn(
+            &crate::transcription::engine_priority::ENGINE,
+            move || stop.load(Ordering::Relaxed),
+            || self.send_command_with_progress_and_cancel(app, &command, Some(cancel), |_, _| {}),
+        )
+        .await
     }
 
     /// Check if the Parakeet sidecar is healthy and can respond to commands
@@ -773,14 +1299,28 @@ impl ParakeetManager {
 
     #[allow(dead_code)]
     pub async fn shutdown(&self) {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        self.onnx.shutdown().await;
         self.client.shutdown().await;
     }
 
+    #[cfg_attr(
+        all(target_os = "windows", target_arch = "x86_64"),
+        allow(clippy::needless_return)
+    )]
     fn friendly_spawn_message(details: &str) -> String {
-        format!(
-            "Parakeet is unavailable. Please reinstall Voicetypr or remove the quarantine flag by running `xattr -dr com.apple.quarantine /Applications/Voicetypr.app`. Details: {}",
-            details
-        )
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let _ = details;
+            return "Parakeet is unavailable on this Windows system. Try downloading the model again or choose another engine.".to_string();
+        }
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            format!(
+                "Parakeet is unavailable. Please reinstall Voicetypr or remove the quarantine flag by running `xattr -dr com.apple.quarantine /Applications/Voicetypr.app`. Details: {}",
+                details
+            )
+        }
     }
 
     fn emit_unavailable(app: &AppHandle, message: &str) {
@@ -831,13 +1371,191 @@ impl ParakeetManager {
     }
 }
 
+/// Speaker labels for an upload: whole-file work, run in the engine's turn
+/// after any dictation waiting for it.
+async fn diarize_in_turn<F, Fut>(
+    engine: &crate::transcription::engine_priority::EnginePriority,
+    should_cancel: impl Fn() -> bool,
+    request: F,
+) -> Result<ParakeetResponse, ParakeetError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<ParakeetResponse, ParakeetError>>,
+{
+    let Some(_turn) = engine
+        .acquire(
+            crate::transcription::engine_priority::EngineUse::UploadWindow,
+            should_cancel,
+        )
+        .await
+    else {
+        return Err(diarization_cancelled());
+    };
+    request().await
+}
+
+fn diarization_cancelled() -> ParakeetError {
+    ParakeetError::SidecarError {
+        code: "cancelled".to_string(),
+        message: "Cancelled by user".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{fluid_audio_model_dir, model_files_complete, ParakeetManager};
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    use super::{fluid_audio_model_dir, model_files_complete};
+    use super::{ParakeetManager, PreloadOutcome};
     use crate::parakeet::models::AVAILABLE_MODELS;
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     use std::fs;
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     use tempfile::TempDir;
 
+    /// A stand-in sidecar diarization: runs until its cancel flag is set,
+    /// then stops, as the sidecar does by stopping its process.
+    async fn sidecar_until_cancelled(
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<super::ParakeetResponse, super::ParakeetError> {
+        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Err(super::diarization_cancelled())
+    }
+
+    fn test_engine() -> &'static crate::transcription::engine_priority::EnginePriority {
+        Box::leak(Box::new(
+            crate::transcription::engine_priority::EnginePriority::new(),
+        ))
+    }
+
+    fn engine_is_free(engine: &crate::transcription::engine_priority::EnginePriority) -> bool {
+        use futures_util::FutureExt;
+        engine
+            .acquire(
+                crate::transcription::engine_priority::EngineUse::Dictation,
+                || true,
+            )
+            .now_or_never()
+            .flatten()
+            .is_some()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_running_diarization_stops_it_promptly_and_frees_the_engine() {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = cancel.clone();
+        let engine = test_engine();
+
+        let diarize = super::diarize_in_turn(
+            engine,
+            move || flag.load(std::sync::atomic::Ordering::Relaxed),
+            || sidecar_until_cancelled(cancel.clone()),
+        );
+        tokio::pin!(diarize);
+        assert!(futures_util::poll!(&mut diarize).is_pending());
+        assert!(!engine_is_free(engine));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), diarize)
+            .await
+            .expect("the running diarization did not stop on cancel");
+
+        assert!(result.is_err());
+        assert!(engine_is_free(engine));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_diarization_waiting_for_the_engine_stops_waiting_on_cancel() {
+        let engine = test_engine();
+        let dictation = engine
+            .acquire(
+                crate::transcription::engine_priority::EngineUse::Dictation,
+                || false,
+            )
+            .await
+            .unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ran = std::sync::atomic::AtomicBool::new(false);
+
+        let diarize = super::diarize_in_turn(
+            engine,
+            || cancel.load(std::sync::atomic::Ordering::Relaxed),
+            || async {
+                ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(super::diarization_cancelled())
+            },
+        );
+        tokio::pin!(diarize);
+        assert!(futures_util::poll!(&mut diarize).is_pending());
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), diarize)
+            .await
+            .expect("the wait for the engine did not stop on cancel");
+
+        assert!(result.is_err());
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+        drop(dictation);
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[test]
+    fn transcribe_names_the_same_model_as_its_load() {
+        for definition in AVAILABLE_MODELS.iter() {
+            let command = ParakeetManager::transcribe_command(
+                definition,
+                std::path::Path::new("take.wav"),
+                None,
+                false,
+                Vec::new(),
+            );
+            let json = serde_json::to_value(&command).unwrap();
+            assert_eq!(json["type"], "transcribe");
+            assert_eq!(json["model_id"], definition.id);
+            assert_eq!(
+                json["model_version"],
+                ParakeetManager::model_version_for(definition)
+            );
+        }
+    }
+
+    #[test]
+    fn switched_selection_skips_preload_without_a_failure() {
+        let model = "parakeet-tdt-0.6b-v3";
+        assert_eq!(
+            PreloadOutcome::for_selection(Some("parakeet"), Some(model), model),
+            PreloadOutcome::Loaded
+        );
+        assert_eq!(
+            PreloadOutcome::for_selection(Some("whisper"), Some("base"), model),
+            PreloadOutcome::Superseded
+        );
+        assert_eq!(
+            PreloadOutcome::for_selection(Some("parakeet"), Some("other"), model),
+            PreloadOutcome::Superseded
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_wait_for_local_model_gate_returns_promptly() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let gate = tokio::sync::Mutex::new(());
+        let held = gate.lock().await;
+        let cancel = AtomicBool::new(false);
+        let waiter = ParakeetManager::lock_local_model_gate_with_cancel(&gate, &cancel);
+        tokio::pin!(waiter);
+
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        cancel.store(true, Ordering::SeqCst);
+        let result = tokio::time::timeout(Duration::from_millis(250), waiter)
+            .await
+            .expect("cancelled waiter must not wait for the held gate");
+        assert_eq!(result.unwrap_err().to_string(), "Transcription cancelled");
+        drop(held);
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     #[test]
     fn fluid_audio_model_dir_matches_fluidaudio_cache_shape() {
         let temp = TempDir::new().expect("temp dir");
@@ -852,6 +1570,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     #[test]
     fn model_files_complete_rejects_partial_cache() {
         let temp = TempDir::new().expect("temp dir");
@@ -863,6 +1582,7 @@ mod tests {
         assert!(!model_files_complete(&model_dir, definition));
     }
 
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     #[test]
     fn model_files_complete_accepts_required_files() {
         let temp = TempDir::new().expect("temp dir");
@@ -880,6 +1600,91 @@ mod tests {
         }
 
         assert!(model_files_complete(&model_dir, definition));
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[test]
+    fn pinned_coreml_cache_waits_for_the_last_bundle_file() {
+        for (id, encoder) in [
+            ("cohere-transcribe-2-nano-8bit", "cohere_encoder.mlmodelc"),
+            ("cohere-transcribe-2-nano-full", "cohere_encoder.mlmodelc"),
+            ("parakeet-ultra", "Encoder.mlmodelc"),
+        ] {
+            let definition = AVAILABLE_MODELS.iter().find(|m| m.id == id).unwrap();
+            let temp = TempDir::new().unwrap();
+            let root = temp.path();
+            for file in definition.files {
+                let path = root.join(file.filename);
+                if file.filename.ends_with(".mlmodelc") {
+                    fs::create_dir_all(path.join("analytics")).unwrap();
+                    fs::create_dir_all(path.join("weights")).unwrap();
+                    for asset in [
+                        "analytics/coremldata.bin",
+                        "coremldata.bin",
+                        "model.mil",
+                        "weights/weight.bin",
+                    ] {
+                        fs::write(path.join(asset), b"data").unwrap();
+                    }
+                    if file.filename.starts_with("cohere_")
+                        || file.filename == "Preprocessor.mlmodelc"
+                    {
+                        fs::write(path.join("metadata.json"), b"{}").unwrap();
+                    }
+                } else {
+                    fs::write(path, b"{}").unwrap();
+                }
+            }
+            let weights = root.join(encoder).join("weights/weight.bin");
+            let partial = weights.with_extension("bin.partial");
+            fs::rename(&weights, &partial).unwrap();
+            assert!(!model_files_complete(root, definition), "{id} interrupted");
+            fs::rename(&partial, &weights).unwrap();
+            assert!(model_files_complete(root, definition), "{id} complete");
+            fs::write(&weights, []).unwrap();
+            assert!(!model_files_complete(root, definition), "{id} empty");
+        }
+    }
+
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    #[test]
+    fn nemotron_is_complete_with_either_encoder() {
+        let definition = AVAILABLE_MODELS
+            .iter()
+            .find(|model| {
+                model.kind == crate::parakeet::models::ParakeetModelKind::NemotronMultilingual1120
+            })
+            .expect("Nemotron model");
+
+        for encoder in ["encoder.mlmodelc", "encoder_v2.mlmodelc"] {
+            let temp = TempDir::new().expect("temp dir");
+            let model_dir = temp.path().join(definition.id);
+            fs::create_dir_all(&model_dir).expect("model dir");
+            for file in definition.files {
+                let name = if file.filename == "encoder.mlmodelc" {
+                    encoder
+                } else {
+                    file.filename
+                };
+                let path = model_dir.join(name);
+                if name.ends_with(".mlmodelc") {
+                    fs::create_dir_all(path).expect("model package");
+                } else {
+                    fs::write(path, b"{}").expect("model asset");
+                }
+            }
+            assert!(model_files_complete(&model_dir, definition), "{encoder}");
+        }
+
+        let temp = TempDir::new().expect("temp dir");
+        let model_dir = temp.path().join(definition.id);
+        fs::create_dir_all(&model_dir).expect("model dir");
+        for file in definition.files {
+            if file.filename != "encoder.mlmodelc" {
+                fs::create_dir_all(model_dir.join(file.filename)).expect("model file");
+            }
+        }
+        assert!(!model_files_complete(&model_dir, definition));
     }
 
     #[test]

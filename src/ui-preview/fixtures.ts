@@ -1,5 +1,6 @@
+import type { Step } from "@/components/onboarding/onboardingTypes";
 import { createUsageFixture } from "@/ui-preview/usageFixture";
-import { DEFAULT_PILL_INDICATOR_MODE, type AppSettings, type LicenseStatus, type ModelInfo, type TranscriptionHistory } from "@/types";
+import { DEFAULT_PILL_INDICATOR_MODE, type AppSettings, type BuiltinPolishAvailability, type LicenseStatus, type ModelInfo, type PolishStatus, type TranscriptionHistory } from "@/types";
 import type { WritingSettings } from "@/types/writing";
 import type { ShortcutActionDefinition, ShortcutSettings } from "@/types/shortcuts";
 import type { AiProvider, AIProviderModel } from "@/types/providers";
@@ -8,13 +9,34 @@ import type { AccelerationStatus } from "@/types/acceleration";
 import type { DistributionInfo } from "@/types/distribution";
 import type { SharingStatus, FirewallStatus } from "@/components/sections/network-sharing/types";
 import type { EffectivePrimaryShortcut } from "@/lib/primary-shortcut";
+import { localDate } from "@/lib/first-week";
 
 export type PreviewOptions = {
   theme: "light" | "dark";
   platform: "macos" | "windows";
   empty: boolean;
   sidebar?: "expanded" | "rail";
-  onboarding?: 1 | 2 | 3;
+  onboarding?: Step;
+  /** `?case=`: an onboarding edge case, such as a denied microphone. */
+  onboardingCase?: OnboardingPreviewCase;
+  /** `?license=none`: a device whose free trial has not been started. */
+  trialNotStarted?: boolean;
+  /**
+   * `?polish=`: built-in Polish switched `off`, or what Voicetypr's server says about this device
+   * (`no_access`, `not_entitled`, `unreachable`). Default: on and confirmed.
+   */
+  polish?: "off" | BuiltinPolishAvailability;
+  /** A new person: press-to-toggle, no Polish provider, empty Dictionary, sharing off. */
+  fresh?: boolean;
+  /** `?switched=1`: choosing German just switched Parakeet V2 to Parakeet V3. */
+  engineSwitched?: boolean;
+  /** `?model=`: this downloaded local model is the one in use (default Parakeet V3). */
+  model?: string;
+  /** First-week day shown on Home (1-7). */
+  day?: number;
+  sharingOff?: boolean;
+  languagesFrame?: number;
+  preparingFrame?: number;
 };
 
 const demoText = [
@@ -63,7 +85,7 @@ export const demoHistory: HistoryWireItem[] = demoText.map((text, index) => ({
           : 48 * 60 * 60 * 1000 + (index - 10) * 60 * 60 * 1000),
   ).toISOString(),
   text,
-  model: index === 7 || index === 12 ? "whisper-small" : "parakeet-v3",
+  model: index === 7 || index === 12 ? "small.en" : "parakeet-tdt-0.6b-v3",
   status: "completed",
   writing: {
     source: index === 7 || index === 12 ? "audio_file" : "desktop_recording",
@@ -84,7 +106,7 @@ export const demoHistory: HistoryWireItem[] = demoText.map((text, index) => ({
 }));
 
 export const demoDownloadProgress = {
-  model: "whisper-medium",
+  model: "large-v3-turbo",
   engine: "whisper",
   downloaded: 241_000_000,
   total: 574_000_000,
@@ -92,49 +114,45 @@ export const demoDownloadProgress = {
   phase: "downloading",
 };
 
+const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
+  "parakeet-tdt-0.6b-v3": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk"],
+  "parakeet-ultra": ["en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk"],
+  "parakeet-tdt-0.6b-v2": ["en"],
+  "parakeet-unified-640ms": ["en"],
+  "nemotron-multilingual-1120ms": ["en", "ar", "bg", "cs", "da", "de", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh"],
+  "cohere-transcribe-2-nano-8bit": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
+  "cohere-transcribe-2-nano-full": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
+};
+
 export const demoModels: ModelInfo[] = [
-  {
-    name: "parakeet-v3",
-    display_name: "Parakeet v3",
-    engine: "parakeet",
+  ...([
+    ["parakeet-tdt-0.6b-v3", "Parakeet V3", "parakeet", true, true, 500_000_000, 9, 9],
+    ["parakeet-ultra", "Parakeet Ultra", "parakeet", false, false, 632_162_964, 9, 10],
+    ["parakeet-tdt-0.6b-v2", "Parakeet V2 (English)", "parakeet", false, false, 480_000_000, 9, 8],
+    ["parakeet-unified-640ms", "Parakeet Unified (English)", "parakeet", false, false, 620_000_000, 9, 10],
+    ["nemotron-multilingual-1120ms", "Nemotron 3.5", "parakeet", false, false, 665_000_000, 8, 9],
+    ["cohere-transcribe-2-nano-8bit", "Cohere Transcribe 2 Nano (8-bit)", "parakeet", false, false, 529_794_507, 7, 10],
+    ["cohere-transcribe-2-nano-full", "Cohere Transcribe 2 Nano (full)", "parakeet", false, false, 887_044_372, 7, 10],
+    ["base.en", "Base (English)", "whisper", false, true, 147_964_211, 8, 5],
+    ["small.en", "Small (English)", "whisper", false, false, 487_614_201, 7, 6],
+    ["large-v3-turbo", "Large v3 Turbo", "whisper", false, false, 1_624_555_275, 7, 9],
+    ["large-v3", "Large v3", "whisper", false, false, 3_095_033_483, 2, 9],
+  ] as const).map(([name, display_name, engine, recommended, downloaded, size, speed_score, accuracy_score]): ModelInfo => ({
+    name,
+    display_name,
+    engine,
     kind: "local",
-    recommended: true,
-    downloaded: true,
+    recommended,
+    downloaded,
     requires_setup: false,
-    size: 2_300_000_000,
+    size,
     url: "",
     sha256: "",
-    speed_score: 10,
-    accuracy_score: 9,
-  },
-  {
-    name: "whisper-small",
-    display_name: "Whisper Small English",
-    engine: "whisper",
-    kind: "local",
-    recommended: false,
-    downloaded: true,
-    requires_setup: false,
-    size: 252_000_000,
-    url: "",
-    sha256: "",
-    speed_score: 8,
-    accuracy_score: 7,
-  },
-  {
-    name: "whisper-medium",
-    display_name: "Whisper Turbo",
-    engine: "whisper",
-    kind: "local",
-    recommended: false,
-    downloaded: false,
-    requires_setup: false,
-    size: 574_000_000,
-    url: "",
-    sha256: "",
-    speed_score: 6,
-    accuracy_score: 8,
-  },
+    speed_score,
+    accuracy_score,
+    // As the Parakeet catalog lists them (parakeet/models.rs); Whisper sends none.
+    ...(engine === "parakeet" ? { supported_languages: [...PARAKEET_LANGUAGES[name]] } : {}),
+  })),
   ...(["soniox", "deepgram", "openai", "groq", "cohere"] as const).map((engine): ModelInfo => ({
     name: engine,
     display_name: engine[0].toUpperCase() + engine.slice(1),
@@ -172,9 +190,13 @@ export const demoWriting: WritingSettings = {
     },
   ],
   app_formatting_rules: [
-    { app_name: "Slack", preset: "Message", enabled: true },
-    { app_name: "Cursor", preset: "Code", enabled: true },
+    { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
+    { app_name: "Cursor", preset: "Code", enabled: true, press_enter: false },
+    { app_name: "Claude", preset: "CleanDictation", enabled: false, press_enter: true },
   ],
+  spoken_punctuation: false,
+  editing_commands: false,
+  agent_note: { enabled: false, line: "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me." },
 };
 
 const shortcutActions: ShortcutActionDefinition[] = [
@@ -193,6 +215,14 @@ const shortcutActions: ShortcutActionDefinition[] = [
     section: "Recording",
     recommended_trigger: "hold",
     allows_single_key: false,
+  },
+  {
+    action: "dictate_and_send",
+    label: "Dictate and send",
+    description: "Start or stop a dictation that presses Enter after pasting.",
+    section: "Recording",
+    recommended_trigger: "pressed",
+    allows_single_key: true,
   },
   {
     action: "cancel_recording",
@@ -236,19 +266,37 @@ const shortcutActions: ShortcutActionDefinition[] = [
   },
 ];
 
+export type OnboardingPreviewCase = "heard" | "polished" | "downloading" | "download-failed" | "mic-denied" | "ax-skipped" | "offline" | "key-error" | "expired" | "licensed" | "no-access" | "cloud" | "remote" | "mic-new" | "check-failed" | "email-used" | "rate-limited" | "no-words" | "no-model" | "language" | "language-none" | "language-none-downloading" | "language-switched";
+
 export function createFixtures(options: PreviewOptions) {
+  const languageFrame = options.languagesFrame;
+  const board = languageFrame !== undefined || options.preparingFrame !== undefined;
+  const oneLanguage = languageFrame === 1 || languageFrame === 4;
+  const frameSwitched = languageFrame !== undefined && languageFrame >= 7 && languageFrame <= 9;
+  const frameDownloaded = languageFrame === 12;
+  const v2 = "parakeet-tdt-0.6b-v2";
+  const v3 = "parakeet-tdt-0.6b-v3";
+  const turbo = "large-v3-turbo";
+  const nemotron = "nemotron-multilingual-1120ms";
+  // After "Download Large v3 Turbo" from the Japanese notice: it finished and took over.
+  const switchedToTurbo = options.onboardingCase === "language-switched";
+  const inUse = demoModels.find((model) => model.name === (frameDownloaded || switchedToTurbo ? turbo : board ? (oneLanguage ? v2 : v3) : options.model));
+  const languageUnsupported = options.onboardingCase?.startsWith("language") && !switchedToTurbo;
   const hotkey = options.platform === "macos" ? "Alt+Space" : "Control+Space";
+  const defaultMic = options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone";
+  const microphones = [defaultMic, "USB Microphone"];
   const settings: AppSettings = {
     hotkey,
-    current_model: "parakeet-v3",
-    current_model_engine: "parakeet",
-    speech_language: "en",
+    current_model: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "" : (inUse?.name ?? "parakeet-tdt-0.6b-v3"),
+    current_model_engine: options.onboardingCase === "cloud" ? "soniox" : options.onboardingCase === "no-model" ? "whisper" : (inUse?.engine ?? "parakeet"),
+    speech_language: frameDownloaded ? "tr" : frameSwitched ? "de" : options.onboardingCase?.startsWith("language") ? "ja" : options.engineSwitched ? "de" : "en",
+    spoken_languages: board && !oneLanguage ? ["en", "de", "pl"] : options.engineSwitched ? ["de", "en"] : ["en"],
     theme: options.theme,
     onboarding_completed: !options.onboarding,
+    builtin_polish_enabled: options.polish !== "off",
     check_updates_automatically: false,
-    recording_mode: "push_to_talk",
-    selected_microphone:
-      options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone",
+    recording_mode: options.onboarding || options.fresh ? "toggle" : "push_to_talk",
+    selected_microphone: defaultMic,
     auto_paste_transcription: true,
     keep_transcription_in_clipboard: false,
     play_sound_on_recording: true,
@@ -256,35 +304,52 @@ export function createFixtures(options: PreviewOptions) {
     pill_indicator_mode: DEFAULT_PILL_INDICATOR_MODE,
     pill_indicator_style: "full",
     pill_indicator_position: "bottom-center",
-    transcription_mode: "live_preview",
+    transcription_mode: options.fresh || board ? "regular" : "live_preview",
     update_channel: "beta",
     save_recordings: true,
+    first_week: { day: options.day ?? 8, last_seen: localDate(new Date()), dismissed: [] },
   };
-  const onboardingModels = options.onboarding
+  const downloadCase = options.onboardingCase === "downloading" || options.onboardingCase === "download-failed";
+  const boardRows = [v3, "base.en", "small.en", v2, nemotron, turbo, "large-v3", "soniox"];
+  const onboardingModels = board
+    ? boardRows.filter((name) => !(oneLanguage && name === v3) && !(languageFrame === 8 && name === v2)).flatMap((name) => {
+        const model = demoModels.find((candidate) => candidate.name === name);
+        if (!model) return [];
+        return [{ ...model, downloaded: model.downloaded || name === v2 || (name === turbo && frameDownloaded) || (name === nemotron && options.preparingFrame === 4) }];
+      })
+    : options.onboarding
     ? demoModels.map((model) => {
-        if (model.name !== "parakeet-v3") return model;
+        if (model.name !== "parakeet-tdt-0.6b-v3") return model;
         return options.platform === "macos"
           ? {
               ...model,
               display_name: "Parakeet V3",
               size: 500_000_000,
-              downloaded: options.onboarding !== 1,
+              downloaded: options.onboarding !== "promise" && !downloadCase,
             }
           : {
               ...model,
-              display_name: "Large v3 Turbo",
-              engine: "whisper" as const,
-              size: 1_624_555_275,
-              downloaded: options.onboarding !== 1,
+              display_name: "Parakeet V3",
+              size: 670_479_942,
+              downloaded: options.onboarding !== "promise" && !downloadCase,
             };
       })
-    : demoModels;
-  const license: LicenseStatus = {
-    status: "licensed",
-    license_type: "pro",
-    trial_days_left: 0,
-    verification_state: "verified",
-  };
+    : inUse
+      ? demoModels.map((model) => (model.name === inUse.name ? { ...model, downloaded: true } : model))
+      : demoModels;
+  const beforeTrial = options.onboarding !== "done" || options.onboardingCase === "no-access";
+  const license: LicenseStatus = options.onboardingCase === "expired"
+    ? { status: "expired" }
+    : options.trialNotStarted || (options.onboarding && beforeTrial)
+    ? { status: "none" }
+    : options.onboarding && options.onboardingCase !== "licensed"
+    ? { status: "trial", trial_days_left: 7, expires_at: "2026-11-24T12:00:00Z" }
+    : {
+        status: "licensed",
+        license_type: "pro",
+        trial_days_left: 0,
+        verification_state: "verified",
+      };
   const shortcuts: ShortcutSettings = {
     bindings: [
       {
@@ -300,15 +365,24 @@ export function createFixtures(options: PreviewOptions) {
   const effectivePrimaryShortcut: EffectivePrimaryShortcut = {
     hotkey,
     binding: null,
-    mode: "hold",
+    mode: options.fresh ? "toggle" : "hold",
   };
   const providers: AiProvider[] = [
     { id: "openai", name: "OpenAI", status: "production", requires_api_key: true },
     { id: "anthropic", name: "Anthropic", status: "production", requires_api_key: true },
     { id: "gemini", name: "Gemini", status: "production", requires_api_key: true },
   ];
+  const ownProvider = !options.fresh && !options.onboarding;
+  const builtinAvailability: BuiltinPolishAvailability = ownProvider ? "own_provider" : options.polish && options.polish !== "off" ? options.polish : "ready";
+  const previewPolish: PolishStatus = {
+    will_run: ownProvider || (options.polish !== "off" && builtinAvailability === "ready"),
+    own_provider_ready: ownProvider,
+    own_provider_enabled: ownProvider,
+    builtin_enabled: options.polish !== "off",
+    builtin: builtinAvailability,
+  };
   const aiSettings: AISettings = {
-    enabled: true,
+    enabled: !options.fresh && (!options.onboarding || options.onboardingCase === "polished"),
     provider: "openai",
     model: "gpt-6-luna",
     hasApiKey: true,
@@ -349,16 +423,70 @@ export function createFixtures(options: PreviewOptions) {
     may_be_blocked: false,
   };
   const history = options.empty ? [] : demoHistory;
-  const writing = options.empty
+  const writing = options.empty || options.fresh
     ? { ...demoWriting, custom_words: [], replacements: [], snippets: [] }
     : demoWriting;
+  if (options.fresh || options.sharingOff) sharing.enabled = false;
   const responses: Record<string, unknown> = {
     "plugin:app|version": "2.1.0-beta.3",
     "plugin:log|log": null,
     get_settings: settings,
+    get_model_recommendation: oneLanguage ? { engine: "parakeet", model: v2, label: "Parakeet V2" } : { engine: "parakeet", model: v3, label: "Parakeet V3" },
+    get_pending_language: languageFrame === 10 || languageFrame === 11 ? {
+      id: 1,
+      language: "tr",
+      from_language: "en",
+      from: { engine: "parakeet", model: v3, label: "Parakeet V3" },
+      download: { engine: "whisper", model: turbo, label: "Large v3 Turbo" },
+      downloading: languageFrame === 11,
+    } : null,
+    get_engine_switch: switchedToTurbo || frameDownloaded
+      ? {
+          language: frameDownloaded ? "tr" : "ja",
+          from_language: "en",
+          from: { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", label: "Parakeet V3" },
+          to: { engine: "whisper", model: "large-v3-turbo", label: "Large v3 Turbo" },
+          reason: "only_option",
+          after_download: true,
+        }
+      : options.engineSwitched || frameSwitched
+        ? {
+            language: "de",
+            from_language: "en",
+            from: { engine: "parakeet", model: "parakeet-tdt-0.6b-v2", label: "Parakeet V2" },
+            to: { engine: "parakeet", model: "parakeet-tdt-0.6b-v3", label: "Parakeet V3" },
+            reason: "as_accurate_and_faster",
+          }
+        : null,
+    get_language_status: languageUnsupported
+      ? {
+          resolution: { status: "unsupported", requested: "ja", used: "en" },
+          // On this Mac with a Soniox key: a downloaded Large v3 is offered before the cloud.
+          alternative: options.onboardingCase === "language" ? { engine: "whisper", model: "large-v3", label: "Large v3" } : null,
+          source_label: "Parakeet V3",
+          supported: ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
+          // Nothing downloaded does Japanese: the router's pick on Apple Silicon, to download.
+          download: options.onboardingCase === "language" ? null : { engine: "whisper", model: "large-v3-turbo", label: "Large v3 Turbo" },
+          no_local_model: false,
+        }
+      : {
+          resolution: { status: "honoured", language: settings.speech_language },
+          alternative: null,
+          supported: null,
+          source_label: inUse?.display_name ?? "Parakeet V3",
+          download: null,
+          no_local_model: false,
+        },
+    list_kept_dictations: [],
+    get_microphone_permission_status: options.onboardingCase === "mic-denied" ? "denied"
+      : options.onboardingCase === "mic-new" ? "not_determined"
+      : options.onboarding === "promise" || options.onboarding === "try" ? "not_determined" : "granted",
+    start_microphone_test: "preview",
+    stop_microphone_test: null,
     save_settings: null,
     check_license_status: license,
     revalidate_license: license,
+    start_trial: { status: "trial", trial_days_left: 7, expires_at: "2026-11-24T12:00:00Z" } satisfies LicenseStatus,
     get_model_status: { models: onboardingModels },
     get_recognition_availability_snapshot: {
       whisper_available: false,
@@ -373,22 +501,35 @@ export function createFixtures(options: PreviewOptions) {
     get_transcription_count: history.length,
     get_writing_settings: writing,
     update_writing_settings: null,
+    list_dictionary_suggestions: options.empty
+      ? []
+      : [{ id: "preview-1", heard: "cloud code", word: "Claude Code", status: "pending" }],
+    set_dictionary_suggestion_status: null,
+    update_transcription_text: [
+      { id: "preview-2", heard: "voice typer", word: "Voicetypr", status: "pending" },
+    ],
     get_shortcut_settings: shortcuts,
     get_effective_primary_shortcut: effectivePrimaryShortcut,
     list_shortcut_actions: shortcutActions,
     get_ai_settings: aiSettings,
+    polish_status: previewPolish,
+    polish_can_run: previewPolish.will_run,
     get_ai_settings_for_provider: aiSettings,
     list_ai_providers: providers,
     get_enhancement_options: enhancement,
     get_openai_config: { baseUrl: "https://api.openai.com/v1" },
     list_provider_models: providerModels,
-    get_audio_devices: [
-      options.platform === "macos" ? "MacBook Pro Microphone" : "Built-in Microphone",
-      "USB Microphone",
-    ],
-    validate_microphone_selection: false,
+    get_audio_devices: microphones,
+    get_current_audio_device: defaultMic,
+    island_quick_options: {
+      mic: { current: defaultMic, options: [
+        { id: "microphone_default", label: `System default (${defaultMic})`, disabled: false, checked: false },
+        ...microphones.map((name) => ({ id: `microphone_${name}`, label: name, disabled: false, checked: name === defaultMic })),
+      ] },
+    },
+    set_audio_device: null,
     check_microphone_permission: true,
-    check_accessibility_permission: options.onboarding === 2 ? false : true,
+    check_accessibility_permission: !(options.onboarding === "permissions" || options.onboardingCase === "ax-skipped"),
     get_tray_status: { available: true, attempts: 0, lastError: null },
     get_distribution_info: distribution,
     check_for_app_update: null,
@@ -396,6 +537,13 @@ export function createFixtures(options: PreviewOptions) {
     get_product_analytics_status: { enabled: true, available: true, consent_required: false },
     get_autostart_status: false,
     get_current_recording_state: { state: "idle" },
+    get_onboarding_try: { kind: "tries", left: 10 },
+    start_onboarding_try: { id: "preview", left: 9 },
+    stop_onboarding_try: {
+      heard: "um so let's move the the sync to thursday no wait friday at three and uh i'll send the notes before",
+      cleaned: options.polish && options.polish !== "ready" ? null : "Let’s move the sync to Friday at 3, and I’ll send the notes before.",
+    },
+    arm_onboarding_try: null,
     cli_tool_status: {
       installed: true,
       manageable: true,
@@ -408,9 +556,15 @@ export function createFixtures(options: PreviewOptions) {
       compatible: true,
       detail: null,
     },
-    list_remote_servers: [],
+    list_remote_servers: options.onboardingCase === "remote"
+      ? [{ id: "studio", name: "Studio Mac mini", host: "192.168.1.20", port: 47842, status: "Online", model: "parakeet-tdt-0.6b-v3", created_at: 0 }]
+      : [],
     discover_remote_servers: [],
-    get_active_remote_server: null,
+    get_active_remote_server: options.onboardingCase === "remote" ? "studio" : null,
+    get_file_peer: options.onboardingCase === "remote" ? { id: "studio", binding: "11".repeat(32) } : null,
+    source_choice_required: false,
+    apply_dictation_place: { failed: null, peer: null, cloud: false, model: settings.current_model, engine: settings.current_model_engine },
+    check_remote_server_status: { id: "studio", name: "Studio Mac mini", host: "192.168.1.20", port: 47842, status: "Online", model: "parakeet-tdt-0.6b-v3", created_at: 0 },
     get_sharing_status: sharing,
     get_local_ips: ["192.168.1.20"],
     get_firewall_status: firewall,
@@ -418,7 +572,7 @@ export function createFixtures(options: PreviewOptions) {
     get_active_stream_capabilities: {
       active_engine: "parakeet",
       capabilities: {
-        supports_streaming: false,
+        supports_streaming: options.day === 5,
         supports_committed_prefix: false,
         supports_tentative_tail: false,
         supports_endpointing: false,

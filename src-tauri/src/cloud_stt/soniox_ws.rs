@@ -1,45 +1,50 @@
 //! Soniox realtime STT over WebSocket — plan 043 (C-WS + C-BRIDGE).
 //!
 //! A synchronous [`SonioxStreamHandle`] (used by the recorder tap on its worker
-//! thread) bridged to an async `wss` task via an unbounded mpsc channel, mirroring
-//! `parakeet::sidecar::ParakeetStreamHandle`. `send_chunk` NEVER blocks (it only
-//! enqueues), so it cannot stall the recorder mutex; the unbounded channel also
-//! buffers audio produced before the socket finishes connecting. The task connects,
-//! sends the JSON config frame (with the API key in the BODY — never logged),
+//! thread) bridges to an async `wss` task via a bounded mpsc channel.
+//! `send_chunk` never waits for the socket; overflow invalidates the stream so
+//! the complete recording is transcribed by REST instead. The task connects,
+//! authenticates the upgrade request with a sensitive Bearer header (never logged),
+//! sends the JSON config frame (without the API key),
 //! streams raw `pcm_s16le` binary frames, folds token responses into
 //! committed/tentative preview text, and on finalize drains late finals until the
 //! server reports `finished` or a hard timeout fires (then REST-on-WAV is the
 //! FALLBACK path; the WS final is authoritative when it succeeds with non-empty text).
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{header::AUTHORIZATION, HeaderValue};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::cloud_stt::common::SttError;
 use crate::cloud_stt::soniox_rt::{
     rt_error_to_stt, SonioxRtFolder, SonioxRtPartial, SonioxRtResponse,
 };
+use crate::cloud_stt::ws_audio::{send_audio, Control};
 
 /// Soniox realtime WebSocket endpoint — a DIFFERENT origin than the REST API
 /// (`api.soniox.com`), so warm-up must target this host separately.
 const RT_ENDPOINT: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
-/// Realtime model, pairs with the async REST `stt-async-v5`.
-const RT_MODEL: &str = "stt-rt-v5";
+/// Realtime model, pairs with the async REST `stt-async-v6`.
+const RT_MODEL: &str = "stt-rt-v6";
 /// Hard cap on draining late finals after an empty-frame finalize; on expiry the
 /// caller falls back to REST-on-WAV (the WS final is authoritative on success).
 const FINALIZE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Soniox drops idle sockets after ~20s; keepalive well under that.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(10);
+/// Ten seconds absorbs brief network hiccups without retaining a long recording.
+const AUDIO_BUFFER_SECONDS: usize = 10;
+/// Slot count only: the tap delivers one chunk per audio callback (about 10 ms),
+/// so this must hold more than `AUDIO_BUFFER_SECONDS` of chunks. The sample
+/// budget above is the real memory bound.
+const AUDIO_QUEUE_CAPACITY: usize = 2048;
 
-enum Control {
-    Chunk(Vec<i16>),
-    Finalize,
-    Cancel,
-}
-
-/// Connection parameters. `api_key` is written only into the config frame body and
+/// Connection parameters. `api_key` is written only into the WS upgrade header and
 /// is never logged.
 pub(crate) struct SonioxStreamConfig {
     pub api_key: String,
@@ -51,67 +56,128 @@ pub(crate) struct SonioxStreamConfig {
 
 /// Sync handle over the async WS task. Mirrors `ParakeetStreamHandle`.
 pub(crate) struct SonioxStreamHandle {
-    tx: mpsc::UnboundedSender<Control>,
+    tx: mpsc::Sender<Control>,
+    queued_samples: Arc<AtomicUsize>,
+    max_samples: usize,
+    failed: AtomicBool,
+    task: tauri::async_runtime::JoinHandle<()>,
     final_rx: Mutex<Option<oneshot::Receiver<Result<String, SttError>>>>,
 }
 
 impl SonioxStreamHandle {
     /// Enqueue a PCM chunk. Non-blocking: never waits on the socket.
     pub(crate) fn send_chunk(&self, samples: &[i16]) -> Result<(), SttError> {
-        self.tx
-            .send(Control::Chunk(samples.to_vec()))
-            .map_err(|_| SttError::Network)
+        // Report the first failure only; finalize still rejects the entire stream.
+        if self.failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if self
+            .queued_samples
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |queued| {
+                queued
+                    .checked_add(samples.len())
+                    .filter(|&total| total <= self.max_samples)
+            })
+            .is_err()
+        {
+            self.failed.store(true, Ordering::Relaxed);
+            self.task.abort();
+            return Err(SttError::Network);
+        }
+        if self.tx.try_send(Control::Chunk(samples.to_vec())).is_err() {
+            self.queued_samples
+                .fetch_sub(samples.len(), Ordering::Relaxed);
+            self.failed.store(true, Ordering::Relaxed);
+            self.task.abort();
+            return Err(SttError::Network);
+        }
+        Ok(())
     }
 
     /// Request end-of-stream and await the final committed text, bounded by
     /// [`FINALIZE_TIMEOUT`]. On timeout/transport error returns `Err` so the caller
     /// falls back to REST-on-WAV.
     pub(crate) async fn finalize(&self) -> Result<String, SttError> {
-        self.tx
-            .send(Control::Finalize)
-            .map_err(|_| SttError::Network)?;
+        if self.failed.load(Ordering::Relaxed) {
+            return Err(SttError::Network);
+        }
         let Some(rx) = self.final_rx.lock().await.take() else {
             return Err(SttError::BadResponse);
         };
-        match tokio::time::timeout(FINALIZE_TIMEOUT, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(SttError::Network),
-            Err(_) => Err(SttError::Timeout),
+        let result = tokio::time::timeout(FINALIZE_TIMEOUT, async {
+            self.tx
+                .send(Control::Finalize)
+                .await
+                .map_err(|_| SttError::Network)?;
+            rx.await.map_err(|_| SttError::Network)?
+        })
+        .await;
+        match result {
+            Ok(result) => result,
+            Err(_) => {
+                self.task.abort();
+                Err(SttError::Timeout)
+            }
         }
     }
 
     pub(crate) fn cancel(&self) {
-        let _ = self.tx.send(Control::Cancel);
+        self.task.abort();
     }
 }
 
 impl Drop for SonioxStreamHandle {
     fn drop(&mut self) {
-        let _ = self.tx.send(Control::Cancel);
+        self.task.abort();
     }
 }
 
 /// Spawn the WS task and return the handle immediately. The connect happens inside
-/// the task; chunks produced before it completes buffer in the unbounded channel,
-/// so this never blocks the caller (recorder start).
+/// the task; chunks produced before it completes are bounded, and enqueue never
+/// blocks the caller (recorder start).
 pub(crate) fn open<F>(config: SonioxStreamConfig, on_partial: F) -> SonioxStreamHandle
 where
     F: Fn(SonioxRtPartial) + Send + 'static,
 {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let max_samples = config.sample_rate as usize * config.channels as usize * AUDIO_BUFFER_SECONDS;
+    let queued_samples = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel(AUDIO_QUEUE_CAPACITY);
     let (final_tx, final_rx) = oneshot::channel();
-    tauri::async_runtime::spawn(run_task(config, rx, final_tx, on_partial));
+    let task = tauri::async_runtime::spawn(run_task(
+        config,
+        rx,
+        final_tx,
+        on_partial,
+        queued_samples.clone(),
+    ));
     SonioxStreamHandle {
         tx,
+        queued_samples,
+        max_samples,
+        failed: AtomicBool::new(false),
+        task,
         final_rx: Mutex::new(Some(final_rx)),
     }
 }
 
-/// Build the first-frame JSON config. The API key lives in the body per the Soniox
-/// RT protocol; this string is NEVER logged.
+/// Authenticate on connect, not in the deprecated start-message `api_key` field.
+/// Never log the request or key; mark the header sensitive for debug formatting.
+fn build_request(
+    api_key: &str,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, SttError> {
+    let mut request = RT_ENDPOINT
+        .into_client_request()
+        .map_err(|_| SttError::Network)?;
+    let mut auth =
+        HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|_| SttError::Auth)?;
+    auth.set_sensitive(true);
+    request.headers_mut().insert(AUTHORIZATION, auth);
+    Ok(request)
+}
+
+/// Build the first-frame JSON config. Authentication belongs to the upgrade.
 fn build_config_frame(config: &SonioxStreamConfig) -> String {
     let mut payload = serde_json::json!({
-        "api_key": config.api_key,
         "model": RT_MODEL,
         "audio_format": "pcm_s16le",
         "sample_rate": config.sample_rate,
@@ -144,15 +210,38 @@ fn finish(
 
 async fn run_task<F>(
     config: SonioxStreamConfig,
-    mut control_rx: mpsc::UnboundedReceiver<Control>,
+    control_rx: mpsc::Receiver<Control>,
     final_tx: oneshot::Sender<Result<String, SttError>>,
     on_partial: F,
+    queued_samples: Arc<AtomicUsize>,
 ) where
     F: Fn(SonioxRtPartial) + Send + 'static,
 {
     let mut final_slot = Some(final_tx);
 
-    let stream = match tokio_tungstenite::connect_async(RT_ENDPOINT).await {
+    let request = match build_request(&config.api_key) {
+        Ok(request) => request,
+        Err(error) => {
+            finish(&mut final_slot, Err(error));
+            return;
+        }
+    };
+    let connector = match crate::tls::websocket_connector() {
+        Ok(connector) => connector,
+        Err(_) => {
+            log::warn!("provider=Soniox status=unknown code=tls_configuration");
+            finish(&mut final_slot, Err(SttError::Network));
+            return;
+        }
+    };
+    let mut stream = match tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        None,
+        false,
+        Some(connector),
+    )
+    .await
+    {
         Ok((stream, _response)) => stream,
         Err(_error) => {
             log::warn!("provider=Soniox status=unknown code=network");
@@ -160,10 +249,8 @@ async fn run_task<F>(
             return;
         }
     };
-    let (mut write, mut read) = stream.split();
-
-    // Config frame (api_key in body — never logged).
-    if write
+    // Config frame contains no credential.
+    if stream
         .send(Message::text(build_config_frame(&config)))
         .await
         .is_err()
@@ -172,53 +259,51 @@ async fn run_task<F>(
         return;
     }
 
+    run_connected(stream, control_rx, final_slot, on_partial, queued_samples).await;
+}
+
+pub(super) async fn run_connected<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: tokio_tungstenite::WebSocketStream<S>,
+    control_rx: mpsc::Receiver<Control>,
+    mut final_slot: Option<oneshot::Sender<Result<String, SttError>>>,
+    on_partial: impl Fn(SonioxRtPartial),
+    queued_samples: Arc<AtomicUsize>,
+) {
+    let (write, mut read) = stream.split();
     let mut folder = SonioxRtFolder::new();
     let mut finalizing = false;
-    let mut keepalive = tokio::time::interval(KEEPALIVE_EVERY);
-    keepalive.tick().await; // drop the immediate first tick
-
+    let sender = send_audio(
+        write,
+        control_rx,
+        &queued_samples,
+        KEEPALIVE_EVERY,
+        r#"{"type":"keepalive"}"#,
+        "",
+    );
+    tokio::pin!(sender);
     loop {
         tokio::select! {
-            control = control_rx.recv() => match control {
-                Some(Control::Chunk(samples)) => {
-                    if write
-                        .send(Message::binary(crate::cloud_stt::common::samples_to_le_bytes(&samples)))
-                        .await
-                        .is_err()
-                    {
-                        finish(&mut final_slot, Err(SttError::Network));
-                        return;
-                    }
-                }
-                Some(Control::Finalize) => {
-                    finalizing = true;
-                    // Soniox ends the stream on an EMPTY TEXT message (an empty
-                    // binary frame is ignored); it then flushes pending finals and
-                    // sends `finished:true`.
-                    let _ = write.send(Message::text("")).await;
-                }
-                Some(Control::Cancel) | None => {
-                    // Cancelled: the result must never read as a completed transcript
-                    // (authority would paste a truncated prefix), so resolve Err even
-                    // though no caller normally awaits it after cancel.
-                    let _ = write.send(Message::Close(None)).await;
-                    finish(&mut final_slot, Err(SttError::Network));
-                    return;
-                }
-            },
+            biased;
             incoming = read.next() => match incoming {
                 Some(Ok(Message::Text(text))) => {
-                    let response: SonioxRtResponse =
-                        serde_json::from_str(text.as_str()).unwrap_or_default();
+                    let Ok(response) = serde_json::from_str::<SonioxRtResponse>(text.as_str()) else {
+                        finish(&mut final_slot, Err(SttError::BadResponse));
+                        return;
+                    };
                     if let Some(code) = response.error_code {
                         log::warn!("Soniox RT in-band error {code}");
                         finish(&mut final_slot, Err(rt_error_to_stt(code)));
+                        return;
+                    }
+                    if response.finished && !finalizing {
+                        finish(&mut final_slot, Err(SttError::Network));
                         return;
                     }
                     if !response.tokens.is_empty() {
                         on_partial(folder.ingest(&response));
                     }
                     if response.finished {
+                        log::debug!("provider=Soniox transport=ws model={RT_MODEL} finished=true");
                         finish(&mut final_slot, Ok(folder.committed().to_string()));
                         return;
                     }
@@ -242,8 +327,12 @@ async fn run_task<F>(
                     return;
                 }
             },
-            _ = keepalive.tick(), if !finalizing => {
-                let _ = write.send(Message::text("{\"type\":\"keepalive\"}")).await;
+            sent = &mut sender, if !finalizing => {
+                if let Err(error) = sent {
+                    finish(&mut final_slot, Err(error));
+                    return;
+                }
+                finalizing = true;
             }
         }
     }
@@ -254,7 +343,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_frame_includes_required_fields_and_hides_nothing_extra() {
+    fn config_frame_includes_v6_fields_without_api_key() {
         let config = SonioxStreamConfig {
             api_key: "secret-key".to_string(),
             sample_rate: 16_000,
@@ -264,15 +353,35 @@ mod tests {
         };
         let frame = build_config_frame(&config);
         let parsed: serde_json::Value = serde_json::from_str(&frame).unwrap();
-        assert_eq!(parsed["model"], "stt-rt-v5");
+        assert_eq!(parsed["model"], "stt-rt-v6");
         assert_eq!(parsed["audio_format"], "pcm_s16le");
         assert_eq!(parsed["sample_rate"], 16_000);
         assert_eq!(parsed["num_channels"], 1);
-        assert_eq!(parsed["api_key"], "secret-key");
+        assert!(parsed.get("api_key").is_none());
+        assert!(!frame.contains("secret-key"));
         assert_eq!(parsed["enable_endpoint_detection"], true);
         assert_eq!(parsed["language_hints"][0], "en");
         // No context key when none supplied.
         assert!(parsed.get("context").is_none());
+    }
+
+    #[test]
+    fn upgrade_request_carries_sensitive_bearer_auth() {
+        let request = build_request("secret-key").unwrap();
+        assert_eq!(request.uri().to_string(), RT_ENDPOINT);
+        let auth = &request.headers()[AUTHORIZATION];
+        assert_eq!(auth.to_str().unwrap(), "Bearer secret-key");
+        assert!(auth.is_sensitive());
+        assert!(!format!("{request:?}").contains("secret-key"));
+        assert!(request.headers().contains_key("sec-websocket-key"));
+        assert!(!request.headers().contains_key("sec-websocket-protocol"));
+    }
+
+    #[test]
+    fn invalid_auth_header_is_rejected_without_exposing_the_key() {
+        let error = build_request("secret\r\ninjected").unwrap_err();
+        assert!(matches!(error, SttError::Auth));
+        assert!(!format!("{error:?}").contains("secret"));
     }
 
     #[test]

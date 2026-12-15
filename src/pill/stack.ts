@@ -20,10 +20,16 @@ export class FeedbackStack {
   push(card: FeedbackCard, now: number) {
     this.advance(now);
     const existing = this.items.find(i => i.key === card.key);
-    if (existing) { Object.assign(existing,card); existing.count++; existing.left=Math.max(existing.left,card.duration ?? 0); this.items=this.items.filter(i=>i!==existing).concat(existing); }
+    if (existing) { Object.assign(existing,card,{micStatus:card.micStatus}); if(!card.key.startsWith('recovery:'))existing.count++; existing.left=Math.max(existing.left,card.duration ?? 0); this.items=this.items.filter(i=>i!==existing).concat(existing); }
     else this.items.push({...card,serial:++this.serial,count:1,left:card.duration ?? 0});
   }
   remove(key: string) { this.items=this.items.filter(i=>i.key!==key); }
+  dropLive(generation?: number) { this.items = this.items.filter(i => i.liveGeneration === undefined || generation !== undefined && i.liveGeneration !== generation); }
+  /** Only obsolete mic status, never retained audio/retry leases or unrelated blockers. */
+  resolveMicStatus(stage: 'new_take' | 'recording', generation?: number, pending: (key: string) => boolean = () => false) {
+    this.items = this.items.filter(i => !i.micStatus || pending(i.key) || i.micStatus.resolves !== stage || generation !== undefined && (stage === 'new_take' ? i.micStatus.generation >= generation : i.micStatus.generation > generation));
+  }
+  get displayed() { return this.items.filter(i => !this.tucked || i.liveGeneration !== undefined || i.stays); }
   get visible() { return this.items.slice(-3).reverse(); }
   get more() { return Math.max(0,this.items.length-3); }
   get nextDelay() {

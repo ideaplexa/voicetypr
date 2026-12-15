@@ -1,0 +1,490 @@
+use super::{
+    expected_shapes, f32_values, hex, sha256::Digest, storage_shape, validate_source_metadata,
+    Error, Metadata, Reader, Tensor, TensorData, Weights,
+};
+use crate::kernels::matmul::{affine::AffineWeights, F32Weights, Q8Rows, Q8Weights};
+use std::{collections::BTreeMap, sync::Arc};
+
+pub const COMPACT_W7_BYTES: usize = 683_503_278;
+pub const COMPACT_W7_SHA: &str = "b40944502cb3c16589681aa0743f73cce8195da042cf60de7c560aaf9fcf4148";
+pub const COMPACT_W7_TABLE_SHA: &str =
+    "f65106c5afab4e94c233a93280256565b5d218a5d54b1efdb08eca4ed5a4d06e";
+const TABLE_PACKED_BYTES: usize = 508_594_394;
+const METADATA_BYTES: usize = 670_654;
+const RETAINED_BYTES: usize = 174_238_062;
+const TYPES: [(&str, usize); 7] = [
+    ("converter.sha256", 64),
+    ("model_config.yaml", 161386),
+    ("precision.txt", 41),
+    ("source.txt", 282),
+    ("tokenizer.model", 360916),
+    ("tokenizer.vocab", 101024),
+    ("vocab.txt", 46772),
+];
+
+fn sections<'a>(
+    data: &'a [u8],
+    expected_sizes: [usize; 3],
+    table_sha: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<[&'a [u8]; 3], Error> {
+    let mut r = Reader::new(data);
+    if r.take(8)? != b"VCW7PK01" || r.u32()? != 1 || r.u32()? != 0 {
+        return Err(Error::Header);
+    }
+    let sizes = [r.usize64()?, r.usize64()?, r.usize64()?];
+    if sizes != expected_sizes {
+        return Err(Error::Bounds);
+    }
+    let hashes = [r.take(32)?, r.take(32)?, r.take(32)?];
+    if hex(r.take(32)?) != table_sha {
+        return Err(Error::Hash);
+    }
+    let parts = [r.take(sizes[0])?, r.take(sizes[1])?, r.take(sizes[2])?];
+    if !r.done() {
+        return Err(Error::Hash);
+    }
+    for (part, hash) in parts.iter().zip(hashes) {
+        if digest_cancelable(part, cancelled)? != hash {
+            return Err(Error::Hash);
+        }
+    }
+    Ok(parts)
+}
+
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+    if cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn digest_cancelable(bytes: &[u8], cancelled: &dyn Fn() -> bool) -> Result<[u8; 32], Error> {
+    let mut hash = Digest::new();
+    for chunk in bytes.chunks(1024 * 1024) {
+        check_cancelled(cancelled)?;
+        hash.update(chunk);
+    }
+    check_cancelled(cancelled)?;
+    Ok(hash.finish())
+}
+
+fn load_metadata(bytes: &[u8]) -> Result<Metadata, Error> {
+    let mut r = Reader::new(bytes);
+    if r.u32()? as usize != TYPES.len() {
+        return Err(Error::Metadata);
+    }
+    let mut result = BTreeMap::new();
+    for (name, size) in TYPES {
+        if r.u16()? as usize != name.len()
+            || r.usize64()? != size
+            || r.take(name.len())? != name.as_bytes()
+        {
+            return Err(Error::Metadata);
+        }
+        result.insert(name.to_owned(), r.take(size)?.to_vec());
+    }
+    if !r.done() {
+        return Err(Error::Metadata);
+    }
+    validate_source_metadata(&result)?;
+    Ok(result)
+}
+
+fn unpack_codes(bytes: &[u8], count: usize) -> Result<Vec<u8>, Error> {
+    if !count.is_multiple_of(8) || bytes.len() != (count / 8) * 7 {
+        return Err(Error::Bounds);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| Error::Allocation)?;
+    for chunk in bytes.chunks_exact(7) {
+        let word = u64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], 0,
+        ]);
+        out.extend((0..8).map(|i| ((word >> (7 * i)) & 127) as u8));
+    }
+    Ok(out)
+}
+
+fn w7_scope(name: &str) -> bool {
+    name.strip_prefix("encoder.layers.")
+        .is_some_and(|s| !s.starts_with("17."))
+        && (name.contains(".feed_forward")
+            || name.contains(".self_attn.linear_")
+            || name.contains(".conv.pointwise_conv"))
+}
+
+fn load_w7(
+    bytes: &[u8],
+    expected: &mut BTreeMap<String, Vec<usize>>,
+    tensors: &mut BTreeMap<String, Tensor>,
+    table_sha: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Error> {
+    let mut r = Reader::new(bytes);
+    let count = parse_w7_header(&mut r)?;
+    if count as usize != expected.keys().filter(|name| w7_scope(name)).count() {
+        return Err(Error::Header);
+    }
+    let mut canonical = Digest::new();
+    canonical.update(b"VCAFF007");
+    canonical.update(&count.to_le_bytes());
+    for _ in 0..count {
+        check_cancelled(cancelled)?;
+        let (key, packed) = parse_w7_tensor(&mut r, &mut canonical)?;
+        let full = format!("{key}.weight");
+        if !w7_scope(&full) {
+            return Err(Error::Tensor);
+        }
+        let shape = expected.remove(&full).ok_or(Error::Tensor)?;
+        if shape.first() != Some(&packed.rows())
+            || shape[1..].iter().product::<usize>() != packed.cols()
+        {
+            return Err(Error::Shape);
+        }
+        tensors.insert(
+            full.clone(),
+            Tensor {
+                shape: storage_shape(&full, &shape),
+                data: TensorData::PackedAffine(packed),
+            },
+        );
+    }
+    if !r.done() || hex(&canonical.finish()) != table_sha {
+        return Err(Error::Hash);
+    }
+    Ok(())
+}
+
+fn parse_w7_header(r: &mut Reader<'_>) -> Result<u32, Error> {
+    if r.take(8)? != b"VCPAK007" {
+        return Err(Error::Header);
+    }
+    r.u32()
+}
+
+fn parse_w7_tensor<'a>(
+    r: &mut Reader<'a>,
+    canonical: &mut Digest,
+) -> Result<(&'a str, AffineWeights), Error> {
+    let start = r.cursor;
+    let name_len = r.u32()? as usize;
+    let n = r.u32()? as usize;
+    let k = r.u32()? as usize;
+    if !(1..=128).contains(&name_len) || !(1..=8198).contains(&n) || !(1..=4096).contains(&k) {
+        return Err(Error::Shape);
+    }
+    let name = std::str::from_utf8(r.take(name_len)?).map_err(|_| Error::Metadata)?;
+    canonical.update(&r.data[start..r.cursor]);
+    let values = unpack_codes(r.take(n * k / 8 * 7)?, n * k)?;
+    let zero_points = r.take(n)?;
+    let scales = r.take(n * 4)?;
+    canonical.update(&values);
+    canonical.update(zero_points);
+    canonical.update(scales);
+    let packed = AffineWeights::pack_range(&values, &f32_values(scales)?, zero_points, k, 64, true)
+        .map_err(|_| Error::Tensor)?;
+    Ok((name, packed))
+}
+
+fn load_retained(
+    bytes: &[u8],
+    expected: &mut BTreeMap<String, Vec<usize>>,
+    tensors: &mut BTreeMap<String, Tensor>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Error> {
+    let mut r = Reader::new(bytes);
+    if r.u32()? as usize != expected.len() {
+        return Err(Error::Tensor);
+    }
+    for (name, shape) in std::mem::take(expected) {
+        check_cancelled(cancelled)?;
+        let shape = storage_shape(&name, &shape);
+        let n = r.u16()? as usize;
+        let kind = r.take(1)?[0];
+        let rank = r.take(1)?[0] as usize;
+        let len = r.usize64()?;
+        if n != name.len() || rank != shape.len() {
+            return Err(Error::Shape);
+        }
+        for &d in &shape {
+            if r.usize64()? != d {
+                return Err(Error::Shape);
+            }
+        }
+        if r.take(n)? != name.as_bytes() {
+            return Err(Error::Tensor);
+        }
+        let payload = r.take(len)?;
+        let count = shape.iter().product::<usize>();
+        let data = match kind {
+            0 if rank != 0
+                && !(name.starts_with("joint.") && name.ends_with(".weight"))
+                && len == count * 4 =>
+            {
+                TensorData::F32(Arc::new(
+                    F32Weights::new(f32_values(payload)?).map_err(|_| Error::NonFinite)?,
+                ))
+            }
+            1 if rank == 2
+                && name.starts_with("joint.")
+                && name.ends_with(".weight")
+                && len == count + 4 * shape[0] =>
+            {
+                let values = &payload[..count];
+                let scales = f32_values(&payload[count..])?;
+                if values.contains(&128) || scales.iter().any(|&v| v <= 0.) {
+                    return Err(Error::Tensor);
+                }
+                let mut signed = Vec::new();
+                signed
+                    .try_reserve_exact(count)
+                    .map_err(|_| Error::Allocation)?;
+                signed.extend(values.iter().map(|&v| v as i8));
+                TensorData::RowQ8(Arc::new(
+                    Q8Weights::new(Q8Rows {
+                        rows: shape[0],
+                        cols: shape[1],
+                        values: signed,
+                        scales,
+                    })
+                    .map_err(|_| Error::Tensor)?,
+                ))
+            }
+            2 if rank == 0 && len == 8 => {
+                let value = i64::from_le_bytes(payload.try_into().map_err(|_| Error::Bounds)?);
+                if value < 0 {
+                    return Err(Error::Tensor);
+                }
+                TensorData::I64
+            }
+            _ => return Err(Error::Tensor),
+        };
+        tensors.insert(name, Tensor { shape, data });
+    }
+    if !r.done() {
+        return Err(Error::Bounds);
+    }
+    Ok(())
+}
+
+impl Weights {
+    pub(crate) fn load_compact_w7(
+        bytes: &[u8],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, Error> {
+        if bytes.len() != COMPACT_W7_BYTES
+            || hex(&digest_cancelable(bytes, cancelled)?) != COMPACT_W7_SHA
+        {
+            return Err(Error::Hash);
+        }
+        let [metadata, retained, w7] = sections(
+            bytes,
+            [METADATA_BYTES, RETAINED_BYTES, TABLE_PACKED_BYTES],
+            COMPACT_W7_TABLE_SHA,
+            cancelled,
+        )?;
+        let metadata = load_metadata(metadata)?;
+        let mut expected = expected_shapes();
+        let mut tensors = BTreeMap::new();
+        load_w7(
+            w7,
+            &mut expected,
+            &mut tensors,
+            COMPACT_W7_TABLE_SHA,
+            cancelled,
+        )?;
+        load_retained(retained, &mut expected, &mut tensors, cancelled)?;
+        let model = Self { metadata, tensors };
+        model.validate_parakeet()?;
+        Ok(model)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::digest;
+    use super::*;
+
+    #[test]
+    fn compact_hash_cancelled_before_processing_next_chunk() {
+        use std::cell::Cell;
+
+        let calls = Cell::new(0);
+        let cancelled = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        };
+        let bytes = vec![0x67; 1024 * 1024 + 19];
+        assert_eq!(digest_cancelable(&bytes, &cancelled), Err(Error::Cancelled));
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            digest_cancelable(&bytes, &|| false).unwrap(),
+            digest(&bytes)
+        );
+    }
+
+    #[test]
+    fn compact_w7_bit_packing_preserves_every_code() {
+        let codes: Vec<u8> = (0..128).collect();
+        let packed: Vec<u8> = codes
+            .chunks_exact(8)
+            .flat_map(|x| {
+                let value = x
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |acc, (i, &v)| acc | (u64::from(v) << (7 * i)));
+                value.to_le_bytes()[..7].to_vec()
+            })
+            .collect();
+        assert_eq!(unpack_codes(&packed, 128).unwrap(), codes);
+        assert!(unpack_codes(&packed, 127).is_err());
+        assert!(unpack_codes(&packed[..packed.len() - 1], 128).is_err());
+    }
+
+    #[test]
+    fn compact_w7_bad_header_and_truncated_sections_fail_closed() {
+        let sizes = [METADATA_BYTES, RETAINED_BYTES, TABLE_PACKED_BYTES];
+        assert!(sections(&[], sizes, COMPACT_W7_TABLE_SHA, &|| false).is_err());
+        let mut data = b"VCW7PK01".to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        for n in [METADATA_BYTES, 0, TABLE_PACKED_BYTES] {
+            data.extend_from_slice(&(n as u64).to_le_bytes());
+        }
+        assert!(sections(&data, sizes, COMPACT_W7_TABLE_SHA, &|| false).is_err());
+    }
+
+    #[test]
+    fn own_v3_compact_bundle_matches_bench_bits() {
+        use crate::kernels::matmul::{self, affine};
+
+        const NAME: &str = "encoder.layers.0.self_attn.linear_q";
+        const K: usize = 8;
+        const N: usize = 16;
+        let manifest = expected_shapes();
+        assert_eq!(manifest.len(), 725);
+        assert_eq!(manifest.keys().filter(|name| w7_scope(name)).count(), 253);
+
+        let mut header = Vec::new();
+        for field in [NAME.len(), N, K] {
+            header.extend_from_slice(&(field as u32).to_le_bytes());
+        }
+        header.extend_from_slice(NAME.as_bytes());
+        let bench_codes: Vec<u8> = (0..128).collect();
+        let bench_zero_points: Vec<u8> = (56..72).collect();
+        let bench_scales: Vec<f32> = (1..=16).map(|n| n as f32 / 64.0).collect();
+        let scale_bytes: Vec<_> = bench_scales.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let mut bench = [b"VCAFF007".as_slice(), &1u32.to_le_bytes(), &header].concat();
+        bench.extend_from_slice(&bench_codes);
+        bench.extend_from_slice(&bench_zero_points);
+        bench.extend_from_slice(&scale_bytes);
+        let table_sha = hex(&digest(&bench));
+
+        let mut table = [b"VCPAK007".as_slice(), &1u32.to_le_bytes(), &header].concat();
+        for codes in bench_codes.chunks_exact(8) {
+            let packed = codes
+                .iter()
+                .rev()
+                .fold(0u64, |word, &code| (word << 7) | u64::from(code));
+            table.extend_from_slice(&packed.to_le_bytes()[..7]);
+        }
+        table.extend_from_slice(&bench_zero_points);
+        table.extend_from_slice(&scale_bytes);
+
+        let retained_name = "joint.pred.weight";
+        let mut retained = 1u32.to_le_bytes().to_vec();
+        retained.extend_from_slice(&(retained_name.len() as u16).to_le_bytes());
+        retained.extend_from_slice(&[1, 2]);
+        for n in [12u64, 1, 8] {
+            retained.extend_from_slice(&n.to_le_bytes());
+        }
+        retained.extend_from_slice(retained_name.as_bytes());
+        let joint: [i8; 8] = [-90, 45, 59, -14, 127, 0, -127, 26];
+        retained.extend(joint.map(|x| x as u8));
+        retained.extend_from_slice(&0.125f32.to_le_bytes());
+
+        let parts = [b"fixture metadata".as_slice(), &retained, &table];
+        let sizes = parts.map(<[u8]>::len);
+        let mut data = b"VCW7PK01".to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        for n in sizes {
+            data.extend_from_slice(&(n as u64).to_le_bytes());
+        }
+        for bytes in parts {
+            data.extend_from_slice(&digest(bytes));
+        }
+        data.extend_from_slice(&digest(&bench));
+        data.extend(parts.into_iter().flatten());
+
+        let [metadata, retained, w7] = sections(&data, sizes, &table_sha, &|| false).unwrap();
+        assert_eq!(metadata, b"fixture metadata");
+        let affine_name = format!("{NAME}.weight");
+        let mut expected = BTreeMap::from([
+            (affine_name.clone(), vec![N, K]),
+            (retained_name.to_owned(), vec![1, K]),
+        ]);
+        let mut loaded = BTreeMap::new();
+        load_w7(w7, &mut expected, &mut loaded, &table_sha, &|| false).unwrap();
+        load_retained(retained, &mut expected, &mut loaded, &|| false).unwrap();
+        let TensorData::PackedAffine(actual) = &loaded[&affine_name].data else {
+            panic!("expected W7")
+        };
+        let TensorData::RowQ8(actual_joint) = &loaded[retained_name].data else {
+            panic!("expected RowQ8")
+        };
+        let bench_weights = affine::AffineWeights::pack_range(
+            &bench_codes,
+            &bench_scales,
+            &bench_zero_points,
+            K,
+            64,
+            true,
+        )
+        .unwrap();
+        let bench_joint = Q8Weights::new(Q8Rows {
+            rows: 1,
+            cols: K,
+            scales: vec![0.125],
+            values: joint.to_vec(),
+        })
+        .unwrap();
+        let x = [-2.0, -1.0, -0.75, 0.0, 0.25, 0.5, 1.25, 2.0];
+        let run = |weights| {
+            let a = affine::AffineActivations::quantize_range(
+                &x,
+                1,
+                K,
+                false,
+                matmul::Backend::Avx2,
+                255,
+                true,
+            )
+            .unwrap();
+            let mut out = [0.0; N];
+            affine::linear_affine_widened(&a, weights, 0..1, None, &mut out, matmul::Backend::Avx2)
+                .unwrap();
+            out.map(f32::to_bits)
+        };
+        if matmul::Backend::Avx2.is_supported() {
+            assert_eq!(run(actual), run(&bench_weights));
+        }
+        let q = matmul::quantize_rows(&x, 1, K).unwrap();
+        let run_joint = |weights| {
+            let mut out = [0.0];
+            matmul::linear_q8_weights(&q, weights, None, &mut out, matmul::Backend::Scalar)
+                .unwrap();
+            out[0].to_bits()
+        };
+        assert_eq!(run_joint(actual_joint), run_joint(&bench_joint));
+
+        *data.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            sections(&data, sizes, &table_sha, &|| false),
+            Err(Error::Hash)
+        ));
+    }
+}

@@ -9,6 +9,8 @@ param(
     [switch]$SkipPublish
 )
 
+$ErrorActionPreference = 'Stop'
+
 $GitHubRepository = "ideaplexa/voicetypr"
 
 function Write-Success($Message) { Write-Host "[OK] $Message" -ForegroundColor Green }
@@ -30,26 +32,60 @@ function Require-File($Path) {
     }
 }
 
-function Require-TrustedInstallerSignature($Path, $Name, [string[]]$AllowedPublisherFragments) {
-    Require-File $Path
+# cmake-rs drops every /O flag from CMAKE_<LANG>_FLAGS_RELEASE under the Visual Studio
+# generator, which left whisper.cpp at /Od without NDEBUG (MOI-1322). whisper-rs-sys
+# forwards CMAKE_* from the environment, but does not rerun its build script when they
+# change, so its old builds are removed before building.
+function Set-WhisperReleaseFlags {
+    $env:CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+    $env:CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+}
 
-    $signature = Get-AuthenticodeSignature -FilePath $Path
-    if ($signature.Status -ne "Valid" -or -not $signature.SignerCertificate) {
-        Write-Error "$Name installer is not Authenticode signed by a trusted publisher (status: $($signature.Status))."
-        exit 1
-    }
-
-    $subject = $signature.SignerCertificate.Subject
-    foreach ($publisher in $AllowedPublisherFragments) {
-        if ($subject -like "*$publisher*") {
-            Write-Success "$Name installer signature verified: $subject"
-            return
+function Remove-StaleWhisperBuilds([string[]]$ProfileDirs) {
+    foreach ($profileDir in $ProfileDirs) {
+        foreach ($sub in "build", ".fingerprint") {
+            Get-ChildItem (Join-Path $profileDir $sub) -Directory -Filter "whisper-rs-sys-*" -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force
         }
     }
-
-    Write-Error "$Name installer signer is not an allowed publisher: $subject"
-    exit 1
 }
+
+function Assert-WhisperReleaseFlags([string[]]$BuildDirs) {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    $bash = @(
+        (Join-Path $env:ProgramFiles "Git\bin\bash.exe"),
+        $(if ($git) { Join-Path (Split-Path (Split-Path $git.Source)) "bin\bash.exe" })
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $bash) { throw "Git for Windows bash.exe not found; it runs scripts/check-whisper-release-flags.sh" }
+    $dirs = @($BuildDirs | ForEach-Object {
+        if (-not (Test-Path $_)) { throw "Build directory not found: $_" }
+        (Resolve-Path $_).Path.Replace('\', '/')
+    })
+    $check = (Join-Path $PSScriptRoot "check-whisper-release-flags.sh").Replace('\', '/')
+    & $bash $check @dirs
+    if ($LASTEXITCODE -ne 0) { throw "whisper.cpp was not built with /O2 and NDEBUG" }
+}
+
+function Assert-ReleaseArtifacts($Installer, $MainExe, $MapPath) {
+    Assert-WhisperReleaseFlags $WhisperBuildDirs
+    Require-File $Installer
+    Require-File $MainExe
+    Require-File $MapPath
+    & pwsh -NoProfile -File .\src-tauri\windows\assert-no-vulkan-import.ps1 -ExePath $MainExe
+    if ($LASTEXITCODE -ne 0) { throw "Vulkan import check failed: $LASTEXITCODE" }
+    & pwsh -NoProfile -File .\scripts\check-windows-install.ps1 -Installer $Installer -ExpectedExe $MainExe
+    if ($LASTEXITCODE -ne 0) { throw "Installer check failed: $LASTEXITCODE" }
+    & pwsh -NoProfile -File .\src-tauri\windows\assert-no-onnxruntime-import.ps1 -ExePath $MainExe -MapPath $MapPath
+    if ($LASTEXITCODE -ne 0) { throw "ONNX Runtime check failed: $LASTEXITCODE" }
+    $env:VOICETYPR_EXECUTABLE = (Resolve-Path -LiteralPath $MainExe).Path
+    $env:SDE_URL = 'https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-win.tar.xz'
+    $env:SDE_SHA256 = '74e626ede09b0baa5011fc9e51b58627ea92c3fc0bae5fd7db34b490f335f651'
+    $env:JFK_URL = 'https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav'
+    $env:JFK_SHA256 = '59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e'
+    & pwsh -NoProfile -File .\scripts\check-ivy-bridge.ps1
+    if ($LASTEXITCODE -ne 0) { throw "Ivy Bridge check failed: $LASTEXITCODE" }
+}
+
 
 if ($Help) {
     Write-Host @"
@@ -58,7 +94,7 @@ Windows x86_64 Release Script
 Builds one Windows x64 NSIS installer:
 - voicetypr.exe is CPU-safe and must not import vulkan-1.dll
 - optional Vulkan acceleration ships as an x86_64 sidecar process
-- VC++ Runtime and Vulkan Runtime installers are bundled as resources
+- the Visual C++ runtime DLLs (CRT + OpenMP) are bundled and installed app-local; the Vulkan loader comes from the GPU driver
 - updater/latest.json points to this single installer
 
 This script and src-tauri/tauri.windows.conf.json are for x86_64 Windows only.
@@ -95,11 +131,29 @@ if (-not (Test-Path $OutputDir)) {
 
 Require-Command cargo
 Require-Command pnpm
+Require-Command pwsh
+Require-Command 7z
 Require-File "package.json"
 
 if (-not $SkipPublish) {
     Require-Command gh
 }
+$AppTargetDir = $env:CARGO_TARGET_DIR
+if ([string]::IsNullOrWhiteSpace($AppTargetDir)) {
+    $AppTargetDir = "src-tauri\target"
+}
+$MainExe = Join-Path $AppTargetDir "$WindowsTarget\release\voicetypr.exe"
+$MapPath = Join-Path ([IO.Path]::GetFullPath($AppTargetDir)) "voicetypr.map"
+$InstallerDir = Join-Path $AppTargetDir "$WindowsTarget\release\bundle\nsis"
+$SidecarTargetDir = $env:CARGO_TARGET_DIR
+if ([string]::IsNullOrWhiteSpace($SidecarTargetDir)) {
+    $SidecarTargetDir = "sidecar\whisper-vulkan\target"
+}
+$WhisperBuildDirs = @(
+    (Join-Path $AppTargetDir "$WindowsTarget\release\build"),
+    (Join-Path $SidecarTargetDir "$WindowsTarget\release\build")
+)
+
 
 if (-not $SkipBuild) {
     if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [System.Runtime.InteropServices.Architecture]::X64) {
@@ -113,48 +167,43 @@ if (-not $SkipBuild) {
 
     Write-Step "Building x86_64 CPU-safe app with bundled Vulkan sidecar"
 
-    $AppTargetDir = $env:CARGO_TARGET_DIR
-    if ([string]::IsNullOrWhiteSpace($AppTargetDir)) {
-        $AppTargetDir = "src-tauri\target"
-    }
-
     if ([string]::IsNullOrEmpty($env:VULKAN_SDK) -or -not (Test-Path $env:VULKAN_SDK)) {
         Write-Error "VULKAN_SDK not set. Install Vulkan SDK to build the optional GPU sidecar."
         Write-Info "Download from: https://vulkan.lunarg.com/sdk/home"
         exit 1
     }
+    $env:GGML_NATIVE = "OFF"
+    $env:GGML_AVX = "ON"
+    $env:GGML_AVX2 = "ON"
+    $env:GGML_BMI2 = "OFF"
+    $env:GGML_AVX_VNNI = "OFF"
+    $env:GGML_FMA = "ON"
+    $env:GGML_F16C = "ON"
+    $env:GGML_AVX512 = "OFF"
+    $env:GGML_AVX512_VBMI = "OFF"
+    $env:GGML_AVX512_VNNI = "OFF"
+    $env:GGML_AVX512_BF16 = "OFF"
+    Set-WhisperReleaseFlags
 
     cargo clean --manifest-path src-tauri\Cargo.toml
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Remove-StaleWhisperBuilds @(
+        (Join-Path $AppTargetDir "release"), (Join-Path $AppTargetDir "$WindowsTarget\release"),
+        (Join-Path $SidecarTargetDir "release"), (Join-Path $SidecarTargetDir "$WindowsTarget\release")
+    )
 
-    $runtimeDir = "src-tauri\windows\resources"
-    New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
-
-    Write-Info "Downloading Visual C++ Runtime installer..."
-    Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "$runtimeDir\vc_redist.x64.exe"
-
-    Write-Info "Downloading Vulkan Runtime installer..."
-    $vulkanVersion = $env:VULKAN_RUNTIME_VERSION
-    if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-        $vulkanVersion = $env:VULKAN_VERSION
-    }
-    if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-        $vulkanVersion = Split-Path -Leaf $env:VULKAN_SDK
-    }
-    if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-        Write-Error "Cannot determine Vulkan version. Set VULKAN_RUNTIME_VERSION, VULKAN_VERSION, or VULKAN_SDK."
+    # App-local Visual C++ runtime: CRT + OpenMP DLLs from the Visual Studio redist
+    # folder, bundled into the installer and copied beside voicetypr.exe by the
+    # NSIS hook. No vc_redist / Vulkan runtime installers are downloaded or run.
+    $runtimeDir = "src-tauri\windows\resources\vcredist"
+    Write-Info "Staging Visual C++ runtime DLLs..."
+    try {
+        & (Join-Path $PSScriptRoot "stage-windows-vc-runtime.ps1") -OutDir $runtimeDir
+    } catch {
+        Write-Error "Staging the Visual C++ runtime failed: $($_.Exception.Message)"
         exit 1
     }
-    $vulkanRuntimeUrl = "https://sdk.lunarg.com/sdk/download/$vulkanVersion/windows/VulkanRT-$vulkanVersion-Installer.exe"
-    Invoke-WebRequest -Uri $vulkanRuntimeUrl -OutFile "$runtimeDir\VulkanRT-Installer.exe"
-
-    Require-TrustedInstallerSignature "$runtimeDir\vc_redist.x64.exe" "Visual C++ Runtime" @("Microsoft Corporation")
-    Require-TrustedInstallerSignature "$runtimeDir\VulkanRT-Installer.exe" "Vulkan Runtime" @("LunarG", "The Khronos Group")
     Write-Info "Building Whisper Vulkan sidecar (x86_64 only)..."
-    $SidecarTargetDir = $env:CARGO_TARGET_DIR
-    if ([string]::IsNullOrWhiteSpace($SidecarTargetDir)) {
-        $SidecarTargetDir = "sidecar\whisper-vulkan\target"
-    }
 
     $env:RUSTFLAGS = "-C target-feature=+crt-static"
     cargo build --manifest-path sidecar\whisper-vulkan\Cargo.toml --release --target $WindowsTarget
@@ -173,11 +222,14 @@ if (-not $SkipBuild) {
     New-Item -ItemType Directory -Path "sidecar\whisper-vulkan\dist" -Force | Out-Null
     Copy-Item $SidecarExe $SidecarDist -Force
 
-    Write-Info "Verifying bundled sidecar and runtime installers before packaging..."
-    Require-File "$runtimeDir\vc_redist.x64.exe"
-    Require-File "$runtimeDir\VulkanRT-Installer.exe"
+    Write-Info "Verifying bundled sidecar and Visual C++ runtime before packaging..."
+    Require-File "$runtimeDir\vcomp140.dll"
+    Require-File "$runtimeDir\vcruntime140.dll"
     Require-File $SidecarDist
-    Write-Success "Bundled Vulkan sidecar + VC++/Vulkan runtime installers present"
+    Write-Success "Bundled Vulkan sidecar + app-local Visual C++ runtime present"
+
+    $env:RUSTFLAGS = "$env:RUSTFLAGS -C link-arg=/PDBALTPATH:%_PDB%".Trim()
+    $env:VOICETYPR_MAIN_MAP = $MapPath.Replace('\', '/')
 
     $env:VOICETYPR_REQUIRE_VULKAN_SIDECAR = "1"
 
@@ -188,11 +240,6 @@ if (-not $SkipBuild) {
         exit $LASTEXITCODE
     }
 
-    $MainExe = Join-Path $AppTargetDir "$WindowsTarget\release\voicetypr.exe"
-    powershell -ExecutionPolicy Bypass -File .\src-tauri\windows\assert-no-vulkan-import.ps1 -ExePath $MainExe
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    $InstallerDir = Join-Path $AppTargetDir "$WindowsTarget\release\bundle\nsis"
     $installer = Get-ChildItem "$InstallerDir\*.exe" |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
@@ -200,6 +247,8 @@ if (-not $SkipBuild) {
         Write-Error "No installer found in $InstallerDir\"
         exit 1
     }
+    Assert-ReleaseArtifacts $installer.FullName $MainExe $MapPath
+
 
     $installerPath = "$OutputDir\$InstallerName"
     Copy-Item $installer.FullName $installerPath -Force
@@ -298,6 +347,14 @@ if ($SkipBuild) {
         Write-Error "No signature file found at $OutputDir\$InstallerName.sig"
         exit 1
     }
+    $installer = Get-ChildItem "$InstallerDir\*.exe" |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    Require-File "$OutputDir\$InstallerName"
+    if (-not $installer -or (Get-FileHash $installer.FullName).Hash -ne (Get-FileHash "$OutputDir\$InstallerName").Hash) {
+        throw "Existing release installer does not match the current build output"
+    }
+    Assert-ReleaseArtifacts "$OutputDir\$InstallerName" $MainExe $MapPath
 }
 
 if (-not $SkipPublish) {
@@ -309,9 +366,12 @@ if (-not $SkipPublish) {
     }
 
     gh release upload $ReleaseTag "$OutputDir\$InstallerName" --repo $GitHubRepository --clobber
+    if ($LASTEXITCODE -ne 0) { throw "Installer upload failed: $LASTEXITCODE" }
     gh release upload $ReleaseTag "$OutputDir\$InstallerName.sig" --repo $GitHubRepository --clobber
+    if ($LASTEXITCODE -ne 0) { throw "Signature upload failed: $LASTEXITCODE" }
     if (Test-Path "$OutputDir\latest.json") {
         gh release upload $ReleaseTag "$OutputDir\latest.json" --repo $GitHubRepository --clobber
+        if ($LASTEXITCODE -ne 0) { throw "Manifest upload failed: $LASTEXITCODE" }
     }
     Write-Success "Installer uploaded successfully"
 }

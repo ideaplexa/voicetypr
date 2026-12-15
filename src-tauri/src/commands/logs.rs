@@ -5,6 +5,13 @@ use std::io::Read;
 use std::sync::OnceLock;
 use tauri::Manager;
 
+/// Startup keeps this many daily logs, today's included.
+pub(crate) const LOG_RETENTION_DAYS: u32 = 7;
+
+fn is_expired(file_date: NaiveDate, today: NaiveDate, days_to_keep: u32) -> bool {
+    file_date <= today - chrono::Duration::days(days_to_keep as i64)
+}
+
 #[tauri::command]
 pub async fn clear_old_logs(app: tauri::AppHandle, days_to_keep: u32) -> Result<u32, String> {
     let log_dir = app
@@ -16,7 +23,7 @@ pub async fn clear_old_logs(app: tauri::AppHandle, days_to_keep: u32) -> Result<
         return Ok(0);
     }
 
-    let cutoff_date = Local::now().date_naive() - chrono::Duration::days(days_to_keep as i64);
+    let today = Local::now().date_naive();
     let mut deleted_count = 0;
 
     let entries =
@@ -34,11 +41,10 @@ pub async fn clear_old_logs(app: tauri::AppHandle, days_to_keep: u32) -> Result<
                 .to_string();
 
             if let Some(file_date) = voicetypr_log_date(&file_name) {
-                if file_date < cutoff_date {
+                if is_expired(file_date, today, days_to_keep) {
                     fs::remove_file(&path)
                         .map_err(|e| format!("Failed to delete log file: {}", e))?;
                     deleted_count += 1;
-                    log::info!("Deleted old log file: {}", file_name);
                 }
             }
         }
@@ -233,8 +239,6 @@ pub fn redact_log_content(content: &str) -> String {
     static LICENSE_RE: OnceLock<regex::Regex> = OnceLock::new();
     static EMAIL_RE: OnceLock<regex::Regex> = OnceLock::new();
     static HOME_RE: OnceLock<regex::Regex> = OnceLock::new();
-    static ABSOLUTE_PATH_RE: OnceLock<regex::Regex> = OnceLock::new();
-    static UNC_PATH_RE: OnceLock<regex::Regex> = OnceLock::new();
 
     let mut result = content.to_string();
 
@@ -305,27 +309,7 @@ pub fn redact_log_content(content: &str) -> String {
     });
     result = home_re.replace_all(&result, "[HOME_DIR]").to_string();
 
-    // Other absolute local paths commonly emitted by diagnostics/logging.
-    let absolute_path_re = ABSOLUTE_PATH_RE.get_or_init(|| {
-        regex::Regex::new(
-            r#"(^|[\s\"'(=])(/(?:Volumes|tmp|private|var|opt|Applications|Library|System|etc|usr|proc)/[^\r\n\"',)]+|[A-Za-z]:\\[^\r\n\"',)]+)"#,
-        )
-        .unwrap()
-    });
-    result = absolute_path_re
-        .replace_all(&result, "$1[PATH_REDACTED]")
-        .to_string();
-
-    // UNC paths (\\server\share\...): the drive-letter and unix roots above
-    // do not match these; user-selected save targets can be on network shares.
-    let unc_path_re = UNC_PATH_RE.get_or_init(|| {
-        regex::Regex::new(r#"\\\\[^\\/\"\s]+\\[^\\/\r\n\"',)]+(?:\\[^\r\n\"',)]+)*"#).unwrap()
-    });
-    result = unc_path_re
-        .replace_all(&result, "[PATH_REDACTED]")
-        .to_string();
-
-    result
+    crate::utils::ring_log::redact_local_paths(&result)
 }
 
 /// Tauri command: returns the latest log file content (redacted, tail-bounded) for bug reports.
@@ -361,8 +345,8 @@ pub async fn get_latest_log_for_bug_report(
 
     let (raw, _original_byte_count, truncated) = match read_log_tail(&log_path, MAX_TAIL_BYTES) {
         Ok(result) => result,
-        Err(e) => {
-            log::warn!("Failed to read log tail {:?}: {}", log_path, e);
+        Err(_) => {
+            log::warn!("Failed to read log tail");
             return Ok(LatestLogAttachment {
                 file_name,
                 redacted_content: String::new(),
@@ -382,4 +366,22 @@ pub async fn get_latest_log_for_bug_report(
         status_note: String::new(),
         debug_ring,
     })
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::{is_expired, LOG_RETENTION_DAYS};
+    use chrono::NaiveDate;
+
+    #[test]
+    fn startup_keeps_seven_daily_logs_including_today() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let kept = (1..=9)
+            .filter(|&d| !is_expired(day(d), today, LOG_RETENTION_DAYS))
+            .count();
+        assert_eq!(kept, 7);
+        assert!(!is_expired(day(3), today, LOG_RETENTION_DAYS));
+        assert!(is_expired(day(2), today, LOG_RETENTION_DAYS));
+    }
 }

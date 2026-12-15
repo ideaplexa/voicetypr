@@ -1,9 +1,10 @@
 //! Tray actions share the app's command paths; never log menu IDs or content.
+use crate::commands::recording_runtime::RecordingRuntime;
 use crate::{
     ai::prompts::{EnhancementOptions, EnhancementPreset},
-    commands::settings::{get_settings, save_settings, Settings},
+    commands::settings::{get_settings, save_quick_setting, QuickSetting, Settings},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 pub fn style_label(preset: EnhancementPreset) -> &'static str {
     match preset {
         EnhancementPreset::PersonalDictation => "Off",
@@ -29,22 +30,10 @@ pub fn style_preset(label: &str) -> Option<EnhancementPreset> {
 pub fn apply_quick_setting(settings: &mut Settings, id: &str) -> bool {
     if let Some(language) = id.strip_prefix("language_") {
         settings.speech_language = language.into();
+        true
     } else {
-        match id {
-            "live_preview" => {
-                settings.transcription_mode = if settings.transcription_mode == "live_preview" {
-                    "regular"
-                } else {
-                    "live_preview"
-                }
-                .into()
-            }
-            "recording_mode_toggle" => settings.recording_mode = "toggle".into(),
-            "recording_mode_push_to_talk" => settings.recording_mode = "push_to_talk".into(),
-            _ => return false,
-        }
+        false
     }
-    true
 }
 #[derive(Clone, serde::Serialize)]
 struct MainNavigate {
@@ -55,13 +44,10 @@ struct MainNavigate {
 fn destination(id: &str) -> Option<MainNavigate> {
     let (screen, pane, source) = match id {
         "nav_home" => ("home", None, None),
-        "nav_insights" => ("insights", None, None),
         "nav_settings" => ("settings", Some("general"), None),
         "nav_polish" => ("polish", None, None),
         "nav_models" => ("transcription", None, Some("local")),
         "nav_transcription" => ("transcription", None, None),
-        "nav_file" => ("audio", None, None),
-        "nav_help" => ("help", None, None),
         _ => return None,
     };
     Some(MainNavigate {
@@ -77,23 +63,16 @@ fn retry_arguments(
     let engine = alternative.ok_or("Local alternative unavailable")?;
     Ok((id.into(), Some(engine)))
 }
-fn dictate_should_stop(state: crate::RecordingState) -> bool {
-    matches!(
-        state,
-        crate::RecordingState::Starting | crate::RecordingState::Recording
-    )
-}
 pub fn handle(app: &AppHandle, id: &str) {
+    if let Some(action) = id.strip_prefix("held_") {
+        crate::recording::queue::recovery::handle(app, action);
+        return;
+    }
+    let route = (id == "dictate").then(|| crate::commands::audio::route::TakeRoute::capture(app));
     let app = app.clone();
     let id = id.to_owned();
     tauri::async_runtime::spawn(async move {
-        if run(app.clone(), &id).await.is_err() {
-            if id == "dictate" {
-                crate::commands::island_notice::notice(
-                    &app,
-                    crate::commands::island_notice::NoticeKind::RecordingFailed,
-                );
-            }
+        if run_bound(app.clone(), &id, "tray", route).await.is_err() {
             // Keep error payloads content-free, including clipboard/plugin errors.
             let _ = app.emit(
                 "tray-action-error",
@@ -102,24 +81,48 @@ pub fn handle(app: &AppHandle, id: &str) {
         }
     });
 }
-pub(crate) async fn run(app: AppHandle, id: &str) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) async fn run<R: RecordingRuntime>(app: AppHandle<R>, id: &str) -> Result<(), String> {
     run_from(app, id, "tray").await
 }
-pub(crate) async fn run_from(app: AppHandle, id: &str, source: &str) -> Result<(), String> {
-    let result = run_inner(app, id, source).await;
+pub(crate) async fn run_from<R: RecordingRuntime>(
+    app: AppHandle<R>,
+    id: &str,
+    source: &str,
+) -> Result<(), String> {
+    let route = (id == "dictate").then(|| crate::commands::audio::route::TakeRoute::capture(&app));
+    run_bound(app, id, source, route).await
+}
+async fn run_bound<R: RecordingRuntime>(
+    app: AppHandle<R>,
+    id: &str,
+    source: &str,
+    route: Option<crate::commands::audio::route::TakeRoute>,
+) -> Result<(), String> {
+    let (result, toggle_route) = if let Some(route) = route {
+        match crate::recording::toggle::toggle_with_route(
+            app,
+            crate::recording::start_source::StartSource::Tray,
+            route,
+        )
+        .await
+        {
+            Ok(route) => (Ok(()), Some(route)),
+            Err(error) => (Err(error), None),
+        }
+    } else {
+        let native = R::native(&app).ok_or("Native menu action unavailable")?;
+        (run_inner(native.clone(), id, source).await, None)
+    };
     if result.is_ok() {
         let setting = if id.starts_with("style_") {
             Some("polish")
         } else if id.starts_with("model_") {
             Some("engine")
-        } else if id.starts_with("microphone_") {
+        } else if super::model::microphone_choice(id).is_some() {
             Some("mic")
         } else if id.starts_with("language_") {
             Some("language")
-        } else if id.starts_with("recording_mode_") {
-            Some("mode")
-        } else if id == "live_preview" {
-            Some("live_preview")
         } else {
             None
         };
@@ -127,12 +130,11 @@ pub(crate) async fn run_from(app: AppHandle, id: &str, source: &str) -> Result<(
             crate::observability::quick(setting, source);
         }
         let action = match id {
-            "dictate" => Some("dictate"),
+            "dictate" => toggle_route.and_then(toggle_action),
             "stop" => Some("stop"),
             "cancel" => Some("cancel"),
             "nav_settings" => Some("open_settings"),
             "copy_last_transcription" => Some("copy"),
-            "paste_last" => Some("paste"),
             id if id.starts_with("retry_") => Some("retry"),
             id if id.starts_with("discard_") => Some("discard"),
             _ => None,
@@ -148,6 +150,17 @@ pub(crate) async fn run_from(app: AppHandle, id: &str, source: &str) -> Result<(
     }
     result
 }
+
+fn toggle_action(route: crate::recording::toggle::ToggleRoute) -> Option<&'static str> {
+    use crate::recording::toggle::ToggleRoute;
+    match route {
+        ToggleRoute::Start => Some("dictate"),
+        ToggleRoute::Stop => Some("stop"),
+        ToggleRoute::CancelledPendingStart => Some("cancel"),
+        ToggleRoute::Finishing | ToggleRoute::NoChange => None,
+    }
+}
+
 async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String> {
     if let Some(destination) = destination(id) {
         let mut destination = serde_json::to_value(destination).map_err(|_| "Navigation failed")?;
@@ -167,23 +180,6 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
             .emit_to("main", "tray-check-updates", ())
             .map_err(|_| "Update check failed".into());
     }
-    if id == "dictate" {
-        if dictate_should_stop(app.state::<crate::AppState>().get_current_state()) {
-            crate::commands::audio::stop_recording(
-                app.clone(),
-                app.state::<crate::commands::audio::RecorderState>(),
-            )
-            .await?;
-        } else {
-            crate::commands::audio::start_recording(
-                app.clone(),
-                app.state::<crate::commands::audio::RecorderState>(),
-                Some(crate::recording::start_source::StartSource::Tray),
-            )
-            .await?;
-        }
-        return Ok(());
-    }
     if id == "fix" {
         if let Some(action) = super::runtime::fix_action() {
             Box::pin(crate::recording::island::island_action_from(
@@ -198,18 +194,13 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
         return crate::recording::kept::retry_kept_dictation(app, id, engine).await;
     }
     if let Some(id) = id.strip_prefix("discard_") {
-        crate::recording::kept::discard_kept_dictation(app, id.into());
-        return Ok(());
+        return crate::recording::kept::discard_kept_dictation(app, id.into()).await;
     }
     if let Some(model) = id.strip_prefix("model_") {
         return crate::commands::settings::set_model_from_tray(app, model.into()).await;
     }
-    if let Some(mic) = id.strip_prefix("microphone_") {
-        return crate::commands::settings::set_audio_device(
-            app,
-            (mic != "default").then(|| mic.into()),
-        )
-        .await;
+    if let Some(mic) = super::model::microphone_choice(id) {
+        return crate::commands::settings::set_audio_device(app, mic.map(str::to_owned)).await;
     }
     if let Some(style) = id.strip_prefix("style_").and_then(style_preset) {
         let enabled = style.requires_ai_formatting();
@@ -229,28 +220,18 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
         let _ = app.emit("ai-enabled-changed", style.requires_ai_formatting());
         return Ok(());
     }
-    if id == "copy_last_transcription" || id == "paste_last" || id.starts_with("recent_copy_") {
-        let text = if let Some(timestamp) = id.strip_prefix("recent_copy_") {
-            use tauri_plugin_store::StoreExt;
-            app.store("transcriptions")
-                .map_err(|_| "History unavailable")?
-                .get(timestamp)
-                .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_owned))
-        } else {
+    if id == "copy_last_transcription" {
+        if let Some(text) =
             crate::commands::shortcuts::latest_copyable_transcription_text(&app).await?
-        };
-        if let Some(text) = text {
-            if id == "paste_last" {
-                crate::commands::text::insert_text(app, text).await?;
-            } else {
-                crate::commands::text::copy_text_to_clipboard(text).await?;
-            }
+        {
+            crate::commands::text::copy_text_to_clipboard(text).await?;
         }
         return Ok(());
     }
     let mut settings = get_settings(app.clone()).await?;
     if apply_quick_setting(&mut settings, id) {
-        save_settings(app, settings, None).await?;
+        crate::commands::engine_switch::clear_pending_language(&app);
+        save_quick_setting(&app, QuickSetting::Language(settings.speech_language)).await?;
     }
     Ok(())
 }
@@ -258,6 +239,23 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::license::{CachedLicense, RuntimeLicenseCache};
+    use crate::license::{
+        recording_readiness::wait_for_recording_license, LicenseState, LicenseStatus,
+    };
+    use crate::recording::{
+        secure_input::StartPermit, start_source::StartSource, toggle::ToggleRoute,
+    };
+    use tauri::Manager;
+    #[test]
+    fn a_retired_start_does_not_emit_a_late_tray_dictate_action() {
+        assert_eq!(toggle_action(ToggleRoute::NoChange), None);
+        assert_eq!(
+            toggle_action(ToggleRoute::CancelledPendingStart),
+            Some("cancel")
+        );
+        assert_eq!(toggle_action(ToggleRoute::Start), Some("dictate"));
+    }
     #[test]
     fn tray_recovery_passes_the_kept_alternative_id() {
         for id in ["failed-soniox", "remote-offline"] {
@@ -271,33 +269,68 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn tray_toggle_stops_active_or_starting_pointer_take_in_either_mode() {
-        for _mode in [
-            crate::RecordingMode::Toggle,
-            crate::RecordingMode::PushToTalk,
-        ] {
-            assert!(dictate_should_stop(crate::RecordingState::Starting));
-            assert!(dictate_should_stop(crate::RecordingState::Recording));
-            assert!(!dictate_should_stop(crate::RecordingState::Idle));
-        }
+    #[tokio::test]
+    async fn tray_dictate_cancels_a_pending_license_wait_instead_of_starting_again() {
+        let app = tauri::test::mock_app();
+        app.manage(crate::AppState::new());
+        app.manage(crate::commands::audio::RecorderState(
+            std::sync::Mutex::new(crate::audio::recorder::AudioRecorder::new()),
+        ));
+        let state = app.state::<crate::AppState>();
+        let request = state
+            .pending_start
+            .claim(
+                &state,
+                StartSource::Tray,
+                StartPermit::capture_state(&state),
+            )
+            .unwrap();
+        let (validation, result) = tokio::join!(
+            request.validate(wait_for_recording_license(&state.license_cache)),
+            async {
+                tokio::task::yield_now().await;
+                // Still Idle: the old Idle => start branch issued a duplicate start.
+                assert_eq!(state.get_current_state(), crate::RecordingState::Idle);
+                // Exercise the actual menu adapter (including the "dictate"
+                // mapping), not just the shared routing helper. Replacing this
+                // adapter with an explicit start must leave validation alive
+                // and fail the assertion below.
+                let result = run(app.handle().clone(), "dictate").await;
+                // Without the cancel, a ready license would let the first start publish.
+                *state.license_cache.write().await = ready();
+                result
+            }
+        );
+        assert_eq!(result, Ok(()));
+        assert!(validation.is_none(), "the pending start must never publish");
+        drop(request);
+        assert_eq!(state.get_current_state(), crate::RecordingState::Idle);
+        assert!(!state.pending_start.cancel(), "nothing may stay pending");
+        // The cancel consumed that press; the next Dictate starts fresh.
+        assert_eq!(crate::recording::toggle::route(&state), ToggleRoute::Start);
+        state
+            .transition_recording_state(crate::RecordingState::Starting)
+            .unwrap();
+        assert_eq!(crate::recording::toggle::route(&state), ToggleRoute::Stop);
+    }
+    fn ready() -> RuntimeLicenseCache {
+        RuntimeLicenseCache::Ready(CachedLicense::new(LicenseStatus {
+            status: LicenseState::Licensed,
+            trial_days_left: None,
+            license_type: None,
+            expires_at: None,
+            verification_state: None,
+            verification_expires_at: None,
+        }))
     }
     #[test]
     fn quick_settings_use_app_settings_keys() {
         let mut s = Settings::default();
-        for (id, mode) in [
-            ("recording_mode_push_to_talk", "push_to_talk"),
-            ("recording_mode_toggle", "toggle"),
-        ] {
-            assert!(apply_quick_setting(&mut s, id));
-            assert_eq!(s.recording_mode, mode);
-        }
         assert!(apply_quick_setting(&mut s, "language_fr"));
         assert_eq!(s.speech_language, "fr");
-        assert!(apply_quick_setting(&mut s, "live_preview"));
-        assert_eq!(s.transcription_mode, "live_preview");
-        assert!(apply_quick_setting(&mut s, "live_preview"));
-        assert_eq!(s.transcription_mode, "regular");
+        // Mode and live preview are no longer menu actions.
+        assert!(!apply_quick_setting(&mut s, "live_preview"));
+        assert!(!apply_quick_setting(&mut s, "recording_mode_push_to_talk"));
         assert!(!apply_quick_setting(&mut s, "unknown"));
     }
     #[test]
@@ -311,8 +344,9 @@ mod tests {
     }
     #[test]
     fn navigation_destinations_match_existing_screens() {
-        assert_eq!(destination("nav_file").unwrap().screen, "audio");
-        assert_eq!(destination("nav_insights").unwrap().screen, "insights");
+        for removed in ["nav_file", "nav_insights", "nav_help"] {
+            assert!(destination(removed).is_none());
+        }
         assert_eq!(destination("nav_settings").unwrap().screen, "settings");
         assert_eq!(destination("nav_models").unwrap().source, Some("local"));
         assert_eq!(destination("nav_settings").unwrap().pane, Some("general"));

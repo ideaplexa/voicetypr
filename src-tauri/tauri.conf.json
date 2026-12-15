@@ -14,7 +14,6 @@
         "title": "Voicetypr",
         "hiddenTitle": true,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 12, "y": 12 },
         "label": "main",
         "width": 1000,
         "height": 680,
@@ -46,6 +45,9 @@
     "active": true,
     "targets": ["nsis", "app", "dmg"],
     "externalBin": [],
+    "resources": [
+      "models/silero/LICENSE"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

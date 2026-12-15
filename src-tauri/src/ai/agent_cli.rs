@@ -1,8 +1,8 @@
-//! Cold-spawn runtime for agent-CLI polish providers.
+//! Isolated, single-use runtime for agent-CLI polish providers.
 //!
 //! Agent CLIs are deliberately launched as isolated, one-shot subprocesses.
-//! There is no warm-session manager: every request gets a fresh process and a
-//! fresh temporary working directory.
+//! Claude may consume a prepared spare once; conversations are never reused.
+//! Every request gets an isolated process and a fresh temporary working directory.
 //!
 //! # Spawning model
 //!
@@ -29,22 +29,35 @@
 //! NEVER `sh -c`. Isolation flags are provider policy in `AgentCliSpec`; the
 //! child also runs from an EMPTY temp cwd so it discovers no project config.
 
+mod hot_spare;
+mod invocation;
+mod model_cache;
+mod opencode_acp;
+mod private_input;
+use private_input::cold_spawn_and_collect;
+pub(crate) use private_input::initialize as initialize_private_input;
+#[cfg(all(test, unix))]
+mod transport_tests;
+use hot_spare::CLAUDE_SPARE;
+pub(crate) use hot_spare::{hot_spare_generation, invalidate_hot_spare, warm_hot_spare_if_current};
+pub use invocation::AgentCliRuntime;
+
 mod catalog_refresh;
+mod early_result;
 use catalog_refresh::{
     apply_claude_effort_env, curated_claude_models, parse_omp_default_model,
-    parse_pi_default_model, validate_discovered_selection,
+    parse_pi_default_model, resolve_discovered_selection, CHOOSE_LATEST_MODEL,
 };
 
 use super::contract::AiPolishRequest;
 use super::error::{AiProviderError, MappedAiProviderError};
 use super::providers::{
-    PROVIDER_CLAUDE_CODE, PROVIDER_CLINE, PROVIDER_CODEX, PROVIDER_DROID, PROVIDER_GROK,
-    PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
+    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
 };
 use command_group::{AsyncCommandGroup, AsyncGroupChild};
 use serde_json::Value;
-use std::collections::HashMap;
-#[cfg(any(unix, test))]
+use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::ffi::OsStr;
 use std::ffi::OsString;
 #[cfg(test)]
@@ -78,7 +91,13 @@ fn cold_spawn_timeout(provider: &str) -> Duration {
 const MAX_CAPTURE_BYTES: usize = 128 * 1024;
 const MAX_CLI_ERROR_CHARS: usize = 200;
 
-const OPENCODE_ISOLATION_CONFIG: &str = r#"{"permission":"deny"}"#;
+/// `ask` keeps OpenCode's toolset declared but auto-rejects every tool action
+/// in non-interactive runs; `deny` would also work but makes OpenCode refuse
+/// its free models ("free tier can only be used from within OpenCode").
+const OPENCODE_ISOLATION_CONFIG: &str = r#"{"permission":"ask"}"#;
+/// OpenCode 2.x has no `--pure`; the `integration.use` policy keeps every
+/// plugin, MCP server, and skill unloaded.
+const OPENCODE_V2_ISOLATION_CONFIG: &str = r#"{"permission":"ask","policies":[{"action":"integration.use","resource":"*","effect":"deny"}]}"#;
 
 struct AgentCliSpec {
     #[allow(dead_code)]
@@ -109,6 +128,11 @@ enum ReasoningPolicy {
         default: &'static str,
     },
     ClaudeEffortLowIfSupported,
+    /// Appended to the selected model as `provider/model#level`; omitted
+    /// with no explicit model or at `off`.
+    ModelVariantSuffix {
+        default: &'static str,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,8 +145,7 @@ enum SystemPromptPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InputMode {
     Stdin,
-    PositionalArg,
-    FlagValue(&'static str),
+    Acp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +160,7 @@ enum OutputParser {
 struct ClaudeCapabilities {
     safe_mode: bool,
     effort: bool,
+    disable_slash_commands: bool,
 }
 
 const CLAUDE_CODE_SPEC: AgentCliSpec = AgentCliSpec {
@@ -232,7 +256,7 @@ const OMP_SPEC: AgentCliSpec = AgentCliSpec {
         omit_off: false,
     },
     system_prompt: SystemPromptPolicy::Flag("--system-prompt"),
-    input_mode: InputMode::PositionalArg,
+    input_mode: InputMode::Stdin,
     output: OutputParser::PiJsonl,
     static_env: &[],
 };
@@ -290,67 +314,6 @@ const CODEX_SPEC: AgentCliSpec = AgentCliSpec {
     static_env: &[],
 };
 
-const DROID_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_DROID,
-    binary: "droid",
-    help_argv: &["exec", "--help"],
-    cold_argv_prefix: &["exec", "--output-format", "text"],
-    cold_argv_suffix: &[],
-    required_isolation_args: &["--restrict-tools", "TodoWrite", "--disable-builtin-skills"],
-    required_capability_flags: &[
-        "--restrict-tools",
-        "--disable-builtin-skills",
-        "--output-format",
-    ],
-    default_model: None,
-    model_flag: Some("--model"),
-    reasoning: ReasoningPolicy::Flag {
-        flag: "--reasoning-effort",
-        default: "low",
-        omit_off: false,
-    },
-    system_prompt: SystemPromptPolicy::Flag("--append-system-prompt"),
-    input_mode: InputMode::PositionalArg,
-    output: OutputParser::PlainText,
-    static_env: &[],
-};
-
-const GROK_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_GROK,
-    binary: "grok",
-    help_argv: &["--help"],
-    cold_argv_prefix: &[],
-    cold_argv_suffix: &[],
-    required_isolation_args: &[
-        "--no-memory",
-        "--no-subagents",
-        "--disable-web-search",
-        "--tools",
-        "",
-        "--no-plan",
-        "--verbatim",
-    ],
-    required_capability_flags: &[
-        "--single",
-        "--no-memory",
-        "--no-subagents",
-        "--disable-web-search",
-        "--tools",
-        "--system-prompt-override",
-    ],
-    default_model: None,
-    model_flag: Some("--model"),
-    reasoning: ReasoningPolicy::Flag {
-        flag: "--reasoning-effort",
-        default: "low",
-        omit_off: false,
-    },
-    system_prompt: SystemPromptPolicy::Flag("--system-prompt-override"),
-    input_mode: InputMode::FlagValue("--single"),
-    output: OutputParser::PlainText,
-    static_env: &[],
-};
-
 const OPENCODE_SPEC: AgentCliSpec = AgentCliSpec {
     provider_id: PROVIDER_OPENCODE,
     binary: "opencode",
@@ -367,42 +330,47 @@ const OPENCODE_SPEC: AgentCliSpec = AgentCliSpec {
         omit_off: true,
     },
     system_prompt: SystemPromptPolicy::None,
-    input_mode: InputMode::PositionalArg,
+    input_mode: InputMode::Stdin,
     output: OutputParser::PlainText,
     static_env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_ISOLATION_CONFIG)],
 };
 
-const CLINE_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_CLINE,
-    binary: "cline",
-    help_argv: &["--help"],
-    cold_argv_prefix: &[],
+/// OpenCode 2.x (`@opencode/cli`). The help probe identifies 2.x; invocation
+/// uses a dedicated ACP process, not `run` or the shared background service.
+const OPENCODE_V2_SPEC: AgentCliSpec = AgentCliSpec {
+    provider_id: PROVIDER_OPENCODE,
+    binary: "opencode",
+    help_argv: &["run", "--help"],
+    cold_argv_prefix: &["run", "--standalone"],
     cold_argv_suffix: &[],
-    required_isolation_args: &[
-        "--auto-approve",
-        "false",
-        "--timeout",
-        "9",
-        "--retries",
-        "1",
-        "--compaction",
-        "off",
-        "--hooks-dir",
-        ".",
-    ],
-    required_capability_flags: &["--auto-approve", "--timeout", "--system", "--hooks-dir"],
+    required_isolation_args: &[],
+    required_capability_flags: &["--standalone", "--model"],
     default_model: None,
     model_flag: Some("--model"),
-    reasoning: ReasoningPolicy::Flag {
-        flag: "--thinking",
-        default: "low",
-        omit_off: false,
-    },
-    system_prompt: SystemPromptPolicy::Flag("--system"),
-    input_mode: InputMode::PositionalArg,
+    reasoning: ReasoningPolicy::ModelVariantSuffix { default: "low" },
+    system_prompt: SystemPromptPolicy::None,
+    input_mode: InputMode::Acp,
     output: OutputParser::PlainText,
-    static_env: &[],
+    static_env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_V2_ISOLATION_CONFIG)],
 };
+
+/// Pick the spec whose required flags the probed help advertises. OpenCode
+/// 1.x and 2.x ship the same `opencode` binary and `run --help` probe.
+fn compatible_spec(spec: &'static AgentCliSpec, help: &[u8]) -> Option<&'static AgentCliSpec> {
+    if required_capabilities_present(spec, help) {
+        Some(spec)
+    } else if spec.provider_id == PROVIDER_OPENCODE && is_opencode_v2(help) {
+        Some(&OPENCODE_V2_SPEC)
+    } else {
+        None
+    }
+}
+
+/// OpenCode 2.x dropped `--pure`/`--variant` and added `--standalone`.
+fn is_opencode_v2(help: &[u8]) -> bool {
+    !required_capabilities_present(&OPENCODE_SPEC, help)
+        && required_capabilities_present(&OPENCODE_V2_SPEC, help)
+}
 
 fn spec_for(provider_id: &str) -> Option<&'static AgentCliSpec> {
     match provider_id {
@@ -410,10 +378,7 @@ fn spec_for(provider_id: &str) -> Option<&'static AgentCliSpec> {
         PROVIDER_PI => Some(&PI_SPEC),
         PROVIDER_OMP => Some(&OMP_SPEC),
         PROVIDER_CODEX => Some(&CODEX_SPEC),
-        PROVIDER_DROID => Some(&DROID_SPEC),
-        PROVIDER_GROK => Some(&GROK_SPEC),
         PROVIDER_OPENCODE => Some(&OPENCODE_SPEC),
-        PROVIDER_CLINE => Some(&CLINE_SPEC),
         _ => None,
     }
 }
@@ -484,6 +449,10 @@ fn cold_argv_for_model_with_options(
         }
     }
 
+    if spec.provider_id == PROVIDER_CLAUDE_CODE && capabilities.disable_slash_commands {
+        argv.push("--disable-slash-commands".to_string());
+    }
+
     if fast_mode {
         match spec.provider_id {
             PROVIDER_CLAUDE_CODE => {
@@ -504,13 +473,29 @@ fn cold_argv_for_model_with_options(
         }
     }
 
+    let valid_level = requested_reasoning.and_then(|level| match level {
+        "off" | "low" | "medium" => Some(level),
+        "minimal" if supports_minimal_thinking(spec) => Some("minimal"),
+        "high" => Some("medium"),
+        _ => None,
+    });
+
     let model = if selected_model.trim().is_empty() {
         spec.default_model.unwrap_or_default()
     } else {
         selected_model
     };
     if let Some(model_flag) = spec.model_flag.filter(|_| !model.is_empty()) {
-        argv.extend([model_flag.to_string(), model.to_string()]);
+        let model = match spec.reasoning {
+            ReasoningPolicy::ModelVariantSuffix { default } => {
+                match valid_level.unwrap_or(default) {
+                    "off" => model.to_string(),
+                    level => format!("{model}#{level}"),
+                }
+            }
+            _ => model.to_string(),
+        };
+        argv.extend([model_flag.to_string(), model]);
     }
 
     argv.extend(
@@ -519,12 +504,6 @@ fn cold_argv_for_model_with_options(
             .map(|s| (*s).to_string()),
     );
 
-    let valid_level = requested_reasoning.and_then(|level| match level {
-        "off" | "low" | "medium" => Some(level),
-        "minimal" if supports_minimal_thinking(spec) => Some("minimal"),
-        "high" => Some("medium"),
-        _ => None,
-    });
     match spec.reasoning {
         ReasoningPolicy::Flag {
             flag,
@@ -549,7 +528,8 @@ fn cold_argv_for_model_with_options(
             let level = valid_level.filter(|level| *level != "off").unwrap_or("low");
             argv.extend(["--effort".to_string(), level.to_string()]);
         }
-        ReasoningPolicy::ClaudeEffortLowIfSupported => {}
+        ReasoningPolicy::ClaudeEffortLowIfSupported
+        | ReasoningPolicy::ModelVariantSuffix { .. } => {}
     }
 
     if spec.output == OutputParser::PiJsonl {
@@ -587,85 +567,34 @@ fn cold_argv(spec: &AgentCliSpec, prompt: &str) -> Vec<String> {
     cold_argv_for_model(spec, prompt, "", ClaudeCapabilities::default())
 }
 
-/// Cold-spawn runtime. Each `polish` call spawns a fresh child in a unique
-/// temporary cwd; no warm session is retained.
-#[derive(Clone, Default)]
-pub struct AgentCliRuntime;
+/// `provider/model#variant` selectors OpenCode 2.x rejected as "Variant
+/// unavailable"; for the process lifetime they are sent without the suffix.
+static OPENCODE_REJECTED_VARIANTS: LazyLock<std::sync::Mutex<HashSet<String>>> =
+    LazyLock::new(Default::default);
 
-impl AgentCliRuntime {
-    pub fn new() -> Self {
-        Self
-    }
+fn rejected_model_variants() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    OPENCODE_REJECTED_VARIANTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
-    /// Polish `request.input_text` under `request.prompt`, returning the RAW
-    /// model string. The executor outer loop (executor.rs) sanitizes, validates,
-    /// and retries — this method does NOT duplicate that. Any spawn/timeout/parse
-    /// failure returns `Err`, which the executor surfaces as `ai_error` → the
-    /// existing raw-transcript fallback delivers deterministic text + toast.
-    pub async fn polish(&self, request: &AiPolishRequest) -> Result<String, MappedAiProviderError> {
-        let spec = spec_for(&request.provider_id)
-            .ok_or_else(|| MappedAiProviderError::new(AiProviderError::UnsupportedProvider))?;
+fn model_variant_rejected_before(argv: &[String]) -> bool {
+    argv.iter()
+        .position(|arg| arg == "--model")
+        .and_then(|index| argv.get(index + 1))
+        .is_some_and(|selector| rejected_model_variants().contains(selector))
+}
 
-        // pi/omp own their catalogs; never pass a removed saved selector or
-        // delegate to an unavailable CLI default. Discovery also lets the
-        // chooser offer valid models when the external default has gone stale.
-        if matches!(request.provider_id.as_str(), PROVIDER_PI | PROVIDER_OMP) {
-            validate_discovered_selection(
-                &list_models(&request.provider_id).await?,
-                &request.model_id,
-            )?;
-        }
+/// Drop the `#variant` suffix from the `--model` value, returning the
+/// selector it replaced.
+fn strip_model_variant(argv: &mut [String]) -> Option<String> {
+    let index = argv.iter().position(|arg| arg == "--model")? + 1;
+    let model = argv.get(index)?.rsplit_once('#')?.0.to_string();
+    Some(std::mem::replace(&mut argv[index], model))
+}
 
-        let binary_path = resolve_binary(spec.binary)
-            .await
-            .ok_or_else(|| MappedAiProviderError::new(AiProviderError::UnsupportedProvider))?;
-        let capability_started = Instant::now();
-        let (claude_capabilities, help, cached_capabilities) =
-            discover_capabilities_for_polish(&binary_path, spec, false).await;
-        log::info!(
-            "agent_cli_stage_timing provider={} stage=capability_probe duration_ms={} cached={}",
-            spec.provider_id,
-            capability_started.elapsed().as_millis(),
-            cached_capabilities
-        );
-        if !required_capabilities_present(spec, &help) {
-            return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
-                "The installed CLI does not support the required isolation flags.".to_string(),
-            )));
-        }
-
-        let prompt = request.prompt.clone();
-        let input_text = if spec.system_prompt == SystemPromptPolicy::None {
-            compose_cli_input(&prompt, &request.input_text)
-        } else {
-            request.input_text.clone()
-        };
-        let input_mode = spec.input_mode;
-        let output = spec.output;
-        let argv = cold_argv_for_model_with_options(
-            spec,
-            &prompt,
-            &request.model_id,
-            claude_capabilities,
-            request.reasoning_level.as_deref(),
-            request.fast_mode,
-        );
-        let invocation_started = Instant::now();
-        let result =
-            cold_spawn_and_collect(spec, &binary_path, &argv, input_mode, &input_text, output)
-                .await;
-        log::info!(
-            "agent_cli_stage_timing provider={} stage=model_invocation duration_ms={} outcome={}",
-            spec.provider_id,
-            invocation_started.elapsed().as_millis(),
-            if result.is_ok() {
-                "succeeded"
-            } else {
-                "failed"
-            }
-        );
-        result
-    }
+fn is_variant_unavailable(error: &MappedAiProviderError) -> bool {
+    matches!(&error.error, AiProviderError::AgentCli(detail) if detail.contains("Variant unavailable for "))
 }
 
 /// Owns a process group/job until it has been explicitly killed and reaped.
@@ -721,7 +650,12 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
-fn group_kill_is_settled(result: &std::io::Result<()>) -> bool {
+/// Call only after the group has been waited on. macOS answers a kill of a
+/// group whose members have all exited but are not yet reaped with EPERM,
+/// not ESRCH (a CLI that quits on stdin EOF before the kill), so EPERM counts
+/// as settled once a signal-0 probe finds the reaped group empty.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn group_kill_is_settled(result: &std::io::Result<()>, pgid: Option<u32>) -> bool {
     match result {
         Ok(()) => true,
         Err(error)
@@ -734,14 +668,25 @@ fn group_kill_is_settled(result: &std::io::Result<()>) -> bool {
         }
         #[cfg(unix)]
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            pgid.and_then(|pgid| libc::pid_t::try_from(pgid).ok())
+                .is_some_and(|pgid| {
+                    // SAFETY: signal 0 only checks whether the group exists.
+                    let probe = unsafe { libc::killpg(pgid, 0) };
+                    probe == -1
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                })
+        }
         Err(_) => false,
     }
 }
 
 async fn terminate_process_group(child: &mut ProcessGroupGuard) -> std::io::Result<()> {
+    let pgid = child.inner().id();
     let kill_result = child.start_kill();
     let wait_result = child.wait().await.map(|_| ());
-    if group_kill_is_settled(&kill_result) && wait_result.is_ok() {
+    if group_kill_is_settled(&kill_result, pgid) && wait_result.is_ok() {
         child.disarm();
     }
     wait_result
@@ -751,10 +696,15 @@ async fn terminate_process_group(child: &mut ProcessGroupGuard) -> std::io::Resu
 struct ProcessCapture {
     status: ExitStatus,
     stdout: Vec<u8>,
-    /// True when stdout exceeded [`MAX_CAPTURE_BYTES`] and the drain dropped
+    /// True when stdout exceeded `max_capture_bytes` and the drain dropped
     /// the tail. The retained bytes are a partial payload.
     stdout_truncated: bool,
+    /// Per-stream capture ceiling this run was drained with.
+    max_capture_bytes: usize,
     stderr: Vec<u8>,
+    /// stdout held a complete result, so the child was stopped without
+    /// waiting for its own shutdown; `status` then reflects that kill.
+    result_before_exit: bool,
 }
 
 impl ProcessCapture {
@@ -766,7 +716,7 @@ impl ProcessCapture {
         if self.stdout_truncated {
             log::warn!(
                 "CLI stdout exceeded the {} KiB capture ceiling; refusing partial output",
-                MAX_CAPTURE_BYTES / 1024
+                self.max_capture_bytes / 1024
             );
             return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
         }
@@ -784,9 +734,22 @@ enum ProcessFailure {
 /// Run a configured command from a unique temporary cwd. The `TempDir` stays
 /// alive until the child has been reaped and both drain tasks have completed.
 async fn run_isolated_command(
+    command: Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    max_capture_bytes: usize,
+) -> Result<ProcessCapture, ProcessFailure> {
+    run_isolated_command_until(command, stdin_bytes, timeout, max_capture_bytes, None).await
+}
+
+/// As [`run_isolated_command`], but when `stdout_complete` accepts the
+/// captured stdout the child is stopped at once instead of being awaited.
+async fn run_isolated_command_until(
     mut command: Command,
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
+    max_capture_bytes: usize,
+    stdout_complete: Option<fn(&[u8]) -> bool>,
 ) -> Result<ProcessCapture, ProcessFailure> {
     let deadline = tokio::time::Instant::now() + timeout;
     let temp_dir = TempDir::new().map_err(ProcessFailure::Io)?;
@@ -819,8 +782,17 @@ async fn run_isolated_command(
             )));
         }
     };
-    let mut stdout_task = Some(tokio::spawn(drain_bounded(stdout)));
-    let mut stderr_task = Some(tokio::spawn(drain_bounded(stderr)));
+    let result_ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut stdout_task = Some(match stdout_complete {
+        Some(complete) => tokio::spawn(early_result::drain_bounded_signalling(
+            stdout,
+            max_capture_bytes,
+            complete,
+            result_ready.clone(),
+        )),
+        None => tokio::spawn(drain_bounded(stdout, max_capture_bytes)),
+    });
+    let mut stderr_task = Some(tokio::spawn(drain_bounded(stderr, max_capture_bytes)));
 
     if let Some(input) = stdin_bytes {
         let mut stdin = match child.inner().stdin.take() {
@@ -850,6 +822,17 @@ async fn run_isolated_command(
         drop(stdin);
     }
 
+    let result_before_exit = tokio::select! {
+        biased;
+        _ = child.wait() => false,
+        _ = result_ready.notified() => true,
+        _ = tokio::time::sleep_until(deadline) => false,
+    };
+    if result_before_exit {
+        // The result is already complete; killing the group closes the pipes
+        // so both drains finish. The exit status no longer says anything.
+        let _ = child.start_kill();
+    }
     let status = match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(status)) => status,
         Ok(Err(error)) => {
@@ -927,7 +910,9 @@ async fn run_isolated_command(
         status,
         stdout,
         stdout_truncated,
+        max_capture_bytes,
         stderr,
+        result_before_exit,
     })
 }
 
@@ -935,15 +920,18 @@ async fn run_isolated_command(
 ///
 /// Draining always runs to EOF so the child can never block on a full pipe
 /// (which would deadlock the capture). Returns the retained bytes plus
-/// whether anything beyond [`MAX_CAPTURE_BYTES`] was dropped — a set flag
+/// whether anything beyond `max_capture_bytes` was dropped — a set flag
 /// means callers must not parse the prefix as a complete payload.
-async fn drain_bounded<R>(mut reader: R) -> std::io::Result<(Vec<u8>, bool)>
+async fn drain_bounded<R>(
+    mut reader: R,
+    max_capture_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
     use tokio::io::AsyncReadExt;
 
-    let mut retained = Vec::with_capacity(MAX_CAPTURE_BYTES.min(8192));
+    let mut retained = Vec::with_capacity(max_capture_bytes.min(8192));
     let mut chunk = [0_u8; 8192];
     let mut truncated = false;
     loop {
@@ -951,7 +939,7 @@ where
         if read == 0 {
             break;
         }
-        let take = (MAX_CAPTURE_BYTES - retained.len()).min(read);
+        let take = (max_capture_bytes - retained.len()).min(read);
         retained.extend_from_slice(&chunk[..take]);
         if read > take {
             truncated = true;
@@ -995,6 +983,8 @@ static POLISH_CAPABILITY_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// capabilities learned from a binary that has since been updated or
 /// replaced on PATH.
 pub async fn invalidate_polish_capabilities(provider: &str) {
+    crate::commands::ai_lifecycle::invalidate();
+    model_cache::invalidate(provider);
     let Some(spec) = spec_for(provider) else {
         return;
     };
@@ -1034,7 +1024,7 @@ async fn discover_capabilities_for_polish(
     command.env("PATH", resolved_path(false).await);
     command.env("ZSH_TMUX_AUTOSTART", "false");
     apply_no_window(&mut command);
-    match run_isolated_command(command, None, Duration::from_secs(3)).await {
+    match run_isolated_command(command, None, Duration::from_secs(3), MAX_CAPTURE_BYTES).await {
         // A help payload that hit the capture ceiling is unusable; fall back
         // to conservative defaults exactly like a failed probe.
         Ok(capture) if capture.status.success() && !capture.stdout_truncated => {
@@ -1083,6 +1073,7 @@ fn claude_capabilities_from_help(help: &[u8]) -> ClaudeCapabilities {
     ClaudeCapabilities {
         safe_mode: help_advertises_flag(help, "--safe-mode"),
         effort: help_advertises_flag(help, "--effort"),
+        disable_slash_commands: help_advertises_flag(help, "--disable-slash-commands"),
     }
 }
 
@@ -1096,87 +1087,6 @@ fn apply_no_window(command: &mut Command) {
     {
         let _ = command;
     }
-}
-
-struct RuntimeIsolation {
-    _cline_data_dir: Option<TempDir>,
-}
-
-fn apply_runtime_isolation(
-    spec: &AgentCliSpec,
-    command: &mut Command,
-) -> Result<RuntimeIsolation, MappedAiProviderError> {
-    let cline_data_dir = if spec.provider_id == PROVIDER_CLINE {
-        let directory = TempDir::new().map_err(|error| {
-            MappedAiProviderError::new(AiProviderError::AgentCli(sanitize_cli_error(
-                &error.to_string(),
-            )))
-        })?;
-        command.arg("--data-dir").arg(directory.path());
-        Some(directory)
-    } else {
-        None
-    };
-
-    Ok(RuntimeIsolation {
-        _cline_data_dir: cline_data_dir,
-    })
-}
-
-/// Spawn the binary, deliver `input_text` per `input_mode`, wait for exit, and
-/// parse the polish result from stdout. A non-zero exit is always an error,
-/// even when stdout looks like a successful JSON response.
-async fn cold_spawn_and_collect(
-    spec: &AgentCliSpec,
-    binary_path: &Path,
-    argv: &[String],
-    input_mode: InputMode,
-    input_text: &str,
-    output: OutputParser,
-) -> Result<String, MappedAiProviderError> {
-    let mut command = Command::new(binary_path);
-    command.args(argv);
-
-    let runtime_isolation = apply_runtime_isolation(spec, &mut command)?;
-
-    match input_mode {
-        InputMode::Stdin => {}
-        InputMode::PositionalArg => {
-            command.arg(input_text);
-        }
-        InputMode::FlagValue(flag) => {
-            command.arg(flag).arg(input_text);
-        }
-    }
-    command.env("PATH", resolved_path(false).await);
-    command.env("ZSH_TMUX_AUTOSTART", "false");
-    for (name, value) in spec.static_env {
-        command.env(name, value);
-    }
-    apply_claude_effort_env(&mut command, spec, argv);
-    apply_no_window(&mut command);
-
-    let capture = run_isolated_command(
-        command,
-        (input_mode == InputMode::Stdin).then_some(input_text.as_bytes()),
-        cold_spawn_timeout(spec.provider_id),
-    )
-    .await
-    .map_err(map_process_failure)?;
-    drop(runtime_isolation);
-
-    if !capture.status.success() {
-        let detail = extract_process_error(output, &capture.stdout, &capture.stderr);
-        log::warn!(
-            "agent-cli polish exited non-zero ({}); returning bounded CLI error",
-            capture.status
-        );
-        return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
-            detail,
-        )));
-    }
-
-    parse_cli_output(output, capture.complete_stdout()?)
 }
 
 fn map_process_failure(failure: ProcessFailure) -> MappedAiProviderError {
@@ -1719,7 +1629,7 @@ async fn resolve_login_shell_path() -> Option<String> {
     command.env("ZSH_TMUX_AUTOSTART", "false");
     apply_no_window(&mut command);
 
-    let capture = run_isolated_command(command, None, LOGIN_SHELL_PATH_TIMEOUT)
+    let capture = run_isolated_command(command, None, LOGIN_SHELL_PATH_TIMEOUT, MAX_CAPTURE_BYTES)
         .await
         .ok()?;
     if !capture.status.success() || capture.stdout_truncated {
@@ -1832,7 +1742,9 @@ fn supported_reasoning_levels(spec: &AgentCliSpec) -> Vec<String> {
     // off and low, so it is included wherever the contract has it.
     let has_off = matches!(
         spec.reasoning,
-        ReasoningPolicy::Flag { default: "off", .. } | ReasoningPolicy::Flag { omit_off: true, .. }
+        ReasoningPolicy::Flag { default: "off", .. }
+            | ReasoningPolicy::Flag { omit_off: true, .. }
+            | ReasoningPolicy::ModelVariantSuffix { .. }
     );
     let mut levels: Vec<&str> = if has_off { vec!["off"] } else { Vec::new() };
     if supports_minimal_thinking(spec) {
@@ -2055,142 +1967,59 @@ fn strip_reasoning_suffix(selector: &str) -> &str {
     }
 }
 
+/// Parse `codex debug models`. Only `visibility: "list"` entries are
+/// user-selectable; they are ordered by Codex's own `priority`. Unknown or
+/// missing per-model fields degrade gracefully; only a payload without a
+/// `models` array is malformed.
 fn parse_codex_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, MappedAiProviderError> {
     let text = String::from_utf8_lossy(stdout);
     let payload = extract_json_payload(&text).unwrap_or(text.trim());
     let value: Value = serde_json::from_str(payload)
         .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
-    let details = value
-        .get("checks")
-        .and_then(|checks| checks.get("config.load"))
-        .and_then(|check| check.get("details"))
+    let entries = value
+        .get("models")
+        .and_then(Value::as_array)
         .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))?;
-    let model = details
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))?;
-    let provider = details
-        .get("model_provider")
-        .and_then(Value::as_str)
-        .filter(|provider| !provider.trim().is_empty())
-        .map(str::to_string);
-    Ok(vec![
-        named_cli_default("Codex", Some(&humanize_cli_model_id(model)), provider),
-        AgentCliModel {
-            id: CODEX_SPEC.default_model.unwrap().to_string(),
-            name: "GPT-6 Luna".to_string(),
-            recommended: true,
-            reasoning: true,
-            context_window: None,
-            source_provider: None,
-            cli_default: false,
-        },
-    ])
-}
-
-fn parse_droid_models(
-    stdout: &[u8],
-) -> Result<(AgentCliModel, Vec<AgentCliModel>), MappedAiProviderError> {
-    let text = String::from_utf8_lossy(stdout);
-    let mut in_models = false;
-    let mut saw_models = false;
-    let mut default_name = None;
-    let mut models = Vec::new();
-
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if matches!(line, "Available Models:" | "Custom Models:") {
-            in_models = true;
-            saw_models = true;
-            continue;
-        }
-        if line == "Model details:" {
-            break;
-        }
-        if !in_models || line.is_empty() {
-            continue;
-        }
-        let Some(split_at) = line.find(char::is_whitespace) else {
-            continue;
-        };
-        let id = &line[..split_at];
-        let raw_name = line[split_at..].trim();
-        if id.is_empty() || raw_name.is_empty() {
-            continue;
-        }
-        let is_default = raw_name.ends_with(" (default)");
-        let name = raw_name.strip_suffix(" (default)").unwrap_or(raw_name);
-        if is_default {
-            default_name = Some(name.to_string());
-        }
-        models.push(AgentCliModel {
-            id: id.to_string(),
-            name: name.to_string(),
-            recommended: false,
-            reasoning: id != "auto",
-            context_window: None,
-            source_provider: None,
-            cli_default: false,
-        });
-    }
-
-    if !saw_models || models.is_empty() {
-        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
-    }
-    Ok((
-        named_cli_default("Droid", default_name.as_deref(), None),
-        models,
-    ))
-}
-
-fn parse_grok_models(
-    stdout: &[u8],
-) -> Result<(AgentCliModel, Vec<AgentCliModel>), MappedAiProviderError> {
-    let text = String::from_utf8_lossy(stdout);
-    let configured_default = text.lines().find_map(|line| {
-        line.trim()
-            .strip_prefix("Default model:")
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-    });
-    let mut in_models = false;
-    let mut models = Vec::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line == "Available models:" {
-            in_models = true;
-            continue;
-        }
-        if !in_models || line.is_empty() {
-            continue;
-        }
-        let without_marker = line.strip_prefix('*').map(str::trim).unwrap_or(line);
-        let id = without_marker
-            .strip_suffix(" (default)")
-            .unwrap_or(without_marker)
-            .trim();
-        if id.is_empty() || id.chars().any(char::is_whitespace) {
-            continue;
-        }
-        models.push(AgentCliModel {
-            id: id.to_string(),
-            name: humanize_cli_model_id(id),
-            recommended: false,
-            reasoning: true,
-            context_window: None,
-            source_provider: Some("xAI".to_string()),
-            cli_default: false,
-        });
-    }
-    if models.is_empty() {
-        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
-    }
-    let default_name = configured_default.map(humanize_cli_model_id);
-    Ok((
-        named_cli_default("Grok", default_name.as_deref(), Some("xAI".to_string())),
-        models,
-    ))
+    let mut listed: Vec<(i64, AgentCliModel)> = entries
+        .iter()
+        .filter(|entry| entry.get("visibility").and_then(Value::as_str) == Some("list"))
+        .filter_map(|entry| {
+            let slug = entry
+                .get("slug")
+                .and_then(Value::as_str)
+                .filter(|slug| !slug.trim().is_empty())?;
+            let name = entry
+                .get("display_name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| humanize_cli_model_id(slug));
+            let reasoning = entry
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array)
+                .is_some_and(|levels| !levels.is_empty());
+            let priority = entry
+                .get("priority")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX);
+            Some((
+                priority,
+                AgentCliModel {
+                    id: slug.to_string(),
+                    name,
+                    recommended: CODEX_SPEC.default_model == Some(slug),
+                    reasoning,
+                    context_window: None,
+                    source_provider: None,
+                    cli_default: false,
+                },
+            ))
+        })
+        .collect();
+    listed.sort_by_key(|(priority, _)| *priority);
+    let mut models = vec![named_cli_default("Codex", None, None)];
+    models.extend(listed.into_iter().map(|(_, model)| model));
+    Ok(models)
 }
 
 fn parse_selector_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, MappedAiProviderError> {
@@ -2224,10 +2053,22 @@ fn parse_selector_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, MappedAiPr
     }
 }
 
+/// OpenCode 1.x prints its merged config object; 2.x lists its config
+/// sources in load order, each document under `info`, so the last source
+/// that sets `model` wins.
 fn parse_configured_model(stdout: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(stdout);
+    if let Ok(Value::Array(sources)) = serde_json::from_str::<Value>(text.trim()) {
+        return sources
+            .iter()
+            .rev()
+            .find_map(|source| configured_model(source.get("info")?));
+    }
     let payload = extract_json_payload(&text).unwrap_or(text.trim());
-    let value = serde_json::from_str::<Value>(payload).ok()?;
+    configured_model(&serde_json::from_str::<Value>(payload).ok()?)
+}
+
+fn configured_model(value: &Value) -> Option<String> {
     value
         .get("model")
         .and_then(Value::as_str)
@@ -2280,7 +2121,8 @@ fn humanize_cli_model_id(id: &str) -> String {
 }
 
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(5);
-const MODEL_LIST_MAX_OUTPUT: usize = 512 * 1024;
+// `codex debug models` alone prints ~560 KB (per-model instructions included).
+const MODEL_LIST_MAX_OUTPUT: usize = 4 * 1024 * 1024;
 static MODEL_DISCOVERY_PERMIT: Semaphore = Semaphore::const_new(1);
 const PI_MODEL_LIST_ARGV: &[&str] = &[
     "--mode",
@@ -2294,11 +2136,11 @@ const PI_MODEL_LIST_ARGV: &[&str] = &[
 ];
 const OMP_MODEL_LIST_ARGV: &[&str] = &["models", "--json", "--no-extensions"];
 const OMP_DEFAULT_MODEL_ARGV: &[&str] = &["config", "get", "modelRoles", "--json"];
-const CODEX_DEFAULT_MODEL_ARGV: &[&str] = &["doctor", "--json"];
-const DROID_MODEL_LIST_ARGV: &[&str] = &["exec", "--help"];
-const GROK_MODEL_LIST_ARGV: &[&str] = &["models"];
+const CODEX_MODEL_LIST_ARGV: &[&str] = &["debug", "models"];
 const OPENCODE_MODEL_LIST_ARGV: &[&str] = &["models", "--pure"];
 const OPENCODE_CONFIG_ARGV: &[&str] = &["debug", "config", "--pure"];
+const OPENCODE_V2_MODEL_LIST_ARGV: &[&str] = &["models", "--standalone"];
+const OPENCODE_V2_CONFIG_ARGV: &[&str] = &["debug", "config"];
 const PI_MODEL_LIST_REQUEST: &[u8] = b"{\"id\":\"voicetypr-state\",\"type\":\"get_state\"}\n{\"id\":\"voicetypr-models\",\"type\":\"get_available_models\"}\n";
 
 async fn model_binary(spec: &AgentCliSpec) -> Result<PathBuf, MappedAiProviderError> {
@@ -2321,54 +2163,37 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
 
     match provider {
         PROVIDER_CLAUDE_CODE => Ok(curated_claude_models()),
-        PROVIDER_PI => {
-            let payload = run_pi_model_listing(&model_binary(&PI_SPEC).await?).await?;
-            let mut models = parse_pi_models(&payload)?;
-            if let Ok(default) = parse_pi_default_model(&payload) {
-                models.insert(0, default);
-            }
-            Ok(models)
-        }
-        PROVIDER_OMP => {
-            let binary = model_binary(&OMP_SPEC).await?;
-            let models_payload = run_model_list_command(&binary, OMP_MODEL_LIST_ARGV).await?;
-            let models = parse_omp_models(&models_payload)?;
-            let default_payload = run_model_list_command(&binary, OMP_DEFAULT_MODEL_ARGV).await?;
-            let mut result = models;
-            if let Ok(default) = parse_omp_default_model(&default_payload, &result) {
-                result.insert(0, default);
-            }
-            Ok(result)
+        PROVIDER_PI | PROVIDER_OMP => {
+            let spec = spec_for(provider).expect("known model-list provider");
+            model_cache::list(spec, &model_binary(spec).await?).await
         }
         PROVIDER_CODEX => {
-            let payload =
-                run_model_list_command(&model_binary(&CODEX_SPEC).await?, CODEX_DEFAULT_MODEL_ARGV)
-                    .await?;
+            let payload = run_model_list_command(
+                &model_binary(&CODEX_SPEC).await?,
+                CODEX_MODEL_LIST_ARGV,
+                &[],
+            )
+            .await?;
             parse_codex_models(&payload)
-        }
-        PROVIDER_DROID => {
-            let payload =
-                run_model_list_command(&model_binary(&DROID_SPEC).await?, DROID_MODEL_LIST_ARGV)
-                    .await?;
-            let (default, models) = parse_droid_models(&payload)?;
-            let mut result = vec![default];
-            result.extend(models);
-            Ok(result)
-        }
-        PROVIDER_GROK => {
-            let payload =
-                run_model_list_command(&model_binary(&GROK_SPEC).await?, GROK_MODEL_LIST_ARGV)
-                    .await?;
-            let (default, models) = parse_grok_models(&payload)?;
-            let mut result = vec![default];
-            result.extend(models);
-            Ok(result)
         }
         PROVIDER_OPENCODE => {
             let binary = model_binary(&OPENCODE_SPEC).await?;
-            let payload = run_model_list_command(&binary, OPENCODE_MODEL_LIST_ARGV).await?;
+            let (_, help, _) =
+                discover_capabilities_for_polish(&binary, &OPENCODE_SPEC, false).await;
+            // 2.x listing starts a private server, so it carries the same
+            // isolation config that keeps Polish free of plugins.
+            let (list_argv, config_argv, env) = if is_opencode_v2(&help) {
+                (
+                    OPENCODE_V2_MODEL_LIST_ARGV,
+                    OPENCODE_V2_CONFIG_ARGV,
+                    OPENCODE_V2_SPEC.static_env,
+                )
+            } else {
+                (OPENCODE_MODEL_LIST_ARGV, OPENCODE_CONFIG_ARGV, &[][..])
+            };
+            let payload = run_model_list_command(&binary, list_argv, env).await?;
             let models = parse_selector_models(&payload)?;
-            let configured = run_model_list_command(&binary, OPENCODE_CONFIG_ARGV)
+            let configured = run_model_list_command(&binary, config_argv, env)
                 .await
                 .ok()
                 .and_then(|payload| parse_configured_model(&payload));
@@ -2384,7 +2209,6 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
             result.extend(models);
             Ok(result)
         }
-        PROVIDER_CLINE => Ok(vec![named_cli_default("Cline", None, None)]),
         _ => Err(MappedAiProviderError::new(
             AiProviderError::UnsupportedProvider,
         )),
@@ -2393,13 +2217,15 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
 async fn run_model_list_command(
     binary_path: &Path,
     argv: &[&str],
+    env: &[(&str, &str)],
 ) -> Result<Vec<u8>, MappedAiProviderError> {
     let mut command = Command::new(binary_path);
     command.args(argv);
+    command.envs(env.iter().copied());
     command.env("PATH", resolved_path(false).await);
     command.env("ZSH_TMUX_AUTOSTART", "false");
     apply_no_window(&mut command);
-    let capture = run_isolated_command(command, None, MODEL_LIST_TIMEOUT)
+    let capture = run_isolated_command(command, None, MODEL_LIST_TIMEOUT, MODEL_LIST_MAX_OUTPUT)
         .await
         .map_err(|failure| {
             MappedAiProviderError::new(match failure {
@@ -2434,10 +2260,13 @@ enum ModelListCleanupStatus {
 async fn terminate_model_list_child(
     child: &mut ProcessGroupGuard,
     deadline: tokio::time::Instant,
+    stdin: Option<tokio::process::ChildStdin>,
 ) -> ModelListCleanupStatus {
+    let pgid = child.inner().id();
     let kill_result = child.start_kill();
+    drop(stdin);
     match tokio::time::timeout_at(deadline, child.wait()).await {
-        Ok(Ok(_)) if group_kill_is_settled(&kill_result) => {
+        Ok(Ok(_)) if group_kill_is_settled(&kill_result, pgid) => {
             child.disarm();
             ModelListCleanupStatus::Complete
         }
@@ -2484,7 +2313,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stderr = match child.inner().stderr.take() {
         Some(stderr) => stderr,
         None => {
-            let cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             return Err(MappedAiProviderError::new(
                 if matches!(cleanup, ModelListCleanupStatus::TimedOut) {
                     AiProviderError::Timeout
@@ -2497,7 +2326,7 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     let mut stdout = match child.inner().stdout.take() {
         Some(stdout) => stdout,
         None => {
-            let cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             return Err(MappedAiProviderError::new(
                 if matches!(cleanup, ModelListCleanupStatus::TimedOut) {
                     AiProviderError::Timeout
@@ -2507,13 +2336,14 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
             ));
         }
     };
-    let stderr_task = tokio::spawn(async move { drain_bounded(&mut stderr).await });
+    let stderr_task =
+        tokio::spawn(async move { drain_bounded(&mut stderr, MAX_CAPTURE_BYTES).await });
     let mut stdout_task =
         tokio::spawn(async move { read_until_pi_model_response(&mut stdout).await });
     let mut stdin = match child.inner().stdin.take() {
         Some(stdin) => stdin,
         None => {
-            let child_cleanup = terminate_model_list_child(&mut child, deadline).await;
+            let child_cleanup = terminate_model_list_child(&mut child, deadline, None).await;
             let (stdout_cleanup, _) = finish_model_list_task(stdout_task, deadline).await;
             let (stderr_cleanup, _) = finish_model_list_task(stderr_task, deadline).await;
             let timed_out = matches!(child_cleanup, ModelListCleanupStatus::TimedOut)
@@ -2541,10 +2371,10 @@ async fn run_pi_model_listing(binary_path: &Path) -> Result<Vec<u8>, MappedAiPro
     .await;
 
     // RPC mode is intentionally persistent until its matching response (or
-    // timeout). Close stdin only during teardown, then explicitly terminate and
-    // reap the child; it is never retained as a session.
-    drop(stdin);
-    let child_cleanup = terminate_model_list_child(&mut child, deadline).await;
+    // timeout). Terminate it while stdin still holds it open, then close stdin
+    // and reap it; it is never retained as a session. Closing stdin first
+    // would let pi exit on EOF before the group kill.
+    let child_cleanup = terminate_model_list_child(&mut child, deadline, Some(stdin)).await;
     let (stdout_cleanup, _) = if stdout_consumed {
         (ModelListCleanupStatus::Complete, None)
     } else {
@@ -2625,6 +2455,25 @@ fn pi_response_is_present(output: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    /// MOI-1272: a model-list CLI that exits on stdin EOF, as pi does, is
+    /// killed while its stdin is still open, so its cleanup never races its
+    /// own exit (macOS refuses to signal a group of unreaped zombies).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_list_cli_is_killed_before_its_stdin_closes() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exec cat >/dev/null"]);
+        command.stdin(Stdio::piped());
+        let mut child = ProcessGroupGuard::new(command.group_spawn().unwrap());
+        let stdin = child.inner().stdin.take().unwrap();
+
+        let deadline = tokio::time::Instant::now() + MODEL_LIST_TIMEOUT;
+        assert_eq!(
+            terminate_model_list_child(&mut child, deadline, Some(stdin)).await,
+            ModelListCleanupStatus::Complete
+        );
+    }
+
     #[test]
     fn every_agent_cli_uses_the_full_cold_spawn_budget() {
         for provider in [
@@ -2632,10 +2481,7 @@ mod tests {
             PROVIDER_PI,
             PROVIDER_OMP,
             PROVIDER_CODEX,
-            PROVIDER_DROID,
-            PROVIDER_GROK,
             PROVIDER_OPENCODE,
-            PROVIDER_CLINE,
         ] {
             assert_eq!(cold_spawn_timeout_ms(provider), 20_000, "{provider}");
         }
@@ -2711,9 +2557,10 @@ mod tests {
         // the partial payload instead of pasting it.
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "yes a | head -c 160000"]);
-        let capture = run_isolated_command(command, None, Duration::from_secs(30))
-            .await
-            .expect("overflowing child must be captured without deadlock");
+        let capture =
+            run_isolated_command(command, None, Duration::from_secs(30), MAX_CAPTURE_BYTES)
+                .await
+                .expect("overflowing child must be captured without deadlock");
 
         assert!(capture.status.success());
         assert!(
@@ -2733,9 +2580,10 @@ mod tests {
     async fn successful_stdout_within_cap_completes() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf 'polished text'"]);
-        let capture = run_isolated_command(command, None, Duration::from_secs(30))
-            .await
-            .unwrap();
+        let capture =
+            run_isolated_command(command, None, Duration::from_secs(30), MAX_CAPTURE_BYTES)
+                .await
+                .unwrap();
 
         assert!(capture.status.success());
         assert!(!capture.stdout_truncated);
@@ -2749,9 +2597,10 @@ mod tests {
         // the capture over dropped diagnostics, and never grow unbounded.
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "yes noise | head -c 160000 >&2; printf 'done'"]);
-        let capture = run_isolated_command(command, None, Duration::from_secs(30))
-            .await
-            .unwrap();
+        let capture =
+            run_isolated_command(command, None, Duration::from_secs(30), MAX_CAPTURE_BYTES)
+                .await
+                .unwrap();
 
         assert!(capture.status.success());
         assert_eq!(capture.stderr.len(), MAX_CAPTURE_BYTES);
@@ -3018,11 +2867,10 @@ mod tests {
             PI_MODEL_LIST_REQUEST,
             b"{\"id\":\"voicetypr-state\",\"type\":\"get_state\"}\n{\"id\":\"voicetypr-models\",\"type\":\"get_available_models\"}\n"
         );
-        assert_eq!(CODEX_DEFAULT_MODEL_ARGV, &["doctor", "--json"][..]);
-        assert_eq!(DROID_MODEL_LIST_ARGV, &["exec", "--help"][..]);
-        assert_eq!(GROK_MODEL_LIST_ARGV, &["models"][..]);
+        assert_eq!(CODEX_MODEL_LIST_ARGV, &["debug", "models"][..]);
         assert_eq!(OPENCODE_MODEL_LIST_ARGV, &["models", "--pure"][..]);
-        assert!(!CODEX_DEFAULT_MODEL_ARGV.contains(&"app-server"));
+        assert_eq!(OPENCODE_V2_MODEL_LIST_ARGV, &["models", "--standalone"][..]);
+        assert!(!CODEX_MODEL_LIST_ARGV.contains(&"app-server"));
         assert!(!PI_MODEL_LIST_ARGV.contains(&"-p"));
         assert!(!OMP_MODEL_LIST_ARGV.contains(&"-p"));
         assert!(!String::from_utf8_lossy(PI_MODEL_LIST_REQUEST).contains("transcript"));
@@ -3097,43 +2945,38 @@ mod tests {
         assert_eq!(omp_default.name, "Default");
 
         let codex = parse_codex_models(
-            br#"{"checks":{"config.load":{"details":{"model":"gpt-6.1-sol","model_provider":"openai"}}}}"#,
+            br#"{"models":[{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","visibility":"list","priority":4,"supported_reasoning_levels":[{"effort":"low"}]},{"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide","priority":4,"supported_reasoning_levels":[{"effort":"low"}]},{"slug":"gpt-6.1-sol","display_name":"GPT-6.1-Sol","visibility":"list","priority":1,"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#,
         )
         .unwrap();
         assert_eq!(codex[0].name, "Default");
-
-        let (droid_default, droid_models) = parse_droid_models(
-            b"Available Models:\n  auto  Auto Model\n  claude-opus-5  Opus 5 (default)\nCustom Models:\n  custom:glm  GLM\nModel details:\n",
-        )
-        .unwrap();
-        assert_eq!(droid_default.name, "Default");
-        assert_eq!(
-            droid_models
-                .iter()
-                .map(|model| model.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["auto", "claude-opus-5", "custom:glm"]
-        );
-
-        let (grok_default, grok_models) = parse_grok_models(
-            b"Default model: grok-4.5\n\nAvailable models:\n  * grok-4.5 (default)\n",
-        )
-        .unwrap();
-        assert_eq!(grok_default.name, "Default");
-        assert_eq!(grok_models[0].id, "grok-4.5");
+        assert!(codex[0].cli_default);
+        let codex_ids: Vec<&str> = codex[1..].iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(codex_ids, ["gpt-6.1-sol", "gpt-6-luna"]);
+        assert_eq!(codex[1].name, "GPT-6.1-Sol");
+        assert!(codex[1].reasoning);
 
         let selectors =
             parse_selector_models(b"openai/gpt-6.1-sol\nanthropic/claude-sonnet-5\n").unwrap();
         assert_eq!(selectors[0].name, "GPT 6.1 Sol");
         assert_eq!(selectors[0].source_provider.as_deref(), Some("openai"));
+
+        assert_eq!(
+            parse_configured_model(br#"{"model":"openai/gpt-6.1-sol"}"#).as_deref(),
+            Some("openai/gpt-6.1-sol")
+        );
+        assert_eq!(
+            parse_configured_model(
+                br#"[{"type":"document","path":"a","info":{"model":"openai/gpt-6"}},{"type":"document","path":"b","info":{"model":"zai/glm-5"}},{"type":"directory","path":"c"}]"#
+            )
+            .as_deref(),
+            Some("zai/glm-5")
+        );
     }
 
     #[test]
     fn discovery_parsers_reject_missing_model_contracts() {
         assert!(parse_pi_default_model(b"{}").is_err());
         assert!(parse_codex_models(b"{}").is_err());
-        assert!(parse_droid_models(b"Available Models:\n").is_err());
-        assert!(parse_grok_models(b"Available models:\n").is_err());
         assert!(parse_selector_models(b"not-a-selector\n").is_err());
     }
 
@@ -3227,7 +3070,7 @@ mod tests {
         );
         assert!(!argv.iter().any(|arg| arg == "--model"));
         assert!(argv.iter().all(|arg| !arg.contains("sh -c")));
-        assert_eq!(OMP_SPEC.input_mode, InputMode::PositionalArg);
+        assert_eq!(OMP_SPEC.input_mode, InputMode::Stdin);
         assert_eq!(OMP_SPEC.cold_argv_suffix.len(), 0);
     }
 
@@ -3282,6 +3125,50 @@ mod tests {
         assert!(has_pair(&omp, "--model", "openai/gpt-4o@exact"));
         assert!(!has_pair(&omp, "--model", ""));
         assert!(has_pair(&omp, "--thinking", "off"));
+
+        let opencode = |spec, model, reasoning| {
+            cold_argv_for_model_with_reasoning(
+                spec,
+                "prompt",
+                model,
+                ClaudeCapabilities::default(),
+                reasoning,
+            )
+        };
+        assert_eq!(
+            opencode(&OPENCODE_SPEC, "openai/gpt-6", None),
+            [
+                "run",
+                "--pure",
+                "--model",
+                "openai/gpt-6",
+                "--variant",
+                "low"
+            ]
+        );
+        assert_eq!(
+            opencode(&OPENCODE_V2_SPEC, "openai/gpt-6", None),
+            ["run", "--standalone", "--model", "openai/gpt-6#low"]
+        );
+        assert_eq!(
+            opencode(&OPENCODE_V2_SPEC, "openai/gpt-6", Some("minimal")),
+            ["run", "--standalone", "--model", "openai/gpt-6#minimal"]
+        );
+        assert_eq!(
+            opencode(&OPENCODE_V2_SPEC, "openai/gpt-6", Some("off")),
+            ["run", "--standalone", "--model", "openai/gpt-6"]
+        );
+        assert_eq!(
+            opencode(&OPENCODE_V2_SPEC, "", Some("medium")),
+            ["run", "--standalone"]
+        );
+        let mut rejected = opencode(&OPENCODE_V2_SPEC, "openai/gpt-6", Some("minimal"));
+        assert_eq!(
+            strip_model_variant(&mut rejected).as_deref(),
+            Some("openai/gpt-6#minimal")
+        );
+        assert_eq!(rejected, ["run", "--standalone", "--model", "openai/gpt-6"]);
+        assert_eq!(strip_model_variant(&mut rejected), None);
     }
 
     #[test]
@@ -3290,7 +3177,7 @@ mod tests {
         assert_eq!(CLAUDE_CODE_SPEC.output, OutputParser::ClaudeJson);
         assert_eq!(PI_SPEC.input_mode, InputMode::Stdin);
         assert_eq!(PI_SPEC.output, OutputParser::PlainText);
-        assert_eq!(OMP_SPEC.input_mode, InputMode::PositionalArg);
+        assert_eq!(OMP_SPEC.input_mode, InputMode::Stdin);
         assert_eq!(OMP_SPEC.output, OutputParser::PiJsonl);
 
         for (provider, binary) in [
@@ -3298,10 +3185,7 @@ mod tests {
             (PROVIDER_PI, "pi"),
             (PROVIDER_OMP, "omp"),
             (PROVIDER_CODEX, "codex"),
-            (PROVIDER_DROID, "droid"),
-            (PROVIDER_GROK, "grok"),
             (PROVIDER_OPENCODE, "opencode"),
-            (PROVIDER_CLINE, "cline"),
         ] {
             let spec = spec_for(provider).expect("provider must have a CLI spec");
             assert_eq!(spec.binary, binary);
@@ -3328,46 +3212,21 @@ mod tests {
             pair[0] == "-c" && pair[1].starts_with("developer_instructions=\"system\"")
         }));
 
-        let droid = cold_argv(&DROID_SPEC, "system");
-        assert!(droid
-            .windows(2)
-            .any(|pair| pair[0] == "--restrict-tools" && pair[1] == "TodoWrite"));
-        assert!(droid.contains(&"--disable-builtin-skills".to_string()));
-
-        let grok = cold_argv(&GROK_SPEC, "system");
-        assert!(grok
-            .windows(2)
-            .any(|pair| pair[0] == "--tools" && pair[1].is_empty()));
-        assert_eq!(GROK_SPEC.input_mode, InputMode::FlagValue("--single"));
-
         assert_eq!(
             OPENCODE_SPEC.static_env,
             &[("OPENCODE_CONFIG_CONTENT", OPENCODE_ISOLATION_CONFIG)]
         );
-        assert!(cold_argv(&CLINE_SPEC, "system")
-            .windows(2)
-            .any(|pair| pair[0] == "--auto-approve" && pair[1] == "false"));
-        assert!(cold_argv(&CLINE_SPEC, "system")
-            .windows(2)
-            .any(|pair| pair[0] == "--retries" && pair[1] == "1"));
-    }
-
-    #[test]
-    fn cline_runtime_uses_disposable_local_state() {
-        let mut command = Command::new("cline");
-        let isolation =
-            apply_runtime_isolation(&CLINE_SPEC, &mut command).expect("Cline isolation");
-        let args: Vec<OsString> = command
-            .as_std()
-            .get_args()
-            .map(OsStr::to_os_string)
-            .collect();
-        assert_eq!(args.first(), Some(&OsString::from("--data-dir")));
-        let data_dir = PathBuf::from(args.get(1).expect("data directory argument"));
-        assert!(data_dir.is_dir());
-
-        drop(isolation);
-        assert!(!data_dir.exists());
+        assert_eq!(
+            OPENCODE_V2_SPEC.static_env,
+            &[("OPENCODE_CONFIG_CONTENT", OPENCODE_V2_ISOLATION_CONFIG)]
+        );
+        // `deny` makes OpenCode refuse its free models; `ask` auto-rejects
+        // every tool action in non-interactive runs instead.
+        for config in [OPENCODE_ISOLATION_CONFIG, OPENCODE_V2_ISOLATION_CONFIG] {
+            assert!(config.starts_with(r#"{"permission":"ask""#));
+        }
+        assert!(OPENCODE_V2_ISOLATION_CONFIG
+            .contains(r#"{"action":"integration.use","resource":"*","effect":"deny"}"#));
     }
 
     #[test]
@@ -3387,13 +3246,15 @@ mod tests {
 
     #[test]
     fn claude_help_capabilities_choose_safe_mode_and_effort() {
-        let help = b"Options:\n  --safe-mode\n  --effort <low|medium|high>\n";
+        let help =
+            b"Options:\n  --safe-mode\n  --effort <low|medium|high>\n  --disable-slash-commands\n";
         let capabilities = claude_capabilities_from_help(help);
         assert_eq!(
             capabilities,
             ClaudeCapabilities {
                 safe_mode: true,
-                effort: true
+                effort: true,
+                disable_slash_commands: true,
             }
         );
         let argv = cold_argv_for_model(&CLAUDE_CODE_SPEC, "prompt", "sonnet", capabilities);
@@ -3414,6 +3275,14 @@ mod tests {
         assert!(medium
             .windows(2)
             .any(|pair| pair[0] == "--effort" && pair[1] == "medium"));
+        assert!(argv.contains(&"--disable-slash-commands".to_string()));
+        let legacy = cold_argv_for_model(
+            &CLAUDE_CODE_SPEC,
+            "prompt",
+            "sonnet",
+            ClaudeCapabilities::default(),
+        );
+        assert!(!legacy.contains(&"--disable-slash-commands".to_string()));
         assert!(argv.contains(&"--safe-mode".to_string()));
         assert!(!argv.contains(&"--setting-sources".to_string()));
     }
@@ -3509,10 +3378,12 @@ mod tests {
             supported_reasoning_levels(&OMP_SPEC),
             ["off", "minimal", "low", "medium"]
         );
-        assert_eq!(
-            supported_reasoning_levels(&OPENCODE_SPEC),
-            ["off", "minimal", "low", "medium"]
-        );
+        for spec in [&OPENCODE_SPEC, &OPENCODE_V2_SPEC] {
+            assert_eq!(
+                supported_reasoning_levels(spec),
+                ["off", "minimal", "low", "medium"]
+            );
+        }
     }
 
     #[test]
@@ -3543,10 +3414,7 @@ mod tests {
             &OMP_SPEC,
             b"--no-tools --no-session --no-extensions --no-lsp"
         ));
-        assert!(!required_capabilities_present(
-            &OPENCODE_SPEC,
-            b"--pure --format"
-        ));
+        assert!(compatible_spec(&OPENCODE_SPEC, b"--pure --format --model").is_none());
         assert!(required_capabilities_present(
             &PI_SPEC,
             b"--no-tools --no-session --no-extensions --no-skills --no-prompt-templates --no-context-files --thinking"
@@ -3559,10 +3427,16 @@ mod tests {
             &OMP_SPEC,
             b"--no-tools --no-session --no-skills --no-rules --no-extensions --no-lsp --no-title --thinking"
         ));
-        assert!(required_capabilities_present(
-            &OPENCODE_SPEC,
-            b"--pure --format --variant"
-        ));
+        let opencode_prefix =
+            |help: &[u8]| compatible_spec(&OPENCODE_SPEC, help).map(|spec| spec.cold_argv_prefix);
+        assert_eq!(
+            opencode_prefix(b"--pure --format --variant"),
+            Some(&["run", "--pure"][..])
+        );
+        assert_eq!(
+            opencode_prefix(b"--standalone --model provider/model#variant --format"),
+            Some(&["run", "--standalone"][..])
+        );
     }
 
     #[test]
@@ -3824,47 +3698,26 @@ not a json line\n";
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn isolated_command_timeout_terminates_descendants() {
-        let marker_dir = TempDir::new().expect("marker directory");
-        let marker = marker_dir.path().join("descendant-survived");
+    async fn model_list_cleanup_completes_when_the_cli_already_exited() {
         let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg("(sleep 0.25; printf survived > \"$MARKER\") & wait")
-            .env("MARKER", &marker);
+        command.arg("-c").arg("exit 0");
+        let mut child = ProcessGroupGuard::new(command.group_spawn().expect("spawn"));
+        let pid = libc::id_t::try_from(child.inner().id().expect("pid")).expect("pid fits");
+        // Leave the exited CLI unreaped, as it is when it quits on stdin EOF just
+        // before the kill; macOS then refuses the group kill with EPERM.
+        let exited = tokio::task::spawn_blocking(move || {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: WNOWAIT observes the exit without reaping the child.
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) }
+        })
+        .await
+        .expect("waitid task");
+        assert_eq!(exited, 0, "waitid failed");
 
-        let result = run_isolated_command(command, None, Duration::from_millis(50)).await;
-        assert!(matches!(result, Err(ProcessFailure::Timeout)));
-
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(
-            !marker.exists(),
-            "a descendant survived after the CLI process-group deadline"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn dropping_isolated_command_kills_and_reaps_descendants() {
-        let marker_dir = TempDir::new().expect("marker directory");
-        let marker = marker_dir.path().join("cancelled-descendant-survived");
-        let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg("(sleep 0.25; printf survived > \"$MARKER\") & wait")
-            .env("MARKER", &marker);
-
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(50),
-            run_isolated_command(command, None, Duration::from_secs(30)),
-        )
-        .await;
-        assert!(cancelled.is_err(), "outer deadline must cancel the command");
-
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(
-            !marker.exists(),
-            "a descendant survived after the outer future was dropped"
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            terminate_model_list_child(&mut child, deadline, None).await,
+            ModelListCleanupStatus::Complete
         );
     }
 
@@ -4214,10 +4067,7 @@ not a json line\n";
             assert!(default.cli_default);
             assert!(default.recommended);
             assert_ne!(default.name, "CLI default");
-            if matches!(
-                provider,
-                PROVIDER_PI | PROVIDER_OMP | PROVIDER_DROID | PROVIDER_GROK | PROVIDER_OPENCODE
-            ) {
+            if matches!(provider, PROVIDER_PI | PROVIDER_OMP | PROVIDER_OPENCODE) {
                 assert!(
                     models.len() > 1,
                     "{provider} should expose selectable models: {models:?}"

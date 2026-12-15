@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::commands::settings::{
-        get_supported_languages, normalize_final_text_language,
+        get_supported_languages, normalize_final_text_language, normalize_island_start_details,
         normalize_speech_language_for_model, normalize_stored_transcription_acceleration,
         resolve_transcription_complete_sound, task_uses_translate_to_english, Settings,
         FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT, TRANSCRIPTION_TASK_TRANSCRIBE,
@@ -33,20 +33,127 @@ mod tests {
         assert!(settings.check_updates_automatically); // Default to automatic checks only
         assert!(settings.auto_paste_transcription); // Default to true
         assert!(!settings.save_recordings);
+        assert!(settings.save_failed_recordings);
         assert_eq!(settings.recording_retention_days, Some(30));
-        assert!(!settings.whisper_speed_mode);
+        assert_eq!(
+            settings.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
         assert_eq!(settings.transcription_mode, "regular");
+        assert!(settings.transcript_paragraphs);
+        assert!(!settings.transcript_remove_fillers);
+        assert!(settings.island_live_words);
+        assert!(settings.polish_context_enabled);
+    }
+
+    #[test]
+    fn test_island_live_words_defaults_on_for_old_stores() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("island_live_words");
+        let restored: Settings = serde_json::from_value(value).unwrap();
+        assert!(restored.island_live_words);
+    }
+
+    #[test]
+    fn test_whisper_speed_mode_follows_platform_default_and_keeps_explicit_off() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("whisper_speed_mode");
+        let restored: Settings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            restored.whisper_speed_mode,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
+        value["whisper_speed_mode"] = json!(false);
+        let opted_out: Settings = serde_json::from_value(value).unwrap();
+        assert!(!opted_out.whisper_speed_mode);
+    }
+
+    #[test]
+    fn whisper_speed_mode_migration_turns_it_on_once_and_respects_later_choice() {
+        use crate::commands::settings::{
+            migrate_whisper_speed_mode_default_on, WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
+        };
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+
+        store.set("whisper_speed_mode", json!(false));
+        assert!(!migrate_whisper_speed_mode_default_on(&store, false));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(false)));
+        assert!(store.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED).is_none());
+
+        assert!(migrate_whisper_speed_mode_default_on(&store, true));
+        assert_eq!(store.get("whisper_speed_mode"), Some(json!(true)));
+
+        store.set("whisper_speed_mode", json!(false));
+        store.save().unwrap();
+        drop(store);
+
+        let relaunched = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let reopened =
+            tauri_plugin_store::StoreBuilder::new(relaunched.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+        assert_eq!(
+            reopened.get(WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED),
+            Some(json!(true))
+        );
+        assert!(!migrate_whisper_speed_mode_default_on(&reopened, true));
+        assert_eq!(reopened.get("whisper_speed_mode"), Some(json!(false)));
+    }
+
+    #[test]
+    fn test_transcript_format_settings_default_for_old_stores() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("transcript_paragraphs");
+        object.remove("transcript_remove_fillers");
+        let restored: Settings = serde_json::from_value(value).unwrap();
+        assert!(restored.transcript_paragraphs);
+        assert!(!restored.transcript_remove_fillers);
+    }
+
+    #[test]
+    fn test_polish_context_defaults_on_for_old_stores_and_preserves_opt_out() {
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("polish_context_enabled");
+        let restored: Settings = serde_json::from_value(value.clone()).unwrap();
+        assert!(restored.polish_context_enabled);
+        value["polish_context_enabled"] = json!(false);
+        let opted_out: Settings = serde_json::from_value(value).unwrap();
+        assert!(!opted_out.polish_context_enabled);
+        assert_eq!(
+            serde_json::to_value(opted_out).unwrap()["polish_context_enabled"],
+            false
+        );
     }
 
     #[test]
     fn test_settings_serialization() {
         let settings = Settings {
             polish_keep_words: false,
+            polish_context_enabled: false,
+            builtin_polish_enabled: None,
+            labs_local_polish_enabled: None,
+            labs_own_parakeet_v3: false,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+A".to_string(),
             current_model: "base".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "es".to_string(),
+            spoken_languages: vec!["es".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSCRIBE.to_string(),
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "dark".to_string(),
@@ -57,6 +164,7 @@ mod tests {
             onboarding_completed: true,
             check_updates_automatically: true,
             selected_microphone: None,
+            starting_polish_style: None,
             recording_mode: "toggle".to_string(),
             use_different_ptt_key: false,
             ptt_hotkey: Some("Alt+Space".to_string()),
@@ -66,7 +174,7 @@ mod tests {
             play_sound_on_paste_success: true,
             pill_indicator_mode: "when_recording".to_string(),
             island_start_details: "changed".into(),
-            island_start_details_shown: 0,
+            island_live_words: true,
             pill_indicator_style: "full".to_string(),
             pill_indicator_position: "bottom-center".to_string(),
             pill_indicator_offset: 10,
@@ -75,11 +183,16 @@ mod tests {
             sharing_port: Some(47842),
             sharing_password: None,
             save_recordings: true,
+            save_failed_recordings: true,
             recording_retention_days: Some(7),
             transcription_acceleration: "auto".to_string(),
             whisper_speed_mode: false,
             transcription_mode: "regular".to_string(),
+            transcript_paragraphs: true,
+            transcript_remove_fillers: false,
             update_channel: "stable".to_string(),
+            first_week: Default::default(),
+            allow_cli_dictation: false,
         };
 
         // Test serialization
@@ -136,11 +249,16 @@ mod tests {
     fn test_settings_clone() {
         let settings = Settings {
             polish_keep_words: false,
+            polish_context_enabled: true,
+            builtin_polish_enabled: Some(false),
+            labs_local_polish_enabled: None,
+            labs_own_parakeet_v3: false,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+B".to_string(),
             current_model: "tiny".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "fr".to_string(),
+            spoken_languages: vec!["fr".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH.to_string(),
             final_text_language: "en".to_string(),
             theme: "light".to_string(),
@@ -151,6 +269,7 @@ mod tests {
             onboarding_completed: false,
             check_updates_automatically: true,
             selected_microphone: Some("USB Microphone".to_string()),
+            starting_polish_style: None,
             recording_mode: "push_to_talk".to_string(),
             use_different_ptt_key: true,
             ptt_hotkey: Some("CommandOrControl+Space".to_string()),
@@ -160,7 +279,7 @@ mod tests {
             play_sound_on_paste_success: false,
             pill_indicator_mode: "never".to_string(),
             island_start_details: "changed".into(),
-            island_start_details_shown: 0,
+            island_live_words: true,
             pill_indicator_style: "compact".to_string(),
             pill_indicator_position: "top-center".to_string(),
             pill_indicator_offset: 25,
@@ -169,11 +288,16 @@ mod tests {
             sharing_port: None,
             sharing_password: Some("test123".to_string()),
             save_recordings: true,
+            save_failed_recordings: true,
             recording_retention_days: None,
             transcription_acceleration: "auto".to_string(),
             whisper_speed_mode: false,
             transcription_mode: "regular".to_string(),
+            transcript_paragraphs: true,
+            transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
+            first_week: Default::default(),
+            allow_cli_dictation: false,
         };
 
         let cloned = settings.clone();
@@ -245,13 +369,24 @@ mod tests {
             normalize_speech_language_for_model("parakeet", "parakeet-tdt-0.6b-v2", "fr"),
             "en"
         );
+        // Windows x64 runs Parakeet through ONNX, which detects the language
+        // itself: a multilingual model is handed the choice and ignores it.
+        let detects = cfg!(all(target_os = "windows", target_arch = "x86_64"));
         assert_eq!(
             normalize_speech_language_for_model("parakeet", "parakeet-tdt-0.6b-v3", "ja"),
-            "en"
+            if detects { "ja" } else { "en" }
         );
         assert_eq!(
             normalize_speech_language_for_model("parakeet", "parakeet-tdt-0.6b-v3", "fr"),
             "fr"
+        );
+        assert_eq!(
+            normalize_speech_language_for_model("parakeet", "nemotron-multilingual-1120ms", "sw"),
+            if detects { "sw" } else { "en" }
+        );
+        assert_eq!(
+            normalize_speech_language_for_model("parakeet", "nemotron-multilingual-1120ms", "pl"),
+            "pl"
         );
     }
 
@@ -460,6 +595,25 @@ mod tests {
     }
 
     #[test]
+    fn cli_dictation_is_off_by_default_and_for_old_settings() {
+        assert!(!Settings::default().allow_cli_dictation);
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("allow_cli_dictation");
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert!(!restored.allow_cli_dictation);
+        let on = Settings {
+            allow_cli_dictation: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(
+            serde_json::from_str::<Settings>(&json)
+                .unwrap()
+                .allow_cli_dictation
+        );
+    }
+
+    #[test]
     fn test_pause_media_during_recording_roundtrip() {
         let settings = Settings {
             pause_media_during_recording: true,
@@ -503,7 +657,13 @@ mod tests {
         let mut value = serde_json::to_value(Settings::default()).unwrap();
         value.as_object_mut().unwrap().remove("update_channel");
         let parsed: Settings = serde_json::from_value(value).unwrap();
-        assert_eq!(parsed.update_channel, "stable");
+        // Prerelease builds default to the beta channel, stable builds to stable.
+        let expected = if crate::release_channel::IS_PRERELEASE_BUILD {
+            "beta"
+        } else {
+            "stable"
+        };
+        assert_eq!(parsed.update_channel, expected);
 
         let settings = Settings {
             update_channel: "beta".to_string(),
@@ -573,6 +733,24 @@ mod tests {
         assert!(!deserialized.play_sound_on_recording);
         assert!(deserialized.play_sound_on_transcription_complete);
         assert!(deserialized.play_sound_on_paste_success);
+    }
+
+    #[test]
+    fn test_island_start_details_values_and_retired_counter() {
+        assert_eq!(Settings::default().island_start_details, "changed");
+        for value in ["always", "never", "changed"] {
+            assert_eq!(normalize_island_start_details(value), value);
+        }
+        assert_eq!(normalize_island_start_details("bogus"), "changed");
+        // A stored/IPC payload that still carries the retired counter is accepted and drops it.
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        assert!(value.get("island_start_details_shown").is_none());
+        value["island_start_details_shown"] = json!(3);
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.island_start_details, "changed");
+        assert!(!serde_json::to_string(&settings)
+            .unwrap()
+            .contains("island_start_details_shown"));
     }
 
     // ==================== Recording Mode Tests ====================
@@ -742,6 +920,7 @@ mod tests {
     fn test_selected_microphone_with_device() {
         let settings = Settings {
             selected_microphone: Some("USB Audio Device".to_string()),
+            starting_polish_style: None,
             ..Settings::default()
         };
 
@@ -872,17 +1051,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_guarded_model_change_writes_only_its_model_and_language_and_yields_to_newer_choices() {
+        use crate::commands::settings::{GuardedModelChange, Settings};
+        let change = GuardedModelChange {
+            expected: ("parakeet".into(), "parakeet-tdt-0.6b-v3".into()),
+            language: Some("ja".into()),
+            remember: None,
+            language_choice: None,
+        };
+        let v3 = ("parakeet".to_string(), "parakeet-tdt-0.6b-v3".to_string());
+        assert!(change.holds(&v3, "ja"));
+        assert!(!change.holds(&v3, "de"));
+        assert!(!change.holds(&("whisper".into(), "large-v3".into()), "ja"));
+
+        // Decided from a snapshot taken while Polish was on; the user turned it off since.
+        let decided = Settings {
+            current_model: "large-v3-turbo".into(),
+            current_model_engine: "whisper".into(),
+            speech_language: "ja".into(),
+            builtin_polish_enabled: Some(true),
+            theme: "light".into(),
+            ..Settings::default()
+        };
+        let stored = Settings {
+            builtin_polish_enabled: Some(false),
+            theme: "dark".into(),
+            ..Settings::default()
+        };
+        let saved = change.applied(decided, stored);
+        assert_eq!(saved.current_model, "large-v3-turbo");
+        assert_eq!(saved.current_model_engine, "whisper");
+        assert_eq!(saved.speech_language, "ja");
+        // Left alone: the stored opt-out stays whatever it is at write time.
+        assert_eq!(saved.builtin_polish_enabled, None);
+        assert_eq!(saved.theme, "dark");
+    }
+
+    #[test]
+    fn the_languages_you_speak_always_hold_the_dictation_language_first() {
+        use crate::commands::settings::normalize_spoken_languages;
+        let spoken = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            normalize_spoken_languages(spoken(&["de", "xx", "de", "en"]), "fr"),
+            spoken(&["fr", "de", "en"])
+        );
+        assert_eq!(
+            normalize_spoken_languages(Vec::new(), "es"),
+            spoken(&["es"])
+        );
+        assert_eq!(
+            normalize_spoken_languages(spoken(&["en", "de"]), "de"),
+            spoken(&["de", "en"])
+        );
+    }
+
     // ==================== Complete Settings Round-Trip Tests ====================
 
     #[test]
     fn test_settings_full_round_trip() {
         let original = Settings {
             polish_keep_words: false,
+            polish_context_enabled: false,
+            builtin_polish_enabled: Some(true),
+            labs_local_polish_enabled: Some(true),
+            labs_own_parakeet_v3: true,
             telemetry_enabled: true,
             hotkey: "CommandOrControl+Alt+V".to_string(),
             current_model: "large-v3".to_string(),
             current_model_engine: "whisper".to_string(),
             speech_language: "ja".to_string(),
+            spoken_languages: vec!["ja".to_string(), "en".to_string()],
             transcription_task: TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH.to_string(),
             final_text_language: "en".to_string(),
             theme: "dark".to_string(),
@@ -893,6 +1132,7 @@ mod tests {
             onboarding_completed: true,
             check_updates_automatically: false,
             selected_microphone: Some("Studio Mic".to_string()),
+            starting_polish_style: None,
             recording_mode: "push_to_talk".to_string(),
             use_different_ptt_key: true,
             ptt_hotkey: Some("Alt+R".to_string()),
@@ -902,7 +1142,7 @@ mod tests {
             play_sound_on_paste_success: false,
             pill_indicator_mode: "always".to_string(),
             island_start_details: "changed".into(),
-            island_start_details_shown: 0,
+            island_live_words: true,
             pill_indicator_style: "compact".to_string(),
             pill_indicator_position: "top-left".to_string(),
             pill_indicator_offset: 42,
@@ -911,20 +1151,33 @@ mod tests {
             sharing_port: Some(5555),
             sharing_password: Some("pw".to_string()),
             save_recordings: true,
+            save_failed_recordings: true,
             recording_retention_days: None,
             transcription_acceleration: "gpu".to_string(),
             whisper_speed_mode: true,
             transcription_mode: "regular".to_string(),
+            transcript_paragraphs: true,
+            transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
+            first_week: Default::default(),
+            allow_cli_dictation: false,
         };
 
         let json = serde_json::to_string(&original).unwrap();
         let restored: Settings = serde_json::from_str(&json).unwrap();
 
         assert_eq!(restored.hotkey, original.hotkey);
+        assert_eq!(
+            restored.polish_context_enabled,
+            original.polish_context_enabled
+        );
         assert_eq!(restored.current_model, original.current_model);
+        assert_eq!(restored.builtin_polish_enabled, Some(true));
+        assert_eq!(restored.labs_local_polish_enabled, Some(true));
+        assert!(restored.labs_own_parakeet_v3);
         assert_eq!(restored.current_model_engine, original.current_model_engine);
         assert_eq!(restored.speech_language, original.speech_language);
+        assert_eq!(restored.spoken_languages, original.spoken_languages);
         assert_eq!(restored.transcription_task, original.transcription_task);
         assert_eq!(restored.final_text_language, original.final_text_language);
         assert_eq!(restored.theme, original.theme);
@@ -1055,6 +1308,7 @@ mod tests {
     fn test_settings_unicode_values() {
         let settings = Settings {
             selected_microphone: Some("マイク 日本語".to_string()),
+            starting_polish_style: None,
             sharing_password: Some("пароль123".to_string()),
             ..Settings::default()
         };
@@ -1105,6 +1359,7 @@ mod tests {
 
         let settings = Settings {
             selected_microphone: Some(long_string.clone()),
+            starting_polish_style: None,
             ..Settings::default()
         };
 

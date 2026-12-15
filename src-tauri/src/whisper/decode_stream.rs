@@ -103,7 +103,7 @@ where
 /// Convert an interleaved device-rate i16 chunk to 16 kHz mono f32, feeding the
 /// stateful resampler. Returns an empty vec on resampler error (logged) so one bad
 /// chunk never kills the preview.
-fn to_target_mono_f32(
+pub(crate) fn to_target_mono_f32(
     samples: &[i16],
     channels: u16,
     resampler: &mut Option<StreamingResampler>,
@@ -168,7 +168,14 @@ fn run_decode_thread<F>(
                     continue;
                 }
                 if buffer.should_decode(false) {
-                    match config.transcriber.decode_window(buffer.window(), language) {
+                    // Stop aborts a decode in flight so it does not hold the GPU
+                    // while the batch decode runs.
+                    let stop = stopped.clone();
+                    let should_cancel = move || stop.load(Ordering::SeqCst);
+                    match config
+                        .transcriber
+                        .decode_window(buffer.window(), language, should_cancel)
+                    {
                         Ok(segments) => {
                             let partial = buffer.ingest(&segments, false);
                             // Re-check AFTER the (slow) decode: if stop landed while this
@@ -177,7 +184,10 @@ fn run_decode_thread<F>(
                                 on_partial(partial);
                             }
                         }
-                        Err(error) => log::warn!("Whisper preview decode failed: {error}"),
+                        Err(error) if !stopped.load(Ordering::SeqCst) => {
+                            log::warn!("Whisper preview decode failed: {error}")
+                        }
+                        Err(_) => {}
                     }
                 }
             }

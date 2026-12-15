@@ -7,10 +7,11 @@ and a live-preview pill. Tauri v2 + Rust, React 19 + TypeScript, Base UI.
 
 How the code fits together: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 CI and releases: [`docs/RELEASING.md`](docs/RELEASING.md). Roadmap and
-decisions: `plans/MASTER-PLAN-2026-Q4.md`.
+decisions: `plans/MASTER-PLAN.md`.
 
 ## Rules
 
+- Review and tests: use a fresh adversarial review only for risky or core changes (recording and data loss, locks and threading, native code, release and updater, security and keys, cloud engines); small UI and copy changes get a self-check with screenshots. Write tests that would catch a real regression in core behaviour; no showcase tests.
 - Follow the founder's requirements exactly; check `plans/` for the task first.
 - Never push, release or publish without the founder's explicit instruction.
   Commit locally, one git worktree per slice.
@@ -48,8 +49,11 @@ Windows run Rust tests with `src-tauri/run-tests.ps1`.
    hold-to-talk depends on it.
 4. Thread the recording generation through async recording work; keep
    `StopInFlightGuard`.
-5. Exit teardown order in `lib.rs`: clear `TranscriberCache` → stop remote
-   server → media-pause cleanup → analytics shutdown (else Metal SIGABRT).
+5. Exit teardown order in `lib.rs`: clear `TranscriberCache` → unload ONNX
+   Parakeet (terminal shutdown) → drain shadow VAD → stop remote server →
+   media-pause cleanup → analytics shutdown (else Metal SIGABRT).
+   VAD admission closes first: drain at most 250 ms, absolute exit watchdog 8 s;
+   outlasting native work exits without C++ static destruction.
 6. `STOP_JOIN_TIMEOUT` (8 s) must cover post-roll + drain + stream drop + finalize.
 7. Parakeet sidecar stdout is the JSON protocol: write only via
    `writeProtocolLine`; never print to stdout.
@@ -66,7 +70,8 @@ Windows run Rust tests with `src-tauri/run-tests.ps1`.
 - Tauri permissions live in `src-tauri/capabilities/`.
 - Failing to detect speech is not proof of silence; new pre-engine gates start
   in shadow mode.
-- The CLI skips vocabulary and Polish for local engines (CLI parity is planned).
+- CLI local and remote transcription use the shared writing pipeline (vocabulary,
+  library rules and optional Polish); CLI/file jobs have no recording hot-spare lifecycle.
 - Base UI, not Radix: tests mock pointer capture and `getAnimations`.
 - `dist/` folders are gitignored; a new Windows worktree needs the Vulkan
   sidecar built or copied.

@@ -1,3 +1,13 @@
+import type { EnhancementPreset } from "@/types/ai";
+
+/** Data failures prevent success; OS integration warnings do not prevent restart. */
+export interface ResetResult {
+  success: boolean;
+  errors: string[];
+  warnings: string[];
+  cleared_items: string[];
+}
+
 export type SpeechModelEngine =
   | "whisper"
   | "parakeet"
@@ -35,9 +45,13 @@ interface BaseModelInfo {
   speed_score?: number; // Optional for cloud providers
   accuracy_score?: number; // Optional for cloud providers
   size?: number;
+  /** Bytes of the newer files offered over an earlier verified download. */
+  update_size?: number | null;
   url?: string;
   sha256?: string;
   supported_languages?: string[] | null;
+  runtime?: "onnx" | "coreml" | null;
+  gpu_controls_available?: boolean;
 }
 
 export interface LocalModelInfo extends BaseModelInfo {
@@ -69,6 +83,11 @@ export const isCloudModel = (model: ModelInfo): model is CloudModelInfo => model
 export const isLocalModel = (model: ModelInfo): model is LocalModelInfo => model.kind === "local";
 
 export type RecordingMode = "toggle" | "push_to_talk";
+export interface RecordingStatePayload {
+  state: 'idle' | 'starting' | 'recording' | 'stopping' | 'transcribing' | 'error';
+  error: string | null;
+  generation: number;
+}
 export const DEFAULT_PILL_INDICATOR_MODE = "always" as const;
 export type PillIndicatorMode = "never" | "always" | "when_recording";
 export type PillIndicatorStyle = "compact" | "full";
@@ -100,11 +119,19 @@ export interface ActiveStreamCapabilities {
   transcription_mode: TranscriptionMode;
 }
 
+// Native Polish maps (ai_native_reasoning_by_provider and
+// ai_native_fast_mode_by_provider) use AISettings in types/ai.ts and dedicated
+// commands, not this bulk settings payload. Generic saves must preserve them.
 export interface AppSettings {
   polish_keep_words?: boolean;
+  polish_context_enabled?: boolean; // default true; surrounding text is captured only with Polish on
+  builtin_polish_enabled?: boolean | null; // Voicetypr's server Polish; null until decided, which counts as off
+  labs_local_polish_enabled?: boolean | null;
+  readonly labs_own_parakeet_v3?: boolean;
   hotkey: string;
   current_model: string;
   speech_language: string;
+  spoken_languages?: string[]; // languages the user declared, speech_language first; empty until they do
   transcription_task?: "transcribe" | "translate_to_english";
   final_text_language?: string;
   theme: string;
@@ -113,6 +140,8 @@ export interface AppSettings {
   onboarding_completed?: boolean;
   check_updates_automatically?: boolean;
   selected_microphone?: string | null;
+  /** Polish style picked in onboarding; becomes the Default style when Polish first turns on. */
+  starting_polish_style?: Exclude<EnhancementPreset, "PersonalDictation"> | null;
   // Push-to-talk support
   recording_mode?: RecordingMode;
   use_different_ptt_key?: boolean;
@@ -131,7 +160,7 @@ export interface AppSettings {
   pill_indicator_style?: PillIndicatorStyle;
   telemetry_enabled?: boolean;
   island_start_details?: "always" | "changed" | "never";
-  island_start_details_shown?: number;
+  island_live_words?: boolean; // default true: the island shows live words while streaming
   // Pill indicator screen position
   pill_indicator_position?: PillIndicatorPosition;
   // Pill indicator offset from screen edge in pixels (10-50)
@@ -139,11 +168,14 @@ export interface AppSettings {
   pill_position?: [number, number] | null;
   // Pause system media during recording
   pause_media_during_recording?: boolean;
+  /** Lets `voicetypr dictate` start and stop a dictation. Off by default. */
+  allow_cli_dictation?: boolean;
   // Network sharing settings
   sharing_port?: number;
   sharing_password?: string;
   // Recording persistence settings
   save_recordings?: boolean;
+  save_failed_recordings?: boolean; // default true; only failed takes, for up to 7 days
   recording_retention_days?: number | null; // null = keep forever
   // Transcription acceleration (Windows only; stored-but-ignored on other platforms)
   transcription_acceleration?: TranscriptionAcceleration;
@@ -151,6 +183,19 @@ export interface AppSettings {
   update_channel?: UpdateChannel;
   whisper_speed_mode?: boolean;
   transcription_mode?: TranscriptionMode;
+  // Shared local formatting stage (applies with Polish off)
+  transcript_paragraphs?: boolean; // default true: paragraph breaks on long takes
+  transcript_remove_fillers?: boolean; // default false: drop English um/uh and stutters
+  // First-week cards on Home: day 0 is not started, 8 is finished (commands/first_week.rs)
+  first_week?: FirstWeekProgress;
+}
+
+/** Home's first-week progress, counted in days the app was opened, separate from the trial clock. */
+export interface FirstWeekProgress {
+  day: number;
+  /** Local date (YYYY-MM-DD) the day last advanced. */
+  last_seen: string | null;
+  dismissed: string[];
 }
 
 /** Writing-step outcome attached to a history row (mirrors the backend `writing` metadata blob). */
@@ -192,15 +237,35 @@ export interface TranscriptionHistory {
   writing?: TranscriptionWritingMeta;
 }
 
+/** Whether built-in Polish would clean the next dictation if its switch is on (`polish_status`). */
+export type BuiltinPolishAvailability = "own_provider" | "no_access" | "first_try" | "ready" | "not_entitled" | "unreachable";
+
+/** Where Polish stands for the next dictation, from the same settings dictation reads. */
+export interface PolishStatus {
+  will_run: boolean;
+  own_provider_ready: boolean;
+  own_provider_enabled: boolean;
+  builtin_enabled: boolean;
+  builtin: BuiltinPolishAvailability;
+}
+
 export interface LicenseStatus {
   status: "licensed" | "trial" | "expired" | "none";
   trial_days_left?: number;
   license_type?: string;
-  license_key?: string;
   expires_at?: string;
   verification_state?: "verified" | "offline_grace" | "needs_revalidation";
   verification_expires_at?: string;
 }
+
+/** Why `start_trial` failed; mirrors `TrialStartError::code` in Rust. */
+export type TrialStartError =
+  | "trial_unreachable"
+  | "trial_email_used"
+  | "trial_invalid_name"
+  | "trial_invalid_email"
+  | "trial_rate_limited"
+  | "trial_failed";
 
 /** Backend-only app identity: icon_key is opaque and never contains a path. */
 export interface DictationContext {

@@ -39,12 +39,26 @@ const openai: CloudModelInfo = {
   kind: "cloud",
   requires_setup: false,
   underlying_model: "gpt-transcribe",
+  available_models: [{ id: "gpt-transcribe", display_name: "GPT Transcribe" }],
+};
+
+const groq: CloudModelInfo = {
+  name: "groq",
+  display_name: "Groq",
+  size: 0,
+  url: "",
+  sha256: "",
+  downloaded: true,
+  speed_score: 9,
+  accuracy_score: 8,
+  recommended: false,
+  engine: "groq",
+  kind: "cloud",
+  requires_setup: false,
+  underlying_model: "whisper-large-v3-turbo",
   available_models: [
-    { id: "gpt-transcribe", display_name: "GPT Transcribe" },
-    {
-      id: "gpt-4o-mini-transcribe",
-      display_name: "GPT-4o mini Transcribe",
-    },
+    { id: "whisper-large-v3-turbo", display_name: "Whisper Large v3 Turbo" },
+    { id: "whisper-large-v3", display_name: "Whisper Large v3" },
   ],
 };
 
@@ -61,8 +75,8 @@ const soniox: CloudModelInfo = {
   engine: "soniox",
   kind: "cloud",
   requires_setup: false,
-  underlying_model: "stt-async-v5",
-  available_models: [{ id: "stt-async-v5", display_name: "Soniox v5" }],
+  underlying_model: "stt-async-v6",
+  available_models: [{ id: "stt-async-v6", display_name: "Soniox v6" }],
 };
 
 const whisper: LocalModelInfo = {
@@ -142,15 +156,40 @@ describe("Transcription source cards", () => {
     });
   });
 
+  it("requires a saved choice before restoring the same provider after a network settings error", async () => {
+    const user = userEvent.setup();
+    let required = true;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "source_choice_required") return required;
+      if (command === "list_remote_servers" || command === "discover_remote_servers") return [];
+      return null;
+    });
+    const onSelect = vi.fn().mockRejectedValueOnce("Not saved").mockImplementation(async () => {
+      required = false;
+    });
+    renderModels({ onSelect });
+    await screen.findByText(/Choose a model for this session/);
+    const radio = screen.getByRole("radio", { name: "Use OpenAI" });
+    expect(screen.queryByText(/In use/)).not.toBeInTheDocument();
+    expect(radio).toHaveAttribute("aria-checked", "false");
+    await user.click(radio);
+    await screen.findByText("Not saved");
+    expect(radio).toHaveAttribute("aria-checked", "false");
+    await user.click(radio);
+    await screen.findByText("In use: GPT Transcribe · Cloud");
+    expect(onSelect).toHaveBeenLastCalledWith("openai");
+    expect(radio).toHaveAttribute("aria-checked", "true");
+  });
+
   it("starts on the active Cloud family and switches visible lists without selecting an engine", async () => {
     const user = userEvent.setup();
     const props = renderModels();
     expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Soniox v5 · Key added")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Key added")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Another computer" }));
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByText("No remote Voicetyprs configured")).toBeInTheDocument();
-    expect(screen.queryByText("Soniox v5 · Key added")).not.toBeInTheDocument();
+    expect(screen.queryByText("Soniox v6 · Key added")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "On this Mac" }));
     expect(screen.getByRole("button", { name: "On this Mac" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Cloud" }));
@@ -208,6 +247,26 @@ describe("Transcription source cards", () => {
     expect(screen.getByRole("button", { name: "Download" })).not.toHaveAttribute("tabindex", "-1");
   });
 
+  it("keeps the old model and says why when a model switch is not saved", async () => {
+    const user = userEvent.setup();
+    const other = { ...whisper, name: "base", display_name: "Whisper Base" };
+    renderModels({
+      models: [["tiny", whisper], ["base", other]],
+      currentModel: "tiny",
+      sourceFilter: "local",
+      onSelect: vi.fn().mockRejectedValue("Shortcut 'Ctrl+Alt+F9' duplicates the primary recording hotkey"),
+    });
+    await user.click(screen.getByRole("radio", { name: "Use Whisper Base" }));
+    const problem = await screen.findByRole("alert");
+    expect(problem).toHaveTextContent("Couldn't switch to Whisper Base");
+    expect(problem).toHaveTextContent("duplicates the primary recording hotkey");
+    expect(screen.getByRole("radio", { name: "Use Whisper Tiny" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Use Whisper Base" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText(/In use: Whisper Tiny/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Got it" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("gives every Transcription switch and select an accessible name", () => {
     renderModels();
     for (const control of [...screen.queryAllByRole("switch"), ...screen.queryAllByRole("combobox")]) {
@@ -220,7 +279,7 @@ describe("Transcription source cards", () => {
     try {
       render(<ControlledSources currentModel="tiny" initialFilter="cloud" />);
       expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByText("Soniox v5 · Key added")).toBeInTheDocument();
+      expect(screen.getByText("Soniox v6 · Key added")).toBeInTheDocument();
       expect(errorSpy.mock.calls.flat().some((arg) => typeof arg === "string" && arg.includes("Cannot update a component"))).toBe(false);
     } finally {
       errorSpy.mockRestore();
@@ -279,12 +338,21 @@ describe("Transcription source cards", () => {
   });
 
   it("shows curated model labels and a picker only when a provider has choices", () => {
-    renderModels();
+    renderModels({
+      models: [
+        ["openai", openai],
+        ["soniox", soniox],
+        ["groq", groq],
+      ],
+    });
     expect(screen.getByText("GPT Transcribe · Key added")).toBeInTheDocument();
-    expect(screen.getByText("Soniox v5 · Key added")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Key added")).toBeInTheDocument();
     expect(
-      screen.getByRole("combobox", { name: "OpenAI transcription model" }),
+      screen.getByRole("combobox", { name: "Groq transcription model" }),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "OpenAI transcription model" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("combobox", { name: "Soniox transcription model" }),
     ).not.toBeInTheDocument();
@@ -326,16 +394,21 @@ describe("Transcription source cards", () => {
 
   it("persists and activates a selected curated model", async () => {
     const user = userEvent.setup();
-    const props = renderModels();
-    await user.click(screen.getByRole("combobox", { name: "OpenAI transcription model" }));
-    await user.click(await screen.findByRole("option", { name: "GPT-4o mini Transcribe" }));
+    const props = renderModels({
+      models: [
+        ["openai", openai],
+        ["groq", groq],
+      ],
+    });
+    await user.click(screen.getByRole("combobox", { name: "Groq transcription model" }));
+    await user.click(await screen.findByRole("option", { name: "Whisper Large v3" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("set_cloud_stt_model", {
-        providerId: "openai",
-        modelId: "gpt-4o-mini-transcribe",
+        providerId: "groq",
+        modelId: "whisper-large-v3",
       }),
     );
     expect(props.refreshModels).toHaveBeenCalled();
-    expect(props.onSelect).toHaveBeenCalledWith("openai");
+    expect(props.onSelect).toHaveBeenCalledWith("groq");
   });
 });

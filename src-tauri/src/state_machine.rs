@@ -107,6 +107,8 @@ impl RecordingStateMachine {
             // From Transcribing
             (RecordingState::Transcribing, RecordingState::Idle) => true, // Success
             (RecordingState::Transcribing, RecordingState::Error) => true,
+            // The mic is free while earlier takes finish in the dictation queue.
+            (RecordingState::Transcribing, RecordingState::Starting) => true,
 
             // From Error
             (RecordingState::Error, RecordingState::Idle) => true, // Reset

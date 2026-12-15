@@ -75,6 +75,37 @@ pub(crate) async fn transcription_acceleration_mode(app: &AppHandle) -> String {
     DEFAULT_TRANSCRIPTION_ACCELERATION.to_string()
 }
 
+// The Vulkan protocol has no context override; explicit overrides must go to
+// the in-process decoder instead of being silently ignored.
+#[cfg(any(target_os = "windows", test))]
+fn use_whisper_vulkan(mode: &str, audio_ctx: Option<i32>) -> bool {
+    mode != "cpu" && audio_ctx.is_none()
+}
+
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+pub(crate) async fn lock_local_model_gate<'a>(
+    gate: &'a tokio::sync::Mutex<()>,
+    should_cancel: impl Fn() -> bool,
+) -> Result<tokio::sync::MutexGuard<'a, ()>, String> {
+    super::engine_clock::queue(async {
+        loop {
+            if should_cancel() {
+                return Err("Transcription cancelled".into());
+            }
+            tokio::select! {
+                guard = gate.lock() => {
+                    if should_cancel() {
+                        return Err("Transcription cancelled".into());
+                    }
+                    return Ok(guard);
+                }
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    })
+    .await
+}
+
 // TODO(arch-review): collapse into a request struct when the whisper dispatch
 // seam is restructured (audio_ctx/speed-mode params pushed this over 8 args).
 #[allow(clippy::too_many_arguments)]
@@ -87,13 +118,22 @@ pub(crate) async fn transcribe_whisper_with_acceleration<F>(
     initial_prompt: Option<&str>,
     audio_ctx: Option<i32>,
     speed_mode_override: Option<bool>,
+    gpu_owner: std::sync::Arc<std::sync::atomic::AtomicBool>,
     should_cancel: F,
 ) -> Result<WhisperTranscriptionOutput, String>
 where
     F: Fn() -> bool + Clone + Send + 'static,
 {
+    #[cfg(not(target_os = "windows"))]
+    let _ = gpu_owner;
     #[cfg(target_os = "windows")]
     let generation = crate::commands::audio::current_recording_generation();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let local_model_gate =
+        lock_local_model_gate(&crate::parakeet::onnx::LOCAL_MODEL_GATE, &should_cancel).await?;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    app.state::<ParakeetManager>().unload_onnx().await;
+
     let speed_mode = speed_mode_override.unwrap_or_else(|| read_whisper_speed_mode(app));
 
     #[cfg(target_os = "windows")]
@@ -103,7 +143,7 @@ where
     let mut preserve_gpu_status = false;
 
     #[cfg(target_os = "windows")]
-    if mode != "cpu" && audio_ctx.is_none() {
+    if use_whisper_vulkan(&mode, audio_ctx) {
         if should_cancel() {
             return Err("Transcription cancelled".to_string());
         }
@@ -128,6 +168,7 @@ where
                         translate,
                         initial_prompt,
                         mode: &mode,
+                        owner: gpu_owner,
                     },
                 )
                 .await;
@@ -144,16 +185,17 @@ where
                     return Err("Transcription cancelled".to_string());
                 }
                 Err(error) => {
-                    crate::recording::island::note(
+                    crate::outcome::present(
                         app,
-                        generation,
-                        crate::recording::island::Note::GpuFallback {
+                        crate::outcome::Scope::take(generation),
+                        crate::outcome::Outcome::Note(crate::outcome::Note::GpuFallback {
                             engine_short: "Whisper".into(),
-                        },
+                        }),
                     );
                     preserve_gpu_status = true;
                     log::warn!(
-                        "GPU sidecar failed, unloading sidecar before CPU fallback: {error}"
+                        "GPU sidecar failed, unloading sidecar before CPU fallback: {}",
+                        crate::utils::ring_log::redact_all_paths(&error.to_string())
                     );
                     gpu_client.abort_active_process().await;
                 }
@@ -184,7 +226,11 @@ where
     let language = language.map(str::to_owned);
     let initial_prompt = initial_prompt.map(str::to_owned);
     let should_cancel_for_decode = should_cancel.clone();
+    let engine_turn = super::engine_priority::held();
     let result = tokio::task::spawn_blocking(move || {
+        let _engine_turn = engine_turn;
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        let _local_model_gate = local_model_gate;
         transcriber.transcribe_with_metadata_with_prompt(
             &audio_path,
             language.as_deref(),
@@ -267,14 +313,21 @@ impl ActiveEngineSelection {
             ActiveEngineSelection::Remote { server_name, .. } => server_name,
         }
     }
+
+    pub(crate) fn failed_history_model(&self) -> &str {
+        match self {
+            Self::Remote { .. } => "Remote",
+            _ => self.model_name(),
+        }
+    }
 }
 
 fn should_use_active_remote(engine_hint: Option<&str>) -> bool {
     engine_hint.is_none()
 }
 
-pub(crate) async fn resolve_engine_for_model(
-    app: &AppHandle,
+pub(crate) async fn resolve_engine_for_model<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     model_name: &str,
     engine_hint: Option<&str>,
 ) -> Result<ActiveEngineSelection, String> {
@@ -314,7 +367,7 @@ pub(crate) async fn resolve_engine_for_model(
             if crate::secure_store::secure_has(app, provider.key_name()).unwrap_or(false) {
                 Ok(ActiveEngineSelection::Cloud {
                     provider,
-                    model_name: model_name.to_string(),
+                    model_name: provider.canonical_model_id(model_name).to_string(),
                 })
             } else {
                 Err(format!(
@@ -361,7 +414,7 @@ pub(crate) async fn resolve_engine_for_model(
                 if crate::secure_store::secure_has(app, provider.key_name()).unwrap_or(false) {
                     return Ok(ActiveEngineSelection::Cloud {
                         provider,
-                        model_name: model_name.to_string(),
+                        model_name: provider.canonical_model_id(model_name).to_string(),
                     });
                 } else {
                     return Err(format!(
@@ -403,9 +456,126 @@ pub(crate) async fn resolve_engine_for_model(
     }
 }
 
+/// Best-effort warm of the Windows Vulkan sidecar when a Whisper model is preloaded.
+/// No-op on non-Windows platforms and when CPU acceleration is selected.
+pub(crate) async fn warm_whisper_gpu_sidecar_on_model_preload(
+    app: &AppHandle,
+    model_path: &Path,
+) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let mode = transcription_acceleration_mode(app).await;
+        let gpu_client = app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>();
+        let gpu_available = gpu_client.status().await.gpu_available;
+        gpu_client
+            .warm_on_preload(app, model_path, &mode, gpu_available)
+            .await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, model_path);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{should_use_active_remote, transcription_watchdog_budget, ActiveEngineSelection};
+    use super::{
+        parakeet_segments_to_transcription_segments, should_use_active_remote,
+        transcription_watchdog_budget, use_whisper_vulkan, ActiveEngineSelection,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn vulkan_uses_default_context_and_override_uses_in_process_decoder() {
+        assert!(use_whisper_vulkan("auto", None));
+        assert!(use_whisper_vulkan("gpu", None));
+        assert!(!use_whisper_vulkan("cpu", None));
+        assert!(!use_whisper_vulkan("auto", Some(512)));
+        assert!(!use_whisper_vulkan("gpu", Some(512)));
+    }
+
+    #[test]
+    fn parakeet_sidecar_segments_keep_their_times() {
+        let response: crate::parakeet::messages::ParakeetResponse =
+            serde_json::from_value(serde_json::json!({
+                "type": "transcription",
+                "text": "Hello there. General Kenobi.",
+                "segments": [
+                    { "text": "Hello there.", "start": 0.0, "end": 1.2 },
+                    { "text": "General Kenobi.", "start": 3.5, "end": 5.0 },
+                    { "text": "untimed" }
+                ],
+                "language": "en",
+                "duration": 5.0
+            }))
+            .unwrap();
+        let crate::parakeet::messages::ParakeetResponse::Transcription { segments, .. } = response
+        else {
+            panic!("expected a transcription response");
+        };
+
+        let converted = parakeet_segments_to_transcription_segments(segments);
+
+        assert_eq!(converted.len(), 3);
+        assert_eq!(converted[0].start_ms, Some(0));
+        assert_eq!(converted[0].end_ms, Some(1_200));
+        assert_eq!(converted[1].start_ms, Some(3_500));
+        assert_eq!(converted[2].start_ms, None);
+    }
+
+    #[tokio::test]
+    async fn cancelled_whisper_does_not_wait_for_or_evict_another_model() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let gate = tokio::sync::Mutex::new(());
+        let held = gate.lock().await;
+        let cancelled = AtomicBool::new(false);
+        let wait = super::lock_local_model_gate(&gate, || cancelled.load(Ordering::SeqCst));
+        let cancel = async {
+            tokio::task::yield_now().await;
+            cancelled.store(true, Ordering::SeqCst);
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(wait, cancel) })
+                .await
+                .expect("cancellation must not await the active native model");
+        assert_eq!(result.unwrap_err(), "Transcription cancelled");
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn blocking_worker_keeps_gate_after_waiting_future_is_dropped() {
+        static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let guard = GATE.lock().await;
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let waiting = tokio::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                started_tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+            })
+            .await
+            .unwrap();
+        });
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+            .await
+            .unwrap();
+        waiting.abort();
+        assert!(GATE.try_lock().is_err());
+        finish_tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(_guard) = GATE.try_lock() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn active_engine_routes_are_stable_for_evidence_logs() {
@@ -419,7 +589,7 @@ mod tests {
             },
             ActiveEngineSelection::Cloud {
                 provider: crate::cloud_stt::CloudProvider::Openai,
-                model_name: "gpt-4o-mini-transcribe".to_string(),
+                model_name: "gpt-transcribe".to_string(),
             },
             ActiveEngineSelection::Remote {
                 server_id: "server".to_string(),
@@ -434,6 +604,37 @@ mod tests {
         assert_eq!(selections[1].route(), "local");
         assert_eq!(selections[2].route(), "cloud");
         assert_eq!(selections[3].route(), "remote");
+    }
+
+    #[test]
+    fn failed_history_model_omits_peer_details() {
+        for label in ["Example computer", "192.0.2.55:41357", "peer.invalid:41357"] {
+            let remote = ActiveEngineSelection::Remote {
+                server_id: "fixture".into(),
+                server_name: label.into(),
+                host: "peer.invalid".into(),
+                port: 41357,
+                password: None,
+            };
+            assert_eq!(remote.model_name(), label);
+            assert_eq!(remote.route(), "remote");
+            assert_eq!(remote.failed_history_model(), "Remote");
+        }
+        for selection in [
+            ActiveEngineSelection::Whisper {
+                model_name: "base.en".into(),
+                model_path: std::path::PathBuf::new(),
+            },
+            ActiveEngineSelection::Parakeet {
+                model_name: "parakeet-tdt-0.6b-v3".into(),
+            },
+            ActiveEngineSelection::Cloud {
+                provider: crate::cloud_stt::CloudProvider::Openai,
+                model_name: "gpt-transcribe".into(),
+            },
+        ] {
+            assert_eq!(selection.failed_history_model(), selection.model_name());
+        }
     }
 
     #[test]

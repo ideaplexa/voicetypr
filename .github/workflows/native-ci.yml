@@ -19,8 +19,8 @@ jobs:
   # Build macOS (Apple Silicon)
   # ===========================================
   build-macos:
-    runs-on: macos-14
-    timeout-minutes: 90
+    runs-on: macos-26
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
         with:
@@ -51,7 +51,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -88,6 +88,9 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
+          prefix-key: v0-rust-whisper-eager-v1
+          # Only the batch branch saves, so its cache is not evicted (see docs/RELEASING.md).
+          save-if: ${{ github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
 
       - name: Install dependencies
@@ -96,14 +99,33 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - name: Build and verify pinned Local Polish sidecar
+        uses: ./.github/actions/local-polish
+
       - name: Rust tests
-        run: cd src-tauri && cargo test
+        run: cd src-tauri && cargo test --workspace
+
+      - name: Whisper eager CPU fixture parity
+        env:
+          # Same pinned public real-speech and MIT tiny.en fixtures as haswell-whisper-smoke.
+          JFK_URL: https://raw.githubusercontent.com/ggml-org/whisper.cpp/b0a11594aec50892a02cd8d129eee2dfe93a8bb8/samples/jfk.wav
+          JFK_SHA256: 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e
+          MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin
+          MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
+        run: bash scripts/check-whisper-eager-fixture.sh
 
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
+
+      - name: Bundle arm64 app and measure installer
+        run: |
+          pnpm tauri bundle --bundles app,dmg --ci --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json
+          node sidecar/local-polish/verify.mjs src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar
+          cmp sidecar/local-polish/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/sidecar/local-polish/NOTICE
+          node sidecar/local-polish/installer-size.mjs src-tauri/target/release/bundle/dmg
 
       - name: Upload preview artifact
         uses: actions/upload-artifact@v6
@@ -116,7 +138,7 @@ jobs:
   # ===========================================
   build-windows:
     runs-on: windows-2022
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
       CARGO_TARGET_DIR: D:\b\app
@@ -125,6 +147,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.head_ref == 'b9/own-parakeet-v3-pilot' && '0' || '1' }}
+
+      - name: Set GGML CPU baseline
+        uses: ./.github/actions/ggml-cpu-baseline
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -150,7 +176,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
+          # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
+          env-vars: GGML CMAKE
           shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
+          save-if: ${{ github.ref == 'refs/heads/b9/batch' }}
           workspaces: |
             src-tauri -> ../../../../b/app
             sidecar/whisper-vulkan -> ../../../../../b/vulkan
@@ -164,6 +193,11 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build and verify pinned Local Polish sidecar
+        env:
+          LOCAL_POLISH_SCRATCH: D:\b\local-polish
+        uses: ./.github/actions/local-polish
 
       - name: Build Whisper Vulkan sidecar
         shell: pwsh
@@ -186,23 +220,13 @@ jobs:
           }
           Copy-Item $sidecarExe "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
 
-      - name: Download Windows runtime installer resources
+      - name: Stage Visual C++ runtime DLLs
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path "src-tauri/windows/resources" | Out-Null
-          Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "src-tauri/windows/resources/vc_redist.x64.exe"
-          $vulkanVersion = $env:VULKAN_RUNTIME_VERSION
-          if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-            $vulkanVersion = $env:VULKAN_VERSION
-          }
-          if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-            $vulkanVersion = Split-Path -Leaf $env:VULKAN_SDK
-          }
-          if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-            throw "Cannot determine Vulkan version. Set VULKAN_RUNTIME_VERSION, VULKAN_VERSION, or VULKAN_SDK."
-          }
-          $vulkanRuntimeUrl = "https://sdk.lunarg.com/sdk/download/$vulkanVersion/windows/VulkanRT-$vulkanVersion-Installer.exe"
-          Invoke-WebRequest -Uri $vulkanRuntimeUrl -OutFile "src-tauri/windows/resources/VulkanRT-Installer.exe"
+          pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
+          if ($LASTEXITCODE -ne 0) { throw 'VC runtime staging failed.' }
+          node scripts/stage-windows-ort.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'ORT staging failed.' }
 
       - name: Build frontend
         run: pnpm build
@@ -215,13 +239,128 @@ jobs:
         working-directory: src-tauri
         run: ./run-tests.ps1
 
-      - name: Build Tauri (release, CPU-safe main app)
-        run: cd src-tauri && cargo build --release
+      - name: Check compact decoder tokens against pinned ORT
+        shell: pwsh
+        working-directory: src-tauri
+        run: ./run-tests.ps1 -TestFilter own_v3_golden_tokens_vs_ort_fixture -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
+
+      - name: Check compact runtime fixture and worker lifecycle
+        shell: pwsh
+        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked own_v3_
+
+      - name: Measure cold compact-model RSS when a verified CI-local pack is present
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        shell: pwsh
+        env:
+          VT_OWN_V3_MODEL_DIRECTORY: ${{ vars.OWN_PARAKEET_CI_MODEL_DIRECTORY }}
+        working-directory: src-tauri
+        run: |
+          $env:VT_OWN_V3_RSS_JSON = Join-Path $env:RUNNER_TEMP 'own-parakeet-cold-rss.json'
+          if (-not $env:VT_OWN_V3_MODEL_DIRECTORY) {
+            Set-Content -LiteralPath $env:VT_OWN_V3_RSS_JSON '{"status":"verified_model_not_available"}'
+          } else {
+            ./run-tests.ps1 -TestFilter own_v3_cold_rss -IgnoredOnly
+          }
+
+      # Build the real NSIS installer with the same flags as release.yml (static CRT,
+      # relative PDB path) so the install check below tests what ships.
+      - name: Build Tauri installer (release, CPU-safe main app)
+        env:
+          VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
+        shell: pwsh
+        run: |
+          # Only this main-executable build writes the map, never clippy/tests.
+          $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
+          $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
+          $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
+          pnpm tauri build --bundles nsis --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
       - name: Assert CPU build does not import vulkan-1.dll
         shell: pwsh
         run: |
           & ./src-tauri/windows/assert-no-vulkan-import.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh D:/b/app/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
+
+      - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
+        shell: bash
+        run: bash scripts/check-whisper-release-flags.sh D:/b/app/release/build D:/b/vulkan/release/build
+
+      - name: Check Windows installer (install, dependencies, launch, uninstall)
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "$env:CARGO_TARGET_DIR\release\bundle\nsis\*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) {
+            throw "No NSIS installer found at $env:CARGO_TARGET_DIR\release\bundle\nsis\*.exe"
+          }
+          & ./scripts/check-windows-install.ps1 -Installer $installer.FullName -RequireLocalPolish
+          node sidecar/local-polish/installer-size.mjs "$env:CARGO_TARGET_DIR/release/bundle/nsis"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer measurement failed.' }
+
+      - name: Assert ONNX Runtime is lazy-loaded, not imported or statically linked
+        shell: pwsh
+        run: |
+          & ./src-tauri/windows/assert-no-onnxruntime-import.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe" -MapPath "$env:CARGO_TARGET_DIR/voicetypr.map"
+
+      - name: Assert the main-thread stack reserve (MOI-1674)
+        shell: pwsh
+        run: |
+          & ./src-tauri/windows/assert-stack-reserve.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+
+      # The keyboard hook hears the shortcut while our own window has focus
+      # (MOI-1013). Stage 3 removes the Windows DOM combo fallback once this
+      # passes on every run.
+      - name: Hotkey smoke (shortcut heard with the Voicetypr window focused)
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          & ./scripts/windows-hotkey-smoke.ps1 -ExePath "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+
+      - name: IPC stack smoke (deepest command chain on the main thread, MOI-1674)
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          # WebView2 150+ ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS in an elevated host;
+          # the policy key still applies, and gsudo (when it installs) drops to medium integrity.
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $policy -Force | Out-Null
+          New-ItemProperty -Path $policy -Name 'voicetypr.exe' -Value '--remote-debugging-port=9229' -Force | Out-Null
+          New-ItemProperty -Path $policy -Name 'voicetypr-stack-1mib.exe' -Value '--remote-debugging-port=9230' -Force | Out-Null
+          choco install gsudo --no-progress -y | Out-Null
+          $gsudo = Get-ChildItem 'C:\tools\gsudo', "$env:ChocolateyToolsLocation\gsudo", "$env:ProgramData\chocolatey\lib\gsudo" -Filter gsudo.exe -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+          if ($gsudo) {
+            & $gsudo --integrity Medium node scripts/windows-ipc-stack-smoke.mjs "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+          } else {
+            Write-Host 'gsudo unavailable; running elevated with the WebView2 policy only'
+            node scripts/windows-ipc-stack-smoke.mjs "$env:CARGO_TARGET_DIR/release/voicetypr.exe"
+          }
+          $smoke = $LASTEXITCODE
+          Remove-Item -Path $policy -Recurse -Force -ErrorAction SilentlyContinue
+          if ($smoke -ne 0) { throw 'IPC stack smoke failed' }
+
+      - name: Check CLI on Ivy Bridge (no AVX2, Intel SDE)
+        uses: ./.github/actions/ivy-bridge-smoke
+        timeout-minutes: 30
+        with:
+          executable-path: ${{ env.CARGO_TARGET_DIR }}/release/voicetypr.exe
+
+      - name: Transcribe on Haswell (AVX2, no AVX-512, Intel SDE)
+        uses: ./.github/actions/haswell-whisper-smoke
+        timeout-minutes: 45
+        with:
+          sidecar-path: D:/b/vulkan/release/whisper-vulkan-sidecar.exe
+
+      - name: Upload cold compact-model RSS receipt
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: own-parakeet-cold-rss
+          path: ${{ runner.temp }}/own-parakeet-cold-rss.json
+          if-no-files-found: error
 
       - name: Upload preview artifact
         uses: actions/upload-artifact@v6
@@ -229,3 +368,56 @@ jobs:
           name: ci-windows-x64-preview
           path: D:/b/app/release/voicetypr.exe
           retention-days: 30
+
+      - name: Upload Windows installer for hardware evaluation
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-windows-x64-nsis
+          path: D:/b/app/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Measure installer delta against the pilot base
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        timeout-minutes: 60
+        shell: pwsh
+        env:
+          VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
+        run: ./scripts/measure-own-parakeet-installer.ps1
+
+      - name: Upload pilot installer size measurement
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: own-parakeet-installer-size
+          path: ${{ runner.temp }}/own-parakeet-installer-size.json
+          if-no-files-found: error
+
+  # ===========================================
+  # Older-take return rows on a Windows desktop session (#327 P1 to P4)
+  # ===========================================
+  # Only on pull requests labelled return-probe: the hidden return-probe CLI of
+  # the build above, driven by scripts/return-probe-rows.ps1 in throwaway windows
+  # on this runner. Fails on a marker outside its field or an unrestored clipboard.
+  # Its evidence (each row's JSON and field text, sentinels and markers only) is
+  # in the step summary; it uploads no artifact.
+  return-probe-rows:
+    needs: build-windows
+    if: ${{ contains(github.event.pull_request.labels.*.name, 'return-probe') }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Download the build's voicetypr.exe
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-windows-x64-preview
+          path: ${{ runner.temp }}/probe-bin
+
+      - name: Run rows P1 to P4
+        shell: powershell
+        run: ./scripts/return-probe-rows.ps1 -Exe "$env:RUNNER_TEMP\probe-bin\voicetypr.exe" -Out "$env:RUNNER_TEMP\return-probe"

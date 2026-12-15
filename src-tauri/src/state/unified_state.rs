@@ -46,6 +46,12 @@ impl UnifiedRecordingState {
         Ok(())
     }
 
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.inner.try_lock().is_ok_and(|state| {
+            matches!(state.current, RecordingState::Idle | RecordingState::Error)
+        })
+    }
+
     /// Get current state
     pub fn current(&self) -> RecordingState {
         match self.inner.lock() {
@@ -64,6 +70,18 @@ impl UnifiedRecordingState {
         guard.machine.reset();
         guard.current = RecordingState::Idle;
         Ok(())
+    }
+
+    /// Reset to Idle only when no take is live (Idle or Error). Returns whether
+    /// the phase was settled; a live take is left untouched.
+    pub fn reset_if_settled(&self) -> Result<bool, String> {
+        let mut guard = self.lock_or_recover()?;
+        if !matches!(guard.current, RecordingState::Idle | RecordingState::Error) {
+            return Ok(false);
+        }
+        guard.machine.reset();
+        guard.current = RecordingState::Idle;
+        Ok(true)
     }
 
     /// Force set state (use with caution, bypasses validation)

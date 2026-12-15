@@ -2,7 +2,6 @@ use crate::state::app_state::AppState;
 use crate::state::unified_state::UnifiedRecordingState;
 use crate::state_machine::RecordingStateMachine;
 use crate::RecordingState;
-use std::sync::atomic::Ordering;
 
 fn all_recording_states() -> [RecordingState; 6] {
     [
@@ -30,6 +29,8 @@ fn expected_transition_validity(from: RecordingState, to: RecordingState) -> boo
                 | (RecordingState::Stopping, RecordingState::Error)
                 | (RecordingState::Stopping, RecordingState::Idle)
                 | (RecordingState::Transcribing, RecordingState::Idle)
+                // The dictation queue (MOI-1284): a new take starts while the last one transcribes.
+                | (RecordingState::Transcribing, RecordingState::Starting)
                 | (RecordingState::Transcribing, RecordingState::Error)
                 | (RecordingState::Error, RecordingState::Idle)
         )
@@ -155,23 +156,34 @@ fn clear_cancellation_clears_flag_for_new_operation() {
     let state = AppState::new();
     state.request_cancellation();
 
-    // Flag-level contract: clear_cancellation still clears stale cancellation
-    // for a new operation. The start_recording race is fixed by clearing only
-    // before Starting and checking the flag at commit before entering Recording.
-    state.clear_cancellation();
+    // A new operation starts with its own cancellation, so the stale one no
+    // longer reads as requested.
+    let stale = state.cancellation_for(crate::commands::audio::current_recording_generation());
+    state.begin_take_cancellation(crate::commands::audio::current_recording_generation());
 
     assert!(!state.is_cancellation_requested());
+    assert!(stale.is_cancelled(), "the older operation stays cancelled");
 }
 
 #[test]
 fn pending_stop_after_start_swap_consumes_and_resets_flag() {
     let state = AppState::new();
 
-    state.pending_stop_after_start.store(true, Ordering::SeqCst);
+    *state.pending_stop_requested.lock().unwrap() = Some((1, std::time::Instant::now()));
 
-    assert!(state.pending_stop_after_start.swap(false, Ordering::SeqCst));
-    assert!(!state.pending_stop_after_start.load(Ordering::SeqCst));
-    assert!(!state.pending_stop_after_start.swap(false, Ordering::SeqCst));
+    assert!(state
+        .pending_stop_requested
+        .lock()
+        .unwrap()
+        .take()
+        .is_some());
+    assert!(state.pending_stop_requested.lock().unwrap().is_none());
+    assert!(state
+        .pending_stop_requested
+        .lock()
+        .unwrap()
+        .take()
+        .is_none());
 }
 
 #[test]
@@ -193,10 +205,8 @@ fn pending_stop_set_after_starting_publish_survives_to_recording_commit() {
     // start_recording: open a new generation and clear stale flags (BEFORE
     // publishing Starting — this is the fix).
     let started_generation = begin_recording_generation();
-    app_state.clear_cancellation();
-    app_state
-        .pending_stop_after_start
-        .store(false, Ordering::SeqCst);
+    app_state.begin_take_cancellation(started_generation);
+    crate::commands::audio::clear_pending_stop_after_start(&app_state);
     assert_eq!(current_recording_generation(), started_generation);
 
     // publish Starting, then a stop arrives during the window.
@@ -204,9 +214,8 @@ fn pending_stop_set_after_starting_publish_survives_to_recording_commit() {
         .recording_state
         .force_set(RecordingState::Starting)
         .unwrap();
-    app_state
-        .pending_stop_after_start
-        .store(true, Ordering::SeqCst);
+    *app_state.pending_stop_requested.lock().unwrap() =
+        Some((started_generation, std::time::Instant::now()));
 
     // commit to Recording and run the pending-stop check.
     app_state
@@ -214,8 +223,11 @@ fn pending_stop_set_after_starting_publish_survives_to_recording_commit() {
         .force_set(RecordingState::Recording)
         .unwrap();
     let honored = app_state
-        .pending_stop_after_start
-        .swap(false, Ordering::SeqCst);
+        .pending_stop_requested
+        .lock()
+        .unwrap()
+        .take()
+        .is_some_and(|(owner, _)| owner == started_generation);
 
     assert!(
         honored,

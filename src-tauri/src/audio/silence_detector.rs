@@ -8,6 +8,16 @@ pub const SILENCE_TIMEOUT_AFTER: Duration = Duration::from_secs(300);
 /// Brief ambient blips must not flip a silent recording into the speech path.
 pub const MIN_VOICE_DURATION: Duration = Duration::from_millis(300);
 
+/// Stop rules for a capture that should end when the speaker stops talking
+/// (the CLI's record --until-silence). The app's own recordings never set them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndOfSpeech {
+    /// Silence after confirmed speech that ends the capture.
+    pub silence_after: Duration,
+    /// How long to wait for any speech before giving up.
+    pub no_speech_after: Duration,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SilenceDetectorEvent {
     Clear,
@@ -35,6 +45,9 @@ pub struct SilenceDetector {
     silence_timeout_after: Duration,
     voice_run_start: Option<Instant>,
     min_voice_duration: Duration,
+    started_at: Instant,
+    last_voice_time: Instant,
+    end_of_speech: Option<EndOfSpeech>,
 }
 
 impl SilenceDetector {
@@ -44,6 +57,11 @@ impl SilenceDetector {
 
     pub fn update(&mut self, rms: f32) -> Option<SilenceDetectorEvent> {
         self.update_at(rms, Instant::now())
+    }
+
+    pub fn with_end_of_speech(mut self, end_of_speech: Option<EndOfSpeech>) -> Self {
+        self.end_of_speech = end_of_speech;
+        self
     }
 
     pub fn speech_detected(&self) -> bool {
@@ -62,6 +80,9 @@ impl SilenceDetector {
             silence_timeout_after: SILENCE_TIMEOUT_AFTER,
             voice_run_start: None,
             min_voice_duration: MIN_VOICE_DURATION,
+            started_at: now,
+            last_voice_time: now,
+            end_of_speech: None,
         }
     }
 
@@ -86,6 +107,7 @@ impl SilenceDetector {
             let run_start = *self.voice_run_start.get_or_insert(now);
             if now.saturating_duration_since(run_start) >= self.min_voice_duration {
                 self.speech_detected = true;
+                self.last_voice_time = now;
                 if self.last_event != SilenceDetectorEvent::Clear {
                     return self.emit_if_changed(SilenceDetectorEvent::Clear);
                 }
@@ -93,6 +115,21 @@ impl SilenceDetector {
             }
         } else {
             self.voice_run_start = None;
+        }
+
+        if let Some(rules) = self.end_of_speech {
+            // A voice run still building up to MIN_VOICE_DURATION is speech resuming.
+            if self.speech_detected
+                && self.voice_run_start.is_none()
+                && now.saturating_duration_since(self.last_voice_time) >= rules.silence_after
+            {
+                return self.emit_if_changed(SilenceDetectorEvent::TimeoutWithSpeech);
+            }
+            if !self.speech_detected
+                && now.saturating_duration_since(self.started_at) >= rules.no_speech_after
+            {
+                return self.emit_if_changed(SilenceDetectorEvent::TimeoutNoSpeech);
+            }
         }
 
         if !self.speech_detected {
@@ -150,6 +187,84 @@ mod tests {
         let confirmed = start + MIN_VOICE_DURATION;
         detector.update_at(SPEECH, confirmed);
         confirmed
+    }
+
+    const RULES: EndOfSpeech = EndOfSpeech {
+        silence_after: Duration::from_secs(2),
+        no_speech_after: Duration::from_secs(30),
+    };
+
+    #[test]
+    fn end_of_speech_stops_after_silence_following_speech() {
+        let start = t0();
+        let mut detector = SilenceDetector::new_at(start).with_end_of_speech(Some(RULES));
+        let spoke = confirm_speech(&mut detector, start);
+        // A quiet but live mic is still silence once speech has been heard.
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, spoke + Duration::from_millis(1_900)),
+            None
+        );
+        let spoke_again = confirm_speech(&mut detector, spoke + Duration::from_millis(1_950));
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, spoke_again + Duration::from_millis(1_900)),
+            None
+        );
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, spoke_again + RULES.silence_after),
+            Some(SilenceDetectorEvent::TimeoutWithSpeech)
+        );
+        assert_eq!(
+            detector.update_at(SPEECH, spoke_again + Duration::from_secs(5)),
+            None
+        );
+    }
+
+    #[test]
+    fn end_of_speech_waits_for_speech_that_resumes_just_before_the_deadline() {
+        let start = t0();
+        let mut detector = SilenceDetector::new_at(start).with_end_of_speech(Some(RULES));
+        let spoke = confirm_speech(&mut detector, start);
+        let mut now = spoke + Duration::from_millis(1_900);
+        while now <= spoke + Duration::from_millis(2_400) {
+            assert_eq!(detector.update_at(SPEECH, now), None);
+            now += Duration::from_millis(10);
+        }
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, now + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, now + RULES.silence_after),
+            Some(SilenceDetectorEvent::TimeoutWithSpeech)
+        );
+    }
+
+    #[test]
+    fn end_of_speech_gives_up_when_nobody_speaks() {
+        let start = t0();
+        let mut detector = SilenceDetector::new_at(start).with_end_of_speech(Some(RULES));
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, start + Duration::from_secs(29)),
+            None
+        );
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, start + RULES.no_speech_after),
+            Some(SilenceDetectorEvent::TimeoutNoSpeech)
+        );
+    }
+
+    #[test]
+    fn app_recordings_keep_running_through_short_silences() {
+        let start = t0();
+        let mut detector = SilenceDetector::new_at(start);
+        let spoke = confirm_speech(&mut detector, start);
+        assert_eq!(
+            detector.update_at(QUIET_SIGNAL, spoke + Duration::from_secs(30)),
+            None
+        );
+        assert!(!detector
+            .update_at(QUIET_SIGNAL, spoke + Duration::from_secs(120))
+            .is_some_and(SilenceDetectorEvent::is_terminal));
     }
 
     #[test]

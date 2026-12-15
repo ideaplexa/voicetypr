@@ -41,6 +41,10 @@ pub enum AiProviderError {
 pub(crate) struct MappedAiProviderError {
     pub error: AiProviderError,
     pub retry_after: Option<Duration>,
+    /// The provider rejected the request specifically because of its fast
+    /// service tier. Only meaningful when the request used fast mode; callers
+    /// retry once at standard speed.
+    pub fast_mode_refused: bool,
 }
 
 impl MappedAiProviderError {
@@ -48,7 +52,36 @@ impl MappedAiProviderError {
         Self {
             error,
             retry_after: None,
+            fast_mode_refused: false,
         }
+    }
+
+    fn with_fast_mode_refused(mut self) -> Self {
+        self.fast_mode_refused = true;
+        self
+    }
+}
+
+/// Whether an HTTP rejection is a fast-tier refusal rather than a real request
+/// error: OpenAI 400s on an unknown `service_tier`, Anthropic 400/403s when the
+/// speed field is invalid or not permitted for the account, and 429/529 when
+/// the fast tier itself is rate-limited or over capacity. Auth failures never
+/// match, so a bad key cannot silently downgrade to standard speed.
+fn is_fast_mode_refusal(status: StatusCode, body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    if body.contains("api_key_invalid")
+        || body.contains("api key")
+        || body.contains("authentication")
+        || body.contains("unauthorized")
+    {
+        return false;
+    }
+    match status.as_u16() {
+        400 | 403 => {
+            body.contains("service_tier") || body.contains("fast") || body.contains("speed")
+        }
+        429 | 529 => body.contains("fast") || body.contains("speed"),
+        _ => false,
     }
 }
 
@@ -72,6 +105,16 @@ pub fn user_facing_message(error: &AiProviderError) -> Cow<'static, str> {
     }
 }
 
+/// Content-free diagnostics for logs, history and other persisted output.
+/// CLI messages may echo transcripts, prompts or paths; only the transient
+/// user-facing error surface may use `user_facing_message` for those errors.
+pub fn persisted_message(error: &AiProviderError) -> Cow<'static, str> {
+    match error {
+        AiProviderError::AgentCli(_) => Cow::Borrowed("agent CLI error"),
+        _ => user_facing_message(error),
+    }
+}
+
 pub(crate) fn map_http_status(
     status: StatusCode,
     body: Option<&str>,
@@ -90,10 +133,15 @@ pub(crate) fn map_http_status(
         500..=599 => AiProviderError::ServiceUnavailable,
         _ => AiProviderError::BadResponse,
     };
-    MappedAiProviderError {
+    let mut mapped = MappedAiProviderError {
         error,
         retry_after: headers.and_then(retry_after_from_headers),
+        fast_mode_refused: false,
+    };
+    if is_fast_mode_refusal(status, &body) {
+        mapped = mapped.with_fast_mode_refused();
     }
+    mapped
 }
 
 pub(crate) fn map_reqwest_error(error: &reqwest::Error) -> AiProviderError {
@@ -150,6 +198,10 @@ fn retry_after_from_headers(headers: &HeaderMap) -> Option<Duration> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())?;
 
+    parse_retry_after(value, chrono::Utc::now())
+}
+
+fn parse_retry_after(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
@@ -159,7 +211,7 @@ fn retry_after_from_headers(headers: &HeaderMap) -> Option<Duration> {
         .map(|retry_at| {
             retry_at
                 .with_timezone(&chrono::Utc)
-                .signed_duration_since(chrono::Utc::now())
+                .signed_duration_since(now)
                 .to_std()
                 .unwrap_or(Duration::ZERO)
         })
@@ -167,13 +219,70 @@ fn retry_after_from_headers(headers: &HeaderMap) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use super::{map_http_status, AiProviderError};
+    use super::{map_http_status, persisted_message, user_facing_message, AiProviderError};
     use reqwest::StatusCode;
+
+    #[test]
+    fn http_date_retry_after_is_relative_to_now() {
+        use chrono::{TimeZone, Utc};
+        use std::time::Duration;
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).unwrap();
+        assert_eq!(
+            super::parse_retry_after("Thu, 10 Dec 2026 09:00:02 GMT", now),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            super::parse_retry_after("Thu, 10 Dec 2026 08:59:59 GMT", now),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn fast_permission_refusal_is_distinct_from_auth_failure() {
+        assert!(
+            map_http_status(
+                StatusCode::FORBIDDEN,
+                Some("Account is not permitted to use fast mode"),
+                None,
+            )
+            .fast_mode_refused
+        );
+        assert!(
+            !map_http_status(
+                StatusCode::FORBIDDEN,
+                Some("Invalid API key for fast mode"),
+                None,
+            )
+            .fast_mode_refused
+        );
+        assert!(
+            !map_http_status(
+                StatusCode::UNAUTHORIZED,
+                Some("Unauthorized fast mode"),
+                None,
+            )
+            .fast_mode_refused
+        );
+    }
 
     #[test]
     fn request_timeout_maps_to_retryable_transient_error() {
         let mapped = map_http_status(StatusCode::REQUEST_TIMEOUT, None, None);
 
         assert_eq!(mapped.error, AiProviderError::ServiceUnavailable);
+    }
+
+    #[test]
+    fn persisted_messages_never_include_cli_content_but_toasts_keep_details() {
+        let error = AiProviderError::AgentCli("failed: CANARY-TRANSCRIPT-123".to_string());
+        assert_eq!(persisted_message(&error), "agent CLI error");
+        assert!(!persisted_message(&error).contains("CANARY-TRANSCRIPT-123"));
+        assert_eq!(user_facing_message(&error), "failed: CANARY-TRANSCRIPT-123");
+        assert_eq!(persisted_message(&AiProviderError::Timeout), "timed out");
+        assert_eq!(
+            persisted_message(&AiProviderError::Network),
+            "network error"
+        );
     }
 }

@@ -1,6 +1,7 @@
 export type ShortcutAction =
   | "toggle_recording"
   | "hold_to_record"
+  | "dictate_and_send"
   | "cancel_recording"
   | "copy_last_transcription"
   | "paste_last_transcription"
@@ -17,6 +18,22 @@ export interface ModifierSpec {
   modifier: ModifierKind;
   side: ModifierSide;
 }
+
+/** A captured recording shortcut, as the backend rule reads it. */
+export type RecordingShortcut =
+  | { kind: "combo"; shortcut: string }
+  | { kind: "lone_modifier"; modifier: ModifierKind; side: ModifierSide; gesture: "tap" | "hold" };
+
+/** The backend's answer to whether a recording shortcut can be saved on this platform. */
+export type RecordingShortcutVerdict =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: "lone_modifier_unreliable" | "typing_key" | "reserved_escape" | "invalid";
+      message: string;
+      /** The platform's default shortcut to offer instead. */
+      suggested: string | null;
+    };
 
 export interface ShortcutBinding {
   id: string;

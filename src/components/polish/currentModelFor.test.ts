@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { currentModelFor } from "./agentCli";
+import type { AIProviderModel } from "@/types/providers";
+
+const model = (id: string, extra: Partial<AIProviderModel> = {}): AIProviderModel => ({
+  id,
+  name: id,
+  recommended: false,
+  ...extra,
+});
+
+describe("currentModelFor", () => {
+  const cli = [model("", { cliDefault: true, recommended: true }), model("openai-codex/gpt-6-luna")];
+  const cloud = [model("gpt-6.1-sol", { recommended: true }), model("gpt-6-luna")];
+
+  it("keeps a saved model the provider still lists", () => {
+    expect(currentModelFor("pi", "openai-codex/gpt-6-luna", cli)).toBe("openai-codex/gpt-6-luna");
+    expect(currentModelFor("openai", "gpt-6-luna", cloud)).toBe("gpt-6-luna");
+  });
+
+  it("uses the provider's current default for a saved model it no longer lists", () => {
+    expect(currentModelFor("pi", "openai-codex/gpt-5.6-luna", cli)).toBe("");
+    expect(currentModelFor("openai", "gpt-5-sol", cloud)).toBe("gpt-6.1-sol");
+  });
+
+  it("keeps the saved model while the list hasn't loaded, for a custom endpoint and for Claude Code aliases", () => {
+    expect(currentModelFor("pi", "openai-codex/gpt-5.6-luna", [model("", { cliDefault: true })])).toBe(
+      "openai-codex/gpt-5.6-luna",
+    );
+    expect(currentModelFor("openai", "gpt-5-sol", [])).toBe("gpt-5-sol");
+    expect(currentModelFor("custom", "my-local-model", cloud)).toBe("my-local-model");
+    expect(currentModelFor("claude-code", "haiku", [model("sonnet")])).toBe("haiku");
+  });
+
+  it("keeps the saved model for CLIs Polish doesn't resolve", () => {
+    expect(currentModelFor("codex", "gpt-5.6-luna", cli)).toBe("gpt-5.6-luna");
+    expect(currentModelFor("opencode", "openai/gpt-5.6-luna", cli)).toBe("openai/gpt-5.6-luna");
+  });
+
+  it("selects nothing when pi/omp list models but no usable default, so the user picks a latest one", () => {
+    const noDefault = [model("openai-codex/gpt-6-luna")];
+    expect(currentModelFor("pi", "openai-codex/gpt-5.6-luna", noDefault)).toBeNull();
+    expect(currentModelFor("omp", "", noDefault)).toBeNull();
+    expect(currentModelFor("pi", "openai-codex/gpt-6-luna", noDefault)).toBe("openai-codex/gpt-6-luna");
+  });
+
+  it("keeps the saved model when a cloud provider names no default", () => {
+    expect(currentModelFor("openai", "gpt-5-sol", [model("gpt-6-luna")])).toBe("gpt-5-sol");
+  });
+});

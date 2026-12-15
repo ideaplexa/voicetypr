@@ -19,6 +19,40 @@ function Require-Command($Command) {
     }
 }
 
+# cmake-rs drops every /O flag from CMAKE_<LANG>_FLAGS_RELEASE under the Visual Studio
+# generator, which left whisper.cpp at /Od without NDEBUG (MOI-1322). whisper-rs-sys
+# forwards CMAKE_* from the environment, but does not rerun its build script when they
+# change, so its old builds are removed before building.
+function Set-WhisperReleaseFlags {
+    $env:CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+    $env:CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG"
+}
+
+function Remove-StaleWhisperBuilds([string[]]$ProfileDirs) {
+    foreach ($profileDir in $ProfileDirs) {
+        foreach ($sub in "build", ".fingerprint") {
+            Get-ChildItem (Join-Path $profileDir $sub) -Directory -Filter "whisper-rs-sys-*" -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Recurse -Force
+        }
+    }
+}
+
+function Assert-WhisperReleaseFlags([string[]]$BuildDirs) {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    $bash = @(
+        (Join-Path $env:ProgramFiles "Git\bin\bash.exe"),
+        $(if ($git) { Join-Path (Split-Path (Split-Path $git.Source)) "bin\bash.exe" })
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $bash) { throw "Git for Windows bash.exe not found; it runs scripts/check-whisper-release-flags.sh" }
+    $dirs = @($BuildDirs | ForEach-Object {
+        if (-not (Test-Path $_)) { throw "Build directory not found: $_" }
+        (Resolve-Path $_).Path.Replace('\', '/')
+    })
+    $check = (Join-Path $PSScriptRoot "check-whisper-release-flags.sh").Replace('\', '/')
+    & $bash $check @dirs
+    if ($LASTEXITCODE -ne 0) { throw "whisper.cpp was not built with /O2 and NDEBUG" }
+}
+
 if ($env:OS -ne "Windows_NT") {
     throw "Store MSIX packaging must run on Windows."
 }
@@ -37,16 +71,39 @@ $TargetDir = if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
 } else {
     $env:CARGO_TARGET_DIR
 }
+$TargetDir = [System.IO.Path]::GetFullPath($TargetDir)
+$MainMap = Join-Path $TargetDir "voicetypr.map"
+# Encoded flags preserve existing flags and paths containing spaces. Cargo
+# gives CARGO_ENCODED_RUSTFLAGS precedence over RUSTFLAGS.
+$OriginalEncodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$BuildRustFlags = if (-not [string]::IsNullOrEmpty($OriginalEncodedRustFlags)) {
+    @($OriginalEncodedRustFlags -split [char]0x1f)
+} elseif (-not [string]::IsNullOrWhiteSpace($env:RUSTFLAGS)) {
+    @($env:RUSTFLAGS -split '\s+' | Where-Object { $_ })
+} else {
+    @()
+}
+$BuildRustFlags = @($BuildRustFlags) + @("-C", "target-feature=+crt-static")
 $SidecarTargetDir = if ([string]::IsNullOrWhiteSpace($env:WHISPER_VULKAN_TARGET_DIR)) {
     $TargetDir
 } else {
     $env:WHISPER_VULKAN_TARGET_DIR
 }
 
+Set-WhisperReleaseFlags
+$WhisperBuildDirs = @()
+if (-not $SkipGpuSidecarBuild) { $WhisperBuildDirs += Join-Path $SidecarTargetDir "release\build" }
+if (-not $SkipTauriBuild) { $WhisperBuildDirs += Join-Path $TargetDir "release\build" }
+Remove-StaleWhisperBuilds @($WhisperBuildDirs | ForEach-Object { Split-Path $_ -Parent })
+
 if (-not $SkipGpuSidecarBuild) {
-    $env:RUSTFLAGS = "-C target-feature=+crt-static"
-    cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release --target-dir $SidecarTargetDir
-    if ($LASTEXITCODE -ne 0) { throw "Whisper Vulkan sidecar build failed with exit code $LASTEXITCODE" }
+    try {
+        $env:CARGO_ENCODED_RUSTFLAGS = $BuildRustFlags -join [char]0x1f
+        cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release --target-dir $SidecarTargetDir
+        if ($LASTEXITCODE -ne 0) { throw "Whisper Vulkan sidecar build failed with exit code $LASTEXITCODE" }
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $OriginalEncodedRustFlags
+    }
 
     $SidecarOutDir = Join-Path $RepoRoot "sidecar\whisper-vulkan\dist"
     New-Item -ItemType Directory -Force -Path $SidecarOutDir | Out-Null
@@ -59,9 +116,22 @@ if (-not $SkipGpuSidecarBuild) {
 if (-not $SkipTauriBuild) {
     Write-Step "Building Tauri Store binary"
     $env:VOICETYPR_DISTRIBUTION = "store_msix"
-    $env:RUSTFLAGS = "-C target-feature=+crt-static"
-    pnpm tauri build --no-bundle --ci --config src-tauri/tauri.windows.store.conf.json
-    if ($LASTEXITCODE -ne 0) { throw "Tauri Store build failed with exit code $LASTEXITCODE" }
+    New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+    $OriginalMainMap = $env:VOICETYPR_MAIN_MAP
+    try {
+        $env:CARGO_ENCODED_RUSTFLAGS = $BuildRustFlags -join [char]0x1f
+        # build.rs scopes the map to the main executable (see src-tauri/build.rs).
+        $env:VOICETYPR_MAIN_MAP = $MainMap
+        pnpm tauri build --no-bundle --ci --config src-tauri/tauri.windows.store.conf.json
+        if ($LASTEXITCODE -ne 0) { throw "Tauri Store build failed with exit code $LASTEXITCODE" }
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $OriginalEncodedRustFlags
+        $env:VOICETYPR_MAIN_MAP = $OriginalMainMap
+    }
+}
+
+if ($WhisperBuildDirs.Count -gt 0) {
+    Assert-WhisperReleaseFlags $WhisperBuildDirs
 }
 
 Write-Step "Staging MSIX layout"
@@ -73,6 +143,12 @@ New-Item -ItemType Directory -Force -Path $AssetsDir | Out-Null
 $MainExe = Join-Path $TargetDir "release\voicetypr.exe"
 if (-not (Test-Path $MainExe)) { throw "Voicetypr release binary not found: $MainExe" }
 Copy-Item $MainExe (Join-Path $StageDir "voicetypr.exe") -Force
+
+# --no-bundle and Store's empty resources list bypass Tauri's bundle hook.
+# Stage the same pinned dependency and notices explicitly, then verify them.
+node scripts/stage-windows-ort.cjs --msix-layout $StageDir --target-dir $TargetDir --triple $TargetTriple
+if ($LASTEXITCODE -ne 0) { throw "ORT MSIX layout validation failed." }
+& (Join-Path $RepoRoot "src-tauri/windows/assert-no-onnxruntime-import.ps1") -ExePath (Join-Path $StageDir "voicetypr.exe") -MapPath $MainMap
 
 $Sidecars = @(
     "sidecar\whisper-vulkan\dist\whisper-vulkan-sidecar.exe",
@@ -95,29 +171,12 @@ Write-Step "Bundling Visual C++ runtime (app-local)"
 # directory ("local deployment"). This integrates the dependency, keeps the app
 # runnable on machines without the redistributable installed, and satisfies
 # Microsoft Store policy 10.2.4.1 without a description disclosure.
-$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-if (-not (Test-Path $VsWhere)) { throw "vswhere.exe not found: $VsWhere (Visual Studio with the C++ build tools is required)." }
-$VsInstallPath = (& $VsWhere -latest -prerelease -property installationPath | Select-Object -First 1)
-if ([string]::IsNullOrWhiteSpace($VsInstallPath)) { throw "Could not locate a Visual Studio installation via vswhere." }
-
-$RedistRoot = Join-Path $VsInstallPath "VC\Redist\MSVC"
-if (-not (Test-Path $RedistRoot)) { throw "VC redist root not found: $RedistRoot (install the 'C++ Redistributable' VS component)." }
-$RedistVersionDir = Get-ChildItem -Path $RedistRoot -Directory |
-    Where-Object { $_.Name -match '^\d+\.' } |
-    Sort-Object { [version]$_.Name } -Descending |
-    Select-Object -First 1
-if (-not $RedistVersionDir) { throw "No versioned VC redist directory under: $RedistRoot" }
-
-$RedistX64 = Join-Path $RedistVersionDir.FullName "x64"
-$RedistDllDirs = @(
-    (Get-ChildItem -Path $RedistX64 -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue | Select-Object -First 1),
-    (Get-ChildItem -Path $RedistX64 -Directory -Filter "Microsoft.VC*.OpenMP" -ErrorAction SilentlyContinue | Select-Object -First 1)
-)
-foreach ($DllDir in $RedistDllDirs) {
-    if (-not $DllDir) { throw "Missing VC redist subfolder under $RedistX64 (expected Microsoft.VC*.CRT and Microsoft.VC*.OpenMP)." }
-    Get-ChildItem -Path $DllDir.FullName -Filter "*.dll" | ForEach-Object {
-        Copy-Item $_.FullName (Join-Path $StageDir $_.Name) -Force
-    }
+# Shared with the direct installer build; stages CRT + OpenMP DLLs into a temp
+# folder and fails if vcomp140.dll or vcruntime140.dll is missing.
+$VcRuntimeDir = Join-Path ([System.IO.Path]::GetTempPath()) "voicetypr-vc-runtime-msix"
+& (Join-Path $PSScriptRoot "stage-windows-vc-runtime.ps1") -OutDir $VcRuntimeDir -Prerelease
+Get-ChildItem -Path $VcRuntimeDir -Filter "*.dll" | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $StageDir $_.Name) -Force
 }
 
 # vcomp140.dll is the load-bearing one (whisper OpenMP). Fail loudly if missing.
@@ -163,6 +222,10 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
 } elseif (-not [System.IO.Path]::IsPathRooted($OutputPath)) {
     $OutputPath = Join-Path $RepoRoot $OutputPath
 }
+
+# Recheck after every other staging/copy step, including -NoPack runs.
+node scripts/stage-windows-ort.cjs --check-layout $StageDir --triple $TargetTriple
+if ($LASTEXITCODE -ne 0) { throw "Final MSIX layout is missing an ORT dependency or notice." }
 
 Write-Success "MSIX stage ready: $StageDir"
 
@@ -211,5 +274,15 @@ if ([string]::IsNullOrWhiteSpace($CertPath)) {
 
 & winapp @PackArgs
 if ($LASTEXITCODE -ne 0) { throw "winapp pack failed with exit code $LASTEXITCODE" }
+
+# Check the actual archive too, not only the pre-pack directory.
+$PackageCheckDir = Join-Path ([System.IO.Path]::GetTempPath()) ("voicetypr-msix-check-" + [guid]::NewGuid())
+try {
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($OutputPath, $PackageCheckDir)
+    node scripts/stage-windows-ort.cjs --check-layout $PackageCheckDir --triple $TargetTriple
+    if ($LASTEXITCODE -ne 0) { throw "Packed MSIX is missing an ORT dependency or notice." }
+} finally {
+    Remove-Item $PackageCheckDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Success "MSIX package created: $OutputPath"

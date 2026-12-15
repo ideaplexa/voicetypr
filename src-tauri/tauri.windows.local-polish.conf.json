@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": [
+      "../sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar",
+      "../sidecar/local-polish/dist/local-polish-sidecar"
+    ],
+    "resources": [
+      "windows/resources/vcredist/*.dll",
+      "windows/resources/voicetypr.pdb",
+      "models/silero/LICENSE",
+      "models/onnxruntime/LICENSE",
+      "models/onnxruntime/ThirdPartyNotices.txt",
+      "models/onnxruntime/ort-LICENSE-MIT",
+      "models/onnxruntime/README.txt",
+      "models/onnxruntime/provenance.json",
+      "../sidecar/local-polish/NOTICE"
+    ]
+  }
+}

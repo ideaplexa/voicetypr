@@ -1,33 +1,64 @@
 use std::borrow::Cow;
 
+#[cfg(test)]
+mod french_spacing_fixtures;
+
 /// Normalize mechanical dictation spacing: collapse ASCII space runs, drop space-before-punctuation.
 /// Leaves newlines/tabs/non-breaking-spaces/non-ASCII intact. Returns [`Cow::Borrowed`] when no change needed.
 /// Expects already-trimmed input: a leading space is dropped and a trailing space run collapses to one (not zero).
 pub fn normalize_transcript_spacing(input: &str) -> Cow<'_, str> {
+    normalize_spacing(input, false)
+}
+
+/// French typography preserves the separator the engine/user supplied, without
+/// choosing between ordinary, non-breaking or narrow non-breaking spaces.
+/// Other languages retain the legacy mechanical spacing policy.
+pub fn normalize_transcript_spacing_for_language<'a>(
+    input: &'a str,
+    language: Option<&str>,
+) -> Cow<'a, str> {
+    normalize_spacing(input, is_french(language))
+}
+
+pub fn is_french(language: Option<&str>) -> bool {
+    language
+        .unwrap_or("")
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|base| base.eq_ignore_ascii_case("fr"))
+}
+
+fn normalize_spacing(input: &str, french: bool) -> Cow<'_, str> {
     if input.is_empty() || has_structural_guard(input) {
         return Cow::Borrowed(input);
     }
 
     let mut out = String::with_capacity(input.len());
-    let mut pending_ascii_space = false;
+    let mut pending_ascii_spaces = 0;
 
     for ch in input.chars() {
         if ch == ' ' {
-            pending_ascii_space = true;
+            pending_ascii_spaces += 1;
             continue;
         }
 
-        if pending_ascii_space {
-            if !should_drop_space_before(ch) && !out.is_empty() {
+        if pending_ascii_spaces > 0 {
+            if french
+                && (matches!(ch, '?' | '!' | ':' | ';' | '«' | '»' | '\u{202f}')
+                    || out.ends_with(['«', '»', '\u{202f}']))
+            {
+                out.extend(std::iter::repeat_n(' ', pending_ascii_spaces));
+            } else if !should_drop_space_before(ch) && !out.is_empty() {
                 out.push(' ');
             }
-            pending_ascii_space = false;
+            pending_ascii_spaces = 0;
         }
 
         out.push(ch);
     }
 
-    if pending_ascii_space && !out.is_empty() {
+    if pending_ascii_spaces > 0 && !out.is_empty() {
         out.push(' ');
     }
 
@@ -36,6 +67,40 @@ pub fn normalize_transcript_spacing(input: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(out)
     }
+}
+
+/// Apply [`normalize_transcript_spacing`] to each `\n`-separated line and rejoin.
+///
+/// Every line keeps the single-line guards, so a code-like line is left alone
+/// while its prose neighbours are normalised. Returns [`Cow::Borrowed`] when no
+/// line changed. Single-line input behaves exactly like the single-line function.
+pub fn normalize_transcript_spacing_per_line(input: &str) -> Cow<'_, str> {
+    if !input.contains('\n') {
+        return normalize_transcript_spacing(input);
+    }
+
+    let mut changed = false;
+    let mut out = String::with_capacity(input.len());
+    for (index, line) in input.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let normalized = normalize_transcript_spacing(line);
+        changed |= matches!(normalized, Cow::Owned(_));
+        out.push_str(&normalized);
+    }
+
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
+/// True when a single line looks like code, a table or other structured text that
+/// formatting must leave verbatim (the same guard [`normalize_transcript_spacing`] uses).
+pub fn line_has_structural_guard(line: &str) -> bool {
+    has_structural_guard(line)
 }
 
 fn has_structural_guard(input: &str) -> bool {
@@ -59,6 +124,23 @@ fn should_drop_space_before(ch: char) -> bool {
 mod tests {
     use super::*;
     use std::borrow::Cow;
+
+    #[test]
+    fn french_spacing_preserves_exact_code_points_and_is_idempotent() {
+        for case in super::french_spacing_fixtures::fixtures() {
+            let actual =
+                normalize_transcript_spacing_for_language(&case.input, Some(case.language));
+            assert_eq!(actual.as_bytes(), case.expected.as_bytes(), "{}", case.id);
+            assert_eq!(
+                normalize_transcript_spacing_for_language(&actual, Some(case.language)),
+                actual,
+                "{} {} {}",
+                case.id,
+                case.engine,
+                case.flags
+            );
+        }
+    }
 
     #[test]
     fn empty_borrowed() {
@@ -184,6 +266,59 @@ mod tests {
     fn preserves_triple_backtick_blocks() {
         let md = "text\n```rust\nfn f() {}\n```";
         assert_eq!(normalize_transcript_spacing(md).into_owned(), md);
+    }
+
+    #[test]
+    fn per_line_normalizes_each_line() {
+        assert_eq!(
+            normalize_transcript_spacing_per_line("hello  world .\n\nsecond  line ,  ok")
+                .into_owned(),
+            "hello world.\n\nsecond line, ok"
+        );
+    }
+
+    #[test]
+    fn per_line_keeps_single_line_behaviour() {
+        for sample in ["hello  world", "let x = 1", "", "clean line"] {
+            assert_eq!(
+                normalize_transcript_spacing_per_line(sample).into_owned(),
+                normalize_transcript_spacing(sample).into_owned(),
+                "sample: {sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn per_line_leaves_code_lines_alone() {
+        assert_eq!(
+            normalize_transcript_spacing_per_line("see  this\nlet x  =  1\nand  that").into_owned(),
+            "see this\nlet x  =  1\nand that"
+        );
+    }
+
+    #[test]
+    fn per_line_borrows_when_clean() {
+        let s = "one\n\ntwo";
+        assert!(matches!(
+            normalize_transcript_spacing_per_line(s),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn per_line_carriage_return_lines_are_guarded() {
+        let s = "a  b\r\nc  d";
+        assert_eq!(
+            normalize_transcript_spacing_per_line(s).into_owned(),
+            "a  b\r\nc d"
+        );
+    }
+
+    #[test]
+    fn structural_line_guard_matches_normalizer() {
+        assert!(line_has_structural_guard("x = y"));
+        assert!(line_has_structural_guard("a::b"));
+        assert!(!line_has_structural_guard("plain prose, nothing odd"));
     }
 
     #[test]

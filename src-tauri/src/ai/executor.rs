@@ -1,12 +1,13 @@
 use super::agent_cli::AgentCliRuntime;
 use super::catalog;
-use super::contract::{AiPolishRequest, AiPolishResult};
-use super::error::{AiProviderError, MappedAiProviderError};
+use super::contract::{AiPolishError, AiPolishRequest, AiPolishResult};
+use super::error::{persisted_message, AiProviderError, MappedAiProviderError};
 use super::genai_runtime::{AiKeyResolver, GenaiRuntime};
 use super::openai_compatible::OpenAiCompatibleRuntime;
 use super::providers::PROVIDER_CUSTOM;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant as WallInstant};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -78,7 +79,7 @@ impl AiExecutor {
         &self,
         request: AiPolishRequest,
         cancellation_token: CancellationToken,
-    ) -> Result<AiPolishResult, AiProviderError> {
+    ) -> Result<AiPolishResult, AiPolishError> {
         self.polish_with_timings(
             request,
             cancellation_token,
@@ -92,28 +93,38 @@ impl AiExecutor {
         request: AiPolishRequest,
         cancellation_token: CancellationToken,
         timings: &mut super::polish::PolishTimings,
-    ) -> Result<AiPolishResult, AiProviderError> {
+    ) -> Result<AiPolishResult, AiPolishError> {
         let mut request = request;
         request.model_id = catalog::resolve_model(&request.provider_id, &request.model_id)
-            .ok_or(AiProviderError::UnsupportedProvider)?;
-        let start = Instant::now();
+            .ok_or(AiPolishError::new(AiProviderError::UnsupportedProvider))?;
+        let start = WallInstant::now();
         let budget = Duration::from_millis(request.timeout_ms);
-        let deadline = start + budget;
+        let deadline = Instant::now() + budget;
         let mut attempt = 0_u8;
+        let mut fast_mode_fallback = false;
 
         loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or(AiProviderError::Timeout)?;
-            let request_start = Instant::now();
+            let remaining =
+                deadline
+                    .checked_duration_since(Instant::now())
+                    .ok_or(AiPolishError {
+                        error: AiProviderError::Timeout,
+                        fast_mode_fallback,
+                    })?;
+            let request_start = WallInstant::now();
             let result = self
-                .run_with_budget(&request, cancellation_token.clone(), remaining)
+                .run_with_budget(
+                    &request,
+                    cancellation_token.clone(),
+                    remaining,
+                    fast_mode_fallback,
+                )
                 .await;
             timings.request += super::polish::elapsed_ms(request_start);
 
             match result {
                 Ok(output_text) => {
-                    let validate_start = Instant::now();
+                    let validate_start = WallInstant::now();
                     let (cleaned, truncated) =
                         sanitize_ai_output(&output_text, request.input_text.len());
                     let validation = if truncated {
@@ -123,6 +134,7 @@ impl AiExecutor {
                             &cleaned,
                             &request.input_text,
                             request.needs_output_language_transform,
+                            &known_words(&request),
                         )
                     };
                     timings.validate += super::polish::elapsed_ms(validate_start);
@@ -134,39 +146,77 @@ impl AiExecutor {
                         {
                             attempt += 1;
                             log::warn!(
-                                "AI cleanup response failed validation; retrying once category={:?}",
-                                error
+                                "AI cleanup response failed validation; retrying once category={}",
+                                persisted_message(&error)
                             );
                             continue;
                         }
-                        Err(error) => return Err(error),
+                        Err(error) => {
+                            return Err(AiPolishError {
+                                error,
+                                fast_mode_fallback,
+                            })
+                        }
                     };
                     if validated.trim().is_empty() {
-                        return Err(AiProviderError::BadResponse);
+                        return Err(AiPolishError {
+                            error: AiProviderError::BadResponse,
+                            fast_mode_fallback,
+                        });
                     }
                     return Ok(AiPolishResult {
                         output_text: validated,
                         provider_id: request.provider_id,
                         model_id: request.model_id,
                         duration_ms: start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                        fast_mode_fallback,
                     });
+                }
+                Err(mapped)
+                    if request.fast_mode && !fast_mode_fallback && mapped.fast_mode_refused =>
+                {
+                    // The provider refused the fast tier: retry once at
+                    // standard speed without consuming the validation retry.
+                    // For OpenAI the retry must send service_tier "default"
+                    // explicitly — omitting it falls back to the project's
+                    // Default Service Tier, which may itself be fast.
+                    fast_mode_fallback = true;
+                    request.fast_mode = false;
+                    log::warn!(
+                        "AI fast mode refused by provider={}; retried at standard speed",
+                        request.provider_id
+                    );
+                    continue;
                 }
                 Err(mapped) if attempt == 0 && should_retry(&mapped.error) => {
                     attempt += 1;
                     if let Some(retry_after) = mapped.retry_after {
                         let remaining_after_sleep = deadline
                             .checked_duration_since(Instant::now())
-                            .ok_or(AiProviderError::Timeout)?;
+                            .ok_or(AiPolishError {
+                                error: AiProviderError::Timeout,
+                                fast_mode_fallback,
+                            })?;
                         if retry_after >= remaining_after_sleep {
-                            return Err(mapped.error);
+                            return Err(AiPolishError {
+                                error: mapped.error,
+                                fast_mode_fallback,
+                            });
                         }
-                        tokio::select! {
-                            _ = cancellation_token.cancelled() => return Err(AiProviderError::Canceled),
-                            _ = tokio::time::sleep(retry_after) => {}
-                        }
+                        wait_for_retry(retry_after, &cancellation_token)
+                            .await
+                            .map_err(|error| AiPolishError {
+                                error,
+                                fast_mode_fallback,
+                            })?;
                     }
                 }
-                Err(mapped) => return Err(mapped.error),
+                Err(mapped) => {
+                    return Err(AiPolishError {
+                        error: mapped.error,
+                        fast_mode_fallback,
+                    })
+                }
             }
         }
     }
@@ -176,33 +226,72 @@ impl AiExecutor {
         request: &AiPolishRequest,
         cancellation_token: CancellationToken,
         remaining: Duration,
+        fast_mode_fallback: bool,
     ) -> Result<String, MappedAiProviderError> {
         tokio::select! {
             biased;
             _ = tokio::time::sleep(remaining) => Err(MappedAiProviderError::new(AiProviderError::Timeout)),
             _ = cancellation_token.cancelled() => Err(MappedAiProviderError::new(AiProviderError::Canceled)),
-            result = self.execute_once(request) => result,
+            result = self.execute_once(request, remaining, fast_mode_fallback) => result,
         }
     }
 
     async fn execute_once(
         &self,
         request: &AiPolishRequest,
+        remaining: Duration,
+        fast_mode_fallback: bool,
     ) -> Result<String, MappedAiProviderError> {
         if crate::ai::catalog::is_native_provider(&request.provider_id) {
-            self.genai_runtime.polish(request).await
+            self.genai_runtime.polish(request, fast_mode_fallback).await
         } else if crate::ai::catalog::runtime_kind(&request.provider_id)
             == Some("openai_compatible")
         {
             self.openai_compatible_runtime.polish(request).await
         } else if crate::ai::catalog::runtime_kind(&request.provider_id) == Some("agent_cli") {
-            self.agent_cli_runtime.polish(request).await
+            self.agent_cli_runtime
+                .polish_with_budget(request, remaining)
+                .await
         } else {
             Err(MappedAiProviderError::new(
                 AiProviderError::UnsupportedProvider,
             ))
         }
     }
+}
+
+async fn wait_for_retry(
+    retry_after: Duration,
+    cancellation_token: &CancellationToken,
+) -> Result<(), AiProviderError> {
+    tokio::select! {
+        _ = cancellation_token.cancelled() => Err(AiProviderError::Canceled),
+        _ = tokio::time::sleep(retry_after) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn retry_backoff_waits_and_can_be_canceled() {
+    let delay = Duration::from_secs(2);
+    let token = CancellationToken::new();
+    let backoff = wait_for_retry(delay, &token);
+    tokio::pin!(backoff);
+    assert!(futures_util::poll!(&mut backoff).is_pending());
+    tokio::time::advance(delay - Duration::from_millis(1)).await;
+    assert!(futures_util::poll!(&mut backoff).is_pending());
+    token.cancel();
+    assert_eq!(
+        futures_util::poll!(backoff),
+        std::task::Poll::Ready(Err(AiProviderError::Canceled))
+    );
+
+    let start = Instant::now();
+    assert_eq!(
+        wait_for_retry(delay, &CancellationToken::new()).await,
+        Ok(())
+    );
+    assert!((delay..=delay + Duration::from_millis(1)).contains(&start.elapsed()));
 }
 
 fn should_retry(error: &AiProviderError) -> bool {
@@ -214,15 +303,43 @@ fn should_retry(error: &AiProviderError) -> bool {
     )
 }
 
+/// Words Polish may write for a misheard word: the user's known terms (not
+/// how they may be heard, which may hold brackets of its own or be cut off at
+/// the context limit) and, unless the user keeps their words, the text
+/// around the cursor it may match spelling against.
+fn known_words(request: &AiPolishRequest) -> String {
+    static SPOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(&format!(
+            r"(?s){}.*?(?:\)(, )|\)\z|\z)",
+            regex::escape(crate::writing::SPOKEN_FORM)
+        ))
+        .unwrap()
+    });
+    let keep_words = request.prompt.contains(super::keep_words::INSTRUCTION);
+    let terms = super::prompts::known_terms(&request.prompt);
+    let terms = terms
+        .strip_suffix(super::keep_words::INSTRUCTION)
+        .unwrap_or(terms);
+    let mut words = SPOKEN.replace_all(terms, "$1").into_owned();
+    if let Some(reference) = request.reference.as_ref().filter(|_| !keep_words) {
+        for text in [&reference.before_cursor, &reference.selection] {
+            words.push('\n');
+            words.push_str(text);
+        }
+    }
+    words
+}
+
 #[cfg(test)]
 fn validate_ai_output(output: &str, input: &str) -> Result<String, AiProviderError> {
-    validate_ai_output_with_intent(output, input, false)
+    validate_ai_output_with_intent(output, input, false, "")
 }
 
 fn validate_ai_output_with_intent(
     output: &str,
     input: &str,
     translation: bool,
+    known_terms: &str,
 ) -> Result<String, AiProviderError> {
     let output = strip_wrapping_quotes(strip_markdown_fence(output).trim(), input);
     let output = strip_known_preamble(output, input);
@@ -232,8 +349,14 @@ fn validate_ai_output_with_intent(
     if cleaned.is_empty() {
         return Err(AiProviderError::BadResponse);
     }
-    super::output_guard::check_with_intent(input, &cleaned, translation)
-        .map_err(AiProviderError::OutputGuard)?;
+    super::output_guard::check_with_terms(
+        input,
+        &cleaned,
+        translation,
+        known_terms,
+        super::output_guard::Author::Hosted,
+    )
+    .map_err(AiProviderError::OutputGuard)?;
 
     if super::output_guard::starts_with_refusal_or_commentary(&cleaned, input)
         || has_anomalous_cleanup_length(&cleaned, input)
@@ -435,6 +558,42 @@ fn is_bidi_override(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_words_are_the_terms_and_context_never_how_terms_are_heard() {
+        let prompt = super::super::prompts::build_enhancement_prompt(
+            Some(&format!(
+                "Voicetypr{0}voice (like sound) typer), Tauri, Kubectl{0}cube cuttle",
+                crate::writing::SPOKEN_FORM
+            )),
+            &super::super::prompts::EnhancementOptions::default_for_ai_enabled(true),
+            Some("en"),
+        );
+        let mut request = AiPolishRequest {
+            provider_id: String::new(),
+            model_id: String::new(),
+            reasoning_level: None,
+            fast_mode: false,
+            input_text: String::new(),
+            reference: Some(super::super::context_reference::ContextReference {
+                before_cursor: "Dear Christine".into(),
+                selection: String::new(),
+            }),
+            needs_output_language_transform: false,
+            prompt,
+            timeout_ms: 0,
+        };
+        let words = known_words(&request);
+        assert!(words.contains("Voicetypr") && words.contains("Tauri"));
+        assert!(words.contains("Kubectl") && words.contains("Christine"));
+        assert!(!words.contains("heard") && !words.contains("typer") && !words.contains("cuttle"));
+        request
+            .prompt
+            .push_str(super::super::keep_words::INSTRUCTION);
+        let words = known_words(&request);
+        assert!(words.contains("Tauri") && !words.contains("Christine"));
+        assert!(!words.contains("priority"));
+    }
 
     #[test]
     fn validate_strips_known_preamble_followed_by_newline() {

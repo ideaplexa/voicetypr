@@ -43,7 +43,13 @@ export function AudioUploadResultPanels({
         <SettingsCard
           icon={FileText}
           title="Transcript"
-          description="Copy the text or save it to a file. Transcripts are also saved to History."
+          description={
+            storeError ? (
+              <span role="alert" className="font-medium text-foreground">{storeError}</span>
+            ) : (
+              "Copy the text or save it to a file. Transcripts are also saved to History."
+            )
+          }
         >
           <div className="mt-4 space-y-4">
             <div className="p-4 rounded-lg bg-accent/30 space-y-3">
@@ -121,6 +127,12 @@ export function AudioUploadResultPanels({
             </div>
           </div>
         </SettingsCard>
+      )}
+
+      {status === "cancelled" && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Transcription cancelled. Nothing was saved to History.
+        </p>
       )}
 
       {status === "error" && storeError && (

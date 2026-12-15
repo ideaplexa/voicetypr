@@ -37,6 +37,7 @@ export function ShortcutActionRow({
   setEditingCapture,
 }: ShortcutActionRowProps) {
   const isCancelRecording = action.action === "cancel_recording";
+  const isEditingAction = bindings.some((binding) => editingCapture?.bindingId === binding.id);
 
   return (
     <div
@@ -44,7 +45,9 @@ export function ShortcutActionRow({
       aria-label={action.label}
       className={
         pane
-          ? "grid grid-cols-[1fr_auto] min-h-[62px] items-center gap-5 py-[13px]"
+          ? isEditingAction
+            ? "flex flex-col gap-2 py-[13px]"
+            : "grid grid-cols-[1fr_auto] min-h-[62px] items-center gap-5 py-[13px]"
           : "py-3 first:pt-1 last:pb-0"
       }
     >
@@ -72,7 +75,13 @@ export function ShortcutActionRow({
         </Button>
       )}
       {bindings.length > 0 && (
-        <div className={pane ? "flex shrink-0 flex-col gap-1" : "mt-2 flex flex-col gap-2"}>
+        <div
+          className={
+            pane
+              ? `flex ${isEditingAction ? "w-full" : "shrink-0"} flex-col gap-1`
+              : "mt-2 flex flex-col gap-2"
+          }
+        >
           {bindings.map((binding) => (
             <ShortcutBindingRow
               key={binding.id}

@@ -59,9 +59,23 @@ impl SavedConnection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) enum RouteStore {
+    #[default]
+    Ready,
+    Unconfirmed,
+    SelectedThisSession,
+}
+
 /// All remote transcription settings
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RemoteSettings {
+    #[serde(skip)]
+    pub(crate) direct_provider: Option<crate::cloud_stt::CloudProvider>,
+    #[serde(skip)]
+    pub(crate) observed_peers: std::collections::HashMap<String, [u8; 32]>,
+    #[serde(skip)]
+    pub(crate) route_store: RouteStore,
     /// Server configuration (for sharing this machine's transcription)
     pub server_config: RemoteServerConfig,
     /// Saved remote server connections
@@ -75,6 +89,16 @@ pub struct RemoteSettings {
 }
 
 impl RemoteSettings {
+    pub(crate) fn confirm_model_choice(&mut self, keys: &[String], model: &str) {
+        if self.route_store == RouteStore::Unconfirmed
+            && !model.is_empty()
+            && keys.iter().any(|key| key == "current_model")
+            && keys.iter().any(|key| key == "current_model_engine")
+        {
+            self.route_store = RouteStore::SelectedThisSession;
+        }
+    }
+
     /// Add a new connection and return it
     pub fn add_connection(
         &mut self,
@@ -133,6 +157,7 @@ impl RemoteSettings {
 
     /// Remove a connection by ID
     pub fn remove_connection(&mut self, id: &str) -> Result<(), String> {
+        self.observed_peers.remove(id);
         let initial_len = self.saved_connections.len();
         self.saved_connections.retain(|c| c.id != id);
 

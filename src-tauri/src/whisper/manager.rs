@@ -5,10 +5,17 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::fs;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
+
+// Match the Windows Parakeet downloader's per-network-operation stall window.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
+
+pub(crate) const MULTILINGUAL_SMALL: &str = "small";
+pub(crate) const MULTILINGUAL_SMALL_SIZE: u64 = 487_601_967;
 
 // Type-safe size validation
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +75,13 @@ pub struct WhisperManager {
     models: HashMap<String, ModelInfo>,
 }
 
+pub type ActiveDownloads = Mutex<HashMap<String, Arc<AtomicBool>>>;
+
+/// Whether a catalog model is offered in the UI list. Pure so both platforms are testable.
+pub(crate) fn is_model_listed(name: &str, downloaded: bool, is_macos: bool) -> bool {
+    !(is_macos && name == "small.en" && !downloaded)
+}
+
 impl WhisperManager {
     /// Validate model name to prevent path traversal and ensure it's a known model
     fn is_valid_model_name(&self, model_name: &str) -> bool {
@@ -88,6 +102,10 @@ impl WhisperManager {
     }
 
     pub fn new(models_dir: PathBuf) -> Self {
+        Self::new_for_platform(models_dir, std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    fn new_for_platform(models_dir: PathBuf, os: &str, arch: &str) -> Self {
         let mut models = HashMap::new();
 
         // Define available models from the pinned Hugging Face whisper.cpp snapshot.
@@ -166,6 +184,25 @@ impl WhisperManager {
             },
         );
 
+        if (os, arch) == ("windows", "x86_64") {
+            models.insert(
+                MULTILINGUAL_SMALL.to_string(),
+                ModelInfo {
+                    name: MULTILINGUAL_SMALL.to_string(),
+                    display_name: "Small (Multilingual)".to_string(),
+                    size: MULTILINGUAL_SMALL_SIZE,
+                    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin"
+                        .to_string(),
+                    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+                        .to_string(),
+                    downloaded: false,
+                    speed_score: 7,
+                    accuracy_score: 6,
+                    recommended: false,
+                },
+            );
+        }
+
         // Removed: large-v3-turbo-q8_0 to simplify model list
 
         let mut manager = Self { models_dir, models };
@@ -240,9 +277,27 @@ impl WhisperManager {
         model_info: &ModelInfo,
         output_path: &PathBuf,
         models_dir: &PathBuf,
-        cancel_flag: Option<Arc<AtomicBool>>,
+        active_downloads: Option<&ActiveDownloads>,
         progress_callback: impl Fn(u64, u64),
     ) -> Result<(), String> {
+        let lock_downloads = || {
+            active_downloads
+                .map(|downloads| {
+                    downloads
+                        .lock()
+                        .map_err(|_| "Failed to access download tracking")
+                })
+                .transpose()
+        };
+        let cancel_flag = lock_downloads()?
+            .map(|downloads| {
+                downloads
+                    .get(&model_info.name)
+                    .cloned()
+                    .ok_or("Download cancelled by user")
+            })
+            .transpose()?;
+
         log::info!("Downloading model {}", model_info.name);
 
         log::debug!("Model URL: {}", model_info.url);
@@ -253,9 +308,13 @@ impl WhisperManager {
             .await
             .map_err(|e| format!("Failed to create models directory: {}", e))?;
 
-        // Check if the file already exists. Exact-size files are already present;
-        // any nonzero size mismatch is stale/corrupt and is removed only because
-        // this path runs from an explicit user-initiated download/repair action.
+        let staging = output_path.with_extension("bin.partial");
+        match fs::remove_file(&staging).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot clear interrupted Whisper download: {e}")),
+        }
+
         if output_path.exists() {
             if let Ok(metadata) = fs::metadata(&output_path).await {
                 let file_size = metadata.len();
@@ -270,23 +329,12 @@ impl WhisperManager {
                     return Ok(());
                 }
 
-                if file_size > 0 {
-                    log::warn!(
-                        "Found stale/corrupt model file for '{}': {} bytes (expected: {} bytes). Removing before re-download...",
-                        model_info.name, file_size, expected_size
-                    );
-
-                    if let Err(e) = fs::remove_file(&output_path).await {
-                        log::error!("Failed to remove stale/corrupt model file: {}", e);
-                        return Err(format!("Failed to remove stale/corrupt model file: {}", e));
-                    }
-
-                    log::info!("Stale/corrupt model file removed successfully");
-                }
+                fs::remove_file(output_path)
+                    .await
+                    .map_err(|e| format!("Failed to remove stale/corrupt model file: {e}"))?;
             }
         }
 
-        log::info!("[download_model] Output path: {:?}", output_path);
         log::info!(
             "[download_model] File name will be: {}.bin",
             model_info.name
@@ -294,10 +342,12 @@ impl WhisperManager {
 
         // Download the model
         let client = reqwest::Client::new();
-        let response = client
-            .get(&model_info.url)
-            .send()
+        let response = tokio::time::timeout(DOWNLOAD_STALL, client.get(&model_info.url).send())
             .await
+            .map_err(|_| {
+                "Whisper download stalled. Check your connection and try again.".to_string()
+            })?
+            .and_then(reqwest::Response::error_for_status)
             .map_err(|e| e.to_string())?;
 
         let total_size = response.content_length().unwrap_or(model_info.size);
@@ -317,35 +367,46 @@ impl WhisperManager {
         // Validate the total size is within our limits
         let _ = ModelSize::new(total_size)?;
 
-        let mut file = fs::File::create(&output_path)
+        let file = fs::File::create_new(&staging)
             .await
             .map_err(|e| e.to_string())?;
+        let pending = tempfile::TempPath::try_from_path(&staging).map_err(|e| e.to_string())?;
+        let mut file = file;
+        let cancelled = || {
+            cancel_flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        };
 
         let mut downloaded: u64 = 0;
         let mut stream = response.bytes_stream();
         let mut last_progress_update = 0u64;
         let update_threshold = total_size / 100; // Update every 1%
 
-        while let Some(chunk) = stream.next().await {
-            // Check for cancellation
-            if let Some(ref flag) = cancel_flag {
-                if flag.load(Ordering::Relaxed) {
-                    log::info!("Download cancelled by user for model: {}", model_info.name);
-                    // Clean up partial download
-                    drop(file);
-                    let _ = fs::remove_file(&output_path).await;
-                    return Err("Download cancelled by user".to_string());
+        let mut deadline = tokio::time::Instant::now() + DOWNLOAD_STALL;
+        loop {
+            let chunk = match tokio::time::timeout_at(deadline, stream.next()).await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => {
+                    return Err(
+                        "Whisper download stalled. Check your connection and try again."
+                            .to_string(),
+                    );
                 }
+            };
+            // Check for cancellation
+            if cancelled() {
+                return Err("Download cancelled by user".to_string());
             }
 
             let chunk = chunk.map_err(|e| e.to_string())?;
+            if !chunk.is_empty() {
+                deadline = tokio::time::Instant::now() + DOWNLOAD_STALL;
+            }
 
             // Prevent downloading more than expected (with 1% tolerance)
             if downloaded + chunk.len() as u64 > (total_size as f64 * 1.01) as u64 {
-                // Clean up partial download
-                drop(file);
-                let _ = fs::remove_file(&output_path).await;
-
                 return Err(format!(
                     "Download exceeded expected size: downloaded {} bytes, expected {} bytes",
                     downloaded + chunk.len() as u64,
@@ -364,6 +425,16 @@ impl WhisperManager {
             }
         }
 
+        if cancelled() {
+            return Err("Download cancelled by user".to_string());
+        }
+        if downloaded != model_info.size {
+            return Err(format!(
+                "Model size mismatch: expected {} bytes, received {downloaded} bytes",
+                model_info.size
+            ));
+        }
+
         // Ensure file is flushed to disk
         file.flush().await.map_err(|e| e.to_string())?;
         // Force OS to write to physical disk
@@ -372,27 +443,21 @@ impl WhisperManager {
             .map_err(|e| format!("Failed to sync file to disk: {}", e))?;
         drop(file);
 
+        Self::verify_model_checksum(model_info, &staging).await?;
+        {
+            let _publication = lock_downloads()?;
+            if cancelled() {
+                return Err("Download cancelled by user".to_string());
+            }
+            pending
+                .persist_noclobber(output_path)
+                .map_err(|e| format!("Cannot install Whisper model: {}", e.error))?;
+        }
+
         // Also sync the parent directory to ensure directory entry is visible
         if let Some(parent) = output_path.parent() {
             if let Ok(dir) = std::fs::File::open(parent) {
                 let _ = dir.sync_all();
-            }
-        }
-
-        // Ensure final 100% progress is sent
-        if downloaded < total_size {
-            progress_callback(total_size, total_size);
-        }
-
-        Self::verify_model_checksum(model_info, output_path).await?;
-
-        // Log what files are in the directory after download
-        log::info!("[download_model] Download complete. Listing models directory:");
-        if let Ok(entries) = std::fs::read_dir(models_dir) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str() {
-                    log::info!("[download_model]   Found file: {}", name);
-                }
             }
         }
 
@@ -544,6 +609,19 @@ impl WhisperManager {
 
     pub fn get_models_status(&self) -> HashMap<String, ModelInfo> {
         self.models.clone()
+    }
+
+    /// Catalog entries to show in the model list. On macOS, Whisper small.en is
+    /// hidden unless already downloaded (Parakeet covers that tier); elsewhere
+    /// every entry is listed.
+    pub fn get_listed_models(&self) -> HashMap<String, ModelInfo> {
+        self.models
+            .iter()
+            .filter(|(name, info)| {
+                is_model_listed(name, info.downloaded, cfg!(target_os = "macos"))
+            })
+            .map(|(name, info)| (name.clone(), info.clone()))
+            .collect()
     }
 
     pub fn get_models_status_mut(&mut self) -> &mut HashMap<String, ModelInfo> {
@@ -730,5 +808,58 @@ impl WhisperManager {
         let mut manager = Self { models, models_dir };
         manager.check_downloaded_models();
         manager
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn moi_1533_t1_small_catalog_is_pinned_and_windows_x64_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = |os, arch| {
+            WhisperManager::new_for_platform(dir.path().to_path_buf(), os, arch).get_models_status()
+        };
+        let windows = catalog("windows", "x86_64");
+        let small = windows.get("small").expect("Windows x64 offers Small");
+        assert_eq!(small.size, 487_601_967);
+        assert_eq!(
+            small.sha256,
+            "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+        );
+        assert_eq!(
+            small.url,
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin"
+        );
+        for (os, arch) in [
+            ("macos", "aarch64"),
+            ("macos", "x86_64"),
+            ("windows", "aarch64"),
+        ] {
+            assert!(!catalog(os, arch).contains_key("small"), "{os} {arch}");
+        }
+    }
+
+    #[test]
+    fn macos_hides_small_en_unless_downloaded() {
+        assert!(!is_model_listed("small.en", false, true));
+        assert!(is_model_listed("small.en", true, true));
+        assert!(is_model_listed("base.en", false, true));
+    }
+
+    #[test]
+    fn windows_always_lists_small_en() {
+        assert!(is_model_listed("small.en", false, false));
+        assert!(is_model_listed("small.en", true, false));
+    }
+
+    #[test]
+    fn listed_models_follow_platform_for_undownloaded_small_en() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = WhisperManager::new(dir.path().to_path_buf());
+        let listed = manager.get_listed_models();
+        assert_eq!(listed.contains_key("small.en"), !cfg!(target_os = "macos"));
+        assert!(manager.get_models_status().contains_key("small.en"));
     }
 }

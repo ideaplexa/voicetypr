@@ -389,6 +389,8 @@ fn transcribe_with_context(
         beam_size: 5,
         patience: -1.0,
     });
+    // Leave audio_ctx unset: whisper.cpp uses the model's full context.
+    // Explicit overrides are routed to the in-process decoder by the host.
 
     let final_language = match language {
         Some("auto") | None => Some("en"),
@@ -447,7 +449,11 @@ fn transcribe_with_context(
     }
 
     Ok(TranscriptionOutput {
-        text: transcript_text::normalize_transcript_spacing(text.trim()).into_owned(),
+        text: transcript_text::normalize_transcript_spacing_for_language(
+            text.trim(),
+            transcript_language.as_deref(),
+        )
+        .into_owned(),
         transcript_language,
         segments,
         audio_duration_ms,

@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Voicetypr",
-  "version": "2.0.5",
   "identifier": "com.ideaplexa.voicetypr.dev",
   "app": {
     "windows": [
@@ -9,7 +8,6 @@
         "title": "Voicetypr Dev",
         "hiddenTitle": true,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 12, "y": 15 },
         "label": "main",
         "width": 1000,
         "height": 680,

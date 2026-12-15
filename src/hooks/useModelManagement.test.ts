@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { useModelManagement } from "./useModelManagement";
+import { showDownloadFailuresOnScreen, useModelManagement } from "./useModelManagement";
 
 const mockInvoke = vi.fn();
 const eventHandlers = new Map<string, (payload: unknown) => void | Promise<void>>();
@@ -26,17 +26,18 @@ vi.mock("sonner", () => ({
   },
 }));
 
+// The real useEventCoordinator returns a stable registerEvent (useCallback).
+const stableRegisterEvent = vi.fn(
+  async (eventName: string, handler: (payload: unknown) => void | Promise<void>) => {
+    eventHandlers.set(eventName, handler);
+    return () => {
+      eventHandlers.delete(eventName);
+    };
+  },
+);
+
 vi.mock("./useEventCoordinator", () => ({
-  useEventCoordinator: () => ({
-    registerEvent: vi.fn(
-      async (eventName: string, handler: (payload: unknown) => void | Promise<void>) => {
-        eventHandlers.set(eventName, handler);
-        return () => {
-          eventHandlers.delete(eventName);
-        };
-      },
-    ),
-  }),
+  useEventCoordinator: () => ({ registerEvent: stableRegisterEvent }),
 }));
 
 const parakeetModel = {
@@ -91,6 +92,30 @@ describe("useModelManagement", () => {
     vi.useRealTimers();
   });
 
+  it("refreshes recovered model status without claiming a download completed", async () => {
+    let recovered = false;
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "get_model_status") {
+        return Promise.resolve({ models: [{ ...parakeetModel, downloaded: recovered }] });
+      }
+      return Promise.resolve(null);
+    });
+    const { result } = renderHook(() => useModelManagement());
+    await waitFor(() => expect(eventHandlers.has("model-downloaded")).toBe(true));
+
+    recovered = true;
+    await act(async () => {
+      await emitModelEvent("model-downloaded", {
+        model: parakeetModel.name,
+        engine: "parakeet",
+        refreshOnly: true,
+      });
+    });
+
+    await waitFor(() => expect(result.current.models[parakeetModel.name].downloaded).toBe(true));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it("does not show a downloaded toast when completion arrives after cancellation", async () => {
     const { result } = renderHook(() => useModelManagement());
 
@@ -116,6 +141,26 @@ describe("useModelManagement", () => {
     expect(toast.info).toHaveBeenCalledWith("Download cancelled for Parakeet V3");
     expect(toast.success).not.toHaveBeenCalledWith("Parakeet V3 downloaded successfully");
     expect(result.current.downloadProgress).not.toHaveProperty("parakeet-tdt-0.6b-v3");
+  });
+
+  it("refreshes committed status after cancellation and late completion", async () => {
+    let committed = false;
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "get_model_status") return Promise.resolve({ models: [{ ...parakeetModel, downloaded: committed }] });
+      if (command === "download_model") return new Promise(() => undefined);
+      return Promise.resolve(null);
+    });
+    const { result } = renderHook(() => useModelManagement());
+    await waitFor(() => expect(eventHandlers.has("model-downloaded")).toBe(true));
+    await act(async () => { await result.current.downloadModel(parakeetModel.name); });
+    const requestId = getDownloadRequestId(0);
+    await act(async () => { await result.current.cancelDownload(parakeetModel.name); });
+    committed = true;
+    await act(async () => {
+      await emitModelEvent("model-downloaded", { model: parakeetModel.name, requestId });
+    });
+    await waitFor(() => expect(result.current.models[parakeetModel.name].downloaded).toBe(true));
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it("keeps cancellation active until acknowledgement and ignores stale success", async () => {
@@ -253,6 +298,31 @@ describe("useModelManagement", () => {
     expect(result.current.downloadPhases["parakeet-tdt-0.6b-v3"]).toBe("downloading 1/4");
   });
 
+  it("logs a failed download's class, never the path in its error", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "get_model_status") return Promise.resolve({ models: [parakeetModel] });
+      if (command === "download_model") {
+        return Promise.reject(
+          new Error("No space left on device (os error 28): /Users/jane/Library/Models/parakeet"),
+        );
+      }
+      return Promise.resolve(null);
+    });
+    const { result } = renderHook(() => useModelManagement());
+    await waitFor(() => expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined());
+
+    await act(async () => {
+      await result.current.downloadModel("parakeet-tdt-0.6b-v3");
+    });
+
+    await waitFor(() => expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy());
+    const logged = JSON.stringify(consoleError.mock.calls);
+    expect(logged).toContain("disk_full");
+    expect(logged).not.toContain("/Users/jane");
+    consoleError.mockRestore();
+  });
+
   it("does not double-handle a failure delivered via both the command rejection and the download-error event", async () => {
     mockInvoke.mockImplementation((command: string) => {
       if (command === "get_model_status") {
@@ -293,5 +363,66 @@ describe("useModelManagement", () => {
 
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy();
+  });
+
+  it("leaves a failed download to the setup screen showing that model, and toasts for any other model or once the screen is gone", async () => {
+    const { result } = renderHook(() => useModelManagement());
+    await waitFor(() => {
+      expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined();
+      expect(eventHandlers.has("download-error")).toBe(true);
+    });
+    const failDownload = async (index: number) => {
+      await act(async () => {
+        await result.current.downloadModel("parakeet-tdt-0.6b-v3");
+      });
+      await act(async () => {
+        await emitModelEvent("download-error", {
+          model: "parakeet-tdt-0.6b-v3",
+          requestId: getDownloadRequestId(index),
+          error: "network_error",
+        });
+      });
+    };
+
+    const releaseOther = showDownloadFailuresOnScreen(["base.en"]);
+    await failDownload(0);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    releaseOther();
+
+    const release = showDownloadFailuresOnScreen(["parakeet-tdt-0.6b-v3"]);
+    try {
+      await failDownload(1);
+      expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBe("network_error");
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+
+    await failDownload(2);
+    expect(toast.error).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a rejected download start off the toasts while setup shows it", async () => {
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "get_model_status") {
+        return Promise.resolve({ models: [parakeetModel] });
+      }
+      if (command === "download_model") {
+        return Promise.reject(new Error("network_error"));
+      }
+      return Promise.resolve(null);
+    });
+    const release = showDownloadFailuresOnScreen(["parakeet-tdt-0.6b-v3"]);
+    try {
+      const { result } = renderHook(() => useModelManagement());
+      await waitFor(() => expect(result.current.models["parakeet-tdt-0.6b-v3"]).toBeDefined());
+      await act(async () => {
+        await result.current.downloadModel("parakeet-tdt-0.6b-v3");
+      });
+      await waitFor(() => expect(result.current.downloadErrors["parakeet-tdt-0.6b-v3"]).toBeTruthy());
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
   });
 });

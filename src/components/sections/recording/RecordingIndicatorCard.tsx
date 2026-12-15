@@ -1,4 +1,5 @@
-import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
+import { IslandPreview } from "@/components/sections/recording/IslandPreview";
+import { Segmented, SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import {
   Select,
   SelectContent,
@@ -7,33 +8,37 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/settings/SettingsSwitch";
+import { useRealtimeWords } from "@/components/sections/models/useRealtimeWords";
+import { islandLiveWordsActive } from "@/components/sections/models/modelOptionRules";
 import { useSettings } from "@/contexts/SettingsContext";
-import { DEFAULT_PILL_INDICATOR_MODE, type PillIndicatorMode, type PillIndicatorPosition, type PillIndicatorStyle } from "@/types";
+import { emit } from "@tauri-apps/api/event";
+import { DEFAULT_PILL_INDICATOR_MODE, type PillIndicatorMode, type PillIndicatorPosition, type PillIndicatorStyle, type AppSettings } from "@/types";
+
+type StartDetails = NonNullable<AppSettings["island_start_details"]>;
+// Stored values stay never / changed / always; the labels say what the island does.
+const START_DETAILS: Array<{ value: StartDetails; label: string; description: string }> = [
+  { value: "never", label: "Compact", description: "Always the slim island. Never expands." },
+  { value: "changed", label: "Smart", description: "Expands briefly only when something changed (app style, mic or engine)." },
+  { value: "always", label: "Expanded", description: "Always shows app, style, mic and engine when you start." },
+];
 
 export function RecordingIndicatorCard() {
   const { settings, updateSettings } = useSettings();
+  const realtime = useRealtimeWords(
+    settings?.current_model_engine ?? "whisper",
+    settings?.current_model ?? "",
+  );
   if (!settings) return null;
+  const liveWordsAvailable = islandLiveWordsActive(realtime.streams, realtime.realtimeOn);
+  const startDetails: StartDetails = settings.island_start_details ?? "changed";
   return (
     <SettingsCard
       title="Recording pill"
-      className="[&>div:first-child]:sr-only [&>div:last-child]:mt-0"
+      className="[&>div:first-child]:sr-only [&>div:last-child]:mt-4"
     >
       <div className="grid items-center gap-[18px] sm:grid-cols-[300px_minmax(0,1fr)]">
-        <div className="flex h-[120px] items-center justify-center rounded-[10px] bg-muted p-4">
-          <div className="flex items-center gap-2 rounded-full border border-white/10 bg-[#121316] px-3 py-2 text-white shadow-xl">
-            <div className="flex h-5 items-center gap-0.5">
-              {[7, 13, 19, 11, 17, 9, 14, 6, 12].map((height, index) => (
-                <span
-                  key={index}
-                  className="w-[2px] rounded-full bg-[#8FD1A8]"
-                  style={{ height }}
-                />
-              ))}
-            </div>
-            <span className="text-[11px]">Listening</span>
-            <span className="font-mono text-[10px] text-white/60">0:07</span>
-          </div>
-        </div>
+        <IslandPreview position={settings.pill_indicator_position ?? "bottom-center"} />
         <div className="flex flex-col gap-2.5 [&>div]:py-0 [&>div]:border-0">
           <SettingRow
             title="Show"
@@ -144,6 +149,48 @@ export function RecordingIndicatorCard() {
           ) : null}
         </div>
       </div>
+      {settings.pill_indicator_mode !== "never" ? (
+        <SettingRow
+          title="Start details"
+          description={START_DETAILS.find((option) => option.value === startDetails)?.description}
+          control={
+            <Segmented
+              label="Start details"
+              value={startDetails}
+              onValueChange={(value) => void updateSettings({ island_start_details: value as StartDetails })}
+              options={START_DETAILS}
+            />
+          }
+        />
+      ) : null}
+      {settings.pill_indicator_mode !== "never" ? (
+        <SettingRow
+          title="Show live words while you talk"
+          description={
+            liveWordsAvailable ? (
+              "The island grows to show words as they come in."
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="underline underline-offset-2"
+                  onClick={() => void emit("navigate-to-section", "transcription")}
+                >
+                  Turn on Real-time words in Transcription
+                </button>
+              </>
+            )
+          }
+          control={
+            <Switch
+              aria-label="Show live words while you talk"
+              checked={liveWordsAvailable && settings.island_live_words !== false}
+              disabled={!liveWordsAvailable}
+              onCheckedChange={(checked) => void updateSettings({ island_live_words: checked })}
+            />
+          }
+        />
+      ) : null}
       {settings.pill_indicator_mode !== "never" ? (
         <SettingRow
           title="Edge offset"

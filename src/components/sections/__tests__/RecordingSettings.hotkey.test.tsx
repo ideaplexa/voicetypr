@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordingSettings } from "../RecordingSettings";
+import { useRecordingHotkey } from "../recording/useRecordingHotkey";
 import type { AppSettings } from "@/types";
 import type { ShortcutBinding } from "@/types/shortcuts";
 
@@ -45,6 +46,7 @@ beforeEach(() => {
       return { binding: null, hotkey, mode: args?.request?.mode };
     }
     if (command === "get_autostart_status") return false;
+    if (command === "check_recording_shortcut") return { ok: true };
     return undefined;
   });
 });
@@ -54,6 +56,7 @@ async function saveCombo() {
   await screen.findByLabelText("Current shortcut: Hold Right ⌘ to talk");
   fireEvent.click(screen.getByRole("button", { name: "Change" }));
   act(() => input.onChange?.("CommandOrControl+Shift+Space"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", { request: { kind: "combo", value: "CommandOrControl+Shift+Space", mode: "hold" } }));
 }
@@ -75,5 +78,127 @@ describe("atomic primary replacement", () => {
     bindings = [binding("onboarding-primary-hold", false), binding("custom-hold"), binding("cancel", true, "cancel_recording")];
     await saveCombo();
     expect(bindings.find((item) => item.id === "custom-hold")?.enabled).toBe(false);
+  });
+});
+
+describe("a primary save that doesn't happen", () => {
+  it("stays on screen with the backend's reason until Try again saves it", async () => {
+    const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
+    shortcutSaveProblem.clear();
+    const fallback = invoke.getMockImplementation();
+    let failing = true;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "set_primary_recording_shortcut" && failing) {
+        throw "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+      }
+      return fallback?.(command, args);
+    });
+
+    await saveCombo();
+
+    const notice = await screen.findByText("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+    expect(hotkey).toBe("");
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(notice).not.toBeInTheDocument());
+    expect(hotkey).toBe("CommandOrControl+Shift+Space");
+    expect(invoke.mock.calls.filter(([command]) => command === "set_primary_recording_shortcut")).toHaveLength(2);
+  });
+
+  it("saves the key typed since the failure when Try again is pressed", async () => {
+    const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
+    shortcutSaveProblem.clear();
+    const fallback = invoke.getMockImplementation();
+    let failing = true;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "set_primary_recording_shortcut" && failing) {
+        throw "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+      }
+      return fallback?.(command, args);
+    });
+
+    await saveCombo();
+    const notice = await screen.findByText("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+    act(() => input.onChange?.("CommandOrControl+Shift+K"));
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(notice).not.toBeInTheDocument());
+    expect(hotkey).toBe("CommandOrControl+Shift+K");
+  });
+
+  it("drops a failed key save's notice when its editor goes away", async () => {
+    const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
+    shortcutSaveProblem.clear();
+    const fallback = invoke.getMockImplementation();
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "set_primary_recording_shortcut") {
+        throw "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+      }
+      return fallback?.(command, args);
+    });
+
+    await saveCombo();
+    await screen.findByText("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+    cleanup();
+
+    expect(shortcutSaveProblem.get()).toBeNull();
+  });
+
+  it("says a key save that fails after its editor closed didn't happen, with no way to replay it", async () => {
+    const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
+    shortcutSaveProblem.clear();
+    const fallback = invoke.getMockImplementation();
+    let fail: (() => void) | null = null;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "set_primary_recording_shortcut") {
+        return new Promise((_, reject) => {
+          fail = () => reject("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+        });
+      }
+      return fallback?.(command, args);
+    });
+
+    await saveCombo();
+    cleanup();
+    await act(async () => fail!());
+
+    const problem = shortcutSaveProblem.get();
+    expect(problem?.reason).toBe("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+    expect(problem?.action).toBe("Got it");
+    problem?.retry();
+    expect(shortcutSaveProblem.get()).toBeNull();
+    expect(invoke.mock.calls.filter(([command]) => command === "set_primary_recording_shortcut")).toHaveLength(1);
+  });
+
+  it("changes the mode of the primary saved since when a failed mode change is tried again", async () => {
+    const { shortcutSaveProblem } = await import("@/lib/shortcut-save-problem");
+    shortcutSaveProblem.clear();
+    const fallback = invoke.getMockImplementation();
+    let failing = true;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "set_primary_recording_shortcut" && failing) {
+        throw "Voicetypr couldn't save your shortcut to disk, so nothing changed.";
+      }
+      return fallback?.(command, args);
+    });
+    render(<RecordingSettings />);
+    await screen.findByLabelText("Current shortcut: Hold Right ⌘ to talk");
+    const { result } = renderHook(() => useRecordingHotkey());
+    await waitFor(() => expect(result.current.effective).not.toBeNull());
+    await act(() => result.current.changeRecordingMode("toggle"));
+    await screen.findByText("Voicetypr couldn't save your shortcut to disk, so nothing changed.");
+
+    // Another screen saves a different primary in the meantime.
+    hotkey = "CommandOrControl+Shift+J";
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenLastCalledWith("set_primary_recording_shortcut", {
+        request: { kind: "combo", value: "CommandOrControl+Shift+J", mode: "toggle" },
+      }),
+    );
+    await waitFor(() => expect(shortcutSaveProblem.get()).toBeNull());
   });
 });

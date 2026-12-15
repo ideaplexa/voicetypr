@@ -78,11 +78,14 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
         .process_path
         .as_deref()
         .and_then(|path| super::icons::register(app, std::path::Path::new(path)));
-    let enabled = store
-        .get("ai_enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let key_ok = crate::commands::ai::has_ai_model_and_key(app).unwrap_or(false);
+    let own_key_ok = crate::commands::ai::has_ai_model_and_key(app).unwrap_or(false);
+    let builtin = crate::ai::builtin::active(app, own_key_ok);
+    let enabled = builtin
+        || store
+            .get("ai_enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let key_ok = own_key_ok || builtin;
     let options = store.get("enhancement_options");
     let global = crate::ai::prompts::enhancement_options_for_ai_enabled(options.as_ref(), enabled)
         .ok()?
@@ -98,6 +101,7 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
         crate::writing::PipelineAiState {
             stored_ai_enabled: true,
             has_model_and_key: true,
+            builtin_polish: false,
         },
     )
     .preset;
@@ -231,43 +235,36 @@ impl Snapshot {
             ),
             key_ok: self.payload.polish.key_ok,
         };
-        let mut last = LAST.lock().unwrap();
-        self.payload.changed_since_last = last.as_ref() != Some(&key);
-        *last = Some(key);
-        self.payload.generation = generation;
-        if let Ok(store) = app.store("settings") {
-            let shown = store
-                .get("island_start_details_shown")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                .min(5);
+        let state = app.state::<crate::AppState>();
+        state.pending_start.with_active(&state, generation, || {
+            let mut last = LAST.lock().unwrap();
+            self.payload.changed_since_last = last.as_ref() != Some(&key);
+            *last = Some(key);
+            self.payload.generation = generation;
+            crate::recording::queue::set_icon(generation, self.payload.app.icon_key.clone());
             self.payload.show_start_card =
-                show_start_card(&self.details, shown, self.payload.changed_since_last);
-            if shown < 5 {
-                store.set("island_start_details_shown", serde_json::json!(shown + 1));
-                let _ = store.save();
+                show_start_card(&self.details, self.payload.changed_since_last);
+            for (key, value) in [
+                ("mode", serde_json::json!(self.payload.mode)),
+                (
+                    "start_card_shown",
+                    serde_json::json!(self.payload.show_start_card),
+                ),
+                ("island_start_details", serde_json::json!(self.details)),
+                ("language", serde_json::json!(self.payload.language.code)),
+                (
+                    "polish_keep_words",
+                    serde_json::json!(self.payload.polish.keep_words),
+                ),
+                (
+                    "polish_style",
+                    serde_json::json!(self.payload.polish.style.unwrap_or("off").to_lowercase()),
+                ),
+            ] {
+                crate::observability::update(generation, key, value);
             }
-        }
-        for (key, value) in [
-            ("mode", serde_json::json!(self.payload.mode)),
-            (
-                "start_card_shown",
-                serde_json::json!(self.payload.show_start_card),
-            ),
-            ("island_start_details", serde_json::json!(self.details)),
-            ("language", serde_json::json!(self.payload.language.code)),
-            (
-                "polish_keep_words",
-                serde_json::json!(self.payload.polish.keep_words),
-            ),
-            (
-                "polish_style",
-                serde_json::json!(self.payload.polish.style.unwrap_or("off").to_lowercase()),
-            ),
-        ] {
-            crate::observability::update(generation, key, value);
-        }
-        let _ = app.emit_to("pill", "dictation-context", self.payload);
+            let _ = app.emit_to("pill", "dictation-context", self.payload);
+        });
     }
 }
 #[derive(Serialize)]
@@ -282,15 +279,15 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
     use tauri::Manager;
     let hint = app
         .state::<crate::AppState>()
-        .recording_app_context
-        .lock()
-        .ok()?
-        .clone()?;
+        .recording_app_context_for(crate::commands::audio::current_take())?;
     let store = app.store("settings").ok()?;
-    let enabled = store
-        .get("ai_enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let own_key_ok = crate::commands::ai::has_ai_model_and_key(app).unwrap_or(false);
+    let builtin = crate::ai::builtin::active(app, own_key_ok);
+    let enabled = builtin
+        || store
+            .get("ai_enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
     let options = store.get("enhancement_options");
     let global = crate::ai::prompts::enhancement_options_for_ai_enabled(options.as_ref(), enabled)
         .ok()?
@@ -304,6 +301,7 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
         crate::writing::PipelineAiState {
             stored_ai_enabled: true,
             has_model_and_key: true,
+            builtin_polish: false,
         },
     )
     .preset;
@@ -319,9 +317,7 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
         generation: crate::commands::audio::current_recording_generation(),
         app_name: name,
         style,
-        will_run: enabled
-            && crate::commands::ai::has_ai_model_and_key(app).unwrap_or(false)
-            && style.is_some(),
+        will_run: enabled && (own_key_ok || builtin) && style.is_some(),
         overridden,
     })
 }
@@ -335,11 +331,13 @@ fn style(preset: EnhancementPreset) -> Option<&'static str> {
         EnhancementPreset::Code => Some("code"),
     }
 }
-pub fn show_start_card(setting: &str, shown: u64, changed: bool) -> bool {
+/// Compact ("never") never expands, Expanded ("always") always does, Smart ("changed", the
+/// default) only when the style, mic or engine differs from the last take.
+pub fn show_start_card(setting: &str, changed: bool) -> bool {
     match setting {
         "always" => true,
         "never" => false,
-        _ => shown < 5 || changed,
+        _ => changed,
     }
 }
 pub fn mic_display_name(name: &str) -> String {
@@ -370,6 +368,12 @@ pub fn engine_short_name(model: &str, engine: &str) -> String {
     }
     if model.ends_with("-v2") && model.starts_with("parakeet") {
         return "Parakeet V2".into();
+    }
+    if model == "parakeet-ultra" {
+        return "Parakeet Ultra".into();
+    }
+    if model.starts_with("cohere-transcribe-2-nano") {
+        return "Cohere Nano".into();
     }
     if engine == "parakeet" || model.starts_with("parakeet") {
         return "Parakeet".into();
@@ -491,13 +495,14 @@ mod tests {
     }
     #[test]
     fn details_policy_and_display_names() {
-        for count in 0..5 {
-            assert!(show_start_card("changed", count, false));
-        }
-        assert!(!show_start_card("changed", 5, false));
-        assert!(show_start_card("changed", 5, true));
-        assert!(show_start_card("always", 5, false));
-        assert!(!show_start_card("never", 0, true));
+        // Smart reacts to changes only; there is no "first few dictations" rule.
+        assert!(!show_start_card("changed", false));
+        assert!(show_start_card("changed", true));
+        // Unknown stored values behave like the default.
+        assert!(!show_start_card("bogus", false));
+        assert!(show_start_card("bogus", true));
+        assert!(show_start_card("always", false));
+        assert!(!show_start_card("never", true));
         assert_eq!(
             mic_display_name("Microphone Array (Intel® Smart Sound)"),
             "Microphone Array"

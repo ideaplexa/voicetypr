@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": [
+      "../sidecar/parakeet-swift/dist/parakeet-sidecar",
+      "../sidecar/local-polish/dist/local-polish-sidecar"
+    ],
+    "resources": [
+      "models/silero/LICENSE",
+      "../sidecar/local-polish/NOTICE"
+    ]
+  }
+}

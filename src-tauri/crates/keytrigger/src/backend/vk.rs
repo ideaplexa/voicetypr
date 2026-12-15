@@ -82,6 +82,23 @@ pub(crate) fn map_modifier_vk(
     Some((KeySpec::Named(mapped.0), Some(mapped.1)))
 }
 
+/// The virtual key the hook tracks a key event under. A generic
+/// `VK_SHIFT`/`VK_CONTROL`/`VK_MENU` event is tracked as its side's code, as
+/// [`map_modifier_vk`] maps it, so left and right never share a down bit and a
+/// generic press pairs with a side-specific release.
+pub(crate) fn tracked_vk(vk: u32, scan_code: u32, flags: u32) -> u32 {
+    let extended = (flags & LLKHF_EXTENDED) != 0;
+    match vk {
+        VK_SHIFT if scan_code == RIGHT_SHIFT_SCAN_CODE => VK_RSHIFT,
+        VK_SHIFT => VK_LSHIFT,
+        VK_CONTROL if extended => VK_RCONTROL,
+        VK_CONTROL => VK_LCONTROL,
+        VK_MENU if extended => VK_RMENU,
+        VK_MENU => VK_LMENU,
+        _ => vk,
+    }
+}
+
 /// Pure consume decision for a single key event.
 ///
 /// Returns `true` (swallow via `LRESULT(1)`) ONLY for a non-repeat, non-modifier
@@ -110,10 +127,260 @@ pub(crate) fn should_consume_keydown(
     down && !is_repeat && !is_modifier_vk(vk) && side.is_none() && consume.consumes(key, mods)
 }
 
+/// Virtual-key codes, as a fixed 256-bit set: no allocation in the hook.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct KeyBits([u64; 4]);
+
+impl KeyBits {
+    pub(crate) fn contains(&self, vk: u32) -> bool {
+        vk < 256 && self.0[(vk / 64) as usize] & (1 << (vk % 64)) != 0
+    }
+
+    pub(crate) fn insert(&mut self, vk: u32) {
+        if vk < 256 {
+            self.0[(vk / 64) as usize] |= 1 << (vk % 64);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, vk: u32) {
+        if vk < 256 {
+            self.0[(vk / 64) as usize] &= !(1 << (vk % 64));
+        }
+    }
+}
+
+/// What a key-down is, for the hook's own bookkeeping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyDown {
+    /// A new press.
+    Fresh,
+    /// An auto-repeat of a key that is still held.
+    Repeat,
+    /// The hook had this key as down, but the OS says it was up before this
+    /// event: its key-up never reached the hook (lock screen, UAC, secure
+    /// desktop). The hook reports the missed key-up, then a fresh press.
+    MissedUp,
+}
+
+/// What the OS says about a key before the event being processed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OsKey {
+    Down,
+    Up,
+    /// The OS can't tell: `GetAsyncKeyState` reads "up" for every key while
+    /// the input desktop is one this process can't see (secure desktop, lock
+    /// screen).
+    Unknown,
+}
+
+/// What the OS conditions for reading a key state were at one instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadConditions {
+    /// Input is on the hook's desktop and this process may hook and journal
+    /// on it.
+    pub(crate) readable_desktop: bool,
+    /// The foreground window and its process's integrity level.
+    pub(crate) foreground: Option<(usize, u32)>,
+}
+
+/// What a zero `GetAsyncKeyState` read means. The OS also returns zero when
+/// the call fails: input on another desktop, no hook or journal access to the
+/// input desktop, or UIPI keeping this process from the foreground thread (a
+/// foreground process of higher integrity). The read is bracketed by two
+/// samples of those conditions; it is a definite "up" only when both samples
+/// are the same and rule every reason out.
+pub(crate) fn zero_key_state(
+    before: ReadConditions,
+    after: ReadConditions,
+    own_integrity: Option<u32>,
+) -> OsKey {
+    match (before.foreground, own_integrity) {
+        (Some((_, foreground)), Some(own))
+            if before == after && before.readable_desktop && foreground <= own =>
+        {
+            OsKey::Up
+        }
+        _ => OsKey::Unknown,
+    }
+}
+
+/// Classify a key-down. `held`: the hook has the key as down. `swallowed`:
+/// the hook consumed its press, so the OS never recorded it as down and
+/// cannot vouch for it (its repeats are trusted until one passes through).
+/// `os` asks the OS, and is called only for a held, unswallowed key: inside a
+/// low-level hook `GetAsyncKeyState` still reports the state from before the
+/// event being processed. Only a definite "up" means a key-up was missed; an
+/// unknown state never invents one.
+pub(crate) fn classify_key_down(
+    held: bool,
+    swallowed: bool,
+    os: impl FnOnce() -> OsKey,
+) -> KeyDown {
+    if !held {
+        KeyDown::Fresh
+    } else if swallowed || os() != OsKey::Up {
+        KeyDown::Repeat
+    } else {
+        KeyDown::MissedUp
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{Modifier, NamedKey};
+
+    #[test]
+    fn a_first_press_is_fresh_and_never_asks_the_os() {
+        assert_eq!(
+            classify_key_down(false, false, || panic!("no OS query for a new key")),
+            KeyDown::Fresh
+        );
+    }
+
+    #[test]
+    fn a_held_key_the_os_still_has_down_is_a_repeat() {
+        assert_eq!(
+            classify_key_down(true, false, || OsKey::Down),
+            KeyDown::Repeat
+        );
+    }
+
+    #[test]
+    fn a_held_key_the_os_had_up_lost_its_key_up() {
+        // Ctrl held, Win+L: the key-up happened on the lock screen. The next
+        // real Ctrl press must be a press again, not a swallowed "repeat".
+        assert_eq!(
+            classify_key_down(true, false, || OsKey::Up),
+            KeyDown::MissedUp
+        );
+    }
+
+    #[test]
+    fn a_swallowed_key_is_trusted_without_asking_the_os() {
+        // The OS never saw the consumed press, so it would read "up".
+        assert_eq!(
+            classify_key_down(true, true, || panic!("swallowed keys are not checked")),
+            KeyDown::Repeat
+        );
+    }
+
+    #[test]
+    fn a_held_key_the_os_cannot_see_is_never_given_a_key_up() {
+        // Secure desktop: GetAsyncKeyState reads "up" for everything.
+        assert_eq!(
+            classify_key_down(true, false, || OsKey::Unknown),
+            KeyDown::Repeat
+        );
+    }
+
+    #[test]
+    fn a_zero_key_state_is_up_only_when_the_os_could_have_read_it() {
+        const MEDIUM: u32 = 0x2000;
+        const HIGH: u32 = 0x3000;
+        let at = |readable_desktop, foreground| ReadConditions {
+            readable_desktop,
+            foreground,
+        };
+        let normal = at(true, Some((1, MEDIUM)));
+        assert_eq!(zero_key_state(normal, normal, Some(MEDIUM)), OsKey::Up);
+        // Same desktop, desktop rights granted, but an elevated window is in
+        // front: UIPI makes the read fail with zero.
+        let elevated = at(true, Some((2, HIGH)));
+        assert_eq!(
+            zero_key_state(elevated, elevated, Some(MEDIUM)),
+            OsKey::Unknown
+        );
+        // Focus moved during the read: the samples can't say which held.
+        assert_eq!(
+            zero_key_state(elevated, normal, Some(MEDIUM)),
+            OsKey::Unknown
+        );
+        assert_eq!(
+            zero_key_state(normal, at(true, Some((3, MEDIUM))), Some(MEDIUM)),
+            OsKey::Unknown
+        );
+        let away = at(false, Some((1, MEDIUM)));
+        assert_eq!(zero_key_state(away, away, Some(MEDIUM)), OsKey::Unknown);
+        assert_eq!(zero_key_state(normal, away, Some(MEDIUM)), OsKey::Unknown);
+        let none = at(true, None);
+        assert_eq!(zero_key_state(none, none, Some(MEDIUM)), OsKey::Unknown);
+        assert_eq!(zero_key_state(normal, normal, None), OsKey::Unknown);
+    }
+
+    /// The hook's down set for a sequence of `(vk, scan, flags, down)`
+    /// events, classifying each press the way the hook does with the OS
+    /// agreeing a held key is still down.
+    fn presses(events: &[(u32, u32, u32, bool)]) -> Vec<KeyDown> {
+        let mut down = KeyBits::default();
+        let mut seen = Vec::new();
+        for &(vk, scan, flags, is_down) in events {
+            let vk = tracked_vk(vk, scan, flags);
+            if is_down {
+                let kind = classify_key_down(down.contains(vk), false, || OsKey::Down);
+                if kind == KeyDown::Fresh {
+                    down.insert(vk);
+                }
+                seen.push(kind);
+            } else {
+                down.remove(vk);
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_generic_press_of_the_other_side_is_its_own_press() {
+        // Right Ctrl held as generic VK_CONTROL (extended), then left Ctrl
+        // pressed as generic VK_CONTROL: a new press, not a repeat.
+        assert_eq!(
+            presses(&[
+                (VK_CONTROL, 0x1D, LLKHF_EXTENDED, true),
+                (VK_CONTROL, 0x1D, 0, true)
+            ]),
+            vec![KeyDown::Fresh, KeyDown::Fresh]
+        );
+        // Releasing right Shift leaves left Shift held: its repeat stays a repeat.
+        assert_eq!(
+            presses(&[
+                (VK_SHIFT, 0x2A, 0, true),
+                (VK_SHIFT, RIGHT_SHIFT_SCAN_CODE, 0, true),
+                (VK_SHIFT, RIGHT_SHIFT_SCAN_CODE, 0, false),
+                (VK_SHIFT, 0x2A, 0, true),
+            ]),
+            vec![KeyDown::Fresh, KeyDown::Fresh, KeyDown::Repeat]
+        );
+    }
+
+    #[test]
+    fn a_generic_press_and_a_side_specific_release_pair_up() {
+        let generic_alt = tracked_vk(VK_MENU, 0x38, 0);
+        assert_eq!(generic_alt, tracked_vk(VK_LMENU, 0x38, 0));
+        // Down as generic, up as VK_LMENU, down again: a fresh press.
+        assert_eq!(
+            presses(&[
+                (VK_MENU, 0x38, 0, true),
+                (VK_LMENU, 0x38, 0, false),
+                (VK_MENU, 0x38, 0, true)
+            ]),
+            vec![KeyDown::Fresh, KeyDown::Fresh]
+        );
+        for vk in [0x41, 0x5B, VK_RCONTROL, 0x20] {
+            assert_eq!(tracked_vk(vk, 0, LLKHF_EXTENDED), vk);
+        }
+    }
+
+    #[test]
+    fn key_bits_track_each_code_and_ignore_out_of_range() {
+        let mut bits = KeyBits::default();
+        bits.insert(VK_LCONTROL);
+        bits.insert(0x5B);
+        bits.insert(300);
+        assert!(bits.contains(VK_LCONTROL) && bits.contains(0x5B));
+        assert!(!bits.contains(VK_RCONTROL) && !bits.contains(300));
+        bits.remove(VK_LCONTROL);
+        assert!(!bits.contains(VK_LCONTROL) && bits.contains(0x5B));
+    }
 
     /// A consume set containing exactly one bare single key, bypassing
     /// `ConsumeSet::from_bindings` (which now filters bare modifiers) so we can

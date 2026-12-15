@@ -227,20 +227,19 @@ fn safe_dictation_model(engine: EngineKind, model: &str) -> String {
         EngineKind::Whisper => matches!(
             model,
             "base.en" | "small.en" | "large-v3" | "large-v3-turbo"
-        ),
+        )
+        .then_some(model),
         EngineKind::Parakeet => crate::parakeet::models::AVAILABLE_MODELS
             .iter()
-            .any(|entry| entry.id == model),
+            .any(|entry| entry.id == model)
+            .then_some(model),
         EngineKind::Cloud => crate::cloud_stt::CloudProvider::ALL
             .iter()
-            .any(|provider| provider.model_by_id(model).is_some()),
-        EngineKind::Remote => false,
+            .find_map(|provider| provider.model_by_id(model))
+            .map(|entry| entry.id),
+        EngineKind::Remote => None,
     };
-    if known {
-        model.to_string()
-    } else {
-        "other".to_string()
-    }
+    known.unwrap_or("other").to_string()
 }
 
 impl PolishOutcome {
@@ -544,8 +543,16 @@ pub(crate) fn capture_with_trace(
     if let Some(id) = trace_id.or_else(|| crate::observability::trace_id(dictation_generation)) {
         let _ = posthog_event.insert_prop("dictation_id", id);
     }
+    #[cfg(test)]
+    if mock_sink::active() {
+        mock_sink::enqueue(posthog_event);
+        return;
+    }
     posthog_rs::capture(posthog_event);
 }
+
+#[cfg(test)]
+pub(crate) mod mock_sink;
 
 #[cfg(test)]
 thread_local! {
@@ -899,8 +906,8 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 || !allowed(
                     app_category,
                     &[
-                        "chat", "email", "docs", "code", "terminal", "social", "notes", "browser",
-                        "other",
+                        "ai_apps", "chat", "email", "docs", "code", "terminal", "social", "notes",
+                        "browser", "other",
                     ],
                 )
             {
@@ -1010,7 +1017,7 @@ mod tests {
         DictationFacts {
             outcome: DictationOutcome::Delivered,
             engine: EngineKind::Cloud,
-            model: "stt-async-v5".to_string(),
+            model: "stt-async-v6".to_string(),
             transport: DictationTransport::Ws,
             live_preview: true,
             recording_ms: 1_234,
@@ -1087,6 +1094,17 @@ mod tests {
             insert_event_properties(&mut event, build_dictation_completed(facts));
             assert_eq!(event.properties()["outcome"], Value::from(outcome.as_str()));
             assert_eq!(event.properties()["model"], Value::from("other"));
+            assert!(validated_dynamic_properties(&event).is_some());
+        }
+        for (saved, reported) in [
+            (" cohere-transcribe-2.0-nano ", "cohere-transcribe-2.0-nano"),
+            ("cohere-transcribe-03-2026", "cohere-transcribe-2.0"),
+        ] {
+            let mut facts = dictation_facts();
+            facts.model = saved.to_string();
+            let mut event = Event::new("dictation_completed".to_string(), "install-id".to_string());
+            insert_event_properties(&mut event, build_dictation_completed(facts));
+            assert_eq!(event.properties()["model"], Value::from(reported));
             assert!(validated_dynamic_properties(&event).is_some());
         }
         assert_eq!(words_bucket(0), "0");
@@ -1354,6 +1372,8 @@ mod tests {
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body["batch"].as_array().unwrap().len(), 1);
     }
+
+    mod failed_consent;
 
     static CONSENT_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 

@@ -1,17 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ModelInfo, isCloudModel } from "../types";
 import { useEventCoordinator } from "./useEventCoordinator";
 import { getModelDisplayName } from "@/lib/model-display";
 import { createLogger } from "@/lib/logger";
+import { fetchModelStatus } from "@/lib/model-status";
+import {
+  createDownloadProgressStore,
+  useDownloadProgressStore,
+} from "@/lib/download-progress-store";
 
 const log = createLogger("models");
 
 interface UseModelManagementOptions {
   windowId?: "main" | "pill" | "onboarding";
   showToasts?: boolean;
+  /** Re-render this hook's owner on every progress tick. The context provider turns it off. */
+  trackProgress?: boolean;
 }
 
 const CLOUD_SPEED_FALLBACK = 8;
@@ -22,6 +29,21 @@ const isDownloadCancellation = (error: unknown) =>
   String(error).toLowerCase().includes("canceled");
 
 const getErrorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** A download error as a fixed class for the logs: the raw text can hold file paths. */
+const downloadErrorClass = (text: string) => {
+  const lower = text.toLowerCase();
+  const classes: [string, string[]][] = [
+    ["cancelled", ["cancelled", "canceled"]],
+    ["verification_failed", ["verification", "checksum", "sha256", "did not confirm", "hash"]],
+    ["disk_full", ["no space", "disk full", "not enough space", "storage"]],
+    ["permission_denied", ["permission", "access is denied", "read-only"]],
+    ["network", ["network", "timed out", "timeout", "connect", "dns", "http", "request", "rate limit"]],
+    ["sidecar", ["sidecar"]],
+    ["unavailable", ["not available", "unknown"]],
+  ];
+  return classes.find(([, words]) => words.some((word) => lower.includes(word)))?.[0] ?? "other";
+};
 
 const createDownloadRequestId = () => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -72,8 +94,23 @@ export function sortModels(
   });
 }
 
+const failuresShownOnScreen = new Map<string, number>();
+const failureToastAllowed = (modelName: string) => !failuresShownOnScreen.get(modelName);
+
+/** A setup screen that shows these models' failed downloads itself claims them, so no toast repeats it; the returned release ends the claim. */
+export function showDownloadFailuresOnScreen(modelNames: readonly string[]): () => void {
+  for (const name of modelNames) failuresShownOnScreen.set(name, (failuresShownOnScreen.get(name) ?? 0) + 1);
+  return () => {
+    for (const name of modelNames) {
+      const left = (failuresShownOnScreen.get(name) ?? 1) - 1;
+      if (left > 0) failuresShownOnScreen.set(name, left);
+      else failuresShownOnScreen.delete(name);
+    }
+  };
+}
+
 export function useModelManagement(options: UseModelManagementOptions = {}) {
-  const { windowId = "main", showToasts = true } = options;
+  const { windowId = "main", showToasts = true, trackProgress = true } = options;
   const { registerEvent } = useEventCoordinator(windowId);
 
   // Track active downloads to prevent duplicates
@@ -84,7 +121,9 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
   const modelsRef = useRef<Record<string, ModelInfo>>({});
 
   const [models, setModels] = useState<Record<string, ModelInfo>>({});
-  const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({});
+  const [progressStore] = useState(createDownloadProgressStore);
+  const setDownloadProgress = progressStore.update;
+  const downloadProgress = useDownloadProgressStore(trackProgress ? progressStore : null);
   const [downloadPhases, setDownloadPhases] = useState<Record<string, string>>({});
   const [verifyingModels, setVerifyingModels] = useState<Set<string>>(new Set());
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({});
@@ -128,7 +167,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
     try {
       setIsLoading(true);
       log.debug("[useModelManagement] Calling get_model_status...");
-      const response = await invoke<{ models: ModelInfo[] }>("get_model_status");
+      const response = await fetchModelStatus();
       log.debug("model status loaded", { count: response.models.length });
 
       if (!response || !Array.isArray(response.models)) {
@@ -191,6 +230,8 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
 
         // Don't await - let it run async so progress events can update UI
         invoke("download_model", { modelName, requestId }).catch((error) => {
+          // A stopped download may have replaced or restored files; show what is on disk.
+          void loadModels();
           if (cancelledDownloadRequests.current.has(requestId) || isDownloadCancellation(error)) {
             const isCurrentRequest = activeDownloadRequests.current.get(modelName) === requestId;
             cancelledDownloadRequests.current.add(requestId);
@@ -206,12 +247,15 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           }
 
           const errorText = getErrorText(error);
-          log.error("[useModelManagement.downloadModel] Failed to download model:", error);
+          log.error(
+            "[useModelManagement.downloadModel] Failed to download model:",
+            downloadErrorClass(errorText),
+          );
           setDownloadErrors((prev) => ({
             ...prev,
             [modelName]: errorText,
           }));
-          if (showToasts) {
+          if (showToasts && failureToastAllowed(modelName)) {
             toast.error(
               `Failed to download ${getModelDisplayName(modelName, models)}: ${errorText}`,
             );
@@ -221,9 +265,12 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           }
         });
       } catch (error) {
-        log.error("[useModelManagement.downloadModel] Failed to start download:", error);
         const errorText = getErrorText(error);
-        if (showToasts) {
+        log.error(
+          "[useModelManagement.downloadModel] Failed to start download:",
+          downloadErrorClass(errorText),
+        );
+        if (showToasts && failureToastAllowed(modelName)) {
           toast.error(
             `Failed to start ${getModelDisplayName(modelName, models)} download: ${errorText}`,
           );
@@ -235,7 +282,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         clearDownloadState(modelName);
       }
     },
-    [clearDownloadError, clearDownloadState, models, showToasts],
+    [clearDownloadError, clearDownloadState, loadModels, models, showToasts],
   );
 
   // Cancel download
@@ -468,7 +515,12 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         model: string;
         engine?: string;
         requestId?: string;
+        refreshOnly?: boolean;
       }>("model-downloaded", async (event) => {
+        if (event.refreshOnly) {
+          await loadModels();
+          return;
+        }
         const modelName = event.model;
         const requestId = event.requestId;
         const isCancelledCompletion = requestId
@@ -481,11 +533,11 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           }
           cancelledDownloads.current.delete(modelName);
           if (!requestId || activeDownloadRequests.current.get(modelName) === requestId) {
-            activeDownloads.current.delete(modelName);
-            activeDownloadRequests.current.delete(modelName);
+            clearDownloadState(modelName);
+            clearDownloadError(modelName);
           }
-          clearDownloadState(modelName);
-          clearDownloadError(modelName);
+          // Completion is post-commit even when cancellation was requested.
+          await loadModels();
           return;
         }
 
@@ -557,7 +609,8 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         }));
         clearDownloadState(modelName);
 
-        if (!isDownloadCancellation(errorText) && showToasts) {
+        // Setup shows the failure on its own model row, with Retry; the toast would cover it.
+        if (!isDownloadCancellation(errorText) && showToasts && failureToastAllowed(modelName)) {
           toast.error("Download Failed", {
             description: `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}. Please try again.`,
             duration: 5000,
@@ -618,14 +671,15 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
   }, [loadModels]);
 
   // Derive model order from sorted models
-  const sortedModelsArray = sortModels(Object.entries(models), "accuracy");
-  const modelOrder = sortedModelsArray.map(([name]) => name);
+  const sortedModelsArray = useMemo(() => sortModels(Object.entries(models), "accuracy"), [models]);
+  const modelOrder = useMemo(() => sortedModelsArray.map(([name]) => name), [sortedModelsArray]);
 
   return {
     // State
     models,
     modelOrder,
     downloadProgress,
+    progressStore,
     verifyingModels,
     downloadPhases,
     downloadErrors,

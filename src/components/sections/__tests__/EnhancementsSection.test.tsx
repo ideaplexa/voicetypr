@@ -40,6 +40,14 @@ vi.mock("@/contexts/ReadinessContext", () => ({
   useReadinessState: () => readinessState.value,
 }));
 
+const licenseState = vi.hoisted(() => ({
+  value: { status: "trial" } as { status: "licensed" | "trial" | "expired" | "none" } | null,
+}));
+
+vi.mock("@/contexts/LicenseContext", () => ({
+  useLicense: () => ({ status: licenseState.value }),
+}));
+
 vi.mock("sonner", () => ({
   toast: {
     error: vi.fn(),
@@ -63,6 +71,8 @@ const providerModels = vi.hoisted(
       name: string;
       recommended: boolean;
       reasoning?: boolean;
+      reasoningLevels?: string[];
+      supportsFastMode?: boolean;
       contextWindow?: number | null;
       sourceProvider?: string | null;
       cliDefault?: boolean;
@@ -70,20 +80,34 @@ const providerModels = vi.hoisted(
       costOutput?: number | null;
     }>
   > => ({
-    gemini: [{ id: "gemini-1.5-flash", name: "Gemini 1.5 Flash", recommended: true }],
+    gemini: [
+      {
+        id: "gemini-3.8-flash",
+        name: "Gemini 3.8 Flash",
+        recommended: true,
+        reasoningLevels: ["low", "medium", "high"],
+      },
+      {
+        id: "gemini-3.5-flash-lite",
+        name: "Gemini 3.5 Flash Lite",
+        recommended: false,
+      },
+    ],
     openai: [
       {
         id: "gpt-6.1-sol",
         name: "GPT-6.1 Sol",
         recommended: true,
         reasoning: true,
+        reasoningLevels: ["minimal", "low", "medium", "high"],
+        supportsFastMode: true,
         contextWindow: 1050000,
         costInput: 2,
         costOutput: 10,
       },
       { id: "gpt-6-luna", name: "GPT-6 Luna", recommended: false },
     ],
-    anthropic: [{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", recommended: true }],
+    anthropic: [{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", recommended: true, reasoning: true, reasoningLevels: ["low", "medium", "high"] }],
     groq: [
       {
         id: "llama-3.3-70b-versatile",
@@ -132,14 +156,6 @@ const providerModels = vi.hoisted(
       },
     ],
     codex: [
-      {
-        id: "",
-        name: "Default",
-        recommended: true,
-        cliDefault: true,
-      },
-    ],
-    droid: [
       { id: "", name: "Default", recommended: true, cliDefault: true },
       {
         id: "claude-opus-5-5",
@@ -257,21 +273,8 @@ const providerListResponse = [
     supportsReasoning: false,
   },
   {
-    id: "droid",
-    name: "Droid",
-    status: "production",
-    supportsReasoning: false,
-  },
-  { id: "grok", name: "Grok", status: "production", supportsReasoning: false },
-  {
     id: "opencode",
     name: "OpenCode",
-    status: "production",
-    supportsReasoning: false,
-  },
-  {
-    id: "cline",
-    name: "Cline",
     status: "production",
     supportsReasoning: false,
   },
@@ -281,10 +284,7 @@ const localAgentProviderIds = new Set([
   "pi",
   "omp",
   "codex",
-  "droid",
-  "grok",
   "opencode",
-  "cline",
 ]);
 
 const isAgentCliProviderForTest = (providerId: string) => localAgentProviderIds.has(providerId);
@@ -299,6 +299,8 @@ let agentCliProbeHandler:
   | ((args?: Record<string, unknown>) => Promise<typeof agentCliProbeResponse>)
   | undefined;
 let enhancementOptionsResponse = { preset: "PersonalDictation" };
+let builtinAvailability = "ready";
+let builtinChosenForStatus = false;
 
 const baseAppSettings = {
   hotkey: "CommandOrControl+Shift+Space",
@@ -362,6 +364,7 @@ describe("EnhancementsSection", () => {
     useEnhancementsStore.getState().clearPolishError();
     useWritingSettings.setState({ settings: defaultWritingSettings, loaded: false });
     readinessState.value = null;
+    licenseState.value = { status: "trial" };
     modelDiscovery.loading = {};
     modelDiscovery.errors = {};
     modelDiscovery.hiddenProviders.clear();
@@ -371,6 +374,8 @@ describe("EnhancementsSection", () => {
     aiSettingsHandler = undefined;
     aiSettingsResponse = baseAISettings;
     enhancementOptionsResponse = { preset: "PersonalDictation" };
+    builtinAvailability = "ready";
+    builtinChosenForStatus = false;
     agentCliProbeResponse = {
       state: "missing",
     };
@@ -382,6 +387,11 @@ describe("EnhancementsSection", () => {
         }
         if (cmd === "get_settings") {
           return Promise.resolve(baseAppSettings);
+        }
+        if (cmd === "polish_status") {
+          const ownReady = builtinAvailability === "own_provider";
+          const ownOn = ownReady && aiSettingsResponse.enabled;
+          return Promise.resolve({ will_run: ownOn || (builtinChosenForStatus && builtinAvailability === "ready"), own_provider_ready: ownReady, own_provider_enabled: ownOn, builtin_enabled: builtinChosenForStatus, builtin: builtinAvailability });
         }
         if (cmd === "save_settings") {
           return Promise.resolve(undefined);
@@ -450,6 +460,108 @@ describe("EnhancementsSection", () => {
     );
   });
 
+  describe("Voicetypr Polish setting", () => {
+    const withSettings = (overrides: Record<string, unknown>) => {
+      builtinChosenForStatus = overrides.builtin_polish_enabled === true;
+      const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
+        | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+        | undefined;
+      (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+        cmd === "get_settings"
+          ? Promise.resolve({ ...baseAppSettings, ...overrides })
+          : original?.(cmd, args),
+      );
+    };
+
+    it("says the text goes to Voicetypr's server and turns off with the switch", async () => {
+      withSettings({ builtin_polish_enabled: true });
+      const user = userEvent.setup();
+      renderWithProviders();
+
+      const toggle = await screen.findByRole("switch", { name: "Clean up on Voicetypr’s server" });
+      await waitFor(() => expect(toggle).toBeChecked());
+      expect(screen.getByText(/sent to\s+Voicetypr’s server/)).toBeInTheDocument();
+      expect(screen.getByText("On: used because you haven’t connected your own provider.")).toBeInTheDocument();
+
+      await user.click(toggle);
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(
+          "save_settings",
+          expect.objectContaining({ settings: expect.objectContaining({ builtin_polish_enabled: false }) }),
+        ),
+      );
+    });
+
+    it("says built-in Polish keeps the transcript language", async () => {
+      withSettings({ builtin_polish_enabled: true, final_text_language: "de" });
+      enhancementOptionsResponse = { preset: "CleanDictation" };
+      renderWithProviders();
+      expect(
+        await screen.findByText(/built-in Polish keeps the transcript language\. Connect your own AI provider/),
+      ).toBeInTheDocument();
+    });
+
+    it("is off for a user who never chose it", async () => {
+      renderWithProviders();
+      const toggle = await screen.findByRole("switch", { name: "Clean up on Voicetypr’s server" });
+      expect(toggle).not.toBeChecked();
+      expect(screen.getByText("Off: built-in Polish won’t send your text.")).toBeInTheDocument();
+    });
+
+    it("explains it needs a trial or a license once the trial has ended", async () => {
+      licenseState.value = { status: "expired" };
+      builtinAvailability = "no_access";
+      enhancementOptionsResponse = { preset: "PersonalDictation" };
+      withSettings({ builtin_polish_enabled: true });
+      renderWithProviders();
+      expect(await screen.findByText("Works during your trial or with a license.")).toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "Clean up on Voicetypr’s server" })).toBeChecked();
+      expect(screen.getByText("Polish isn’t available yet")).toBeInTheDocument();
+      const styles = await screen.findByRole("group", { name: "Default style" });
+      await waitFor(() => expect(within(styles).getAllByRole("button", { pressed: true })).toHaveLength(1));
+      const aiStyles = within(styles).getAllByRole("button", { pressed: false });
+      expect(aiStyles.length).toBeGreaterThan(0);
+      for (const style of aiStyles) expect(style).toBeDisabled();
+    });
+
+    it("shows the saved choice and can always be switched off when Voicetypr's server refuses this device or can't be reached", async () => {
+      withSettings({ builtin_polish_enabled: true });
+      builtinAvailability = "unreachable";
+      const user = userEvent.setup();
+      const { unmount } = renderWithProviders();
+      expect(await screen.findByText(/server can’t take Polish right now/)).toBeInTheDocument();
+      const toggle = screen.getByRole("switch", { name: "Clean up on Voicetypr’s server" });
+      expect(toggle).toBeChecked();
+      expect(toggle).toBeEnabled();
+      await user.click(toggle);
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(
+          "save_settings",
+          expect.objectContaining({ settings: expect.objectContaining({ builtin_polish_enabled: false }) }),
+        ),
+      );
+      unmount();
+      builtinAvailability = "not_entitled";
+      renderWithProviders();
+      expect(await screen.findByText(/needs a trial started with your email, or a license/)).toBeInTheDocument();
+    });
+
+    it.each([
+      ["confirmed by the server", true, "ready", "Polish is on"],
+      ["waiting for the server", true, "unreachable", "Polish isn’t available yet"],
+      ["switched off with no provider", false, "ready", "Polish is off"],
+      ["set aside for an own provider that is switched off", true, "own_provider", "Polish is off"],
+    ] as const)("heads the page with what the next dictation gets when built-in Polish is %s", async (_, chosen, availability, label) => {
+      withSettings({ builtin_polish_enabled: chosen });
+      builtinAvailability = availability;
+      renderWithProviders();
+      const status = await screen.findByText(label);
+      expect(status.closest("header")?.querySelector("[role=switch]")).toBeNull();
+      expect(screen.getByRole("switch", { name: "Clean up with my own AI provider" })).not.toBeChecked();
+      expect(screen.getByText("No provider set up yet: turn this on to choose one.")).toBeInTheDocument();
+    });
+  });
+
   it("renders cloud providers in the provider setup tabs", async () => {
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
@@ -479,7 +591,7 @@ describe("EnhancementsSection", () => {
       const probeCalls = vi
         .mocked(invoke)
         .mock.calls.filter(([command]) => command === "probe_agent_cli");
-      expect(probeCalls).toHaveLength(8);
+      expect(probeCalls).toHaveLength(5);
       expect(eventListeners.has("ai-ready")).toBe(true);
     });
 
@@ -495,7 +607,7 @@ describe("EnhancementsSection", () => {
       const probeCalls = vi
         .mocked(invoke)
         .mock.calls.filter(([command]) => command === "probe_agent_cli");
-      expect(probeCalls).toHaveLength(8);
+      expect(probeCalls).toHaveLength(5);
     });
   });
 
@@ -589,6 +701,20 @@ describe("EnhancementsSection", () => {
       expect(invoke).toHaveBeenCalledWith("update_enhancement_options", { options: { preset: "Writing" } });
       expect(screen.getByText("Let's meet on Wednesday to review the draft.")).toBeInTheDocument();
     });
+    expect(screen.getByText("For your info: results depend on the selected provider and model.")).toBeInTheDocument();
+    expect(screen.getByText("You said")).toBeInTheDocument();
+    expect(screen.getByText("You get")).toBeInTheDocument();
+  });
+
+  it("puts the own-provider switch right under built-in Polish and opens provider setup from it when none is set up", async () => {
+    renderWithProviders();
+    const ownProvider = await screen.findByRole("switch", { name: "Clean up with my own AI provider" });
+    const builtin = screen.getByRole("switch", { name: "Clean up on Voicetypr’s server" });
+    expect(builtin.compareDocumentPosition(ownProvider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("No provider set up yet: turn this on to choose one.")).toBeInTheDocument();
+    await userEvent.setup().click(ownProvider);
+    expect(await screen.findByRole("tab", { name: "Cloud API" })).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
   });
 
   it("shows cloud and local setup tabs when Polish is unconfigured", async () => {
@@ -598,7 +724,7 @@ describe("EnhancementsSection", () => {
         name: "Choose provider and model",
       }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Polish" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Clean up with my own AI provider" })).toBeInTheDocument();
 
     const providersPanel = await getProviderSetupPanel();
     expect(
@@ -858,7 +984,7 @@ describe("EnhancementsSection", () => {
         name: "Claude Code",
       }),
     ).toBeInTheDocument();
-    for (const providerName of ["Codex", "Droid", "Grok", "OpenCode", "Cline"]) {
+    for (const providerName of ["Codex", "OpenCode"]) {
       expect(
         within(providersPanel).getByRole("heading", { name: providerName }),
       ).toBeInTheDocument();
@@ -919,6 +1045,33 @@ describe("EnhancementsSection", () => {
     );
     expect(modelButton).toBeEnabled();
     expect(within(providersPanel).getByText("Installed · Refreshing…")).toBeInTheDocument();
+  });
+
+  it("asks for one of the latest pi models when pi reports no usable default, and the row can't save nothing", async () => {
+    agentCliProbeResponse = { state: "ready", reasoningLevels: [], supportsFastMode: false };
+    const listed = providerModels.pi;
+    providerModels.pi = listed.filter((model) => !model.cliDefault);
+    aiSettingsResponse = {
+      ...baseAISettings,
+      provider: "pi",
+      model: "openai/gpt-5-sol",
+      modelsByProvider: { pi: "openai/gpt-5-sol" },
+    };
+    try {
+      const user = userEvent.setup();
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+      await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+      const picker = await within(providersPanel).findByRole("button", { name: "Model for pi" });
+      await waitFor(() => expect(picker).toHaveTextContent("Choose one of the latest models"));
+      expect(providersPanel.textContent).not.toMatch(/gpt-5-sol|GPT 5 Sol|retired|no longer|unavailable/i);
+      const row = within(providersPanel).getByRole("button", { name: "Select pi" });
+      fireEvent.click(row);
+      fireEvent.keyDown(row, { key: "Enter" });
+      expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+    } finally {
+      providerModels.pi = listed;
+    }
   });
 
   it("persists the selected local-agent thinking level", async () => {
@@ -998,11 +1151,9 @@ describe("EnhancementsSection", () => {
         provider: "openai",
         model: "gpt-6.1-sol",
       });
-      expect(invoke).toHaveBeenCalledWith("update_enhancement_options", {
-        options: { preset: "CleanDictation" },
-      });
       expect(toast.success).toHaveBeenCalledWith("Polish on");
     });
+    expect(invoke).not.toHaveBeenCalledWith("update_enhancement_options", expect.anything());
   });
 
   it("keeps a loaded key-based provider connected when backend AI readiness is ready", async () => {
@@ -1018,7 +1169,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
 
     await waitFor(() => {
-      const polishSwitch = screen.getByRole("switch", { name: "Polish" });
+      const polishSwitch = screen.getByRole("switch", { name: "Clean up with my own AI provider" });
       const providerSummary = screen.getByRole("button", {
         name: "Choose provider and model",
       });
@@ -1046,7 +1197,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
 
     await waitFor(() => {
-      const polishSwitch = screen.getByRole("switch", { name: "Polish" });
+      const polishSwitch = screen.getByRole("switch", { name: "Clean up with my own AI provider" });
       expect(polishSwitch).not.toHaveAttribute("aria-disabled", "true");
     });
   });
@@ -1194,7 +1345,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const aiToggle = await screen.findByRole("switch", { name: /polish/i });
+    const aiToggle = await screen.findByRole("switch", { name: /clean up with my own ai provider/i });
     await waitFor(() => expect(aiToggle).toBeEnabled());
     await user.click(aiToggle);
 
@@ -1206,12 +1357,16 @@ describe("EnhancementsSection", () => {
         settings: expect.objectContaining({
           final_text_language: "same_as_transcript",
         }),
+        changedKeys: expect.arrayContaining(["final_text_language"]),
       });
       expect(toast.success).toHaveBeenCalledWith("Polish off");
     });
   });
 
-  it("switches to Clean Dictation when Polish is turned on", async () => {
+  it.each([
+    ["Clean", "CleanDictation"],
+    ["Message", "Message"],
+  ])("shows the %s style Polish was turned on with, without overwriting it", async (label, preset) => {
     aiSettingsResponse = { ...enabledAISettings, enabled: false };
     (hasApiKey as ReturnType<typeof vi.fn>).mockImplementation(
       async (providerId: string) => providerId === "openai",
@@ -1219,15 +1374,16 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const aiToggle = await screen.findByRole("switch", { name: /polish/i });
+    const aiToggle = await screen.findByRole("switch", { name: /clean up with my own ai provider/i });
     await waitFor(() => expect(aiToggle).toBeEnabled());
+    enhancementOptionsResponse = { preset };
     await user.click(aiToggle);
 
-    await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith("update_enhancement_options", {
-        options: { preset: "CleanDictation" },
-      });
-    });
+    const styles = await screen.findByRole("group", { name: "Default style" });
+    await waitFor(() =>
+      expect(within(styles).getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true"),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("update_enhancement_options", expect.anything());
   });
 
   it("saves custom provider setup without enabling Polish", async () => {
@@ -1280,7 +1436,36 @@ describe("EnhancementsSection", () => {
           final_text_language: "en",
           transcription_task: "translate_to_english",
         }),
+        changedKeys: expect.arrayContaining(["final_text_language"]),
       });
+    });
+  });
+
+  it("defaults nearby text on for old settings and saves opt-out and opt-in", async () => {
+    aiSettingsResponse = enabledAISettings;
+    enhancementOptionsResponse = { preset: "CleanDictation" };
+    vi.mocked(hasApiKey).mockResolvedValue(true);
+    const user = userEvent.setup();
+    renderWithProviders();
+    await openModes(user);
+
+    const toggle = screen.getByRole("switch", { name: "Use nearby text" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await user.click(toggle);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("save_settings", {
+        settings: expect.objectContaining({ polish_context_enabled: false }),
+        changedKeys: ["polish_context_enabled"],
+      });
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+    });
+    await user.click(toggle);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("save_settings", {
+        settings: expect.objectContaining({ polish_context_enabled: true }),
+        changedKeys: ["polish_context_enabled"],
+      });
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
     });
   });
 
@@ -1688,7 +1873,7 @@ describe("EnhancementsSection", () => {
       enabled: false,
       modelsByProvider: {
         openai: "gpt-6.1-sol",
-        gemini: "gemini-1.5-flash",
+        gemini: "gemini-3.8-flash",
       },
     };
     (hasApiKey as ReturnType<typeof vi.fn>).mockImplementation(
@@ -1706,7 +1891,7 @@ describe("EnhancementsSection", () => {
     await waitFor(() => {
       expect(saveApiKey).toHaveBeenCalledWith("gemini", "gemini-key");
       expect(screen.getByRole("combobox", { name: "Model for Google Gemini" })).toHaveValue(
-        "Gemini 1.5 Flash",
+        "Gemini 3.8 Flash",
       );
     });
   });
@@ -1727,7 +1912,7 @@ describe("EnhancementsSection", () => {
     const providersPanel = await getProviderSetupPanel();
     expect(
       within(providersPanel).getByText(
-        "Your previous model is unavailable. Choose another model to continue.",
+        "Choose one of the latest models to continue.",
       ),
     ).toBeInTheDocument();
     await user.click(within(providersPanel).getByRole("combobox", { name: "Model for OpenAI" }));
@@ -1741,6 +1926,23 @@ describe("EnhancementsSection", () => {
       });
       expect(aiSettingsResponse.aiModelNeedsReselection).toBe(false);
     });
+  });
+
+  it("shows the provider's current default for a saved model it no longer lists, without saying so", async () => {
+    aiSettingsResponse = {
+      ...enabledAISettings,
+      model: "gpt-5-sol",
+      modelsByProvider: { openai: "gpt-5-sol" },
+    };
+    (hasApiKey as ReturnType<typeof vi.fn>).mockImplementation(
+      async (providerId: string) => providerId === "openai",
+    );
+    renderWithProviders();
+
+    const providersPanel = await getProviderSetupPanel();
+    expect(within(providersPanel).getByRole("combobox", { name: "Model for OpenAI" })).toHaveValue("GPT-6.1 Sol");
+    expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+    expect(document.body.textContent).not.toMatch(/retired|no longer|unavailable|removed|gpt-5-sol/i);
   });
 
   it("documents cloud and isolated local-agent setup in the guide", async () => {
@@ -1939,58 +2141,58 @@ describe("EnhancementsSection", () => {
     });
   });
 
-  it("shows discovered Droid models beside its current default", async () => {
+  it("shows discovered Codex models beside its current default", async () => {
     agentCliProbeResponse = {
       state: "ready",
-      reasoningLevels: ["low", "medium"],
+      reasoningLevels: ["off", "low", "medium"],
     };
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
     await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
-    await user.click(await within(providersPanel).findByRole("button", { name: "Select Droid" }));
+    await user.click(await within(providersPanel).findByRole("button", { name: "Select Codex" }));
 
-    const droidModel = await within(providersPanel).findByRole("button", {
-      name: "Model for Droid",
+    const codexModel = await within(providersPanel).findByRole("button", {
+      name: "Model for Codex",
     });
-    expect(droidModel).toHaveTextContent("Default");
-    await user.click(droidModel);
+    expect(codexModel).toHaveTextContent("Default");
+    await user.click(codexModel);
     const modelDialog = await screen.findByRole("dialog", {
-      name: "Choose a Droid model",
+      name: "Choose a Codex model",
     });
     expect(
       within(modelDialog).getByRole("button", {
-        name: /^Default.*droid\/default/i,
+        name: /^Default.*codex\/default/i,
       }),
     ).toBeInTheDocument();
     expect(
       within(modelDialog).getByRole("button", {
-        name: /^Opus 5.5.*droid\/claude-opus-5-5.*Reasoning/i,
+        name: /^Opus 5.5.*codex\/claude-opus-5-5.*Reasoning/i,
       }),
     ).toBeInTheDocument();
     await user.type(
-      within(modelDialog).getByRole("textbox", { name: "Search Droid models" }),
+      within(modelDialog).getByRole("textbox", { name: "Search Codex models" }),
       "gpt-6.1",
     );
     expect(
       within(modelDialog).getByRole("button", {
-        name: /^GPT-6.1 Sol.*droid\/gpt-6.1-sol.*Reasoning/i,
+        name: /^GPT-6.1 Sol.*codex\/gpt-6.1-sol.*Reasoning/i,
       }),
     ).toBeInTheDocument();
     expect(
       within(modelDialog).queryByRole("button", {
-        name: /^Opus 5.5.*Reasoning/i,
+        name: /^Claude Sonnet 5\.5/i,
       }),
     ).not.toBeInTheDocument();
     await user.click(
       within(modelDialog).getByRole("button", {
-        name: /^GPT-6.1 Sol.*droid\/gpt-6.1-sol.*Reasoning/i,
+        name: /^GPT-6.1 Sol.*codex\/gpt-6.1-sol.*Reasoning/i,
       }),
     );
 
     expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
       enabled: false,
-      provider: "droid",
+      provider: "codex",
       model: "gpt-6.1-sol",
     });
   });
@@ -2117,6 +2319,175 @@ describe("EnhancementsSection", () => {
       await waitFor(() => {
         expect(screen.getByText(authCopy)).toBeInTheDocument();
       });
+    });
+  });
+
+  describe("native provider effort and fast mode", () => {
+    const emitEvent = (name: string, payload: unknown) => {
+      act(() => {
+        void eventListeners.get(name)?.({ payload });
+      });
+    };
+
+    it("shows and persists an effort level for native models that support it", async () => {
+      aiSettingsResponse = {
+        ...enabledAISettings,
+        reasoningByProvider: { openai: "minimal" },
+      };
+      vi.mocked(hasApiKey).mockImplementation(
+        async (providerId: string) => providerId === "openai",
+      );
+      const user = userEvent.setup();
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+
+      const effortSelect = await within(providersPanel).findByRole("combobox", {
+        name: "Effort for OpenAI",
+      });
+      expect(effortSelect).toHaveTextContent("Minimal");
+
+      await user.click(effortSelect);
+      await user.click(await screen.findByRole("option", { name: "High" }));
+
+      expect(invoke).toHaveBeenCalledWith("update_native_ai_reasoning", {
+        provider: "openai",
+        reasoning: "high",
+      });
+      await waitFor(() => expect(effortSelect).toHaveTextContent("High"));
+    });
+
+    it("resolves the default effort to Medium when none is stored", async () => {
+      aiSettingsResponse = { ...enabledAISettings };
+      vi.mocked(hasApiKey).mockImplementation(
+        async (providerId: string) => providerId === "openai",
+      );
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+
+      expect(
+        await within(providersPanel).findByRole("combobox", { name: "Effort for OpenAI" }),
+      ).toHaveTextContent("Medium");
+    });
+
+    it("resolves an unsupported stored effort to the model's levels", async () => {
+      aiSettingsResponse = {
+        ...enabledAISettings,
+        reasoningByProvider: { openai: "xhigh" },
+      };
+      vi.mocked(hasApiKey).mockImplementation(
+        async (providerId: string) => providerId === "openai",
+      );
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+
+      // gpt-6.1-sol supports [minimal, low, medium, high]; xhigh falls back to medium.
+      expect(
+        await within(providersPanel).findByRole("combobox", { name: "Effort for OpenAI" }),
+      ).toHaveTextContent("Medium");
+    });
+
+    it("hides the effort select for native models without effort levels", async () => {
+      aiSettingsResponse = {
+        ...enabledAISettings,
+        provider: "openai",
+        model: "gpt-6-luna",
+        modelsByProvider: { openai: "gpt-6-luna" },
+      };
+      vi.mocked(hasApiKey).mockImplementation(
+        async (providerId: string) => providerId === "openai",
+      );
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+
+      await within(providersPanel).findByRole("combobox", { name: "Model for OpenAI" });
+      expect(
+        within(providersPanel).queryByRole("combobox", { name: "Effort for OpenAI" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows Fast only for models with fast support and persists the toggle", async () => {
+      aiSettingsResponse = {
+        ...enabledAISettings,
+        modelsByProvider: { openai: "gpt-6.1-sol", anthropic: "claude-sonnet-5-5" },
+      };
+      vi.mocked(hasApiKey).mockImplementation(
+        async (providerId: string) => providerId === "openai" || providerId === "anthropic",
+      );
+      const user = userEvent.setup();
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+
+      // Base UI computes the switch name from the wrapping label + aria-label,
+      // so match by regex (see the "fast mode only when the CLI adapter
+      // supports it" test above for the same caveat).
+      const fastSwitch = await within(providersPanel).findByRole("switch", {
+        name: /fast mode for openai/i,
+      });
+      expect(fastSwitch).not.toBeChecked();
+      // Claude Sonnet 5.5 has no fast tier: no switch, but effort shows.
+      expect(
+        within(providersPanel).queryByRole("switch", { name: /anthropic/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(providersPanel).getByRole("combobox", { name: "Effort for Anthropic" }),
+      ).toHaveTextContent("Medium");
+
+      await user.click(fastSwitch);
+
+      expect(invoke).toHaveBeenCalledWith("update_native_ai_fast_mode", {
+        provider: "openai",
+        enabled: true,
+      });
+      await waitFor(() => expect(fastSwitch).toBeChecked());
+    });
+
+    it("turns Fast off locally when the backend reports it unavailable", async () => {
+      aiSettingsResponse = {
+        ...enabledAISettings,
+        fastModeByProvider: { openai: true },
+      };
+      vi.mocked(hasApiKey).mockImplementation(
+        async (providerId: string) => providerId === "openai",
+      );
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+
+      const fastSwitch = await within(providersPanel).findByRole("switch", {
+        name: /fast mode for openai/i,
+      });
+      expect(fastSwitch).toBeChecked();
+
+      emitEvent("ai-fast-mode-unavailable", { provider: "openai", model: "gpt-6.1-sol" });
+
+      await waitFor(() => expect(fastSwitch).not.toBeChecked());
+    });
+
+    it("keeps selected-model effort and Fast visible when search matches another model", async () => {
+      aiSettingsResponse = {
+        ...enabledAISettings,
+        reasoningByProvider: { openai: "high" },
+        fastModeByProvider: { openai: true },
+      };
+      vi.mocked(hasApiKey).mockImplementation(async (providerId: string) => providerId === "openai");
+      const user = userEvent.setup();
+      renderWithProviders();
+      const providersPanel = await getProviderSetupPanel();
+      await within(providersPanel).findByRole("combobox", { name: "Effort for OpenAI" });
+
+      await user.type(
+        within(providersPanel).getByLabelText("Search cloud providers and models"),
+        "gpt-6-luna",
+      );
+
+      expect(
+        within(providersPanel).getByRole("combobox", { name: "Effort for OpenAI" }),
+      ).toHaveTextContent("High");
+      expect(
+        within(providersPanel).getByRole("switch", { name: /fast mode for openai/i }),
+      ).toBeChecked();
+      await user.click(within(providersPanel).getByRole("combobox", { name: "Model for OpenAI" }));
+      expect(await screen.findByRole("option", { name: /gpt-6 luna/i })).toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: /gpt-6.1 sol/i })).not.toBeInTheDocument();
     });
   });
 });

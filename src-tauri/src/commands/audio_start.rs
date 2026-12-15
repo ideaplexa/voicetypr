@@ -1,0 +1,437 @@
+//! Generation-owned startup effects. Never keep an ownership lock across await
+//! or a synchronous UI-thread hop.
+use super::*;
+use crate::audio::recorder::CaptureInterrupt;
+use crate::commands::recording_runtime::RecordingRuntime;
+use crate::recording::{secure_input::StartPermit, storage::CaptureFiles};
+
+/// Derive Escape bindings from live state on every command exit, not just success.
+pub(super) struct RebuildBindingsOnExit<R: RecordingRuntime>(
+    pub(super) AppHandle<R>,
+    pub(super) u64,
+);
+
+impl<R: RecordingRuntime> Drop for RebuildBindingsOnExit<R> {
+    fn drop(&mut self) {
+        crate::trigger::engine_host::rebuild_engine_bindings_for_generation(&self.0, self.1);
+    }
+}
+
+pub(super) struct PreviewSettings {
+    pub tap: bool,
+    pub engine: bool,
+    pub live: bool,
+    /// Whisper spans in shadow mode (hidden store flag, measurement only).
+    pub spans_shadow: bool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub eager_final: bool,
+}
+
+pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option<PreviewSettings> {
+    let state = app.state::<AppState>();
+    state.pending_start.with_active(&state, generation, || {
+        state.esc_pressed_once.store(false, AtomicOrdering::SeqCst);
+        if let Ok(mut timeout) = state.esc_timeout_handle.lock() {
+            if let Some(task) = timeout.take() {
+                task.abort();
+            }
+        }
+        let store = app.store("settings").ok();
+        let enabled = |key| {
+            store
+                .as_ref()
+                .and_then(|s| s.get(key))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        let live = store
+            .as_ref()
+            .and_then(|s| s.get("transcription_mode"))
+            .and_then(|v| v.as_str().map(|s| s == "live_preview"))
+            .unwrap_or(false);
+        state
+            .recording_live_preview
+            .store(live, AtomicOrdering::SeqCst);
+        if enabled(crate::audio::tail_shadow::STORE_FLAG) {
+            crate::audio::tail_shadow::arm(generation);
+        }
+        if enabled("pause_media_during_recording") {
+            MEDIA_CONTROLLER.pause_if_playing();
+        } else {
+            // An overlapping retired stop cannot resume after this take owns
+            // startup. Apply the new take's disabled preference here instead.
+            MEDIA_CONTROLLER.resume_if_we_paused();
+        }
+        PreviewSettings {
+            tap: live || enabled("streaming_tap_enabled"),
+            engine: live || enabled("streaming_engine_enabled"),
+            live,
+            spans_shadow: enabled(crate::transcription::spans_shadow::STORE_FLAG),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            eager_final: enabled(crate::whisper::eager_final::STORE_FLAG),
+        }
+    })
+}
+
+pub(super) struct CaptureSetup<'a> {
+    pub config: &'a RecordingConfig,
+    pub preview: &'a PreviewSettings,
+    pub path: &'a Path,
+    pub microphone: Option<String>,
+    pub route: route::TakeRoute,
+    pub generation: u64,
+    pub interrupt: &'a CaptureInterrupt,
+    pub permit: StartPermit,
+    pub started: Instant,
+}
+
+pub(super) struct CaptureChannels {
+    pub levels: Option<std::sync::mpsc::Receiver<f64>>,
+    pub silence: Option<std::sync::mpsc::Receiver<SilenceDetectorEvent>>,
+    pub readiness: tokio::sync::oneshot::Receiver<RecordingReadiness>,
+}
+
+pub(super) fn construct(
+    app: &AppHandle,
+    setup: CaptureSetup<'_>,
+) -> Result<Option<CaptureChannels>, String> {
+    let state = app.state::<AppState>();
+    state
+        .pending_start
+        .with_active(&state, setup.generation, || {
+            // Ownership is checked BEFORE inspecting a possibly newer recorder or
+            // constructing factories that register generation-keyed stream state.
+            if !setup.permit.is_current(app) {
+                setup.interrupt.interrupt();
+                return Ok(None);
+            }
+            if !setup.route.admits(app, &setup.config.current_engine) {
+                return Err(route::SOURCE_CHANGED.into());
+            }
+            let recorder_state = app.state::<RecorderState>();
+            let mut recorder = recorder_state
+                .inner()
+                .0
+                .lock()
+                .map_err(|e| format!("Failed to acquire recorder lock: {e}"))?;
+            if recorder.is_recording() {
+                return Err("Already recording".into());
+            }
+            let path = setup.path.to_str().ok_or("Invalid path encoding")?;
+            crate::audio::tail_shadow::note_microphone(
+                setup.generation,
+                setup.microphone.as_deref(),
+            );
+            let config = setup.config;
+            let direct = setup.route.direct();
+            crate::recording::origin::Origin::capture(&setup.route, &config.current_engine)
+                .bind(setup.generation);
+            state.capture_route.begin(setup.generation);
+            state.capture_route.replace(
+                setup.generation,
+                setup
+                    .route
+                    .at_capture(&config.current_engine, &config.current_model),
+            );
+            let realtime = config.current_engine == "soniox"
+                && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
+                && direct;
+            let supported = crate::transcription::stream::EngineStreamCapabilities::for_engine(
+                ProviderEngine::from_engine_str(&config.current_engine)
+                    .unwrap_or(ProviderEngine::Remote),
+            )
+            .supports_streaming;
+            let tap = (setup.preview.tap || realtime) && supported;
+            // Measurement only, and only where the batch pass is this machine's own
+            // engine transcribing. Whisper rides on the preview's tap; Parakeet on
+            // macOS gets a tap of its own when preview is off.
+            let eligible = setup.preview.spans_shadow
+                && direct
+                && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE;
+            let parakeet_shadow = eligible
+                && config.current_engine == "parakeet"
+                && cfg!(target_os = "macos")
+                && supported;
+            let tap = tap || parakeet_shadow;
+            let spans_shadow = eligible && tap;
+            let engine = (setup.preview.engine || realtime) && supported;
+            let factory = match config.current_engine.as_str() {
+                "soniox" | "deepgram" if !direct => None,
+                "parakeet" => crate::transcription::spans_shadow::tee(
+                    build_parakeet_stream_sink_factory(
+                        app,
+                        config,
+                        tap,
+                        engine,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                    crate::transcription::spans_shadow::sink_factory(
+                        app,
+                        spans_shadow,
+                        &config.current_engine,
+                        &config.current_model,
+                        &config.speech_language,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                ),
+                "whisper" => crate::transcription::spans_shadow::tee(
+                    build_whisper_stream_sink_factory(
+                        app,
+                        config,
+                        tap,
+                        engine,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                    crate::transcription::spans_shadow::sink_factory(
+                        app,
+                        spans_shadow,
+                        &config.current_engine,
+                        &config.current_model,
+                        &config.speech_language,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                ),
+                "soniox" => build_soniox_stream_sink_factory(
+                    app,
+                    config,
+                    tap,
+                    engine,
+                    setup.preview.live,
+                    setup.generation,
+                ),
+                "deepgram" => build_deepgram_stream_sink_factory(
+                    app,
+                    config,
+                    tap,
+                    engine,
+                    setup.preview.live,
+                    setup.generation,
+                ),
+                _ => None,
+            };
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let (tap, factory) = {
+                let eager = (direct
+                    && config.current_engine == "whisper"
+                    && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
+                    .then(|| {
+                        crate::whisper::eager_final::sink_factory(
+                            app,
+                            setup.preview.eager_final,
+                            config,
+                            setup.generation,
+                            setup.path,
+                        )
+                    })
+                    .flatten();
+                (
+                    tap || eager.is_some(),
+                    crate::transcription::spans_shadow::tee(factory, eager),
+                )
+            };
+            let cancellation = state.cancellation_for(setup.generation).as_arc();
+            let interrupt = setup.interrupt.clone();
+            let cancelled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+                interrupt.is_interrupted() || cancellation.load(AtomicOrdering::SeqCst)
+            });
+            let ready =
+                setup
+                    .permit
+                    .start_if_current(app, setup.generation, setup.interrupt, || {
+                        recorder.start_recording(
+                            path,
+                            setup.microphone,
+                            tap,
+                            setup.generation,
+                            setup.interrupt.clone(),
+                            cancelled,
+                            factory,
+                            setup.started,
+                        )
+                    })?;
+            let Some(readiness) = ready else {
+                return Ok(None);
+            };
+            if !recorder.is_recording() {
+                return Err("Failed to start recording".into());
+            }
+            Ok(Some(CaptureChannels {
+                levels: recorder.take_audio_level_receiver(),
+                silence: recorder.take_silence_event_receiver(),
+                readiness,
+            }))
+        })
+        .unwrap_or(Ok(None))
+}
+
+fn stop_owned<R: Runtime>(
+    app: &AppHandle<R>,
+    files: Option<&CaptureFiles>,
+    generation: u64,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    crate::context_capture::discard(generation);
+    state.capture_interrupts.interrupt(generation);
+    let recorder_state = app.state::<RecorderState>();
+    let result = recorder_state
+        .inner()
+        .0
+        .lock()
+        .map_err(|e| format!("Failed to acquire recorder lock: {e}"))
+        .and_then(|mut recorder| {
+            if recorder.is_recording() {
+                recorder.stop_recording()
+            } else {
+                Ok(String::new())
+            }
+        });
+    if let Some(files) = files {
+        files.writer_stopped(
+            result
+                .as_ref()
+                .err()
+                .is_some_and(|e| crate::recording::storage::writer_may_be_running(e)),
+        );
+    }
+    clear_pending_stop_after_start(&state);
+    state.esc_pressed_once.store(false, AtomicOrdering::SeqCst);
+    if let Ok(mut timeout) = state.esc_timeout_handle.lock() {
+        if let Some(task) = timeout.take() {
+            task.abort();
+        }
+    }
+    MEDIA_CONTROLLER.resume_if_we_paused();
+    if let Some(path) = state.current_recording_path.take(generation) {
+        crate::recording::storage::remove_finished_audio(&path);
+    }
+    result.map(|_| ())
+}
+
+/// Stop before publishing Idle; never stop a replacement after a late await.
+pub(crate) fn abort_start<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    files: Option<&CaptureFiles>,
+    generation: u64,
+) -> Result<(), crate::outcome::Told> {
+    let state = app.state::<AppState>();
+    state
+        .pending_start
+        .with_current(generation, || match stop_owned(app, files, generation) {
+            Ok(()) => {
+                crate::update_recording_state(app, RecordingState::Idle, None);
+                Ok(())
+            }
+            Err(error) => Err(cleanup_failed(app, generation, error)),
+        })
+        .unwrap_or(Ok(()))
+}
+
+/// The recorder did not stop for a start that ended, so the microphone may still be on.
+fn cleanup_failed<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    generation: u64,
+    error: String,
+) -> crate::outcome::Told {
+    let told = crate::outcome::fail(
+        app,
+        crate::outcome::Scope::take(generation),
+        crate::outcome::Outcome::ActionFailed(crate::outcome::ActionFailed::Cancel),
+        error.clone(),
+    );
+    crate::update_recording_state(app, RecordingState::Error, Some(error));
+    told
+}
+
+pub(super) fn fail_start<R: RecordingRuntime>(
+    app: &AppHandle<R>,
+    files: Option<&CaptureFiles>,
+    generation: u64,
+    error: String,
+    microphone_error: bool,
+) -> Result<bool, crate::outcome::Told> {
+    let state = app.state::<AppState>();
+    state
+        .pending_start
+        .with_current(generation, || {
+            if !matches!(
+                state.get_current_state(),
+                RecordingState::Starting | RecordingState::Recording
+            ) {
+                return Ok(false);
+            }
+            // Interruption revokes capture permission, not cleanup ownership.
+            // Check and restore under the same publication lock so a retired
+            // failure can never stop or reset a replacement.
+            let interrupted = !state.capture_interrupts.is_active(generation)
+                || state.is_take_cancelled(generation);
+            let cleanup = stop_owned(app, files, generation);
+            if cleanup.is_err() {
+                log::warn!("Recorder cleanup after start failure returned an error");
+            }
+            if interrupted {
+                return match cleanup {
+                    Ok(()) => {
+                        crate::update_recording_state(app, RecordingState::Idle, None);
+                        Ok(false)
+                    }
+                    Err(stop_error) => Err(cleanup_failed(app, generation, stop_error)),
+                };
+            }
+            if crate::audio::recorder::stop_error_is_disk_full(&error)
+                || cleanup
+                    .as_ref()
+                    .is_err_and(|err| crate::audio::recorder::stop_error_is_disk_full(err))
+            {
+                let free = app
+                    .path()
+                    .app_data_dir()
+                    .ok()
+                    .and_then(|dir| crate::recording::storage::free_bytes(&dir));
+                crate::recording::storage::report_disk_full("start", free, Some(generation));
+                let told = crate::outcome::fail(
+                    app,
+                    crate::outcome::Scope::take(generation),
+                    crate::outcome::Outcome::Refused(crate::outcome::Refusal::DiskFull),
+                    "Not enough disk space to record",
+                );
+                crate::update_recording_state(app, RecordingState::Idle, None);
+                return Err(told);
+            }
+            let microphone_error =
+                microphone_error && !crate::audio::recorder::stop_error_is_incomplete(&error);
+            // Headless runtimes have no microphone settings to point at.
+            let failure = match R::native(app) {
+                Some(_) if microphone_error => crate::outcome::StartFailure::Microphone(
+                    crate::outcome::MicFailure::from_start_error(&error),
+                ),
+                _ => crate::outcome::StartFailure::Other,
+            };
+            let told = crate::outcome::fail(
+                app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::StartFailed(failure),
+                error.clone(),
+            );
+            crate::update_recording_state(app, RecordingState::Error, Some(error));
+            Err(told)
+        })
+        .unwrap_or(Ok(false))
+}
+
+pub(super) fn update_state(
+    app: &AppHandle,
+    generation: u64,
+    next: RecordingState,
+    error: Option<String>,
+) {
+    crate::state::app_state::update_recording_state_for(
+        app,
+        Some(crate::recording::take::TakeId::new(generation)),
+        next,
+        error,
+    );
+}

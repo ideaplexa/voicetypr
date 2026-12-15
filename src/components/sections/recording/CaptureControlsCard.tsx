@@ -13,18 +13,114 @@ import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  formatSuggestedShortcut,
+  loneModifierShortcut,
+  RECORDING_CAPTURE_RULES,
+  useRecordingShortcutVerdict,
+} from "@/hooks/useRecordingShortcutVerdict";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, X } from "lucide-react";
 import { toast } from "sonner";
 import { useRecordingHotkey } from "./useRecordingHotkey";
+import { ShortcutStatusNotice } from "./ShortcutStatusNotice";
+import { ShortcutSaveProblemNotice } from "./ShortcutSaveProblemNotice";
+import { useShortcutSaveProblem } from "@/lib/shortcut-save-problem";
 
 const log = createLogger("recording-settings");
 
+const METER_SEGMENTS = 24;
+
+/** Set once the user dismisses the notice about a saved shortcut the rule now refuses. */
+export const SAVED_SHORTCUT_NOTICE_DISMISSED_KEY = "recording-shortcut-refused-notice-dismissed";
+
+/**
+ * Mic meter. Tells the backend it is mounted (so `audio-level` is emitted to the
+ * main window only while visible) and paints segments from rAF via DOM refs,
+ * never through React state, so a 60 Hz stream causes zero re-renders.
+ */
+export function MicLevelMeter() {
+  const meterRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    let visible = false;
+    let visibilityRevision = 0;
+    let level = 0;
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      const meter = meterRef.current;
+      if (!meter || !visible || disposed) return;
+      const lit = Math.round(level * METER_SEGMENTS);
+      meter.setAttribute("aria-valuenow", String(Math.round(level * 100)));
+      Array.from(meter.children).forEach((segment, index) => {
+        segment.classList.toggle("bg-sage", index < lit);
+        segment.classList.toggle("bg-muted", index >= lit);
+      });
+    };
+    const setVisible = (next: boolean) => {
+      if (disposed) return;
+      visible = next;
+      if (!visible && frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      void invoke("set_audio_meter_active", { active: visible }).catch(() => undefined);
+    };
+    const retainListener = (fn: () => void) => {
+      if (disposed) fn();
+      else unlisteners.push(fn);
+    };
+    // Subscribe before querying native visibility; late snapshots cannot undo hide/show.
+    void listen<boolean>("main-window-visibility-changed", (event) => {
+      visibilityRevision++;
+      setVisible(event.payload);
+    }).then((fn) => {
+      retainListener(fn);
+      const revision = visibilityRevision;
+      if (!disposed) {
+        void getCurrentWindow().isVisible().then((next) => {
+          if (revision === visibilityRevision) setVisible(next);
+        }).catch(() => undefined);
+      }
+    }).catch(() => undefined);
+    void listen<number | { level: number }>("audio-level", (event) => {
+      const raw = typeof event.payload === "number" ? event.payload : event.payload.level;
+      level = Math.max(0, Math.min(1, raw));
+      if (visible && !disposed && !frame) frame = requestAnimationFrame(paint);
+    })
+      .then(retainListener)
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      if (frame) cancelAnimationFrame(frame);
+      unlisteners.forEach((unlisten) => unlisten());
+      void invoke("set_audio_meter_active", { active: false }).catch(() => undefined);
+    };
+  }, []);
+  return (
+    <div
+      ref={meterRef}
+      className="mt-3 flex h-[18px] items-center gap-[3px]"
+      role="meter"
+      aria-label="Microphone level"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={0}
+    >
+      {Array.from({ length: METER_SEGMENTS }, (_, index) => (
+        <span key={index} className="h-2 flex-1 rounded-sm bg-muted" />
+      ))}
+    </div>
+  );
+}
+
 export function CaptureControlsCard() {
-  const { settings } = useSettings();
+  const { settings, refreshSettings } = useSettings();
   const canAutoInsert = useCanAutoInsert();
   const [recording, setRecording] = useState(false);
-  const [level, setLevel] = useState(0);
   useEffect(() => {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
@@ -36,17 +132,7 @@ export function CaptureControlsCard() {
     void listen<{ state: string }>("recording-state-changed", (event) => {
       if (!disposed) {
         setRecording(event.payload.state === "recording");
-        if (event.payload.state !== "recording") setLevel(0);
       }
-    })
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else unlisteners.push(unlisten);
-      })
-      .catch(() => undefined);
-    void listen<number | { level: number }>("audio-level", (event) => {
-      const raw = typeof event.payload === "number" ? event.payload : event.payload.level;
-      if (!disposed) setLevel(Math.max(0, Math.min(1, raw)));
     })
       .then((unlisten) => {
         if (disposed) unlisten();
@@ -73,6 +159,47 @@ export function CaptureControlsCard() {
     handleSaveHotkey,
     changeRecordingMode,
   } = useRecordingHotkey();
+  const saveProblem = useShortcutSaveProblem();
+  const pendingVerdict = useRecordingShortcutVerdict(
+    !isEditingHotkey
+      ? null
+      : pendingBareModifier
+        ? loneModifierShortcut(pendingBareModifier, holdToTalk)
+        : pendingHotkey
+          ? { kind: "combo", shortcut: pendingHotkey }
+          : null,
+  );
+  const pendingRefusal = pendingVerdict?.ok === false ? pendingVerdict : null;
+  const savedModifier = nativeBinding?.modifier;
+  const savedVerdict = useRecordingShortcutVerdict(
+    savedModifier
+      ? loneModifierShortcut(savedModifier, nativeBinding?.trigger_kind === "modifier_hold")
+      : null,
+  );
+  const [noticeDismissed, setNoticeDismissed] = useState(
+    () => localStorage.getItem(SAVED_SHORTCUT_NOTICE_DISMISSED_KEY) === "true",
+  );
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const savedRefused = savedVerdict?.ok === false && savedVerdict.suggested ? savedVerdict : null;
+  const savedRefusal = noticeDismissed ? null : savedRefused;
+  const dismissNotice = () => {
+    localStorage.setItem(SAVED_SHORTCUT_NOTICE_DISMISSED_KEY, "true");
+    setNoticeDismissed(true);
+  };
+  const saveSuggested = async (suggested: string, mode: "hold" | "toggle") => {
+    try {
+      await invoke("set_primary_recording_shortcut", {
+        request: { kind: "combo", value: suggested, mode },
+      });
+    } catch (error) {
+      log.error("Failed to save the default shortcut");
+      setSaveError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+    setSaveError(null);
+    await refreshSettings();
+    return true;
+  };
   if (!settings) return null;
   const hotkey = effective?.hotkey ?? (effective ? undefined : settings.hotkey);
   const label = !effective && !settings.hotkey ? "Loading shortcut…" : formatPrimaryHotkeyLabel(nativeBinding, hotkey ?? undefined);
@@ -92,7 +219,7 @@ export function CaptureControlsCard() {
                   setPendingHotkey(value);
                   setPendingBareModifier(null);
                 }}
-                allowBareModifier
+                validationRules={RECORDING_CAPTURE_RULES}
                 onBareModifier={(spec) => {
                   setPendingBareModifier(spec);
                   setPendingHotkey("");
@@ -105,11 +232,33 @@ export function CaptureControlsCard() {
                   Hold to talk (push-to-talk)
                 </label>
               ) : null}
+              {pendingRefusal ? (
+                <div role="alert" className="space-y-2 text-xs text-destructive">
+                  <p>{pendingRefusal.message}</p>
+                  {saveError ? <p>{saveError}</p> : null}
+                  {pendingRefusal.suggested ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void saveSuggested(
+                          pendingRefusal.suggested ?? "",
+                          holdToTalk ? "hold" : "toggle",
+                        ).then((saved) => {
+                          if (saved) handleCancelHotkey();
+                        })
+                      }
+                    >
+                      Use {formatSuggestedShortcut(pendingRefusal.suggested)}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="flex gap-2">
                 <Button
                   size="sm"
                   onClick={handleSaveHotkey}
-                  disabled={!pendingHotkey && !pendingBareModifier}
+                  disabled={(!pendingHotkey && !pendingBareModifier) || pendingVerdict?.ok !== true}
                 >
                   <Check className="size-3" />
                   Save
@@ -134,11 +283,47 @@ export function CaptureControlsCard() {
             </>
           )}
         </div>
+        <ShortcutSaveProblemNotice problem={saveProblem} />
+        {isEditingHotkey ? null : <ShortcutStatusNotice onChoose={startEditing} />}
+        {savedRefusal && !isEditingHotkey ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-warn/25 bg-warn-bg p-3 text-xs text-foreground"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 size-4 shrink-0 text-warn" />
+              <p className="flex-1">{savedRefusal.message}</p>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Dismiss"
+                onClick={dismissNotice}
+              >
+                <X className="size-3" />
+              </Button>
+            </div>
+            {saveError ? <p className="mt-2 text-destructive">{saveError}</p> : null}
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              onClick={() =>
+                void saveSuggested(savedRefusal.suggested ?? "", effective?.mode ?? "toggle")
+              }
+            >
+              Use {formatSuggestedShortcut(savedRefusal.suggested ?? "")}
+            </Button>
+          </div>
+        ) : null}
         <div className="mt-3">
           <Segmented
             label="Recording mode"
             value={effective?.mode === "hold" ? "push_to_talk" : "toggle"}
             onValueChange={(value) => {
+              if (savedRefused) {
+                setNoticeDismissed(false);
+                return;
+              }
               void changeRecordingMode(value as "toggle" | "push_to_talk");
             }}
             options={[
@@ -199,21 +384,7 @@ export function CaptureControlsCard() {
           />
         </div>
         {recording ? (
-          <div
-            className="mt-3 flex h-[18px] items-center gap-[3px]"
-            role="meter"
-            aria-label="Microphone level"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(level * 100)}
-          >
-            {Array.from({ length: 24 }, (_, index) => (
-              <span
-                key={index}
-                className={`h-2 flex-1 rounded-sm ${index < Math.round(level * 24) ? "bg-sage" : "bg-muted"}`}
-              />
-            ))}
-          </div>
+          <MicLevelMeter />
         ) : null}
         <p className="mt-3 text-xs text-muted-foreground">
           Speak to test — start a dictation to see the level.

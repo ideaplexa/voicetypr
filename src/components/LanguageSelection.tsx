@@ -9,7 +9,6 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import type { SpeechModelEngine } from "@/types";
 import { cn } from "@/lib/utils";
 import { Check, ChevronsUpDown } from "lucide-react";
 import * as React from "react";
@@ -19,131 +18,22 @@ interface LanguageSelectionProps {
   value: string;
   onValueChange: (value: string) => void;
   className?: string;
-  engine?: SpeechModelEngine;
   englishOnly?: boolean;
   supportedLanguages?: readonly string[];
+  priorityLanguages?: readonly string[];
+  label?: string;
 }
 
 export function LanguageSelection({
   value,
   onValueChange,
   className,
-  engine = "whisper",
   englishOnly = false,
   supportedLanguages,
+  priorityLanguages,
+  label = "Spoken language",
 }: LanguageSelectionProps) {
   const [open, setOpen] = React.useState(false);
-
-  // Parakeet v3 supports 25 European languages
-  const parakeetAllowed = React.useMemo(
-    () =>
-      new Set([
-        "bg",
-        "cs",
-        "da",
-        "de",
-        "el",
-        "en",
-        "es",
-        "et",
-        "fi",
-        "fr",
-        "hr",
-        "hu",
-        "it",
-        "lt",
-        "lv",
-        "mt",
-        "nl",
-        "pl",
-        "pt",
-        "ro",
-        "ru",
-        "sk",
-        "sl",
-        "sv",
-        "uk",
-      ]),
-    [],
-  );
-
-  // Soniox supported languages (static list per docs). Keep in sync with codes in `languages` above.
-  const sonioxAllowed = React.useMemo(
-    () =>
-      new Set<string>([
-        "en",
-        "es",
-        "fr",
-        "de",
-        "it",
-        "pt",
-        "nl",
-        "ru",
-        "zh",
-        "ja",
-        "ko",
-        "ar",
-        "hi",
-        "tr",
-        "pl",
-        "sv",
-        "no",
-        "da",
-        "fi",
-        "el",
-        "cs",
-        "ro",
-        "hu",
-        "sk",
-        "uk",
-        "he",
-        "id",
-        "vi",
-        "th",
-        "ms",
-        "tl",
-        "fa",
-        "ur",
-        "bn",
-        "ta",
-        "te",
-        "gu",
-        "pa",
-        "bg",
-        "hr",
-        "sr",
-        "sl",
-        "lv",
-        "lt",
-        "et",
-        "is",
-        "ca",
-        "gl",
-      ]),
-    [],
-  );
-
-  // Cohere Transcribe supports 14 languages and does not auto-detect unsupported languages.
-  const cohereAllowed = React.useMemo(
-    () =>
-      new Set<string>([
-        "en",
-        "de",
-        "fr",
-        "it",
-        "es",
-        "pt",
-        "el",
-        "nl",
-        "pl",
-        "vi",
-        "zh",
-        "ar",
-        "ja",
-        "ko",
-      ]),
-    [],
-  );
 
   const displayed = React.useMemo(() => {
     if (englishOnly) {
@@ -152,17 +42,8 @@ export function LanguageSelection({
     if (supportedLanguages) {
       return languages.filter((l) => supportedLanguages.includes(l.value));
     }
-    if (engine === "parakeet") {
-      return languages.filter((l) => parakeetAllowed.has(l.value));
-    }
-    if (engine === "soniox") {
-      return languages.filter((l) => sonioxAllowed.has(l.value));
-    }
-    if (engine === "cohere") {
-      return languages.filter((l) => cohereAllowed.has(l.value));
-    }
     return languages;
-  }, [engine, parakeetAllowed, sonioxAllowed, cohereAllowed, englishOnly, supportedLanguages]);
+  }, [englishOnly, supportedLanguages]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -171,7 +52,7 @@ export function LanguageSelection({
           <Button
             variant="outline"
             role="combobox"
-            aria-label="Spoken language"
+            aria-label={label}
             aria-expanded={open}
             disabled={englishOnly}
             className={cn("w-48 justify-between", className)}
@@ -185,13 +66,17 @@ export function LanguageSelection({
             : "Select language"}
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
-      <PopoverContent className="w-[200px] p-0">
+      <PopoverContent align={priorityLanguages ? "end" : "center"} className={cn("w-[200px] p-0", priorityLanguages && "w-[248px] rounded-[26px] p-1")}>
         <Command>
           <CommandInput placeholder="Search language..." className="h-9" />
           <CommandList>
             <CommandEmpty>No language found.</CommandEmpty>
-            <CommandGroup>
-              {displayed.map((language) => (
+            {(priorityLanguages ? [
+              { heading: "Languages you speak", items: priorityLanguages.flatMap((code) => displayed.filter((language) => language.value === code)) },
+              { heading: "All languages", items: displayed.filter((language) => !priorityLanguages.includes(language.value)) },
+            ] : [{ heading: undefined, items: displayed }]).filter(({ items }) => items.length).map(({ heading, items }) => (
+            <CommandGroup key={heading ?? "languages"} heading={heading}>
+              {items.map((language) => (
                 <CommandItem
                   key={language.value}
                   // Use label for search instead of value so users can search by language name
@@ -203,7 +88,7 @@ export function LanguageSelection({
                   }}
                 >
                   {language.label}
-                  <Check
+                  <Check aria-hidden
                     className={cn(
                       "ml-auto",
                       value === language.value ? "opacity-100" : "opacity-0",
@@ -212,6 +97,7 @@ export function LanguageSelection({
                 </CommandItem>
               ))}
             </CommandGroup>
+            ))}
           </CommandList>
         </Command>
       </PopoverContent>

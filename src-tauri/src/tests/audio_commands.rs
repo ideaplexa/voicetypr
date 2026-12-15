@@ -50,14 +50,10 @@ mod tests {
         }
 
         {
-            let path = app_state.current_recording_path.lock().unwrap();
-            assert!(path.is_none());
+            assert!(app_state.current_recording_path.get(0).is_none());
         }
 
-        {
-            let task = app_state.transcription_task.lock().unwrap();
-            assert!(task.is_none());
-        }
+        assert!(!crate::recording::queue::has_unfinished(&app_state));
     }
 
     #[test]
@@ -87,32 +83,16 @@ mod tests {
     fn test_app_state_path_management() {
         let app_state = AppState::new();
         let test_path = PathBuf::from("/tmp/test_recording.wav");
-
-        // Set path
-        {
-            let mut path = app_state.current_recording_path.lock().unwrap();
-            *path = Some(test_path.clone());
-        }
-
-        // Verify path is set
-        {
-            let path = app_state.current_recording_path.lock().unwrap();
-            assert_eq!(path.as_ref().unwrap(), &test_path);
-        }
-
-        // Take path (should remove it)
-        let taken_path = {
-            let mut path = app_state.current_recording_path.lock().unwrap();
-            path.take()
-        };
-
-        assert_eq!(taken_path.unwrap(), test_path);
-
-        // Verify path is now None
-        {
-            let path = app_state.current_recording_path.lock().unwrap();
-            assert!(path.is_none());
-        }
+        app_state.current_recording_path.begin(42);
+        assert!(app_state
+            .current_recording_path
+            .replace(42, test_path.clone()));
+        assert_eq!(
+            app_state.current_recording_path.get(42),
+            Some(test_path.clone())
+        );
+        assert_eq!(app_state.current_recording_path.take(42), Some(test_path));
+        assert!(app_state.current_recording_path.get(42).is_none());
     }
 
     #[test]
@@ -198,85 +178,51 @@ mod tests {
         ];
 
         for test_path in test_paths {
-            {
-                let mut path = app_state.current_recording_path.lock().unwrap();
-                *path = Some(test_path.clone());
-            }
-
-            {
-                let path = app_state.current_recording_path.lock().unwrap();
-                assert_eq!(path.as_ref().unwrap(), &test_path);
-            }
+            app_state.current_recording_path.begin(42);
+            assert!(app_state
+                .current_recording_path
+                .replace(42, test_path.clone()));
+            assert_eq!(app_state.current_recording_path.get(42), Some(test_path));
         }
     }
 
     #[tokio::test]
     async fn test_transcription_task_management() {
-        let app_state = AppState::new();
+        use crate::recording::queue;
+        let take = queue::test_take().generation();
 
-        // Create a dummy task
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let _ = finished.await;
         });
 
-        // Store the task
-        {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            *task_guard = Some(task);
-        }
+        // The task lives on its take's own record.
+        assert!(queue::track_task(take, task).is_ok());
+        assert!(queue::task_in_flight(take));
 
-        // Verify task is stored
-        {
-            let task_guard = app_state.transcription_task.lock().unwrap();
-            assert!(task_guard.is_some());
+        finish.send(()).unwrap();
+        for _ in 0..100 {
+            if !queue::task_in_flight(take) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-
-        // Take and await the task
-        let task = {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            task_guard.take()
-        };
-
-        if let Some(task) = task {
-            // Task should complete successfully
-            assert!(task.await.is_ok());
-        }
-
-        // Verify task is now None
-        {
-            let task_guard = app_state.transcription_task.lock().unwrap();
-            assert!(task_guard.is_none());
-        }
+        assert!(!queue::task_in_flight(take));
     }
 
     #[tokio::test]
     async fn test_task_cancellation() {
-        let app_state = AppState::new();
+        use crate::recording::queue;
+        let take = queue::test_take().generation();
 
-        // Create a long-running task
         let task = tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         });
+        assert!(queue::track_task(take, task).is_ok());
 
-        // Store the task
-        {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            *task_guard = Some(task);
-        }
-
-        // Cancel the task
-        {
-            let mut task_guard = app_state.transcription_task.lock().unwrap();
-            if let Some(task) = task_guard.take() {
-                task.abort();
-            }
-        }
-
-        // Verify task is cancelled and removed
-        {
-            let task_guard = app_state.transcription_task.lock().unwrap();
-            assert!(task_guard.is_none());
-        }
+        // Cancelling aborts and removes this take's task.
+        queue::abort_task(take);
+        assert!(!queue::task_in_flight(take));
     }
 
     // --- PTT race condition tests ---
@@ -333,10 +279,8 @@ mod tests {
             .swap(false, std::sync::atomic::Ordering::SeqCst);
         assert!(was_held); // Key was held before release
 
-        // PTT handler should set pending_stop_after_start
-        app_state
-            .pending_stop_after_start
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // PTT handler should queue the stop for this take
+        *app_state.pending_stop_requested.lock().unwrap() = Some((1, std::time::Instant::now()));
 
         // Simulate: start_recording reaches Recording state and checks the flag
         app_state
@@ -344,8 +288,11 @@ mod tests {
             .force_set(RecordingState::Recording)
             .unwrap();
         let pending = app_state
-            .pending_stop_after_start
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
+            .pending_stop_requested
+            .lock()
+            .unwrap()
+            .take()
+            .is_some();
         assert!(
             pending,
             "pending_stop_after_start should be true when key-up happened during Starting"
@@ -455,24 +402,18 @@ mod tests {
     #[test]
     fn test_pending_stop_after_start_default_false() {
         let app_state = AppState::new();
-        assert!(!app_state
-            .pending_stop_after_start
-            .load(std::sync::atomic::Ordering::SeqCst));
+        assert!(app_state.pending_stop_requested.lock().unwrap().is_none());
     }
 
     #[test]
     fn test_ptt_abort_clears_pending_stop_after_start() {
         let app_state = AppState::new();
-        app_state
-            .pending_stop_after_start
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *app_state.pending_stop_requested.lock().unwrap() = Some((1, std::time::Instant::now()));
 
         crate::commands::audio::clear_pending_stop_after_start(&app_state);
 
         assert!(
-            !app_state
-                .pending_stop_after_start
-                .load(std::sync::atomic::Ordering::SeqCst),
+            app_state.pending_stop_requested.lock().unwrap().is_none(),
             "PTT abort cleanup must not leave a stale pending stop for the next recording"
         );
     }

@@ -2,6 +2,7 @@ import type { ModelInfo } from "@/types";
 
 const KNOWN_MODEL_DISPLAY_NAMES: Record<string, string> = {
   "base.en": "Base (English)",
+  small: "Small (Multilingual)",
   "small.en": "Small (English)",
   "large-v3": "Large v3",
   "large-v3-turbo": "Large v3 Turbo",

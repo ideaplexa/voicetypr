@@ -40,10 +40,54 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - name: Require full CI on the release commit
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          full_ci() {
+            jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100")
+            jq -e '[.[].jobs[] | select(.status == "completed" and .conclusion == "success") | .name] as $names |
+              all(["changes", "workflow", "frontend", "native / build-macos", "native / build-windows"][]; . as $required | $names | index($required) != null)' <<< "$jobs" > /dev/null
+          }
+          runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=100" --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success" and .event != "pull_request") | .id')
+          for run in $runs; do
+            if full_ci "$run"; then
+              echo "Full CI run $run passed for $sha."
+              exit 0
+            fi
+          done
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq '.tree.sha')
+          runs=$(for event in workflow_dispatch push; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?status=success&event=$event&per_page=100" --jq ".workflow_runs[] | select(.conclusion == \"success\" and .head_commit.tree_id == \"$tree\") | \"\\(.id) \\(.head_sha)\"" || exit 1
+          done)
+          while read -r run run_sha; do
+            [ -n "$run" ] || continue
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$run_sha" --jq '.tree.sha')" = "$tree" ] || continue
+            if full_ci "$run"; then
+              echo "Full CI run $run passed for $run_sha, whose tree $tree equals $sha's."
+              exit 0
+            fi
+          done <<< "$runs"
+          echo "::error::No successful full CI run with all required jobs for $sha or for a commit with its tree $tree. Dispatch CI on this exact commit and wait for it to pass."
+          exit 1
+
   # ===========================================
   # Prepare: calculate version and validate
   # ===========================================
   prepare:
+    needs: ci-gate
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -52,6 +96,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Ensure stable releases run from main or a hotfix branch
+        if: ${{ inputs.channel == 'stable' && github.ref_name != 'main' && !startsWith(github.ref_name, 'hotfix/') }}
+        env:
+          RELEASE_REF: ${{ github.ref_name }}
+        run: |
+          echo "::error::Stable releases must be dispatched from main or a hotfix/* branch, not $RELEASE_REF."
+          exit 1
 
       - name: Calculate version
         id: version
@@ -64,7 +116,7 @@ jobs:
       - name: Capture base commit
         id: base
         run: |
-          echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "sha=${{ needs.ci-gate.outputs.sha }}" >> "$GITHUB_OUTPUT"
 
       - name: Check tag doesn't already exist
         if: ${{ !inputs.dry_run }}
@@ -77,7 +129,7 @@ jobs:
   # ===========================================
   build-macos-aarch64:
     needs: prepare
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 180
     steps:
       - name: Checkout
@@ -105,7 +157,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -140,6 +192,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
+          prefix-key: v0-rust-whisper-eager-v1
           workspaces: src-tauri
 
       - name: Install dependencies
@@ -171,6 +224,9 @@ jobs:
           chmod +x dist/parakeet-sidecar-aarch64-apple-darwin
           ln -sfn parakeet-sidecar-aarch64-apple-darwin dist/parakeet-sidecar
 
+      - name: Build and verify pinned Local Polish sidecar (Apple Silicon only)
+        run: node sidecar/local-polish/build.mjs
+
       - name: Build Tauri app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -181,7 +237,74 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
-          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
+          export LOCAL_POLISH_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
+          export PATH="$GITHUB_WORKSPACE/scripts/macos-codesign-shim:$PATH"
+          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
+
+      - name: Verify packaged Local Polish runtime and measure installer
+        run: |
+          app=src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app
+          node sidecar/local-polish/verify.mjs "$app/Contents/MacOS/local-polish-sidecar"
+          codesign --verify --strict "$app/Contents/MacOS/local-polish-sidecar"
+          helper_sig=$(codesign -dv "$app/Contents/MacOS/local-polish-sidecar" 2>&1)
+          grep -q 'flags=0x10000(runtime)' <<< "$helper_sig" || { echo "::error::Local Polish helper lacks the hardened runtime"; exit 1; }
+          helper_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/local-polish-sidecar" 2>/dev/null)
+          if grep -q '<key>' <<< "$helper_ent"; then
+            echo "::error::Local Polish helper carries entitlements; it must have none"
+            exit 1
+          fi
+          app_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/voicetypr" 2>/dev/null)
+          grep -q 'com.apple.security.device.audio-input' <<< "$app_ent" || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
+          cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
+          node sidecar/local-polish/installer-size.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+
+      - name: Notarize and verify DMG
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          shopt -s nullglob
+          dmgs=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one DMG"
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+          submit_exit=0
+          result=$(xcrun notarytool submit "$dmg" --wait --timeout 45m --output-format json \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") || submit_exit=$?
+          id=$(printf '%s' "$result" | jq -r '.id // empty')
+          status=$(printf '%s' "$result" | jq -r '.status // "Unknown"')
+          if [ "$status" != "Accepted" ]; then
+            echo "::error::DMG notarization status: ${status:-Unknown}"
+            if [ -n "$id" ]; then
+              xcrun notarytool log "$id" --apple-id "$APPLE_ID" \
+                --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+            fi
+            exit 1
+          fi
+          if [ "$submit_exit" -ne 0 ]; then
+            echo "::error::DMG submission failed with exit code $submit_exit"
+            exit 1
+          fi
+          log=""
+          for _ in 1 2 3; do
+            log=$(xcrun notarytool log "$id" --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") && break
+            log=""
+            sleep 20
+          done
+          helper_cdhash=$(codesign -dvvv src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Voicetypr.app/Contents/MacOS/local-polish-sidecar 2>&1 | sed -n 's/^CDHash=//p')
+          if ! jq -e --arg cd "$helper_cdhash" '.status == "Accepted" and ([.ticketContents[]? | select((.path | endswith("/Contents/MacOS/local-polish-sidecar")) and .cdhash == $cd)] | length > 0)' <<< "$log" > /dev/null; then
+            echo "::error::The DMG's notarization log does not list the shipped Local Polish helper (cdhash ${helper_cdhash:-unknown}) as accepted"
+            exit 1
+          fi
+          jq -r '.ticketContents[] | select(.path | endswith("/Contents/MacOS/local-polish-sidecar")) | "Notarized helper: \(.path) \(.arch) cdhash \(.cdhash)"' <<< "$log"
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -t open --context context:primary-signature -v "$dmg"
 
       - name: Create app.tar.gz for updater
         run: |
@@ -227,6 +350,9 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.base_sha }}
 
+      - name: Set GGML CPU baseline
+        uses: ./.github/actions/ggml-cpu-baseline
+
       - name: Select Swift 6 toolchain and configure Clang runtime
         run: |
           xcode=$(find /Applications -maxdepth 1 \( -type d -o -type l \) \( -name 'Xcode_1[6-9]*.app' -o -name 'Xcode_[2-9][0-9]*.app' \) | sort -V | tail -1)
@@ -247,7 +373,7 @@ jobs:
           )
           if [ -n "$clang_runtime" ]; then
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
@@ -282,6 +408,9 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
+          prefix-key: v0-rust-whisper-eager-v1
+          # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
+          env-vars: GGML CMAKE
           workspaces: src-tauri
 
       - name: Install dependencies
@@ -315,6 +444,45 @@ jobs:
         run: |
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
           pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
+
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh src-tauri/target/x86_64-apple-darwin/release/voicetypr
+
+      - name: Notarize and verify DMG
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          : "${APPLE_ID:?}" "${APPLE_PASSWORD:?}" "${APPLE_TEAM_ID:?}"
+          shopt -s nullglob
+          dmgs=(src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one DMG"
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+          submit_exit=0
+          result=$(xcrun notarytool submit "$dmg" --wait --timeout 45m --output-format json \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID") || submit_exit=$?
+          id=$(printf '%s' "$result" | jq -r '.id // empty')
+          status=$(printf '%s' "$result" | jq -r '.status // "Unknown"')
+          if [ "$status" != "Accepted" ]; then
+            echo "::error::DMG notarization status: ${status:-Unknown}"
+            if [ -n "$id" ]; then
+              xcrun notarytool log "$id" --apple-id "$APPLE_ID" \
+                --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+            fi
+            exit 1
+          fi
+          if [ "$submit_exit" -ne 0 ]; then
+            echo "::error::DMG submission failed with exit code $submit_exit"
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -t open --context context:primary-signature -v "$dmg"
 
       - name: Create app.tar.gz for updater
         run: |
@@ -364,6 +532,9 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.base_sha }}
 
+      - name: Set GGML CPU baseline
+        uses: ./.github/actions/ggml-cpu-baseline
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -382,6 +553,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
+          # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
+          env-vars: GGML CMAKE
           shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
           workspaces: |
             src-tauri -> ../../../../b/app
@@ -421,43 +594,18 @@ jobs:
           }
           Copy-Item $sidecarExe "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
 
-      - name: Download Windows runtime installers
-        shell: pwsh
-        run: |
-          function Require-TrustedInstallerSignature($Path, $Name, [string[]]$AllowedPublisherFragments) {
-            if (-not (Test-Path $Path)) {
-              throw "$Name installer not found: $Path"
-            }
-            $signature = Get-AuthenticodeSignature -FilePath $Path
-            if ($signature.Status -ne "Valid" -or -not $signature.SignerCertificate) {
-              throw "$Name installer is not Authenticode signed by a trusted publisher (status: $($signature.Status))."
-            }
-            $subject = $signature.SignerCertificate.Subject
-            foreach ($publisher in $AllowedPublisherFragments) {
-              if ($subject -like "*$publisher*") {
-                Write-Host "$Name installer signature verified: $subject"
-                return
-              }
-            }
-            throw "$Name installer signer is not an allowed publisher: $subject"
-          }
+      - name: Build and verify pinned Local Polish sidecar
+        env:
+          LOCAL_POLISH_SCRATCH: D:\b\local-polish
+        run: node sidecar/local-polish/build.mjs
 
-          New-Item -ItemType Directory -Force -Path "src-tauri/windows/resources" | Out-Null
-          Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" -OutFile "src-tauri/windows/resources/vc_redist.x64.exe"
-          $vulkanVersion = $env:VULKAN_RUNTIME_VERSION
-          if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-            $vulkanVersion = $env:VULKAN_VERSION
-          }
-          if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-            $vulkanVersion = Split-Path -Leaf $env:VULKAN_SDK
-          }
-          if ([string]::IsNullOrWhiteSpace($vulkanVersion)) {
-            throw "Cannot determine Vulkan version. Set VULKAN_RUNTIME_VERSION, VULKAN_VERSION, or VULKAN_SDK."
-          }
-          $vulkanRuntimeUrl = "https://sdk.lunarg.com/sdk/download/$vulkanVersion/windows/VulkanRT-$vulkanVersion-Installer.exe"
-          Invoke-WebRequest -Uri $vulkanRuntimeUrl -OutFile "src-tauri/windows/resources/VulkanRT-Installer.exe"
-          Require-TrustedInstallerSignature "src-tauri/windows/resources/vc_redist.x64.exe" "Visual C++ Runtime" @("Microsoft Corporation")
-          Require-TrustedInstallerSignature "src-tauri/windows/resources/VulkanRT-Installer.exe" "Vulkan Runtime" @("LunarG", "The Khronos Group")
+      # App-local Visual C++ runtime (CRT + OpenMP DLLs from the VS redist folder),
+      # bundled into the installer and copied beside voicetypr.exe by the NSIS
+      # hook. Replaces the vc_redist.x64.exe and VulkanRT installers: nothing is
+      # downloaded, and the Vulkan loader comes from the GPU driver.
+      - name: Stage Visual C++ runtime DLLs
+        shell: pwsh
+        run: pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
 
       - name: Build Tauri app (x86_64 CPU-safe main app)
         env:
@@ -465,15 +613,57 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
           # /PDBALTPATH:%_PDB% records a RELATIVE pdb name in the PE so dbghelp
           # resolves voicetypr.pdb next to the installed exe (not the CI build path).
-          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%"
           VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
-        run: pnpm tauri build --target x86_64-pc-windows-msvc --ci --config src-tauri/tauri.windows.conf.json
+        shell: pwsh
+        run: |
+          # Only this main-executable build writes the map, never clippy/tests.
+          $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
+          $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
+          $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
+          pnpm tauri build --target x86_64-pc-windows-msvc --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
       - name: Assert CPU build does not import vulkan-1.dll
         shell: pwsh
         run: |
           & ./src-tauri/windows/assert-no-vulkan-import.ps1 -ExePath "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\voicetypr.exe"
 
+      - name: Assert the main-thread stack reserve (MOI-1674)
+        shell: pwsh
+        run: |
+          & ./src-tauri/windows/assert-stack-reserve.ps1 -ExePath "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\voicetypr.exe"
+
+      - name: Check CPU baseline (no AVX-512 code)
+        shell: bash
+        run: bash scripts/check-cpu-baseline.sh D:/b/app/x86_64-pc-windows-msvc/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
+
+      - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
+        shell: bash
+        run: bash scripts/check-whisper-release-flags.sh D:/b/app/x86_64-pc-windows-msvc/release/build D:/b/vulkan/release/build
+
+      # Silent install -> dependency check -> --version -> uninstall, on the exact
+      # installer that ships (before it is signed and staged for upload).
+      - name: Check Windows installer (install, dependencies, launch, uninstall)
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\bundle\nsis\*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) {
+            throw "No NSIS installer found at $env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\bundle\nsis\*.exe"
+          }
+          & ./scripts/check-windows-install.ps1 -Installer $installer.FullName -RequireLocalPolish
+          node sidecar/local-polish/installer-size.mjs "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/bundle/nsis"
+          if ($LASTEXITCODE -ne 0) { throw 'Installer measurement failed.' }
+      - name: Assert ONNX Runtime is lazy-loaded, not imported or statically linked
+        shell: pwsh
+        run: |
+          & ./src-tauri/windows/assert-no-onnxruntime-import.ps1 -ExePath "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\voicetypr.exe" -MapPath "$env:CARGO_TARGET_DIR/voicetypr.map"
+
+      # No desktop or ASR model: Ivy Bridge must reach the lazy-runtime CPU guard.
+      - name: Check CLI on Ivy Bridge (no AVX2, Intel SDE)
+        uses: ./.github/actions/ivy-bridge-smoke
+        timeout-minutes: 30
+        with:
+          executable-path: ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-msvc/release/voicetypr.exe
       - name: Sign installer for updates
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
@@ -546,18 +736,22 @@ jobs:
     outputs:
       ref: ${{ steps.push.outputs.ref }}
     steps:
-      - name: Checkout main
+      # Stable releases normally run from `main`; a `hotfix/*` dispatch releases
+      # and bumps that branch instead, so `main` (the next minor) is untouched.
+      - name: Checkout release branch
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref_name }}
           fetch-depth: 0
 
-      - name: Ensure main did not move during build
+      - name: Ensure release branch did not move during build
+        env:
+          RELEASE_BRANCH: ${{ github.ref_name }}
+          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
         run: |
-          BASE_SHA="${{ needs.prepare.outputs.base_sha }}"
           CURRENT_SHA="$(git rev-parse HEAD)"
           if [[ "$CURRENT_SHA" != "$BASE_SHA" ]]; then
-            echo "::error::main moved from $BASE_SHA to $CURRENT_SHA while builds were running. Re-run release from latest main."
+            echo "::error::$RELEASE_BRANCH moved from $BASE_SHA to $CURRENT_SHA while builds were running. Re-run release from latest $RELEASE_BRANCH."
             exit 1
           fi
 
@@ -591,6 +785,19 @@ jobs:
           # Windows x64 (CPU-safe main app with bundled optional Vulkan sidecar)
           cp artifacts/windows-x64/Voicetypr_${VERSION}_x64-setup.exe "release/Voicetypr_${VERSION}_x64-setup.exe"
           cp artifacts/windows-x64/Voicetypr_${VERSION}_x64-setup.exe.sig "release/Voicetypr_${VERSION}_x64-setup.exe.sig"
+
+      - name: Prepare release body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" --json body --jq '.body' > release-body.md ||
+            ! LC_ALL=C grep -q '[^[:space:]]' release-body.md; then
+            gh api "repos/${{ github.repository }}/releases/generate-notes" \
+              -f tag_name="$RELEASE_TAG" -f target_commitish="$RELEASE_BASE_SHA" --jq '.body' > release-body.md
+          fi
+          LC_ALL=C grep -q '[^[:space:]]' release-body.md
 
       - name: Generate latest.json
         env:
@@ -639,6 +846,14 @@ jobs:
             )
           ' release/latest.json >/dev/null
 
+      # Full release copy is staged separately, never embedded in updater notes.
+      - name: Stage release body
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-body
+          path: release-body.md
+          retention-days: 1
+
       - name: Stage release files
         uses: actions/upload-artifact@v4
         with:
@@ -664,6 +879,7 @@ jobs:
         id: push
         env:
           RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_BRANCH: ${{ github.ref_name }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -681,7 +897,7 @@ jobs:
             # immutable/reachable; Stable promotion later performs the normal main bump.
             git push origin "${{ needs.prepare.outputs.tag }}"
           else
-            git push --atomic origin main "${{ needs.prepare.outputs.tag }}"
+            git push --atomic origin "$RELEASE_BRANCH" "${{ needs.prepare.outputs.tag }}"
           fi
           echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -706,6 +922,12 @@ jobs:
           name: release-files
           path: release
 
+      - name: Restore staged release body
+        uses: actions/download-artifact@v4
+        with:
+          name: release-body
+          path: .
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
         with:
@@ -713,5 +935,5 @@ jobs:
           name: Voicetypr ${{ needs.prepare.outputs.tag }}
           draft: true
           prerelease: ${{ inputs.channel == 'beta' }}
-          generate_release_notes: true
+          body_path: release-body.md
           files: release/*

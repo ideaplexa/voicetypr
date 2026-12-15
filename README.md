@@ -25,7 +25,7 @@ Local transcription is the default. After the trial, a lifetime license keeps lo
 ## Features
 
 - **Dictate anywhere:** system-wide shortcuts, push-to-talk, toggle recording, and automatic insertion at the active cursor.
-- **Local transcription:** Whisper on macOS and Windows, plus Apple Silicon-optimized Parakeet models on macOS.
+- **Local transcription:** Whisper on macOS and Windows, Apple Silicon-optimized Parakeet on macOS, and Parakeet TDT v3 on Windows x64 CPUs that meet its runtime requirements.
 - **Optional cloud speech-to-text:** Soniox, OpenAI, Groq, Deepgram, and Cohere.
 - **AI formatting:** clean up rough dictation with OpenAI, Anthropic, Gemini, or a custom OpenAI-compatible endpoint.
 - **File transcription:** transcribe audio and video files, with supported cloud providers offering speaker diarization.
@@ -50,6 +50,22 @@ voicetypr record --until-silence --json
 ```
 
 Human-readable output is the default. Add `--json` for structured automation output. Audio stays on the machine unless the command explicitly selects a remote Voicetypr server.
+
+`voicetypr dictate start|stop|toggle` presses the dictation shortcut in the running app instead, under the same license rules, so the take uses the app's selected engine and Polish settings, cloud ones included. It is off until you turn on **Start from the command line** under Recording; until then it exits 1 and says so. It never opens Voicetypr itself and exits 0 when something changed, 1 when nothing did (the line says why), 3 when Voicetypr is not running and 4 when it did not answer.
+
+### Local agents for AI formatting
+
+The Polish provider picker also supports installed, signed-in coding CLIs.
+Each formatting request uses a fresh process in an empty temporary directory
+(Claude Code can prepare that single-use process ahead of time);
+the CLI still sends the transcript to its model provider.
+
+Claude Code defaults to Sonnet with Low effort. Codex defaults to GPT-6 Luna,
+Medium effort and Fast mode; pi and oh-my-pi use their CLI's default model
+with thinking Off. Saved model and reasoning choices remain unchanged.
+Claude Code disables skills with
+`--disable-slash-commands` when the installed CLI supports it; it does not use
+`--bare`, which interferes with subscription authentication.
 
 ## Privacy and data flow
 
@@ -106,9 +122,9 @@ Windows can use the bundled CPU transcription path on every supported machine. O
 | Desktop shell | Tauri v2 windowing, menus, updater integration, permissions, and packaging |
 | Frontend | React 19, TypeScript, Tailwind CSS, shadcn/ui, and Zustand |
 | Backend | Rust recording, resampling, transcription orchestration, hotkeys, history, and cursor insertion |
-| Local engines | Whisper on macOS and Windows; Parakeet sidecar on Apple Silicon |
+| Local engines | Whisper on macOS and Windows; Parakeet sidecar on Apple Silicon and Parakeet TDT v3 on supported Windows x64 CPUs |
 | Windows GPU isolation | Optional Vulkan Whisper sidecar; the main executable remains CPU-safe |
-| Network Sharing | Authenticated Voicetypr server/client for remote transcription |
+| Network Sharing | Voicetypr server/client for remote transcription over an unencrypted local connection; password checking is optional for transcription and required for model control |
 
 ## Build from source
 

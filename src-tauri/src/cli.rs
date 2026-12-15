@@ -1,3 +1,6 @@
+mod return_probe;
+mod stop_bench;
+
 use std::env;
 use std::error::Error;
 use std::io::BufRead;
@@ -11,11 +14,16 @@ use serde_json::json;
 use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tauri::Manager;
 
-use crate::audio::recorder::AudioRecorder;
+use crate::audio::recorder::{
+    wait_for_readiness, AudioRecorder, CaptureInterrupt, RecordingReadiness,
+};
+use crate::audio::silence_detector::{EndOfSpeech, SilenceDetectorEvent};
 use crate::commands::ai::{ai_provider_key_names, cache_ai_api_key, CacheApiKeyArgs};
-use crate::commands::audio::transcribe_audio_file_for_cli;
+use crate::commands::audio::{
+    recording_license_state, transcribe_audio_file_for_cli, RecordingLicenseState,
+};
 use crate::commands::keyring::keyring_get;
-use crate::commands::license::check_license_status;
+use crate::commands::license::{check_license_status, RuntimeLicenseCache};
 use crate::commands::model::get_model_status;
 use crate::commands::remote::load_remote_settings;
 use crate::commands::settings::get_settings;
@@ -42,10 +50,22 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum CliCommand {
+    /// Verify clipboard delivery without opening the desktop app.
+    Clipboard(crate::writing::clipboard_transaction::cli::ClipboardArgs),
+    /// Diagnose shortcuts without opening a GUI or capturing input.
+    Hotkey(crate::trigger::cli::HotkeyArgs),
+    /// Measure advisory Silero VAD without initializing the desktop app.
+    Vad(crate::audio::vad_cli::VadArgs),
+    /// Inspect nearby text without insertion; output is metadata-only by default.
+    Context(crate::context_capture::cli::ContextArgs),
     /// Polish stdin or --text using the desktop Polish pipeline.
     Polish(crate::ai::polish_cli::PolishArgs),
     #[command(hide = true, name = "polish-eval")]
     PolishEval(crate::ai::polish_eval::EvalArgs),
+    /// Start, stop or toggle dictation in the running Voicetypr app, as the shortcut does.
+    /// Prints one line; exits 0 when something changed, 3 when the app is not running,
+    /// 4 when it did not answer, and 1 when nothing happened.
+    Dictate(crate::dictate_cli::DictateArgs),
     /// Show version, the selected model/engine, language, and which engines are available.
     Status(StatusArgs),
     /// List speech models and whether each one is downloaded.
@@ -53,10 +73,27 @@ enum CliCommand {
     /// Transcribe an audio file locally, or via a remote Voicetypr server with --server.
     Transcribe(TranscribeArgs),
     /// Record from the microphone until silence, then transcribe the result.
+    /// On transcription failure, prints a retry WAV path on stderr. Retry files
+    /// expire after 24 hours (cleaned at CLI/desktop startup) or on app reset.
     Record(RecordArgs),
     /// Replay a WAV through the hidden Parakeet streaming prototype and print timing spans.
     #[command(hide = true, name = "stream-bench")]
     StreamBench(StreamBenchArgs),
+    /// Replay WAVs at real-time pace and time the text after the audio ends.
+    #[command(hide = true, name = "stop-bench")]
+    StopBench(stop_bench::StopBenchArgs),
+    /// Capture the focused field as a take's start does, wait, then land a
+    /// marker through the older-take return and append one JSON line to --out.
+    #[command(hide = true, name = "return-probe")]
+    ReturnProbe(return_probe::ReturnProbeArgs),
+    /// Remove this installation's folder from the user PATH (run by the Windows
+    /// uninstaller). Exits 0 when an entry was removed and 3 when there was none.
+    #[command(hide = true, name = "remove-cli-path")]
+    RemoveCliPath,
+    /// Put this installation back on the user PATH (run by the Windows installer
+    /// after a replacing install removed it).
+    #[command(hide = true, name = "restore-cli-path")]
+    RestoreCliPath,
 }
 
 impl CliCommand {
@@ -64,13 +101,21 @@ impl CliCommand {
     /// as a parseable error object too.
     fn wants_json(&self) -> bool {
         match self {
+            CliCommand::Clipboard(a) => a.wants_json(),
+            CliCommand::Hotkey(a) => a.wants_json(),
+            CliCommand::Vad(a) => a.wants_json(),
+            CliCommand::Context(a) => a.wants_json(),
             CliCommand::Polish(a) => a.json,
             CliCommand::PolishEval(_) => false,
+            CliCommand::Dictate(a) => a.json,
             CliCommand::Status(a) => a.json,
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
             CliCommand::Record(a) => a.json,
-            CliCommand::StreamBench(_) => true,
+            CliCommand::StreamBench(_) | CliCommand::StopBench(_) | CliCommand::ReturnProbe(_) => {
+                true
+            }
+            CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => false,
         }
     }
 }
@@ -94,15 +139,25 @@ struct TranscribeArgs {
     /// Path to the audio file to transcribe (wav, mp3, m4a, flac, ...).
     #[arg(long)]
     file: PathBuf,
+    /// More files to transcribe after --file in the same run, so the model loads once.
+    /// Repeat it per file. With --json, each result prints as one line with its "file"
+    /// and "elapsed_ms", the time from handing over the file to having its text.
+    #[arg(long = "also-file", value_name = "FILE")]
+    also_file: Vec<PathBuf>,
     /// Model to use (e.g. "base", "large-v3-turbo"); defaults to the app's selected model. Run `voicetypr models` to list installed models.
     #[arg(long)]
     model: Option<String>,
-    /// Engine override ("whisper" or "parakeet"); defaults to the selected model's engine.
+    /// Engine override ("whisper" or "parakeet"); defaults to the selected model's engine,
+    /// or is inferred from --model when a model is given.
     #[arg(long)]
     engine: Option<String>,
     /// Override the app's speech_language setting for this transcription run.
     #[arg(long)]
     language: Option<String>,
+    /// Measurement only: intra-op threads for the Windows Parakeet ONNX session in this
+    /// run. Each JSON result records the count used as "onnx_intra_threads".
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=64))]
+    onnx_threads: Option<u16>,
     /// Override Whisper audio context for this transcription run. Only applies when present.
     #[arg(long)]
     audio_ctx: Option<i32>,
@@ -126,13 +181,15 @@ struct TranscribeArgs {
 
 #[derive(Args, Debug, Clone)]
 struct RecordArgs {
-    /// Stop recording automatically after a stretch of silence (currently required).
+    /// Stop recording automatically about 2 seconds after you stop speaking (currently required).
+    /// Gives up if no speech is heard within 30 seconds.
     #[arg(long)]
     until_silence: bool,
     /// Model to use (e.g. "base", "large-v3-turbo"); defaults to the app's selected model. Run `voicetypr models` to list installed models.
     #[arg(long)]
     model: Option<String>,
-    /// Engine override ("whisper" or "parakeet"); defaults to the selected model's engine.
+    /// Engine override ("whisper" or "parakeet"); defaults to the selected model's engine,
+    /// or is inferred from --model when a model is given.
     #[arg(long)]
     engine: Option<String>,
     /// Transcribe via a remote Voicetypr server given as host:port (e.g. 192.168.1.10:47842) instead of locally.
@@ -174,6 +231,8 @@ struct StreamBenchArgs {
 pub fn maybe_run_from_env_with_context(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<bool, Box<dyn Error>> {
+    crate::initialize_tls();
+    crate::audio::silero_vad::initialize_logging();
     let first_arg = env::args().nth(1);
     let Some(first_arg) = first_arg.as_deref() else {
         return Ok(false);
@@ -183,12 +242,21 @@ pub fn maybe_run_from_env_with_context(
         && !matches!(
             first_arg,
             "status"
+                | "dictate"
+                | "hotkey"
                 | "models"
                 | "transcribe"
                 | "record"
                 | "stream-bench"
+                | "stop-bench"
+                | "return-probe"
+                | "remove-cli-path"
+                | "restore-cli-path"
                 | "polish"
                 | "polish-eval"
+                | "vad"
+                | "clipboard"
+                | "context"
         )
     {
         return Ok(false);
@@ -216,11 +284,14 @@ pub fn maybe_run_from_env_with_context(
             }
             // A real usage error: in --json mode emit a parseable object so agents can read
             // why parsing failed; otherwise use clap's human-readable usage output.
-            if matches!(first_arg, "polish" | "polish-eval") {
+            if matches!(
+                first_arg,
+                "polish" | "polish-eval" | "vad" | "clipboard" | "context"
+            ) {
                 eprintln!(
                     "{}",
                     format_cli_error(
-                        "Invalid Polish CLI arguments; use --help",
+                        "Invalid measurement CLI arguments; use --help",
                         env::args().skip(1).any(|a| a == "--json")
                     )
                 );
@@ -236,8 +307,68 @@ pub fn maybe_run_from_env_with_context(
     let Some(command) = cli.command else {
         return Ok(false);
     };
-
+    if matches!(
+        command,
+        CliCommand::RemoveCliPath | CliCommand::RestoreCliPath
+    ) {
+        let result = if matches!(command, CliCommand::RemoveCliPath) {
+            crate::commands::cli_tool::remove_install_dir_from_path()
+        } else {
+            crate::commands::cli_tool::restore_install_dir_on_path().map(|()| true)
+        };
+        match result {
+            Ok(true) => std::process::exit(0),
+            Ok(false) => std::process::exit(3),
+            Err(error) => {
+                eprintln!("{}", format_cli_error(&error, false));
+                std::process::exit(1);
+            }
+        }
+    }
+    // Talks to the running app only; it never sets one up here.
+    if let CliCommand::Dictate(args) = &command {
+        std::process::exit(crate::dictate_cli::client::run(
+            &context.config().identifier,
+            args,
+        ));
+    }
+    if let CliCommand::Clipboard(args) = &command {
+        if let Err(error) = crate::writing::clipboard_transaction::cli::run(args) {
+            eprintln!("{}", format_cli_error(error, args.wants_json()));
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
+    if let CliCommand::Context(args) = &command {
+        if let Err(error) = tauri::async_runtime::block_on(crate::context_capture::cli::run(args)) {
+            eprintln!("{}", format_cli_error(error, args.wants_json()));
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
+    // No app, licence, microphone or queue: the return itself, on this machine.
+    if let CliCommand::ReturnProbe(args) = &command {
+        if let Err(error) = return_probe::run(args) {
+            eprintln!("{}", format_cli_error(&error, true));
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
+    if let CliCommand::Vad(args) = &command {
+        if let Err(error) = crate::audio::vad_cli::run(args) {
+            eprintln!("{}", format_cli_error(error, args.wants_json()));
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     // Fixtures run before Tauri setup, secure-store reads, license checks or HTTP.
+    if let CliCommand::Hotkey(args) = &command {
+        if let Err(error) = crate::trigger::cli::run(args) {
+            emit_cli_error(&*error, args.wants_json());
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     if let CliCommand::PolishEval(args) = &command {
         if args.fixture.is_some() {
             if let Err(error) = crate::ai::polish_eval::run_fixture(args) {
@@ -249,16 +380,41 @@ pub fn maybe_run_from_env_with_context(
     }
     let measurement = matches!(command, CliCommand::Polish(_) | CliCommand::PolishEval(_));
     let wants_json = command.wants_json();
+    if let CliCommand::Transcribe(args) = &command {
+        // Before app setup, license checks and our own startup expiry sweep.
+        crate::recording::file_jobs::refresh_retry(&args.file);
+        for file in &args.also_file {
+            crate::recording::file_jobs::refresh_retry(file);
+        }
+    }
     let result = tauri::async_runtime::block_on(async move {
         let app = build_cli_app(context).await?;
         let app_handle = app.handle().clone();
+        crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
         warm_ai_key_cache(&app_handle).await?;
-        if !measurement {
-            let _ = check_license_status(app_handle.clone()).await;
-        }
+        let license_check = if measurement {
+            None
+        } else {
+            crate::license::trial_clock::observe(&app_handle);
+            Some(check_license_status(app_handle.clone()).await)
+        };
 
         let outcome: Result<(), Box<dyn Error>> = async {
+            if let Some(check) = &license_check {
+                cli_transcription_gate(&command, check)?;
+            }
             match command {
+                CliCommand::Hotkey(_) => {
+                    unreachable!("headless hotkey route returned before setup")
+                }
+                CliCommand::Vad(_) => unreachable!("VAD runs before desktop initialization"),
+                CliCommand::Dictate(_) => unreachable!("dictate forwards before setup"),
+                CliCommand::Clipboard(_) => {
+                    unreachable!("clipboard verification runs before setup")
+                }
+                CliCommand::Context(_) => {
+                    unreachable!("context runs before desktop initialization")
+                }
                 CliCommand::Polish(args) => crate::ai::polish_cli::run(&app_handle, args).await?,
                 CliCommand::PolishEval(args) => {
                     crate::ai::polish_eval::run_live(&app_handle, args).await?
@@ -268,6 +424,13 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::Transcribe(args) => run_transcribe(&app_handle, args).await?,
                 CliCommand::Record(args) => run_record(&app_handle, args).await?,
                 CliCommand::StreamBench(args) => run_stream_bench(&app_handle, args).await?,
+                CliCommand::StopBench(args) => stop_bench::run(&app_handle, args).await?,
+                CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => {
+                    unreachable!("PATH maintenance runs before desktop initialization")
+                }
+                CliCommand::ReturnProbe(_) => {
+                    unreachable!("return-probe runs before desktop initialization")
+                }
             }
             Ok(())
         }
@@ -278,6 +441,10 @@ pub fn maybe_run_from_env_with_context(
         // assert on a live residency set and SIGABRT after the output was already produced.
         if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
             cache.lock().await.clear();
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        if let Some(manager) = app_handle.try_state::<ParakeetManager>() {
+            manager.shutdown().await;
         }
 
         outcome
@@ -313,21 +480,34 @@ fn format_cli_error(message: &str, json: bool) -> String {
 /// Attach this (GUI-subsystem) process to the parent terminal's console so CLI output is
 /// visible on Windows. No-op when there is no parent console (e.g. a double-click launch).
 ///
-/// Only streams the shell left unset are pointed at the console, so any redirection is
-/// preserved: `voicetypr ... > out.json`, `... 2> err.txt`, and
-/// `echo pw | voicetypr --password-stdin` keep their file/pipe handles, and stdin is never
-/// overridden. MUST run before the first println!/eprintln!: Rust resolves the std handles
-/// lazily on first use, so re-pointing them afterwards would be too late.
+/// Only streams the caller left unset are pointed at the console, so any redirection is
+/// preserved: `voicetypr ... > out.json`, `... 2> err.txt`, `cmd /c voicetypr ... | findstr`
+/// and `echo pw | voicetypr --password-stdin` keep their file/pipe handles. AttachConsole
+/// replaces every std handle with the console's, so the inherited ones are read first and
+/// restored afterwards. The attach still happens when every stream is redirected, so console
+/// Ctrl+C keeps ending the process. MUST run before the first println!/eprintln!.
 #[cfg(windows)]
 fn attach_parent_console() {
     use std::fs::OpenOptions;
     use std::mem;
     use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
     use windows::Win32::System::Console::{
         AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
-        STD_HANDLE, STD_OUTPUT_HANDLE,
+        STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     };
+
+    // An inherited stream is usable when it names a real file, pipe or console; a GUI-subsystem
+    // process gets NULL for streams nobody set, and GetFileType rejects NULL and stale handles.
+    let inherited = |which: STD_HANDLE| -> Option<HANDLE> {
+        // SAFETY: kernel32 FFI on this process's own std handle table.
+        let handle = unsafe { GetStdHandle(which) }.ok()?;
+        (!handle.is_invalid() && unsafe { GetFileType(handle) } != FILE_TYPE_UNKNOWN)
+            .then_some(handle)
+    };
+    let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+        .map(|which| (which, inherited(which)));
 
     // SAFETY: kernel32 FFI; ATTACH_PARENT_PROCESS is the documented sentinel process id.
     unsafe {
@@ -336,36 +516,33 @@ fn attach_parent_console() {
         }
     }
 
-    // A stream needs the console screen buffer only when the shell did not already wire it to
-    // a file/pipe; GetStdHandle returns NULL for an unset stream on a GUI-subsystem process.
-    let needs_console = |which: STD_HANDLE| -> bool {
-        // SAFETY: kernel32 FFI.
-        match unsafe { GetStdHandle(which) } {
-            Ok(h) => h.0.is_null() || h == INVALID_HANDLE_VALUE,
-            Err(_) => true,
-        }
+    // Restore what the caller wired up; point only unset write streams at the console screen
+    // buffer. AttachConsole already gave an unset stdin the console input. We leak the File
+    // (mem::forget) because SetStdHandle does not duplicate the handle and we need it for the
+    // process lifetime.
+    let needs_console = streams
+        .iter()
+        .any(|(which, handle)| *which != STD_INPUT_HANDLE && handle.is_none());
+    let console = if needs_console {
+        OpenOptions::new().write(true).open("CONOUT$").ok()
+    } else {
+        None
     };
-
-    let out_unset = needs_console(STD_OUTPUT_HANDLE);
-    let err_unset = needs_console(STD_ERROR_HANDLE);
-    if !out_unset && !err_unset {
-        return;
-    }
-
-    // Point only the unset write streams at the console screen buffer; redirected streams keep
-    // their inherited handle. We leak the File (mem::forget) because SetStdHandle does not
-    // duplicate the handle and we need it for the process lifetime.
-    if let Ok(file) = OpenOptions::new().write(true).open("CONOUT$") {
-        let handle = HANDLE(file.as_raw_handle());
-        // SAFETY: valid console handle held for the process lifetime via mem::forget.
+    for (which, handle) in streams {
+        let target = match handle {
+            Some(handle) => handle,
+            None if which == STD_INPUT_HANDLE => continue,
+            None => match console.as_ref() {
+                Some(file) => HANDLE(file.as_raw_handle()),
+                None => continue,
+            },
+        };
+        // SAFETY: an inherited handle or a console handle held for the process lifetime.
         unsafe {
-            if out_unset {
-                let _ = SetStdHandle(STD_OUTPUT_HANDLE, handle);
-            }
-            if err_unset {
-                let _ = SetStdHandle(STD_ERROR_HANDLE, handle);
-            }
+            let _ = SetStdHandle(which, target);
         }
+    }
+    if let Some(file) = console {
         mem::forget(file);
     }
 }
@@ -381,6 +558,10 @@ async fn build_cli_app(
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .build(context)?;
+
+    crate::ai::agent_cli::initialize_private_input(app.path().app_local_data_dir()?);
+    app.manage(crate::ai::builtin::CliProcess);
+    crate::recording::file_jobs::initialize_temp_dir(&app.config().identifier);
 
     #[cfg(target_os = "windows")]
     crate::secure_store::windows_identity::initialize(&app.path().app_data_dir()?)?;
@@ -403,7 +584,17 @@ async fn build_cli_app(
 
 async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
     for key_name in ai_provider_key_names() {
-        if let Some(api_key) = keyring_get(app.clone(), key_name.clone())? {
+        let stored = keyring_get(app.clone(), key_name.clone())?;
+        // Debug builds only, like VOICETYPR_API_URL: lets the accuracy harness
+        // clean transcripts under its own test identifier without writing a
+        // key into that identifier's store. Release builds never read it.
+        #[cfg(debug_assertions)]
+        let stored = stored.or_else(|| {
+            env::var(format!("VOICETYPR_{}", key_name.to_ascii_uppercase()))
+                .ok()
+                .filter(|key| !key.trim().is_empty())
+        });
+        if let Some(api_key) = stored {
             // key_name is "ai_api_key_{provider}"; recover the provider id.
             let provider = key_name
                 .strip_prefix("ai_api_key_")
@@ -445,12 +636,7 @@ async fn run_status(app: &tauri::AppHandle, args: StatusArgs) -> Result<(), Box<
 }
 
 async fn run_models(app: &tauri::AppHandle, args: OutputArgs) -> Result<(), Box<dyn Error>> {
-    let response = get_model_status(
-        app.state::<AsyncRwLock<WhisperManager>>(),
-        app.state::<ParakeetManager>(),
-        app.clone(),
-    )
-    .await?;
+    let response = get_model_status(app.clone()).await?;
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&response)?);
@@ -471,47 +657,216 @@ async fn run_transcribe(
     app: &tauri::AppHandle,
     args: TranscribeArgs,
 ) -> Result<(), Box<dyn Error>> {
-    if !args.file.exists() {
-        return Err(format!("Audio file not found: {}", args.file.display()).into());
+    let files: Vec<&PathBuf> = std::iter::once(&args.file).chain(&args.also_file).collect();
+    if let Some(missing) = files.iter().find(|file| !file.exists()) {
+        return Err(format!("Audio file not found: {}", missing.display()).into());
     }
-    if args.server.is_none() {
-        check_license_status(app.clone()).await?;
-    }
-    let payload = if let Some(server) = args.server.as_deref() {
-        let password = resolve_password(args.password.clone(), args.password_stdin)?;
-        transcribe_via_remote(app, &args.file, server, password).await?
-    } else {
-        let settings = get_settings(app.clone()).await?;
-        let model = args
-            .model
-            .clone()
-            .or_else(|| {
-                (!settings.current_model.is_empty()).then_some(settings.current_model.clone())
-            })
-            .ok_or_else(|| "No model specified and no model is selected in the app. Pass --model <name> (run `voicetypr models` to list installed models) or choose a default model in Voicetypr settings.".to_string())?;
-        let engine = args.engine.clone().or_else(|| {
-            (!settings.current_model_engine.is_empty())
-                .then_some(settings.current_model_engine.clone())
-        });
-        let t = transcribe_audio_file_for_cli(
-            app.clone(),
-            args.file.to_string_lossy().to_string(),
-            model.clone(),
-            engine.clone(),
-            args.language.clone(),
-            args.audio_ctx,
-            args.speed_mode,
-        )
-        .await?;
-        json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine })
+    let target = match args.server.as_deref() {
+        Some(server) => CliTarget::Remote {
+            server,
+            password: resolve_password(args.password.clone(), args.password_stdin)?,
+        },
+        None => {
+            let settings = get_settings(app.clone()).await?;
+            let (model, engine) = resolve_cli_model_selection(
+                args.model.as_deref(),
+                args.engine.as_deref(),
+                &settings,
+            )?;
+            CliTarget::Local { model, engine }
+        }
     };
 
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&payload)?);
-    } else {
-        println!("{}", payload["text"].as_str().unwrap_or_default());
+    if let Some(threads) = args.onnx_threads {
+        crate::parakeet::onnx::threads::set_cli_override(threads.into());
+    }
+
+    if args.also_file.is_empty() {
+        let payload = transcribe_one(app, &args, &target, &args.file).await?;
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        } else {
+            println!("{}", payload["text"].as_str().unwrap_or_default());
+        }
+        return Ok(());
+    }
+
+    // One process for every file keeps the model loaded between them.
+    let mut failed = 0;
+    for file in &files {
+        let started = std::time::Instant::now();
+        match transcribe_one(app, &args, &target, file).await {
+            Ok(mut payload) if args.json => {
+                payload["file"] = json!(file);
+                payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
+                println!("{}", serde_json::to_string(&payload)?);
+            }
+            Ok(payload) => println!("{}", payload["text"].as_str().unwrap_or_default()),
+            Err(error) if args.json => {
+                failed += 1;
+                println!("{}", json!({ "file": file, "error": error.to_string() }));
+            }
+            Err(error) => {
+                failed += 1;
+                eprintln!("{}: {error}", file.display());
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} of {} files failed", files.len()).into());
     }
     Ok(())
+}
+
+enum CliTarget<'a> {
+    Remote {
+        server: &'a str,
+        password: Option<String>,
+    },
+    Local {
+        model: String,
+        engine: Option<String>,
+    },
+}
+
+async fn transcribe_one(
+    app: &tauri::AppHandle,
+    args: &TranscribeArgs,
+    target: &CliTarget<'_>,
+    file: &Path,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    Ok(match target {
+        CliTarget::Remote { server, password } => {
+            transcribe_via_remote(app, file, server, password.clone()).await?
+        }
+        CliTarget::Local { model, engine } => {
+            let t = transcribe_audio_file_for_cli(
+                app.clone(),
+                file.to_string_lossy().to_string(),
+                model.clone(),
+                engine.clone(),
+                args.language.clone(),
+                args.audio_ctx,
+                args.speed_mode,
+            )
+            .await?;
+            let mut payload = json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine });
+            if let Some(threads) = crate::parakeet::onnx::threads::used() {
+                payload["onnx_intra_threads"] = json!(threads);
+            }
+            payload
+        }
+    })
+}
+
+/// Every command that turns audio into text needs this device's license or
+/// trial, whether it transcribes here or on another computer (`--server`).
+fn cli_transcription_gate(
+    command: &CliCommand,
+    check: &Result<crate::license::LicenseStatus, String>,
+) -> Result<(), &'static str> {
+    match command {
+        CliCommand::Transcribe(_)
+        | CliCommand::Record(_)
+        | CliCommand::StreamBench(_)
+        | CliCommand::StopBench(_) => cli_license_decision(check),
+        _ => Ok(()),
+    }
+}
+
+/// The CLI takes the hotkey's licence decision. A check that failed is
+/// reported as a failed check, never as an ended trial.
+fn cli_license_decision(
+    check: &Result<crate::license::LicenseStatus, String>,
+) -> Result<(), &'static str> {
+    match recording_license_state(&RuntimeLicenseCache::from_check(check)) {
+        RecordingLicenseState::Ready => Ok(()),
+        RecordingLicenseState::Blocked => Err(
+            "No active license or trial. Buy a license or enter your key in Voicetypr → Settings → License, then try again.",
+        ),
+        RecordingLicenseState::VerificationRequired => Err(
+            "Voicetypr needs to verify your license online. Connect to the internet, open Voicetypr → Settings → License and choose Recheck, then try again.",
+        ),
+        RecordingLicenseState::CheckFailed | RecordingLicenseState::Loading => Err(
+            "Could not check your Voicetypr license (network or server problem). Check your connection and try again.",
+        ),
+    }
+}
+
+const RECORDING_CANCELLED: &str = "Recording cancelled. Nothing was saved.";
+const RECORD_END_OF_SPEECH: EndOfSpeech = EndOfSpeech {
+    silence_after: Duration::from_secs(2),
+    no_speech_after: Duration::from_secs(30),
+};
+
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureEnd {
+    Silence,
+    NoSpeech,
+    /// The capture ended on its own: Ctrl+C, a device error or shutdown.
+    Ended,
+}
+
+/// Wait for the first terminal silence event, or for the capture to end on its
+/// own. The channel alone is not enough: a native audio thread can keep its
+/// sender alive after the recorder thread has returned.
+fn wait_for_capture_end(
+    events: &std::sync::mpsc::Receiver<SilenceDetectorEvent>,
+    capture_ended: impl Fn() -> bool,
+) -> CaptureEnd {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        match events.recv_timeout(Duration::from_millis(100)) {
+            Ok(SilenceDetectorEvent::TimeoutWithSpeech) => return CaptureEnd::Silence,
+            Ok(SilenceDetectorEvent::TimeoutNoSpeech) => return CaptureEnd::NoSpeech,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) if capture_ended() => return CaptureEnd::Ended,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return CaptureEnd::Ended,
+        }
+    }
+}
+
+fn resolve_cli_model_selection(
+    model: Option<&str>,
+    engine: Option<&str>,
+    settings: &crate::commands::settings::Settings,
+) -> Result<(String, Option<String>), String> {
+    let selected_model =
+        (!settings.current_model.is_empty()).then_some(settings.current_model.as_str());
+    let model = model
+        .or(selected_model)
+        .ok_or_else(|| "No model specified and no model is selected in the app. Pass --model <name> (run `voicetypr models` to list installed models) or choose a default model in Voicetypr settings.".to_string())?;
+    // The selected engine belongs to the selected model only; another --model
+    // lets the resolver infer its engine from the model name.
+    let engine = engine
+        .or_else(|| {
+            (Some(model) == selected_model && !settings.current_model_engine.is_empty())
+                .then_some(settings.current_model_engine.as_str())
+        })
+        .map(str::to_owned)
+        // Pin the inferred provider before replacing its shorthand with an API
+        // model id: the engine resolver cannot infer Soniox from stt-async-v6.
+        .or_else(|| {
+            crate::cloud_stt::CloudProvider::from_id(model)
+                .or_else(|| {
+                    crate::cloud_stt::CloudProvider::ALL
+                        .iter()
+                        .copied()
+                        .find(|provider| provider.model_by_id(model).is_some())
+                })
+                .map(|p| p.id().to_string())
+        });
+    let provider = engine
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+        .and_then(crate::cloud_stt::CloudProvider::from_id);
+    let model = provider
+        .map(|provider| provider.canonical_model_id(model))
+        .unwrap_or(model)
+        .to_string();
+    Ok((model, engine))
 }
 
 async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<dyn Error>> {
@@ -521,62 +876,120 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
         );
     }
 
-    check_license_status(app.clone()).await?;
     let settings = get_settings(app.clone()).await?;
-    let recordings_dir = app.path().app_data_dir()?.join("recordings");
-    std::fs::create_dir_all(&recordings_dir)?;
+    let recordings_dir = crate::recording::file_jobs::cli_directory(&app.path().app_data_dir()?)?;
     let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S%3f");
     let uuid_part = uuid::Uuid::new_v4().to_string()[..8].to_string();
     let output_path = recordings_dir.join(format!("cli-recording-{}_{}.wav", timestamp, uuid_part));
     let mut recording_guard = TempRecording {
         path: output_path.clone(),
-        delete_on_drop: false,
+        delete_on_drop: true,
     };
 
+    // Ctrl+C is a cancel: stop the capture now (no post-roll), keep nothing.
+    // Transcription is not interrupted (native engines own their threads); a
+    // cancel there is honoured when it returns. The listener lives for the rest
+    // of the process because Tokio never restores the default SIGINT handler.
+    let capture_interrupt = CaptureInterrupt::default();
+    let cancel_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tauri::async_runtime::spawn({
+        let (interrupt, requested) = (capture_interrupt.clone(), cancel_requested.clone());
+        async move {
+            if tokio::signal::ctrl_c().await.is_err() {
+                return;
+            }
+            requested.store(true, Ordering::SeqCst);
+            interrupt.interrupt();
+            eprintln!("Cancelling… press Ctrl+C again to quit now.");
+            // A second Ctrl+C is the escape hatch if the cancel stalls.
+            if tokio::signal::ctrl_c().await.is_ok() {
+                std::process::exit(130);
+            }
+        }
+    });
+
     let mut recorder = AudioRecorder::new();
-    recorder.start_recording(
+    recorder.set_end_of_speech(Some(RECORD_END_OF_SPEECH));
+    let readiness_interrupt = capture_interrupt.clone();
+    let readiness = recorder.start_recording(
         output_path
             .to_str()
             .ok_or_else(|| "Invalid recording path".to_string())?,
         settings.selected_microphone.clone(),
         false,
         0,
+        capture_interrupt,
         std::sync::Arc::new(|| false),
         None,
         std::time::Instant::now(),
     )?;
-    eprintln!("Recording… stop by silence.");
-    let stop_message = recorder.wait_for_recording_end()?;
-
-    let payload = if let Some(server) = args.server.as_deref() {
-        let password = resolve_password(args.password.clone(), args.password_stdin)?;
-        let mut payload = transcribe_via_remote(app, &output_path, server, password).await?;
-        payload["stop_reason"] = json!(stop_message);
-        payload
-    } else {
-        let model = args
-            .model
-            .clone()
-            .or_else(|| {
-                (!settings.current_model.is_empty()).then_some(settings.current_model.clone())
+    if let Some(RecordingReadiness::Failed(error)) =
+        wait_for_readiness(readiness, &readiness_interrupt).await
+    {
+        let _ = recorder.stop_recording();
+        if cancel_requested.load(Ordering::SeqCst) {
+            return Err(RECORDING_CANCELLED.into());
+        }
+        return Err(error.into());
+    }
+    eprintln!("Recording… stops when you stop speaking, or press Ctrl+C to cancel.");
+    let end = recorder
+        .take_silence_event_receiver()
+        .map_or(CaptureEnd::Ended, |events| {
+            wait_for_capture_end(&events, || {
+                cancel_requested.load(Ordering::SeqCst) || recorder.capture_thread_finished()
             })
-            .ok_or_else(|| "No model specified and no model is selected in the app. Pass --model <name> (run `voicetypr models` to list installed models) or choose a default model in Voicetypr settings.".to_string())?;
-        let engine = args.engine.clone().or_else(|| {
-            (!settings.current_model_engine.is_empty())
-                .then_some(settings.current_model_engine.clone())
         });
-        let t = transcribe_audio_file_for_cli(
-            app.clone(),
-            output_path.to_string_lossy().to_string(),
-            model.clone(),
-            engine.clone(),
-            None,
-            None,
-            None,
-        )
-        .await?;
-        json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine, "stop_reason": stop_message })
+    // Silence is not a user stop, so the capture ends now without post-roll.
+    let capture = match end {
+        CaptureEnd::Silence | CaptureEnd::NoSpeech => recorder.stop_recording(),
+        CaptureEnd::Ended => recorder.wait_for_recording_end(),
     };
+    if cancel_requested.load(Ordering::SeqCst) {
+        return Err(RECORDING_CANCELLED.into());
+    }
+    let stop_message = match end {
+        CaptureEnd::Silence => capture.map(|_| "Stopped after silence".to_string())?,
+        // A quiet speaker may still be on the recording, so it is transcribed, not dropped.
+        CaptureEnd::NoSpeech => capture.map(|_| "No speech heard in 30 seconds".to_string())?,
+        CaptureEnd::Ended => capture?,
+    };
+    // Only finalized, usable captures are offered for retry.
+    recording_guard.capture_finished()?;
+
+    let transcription = async {
+        if let Some(server) = args.server.as_deref() {
+            let password = resolve_password(args.password.clone(), args.password_stdin)?;
+            let mut payload = transcribe_via_remote(app, &output_path, server, password).await?;
+            payload["stop_reason"] = json!(stop_message);
+            Ok::<_, Box<dyn Error>>(payload)
+        } else {
+            let (model, engine) = resolve_cli_model_selection(
+                args.model.as_deref(),
+                args.engine.as_deref(),
+                &settings,
+            )?;
+            let t = transcribe_audio_file_for_cli(
+                app.clone(),
+                output_path.to_string_lossy().to_string(),
+                model.clone(),
+                engine.clone(),
+                None,
+                None,
+                None,
+            )
+            .await?;
+            Ok(
+                json!({ "text": t.text, "words": t.words, "metadata": t.metadata, "model": model, "engine": engine, "stop_reason": stop_message }),
+            )
+        }
+    };
+    let transcribed = transcription.await;
+    if cancel_requested.load(Ordering::SeqCst) {
+        recording_guard.delete_on_drop = true;
+        return Err(RECORDING_CANCELLED.into());
+    }
+    let payload = transcribed?;
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&payload)?);
@@ -653,6 +1066,10 @@ async fn run_stream_bench(
     } else {
         ParakeetStreamConfig::streaming()
     };
+
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        return Err("Parakeet CLI streaming is unavailable on Windows.".into());
+    }
 
     let parakeet_manager = app.state::<ParakeetManager>();
     parakeet_manager
@@ -753,36 +1170,22 @@ async fn run_stream_bench(
     Ok(())
 }
 
-struct RemoteNormalizedAudio {
-    path: PathBuf,
-}
-
-impl RemoteNormalizedAudio {
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for RemoteNormalizedAudio {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                log::warn!(
-                    "Failed to remove CLI normalized temp file {:?}: {}",
-                    self.path,
-                    error
-                );
-            }
-        }
-    }
-}
-
 struct TempRecording {
     path: PathBuf,
-    /// Only remove the captured WAV after a successful transcription. On the
-    /// error path the recording is preserved so a long capture is not lost to a
-    /// transient model/network failure and can be retried.
+    /// Delete unfinished captures and successful transcriptions. A finalized
+    /// recording survives transcription errors for an advertised, bounded retry.
     delete_on_drop: bool,
+}
+
+impl TempRecording {
+    fn capture_finished(&mut self) -> Result<(), &'static str> {
+        // Another process's explicit reset may unlink an open capture on Unix.
+        if !self.path.is_file() {
+            return Err("Recording was removed before transcription");
+        }
+        self.delete_on_drop = false;
+        Ok(())
+    }
 }
 
 impl Drop for TempRecording {
@@ -790,45 +1193,18 @@ impl Drop for TempRecording {
         if self.delete_on_drop {
             if let Err(error) = std::fs::remove_file(&self.path) {
                 if error.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!(
-                        "Failed to remove CLI temp recording {:?}: {}",
-                        self.path,
-                        error
-                    );
+                    log::warn!("Failed to remove CLI temporary recording");
                 }
             }
         } else if std::fs::metadata(&self.path).is_ok() {
             // Error path: keep the capture so the user can retry transcription
             // instead of losing a long recording to a transient failure.
             eprintln!(
-                "Recording preserved for retry (CLI exited with an error): {}",
+                "Recording preserved for retry for up to 24 hours (or until app reset): {}",
                 self.path.display()
             );
         }
     }
-}
-
-async fn normalize_audio_for_remote(
-    app: &tauri::AppHandle,
-    file: &Path,
-) -> Result<RemoteNormalizedAudio, Box<dyn Error>> {
-    let recordings_dir = app.path().app_data_dir()?.join("recordings");
-    std::fs::create_dir_all(&recordings_dir)?;
-
-    // Millisecond timestamps alone collide for simultaneous CLI invocations;
-    // add a uuid suffix (matches the recordings naming convention in
-    // commands/audio.rs) for guaranteed-unique temp paths.
-    let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S%3f");
-    let uuid_part = uuid::Uuid::new_v4().to_string()[..8].to_string();
-    let output_path = recordings_dir.join(format!(
-        "cli-remote-normalized-{}_{}.wav",
-        timestamp, uuid_part
-    ));
-    crate::audio::decode::normalize_to_wav_async(file.to_path_buf(), output_path.to_path_buf())
-        .await
-        .map_err(std::io::Error::other)?;
-
-    Ok(RemoteNormalizedAudio { path: output_path })
 }
 
 async fn transcribe_via_remote(
@@ -839,12 +1215,20 @@ async fn transcribe_via_remote(
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     let settings = get_settings(app.clone()).await?;
     let (host, port) = parse_server(server)?;
-    let normalized_file = normalize_audio_for_remote(app, file).await?;
+    let normalized_file = crate::recording::file_jobs::normalize(file.to_path_buf())
+        .await
+        .map_err(std::io::Error::other)?;
     let audio_data = std::fs::read(normalized_file.path())?;
+    let transcription_task = if crate::writing::job_pipeline_config(app, None)?.personal_dictation()
+    {
+        crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
+    } else {
+        settings.transcription_task.clone()
+    };
     let request = TranscriptionRequest::new(audio_data, TranscriptionSource::Upload)
         .with_language_and_task(
             Some(settings.speech_language.clone()),
-            Some(settings.transcription_task.clone()),
+            Some(transcription_task.clone()),
         );
     let timeout_ms = client::timeout_ms_for_wav_file(
         normalized_file.path().to_string_lossy().as_ref(),
@@ -858,8 +1242,7 @@ async fn transcribe_via_remote(
         "remote",
         response.model.clone(),
         Some(settings.speech_language.clone()),
-        settings.transcription_task
-            == crate::commands::settings::TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH,
+        transcription_task == crate::commands::settings::TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH,
     );
     let transcription = TranscriptionResult::new(&job, response.text)
         .with_transcript_language(response.transcript_language)
@@ -939,6 +1322,383 @@ fn format_availability(snap: &crate::RecognitionAvailabilitySnapshot) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_stops_on_the_first_terminal_silence_event() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        for event in [
+            SilenceDetectorEvent::Clear,
+            SilenceDetectorEvent::LongSilenceWarn,
+            SilenceDetectorEvent::TimeoutWithSpeech,
+        ] {
+            tx.send(event).unwrap();
+        }
+        assert_eq!(wait_for_capture_end(&rx, || false), CaptureEnd::Silence);
+
+        tx.send(SilenceDetectorEvent::TimeoutNoSpeech).unwrap();
+        assert_eq!(wait_for_capture_end(&rx, || false), CaptureEnd::NoSpeech);
+
+        // The capture ended (Ctrl+C, device error) while a sender is still alive.
+        tx.send(SilenceDetectorEvent::DeadMicWarn).unwrap();
+        assert_eq!(wait_for_capture_end(&rx, || true), CaptureEnd::Ended);
+
+        drop(tx);
+        assert_eq!(wait_for_capture_end(&rx, || false), CaptureEnd::Ended);
+    }
+
+    #[test]
+    fn cli_reports_executed_soniox_model_not_the_legacy_argument() {
+        let settings = crate::commands::settings::Settings {
+            current_model_engine: String::new(),
+            ..Default::default()
+        };
+        for engine in ["soniox", "SoNiOx"] {
+            for requested in ["stt-async-v5", "stt-async-v6", "soniox", " stt-async-v5 "] {
+                let (model, selected_engine) =
+                    resolve_cli_model_selection(Some(requested), Some(engine), &settings).unwrap();
+                assert_eq!(model, "stt-async-v6");
+                assert_eq!(selected_engine.as_deref(), Some(engine));
+            }
+        }
+        assert_eq!(
+            resolve_cli_model_selection(Some("soniox"), None, &settings).unwrap(),
+            ("stt-async-v6".to_string(), Some("soniox".to_string()))
+        );
+        for (model, engine) in [
+            ("base.en", Some("whisper")),
+            ("nova-2", Some("deepgram")),
+            ("openai", None),
+        ] {
+            assert_eq!(
+                resolve_cli_model_selection(Some(model), engine, &settings)
+                    .unwrap()
+                    .0,
+                model
+            );
+        }
+    }
+
+    #[test]
+    fn a_cloud_model_id_selects_its_provider_without_an_engine_flag() {
+        let settings = crate::commands::settings::Settings {
+            current_model: "deepgram".to_string(),
+            current_model_engine: "deepgram".to_string(),
+            ..Default::default()
+        };
+        for (model, engine) in [
+            ("nova-2", "deepgram"),
+            ("nova-3", "deepgram"),
+            ("stt-async-v6", "soniox"),
+            ("whisper-large-v3", "groq"),
+        ] {
+            assert_eq!(
+                resolve_cli_model_selection(Some(model), None, &settings).unwrap(),
+                (model.to_string(), Some(engine.to_string()))
+            );
+        }
+        assert_eq!(
+            resolve_cli_model_selection(Some("large-v3"), None, &settings).unwrap(),
+            ("large-v3".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn a_model_flag_does_not_inherit_the_selected_models_engine() {
+        let settings = crate::commands::settings::Settings {
+            current_model: "parakeet-tdt-0.6b-v3".to_string(),
+            current_model_engine: "parakeet".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_cli_model_selection(Some("base.en"), None, &settings).unwrap(),
+            ("base.en".to_string(), None)
+        );
+        assert_eq!(
+            resolve_cli_model_selection(None, None, &settings).unwrap(),
+            (
+                "parakeet-tdt-0.6b-v3".to_string(),
+                Some("parakeet".to_string())
+            )
+        );
+        assert_eq!(
+            resolve_cli_model_selection(Some("base.en"), Some("whisper"), &settings).unwrap(),
+            ("base.en".to_string(), Some("whisper".to_string()))
+        );
+    }
+
+    fn license(status: crate::license::LicenseState) -> crate::license::LicenseStatus {
+        crate::license::LicenseStatus {
+            status,
+            trial_days_left: None,
+            license_type: None,
+            expires_at: Some((chrono::Utc::now() + chrono::Duration::days(3)).to_rfc3339()),
+            verification_state: None,
+            verification_expires_at: None,
+        }
+    }
+
+    #[test]
+    fn cli_refuses_without_an_active_license_or_trial() {
+        use crate::license::LicenseState;
+        for status in [LicenseState::Expired, LicenseState::None] {
+            let refusal = cli_license_decision(&Ok(license(status))).unwrap_err();
+            assert!(refusal.starts_with("No active license or trial."));
+            assert!(refusal.contains("Settings → License"));
+        }
+        for status in [LicenseState::Trial, LicenseState::Licensed] {
+            assert_eq!(cli_license_decision(&Ok(license(status))), Ok(()));
+        }
+    }
+
+    #[test]
+    fn cli_reports_a_failed_license_check_as_a_failure_not_an_ended_trial() {
+        let refusal = cli_license_decision(&Err("request timed out".to_string())).unwrap_err();
+        assert!(refusal.starts_with("Could not check your Voicetypr license"));
+        assert!(!refusal.to_lowercase().contains("trial"));
+        assert!(!refusal.to_lowercase().contains("expired"));
+    }
+
+    #[test]
+    fn cli_asks_for_online_verification_when_the_offline_window_has_ended() {
+        let mut status = license(crate::license::LicenseState::Licensed);
+        status.verification_expires_at = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+        let refusal = cli_license_decision(&Ok(status)).unwrap_err();
+        assert!(refusal.starts_with("Voicetypr needs to verify your license online."));
+    }
+
+    #[test]
+    fn every_transcribing_command_needs_this_devices_license_even_with_a_server() {
+        use crate::license::LicenseState;
+        for args in [
+            &[
+                "voicetypr",
+                "transcribe",
+                "--file",
+                "a.wav",
+                "--server",
+                "studio.local:47842",
+            ][..],
+            &["voicetypr", "transcribe", "--file", "a.wav"],
+            &[
+                "voicetypr",
+                "record",
+                "--until-silence",
+                "--server",
+                "studio.local:47842",
+            ],
+            &["voicetypr", "record", "--until-silence"],
+            &["voicetypr", "stream-bench", "--file", "a.wav"],
+        ] {
+            let command = Cli::try_parse_from(args).unwrap().command.unwrap();
+            for status in [LicenseState::Expired, LicenseState::None] {
+                let refusal = cli_transcription_gate(&command, &Ok(license(status))).unwrap_err();
+                assert!(
+                    refusal.starts_with("No active license or trial."),
+                    "{args:?}"
+                );
+            }
+            let failed = cli_transcription_gate(&command, &Err("timed out".into())).unwrap_err();
+            assert!(failed.starts_with("Could not check your Voicetypr license"));
+            for status in [LicenseState::Trial, LicenseState::Licensed] {
+                assert_eq!(
+                    cli_transcription_gate(&command, &Ok(license(status))),
+                    Ok(()),
+                    "{args:?}"
+                );
+            }
+        }
+        for args in [&["voicetypr", "status"][..], &["voicetypr", "models"]] {
+            let command = Cli::try_parse_from(args).unwrap().command.unwrap();
+            assert_eq!(
+                cli_transcription_gate(&command, &Ok(license(LicenseState::Expired))),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn uninstaller_path_cleanup_is_a_hidden_cli_route() {
+        let cli = Cli::try_parse_from(["voicetypr", "remove-cli-path"]).unwrap();
+        assert!(matches!(cli.command, Some(CliCommand::RemoveCliPath)));
+        let cli = Cli::try_parse_from(["voicetypr", "restore-cli-path"]).unwrap();
+        assert!(matches!(cli.command, Some(CliCommand::RestoreCliPath)));
+    }
+
+    async fn assert_cli_model_resolution(command: &str) {
+        use crate::transcription::engines::{resolve_engine_for_model, ActiveEngineSelection};
+
+        // A memory-only runtime and absolute temporary store identifier keep
+        // this on the real resolver without GUI, audio, network or user data.
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().identifier = dir.path().to_str().unwrap().to_string();
+        let models_dir = dir.path().join("models");
+        std::fs::create_dir(&models_dir).unwrap();
+        let mut whisper = WhisperManager::new(models_dir.clone());
+        let size = whisper.get_models_status()["base.en"].size;
+        std::fs::File::create(models_dir.join("base.en.bin"))
+            .unwrap()
+            .set_len(size)
+            .unwrap(); // Sparse catalog-size fixture; never loaded or decoded.
+        whisper.refresh_downloaded_status();
+        crate::initialize_tls();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .manage(AsyncMutex::new(
+                crate::remote::settings::RemoteSettings::default(),
+            ))
+            .manage(AsyncRwLock::new(whisper))
+            .manage(ParakeetManager::new(dir.path().join("parakeet")))
+            .build(context)
+            .unwrap();
+        assert_eq!(
+            tauri_plugin_store::resolve_store_path(app.handle(), "secure.dat").unwrap(),
+            dir.path().join("secure.dat")
+        );
+        crate::secure_store::initialize_encryption_key().unwrap();
+        crate::secure_store::secure_set(
+            app.handle(),
+            crate::cloud_stt::CloudProvider::Soniox.key_name(),
+            "unit-test-placeholder-not-a-credential",
+        )
+        .unwrap();
+
+        let settings = crate::commands::settings::Settings {
+            current_model: "stt-async-v5".to_string(),
+            current_model_engine: String::new(),
+            ..Default::default()
+        };
+        for (flags, expected_engine, expected_model) in [
+            (vec!["--model", "soniox"], "soniox", "stt-async-v6"),
+            (
+                vec!["--model", "stt-async-v5", "--engine", "soniox"],
+                "soniox",
+                "stt-async-v6",
+            ),
+            (vec!["--engine", "soniox"], "soniox", "stt-async-v6"),
+            (vec!["--model", "base.en"], "whisper", "base.en"),
+        ] {
+            let mut argv = vec!["voicetypr", command];
+            if command == "record" {
+                argv.push("--until-silence");
+            } else {
+                argv.extend(["--file", "sample.wav"]);
+            }
+            argv.extend(flags);
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let (model, engine) = match cli.command.unwrap() {
+                CliCommand::Transcribe(args) => resolve_cli_model_selection(
+                    args.model.as_deref(),
+                    args.engine.as_deref(),
+                    &settings,
+                )
+                .unwrap(),
+                CliCommand::Record(args) => resolve_cli_model_selection(
+                    args.model.as_deref(),
+                    args.engine.as_deref(),
+                    &settings,
+                )
+                .unwrap(),
+                _ => unreachable!(),
+            };
+            let active = resolve_engine_for_model(app.handle(), &model, engine.as_deref())
+                .await
+                .unwrap();
+            assert_eq!(active.engine_name(), expected_engine);
+            assert_eq!(active.model_name(), expected_model);
+            assert_eq!(
+                model, expected_model,
+                "CLI JSON must report the executed model"
+            );
+            match active {
+                ActiveEngineSelection::Cloud { provider, .. } => {
+                    assert_eq!(provider, crate::cloud_stt::CloudProvider::Soniox);
+                    assert_eq!(engine.as_deref(), Some("soniox"));
+                }
+                ActiveEngineSelection::Whisper { ref model_path, .. } => {
+                    assert_eq!(model_path, &models_dir.join("base.en.bin"));
+                    assert!(engine.is_none());
+                }
+                _ => panic!("Unexpected engine selection"),
+            }
+            let job = TranscriptionJob::from_legacy_settings(
+                ContractSource::AudioFile,
+                active.engine_name(),
+                active.model_name(),
+                None,
+                false,
+            );
+            assert_eq!(serde_json::to_value(job).unwrap()["model"], expected_model);
+        }
+    }
+
+    #[tokio::test]
+    async fn transcribe_model_selection_reaches_real_engine_resolver() {
+        assert_cli_model_resolution("transcribe").await;
+    }
+
+    #[tokio::test]
+    async fn record_model_selection_reaches_real_engine_resolver() {
+        assert_cli_model_resolution("record").await;
+    }
+    #[test]
+    fn reset_removed_capture_fails_cleanly_without_advertising_a_missing_retry() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("removed.wav");
+        std::fs::write(&path, b"capture").unwrap();
+        let mut recording = TempRecording {
+            path: path.clone(),
+            delete_on_drop: true,
+        };
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            recording.capture_finished(),
+            Err("Recording was removed before transcription")
+        );
+        assert!(recording.delete_on_drop);
+        drop(recording);
+    }
+
+    #[test]
+    fn retry_refresh_precedes_cli_app_setup_and_startup_sweep() {
+        let source = include_str!("cli.rs");
+        let entry = source.split("let measurement =").nth(1).unwrap();
+        assert!(
+            entry.find("file_jobs::refresh_retry(&args.file)").unwrap()
+                < entry.find("build_cli_app(context).await").unwrap()
+        );
+    }
+
+    #[test]
+    fn finalized_retry_recording_survives_error_but_success_and_capture_error_delete() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = crate::recording::file_jobs::cli_directory(data.path()).unwrap();
+        let path = dir.join("cli-recording-20261031123000123_abcdef12.wav");
+        std::fs::write(&path, b"finalized capture").unwrap();
+        drop(TempRecording {
+            path: path.clone(),
+            delete_on_drop: false,
+        });
+        assert!(
+            path.exists(),
+            "transcription errors must retain the advertised retry"
+        );
+        drop(TempRecording {
+            path: path.clone(),
+            delete_on_drop: true,
+        });
+        assert!(!path.exists());
+        std::fs::write(&path, b"unfinished capture").unwrap();
+        drop(TempRecording {
+            path: path.clone(),
+            delete_on_drop: true,
+        });
+        assert!(
+            !path.exists(),
+            "capture errors must not retain unusable files"
+        );
+    }
+
     #[test]
     fn measurement_commands_parse_without_exposing_text_in_debug() {
         let cli = Cli::try_parse_from([
@@ -994,6 +1754,18 @@ mod tests {
         let parsed = parse_server("localhost:47842").unwrap();
         assert_eq!(parsed.0, "localhost");
         assert_eq!(parsed.1, 47842);
+    }
+
+    #[test]
+    fn transcribe_audio_context_defaults_to_none_and_accepts_override() {
+        for (extra, expected) in [(vec![], None), (vec!["--audio-ctx", "512"], Some(512))] {
+            let mut argv = vec!["voicetypr", "transcribe", "--file", "sample.wav"];
+            argv.extend(extra);
+            let cli = Cli::try_parse_from(argv).unwrap();
+            assert!(
+                matches!(cli.command, Some(CliCommand::Transcribe(args)) if args.audio_ctx == expected)
+            );
+        }
     }
 
     #[test]
