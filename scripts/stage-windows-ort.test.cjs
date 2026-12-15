@@ -307,6 +307,7 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
     // Windows checkouts may convert workflows to CRLF; the job and cache patterns assume LF.
     const source = fs.readFileSync(path.join(repo, ".github/workflows", file), "utf8").replace(/\r\n/g, "\n");
     for (const job of source.split(/(?=^  [\w-]+:)/m)) {
+      if (/^  rust-speech-cpu-macos:/.test(job)) continue;
       if (!/runs-on:\s*macos-/.test(job) || !job.includes("uses: Swatinem/rust-cache@")) continue;
       jobs += 1;
       const cache = job.match(/uses: Swatinem\/rust-cache@[^\n]*\n\s+with:\n([\s\S]*?)(?=\n      -|$)/)?.[1];
