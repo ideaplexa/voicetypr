@@ -84,7 +84,7 @@ export function CloudModelCard({
         >
           <SelectTrigger
             size="sm"
-            className="w-40"
+            className="w-[215px]"
             aria-label={`${providerName} transcription model`}
           >
             <SelectValue />

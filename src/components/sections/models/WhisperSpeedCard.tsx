@@ -2,6 +2,7 @@ import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
+import { isMacOS } from "@/lib/platform";
 import { toast } from "sonner";
 
 const log = createLogger("models");
@@ -9,6 +10,7 @@ const log = createLogger("models");
 /** Whisper-only speed card. Language and real-time words live under the selected model. */
 export function WhisperSpeedCard() {
   const { settings, updateSettings } = useSettings();
+  if (!isMacOS) return null;
   return (
     <SettingsCard title="Whisper performance">
       <SettingRow
