@@ -126,6 +126,9 @@ impl StreamOutcome {
                         session_id: self.session_id,
                         revision: self.next_revision(),
                         text: text.clone(),
+                        model: None,
+                        transcript_language: None,
+                        duration_ms: None,
                     },
                     &mut emit,
                 );

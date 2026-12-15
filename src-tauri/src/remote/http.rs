@@ -74,6 +74,17 @@ pub trait ServerContext: Send + Sync {
     fn tls_fingerprint(&self) -> Option<String> {
         None
     }
+    fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+        Default::default()
+    }
+    fn preview_window(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_with_context(wav, language, Some("transcribe"), context)
+    }
     fn get_model_name(&self) -> String;
     fn get_server_name(&self) -> String;
     fn get_password(&self) -> Option<String>;
@@ -147,7 +158,7 @@ pub fn create_routes<T: ServerContext + 'static>(
     ctx: Arc<T>,
     transcription_guard: Arc<Semaphore>,
     client_activity: ClientActivityMap,
-) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
+) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
     create_routes_with_limits(
         ctx,
         transcription_guard,
@@ -168,7 +179,9 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
     transcribe_timeout: Duration,
     audio_disk_guard: u64,
     uploads: UploadLimits,
-) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
+) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
+    let stream_route =
+        super::stream::route(ctx.clone(), transcription_guard.clone(), uploads.clone());
     let status_route = status_endpoint(ctx.clone());
     let transcribe_route = transcribe_endpoint(
         ctx.clone(),
@@ -180,7 +193,12 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
     );
     let control_models_route = control_models_endpoint(ctx);
 
-    status_route.or(transcribe_route).or(control_models_route)
+    status_route
+        .or(transcribe_route)
+        .or(control_models_route)
+        .or(stream_route)
+        .map(Reply::into_response)
+        .boxed()
 }
 
 /// GET /api/v1/status - Returns server status and model info
@@ -305,7 +323,7 @@ fn transcribe_endpoint<T: ServerContext + 'static>(
 }
 
 /// Waits for a pending check like the hotkey does; anything but ready refuses.
-async fn handle_transcribe_license_preflight<T: ServerContext + 'static>(
+pub(super) async fn handle_transcribe_license_preflight<T: ServerContext + 'static>(
     ctx: Arc<T>,
 ) -> Result<Box<dyn Reply>, Rejection> {
     let (license_cache, observe) = (ctx.license_cache(), ctx.trial_clock_observer());
@@ -334,7 +352,7 @@ fn host_license_refused(code: &'static str) -> warp::reply::WithStatus<warp::rep
 /// with not_found so the request falls through to the main route. A server without a password
 /// leaves transcription open and always falls through. Mirrors the handler's own auth check,
 /// which stays as defense-in-depth.
-async fn handle_transcribe_auth_preflight<T: ServerContext + 'static>(
+pub(super) async fn handle_transcribe_auth_preflight<T: ServerContext + 'static>(
     auth_key: Option<String>,
     ctx: Arc<T>,
 ) -> Result<Box<dyn Reply>, Rejection> {
@@ -605,6 +623,9 @@ async fn handle_status<T: ServerContext + 'static>(
     let machine_id =
         crate::remote::discovery::sharing_machine_id().unwrap_or_else(|_| "unknown".to_string());
     let (engine, model) = ctx.model_status_snapshot();
+    let mut capabilities = remote_capabilities_for_engine(&engine);
+    capabilities.supports_streaming =
+        super::stream::supported(&engine, &model, ctx.tls_fingerprint().is_some());
     let response = StatusResponse {
         status: "ok".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -614,7 +635,7 @@ async fn handle_status<T: ServerContext + 'static>(
         protocol_version: REMOTE_PROTOCOL_VERSION,
         tls_fingerprint: ctx.tls_fingerprint(),
         engine: Some(engine.clone()),
-        capabilities: Some(remote_capabilities_for_engine(&engine)),
+        capabilities: Some(capabilities),
     };
 
     info!(

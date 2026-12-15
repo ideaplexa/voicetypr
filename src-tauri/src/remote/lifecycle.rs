@@ -32,6 +32,7 @@ pub struct BindingResult {
 
 /// Handle to a running server, used to stop it
 pub struct ServerHandle {
+    stream_shutdown: tokio_util::sync::CancellationToken,
     tls_fingerprint: String,
     /// Channels to signal server shutdown (one per bound IP)
     shutdown_txs: Vec<oneshot::Sender<()>>,
@@ -81,6 +82,7 @@ fn set_remote_whisper_cache_handle(
 impl ServerHandle {
     /// Stop the server gracefully
     pub async fn stop(&mut self) {
+        self.stream_shutdown.cancel();
         if let Some(handle) = self.discovery_handle.take() {
             handle.stop().await;
         }
@@ -122,6 +124,7 @@ impl ServerHandle {
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
+        self.stream_shutdown.cancel();
         if let Some(handle) = self.discovery_handle.take() {
             drop(handle);
         }
@@ -249,6 +252,7 @@ impl RemoteServerManager {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let whisper_cache = context.whisper_cache_handle();
         context.tls_fingerprint = Some(fingerprint.clone());
+        let stream_shutdown = context.stream_shutdown.clone();
         let ctx = Arc::new(context);
         log::info!(
             "⏱️ [SERVER TIMING] Context created (+{}ms)",
@@ -427,6 +431,7 @@ impl RemoteServerManager {
         };
 
         self.handle = Some(ServerHandle {
+            stream_shutdown,
             tls_fingerprint: fingerprint,
             shutdown_txs,
             task_handles,
@@ -760,6 +765,7 @@ mod tests {
         let shared = SharedServerState::new("first".into(), PathBuf::new(), "whisper".into());
         manager.shared_state = Some(shared.clone());
         manager.handle = Some(ServerHandle {
+            stream_shutdown: Default::default(),
             tls_fingerprint: String::new(),
             port: 1,
             shutdown_txs: vec![],

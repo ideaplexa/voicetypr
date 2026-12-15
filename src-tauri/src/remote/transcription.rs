@@ -107,6 +107,7 @@ impl SharedServerState {
 /// Uses std::sync::Mutex for the cache because transcription is inherently
 /// blocking/CPU-bound and we want to serialize requests (as per design).
 pub struct RealTranscriptionContext {
+    pub(super) stream_shutdown: tokio_util::sync::CancellationToken,
     pub(super) tls_fingerprint: Option<String>,
     /// Server name (static)
     server_name: String,
@@ -153,6 +154,7 @@ impl RealTranscriptionContext {
             server_name,
             password,
             shared_state,
+            stream_shutdown: Default::default(),
             tls_fingerprint: None,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
             license_cache: license_cache_for(app_handle.as_ref()),
@@ -170,6 +172,7 @@ impl RealTranscriptionContext {
             server_name: config.server_name,
             password: config.password,
             shared_state,
+            stream_shutdown: Default::default(),
             tls_fingerprint: None,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
             app_handle: None,
@@ -282,13 +285,36 @@ impl ServerContext for RealTranscriptionContext {
         (snap.engine, snap.model_name)
     }
 
+    fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+        self.stream_shutdown.clone()
+    }
+    fn preview_window(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_inner(
+            wav,
+            language,
+            Some("transcribe"),
+            context,
+            EngineUse::UploadWindow,
+        )
+    }
     fn transcribe(
         &self,
         audio_data: &[u8],
         spoken_language: Option<&str>,
         transcription_task: Option<&str>,
     ) -> Result<TranscriptionResult, String> {
-        self.transcribe_inner(audio_data, spoken_language, transcription_task, None)
+        self.transcribe_inner(
+            audio_data,
+            spoken_language,
+            transcription_task,
+            None,
+            EngineUse::Dictation,
+        )
     }
 
     fn transcribe_with_context(
@@ -298,7 +324,13 @@ impl ServerContext for RealTranscriptionContext {
         transcription_task: Option<&str>,
         context: Option<&str>,
     ) -> Result<TranscriptionResult, String> {
-        self.transcribe_inner(audio_data, spoken_language, transcription_task, context)
+        self.transcribe_inner(
+            audio_data,
+            spoken_language,
+            transcription_task,
+            context,
+            EngineUse::Dictation,
+        )
     }
 
     fn get_model_control_snapshot(&self) -> Result<RemoteModelControlSnapshot, String> {
@@ -326,6 +358,7 @@ impl RealTranscriptionContext {
         spoken_language: Option<&str>,
         transcription_task: Option<&str>,
         context: Option<&str>,
+        turn: EngineUse,
     ) -> Result<TranscriptionResult, String> {
         let start = Instant::now();
 
@@ -428,7 +461,7 @@ impl RealTranscriptionContext {
                 upload_windows::join(&job, parts)
             }
             Ok(None) => {
-                let _turn = ENGINE.acquire_blocking(EngineUse::Dictation);
+                let _turn = ENGINE.acquire_blocking(turn);
                 decode(decode_path, context)?
             }
             Err(_) => {

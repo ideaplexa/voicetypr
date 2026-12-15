@@ -10,6 +10,8 @@ pub mod lifecycle;
 pub mod model_control;
 pub mod server;
 pub mod settings;
+mod stream;
+pub(crate) mod stream_client;
 pub mod transcription;
 mod upload;
 

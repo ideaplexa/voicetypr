@@ -20,6 +20,7 @@ pub(crate) fn stop_before_delivery<R: RecordingRuntime>(
     }
     let state = app.state::<crate::AppState>();
     audio::discard_cloud_final(generation);
+    crate::remote::stream_client::discard(generation);
     let path = state.current_recording_path.take(generation);
     let cancelled = || audio::delivery_aborted(state.is_take_cancelled(generation), generation);
     if cancelled() {
