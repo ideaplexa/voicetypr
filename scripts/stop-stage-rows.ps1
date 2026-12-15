@@ -66,6 +66,7 @@ param([string]$Dir)
 Add-Type -AssemblyName System.Windows.Forms
 $boxes = @{}
 $handles = @{}
+$counts = @{ T_changes = 0; T_last_len = 0; T_lost_focus = 0 }
 function Win($name, $x, $y) {
   $f = New-Object Windows.Forms.Form
   $f.Text = "MOI1661-$name"; $f.Width = 420; $f.Height = 110
@@ -74,6 +75,13 @@ function Win($name, $x, $y) {
   $t.Width = 360; $t.Top = 20; $t.Left = 20; $t.MaxLength = 0
   $t.Add_GotFocus({ $this.SelectionStart = $this.TextLength })
   $t.Add_MouseUp({ $this.SelectionStart = $this.TextLength })
+  if ($name -eq 'T') {
+    $t.Add_TextChanged({
+      if ($this.TextLength -gt $counts['T_last_len']) { $counts['T_changes']++ }
+      $counts['T_last_len'] = $this.TextLength
+    })
+    $t.Add_LostFocus({ $counts['T_lost_focus']++ })
+  }
   $f.Controls.Add($t); $f.Show()
   $boxes[$name] = $t
   $handles[$name] = @{ form = $f.Handle.ToInt64(); edit = $t.Handle.ToInt64() }
@@ -86,8 +94,13 @@ while ($true) {
   Start-Sleep -Milliseconds 15
   if (Test-Path "$Dir\dump") {
     Remove-Item "$Dir\dump"
-    # Lengths only: the transcript never leaves the field.
-    @{ T = $boxes['T'].TextLength; D = $boxes['D'].TextLength } | ConvertTo-Json | Set-Content "$Dir\state.json"
+    # Lengths and event counts only: the transcript never leaves the field.
+    @{
+      T = $boxes['T'].TextLength
+      D = $boxes['D'].TextLength
+      T_changes = $counts['T_changes']
+      T_lost_focus = $counts['T_lost_focus']
+    } | ConvertTo-Json | Set-Content "$Dir\state.json"
   }
   if (Test-Path "$Dir\quit") { break }
 }
@@ -178,7 +191,7 @@ try {
     $timedOut = $false
     while (-not $p.HasExited) {
       if ($watch.ElapsedMilliseconds -gt $rowLimitMs) { try { $p.Kill() } catch {}; $timedOut = $true; break }
-      Start-Sleep -Milliseconds 500
+      Start-Sleep -Milliseconds 100
       if ($p.HasExited -or (Focused-On 'T')) { continue }
       if (-not $refocused -and $watch.ElapsedMilliseconds -lt 5000) {
         Click 'T'; $refocused = $true
@@ -192,6 +205,7 @@ try {
     # A killed probe never sends its F24 key-up: send it here (VK_F24, KEYEVENTF_KEYUP).
     if ($timedOut -or $focusLeft) { [Native]::keybd_event(0x87, 0, 0x2, [UIntPtr]::Zero) }
     $p.WaitForExit()
+    if (-not (Focused-On 'T')) { $focusLeft = $true }
     $after = Field-Lengths
     $clip = Get-Clipboard -Raw
     if ($clip) { $clip = $clip.TrimEnd("`r`n") }
@@ -205,6 +219,10 @@ try {
     $heard = @($takeLines | Where-Object { $null -ne $_.hotkey_to_handler_ms }).Count
     $cliDecoded = @($distinct | Where-Object { $e = $_; @($cliLines | Where-Object { $_.engine -eq $e -and $null -ne $_.decode_ms }).Count -eq 1 }).Count
     $added = $after.T - $before.T
+    $deliveries = $after.T_changes - $before.T_changes
+    $lostFocusCount = $after.T_lost_focus - $before.T_lost_focus
+    $allowedLostFocus = if ($refocused) { 1 } else { 0 }
+    if ($lostFocusCount -gt $allowedLostFocus) { $focusLeft = $true }
     $decoyClean = $after.D -eq $before.D
     $clipBack = $clip -eq $sentinel
     $why = @()
@@ -212,6 +230,7 @@ try {
     elseif ($p.ExitCode -ne 0) { $why += "exit $($p.ExitCode)" }
     if ($takeLines.Count -ne $expected) { $why += "$($takeLines.Count) of $expected takes" }
     if ($pasted -ne $expected) { $why += "$pasted of $expected takes pasted" }
+    if ($deliveries -lt $expected) { $why += "$deliveries of $expected field deliveries landed" }
     if ($decoded -ne $expected) { $why += "$decoded of $expected takes decoded" }
     if ($heard -ne $expected) { $why += "$heard of $expected releases heard by the hook" }
     if ($cliDecoded -ne $distinct.Count) { $why += "$cliDecoded of $($distinct.Count) CLI decodes" }
