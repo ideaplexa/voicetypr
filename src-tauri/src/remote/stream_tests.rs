@@ -298,9 +298,15 @@ async fn gated_or_disconnected_keeps_batch_authority() {
     assert!(!eligible(&saved));
     saved.capabilities = Some(serde_json::from_str(r#"{"supports_streaming":false}"#).unwrap());
     assert!(!eligible(&saved));
-    let fallback = final_or_batch(u64::MAX, &f.peer, &job, batch(&f.peer))
-        .await
-        .unwrap();
+    let fallback = final_or_batch(
+        u64::MAX,
+        &f.peer,
+        &job,
+        Duration::from_secs(5),
+        batch(&f.peer),
+    )
+    .await
+    .unwrap();
     assert_eq!(fallback.text, "authoritative");
     saved.capabilities.as_mut().unwrap().supports_streaming = true;
     assert!(eligible(&saved));
@@ -335,9 +341,15 @@ async fn gated_or_disconnected_keeps_batch_authority() {
             result,
         },
     );
-    let fallback = final_or_batch(u64::MAX, &f.peer, &job, batch(&f.peer))
-        .await
-        .unwrap();
+    let fallback = final_or_batch(
+        u64::MAX,
+        &f.peer,
+        &job,
+        Duration::from_secs(5),
+        batch(&f.peer),
+    )
+    .await
+    .unwrap();
     assert_eq!(fallback.text, "authoritative");
 }
 
@@ -373,4 +385,306 @@ async fn cancel_while_waiting_for_final_turn_releases_budget() {
     assert!(matches!(event(&mut ws).await, Event::Cancelled { .. }));
     assert!(next(&mut ws).await.is_close());
     assert_eq!(budget.available_permits(), initial);
+}
+
+#[tokio::test]
+async fn disconnected_preview_does_not_stack_and_signals_cancel() {
+    struct BlockingPreviewHost {
+        pin: String,
+        guard: Arc<Semaphore>,
+        cache: Arc<RwLock<crate::commands::license::RuntimeLicenseCache>>,
+        shutdown: tokio_util::sync::CancellationToken,
+        started: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+        release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+        saw_cancelled: std::sync::atomic::AtomicBool,
+    }
+    impl ServerContext for BlockingPreviewHost {
+        fn tls_fingerprint(&self) -> Option<String> {
+            Some(self.pin.clone())
+        }
+        fn get_password(&self) -> Option<String> {
+            Some("fixture".into())
+        }
+        fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+            self.shutdown.clone()
+        }
+        fn get_model_name(&self) -> String {
+            "tiny".into()
+        }
+        fn get_server_name(&self) -> String {
+            "fixture".into()
+        }
+        fn license_cache(&self) -> Arc<RwLock<crate::commands::license::RuntimeLicenseCache>> {
+            self.cache.clone()
+        }
+        fn preview_window_cancellable(
+            &self,
+            _wav: &[u8],
+            _: Option<&str>,
+            _: Option<&str>,
+            cancelled: &std::sync::atomic::AtomicBool,
+        ) -> Result<TranscriptionResult, String> {
+            let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(active, Ordering::SeqCst);
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            if cancelled.load(Ordering::Relaxed) {
+                self.saw_cancelled.store(true, Ordering::SeqCst);
+            }
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(result("preview"))
+        }
+        fn transcribe(
+            &self,
+            _wav: &[u8],
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<TranscriptionResult, String> {
+            Ok(result("authoritative"))
+        }
+    }
+
+    let (acceptor, pin) = crate::tls::sharing::load("fixture2", None, |_| Ok(())).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer = Peer::new(
+        "127.0.0.1".into(),
+        listener.local_addr().unwrap().port(),
+        Some("fixture".into()),
+    )
+    .with_trust(Some(pin.clone()), false);
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let host = Arc::new(BlockingPreviewHost {
+        pin,
+        guard: Arc::new(Semaphore::new(1)),
+        cache: http::licensed_host_cache(),
+        shutdown: Default::default(),
+        started: std::sync::Mutex::new(Some(started_tx)),
+        release: std::sync::Mutex::new(Some(release_rx)),
+        in_flight: AtomicUsize::new(0),
+        max_in_flight: AtomicUsize::new(0),
+        saw_cancelled: std::sync::atomic::AtomicBool::new(false),
+    });
+    let routes = http::create_routes_with_limits(
+        host.clone(),
+        host.guard.clone(),
+        Default::default(),
+        Duration::from_secs(5),
+        512 * 1024,
+        UploadLimits::default(),
+    );
+    let task = tokio::spawn(warp::serve(routes).serve_incoming_with_graceful_shutdown(
+        tls_incoming(listener, acceptor),
+        std::future::pending(),
+    ));
+
+    // Client 1 starts a preview decode and cancels/disconnects while native decode is blocked.
+    let mut ws1 = connect(&peer).await.unwrap();
+    ws1.send(Message::text(serde_json::to_string(&start()).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(event(&mut ws1).await, Event::Started { .. }));
+    ws1.send(Message::binary(vec![0; 32000])).await.unwrap();
+    timeout(Duration::from_secs(4), started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    ws1.send(Message::text(r#"{"type":"cancel"}"#))
+        .await
+        .unwrap();
+    assert!(matches!(event(&mut ws1).await, Event::Cancelled { .. }));
+    assert!(next(&mut ws1).await.is_close());
+    drop(ws1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Client 2 reconnects while client 1's native preview is still blocked.
+    let mut ws2 = connect(&peer).await.unwrap();
+    ws2.send(Message::text(serde_json::to_string(&start()).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(event(&mut ws2).await, Event::Started { .. }));
+    ws2.send(Message::binary(vec![0; 32000])).await.unwrap();
+    // Wait past one 750ms preview tick: second preview must NOT stack.
+    tokio::time::sleep(Duration::from_millis(950)).await;
+    assert_eq!(host.max_in_flight.load(Ordering::SeqCst), 1);
+
+    // Release the orphaned preview; it must observe cancellation.
+    let _ = release_tx.send(());
+    for _ in 0..40 {
+        if host.in_flight.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    ws2.send(Message::text(r#"{"type":"stop"}"#)).await.unwrap();
+    let final_event = loop {
+        match event(&mut ws2).await {
+            e @ Event::Final { .. } => break e,
+            Event::Partial { .. } => continue,
+            other => panic!("unexpected event: {other:?}"),
+        }
+    };
+    assert!(matches!(final_event, Event::Final { text, .. } if text == "authoritative"));
+    assert_eq!(host.max_in_flight.load(Ordering::SeqCst), 1);
+    assert!(host.saw_cancelled.load(Ordering::SeqCst));
+    task.abort();
+    host.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn preview_separates_committed_and_tentative_across_window_boundary() {
+    struct MultiWindowHost {
+        pin: String,
+        guard: Arc<Semaphore>,
+        cache: Arc<RwLock<crate::commands::license::RuntimeLicenseCache>>,
+        shutdown: tokio_util::sync::CancellationToken,
+        calls: AtomicUsize,
+    }
+    impl ServerContext for MultiWindowHost {
+        fn tls_fingerprint(&self) -> Option<String> {
+            Some(self.pin.clone())
+        }
+        fn get_password(&self) -> Option<String> {
+            Some("fixture".into())
+        }
+        fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+            self.shutdown.clone()
+        }
+        fn get_model_name(&self) -> String {
+            "tiny".into()
+        }
+        fn get_server_name(&self) -> String {
+            "fixture".into()
+        }
+        fn license_cache(&self) -> Arc<RwLock<crate::commands::license::RuntimeLicenseCache>> {
+            self.cache.clone()
+        }
+        fn preview_window(
+            &self,
+            _wav: &[u8],
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<TranscriptionResult, String> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(result(if n == 0 { "hello" } else { "world" }))
+        }
+        fn transcribe(
+            &self,
+            _wav: &[u8],
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<TranscriptionResult, String> {
+            Ok(result("hello world"))
+        }
+    }
+
+    let (acceptor, pin) = crate::tls::sharing::load("fixture3", None, |_| Ok(())).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer = Peer::new(
+        "127.0.0.1".into(),
+        listener.local_addr().unwrap().port(),
+        Some("fixture".into()),
+    )
+    .with_trust(Some(pin.clone()), false);
+    let host = Arc::new(MultiWindowHost {
+        pin,
+        guard: Arc::new(Semaphore::new(1)),
+        cache: http::licensed_host_cache(),
+        shutdown: Default::default(),
+        calls: AtomicUsize::new(0),
+    });
+    let routes = http::create_routes_with_limits(
+        host.clone(),
+        host.guard.clone(),
+        Default::default(),
+        Duration::from_secs(5),
+        512 * 1024,
+        UploadLimits::default(),
+    );
+    let task = tokio::spawn(warp::serve(routes).serve_incoming_with_graceful_shutdown(
+        tls_incoming(listener, acceptor),
+        std::future::pending(),
+    ));
+
+    let mut ws = connect(&peer).await.unwrap();
+    let start_8k = Control::Start {
+        session_id: 9,
+        sample_rate: 8000,
+        channels: 1,
+        language: None,
+        context: None,
+    };
+    ws.send(Message::text(serde_json::to_string(&start_8k).unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(event(&mut ws).await, Event::Started { .. }));
+    // Send 6.5s at 8kHz mono (104,000 bytes) in <=64KiB chunks: window 1 is complete (96,000B),
+    // leaving 8,000B for window 2 tentative.
+    ws.send(Message::binary(vec![0; 60000])).await.unwrap();
+    ws.send(Message::binary(vec![0; 44000])).await.unwrap();
+
+    let first = event(&mut ws).await;
+    assert!(
+        matches!(first, Event::Partial { ref committed, ref tentative, .. } if committed == "hello" && tentative.is_empty()),
+        "expected committed first window, got {first:?}"
+    );
+    let second = event(&mut ws).await;
+    assert!(
+        matches!(second, Event::Partial { ref committed, ref tentative, .. } if committed == "hello" && tentative == " world"),
+        "expected space-separated tentative across window boundary, got {second:?}"
+    );
+    task.abort();
+    host.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn slow_stream_final_uses_caller_budget_without_running_batch() {
+    let peer = Peer::new("127.0.0.1".into(), 9999, None);
+    let job = TranscriptionJob::from_legacy_settings(
+        TranscriptionSource::DesktopRecording,
+        "remote",
+        "tiny",
+        None,
+        false,
+    );
+    let (tx, rx) = oneshot::channel();
+    let take_id = u64::MAX - 1;
+    PENDING.lock().unwrap().insert(
+        take_id,
+        Pending {
+            peer: peer.clone(),
+            language: None,
+            result: rx,
+        },
+    );
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = tx.send(TranscribeResponse {
+            text: "slow streamed final".into(),
+            model: "tiny".into(),
+            duration_ms: 80,
+            transcript_language: Some("en".into()),
+        });
+    });
+    let batch_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let batch_flag = batch_called.clone();
+    let resp = final_or_batch(take_id, &peer, &job, Duration::from_secs(2), async move {
+        batch_flag.store(true, Ordering::SeqCst);
+        Ok::<_, ()>(TranscribeResponse {
+            text: "duplicate batch".into(),
+            model: "tiny".into(),
+            duration_ms: 1,
+            transcript_language: None,
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(resp.text, "slow streamed final");
+    assert!(!batch_called.load(Ordering::SeqCst));
 }

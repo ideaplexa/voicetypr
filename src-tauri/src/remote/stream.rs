@@ -8,7 +8,13 @@ use crate::{
     transcription::stream::{EngineStreamCapabilities, TranscriptionStreamEvent as Event},
 };
 use futures_util::{SinkExt, StreamExt};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::{
     sync::Semaphore,
     time::{timeout, Instant},
@@ -33,8 +39,9 @@ pub(super) fn route<T: ServerContext + 'static>(
     guard: Arc<Semaphore>,
     limits: UploadLimits,
 ) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
-    // All bound interfaces clone this route and share the same admission slot.
+    // All bound interfaces clone this route and share the same admission slots.
     let slot = Arc::new(Semaphore::new(1));
+    let preview_slot = Arc::new(Semaphore::new(1));
     warp::path!("api" / "v1" / "transcribe" / "stream")
         .and(warp::get())
         .and(warp::header::optional::<String>("X-Voicetypr-Key"))
@@ -44,6 +51,7 @@ pub(super) fn route<T: ServerContext + 'static>(
             let guard = guard.clone();
             let limits = limits.clone();
             let slot = slot.clone();
+            let preview_slot = preview_slot.clone();
             async move {
                 if let Ok(refusal) = http::handle_transcribe_auth_preflight(key, ctx.clone()).await
                 {
@@ -62,11 +70,21 @@ pub(super) fn route<T: ServerContext + 'static>(
                     // before the peer reads the 1009 close.
                     .max_frame_size(2 * CHUNK)
                     .max_message_size(CHUNK)
-                    .on_upgrade(move |socket| serve(socket, ctx, guard, limits, slot, engine))
+                    .on_upgrade(move |socket| {
+                        serve(socket, ctx, guard, limits, slot, preview_slot, engine)
+                    })
                     .into_response())
             }
         })
         .boxed()
+}
+
+struct CancelOnDrop(Arc<AtomicBool>, Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        self.1.store(true, Ordering::Relaxed);
+    }
 }
 
 async fn serve<T: ServerContext + 'static>(
@@ -75,20 +93,38 @@ async fn serve<T: ServerContext + 'static>(
     guard: Arc<Semaphore>,
     limits: UploadLimits,
     slot: Arc<Semaphore>,
+    preview_slot: Arc<Semaphore>,
     engine: String,
 ) {
     let Ok(_slot) = slot.try_acquire_owned() else {
         fail(&mut socket, 0, 0, "busy", 1013).await;
         return;
     };
+    let cancel_guard = CancelOnDrop(
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
     let shutdown = ctx.stream_shutdown();
     let mut id = 0;
     let mut rev = 0;
     let deadline = limits.deadline.unwrap_or(Duration::from_secs(600));
     let outcome = tokio::select! {
         _ = shutdown.cancelled() => return,
-        res = timeout(deadline, session(&mut socket, ctx, guard, limits, &engine, &mut id, &mut rev)) =>
-            res.unwrap_or(Err(("timeout",1008)))
+        res = timeout(
+            deadline,
+            session(
+                &mut socket,
+                ctx,
+                guard,
+                preview_slot,
+                limits,
+                &engine,
+                cancel_guard.0.clone(),
+                cancel_guard.1.clone(),
+                &mut id,
+                &mut rev,
+            ),
+        ) => res.unwrap_or(Err(("timeout", 1008)))
     };
     if let Err((reason, code)) = outcome {
         fail(&mut socket, id, rev + 1, reason, code).await;
@@ -176,12 +212,16 @@ fn wav(mut data: Vec<u8>, rate: u32, channels: u16) -> Vec<u8> {
     data
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn session<T: ServerContext + 'static>(
     ws: &mut WebSocket,
     ctx: Arc<T>,
     guard: Arc<Semaphore>,
+    preview_slot: Arc<Semaphore>,
     limits: UploadLimits,
     engine: &str,
+    preview_cancel: Arc<AtomicBool>,
+    final_cancel: Arc<AtomicBool>,
     id: &mut u64,
     rev: &mut u64,
 ) -> Result<(), Failure> {
@@ -245,7 +285,10 @@ async fn session<T: ServerContext + 'static>(
             _ = tokio::time::sleep_until(last + idle) => return Err(("idle", 1008)),
             _ = ping.tick() => send(ws, Message::ping(vec![])).await?,
             _ = tick.tick(), if preview.is_none() && data.len() > seen => {
-                // A single outstanding window. Skip speculative work under memory pressure.
+                // One native preview job globally across reconnects; skip under pressure.
+                let Ok(preview_permit) = preview_slot.clone().try_acquire_owned() else {
+                    continue;
+                };
                 let end = data.len().min(offset + 6 * bytes_per_second);
                 let Ok(permit) = reserve(HEADER + end - offset) else {
                     continue;
@@ -254,13 +297,19 @@ async fn session<T: ServerContext + 'static>(
                 let complete = end - offset == 6 * bytes_per_second;
                 let mut window = vec![0; HEADER];
                 window.extend_from_slice(&data[offset..end]);
-                let (ctx, lang, prompt) = (ctx.clone(), language.clone(), context.clone());
+                let (ctx, lang, prompt, cancel) = (
+                    ctx.clone(),
+                    language.clone(),
+                    context.clone(),
+                    preview_cancel.clone(),
+                );
                 preview = Some(tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    let result = ctx.preview_window(
+                    let _held = (permit, preview_permit);
+                    let result = ctx.preview_window_cancellable(
                         &wav(window, sample_rate, channels),
                         lang.as_deref(),
                         prompt.as_deref(),
+                        &cancel,
                     );
                     (complete, end, result)
                 }));
@@ -269,13 +318,19 @@ async fn session<T: ServerContext + 'static>(
                 preview = None;
                 if let Ok((complete, end, Ok(result))) = result {
                     let mut tentative = result.raw_text;
+                    let needs_sep = !committed.is_empty()
+                        && !tentative.is_empty()
+                        && !committed.ends_with(char::is_whitespace)
+                        && !tentative.starts_with(char::is_whitespace);
                     if complete {
                         offset = end;
-                        if !committed.is_empty() && !tentative.is_empty() {
-                            committed.push(' ')
+                        if needs_sep {
+                            committed.push(' ');
                         }
                         committed.push_str(&tentative);
                         tentative.clear();
+                    } else if needs_sep {
+                        tentative.insert(0, ' ');
                     }
                     *rev += 1;
                     emit(
@@ -316,7 +371,10 @@ async fn session<T: ServerContext + 'static>(
                         )
                         .await
                     }
-                    Control::Stop if data.len() > HEADER => break,
+                    Control::Stop if data.len() > HEADER => {
+                        preview_cancel.store(true, Ordering::Relaxed);
+                        break;
+                    }
                     _ => return Err(INVALID),
                 }
             }
@@ -335,11 +393,12 @@ async fn session<T: ServerContext + 'static>(
         }
         tokio::task::spawn_blocking(move || {
             let _held = (permit, budget);
-            ctx.transcribe_with_context(
+            ctx.transcribe_with_context_cancellable(
                 &wav(data, sample_rate, channels),
                 language.as_deref(),
                 Some("transcribe"),
                 context.as_deref(),
+                &final_cancel,
             )
         })
         .await

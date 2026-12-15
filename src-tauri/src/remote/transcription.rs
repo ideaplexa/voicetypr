@@ -300,6 +300,23 @@ impl ServerContext for RealTranscriptionContext {
             Some("transcribe"),
             context,
             EngineUse::UploadWindow,
+            None,
+        )
+    }
+    fn preview_window_cancellable(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_inner(
+            wav,
+            language,
+            Some("transcribe"),
+            context,
+            EngineUse::UploadWindow,
+            Some(cancelled),
         )
     }
     fn transcribe(
@@ -314,6 +331,7 @@ impl ServerContext for RealTranscriptionContext {
             transcription_task,
             None,
             EngineUse::Dictation,
+            None,
         )
     }
 
@@ -330,6 +348,25 @@ impl ServerContext for RealTranscriptionContext {
             transcription_task,
             context,
             EngineUse::Dictation,
+            None,
+        )
+    }
+
+    fn transcribe_with_context_cancellable(
+        &self,
+        audio_data: &[u8],
+        spoken_language: Option<&str>,
+        transcription_task: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_inner(
+            audio_data,
+            spoken_language,
+            transcription_task,
+            context,
+            EngineUse::Dictation,
+            Some(cancelled),
         )
     }
 
@@ -359,7 +396,13 @@ impl RealTranscriptionContext {
         transcription_task: Option<&str>,
         context: Option<&str>,
         turn: EngineUse,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<TranscriptionResult, String> {
+        let fallback_cancel = std::sync::atomic::AtomicBool::new(false);
+        let cancel = cancelled.unwrap_or(&fallback_cancel);
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Remote transcription cancelled".to_string());
+        }
         let start = Instant::now();
 
         // Get current engine and model info from one atomic shared-state snapshot.
@@ -446,14 +489,16 @@ impl RealTranscriptionContext {
         let decode_path = normalized
             .as_ref()
             .map_or(temp_path.as_path(), TempAudio::path);
-        let never_cancelled = std::sync::atomic::AtomicBool::new(false);
         let result = match opened {
             Ok(Some(mut windows)) => {
                 let mut parts = Vec::new();
                 let mut previous = String::new();
-                while let Some(window) = windows.next_window(&never_cancelled)? {
+                while let Some(window) = windows.next_window(cancel)? {
                     let prompt = upload_windows::window_prompt(context, &previous);
                     let _turn = ENGINE.acquire_blocking(EngineUse::UploadWindow);
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err("Remote transcription cancelled".to_string());
+                    }
                     let part = decode(window.audio.path(), prompt.as_deref())?;
                     previous.clone_from(&part.raw_text);
                     parts.push((window.start_ms, part));
@@ -462,11 +507,17 @@ impl RealTranscriptionContext {
             }
             Ok(None) => {
                 let _turn = ENGINE.acquire_blocking(turn);
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Remote transcription cancelled".to_string());
+                }
                 decode(decode_path, context)?
             }
             Err(_) => {
                 let _turn =
                     ENGINE.acquire_blocking(upload_windows::class_of_unwindowed(decode_path));
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Remote transcription cancelled".to_string());
+                }
                 decode(decode_path, context)?
             }
         };

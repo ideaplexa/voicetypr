@@ -85,6 +85,18 @@ pub trait ServerContext: Send + Sync {
     ) -> Result<TranscriptionResult, String> {
         self.transcribe_with_context(wav, language, Some("transcribe"), context)
     }
+    fn preview_window_cancellable(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<TranscriptionResult, String> {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        self.preview_window(wav, language, context)
+    }
     fn get_model_name(&self) -> String;
     fn get_server_name(&self) -> String;
     fn get_password(&self) -> Option<String>;
@@ -122,6 +134,19 @@ pub trait ServerContext: Send + Sync {
     ) -> Result<crate::transcription::TranscriptionResult, String> {
         let _ = context;
         self.transcribe(audio_data, spoken_language, transcription_task)
+    }
+    fn transcribe_with_context_cancellable(
+        &self,
+        audio_data: &[u8],
+        spoken_language: Option<&str>,
+        transcription_task: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::transcription::TranscriptionResult, String> {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        self.transcribe_with_context(audio_data, spoken_language, transcription_task, context)
     }
     fn get_model_control_snapshot(&self) -> Result<RemoteModelControlSnapshot, String> {
         Err("Remote model control is unavailable for this host".to_string())

@@ -79,10 +79,15 @@ pub(super) async fn transcribe_live(
     audio_path: &Path,
     task_generation: u64,
 ) -> Result<TranscriptionResult, TranscriptionFailure> {
+    let stream_wait = Duration::from_millis(timeout_ms_for_wav_file(
+        audio_path.to_string_lossy().as_ref(),
+        RemoteTimeoutSource::LiveRecording,
+    ));
     let response = crate::remote::stream_client::final_or_batch(
         task_generation,
         &server_conn,
         job,
+        stream_wait,
         batch(
             app,
             server_id,

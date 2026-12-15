@@ -68,9 +68,10 @@ pub(crate) async fn final_or_batch<E>(
     id: u64,
     peer: &Peer,
     job: &crate::transcription::TranscriptionJob,
+    wait: Duration,
     batch: impl std::future::Future<Output = Result<TranscribeResponse, E>>,
 ) -> Result<TranscribeResponse, E> {
-    match take(id, peer, job).await {
+    match take(id, peer, job, wait).await {
         Some(response) => Ok(response),
         None => batch.await,
     }
@@ -80,6 +81,7 @@ async fn take(
     id: u64,
     peer: &Peer,
     job: &crate::transcription::TranscriptionJob,
+    wait: Duration,
 ) -> Option<TranscribeResponse> {
     let pending = PENDING.lock().ok()?.remove(&id)?;
     if &pending.peer != peer
@@ -88,10 +90,7 @@ async fn take(
     {
         return None;
     }
-    timeout(Duration::from_secs(8), pending.result)
-        .await
-        .ok()?
-        .ok()
+    timeout(wait, pending.result).await.ok()?.ok()
 }
 
 pub(crate) fn eligible(saved: &SavedConnection) -> bool {
