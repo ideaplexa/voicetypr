@@ -27,7 +27,7 @@ fn split_protected<'a>(text: &'a str, terms: &[String]) -> (Vec<&'a str>, String
 
 // A conservative phonetic cross-check, not a transliterator. Require the
 // consonants to follow the same order, allowing aspirates and vowel variants.
-fn sounds(word: &str) -> String {
+fn sounds(word: &str, lang: IndicLanguage) -> String {
     let mut key = String::new();
     for c in word.chars().map(|c| c.to_ascii_lowercase()) {
         let sound = match c {
@@ -55,6 +55,7 @@ fn sounds(word: &str) -> String {
             'শ' | 'ষ' | 'স' | 'श' | 'ष' | 'स' | 'س' | 'ص' | 'ش' | 'ث' | 's' => 's',
             'ز' | 'ذ' | 'ظ' | 'z' => 'z',
             'ह' | 'হ' | 'ہ' | 'ح' | 'h' if key.is_empty() => 'h',
+            'v' | 'w' if lang == IndicLanguage::Bn => 'b',
             'व' | 'v' | 'w' => 'v',
             _ => continue,
         };
@@ -65,7 +66,27 @@ fn sounds(word: &str) -> String {
     key
 }
 
-fn equivalent(native: &str, latin: &str) -> bool {
+fn final_vowel_matches(native: &str, roman: &str, lang: IndicLanguage) -> bool {
+    let Some(last) = native.chars().next_back() else {
+        return true;
+    };
+    let end = roman.chars().next_back();
+    let ends_vowel = matches!(end, Some('a' | 'e' | 'i' | 'o' | 'u' | 'y'));
+    match last {
+        'া' | 'ा' => matches!(end, Some('a')),
+        'ি' | 'ী' | 'ि' | 'ी' => matches!(end, Some('i' | 'e' | 'y')),
+        'ু' | 'ূ' | 'ु' | 'ू' => matches!(end, Some('u' | 'o')),
+        'ে' | 'ৈ' | 'े' | 'ै' => matches!(end, Some('e' | 'a' | 'i' | 'y')),
+        'ো' | 'ৌ' | 'ो' | 'ौ' => matches!(end, Some('o' | 'u')),
+        'অ' | 'আ' | 'ই' | 'ঈ' | 'উ' | 'ঊ' | 'এ' | 'ঐ' | 'ও' | 'ঔ' | 'अ' | 'आ' | 'इ' | 'ई' | 'उ'
+        | 'ऊ' | 'ए' | 'ऐ' | 'ओ' | 'औ' => ends_vowel,
+        _ if lang == IndicLanguage::Hi => !ends_vowel,
+        _ if lang == IndicLanguage::Bn => !ends_vowel || matches!(end, Some('o')),
+        _ => true,
+    }
+}
+
+fn equivalent(native: &str, latin: &str, lang: IndicLanguage) -> bool {
     let roman = latin.to_ascii_lowercase();
     match native {
         "না" => roman == "na",
@@ -73,8 +94,47 @@ fn equivalent(native: &str, latin: &str) -> bool {
         "আমি" => roman == "ami",
         "میں" | "मैं" => matches!(roman.as_str(), "main" | "mein" | "mai" | "me"),
         "ہے" | "है" => matches!(roman.as_str(), "hai" | "he"),
-        _ => sounds(native) == sounds(latin),
+        _ => {
+            sounds(native, lang) == sounds(latin, lang) && final_vowel_matches(native, &roman, lang)
+        }
     }
+}
+
+fn sentence_marks(text: &str) -> Vec<char> {
+    let folded = fold(text);
+    let chars: Vec<char> = folded.chars().collect();
+    let mut marks = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '!' | '?' => marks.push(chars[i]),
+            '。' => {
+                marks.push('.');
+                while i + 1 < chars.len() && chars[i + 1] == '。' {
+                    i += 1;
+                }
+            }
+            '.' => {
+                let mut j = i;
+                while j + 1 < chars.len() && chars[j + 1] == '.' {
+                    j += 1;
+                }
+                if j > i {
+                    marks.push('…');
+                    i = j;
+                } else {
+                    let prev_digit = i > 0 && chars[i - 1].is_ascii_digit();
+                    let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
+                    if !(prev_digit && next_digit) {
+                        marks.push('.');
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    marks
 }
 
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{M}]+").unwrap());
@@ -120,10 +180,13 @@ fn check_script(
         }
         let valid = match target {
             Target::Romanized => {
-                native(a) && b.chars().all(|c| c.is_ascii_alphabetic()) && equivalent(a, b)
+                native(a) && b.chars().all(|c| c.is_ascii_alphabetic()) && equivalent(a, b, lang)
             }
             Target::Native => {
-                !keep && a.chars().all(|c| c.is_ascii_alphabetic()) && native(b) && equivalent(b, a)
+                !keep
+                    && a.chars().all(|c| c.is_ascii_alphabetic())
+                    && native(b)
+                    && equivalent(b, a, lang)
             }
         };
         if !valid {
@@ -132,6 +195,9 @@ fn check_script(
     }
     if target == Target::Native && !native(result) && !words(source).is_empty() {
         return Err(Reason::ChangedLanguage);
+    }
+    if sentence_marks(source) != sentence_marks(result) {
+        return Err(Reason::ChangedSentences);
     }
     Ok(())
 }
@@ -156,9 +222,9 @@ pub fn check_transliterated(
     if m == 0 || m > n * 3 + 12 || n > m * 3 + 12 || (is_question(&a) && !is_question(&b)) {
         return Err(Reason::Answered);
     }
-    // Do not accept changes of sign, decimal scale or leading zeros as grouping.
+    // Do not accept changes of sign, decimal scale, time/date separators, or leading zeros as grouping.
     static VALUES: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[+−-]?[0-9]+(?:[.,٬][0-9]+)*").unwrap());
+        LazyLock::new(|| Regex::new(r"[+−-]?[0-9]+(?:[.,٬:/][0-9]+)*").unwrap());
     if numbers(&a) != numbers(&b)
         || !VALUES
             .find_iter(&a)
@@ -288,5 +354,64 @@ mod tests {
             check_transliterated("আমি", "Please provide more", &intent, ""),
             Err(Reason::MetaReply)
         );
+    }
+
+    #[test]
+    fn transliteration_preserves_vowels_sentence_marks_currency_and_time() {
+        let hi = IndicPolishIntent {
+            language: IndicLanguage::Hi,
+            target: Some(Target::Romanized),
+            keep_latin: true,
+            terms: vec![],
+        };
+        assert_eq!(check_transliterated("कल", "kal", &hi, ""), Ok(()));
+        assert_eq!(check_transliterated("काला", "kala", &hi, ""), Ok(()));
+        assert_eq!(
+            check_transliterated("कल", "kala", &hi, ""),
+            Err(Reason::ChangedContent)
+        );
+        assert_eq!(
+            check_transliterated("कल!", "kal.", &hi, ""),
+            Err(Reason::ChangedSentences)
+        );
+        assert_eq!(
+            check_transliterated("कल। कल।", "kal kal.", &hi, ""),
+            Err(Reason::ChangedSentences)
+        );
+        assert_eq!(
+            check_transliterated("कल। कल।", "kal. kal.", &hi, ""),
+            Ok(())
+        );
+        assert_eq!(
+            check_transliterated("कल ₹10", "kal 10", &hi, ""),
+            Err(Reason::ChangedNumber)
+        );
+        assert_eq!(check_transliterated("कल ₹10", "kal ₹10", &hi, ""), Ok(()));
+        assert_eq!(
+            check_transliterated("कल 10:30", "kal 10 30", &hi, ""),
+            Err(Reason::ChangedNumber)
+        );
+        assert_eq!(
+            check_transliterated("कल 10:30", "kal 10:30", &hi, ""),
+            Ok(())
+        );
+
+        let bn = IndicPolishIntent {
+            language: IndicLanguage::Bn,
+            target: Some(Target::Romanized),
+            keep_latin: true,
+            terms: vec![],
+        };
+        assert_eq!(check_transliterated("ভালো", "bhalo", &bn, ""), Ok(()));
+        assert_eq!(check_transliterated("ভালো", "valo", &bn, ""), Ok(()));
+        assert_eq!(
+            check_transliterated("ভালো", "bala", &bn, ""),
+            Err(Reason::ChangedContent)
+        );
+        assert_eq!(
+            check_transliterated("দাম ৳৫০", "dam 50", &bn, ""),
+            Err(Reason::ChangedNumber)
+        );
+        assert_eq!(check_transliterated("দাম ৳৫০", "dam ৳50", &bn, ""), Ok(()));
     }
 }

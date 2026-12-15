@@ -83,6 +83,8 @@ static TECH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
     (?:[a-z][a-z0-9+.-]*://|www\.|[\w.+-]+@|[~.]?[/\\]|[a-z]:\\|[@\x23])[^\s`"<>।॥۔؟]+
+    | (?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}
+    | (?:[0-9a-f]{0,4}:){1,6}:[0-9a-f]{0,4}(?::[0-9a-f]{1,4})*
     | [\w-]+(?:[/\\][\w.-]+)+
     | [\w-]*_[\w.-]+
     | [\p{Latin}\d-]+(?:\.[\p{Latin}\d-]+){2,}
@@ -127,6 +129,12 @@ pub fn protected_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> {
         let token = m
             .as_str()
             .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '”', '’', '\'']);
+        if token.contains('/')
+            && !token.starts_with('/')
+            && token.chars().all(|c| c == '/' || digit(c).is_some())
+        {
+            continue;
+        }
         ranges.push(m.start()..m.start() + token.len());
     }
     for term in terms.iter().filter(|s| !s.is_empty()) {

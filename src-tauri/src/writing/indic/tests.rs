@@ -76,8 +76,8 @@ fn fixtures_and_idempotence() {
         (
             "hi",
             native(),
-            "/tmp/12.txt C:\\test2 10.8.2 127.0.0.1 MP3 x86 7",
-            "/tmp/12.txt C:\\test2 10.8.2 127.0.0.1 MP3 x86 ७",
+            "/tmp/12.txt C:\\test2 10.8.2 127.0.0.1 2001:db8:0:0:0:0:2:1 MP3 x86 12/05/2026 7",
+            "/tmp/12.txt C:\\test2 10.8.2 127.0.0.1 2001:db8:0:0:0:0:2:1 MP3 x86 १२/०५/२०२६ ७",
         ),
     ] {
         let lang = Language::from_language_code(code).unwrap();
@@ -107,6 +107,21 @@ fn legacy_partial_and_unknown_values() {
     assert_eq!(rules.hi.english_terms, IndicEnglishTerms::KeepLatin);
     assert_eq!(rules.hi.punctuation, IndicPunctuation::AsRecognized);
     assert_eq!(rules.ur, IndicOutputRule::default());
+
+    let regional: WritingSettings = serde_json::from_str(
+        r#"{"indic_output":{"bn-BD":{"numerals":"native","punctuation":"native"},"hi_IN":{"numerals":"latin"},"UR-pk":{"punctuation":"full_stop"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(regional.indic_output.bn.numerals, IndicNumerals::Native);
+    assert_eq!(
+        regional.indic_output.bn.punctuation,
+        IndicPunctuation::Native
+    );
+    assert_eq!(regional.indic_output.hi.numerals, IndicNumerals::Latin);
+    assert_eq!(
+        regional.indic_output.ur.punctuation,
+        IndicPunctuation::FullStop
+    );
 }
 
 #[test]
