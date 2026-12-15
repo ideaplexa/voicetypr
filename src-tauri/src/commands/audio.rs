@@ -977,7 +977,7 @@ fn should_hide_pill_when_idle(mode: &str) -> bool {
 }
 
 /// Focus settles after the pill hides; a take that hid nothing waits for nothing.
-fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
+pub(crate) fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
     hidden.then_some(Duration::from_millis(20))
 }
 
@@ -1452,7 +1452,7 @@ pub(crate) fn build_failed_transcription_row(
     })
 }
 
-fn build_transcription_job(
+pub(crate) fn build_transcription_job(
     source: TranscriptionSource,
     engine: impl Into<String>,
     model: impl Into<String>,
@@ -1722,6 +1722,7 @@ pub(crate) fn compile_whisper_initial_prompt(
 mod lan;
 #[path = "audio_stop.rs"]
 mod stop;
+pub(crate) use stop::{build_desktop_transcription_request, prepare_local_audio};
 
 fn classify_polish_outcome(
     polish_enabled: bool,

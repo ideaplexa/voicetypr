@@ -15,6 +15,7 @@ use crate::parakeet::onnx::own_v3::{
 use crate::parakeet::onnx::resident::{self, WHISPER_RUNS};
 use crate::parakeet::onnx::{session::Admission, LOCAL_MODEL_GATE};
 use crate::transcription::engine_priority::ENGINE;
+use crate::utils::stop_stages::{self, Mark};
 use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 
@@ -309,10 +310,12 @@ impl ParakeetManager {
             }
         };
         let started = Instant::now();
+        stop_stages::mark(Mark::DecodeStart);
         let result = self
             .onnx
             .transcribe_wav(admitted, audio_path, Arc::clone(&cancel), vocabulary)
             .await;
+        stop_stages::mark(Mark::DecodeEnd);
         if let Some(generation) = take_generation {
             stage_since(generation, Stage::Inference, started);
         }

@@ -9,7 +9,7 @@ on:
     branches: [main, 'hotfix/**', 'release/**']
     # Intentionally omits `labeled`/`unlabeled` so adding unrelated labels never
     # cancels an in-flight run via `concurrency.cancel-in-progress`. Apply
-    # `full-ci` or `return-probe` before pushing (or close/reopen the PR); a
+    # `full-ci`, `return-probe` or `stop-stage` before pushing (or close/reopen the PR); a
     # plain workflow rerun replays the original pull_request event payload.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
@@ -172,6 +172,7 @@ jobs:
       (needs.changes.result != 'success' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') ||
       contains(github.event.pull_request.labels.*.name, 'return-probe') ||
+      contains(github.event.pull_request.labels.*.name, 'stop-stage') ||
       github.head_ref == 'b9/own-parakeet-v3-pilot' ||
       needs.changes.outputs.native_required != 'false') }}
     uses: ./.github/workflows/native-ci.yml
@@ -179,7 +180,7 @@ jobs:
       run_macos_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_checks_required == 'true' }}
       run_macos_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_bundle_required == 'true' }}
       run_windows_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_checks_required == 'true' }}
-      run_windows_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'return-probe') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_bundle_required == 'true' }}
+      run_windows_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'return-probe') || contains(github.event.pull_request.labels.*.name, 'stop-stage') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_bundle_required == 'true' }}
       run_windows_haswell_sde: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || github.head_ref == 'b9/own-parakeet-v3-pilot' || needs.changes.result != 'success' || needs.changes.outputs.windows_haswell_sde_required == 'true' }}
       run_rust_speech_cpu_only: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.changes.result == 'success' && needs.changes.outputs.rust_speech_cpu_only == 'true' }}
 
@@ -198,6 +199,7 @@ jobs:
       (needs.changes.result != 'success' ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') ||
       contains(github.event.pull_request.labels.*.name, 'return-probe') ||
+      contains(github.event.pull_request.labels.*.name, 'stop-stage') ||
       github.head_ref == 'b9/own-parakeet-v3-pilot' ||
       needs.changes.outputs.native_required != 'false') }}
     runs-on: ubuntu-latest

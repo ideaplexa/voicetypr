@@ -7,7 +7,7 @@
 //! quiet room would, until the take stops.
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ const FRAME: Duration = Duration::from_millis(10);
 pub struct FileFeed {
     samples: Vec<f32>,
     played: AtomicBool,
+    probe_start: Option<Arc<OnceLock<Instant>>>,
 }
 
 impl FileFeed {
@@ -29,7 +30,23 @@ impl FileFeed {
         Arc::new(Self {
             samples,
             played: AtomicBool::new(false),
+            probe_start: None,
         })
+    }
+
+    /// The stop probe releases relative to the first sample. Deliver complete
+    /// periods at their capture end, including a zero-padded final period.
+    pub(crate) fn probe(mut samples: Vec<f32>) -> (Arc<Self>, Arc<OnceLock<Instant>>) {
+        samples.resize(samples.len().next_multiple_of(FRAME_SAMPLES), 0.0);
+        let started = Arc::new(OnceLock::new());
+        (
+            Arc::new(Self {
+                samples,
+                played: AtomicBool::new(false),
+                probe_start: Some(started.clone()),
+            }),
+            started,
+        )
     }
 
     /// Every sample of the file has reached the recorder.
@@ -144,7 +161,12 @@ impl FilePump {
                 drop(guard);
                 let silence = [0.0f32; FRAME_SAMPLES];
                 let mut i16_frame = [0i16; FRAME_SAMPLES];
-                let started = Instant::now();
+                let mut started = Instant::now();
+                if let Some(origin) = &feed.probe_start {
+                    let _ = origin.set(started);
+                    started += FRAME;
+                    std::thread::sleep(started.saturating_duration_since(Instant::now()));
+                }
                 let mut offset = 0usize;
                 for frame in 1u32.. {
                     let end = (offset + FRAME_SAMPLES).min(feed.samples.len());

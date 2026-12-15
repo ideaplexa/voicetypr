@@ -28,6 +28,7 @@ use enigo::{
 
 use crate::insertion::send::{self, SendRequest};
 use crate::recording::queue::{Commit, HeldReason};
+use crate::utils::stop_stages::{self, Mark};
 
 static INSERTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -742,6 +743,7 @@ fn run_committed_insertion(
     commit: &dyn Fn() -> Commit,
     write: ClipboardWrite<'_>,
 ) -> Result<Result<PasteOutcome, HeldReason>, String> {
+    stop_stages::mark(Mark::ClipboardSettleStart);
     current()?;
     clipboard.replace_if_unchanged(write.before, Some(text))?;
     write.sequence.set(clipboard.sequence());
@@ -749,6 +751,7 @@ fn run_committed_insertion(
     log::info!("Set clipboard content ({} chars)", text.chars().count());
 
     sleep(CLIPBOARD_SETTLE_DELAY);
+    stop_stages::mark(Mark::ClipboardSettleDone);
 
     let result = (|| {
         if !clipboard.get_text().is_ok_and(|now| now == text)
@@ -843,7 +846,10 @@ fn insert_via_clipboard(
     // All cursor delivery (native paste and keyboard fallback) shares this
     // boundary, already on spawn_blocking. Clipboard-only commands bypass it.
     let text = if has_accessibility_permission && !keytrigger::backend::secure_input_enabled() {
-        crate::insertion::leading_space::prepare(text)
+        stop_stages::mark(Mark::LeadingSpaceStart);
+        let text = crate::insertion::leading_space::prepare(text);
+        stop_stages::mark(Mark::LeadingSpaceDone);
+        text
     } else {
         text
     };
@@ -1459,6 +1465,7 @@ fn paste_windows(
     ];
     let cb = std::mem::size_of::<INPUT>() as i32;
 
+    stop_stages::mark(Mark::SendInputSettleStart);
     // Settle before injecting (matches prior Windows timing).
     thread::sleep(Duration::from_millis(50));
 
@@ -1466,6 +1473,7 @@ fn paste_windows(
     current()?;
     let mut sent = unsafe { SendInput(&inputs, cb) } as usize;
     if sent == inputs.len() {
+        stop_stages::mark(Mark::SendInput);
         log::debug!("Windows paste injected {} events", sent);
         return Ok(PasteOutcome::Pasted);
     }
@@ -1482,6 +1490,7 @@ fn paste_windows(
         current()?;
         sent = unsafe { SendInput(&inputs, cb) } as usize;
         if sent == inputs.len() {
+            stop_stages::mark(Mark::SendInput);
             return Ok(PasteOutcome::Pasted);
         }
     }

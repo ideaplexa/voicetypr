@@ -879,11 +879,16 @@ impl ParakeetManager {
                 gpu.abort_active_process().await;
             }
         }
+        use crate::utils::stop_stages::{self, Mark};
         let start = Instant::now();
-        self.onnx
-            .load(directory, cancel)
-            .await
-            .map_err(ParakeetError::Unavailable)?;
+        if cold {
+            stop_stages::mark(Mark::ModelLoadStart);
+        }
+        let load = self.onnx.load(directory, cancel).await;
+        if cold {
+            stop_stages::mark(Mark::ModelLoadEnd);
+        }
+        load.map_err(ParakeetError::Unavailable)?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
         if cold {
