@@ -23,6 +23,20 @@ pub(crate) fn agent_executable(name: &str) -> bool {
     .any(|agent| name.eq_ignore_ascii_case(agent))
 }
 
+/// Runtime interpreters that commonly host CLI agents (e.g. Claude Code, Gemini
+/// CLI, Codex, Aider). Finding one as a descendant cannot prove an agent is
+/// absent, so it prevents a negative veto without counting as positive evidence.
+pub(crate) fn agent_runtime_executable(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    matches!(
+        stem,
+        "node" | "nodejs" | "bun" | "deno" | "uv" | "ruby" | "python" | "python3"
+    ) || stem
+        .strip_prefix("python3.")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(crate) fn detect_terminal_agent(
     title: Option<&str>,
     live_agent_descendant: Option<bool>,
@@ -143,5 +157,28 @@ mod tests {
         assert_eq!(explicit.preset, EnhancementPreset::Message);
         assert_eq!(explicit.polish_destination, None);
         assert_eq!(explicit.prompt_guidance(), None);
+    }
+
+    #[test]
+    fn runtime_interpreters_prevent_false_negative_veto() {
+        for runtime in [
+            "node",
+            "node.exe",
+            "bun",
+            "deno",
+            "python",
+            "python3",
+            "python3.12",
+            "python3.12.exe",
+            "uv",
+            "ruby",
+        ] {
+            assert!(agent_runtime_executable(runtime), "{runtime}");
+        }
+        for shell_or_tool in [
+            "zsh", "bash", "fish", "pwsh.exe", "cmd.exe", "vim", "python3.",
+        ] {
+            assert!(!agent_runtime_executable(shell_or_tool), "{shell_or_tool}");
+        }
     }
 }

@@ -1,4 +1,7 @@
-use crate::writing::{terminal_agents::agent_executable, PolishDestination};
+use crate::writing::{
+    terminal_agents::{agent_executable, agent_runtime_executable},
+    PolishDestination,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -8,7 +11,13 @@ pub(super) fn probe(
     cancelled: &AtomicBool,
 ) -> Option<PolishDestination> {
     let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    if super::super::hint::frontmost_pid() != Some(pid) {
+        return None;
+    }
     let candidate = super::super::macos::terminal_label(pid, deadline, cancelled)?;
+    if super::super::hint::frontmost_pid() != Some(pid) {
+        return None;
+    }
     candidate.with_live_agent(live_agent(pid, deadline, cancelled))
 }
 
@@ -48,8 +57,17 @@ fn live_agent(pid: i32, deadline: Instant, cancelled: &AtomicBool) -> Option<boo
                 unsafe { libc::proc_name(child, name.as_mut_ptr().cast(), name.len() as u32) };
             if length <= 0 {
                 complete = false;
-            } else if std::str::from_utf8(&name[..length as usize]).is_ok_and(agent_executable) {
-                return Some(true);
+            } else if let Ok(proc_name) = std::str::from_utf8(&name[..length as usize]) {
+                if agent_executable(proc_name) {
+                    return Some(true);
+                }
+                if agent_runtime_executable(proc_name) {
+                    // An interpreter child may host a CLI agent (e.g. node/python);
+                    // do not let a missing literal agent binary veto a matching title.
+                    complete = false;
+                }
+            } else {
+                complete = false;
             }
             pending.push_back((child, depth + 1));
         }

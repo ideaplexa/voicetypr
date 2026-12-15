@@ -137,7 +137,7 @@ fn publish(
 }
 
 #[cfg(target_os = "macos")]
-fn frontmost_pid() -> Option<i32> {
+pub(super) fn frontmost_pid() -> Option<i32> {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     objc2::rc::autoreleasepool(|_| {
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();

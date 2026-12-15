@@ -288,12 +288,11 @@ pub(super) fn terminal_label(
     let budget = per_call();
     budget.security().ok()?;
     // SAFETY: Create transfers ownership for the pinned application's PID.
-    let app = Owned::new(
-        budget
-            .call(|| unsafe { AXUIElementCreateApplication(pid) })
-            .ok()?,
-    )
-    .ok()?;
+    // Wrap in Owned inside the closure so a post-call timeout still releases it.
+    let app = budget
+        .call(|| Owned::new(unsafe { AXUIElementCreateApplication(pid) }))
+        .ok()?
+        .ok()?;
     let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
     // SAFETY: Copy returned a retained CF object. Validate its type before
     // using it as an AX element with its own messaging timeout.
