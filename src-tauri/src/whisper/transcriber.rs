@@ -496,6 +496,27 @@ impl Transcriber {
         )
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn transcribe_canon<F>(
+        &self,
+        samples: &[i16],
+        language: Option<&str>,
+        initial_prompt: Option<&str>,
+        should_cancel: F,
+    ) -> Result<WhisperTranscriptionOutput, String>
+    where
+        F: Fn() -> bool + Clone + 'static,
+    {
+        self.transcribe_payload(
+            &AudioPayload::Pcm16kMono(samples.into()),
+            language,
+            false,
+            initial_prompt,
+            None,
+            should_cancel,
+        )
+    }
+
     pub(crate) fn transcribe_payload<F>(
         &self,
         payload: &AudioPayload,

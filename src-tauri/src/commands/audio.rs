@@ -3282,6 +3282,10 @@ async fn stop_take_with_action(
     let mut stop_os_error = None;
     // Stop recording (lock only within this scope to stay Send)
     log::info!("🛑 Stopping recording...");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if action != StopAction::Silence && !post_roll.is_zero() {
+        crate::whisper::eager_final::release_mark(task_generation);
+    }
     {
         let mut recorder = state
             .inner()

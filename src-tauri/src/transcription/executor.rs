@@ -194,6 +194,24 @@ async fn route_once(
     route_engine(app, active, job, input, request).await
 }
 
+pub(crate) fn parakeet_options<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    model_name: &str,
+    request: &TranscriptionRequest,
+    translate: bool,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> ParakeetTranscriptionOptions {
+    let mut options =
+        ParakeetTranscriptionOptions::new(request.spoken_language.clone(), translate, cancel_flag);
+    options.custom_vocabulary = crate::writing::parakeet_vocabulary_for_request(
+        app,
+        model_name,
+        request.spoken_language.as_deref(),
+        request.parakeet_custom_vocabulary.as_deref(),
+    );
+    options
+}
+
 async fn route_engine(
     app: &AppHandle,
     active: &ActiveEngineSelection,
@@ -325,26 +343,12 @@ async fn route_engine(
                 return Err(cancelled(source));
             }
 
-            let custom_vocabulary = crate::writing::parakeet_vocabulary_for_request(
-                app,
-                model_name,
-                request.spoken_language.as_deref(),
-                request.parakeet_custom_vocabulary.as_deref(),
-            );
-
+            let mut options = parakeet_options(app, model_name, request, translate, Some(cancel));
+            options.warm_wait_ms = warm_wait_ms;
+            options.coreml_preloaded = !pilot;
+            options.take_generation = generation;
             let transcribe = manager.transcribe_with_custom_vocabulary(
-                app,
-                model_name,
-                input_path.to_path_buf(),
-                ParakeetTranscriptionOptions {
-                    language: request.spoken_language.clone(),
-                    translate,
-                    custom_vocabulary,
-                    cancel_flag: Some(cancel),
-                    warm_wait_ms,
-                    coreml_preloaded: !pilot,
-                    take_generation: generation,
-                },
+                app, model_name, input_path.to_path_buf(), options,
             );
             // A pilot fallback loads Core ML inside the take: the same note.
             let transcribed = match note_generation.filter(|_| pilot) {
@@ -367,12 +371,13 @@ async fn route_engine(
                     duration,
                 }) => {
                     let timings = manager.latest_timing_snapshot();
-                    let result = TranscriptionResult::new(job, text)
-                        .with_transcript_language(language)
-                        .with_segments(parakeet_segments_to_transcription_segments(segments))
-                        .with_audio_duration_ms(effective_parakeet_audio_duration_ms(
-                            duration, input_path,
-                        ));
+                    let result = parakeet_transcription(
+                        job,
+                        text,
+                        segments,
+                        language,
+                        effective_parakeet_audio_duration_ms(duration, input_path),
+                    );
                     let result = if matches!(source, TranscriptionSource::AudioFile) {
                         result.with_span_timings_ms(serde_json::json!({
                             "model_load": timings.model_load_ms,
@@ -624,6 +629,20 @@ fn wav_duration_ms(path: &Path) -> Option<u64> {
             .saturating_add(spec.sample_rate as u64 - 1)
             / spec.sample_rate as u64,
     )
+}
+
+/// The result a Parakeet transcription response becomes.
+pub(crate) fn parakeet_transcription(
+    job: &TranscriptionJob,
+    text: String,
+    segments: Vec<crate::parakeet::messages::ParakeetSegment>,
+    language: Option<String>,
+    audio_duration_ms: Option<u64>,
+) -> TranscriptionResult {
+    TranscriptionResult::new(job, text)
+        .with_transcript_language(language)
+        .with_segments(parakeet_segments_to_transcription_segments(segments))
+        .with_audio_duration_ms(audio_duration_ms)
 }
 
 /// Returns the audio duration in milliseconds for a Parakeet transcription.

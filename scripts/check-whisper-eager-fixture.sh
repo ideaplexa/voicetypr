@@ -42,6 +42,7 @@ if [[ $# -gt 0 ]]; then
 fi
 
 for test in \
+  overlap_discards_when_post_roll_holds_speech \
   eager_window_local_batch_matches_bytes_on_cpu_fixture \
   eager_off_cpu_backend_keeps_stock_final_on_cpu_fixture \
   eager_cancel_after_committed_window_delivers_nothing_on_cpu_fixture \

@@ -53,6 +53,8 @@ pub(super) struct PreviewSettings {
     pub live: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub eager_final: bool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub overlap_final: bool,
 }
 
 pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option<PreviewSettings> {
@@ -96,6 +98,8 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             live,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             eager_final: enabled(crate::whisper::eager_final::STORE_FLAG),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            overlap_final: enabled(crate::whisper::eager_final::OVERLAP_FLAG),
         }
     })
 }
@@ -201,14 +205,19 @@ pub(super) fn construct(
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (tap, factory) = {
                 let eager = (direct
-                    && config.current_engine == "whisper"
+                    && match config.current_engine.as_str() {
+                        "whisper" => true,
+                        // Live preview owns the sidecar through release.
+                        "parakeet" => factory.is_none(),
+                        _ => false,
+                    }
                     && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
                     .then(|| {
                         crate::whisper::eager_final::sink_factory(
                             app,
-                            setup.preview.eager_final,
-                            &config.current_model,
-                            &config.speech_language,
+                            (setup.preview.eager_final, setup.preview.overlap_final),
+                            (&config.current_engine, &config.current_model),
+                            (&config.speech_language, config.language.requested()),
                             setup.generation,
                             setup.path,
                             |spoken| {

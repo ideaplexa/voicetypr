@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ParakeetVocabularyTerm {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
