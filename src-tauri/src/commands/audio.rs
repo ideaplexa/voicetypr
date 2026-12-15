@@ -1351,9 +1351,9 @@ fn transcription_failure_class(failure: &TranscriptionFailure) -> String {
             }
         }
         TranscriptionFailure::Remote(err) => match err {
-            RemoteClientError::AuthFailed { .. } | RemoteClientError::HostLicense { .. } => {
-                "remote_auth"
-            }
+            RemoteClientError::IdentityChanged { .. }
+            | RemoteClientError::AuthFailed { .. }
+            | RemoteClientError::HostLicense { .. } => "remote_auth",
             RemoteClientError::Timeout { .. } => "remote_timeout",
             RemoteClientError::ConnectFailed { .. } => "remote_connect",
             RemoteClientError::HttpStatus { .. } => "remote_http",
@@ -1422,6 +1422,7 @@ impl TranscriptionFailure {
 
 fn remote_client_error_kind(error: &RemoteClientError) -> &'static str {
     match error {
+        RemoteClientError::IdentityChanged { .. } => "remote_identity_changed",
         RemoteClientError::AuthFailed { .. } => "remote_auth_failed",
         RemoteClientError::HostLicense { .. } => "remote_host_license",
         RemoteClientError::Timeout { .. } => "remote_timeout",
@@ -3708,6 +3709,8 @@ async fn stop_take_with_action(
                 host: remote_conn.host,
                 port: remote_conn.port,
                 password: remote_conn.password,
+                fingerprint: remote_conn.tls.map(|p| p.fingerprint),
+                plaintext_allowed: remote_conn.plaintext_allowed,
             }
         } else {
             dictation_telemetry

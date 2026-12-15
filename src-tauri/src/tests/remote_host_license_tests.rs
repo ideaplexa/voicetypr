@@ -70,14 +70,14 @@ fn cache(status: LicenseState) -> RuntimeLicenseCache {
     }))
 }
 
-fn host(license: RuntimeLicenseCache) -> Arc<RwLock<HostContext>> {
-    Arc::new(RwLock::new(HostContext {
+fn host(license: RuntimeLicenseCache) -> Arc<HostContext> {
+    Arc::new(HostContext {
         license: Arc::new(RwLock::new(license)),
         transcribed: AtomicBool::new(false),
-    }))
+    })
 }
 
-async fn post_audio(ctx: Arc<RwLock<HostContext>>) -> (u16, Vec<u8>) {
+async fn post_audio(ctx: Arc<HostContext>) -> (u16, Vec<u8>) {
     let routes = create_routes(
         ctx,
         Arc::new(Semaphore::new(1)),
@@ -101,7 +101,7 @@ async fn host_without_license_or_trial_refuses_and_never_transcribes() {
         assert_eq!(code, 403);
         let body: ErrorResponse = serde_json::from_slice(&body).unwrap();
         assert_eq!(body.error, "host_license_required");
-        assert!(!ctx.read().await.transcribed.load(Ordering::SeqCst));
+        assert!(!ctx.transcribed.load(Ordering::SeqCst));
     }
 }
 
@@ -129,14 +129,14 @@ async fn host_license_check_failure_refuses_like_the_hotkey_without_saying_no_tr
         assert_eq!(code, 403);
         let body: ErrorResponse = serde_json::from_slice(&body).unwrap();
         assert_eq!(body.error, "host_license_unverified");
-        assert!(!ctx.read().await.transcribed.load(Ordering::SeqCst));
+        assert!(!ctx.transcribed.load(Ordering::SeqCst));
     }
 }
 
 #[tokio::test]
 async fn host_waits_for_a_startup_check_like_the_hotkey() {
     let ctx = host(RuntimeLicenseCache::Loading);
-    let license = ctx.read().await.license.clone();
+    let license = ctx.license.clone();
     let (response, ()) = tokio::join!(post_audio(ctx), async {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         *license.write().await = cache(LicenseState::Trial);
@@ -201,9 +201,12 @@ async fn client_shows_the_hosts_fixed_license_message() {
             Arc::new(Semaphore::new(1)),
             Arc::new(Mutex::new(HashMap::new())),
         );
-        let (addr, server) = warp::serve(routes).bind_ephemeral(([127, 0, 0, 1], 0));
+        let (acceptor,pin)=crate::tls::sharing::load("fixture1",None,|_|Ok(())).unwrap();
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr=listener.local_addr().unwrap();
+        let server=warp::serve(routes).serve_incoming_with_graceful_shutdown(crate::remote::lifecycle::tls_incoming(listener,acceptor),std::future::pending());
         let server = tokio::spawn(server);
-        let connection = RemoteServerConnection::new("127.0.0.1".to_string(), addr.port(), None);
+        let connection = RemoteServerConnection::new("127.0.0.1".to_string(), addr.port(), None).with_trust(Some(pin),false);
         let request = TranscriptionRequest::new(vec![0u8; 64], TranscriptionSource::Upload);
         let error = client::transcribe_audio(&connection, request, 5_000)
             .await

@@ -97,6 +97,28 @@ export function AddServerModal({
               void modal.handleTestConnection();
             }}
           />
+          {modal.challenge && (
+            <div role="alert" className="space-y-2 rounded-md border p-3 text-sm">
+              {modal.challenge.trust.fingerprint ? (
+                <>
+                  {editServer?.tls && <strong>Server identity changed.</strong>}
+                  <p>Compare this SHA-256 fingerprint with the Sharing panel on the other computer before trusting it.</p>
+                  <code className="block select-text break-all text-xs">{modal.challenge.trust.fingerprint}</code>
+                </>
+              ) : (
+                <p>Unencrypted connection. Anyone on this network could read your password and audio.</p>
+              )}
+              {initialServer?.tlsFingerprint && initialServer.tlsFingerprint !== modal.challenge.trust.fingerprint && (
+                <p className="text-warn">The identity differs from the discovery announcement.</p>
+              )}
+              {editServer?.has_password && !modal.clearSavedPassword && !modal.password && (
+                <p>Trusting this server will send your saved password to it.</p>
+              )}
+              <Button onClick={modal.acceptTrust}>
+                {modal.challenge.trust.fingerprint ? "Trust" : "Allow unencrypted connection"}
+              </Button>
+            </div>
+          )}
         </FieldGroup>
 
         <DialogFooter>
@@ -108,6 +130,7 @@ export function AddServerModal({
               void modal.handleSaveServer();
             }}
             disabled={
+              !!modal.challenge ||
               !modal.host.trim() ||
               modal.saving ||
               modal.isSelfConnection ||

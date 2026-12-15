@@ -30,7 +30,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
-    use tokio::sync::{RwLock, Semaphore};
+    use tokio::sync::Semaphore;
     use tokio::time::sleep;
 
     fn test_transcription_guard() -> Arc<Semaphore> {
@@ -220,9 +220,7 @@ mod tests {
         };
 
         // Create real transcription context wrapped in Arc<Mutex>
-        let context = Arc::new(RwLock::new(
-            RealTranscriptionContext::new(config).licensed_for_tests(),
-        ));
+        let context = Arc::new(RealTranscriptionContext::new(config).licensed_for_tests());
 
         // Start server
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -343,9 +341,7 @@ mod tests {
             model_path,
         };
 
-        let context = Arc::new(RwLock::new(
-            RealTranscriptionContext::new(config).licensed_for_tests(),
-        ));
+        let context = Arc::new(RealTranscriptionContext::new(config).licensed_for_tests());
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
 
@@ -446,9 +442,7 @@ mod tests {
             model_path,
         };
 
-        let context = Arc::new(RwLock::new(
-            RealTranscriptionContext::new(config).licensed_for_tests(),
-        ));
+        let context = Arc::new(RealTranscriptionContext::new(config).licensed_for_tests());
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
 
@@ -584,9 +578,7 @@ mod tests {
             model_path,
         };
 
-        let context = Arc::new(RwLock::new(
-            RealTranscriptionContext::new(config).licensed_for_tests(),
-        ));
+        let context = Arc::new(RealTranscriptionContext::new(config).licensed_for_tests());
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
 
@@ -682,9 +674,8 @@ mod tests {
         };
 
         // Create separate transcription contexts to avoid serializing local and remote work
-        let remote_context = Arc::new(RwLock::new(
-            RealTranscriptionContext::new(config.clone()).licensed_for_tests(),
-        ));
+        let remote_context =
+            Arc::new(RealTranscriptionContext::new(config.clone()).licensed_for_tests());
         let local_context = RealTranscriptionContext::new(config);
 
         // Start HTTP server for remote requests
@@ -853,9 +844,7 @@ mod tests {
             model_path,
         };
 
-        let context = Arc::new(RwLock::new(
-            RealTranscriptionContext::new(config).licensed_for_tests(),
-        ));
+        let context = Arc::new(RealTranscriptionContext::new(config).licensed_for_tests());
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
 

@@ -12,7 +12,7 @@ const COPY: Record<SourceType, [string, string]> = {
     "Choose a cloud provider",
     `Your audio goes to the provider you pick. Your key is stored securely on this ${machine} and sent only to them.`,
   ],
-  remote: ["Use another computer on your network", "Use only on a trusted network: audio and transcripts travel unencrypted."],
+  remote: ["Use another computer on your network", "Use only on a trusted network. Verify the fingerprint on the other computer before connecting."],
 };
 
 /** 04, 04b and 04c: the engine for the place chosen on 02. */

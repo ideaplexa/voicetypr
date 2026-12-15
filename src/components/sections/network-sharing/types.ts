@@ -6,6 +6,7 @@ export interface BindingResult {
 }
 
 export interface SharingStatus {
+  tls_fingerprint?: string | null;
   enabled: boolean;
   port: number | null;
   model_name: string | null;

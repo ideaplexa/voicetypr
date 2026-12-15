@@ -284,29 +284,7 @@ export function useOnboardingRemote({
     setShowAddRemoteModal(true);
   };
 
-  const handleAddDiscoveredRemoteServer = async (server: DiscoveredRemoteServer) => {
-    if (server.auth_required) {
-      openAddDialog(server);
-      return;
-    }
-
-    // The newest click wins, whichever add finishes first.
-    const choice = ++sourceChoice.current;
-    try {
-      const added = await whilePending(() =>
-        invoke<SavedConnection>("add_remote_server", {
-          host: server.host,
-          port: server.port,
-          password: null,
-          name: server.name,
-        }),
-      );
-      if (handleRemoteServerAdded(added, choice)) toast.success(`${server.name} selected`);
-    } catch (error) {
-      log.error("[OnboardingDesktop] Failed to add discovered remote server:", error);
-      toast.error(error instanceof Error ? error.message : "Failed to add remote Voicetypr");
-    }
-  };
+  const handleAddDiscoveredRemoteServer = (server: DiscoveredRemoteServer) => openAddDialog(server);
 
   return {
     appliedPeer,

@@ -441,10 +441,13 @@ pub(super) async fn recognize(
             server_id,
             host,
             port,
+            fingerprint,
+            plaintext_allowed,
             password,
             ..
         } => {
-            let server = RemoteServerConnection::new(host.clone(), *port, password.clone());
+            let server = RemoteServerConnection::new(host.clone(), *port, password.clone())
+                .with_trust(fingerprint.clone(), *plaintext_allowed);
             return lan::transcribe_live(app, server_id, server, job, path, generation).await;
         }
         ActiveEngineSelection::Cloud {

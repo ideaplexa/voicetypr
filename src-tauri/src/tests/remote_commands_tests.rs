@@ -535,6 +535,8 @@ fn test_remote_settings_list_connections() {
 #[test]
 fn test_saved_connection_display_name_with_name() {
     let conn = SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "test_id".to_string(),
         host: "192.168.1.100".to_string(),
         port: 47842,
@@ -552,6 +554,8 @@ fn test_saved_connection_display_name_with_name() {
 #[test]
 fn test_saved_connection_display_name_without_name() {
     let conn = SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "test_id".to_string(),
         host: "192.168.1.100".to_string(),
         port: 47842,
@@ -569,6 +573,8 @@ fn test_saved_connection_display_name_without_name() {
 #[test]
 fn test_saved_connection_serialization() {
     let conn = SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "conn_123".to_string(),
         host: "10.0.0.1".to_string(),
         port: 8080,
@@ -631,6 +637,8 @@ fn test_saved_connection_deserialization_missing_model() {
 #[test]
 fn test_saved_connection_equality() {
     let conn1 = SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "same_id".to_string(),
         host: "192.168.1.1".to_string(),
         port: 8080,
@@ -644,6 +652,8 @@ fn test_saved_connection_equality() {
     };
 
     let conn2 = SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "same_id".to_string(),
         host: "192.168.1.1".to_string(),
         port: 8080,
@@ -662,6 +672,8 @@ fn test_saved_connection_equality() {
 #[test]
 fn test_saved_connection_inequality() {
     let conn1 = SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "id1".to_string(),
         host: "192.168.1.1".to_string(),
         port: 8080,
@@ -675,6 +687,8 @@ fn test_saved_connection_inequality() {
     };
 
     let conn2 = SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "id2".to_string(),
         host: "192.168.1.1".to_string(),
         port: 8080,

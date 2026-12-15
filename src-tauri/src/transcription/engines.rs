@@ -340,6 +340,8 @@ pub(crate) enum ActiveEngineSelection {
         host: String,
         port: u16,
         password: Option<String>,
+        fingerprint: Option<String>,
+        plaintext_allowed: bool,
     },
 }
 
@@ -414,6 +416,8 @@ pub(crate) async fn resolve_engine_for_model<R: tauri::Runtime>(
                     host: remote_conn.host,
                     port: remote_conn.port,
                     password: remote_conn.password,
+                    fingerprint: remote_conn.tls.map(|p| p.fingerprint),
+                    plaintext_allowed: remote_conn.plaintext_allowed,
                 });
             }
 
@@ -662,6 +666,8 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port: 47842,
                 password: None,
+                fingerprint: None,
+                plaintext_allowed: false,
             },
         ];
 
@@ -680,6 +686,8 @@ mod tests {
                 host: "peer.invalid".into(),
                 port: 41357,
                 password: None,
+                fingerprint: None,
+                plaintext_allowed: false,
             };
             assert_eq!(remote.model_name(), label);
             assert_eq!(remote.route(), "remote");

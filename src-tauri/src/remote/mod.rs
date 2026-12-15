@@ -11,9 +11,13 @@ pub mod model_control;
 pub mod server;
 pub mod settings;
 pub mod transcription;
+mod upload;
 
 #[cfg(test)]
 mod integration_tests;
 
 #[cfg(test)]
 mod concurrent_tests;
+
+#[cfg(test)]
+mod tls_tests;

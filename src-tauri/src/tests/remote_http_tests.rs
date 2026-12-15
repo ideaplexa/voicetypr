@@ -16,7 +16,7 @@ use crate::remote::server::{ErrorResponse, StatusResponse, TranscribeResponse};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use tokio::sync::{RwLock, Semaphore};
+use tokio::sync::Semaphore;
 
 fn test_transcription_guard() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(1))
@@ -74,22 +74,22 @@ impl ServerContext for TestContext {
     }
 }
 
-fn create_test_context() -> Arc<RwLock<TestContext>> {
-    Arc::new(RwLock::new(TestContext {
+fn create_test_context() -> Arc<TestContext> {
+    Arc::new(TestContext {
         model_name: "test-model".to_string(),
         server_name: "test-server".to_string(),
         password: None,
         mock_result: "Hello, this is a test transcription.".to_string(),
-    }))
+    })
 }
 
-fn create_test_context_with_password(password: &str) -> Arc<RwLock<TestContext>> {
-    Arc::new(RwLock::new(TestContext {
+fn create_test_context_with_password(password: &str) -> Arc<TestContext> {
+    Arc::new(TestContext {
         model_name: "test-model".to_string(),
         server_name: "test-server".to_string(),
         password: Some(password.to_string()),
         mock_result: "Hello, this is a test transcription.".to_string(),
-    }))
+    })
 }
 
 /// Test status endpoint returns correct JSON
@@ -320,23 +320,23 @@ impl ServerContext for FailingContext {
     }
 }
 
-fn create_failing_context(error_message: &str) -> Arc<RwLock<FailingContext>> {
-    Arc::new(RwLock::new(FailingContext {
+fn create_failing_context(error_message: &str) -> Arc<FailingContext> {
+    Arc::new(FailingContext {
         model_name: "test-model".to_string(),
         server_name: "test-server".to_string(),
         password: None,
         error_message: error_message.to_string(),
-    }))
+    })
 }
 
 /// Test context with custom model and server names
-fn create_custom_context(model: &str, server: &str) -> Arc<RwLock<TestContext>> {
-    Arc::new(RwLock::new(TestContext {
+fn create_custom_context(model: &str, server: &str) -> Arc<TestContext> {
+    Arc::new(TestContext {
         model_name: model.to_string(),
         server_name: server.to_string(),
         password: None,
         mock_result: "Custom transcription result".to_string(),
-    }))
+    })
 }
 
 // ============================================================================
@@ -555,12 +555,12 @@ async fn test_transcribe_response_includes_duration() {
 /// Test authentication with empty password string (should still require auth)
 #[tokio::test]
 async fn test_auth_with_empty_password_string() {
-    let ctx = Arc::new(RwLock::new(TestContext {
+    let ctx = Arc::new(TestContext {
         model_name: "test-model".to_string(),
         server_name: "test-server".to_string(),
         password: Some("".to_string()), // Empty string password
         mock_result: "Test".to_string(),
-    }));
+    });
     let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
     // Without header - should fail because empty string is still "some" password

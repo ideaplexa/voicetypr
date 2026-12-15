@@ -5,10 +5,12 @@
 
 use serde::{ser::SerializeStruct, Deserialize, Serialize};
 
-pub const REMOTE_PROTOCOL_VERSION: u16 = 2;
+pub const REMOTE_PROTOCOL_VERSION: u16 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RemoteCapabilities {
+    #[serde(default)]
+    pub supports_streaming: bool,
     #[serde(default)]
     pub supports_initial_prompt: bool,
     #[serde(default)]
@@ -26,6 +28,8 @@ pub struct RemoteCapabilities {
 /// Response from the /api/v1/status endpoint
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StatusResponse {
+    #[serde(default)]
+    pub tls_fingerprint: Option<String>,
     pub status: String,
     pub version: String,
     pub model: String,
@@ -214,6 +218,7 @@ mod tests {
     #[test]
     fn status_response_serializes_current_contract() {
         let response = StatusResponse {
+            tls_fingerprint: None,
             status: "ok".to_string(),
             version: "1.2.3".to_string(),
             model: "base.en".to_string(),
@@ -222,6 +227,7 @@ mod tests {
             protocol_version: REMOTE_PROTOCOL_VERSION,
             engine: Some("whisper".to_string()),
             capabilities: Some(RemoteCapabilities {
+                supports_streaming: false,
                 supports_initial_prompt: true,
                 supports_structured_terms: false,
                 supports_vocabulary_terms: false,
@@ -245,7 +251,8 @@ mod tests {
         assert_eq!(value["capabilities"]["accepts_request_context"], true);
         assert_eq!(value["capabilities"]["max_context_bytes"], 900);
         assert_eq!(value["capabilities"]["acceleration"][0], "cpu");
-        assert_eq!(value.as_object().unwrap().len(), 8);
+        assert_eq!(value["capabilities"]["supports_streaming"], false);
+        assert_eq!(value.as_object().unwrap().len(), 9);
     }
 
     #[test]

@@ -33,6 +33,10 @@ pub enum TranscriptionSource {
 /// Connection configuration for a remote Voicetypr server
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RemoteServerConnection {
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub plaintext_allowed: bool,
     /// Hostname or IP address
     pub host: String,
     /// Port number
@@ -45,31 +49,55 @@ impl RemoteServerConnection {
     /// Create a new remote server connection
     pub fn new(host: String, port: u16, password: Option<String>) -> Self {
         Self {
+            fingerprint: None,
+            plaintext_allowed: false,
             host,
             port,
             password,
         }
     }
 
+    pub fn from_saved(saved: &super::settings::SavedConnection) -> Self {
+        Self::new(saved.host.clone(), saved.port, saved.password.clone()).with_trust(
+            saved.tls.as_ref().map(|p| p.fingerprint.clone()),
+            saved.plaintext_allowed,
+        )
+    }
+
+    pub fn with_trust(mut self, fingerprint: Option<String>, plaintext_allowed: bool) -> Self {
+        self.plaintext_allowed = fingerprint.is_none() && plaintext_allowed;
+        self.fingerprint = fingerprint;
+        self
+    }
+
+    fn base_url(&self) -> String {
+        let scheme = if self.fingerprint.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        let host = &self.host;
+        let port = self.port;
+        if host.contains(':') {
+            format!("{scheme}://[{host}]:{port}")
+        } else {
+            format!("{scheme}://{host}:{port}")
+        }
+    }
+
     /// Get the URL for the status endpoint
     pub fn status_url(&self) -> String {
-        format!("{}/api/v1/status", format_base_url(&self.host, self.port))
+        format!("{}/api/v1/status", self.base_url())
     }
 
     /// Get the URL for the transcribe endpoint
     pub fn transcribe_url(&self) -> String {
-        format!(
-            "{}/api/v1/transcribe",
-            format_base_url(&self.host, self.port)
-        )
+        format!("{}/api/v1/transcribe", self.base_url())
     }
 
     /// Get the URL for the remote model-control endpoint
     pub fn model_control_url(&self) -> String {
-        format!(
-            "{}/api/v1/control/models",
-            format_base_url(&self.host, self.port)
-        )
+        format!("{}/api/v1/control/models", self.base_url())
     }
 
     #[cfg(test)]
@@ -144,6 +172,9 @@ impl fmt::Display for RemoteEndpoint {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteClientError {
+    IdentityChanged {
+        endpoint: RemoteEndpoint,
+    },
     AuthFailed {
         endpoint: RemoteEndpoint,
         body: Option<String>,
@@ -190,6 +221,7 @@ pub enum RemoteClientError {
 impl fmt::Display for RemoteClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IdentityChanged{..}=>f.write_str("Server identity changed. Verify the fingerprint before trusting this server again."),
             Self::AuthFailed { .. } => f.write_str("Authentication failed"),
             Self::HostLicense { message, .. } => f.write_str(message),
             Self::Timeout {
@@ -221,7 +253,8 @@ impl RemoteClientError {
     #[cfg(test)]
     pub fn endpoint(&self) -> RemoteEndpoint {
         match self {
-            Self::AuthFailed { endpoint, .. }
+            Self::IdentityChanged { endpoint }
+            | Self::AuthFailed { endpoint, .. }
             | Self::HostLicense { endpoint, .. }
             | Self::Timeout { endpoint, .. }
             | Self::ConnectFailed { endpoint, .. }
@@ -258,14 +291,6 @@ impl RemoteClientError {
             | Self::ResponseSchema { body, .. } => body.as_deref(),
             _ => None,
         }
-    }
-}
-
-fn format_base_url(host: &str, port: u16) -> String {
-    if host.contains(':') {
-        format!("http://[{}]:{}", host, port)
-    } else {
-        format!("http://{}:{}", host, port)
     }
 }
 
@@ -318,6 +343,22 @@ fn classify_reqwest_error(
     timeout_ms: u64,
 ) -> RemoteClientError {
     let error = error.without_url();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        if matches!(
+            cause.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure
+            ))
+        ) {
+            return RemoteClientError::IdentityChanged { endpoint };
+        }
+        source = if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            io.get_ref().map(|e| e as &dyn std::error::Error)
+        } else {
+            cause.source()
+        };
+    }
     if error.is_timeout() {
         RemoteClientError::Timeout {
             endpoint,
@@ -457,19 +498,25 @@ pub async fn test_connection(
 ) -> Result<crate::remote::server::StatusResponse, RemoteClientError> {
     const STATUS_TIMEOUT_MS: u64 = 10_000;
 
-    let connection = connection.clone();
     let endpoint = RemoteEndpoint::Status;
+    let config = connection.transport(endpoint).await?;
     let url = connection.status_url();
     let password = connection.password.clone();
 
     let status = tokio::task::spawn_blocking(move || {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(STATUS_TIMEOUT_MS))
-            .build()
-            .map_err(|e| RemoteClientError::RequestBuild {
-                endpoint,
-                detail: e.to_string(),
-            })?;
+        let builder = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        let client = match config {
+            Some(tls) => builder.https_only(true).tls_backend_preconfigured(tls),
+            None => builder,
+        }
+        .timeout(Duration::from_millis(STATUS_TIMEOUT_MS))
+        .build()
+        .map_err(|e| RemoteClientError::RequestBuild {
+            endpoint,
+            detail: e.to_string(),
+        })?;
 
         let mut request = client.get(&url);
         if let Some(pwd) = password.as_ref() {
@@ -515,7 +562,9 @@ pub async fn get_model_control(
 ) -> Result<crate::remote::server::RemoteModelControlSnapshot, RemoteClientError> {
     const CONTROL_TIMEOUT_MS: u64 = 10_000;
     let endpoint = RemoteEndpoint::ModelControl;
-    let client = reqwest::Client::builder()
+    let client = connection
+        .builder(endpoint)
+        .await?
         .timeout(Duration::from_millis(CONTROL_TIMEOUT_MS))
         .build()
         .map_err(|e| RemoteClientError::RequestBuild {
@@ -561,7 +610,9 @@ pub async fn update_model_control(
 ) -> Result<crate::remote::server::RemoteModelControlSnapshot, RemoteClientError> {
     const CONTROL_TIMEOUT_MS: u64 = 10_000;
     let endpoint = RemoteEndpoint::ModelControl;
-    let client = reqwest::Client::builder()
+    let client = connection
+        .builder(endpoint)
+        .await?
         .timeout(Duration::from_millis(CONTROL_TIMEOUT_MS))
         .build()
         .map_err(|e| RemoteClientError::RequestBuild {
@@ -608,7 +659,9 @@ pub async fn transcribe_audio(
     timeout_ms: u64,
 ) -> Result<crate::remote::server::TranscribeResponse, RemoteClientError> {
     let endpoint = RemoteEndpoint::Transcribe;
-    let client = reqwest::Client::builder()
+    let client = connection
+        .builder(endpoint)
+        .await?
         .timeout(Duration::from_millis(timeout_ms))
         .build()
         .map_err(|e| RemoteClientError::RequestBuild {
@@ -675,6 +728,94 @@ pub async fn transcribe_audio(
     }
 
     parse_json_value(endpoint, body.as_ref())
+}
+
+impl RemoteServerConnection {
+    async fn transport(
+        &self,
+        endpoint: RemoteEndpoint,
+    ) -> Result<Option<rustls::ClientConfig>, RemoteClientError> {
+        let refused = |detail: &str| RemoteClientError::ConnectFailed {
+            endpoint,
+            detail: detail.into(),
+        };
+        if let Some(pin) = &self.fingerprint {
+            return crate::tls::sharing::pinned(pin)
+                .map(Some)
+                .map_err(|_| refused("Invalid server fingerprint"));
+        }
+        if probe_transport(&self.host, self.port, false)
+            .await
+            .map_err(|e| refused(&e))?
+            .is_some()
+        {
+            return Err(refused(
+                "Verify the host fingerprint in Edit Server or supply --server-fingerprint.",
+            ));
+        }
+        if !self.plaintext_allowed {
+            return Err(refused("Unencrypted server. Explicit consent is required."));
+        }
+        Ok(None)
+    }
+
+    async fn builder(
+        &self,
+        endpoint: RemoteEndpoint,
+    ) -> Result<reqwest::ClientBuilder, RemoteClientError> {
+        let builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+        Ok(match self.transport(endpoint).await? {
+            Some(config) => builder.https_only(true).tls_backend_preconfigured(config),
+            None => builder,
+        })
+    }
+}
+
+/// A pin can only be replaced by another TLS identity. Never send credentials
+/// during discovery, including the legacy protocol check.
+pub async fn probe_transport(
+    host: &str,
+    port: u16,
+    tls_only: bool,
+) -> Result<Option<String>, String> {
+    if rustls::pki_types::ServerName::try_from(host).is_err() {
+        return Err("Invalid server address".into());
+    }
+    if let Some(pin) = crate::tls::sharing::probe(host, port).await {
+        return Ok(Some(pin));
+    }
+    if tls_only {
+        return Err("Could not verify the TLS server".into());
+    }
+    let url = RemoteServerConnection::new(host.into(), port, None).status_url();
+    let failed = || "Could not verify legacy server protocol".to_string();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| failed())?
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| failed())?;
+    if !response.status().is_success() {
+        return Err(failed());
+    }
+    let bytes = read_capped_bytes(response, RemoteEndpoint::Status, 65536, 5000)
+        .await
+        .map_err(|_| failed())?;
+    #[derive(Deserialize)]
+    struct LegacyStatus {
+        protocol_version: u16,
+    }
+    let status: LegacyStatus = serde_json::from_slice(&bytes).map_err(|_| failed())?;
+    if status.protocol_version >= 3 {
+        return Err("Refusing unencrypted access to a TLS server".into());
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

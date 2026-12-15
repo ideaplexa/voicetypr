@@ -22,6 +22,10 @@ use crate::remote::server::{RemoteModelControlSnapshot, RemoteModelControlUpdate
 use crate::remote::settings::{ConnectionStatus, RemoteSettings, SavedConnection};
 use crate::whisper::manager::WhisperManager;
 
+#[path = "remote_pairing.rs"]
+pub(crate) mod pairing;
+use pairing::TrustChoice;
+
 #[path = "remote_selection.rs"]
 pub(super) mod selection;
 
@@ -202,6 +206,7 @@ fn remote_settings_connection_password_markers(
 /// Sharing status exposed to the frontend, including persisted host opt-in settings.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SharingStatusView {
+    pub tls_fingerprint: Option<String>,
     pub enabled: bool,
     pub port: Option<u16>,
     pub model_name: Option<String>,
@@ -222,6 +227,7 @@ impl SharingStatusView {
     ) -> Self {
         Self {
             enabled: status.enabled,
+            tls_fingerprint: status.tls_fingerprint,
             port: status.port,
             model_name: status.model_name,
             server_name: status.server_name,
@@ -523,6 +529,7 @@ pub fn get_local_ips() -> Result<Vec<String>, String> {
 #[tauri::command]
 pub async fn add_remote_server(
     app: AppHandle,
+    trust: Option<TrustChoice>,
     host: String,
     port: u16,
     password: Option<String>,
@@ -534,27 +541,32 @@ pub async fn add_remote_server(
     }
     let local_machine_id = get_local_machine_id().ok();
 
+    let trust = trust.ok_or("Verify this server before adding it")?;
+    let pin = trust.pin()?;
     // Try to test connection to get server name and model, but don't require it
-    let (display_name, model) = match test_connection(&host, port, password.as_deref()).await {
-        Ok(status) => {
-            if is_self_connection(local_machine_id.as_deref(), &status.machine_id) {
-                return Err("Cannot add your own machine as a remote server".to_string());
-            }
+    let (display_name, model) =
+        match client::test_connection(&trust.connection(&host, port, password.clone())).await {
+            Ok(status) => {
+                if is_self_connection(local_machine_id.as_deref(), &status.machine_id) {
+                    return Err("Cannot add your own machine as a remote server".to_string());
+                }
 
-            // Use server name if no custom name provided
-            let name_to_use = name.unwrap_or(status.name);
-            (name_to_use, Some(status.model))
-        }
-        Err(_) => {
-            // Connection failed, but still allow adding the server
-            log::info!("Connection test failed, adding remote server anyway");
-            (name.unwrap_or_else(|| format!("{}:{}", host, port)), None)
-        }
-    };
+                // Use server name if no custom name provided
+                let name_to_use = name.unwrap_or(status.name);
+                (name_to_use, Some(status.model))
+            }
+            Err(_) => {
+                // Connection failed, but still allow adding the server
+                log::info!("Connection test failed, adding remote server anyway");
+                (name.unwrap_or_else(|| format!("{}:{}", host, port)), None)
+            }
+        };
 
     // Add to settings
     let mut settings = remote_settings.lock().await;
     let mut connection = settings.add_connection(host, port, None, Some(display_name), model);
+    connection.tls = pin;
+    connection.plaintext_allowed = trust.plaintext_allowed;
     let password_result = set_connection_password(&app, &connection.id, password.as_deref());
     connection.password = match password_result {
         Ok(password) => password,
@@ -568,7 +580,7 @@ pub async fn add_remote_server(
         .iter_mut()
         .find(|c| c.id == connection.id)
     {
-        stored.password = connection.password.clone();
+        *stored = connection.clone();
     }
 
     log::info!("Added remote server");
@@ -703,6 +715,7 @@ fn ensure_remote_selection_is_allowed(
 pub async fn update_remote_server(
     app: AppHandle,
     server_id: String,
+    trust: Option<TrustChoice>,
     host: String,
     port: u16,
     password: Option<String>,
@@ -719,6 +732,16 @@ pub async fn update_remote_server(
             .clone()
     };
 
+    let trust = trust.unwrap_or_else(|| TrustChoice {
+        fingerprint: existing.tls.as_ref().map(|p| p.fingerprint.clone()),
+        plaintext_allowed: existing.plaintext_allowed
+            && existing.host == host
+            && existing.port == port,
+    });
+    let pin = trust.pin()?;
+    if existing.tls.is_some() && pin.is_none() {
+        return Err("Cannot downgrade a pinned server".into());
+    }
     let preserve_password = preserve_password.unwrap_or(false);
 
     // Snapshot the current secure-store secret so we can restore it if persisting
@@ -742,10 +765,13 @@ pub async fn update_remote_server(
     };
 
     // Try to test connection to get model info, but don't require it
-    let model = match test_connection(&host, port, resolved_password.as_deref()).await {
-        Ok(status) => Some(status.model),
-        Err(_) => existing.model.clone(), // Keep existing model if connection fails
-    };
+    let model =
+        match client::test_connection(&trust.connection(&host, port, resolved_password.clone()))
+            .await
+        {
+            Ok(status) => Some(status.model),
+            Err(_) => existing.model.clone(), // Keep existing model if connection fails
+        };
 
     let mut settings = remote_settings.lock().await;
     // Snapshot in-memory state so a failed save restores it symmetrically with
@@ -754,7 +780,7 @@ pub async fn update_remote_server(
     let saved_password = (!preserve_password)
         .then(|| resolved_password.clone())
         .flatten();
-    let connection = apply_server_update(
+    let mut connection = apply_server_update(
         &mut settings,
         &server_id,
         host,
@@ -764,6 +790,16 @@ pub async fn update_remote_server(
         model,
     )?;
 
+    connection.tls = if existing.tls.as_ref().map(|p| &p.fingerprint) == trust.fingerprint.as_ref()
+    {
+        existing.tls
+    } else {
+        pin
+    };
+    connection.plaintext_allowed = trust.plaintext_allowed;
+    if let Some(last) = settings.saved_connections.last_mut() {
+        *last = connection.clone();
+    }
     log::info!("Updated remote server");
 
     match save_remote_settings(&app, &settings) {
@@ -800,19 +836,6 @@ pub async fn list_remote_servers(
     Ok(settings.list_connections())
 }
 
-/// Test connection to a remote server by host/port/password (before saving)
-/// Returns specific error types: "connection_failed", "auth_failed", or success
-#[tauri::command]
-pub async fn test_remote_connection(
-    host: String,
-    port: u16,
-    password: Option<String>,
-) -> Result<StatusResponse, String> {
-    test_connection(&host, port, password.as_deref())
-        .await
-        .map_err(|e| e.to_string())
-}
-
 /// Test connection to a saved remote server
 /// Also updates the cached model if it changed and refreshes the tray menu
 #[tauri::command]
@@ -833,33 +856,28 @@ pub async fn test_remote_server(
     };
 
     // Test the connection
-    let status = match test_connection(
-        &connection.host,
-        connection.port,
-        connection.password.as_deref(),
-    )
-    .await
-    {
-        Ok(status) => status,
-        Err(error) => {
-            {
-                let mut settings = remote_settings.lock().await;
-                settings.update_connection_status(
-                    &server_id,
-                    connection_status_for_remote_error(&error),
-                    None,
-                    None,
-                );
-                if let Err(save_error) = save_remote_settings(&app, &settings) {
-                    log::warn!(
-                        "Failed to save remote settings after test probe failure: {}",
-                        save_error
+    let status =
+        match client::test_connection(&RemoteServerConnection::from_saved(&connection)).await {
+            Ok(status) => status,
+            Err(error) => {
+                {
+                    let mut settings = remote_settings.lock().await;
+                    settings.update_connection_status(
+                        &server_id,
+                        connection_status_for_remote_error(&error),
+                        None,
+                        None,
                     );
+                    if let Err(save_error) = save_remote_settings(&app, &settings) {
+                        log::warn!(
+                            "Failed to save remote settings after test probe failure: {}",
+                            save_error
+                        );
+                    }
                 }
+                return Err(error.to_string());
             }
-            return Err(error.to_string());
-        }
-    };
+        };
 
     // Persist the freshly advertised capabilities (authoritative) and the model.
     let new_model = Some(status.model.clone());
@@ -925,7 +943,7 @@ async fn probe_saved_connection(
             .ok_or_else(|| format!("Server '{}' not found", server_id))?
     };
 
-    let check_result = test_connection(&server.host, server.port, server.password.as_deref()).await;
+    let check_result = client::test_connection(&RemoteServerConnection::from_saved(&server)).await;
 
     let observed = check_result
         .as_ref()
@@ -1081,11 +1099,9 @@ fn connection_for_client(
     connection: &SavedConnection,
 ) -> Result<RemoteServerConnection, String> {
     let password = get_connection_password(app, &connection.id)?.or(connection.password.clone());
-    Ok(RemoteServerConnection::new(
-        connection.host.clone(),
-        connection.port,
-        password,
-    ))
+    let mut client = RemoteServerConnection::from_saved(connection);
+    client.password = password;
+    Ok(client)
 }
 
 fn remote_control_error_message(error: RemoteClientError) -> String {
@@ -1361,8 +1377,7 @@ pub async fn transcribe_remote(
     };
 
     // Create HTTP client connection
-    let server_conn =
-        RemoteServerConnection::new(connection.host, connection.port, connection.password);
+    let server_conn = RemoteServerConnection::from_saved(&connection);
 
     let translate_to_english =
         transcription_task == crate::commands::settings::TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH;
@@ -1400,22 +1415,10 @@ pub async fn transcribe_remote(
     Ok(writing_result.final_text)
 }
 
-/// Test connection to a remote server
-/// Uses the Intel-Mac-safe blocking helper in `remote::client`
-async fn test_connection(
-    host: &str,
-    port: u16,
-    password: Option<&str>,
-) -> Result<StatusResponse, RemoteClientError> {
-    let conn = RemoteServerConnection::new(host.to_string(), port, password.map(String::from));
-
-    log::info!("[Remote Client] Testing connection");
-
-    client::test_connection(&conn).await
-}
-
 pub(crate) fn connection_status_for_remote_error(error: &RemoteClientError) -> ConnectionStatus {
-    if error.is_auth_failure() {
+    if matches!(error, RemoteClientError::IdentityChanged { .. }) {
+        ConnectionStatus::IdentityChanged
+    } else if error.is_auth_failure() {
         ConnectionStatus::AuthFailed
     } else {
         ConnectionStatus::Offline

@@ -13,4 +13,4 @@ export function SectionIntro({ art, line, className }: { art: DiscoveryArtKind; 
 }
 
 /** Use the warning exactly as the truthfulness review wrote it. */
-export const TRUSTED_NETWORK_WARNING = "Use only on a trusted network. Audio, transcripts and the sharing password travel unencrypted. Without a password, anyone who can reach this computer can send audio for transcription.";
+export const TRUSTED_NETWORK_WARNING = "Use only on a trusted network. Compare the fingerprints on both computers to verify the encrypted connection. Without a password, anyone who can reach this computer can send audio for transcription.";

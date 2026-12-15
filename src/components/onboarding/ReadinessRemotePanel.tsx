@@ -82,7 +82,7 @@ export function ReadinessRemotePanel({
               key={server.id}
               on={selected}
               name={server.name || `${server.host}:${server.port}`}
-              about={[online ? "Online" : server.status || "Unknown", server.model ? getModelDisplayName(server.model) : null].filter(Boolean).join(" · ")}
+              about={[server.plaintext_allowed && !server.tls ? "Unencrypted" : null, online ? "Online" : server.status === "IdentityChanged" ? "Identity changed" : server.status || "Unknown", server.model ? getModelDisplayName(server.model) : null].filter(Boolean).join(" · ")}
             >
               {selected ? (
                 <span className="text-[13.5px] font-medium text-sage">In use</span>
@@ -114,6 +114,7 @@ export function ReadinessRemotePanel({
                 port: selectedDiscoveredServer.port,
                 name: selectedDiscoveredServer.name,
                 authRequired: selectedDiscoveredServer.auth_required,
+                tlsFingerprint: selectedDiscoveredServer.tls_fingerprint,
               }
             : null
         }

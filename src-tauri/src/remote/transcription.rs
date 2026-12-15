@@ -107,6 +107,7 @@ impl SharedServerState {
 /// Uses std::sync::Mutex for the cache because transcription is inherently
 /// blocking/CPU-bound and we want to serialize requests (as per design).
 pub struct RealTranscriptionContext {
+    pub(super) tls_fingerprint: Option<String>,
     /// Server name (static)
     server_name: String,
     /// Password for authentication
@@ -152,6 +153,7 @@ impl RealTranscriptionContext {
             server_name,
             password,
             shared_state,
+            tls_fingerprint: None,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
             license_cache: license_cache_for(app_handle.as_ref()),
             app_handle,
@@ -168,6 +170,7 @@ impl RealTranscriptionContext {
             server_name: config.server_name,
             password: config.password,
             shared_state,
+            tls_fingerprint: None,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
             app_handle: None,
             license_cache: license_cache_for(None),
@@ -245,6 +248,9 @@ fn parakeet_segments_to_transcription_segments(
 }
 
 impl ServerContext for RealTranscriptionContext {
+    fn tls_fingerprint(&self) -> Option<String> {
+        self.tls_fingerprint.clone()
+    }
     fn get_model_name(&self) -> String {
         // Read current model name from shared state (dynamic)
         self.shared_state.get_model_name()

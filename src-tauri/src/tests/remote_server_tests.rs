@@ -11,6 +11,7 @@ use crate::remote::server::{
 #[test]
 fn test_status_response_serialization() {
     let response = StatusResponse {
+        tls_fingerprint: None,
         status: "ok".to_string(),
         version: "1.11.2".to_string(),
         model: "large-v3-turbo".to_string(),
@@ -27,7 +28,7 @@ fn test_status_response_serialization() {
     assert!(json.contains("\"model\":\"large-v3-turbo\""));
     assert!(json.contains("\"name\":\"Desktop-PC\""));
     assert!(json.contains("\"machine_id\":\"test-machine-123\""));
-    assert!(json.contains("\"protocol_version\":2"));
+    assert!(json.contains("\"protocol_version\":3"));
 }
 
 /// Test that StatusResponse deserializes correctly
