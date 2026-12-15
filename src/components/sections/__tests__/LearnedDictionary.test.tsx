@@ -180,3 +180,24 @@ it("keeps a History alias and its undo local to the originating app", async () =
   undoLastToast();
   expect(useWritingSettings.getState().settings.custom_words).toEqual([global]);
 });
+
+it("preserves an existing word's manual source when accepting a History spoken-form suggestion", async () => {
+  const existing = {
+    phrase: "Voicetypr",
+    spoken_form: null,
+    language: null,
+    enabled: true,
+    source: "manual" as const,
+    scope: { kind: "global" as const },
+  };
+  useWritingSettings.setState({
+    loaded: true,
+    settings: { ...defaultWritingSettings, custom_words: [existing] },
+  });
+  await useDictionarySuggestions.getState().accept(voicetypr);
+  expect(useWritingSettings.getState().settings.custom_words).toEqual([
+    { ...existing, spoken_form: "voice typer", source: "manual" },
+  ]);
+  undoLastToast();
+  expect(useWritingSettings.getState().settings.custom_words).toEqual([existing]);
+});

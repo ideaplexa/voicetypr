@@ -31,11 +31,12 @@ function learn(settings: WritingSettings, suggestion: DictionarySuggestion): Cha
   const existing = settings.custom_words.find(matches);
   // Never create a global correction to work around an existing scoped alias.
   if (existing?.spoken_form || existing?.language) return null;
+  const source = existing?.source ?? "learned";
   const learned = (entry: CustomWord) =>
-    matches(entry) && entry.source === "learned" && entry.spoken_form === heard;
+    matches(entry) && entry.source === source && entry.spoken_form === heard;
   const added: CustomWord = {
     ...existing, phrase: word, spoken_form: heard, language: null,
-    enabled: true, source: "learned", scope,
+    enabled: true, source, scope,
   };
   return {
     apply: {

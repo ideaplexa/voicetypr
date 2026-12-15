@@ -3,7 +3,7 @@ use super::{
     app_category::process_stem_lower,
     language_scope_matches,
     vocabulary_usage::{self, Usage},
-    AppCategory, ContextHint, TermScope, TermSource, WritingSettings,
+    TermScope, TermSource, WritingSettings,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -30,7 +30,10 @@ pub(crate) fn load<R: tauri::Runtime>(
         .filter(|&g| {
             crate::recording::queue::desktop_dictation(g) && !crate::recording::headless::is(g)
         })
-        .and_then(crate::recording::queue::hint)
+        .and_then(|g| {
+            crate::recording::queue::wait_for_hint(g, std::time::Duration::from_millis(50));
+            crate::recording::queue::hint(g)
+        })
         .filter(|_| !keytrigger::backend::secure_input_enabled())
         .unwrap_or_default();
     settings.vocabulary = Snapshot {
@@ -49,51 +52,43 @@ fn normalized(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
+fn normalized_app_id(s: &str) -> String {
+    let trimmed = normalized(s);
+    trimmed
+        .strip_suffix(".app")
+        .or_else(|| trimmed.strip_suffix(".exe"))
+        .unwrap_or(&trimmed)
+        .to_owned()
+}
+
 /// Preserve settings order for the deterministic regex cache. Only provider lists are ranked.
 pub(crate) fn resolve(settings: &WritingSettings, language: Option<&str>) -> WritingSettings {
     let mut result = settings.clone();
     let context = &mut result.vocabulary.context;
     context.language = language.map(str::to_owned);
-    let names: Vec<_> = [&context.app_name, &context.process_stem]
+    let names: HashSet<_> = [&context.app_name, &context.process_stem]
         .into_iter()
         .flatten()
-        .map(|s| normalized(s))
+        .map(|s| normalized_app_id(s))
+        .filter(|s| !s.is_empty())
         .collect();
-    let terminal = names.iter().any(|name| {
-        super::classify(&ContextHint {
-            app_name: Some(name.clone()),
-            ..Default::default()
-        }) == AppCategory::Terminal
-    });
     result.custom_words.retain(|w| {
         w.enabled && language_scope_matches(w.language.as_deref(), context.language.as_deref())
     });
-    let best = result
-        .custom_words
-        .iter()
-        .filter_map(|word| {
-            let TermScope::App { app_name } = &word.scope else {
-                return None;
-            };
-            let scope = normalized(app_name);
-            (!scope.is_empty()
-                && names
-                    .iter()
-                    .any(|name| name == &scope || (!terminal && name.contains(&scope))))
-            .then_some(scope)
-        })
-        .max_by_key(|s| (s.len(), s.clone()));
     let mut claimed = HashSet::new();
     result.custom_words.retain(|word| match &word.scope {
         TermScope::Global => true,
-        TermScope::App { app_name } if Some(normalized(app_name)) == best => {
-            claimed.insert(normalized(&word.phrase));
-            if let Some(alias) = &word.spoken_form {
-                claimed.insert(normalized(alias));
+        TermScope::App { app_name } => {
+            let scope = normalized_app_id(app_name);
+            let matched = !scope.is_empty() && names.contains(&scope);
+            if matched {
+                claimed.insert(normalized(&word.phrase));
+                if let Some(alias) = &word.spoken_form {
+                    claimed.insert(normalized(alias));
+                }
             }
-            true
+            matched
         }
-        _ => false,
     });
     let overlaps = |s: &str| claimed.contains(&normalized(s));
     result.custom_words.retain(|w| {
@@ -108,36 +103,98 @@ pub(crate) fn resolve(settings: &WritingSettings, language: Option<&str>) -> Wri
 
 pub(super) fn rank(settings: &WritingSettings, terms: &mut [String]) {
     let snapshot = &settings.vocabulary;
-    let mut scores = HashMap::new();
+    // Value: ((is_app, recency + frequency, is_learned), is_fresh_unused)
+    let mut scores: HashMap<String, ((bool, u32, bool), bool)> = HashMap::new();
     for word in &settings.custom_words {
         let usage = snapshot
             .usage
             .get(&vocabulary_usage::key(word))
             .copied()
             .unwrap_or_default();
-        let recency = usage
-            .last_used_at
-            .map_or(0, |t| match snapshot.now.saturating_sub(t) {
+        let is_fresh = usage.last_used_at.is_none() && usage.hit_count == 0;
+        let recency = match usage.last_used_at {
+            Some(t) => match snapshot.now.saturating_sub(t) {
                 ..=604_800 => 3,
                 604_801..=2_592_000 => 2,
                 2_592_001..=7_776_000 => 1,
                 _ => 0,
-            });
+            },
+            None if is_fresh => 2,
+            None => 0,
+        };
         let frequency = usage.hit_count.saturating_add(1).ilog2().min(3);
-        let score = (
-            word.scope != TermScope::Global,
-            recency + frequency,
-            word.source == TermSource::Learned,
+        let candidate = (
+            (
+                word.scope != TermScope::Global,
+                recency + frequency,
+                word.source == TermSource::Learned,
+            ),
+            is_fresh,
         );
-        let entry = scores.entry(normalized(&word.phrase)).or_default();
-        *entry = score.max(*entry);
+        let entry = scores
+            .entry(normalized(&word.phrase))
+            .or_insert(((false, 0, false), false));
+        if candidate.0 > entry.0 {
+            *entry = candidate;
+        } else if candidate.0 == entry.0 {
+            entry.1 &= candidate.1;
+        }
     }
-    terms.sort_by_cached_key(|phrase| {
-        (
-            std::cmp::Reverse(scores.get(&normalized(phrase)).copied().unwrap_or_default()),
-            phrase.clone(),
-        )
-    });
+    let score_of = |phrase: &str| {
+        // Explicit replacement targets not present in custom_words share the same
+        // neutral fresh prior (recency = 2) so they tie-break consistently.
+        scores
+            .get(&normalized(phrase))
+            .copied()
+            .unwrap_or(((false, 2, false), true))
+    };
+    terms.sort_by_cached_key(|phrase| (std::cmp::Reverse(score_of(phrase).0), phrase.clone()));
+
+    // Anti-starvation: after app-scoped terms, weave fresh unused global terms
+    // deterministically into actively-used ("hot", score > 2) global terms
+    // (1 fresh slot after the top 2 hottest terms, then 1 every 5th slot) so
+    // newly added words are never permanently excluded by a full budget of
+    // established words, while still beating stale/cool words outright.
+    let app_end = terms.iter().take_while(|p| score_of(p).0 .0).count();
+    let global = &mut terms[app_end..];
+    let mut hot = Vec::new();
+    let mut fresh = Vec::new();
+    let mut cool = Vec::new();
+    for term in global.iter() {
+        let ((_, weight, _), is_fresh) = score_of(term);
+        if is_fresh {
+            fresh.push(term.clone());
+        } else if weight > 2 {
+            hot.push(term.clone());
+        } else {
+            cool.push(term.clone());
+        }
+    }
+    if !fresh.is_empty() && !hot.is_empty() {
+        let mut merged = Vec::with_capacity(global.len());
+        let mut h = hot.into_iter().peekable();
+        let mut f = fresh.into_iter().peekable();
+        // Keep the top 2 hottest established global terms up front.
+        for _ in 0..2 {
+            if let Some(term) = h.next() {
+                merged.push(term);
+            }
+        }
+        while h.peek().is_some() || f.peek().is_some() {
+            if let Some(term) = f.next() {
+                merged.push(term);
+            }
+            for _ in 0..4 {
+                if let Some(term) = h.next() {
+                    merged.push(term);
+                } else {
+                    break;
+                }
+            }
+        }
+        merged.extend(cool);
+        global.clone_from_slice(&merged);
+    }
 }
 
 pub(crate) fn whisper(
@@ -208,12 +265,15 @@ mod tests {
     #[test]
     fn all_consumers_share_scope_and_never_compile_identity() {
         let mut settings = WritingSettings {
-            custom_words: vec![word("JEV", "Jeff", Some("Slack"))],
+            custom_words: vec![
+                word("JEV", "Jeff", Some("Slack")),
+                word("MailOnly", "mail only", Some("Mail")),
+            ],
             ..Default::default()
         };
-        for app in [Some("SLACK Desktop"), Some("Terminal"), None, Some("Mail")] {
+        for app in [Some("Slack"), Some("Gmail"), Some("Terminal"), None] {
             settings.vocabulary.context.app_name = app.map(String::from);
-            let visible = app == Some("SLACK Desktop");
+            let visible = app == Some("Slack");
             let outputs = [
                 compile_whisper_initial_prompt_for_settings(&settings, None).unwrap_or_default(),
                 cloud_prompt(&settings, None, 672).unwrap_or_default(),
@@ -224,6 +284,7 @@ mod tests {
                     .map(|t| t.text.clone())
                     .collect::<String>(),
                 smart_formatting_ai_context(&settings, None).unwrap_or_default(),
+                compile_polish_known_terms(&settings, None),
                 effective_vocabulary_terms(&settings, None).join(","),
                 super::super::vocabulary::case_protected_vocabulary_terms(&settings, None)
                     .join(","),
@@ -231,13 +292,15 @@ mod tests {
             ];
             for output in outputs {
                 assert_eq!(output.contains("JEV"), visible, "{output}");
+                // Exact matching: "Mail"-scoped term must never leak into "Gmail".
+                assert!(!output.contains("MailOnly"), "{app:?}: {output}");
                 assert!(!output.to_lowercase().contains("slack"));
             }
         }
     }
 
     #[test]
-    fn longest_app_wins_collisions_only_if_active_and_terminals_require_exact_match() {
+    fn exact_app_wins_collisions_only_if_active_and_rejects_substrings() {
         let mut s = WritingSettings {
             custom_words: vec![
                 word("Global", "Jeff", None),
@@ -249,12 +312,99 @@ mod tests {
         };
         s.vocabulary.context.process_stem = Some("slack".into());
         assert_eq!(effective_vocabulary_terms(&s, None), ["JEV"]);
-        s.custom_words[2].enabled = false;
         s.custom_words[3].enabled = false;
+        // "sla" is only a substring of "slack" and must NOT match; disabled "Slack" does not shadow Global.
         assert_eq!(effective_vocabulary_terms(&s, None), ["Global", "JEV"]);
         s.vocabulary.context.process_stem = Some("Terminal".into());
         s.custom_words.push(word("Bad", "Jeff", Some("Term")));
         assert_eq!(effective_vocabulary_terms(&s, None), ["Global", "JEV"]);
+    }
+
+    #[test]
+    fn fresh_unused_word_beats_stale_older_words_to_avoid_starvation() {
+        let now = 10_000_000i64;
+        let stale = word("StaleOld", "stale", None);
+        let fresh = word("BrandNew", "brand", None);
+        let mut s = WritingSettings {
+            custom_words: vec![stale.clone(), fresh.clone()],
+            ..Default::default()
+        };
+        s.vocabulary.now = now;
+        s.vocabulary.usage.insert(
+            key(&stale),
+            VocabularyUsageEntry {
+                hit_count: 1,
+                last_used_at: Some(now - 20_000_000), // >90 days old -> recency 0 + freq 1 = 1
+            },
+        );
+        // BrandNew has hit_count 0, last_used_at None -> fresh prior recency 2 + freq 0 = 2 > 1.
+        let mut terms = vec!["StaleOld".to_owned(), "BrandNew".to_owned()];
+        rank(&s, &mut terms);
+        assert_eq!(terms[0], "BrandNew");
+    }
+
+    #[test]
+    fn fresh_word_is_not_starved_behind_full_budget_of_recently_used_words() {
+        let now = 10_000_000i64;
+        let mut custom_words: Vec<_> = (0..120)
+            .map(|i| word(&format!("Established{i:03}"), &format!("est {i:03}"), None))
+            .collect();
+        custom_words.push(word("BrandNewWord", "brand new", None));
+        let mut s = WritingSettings {
+            custom_words,
+            ..Default::default()
+        };
+        s.vocabulary.now = now;
+        for w in &s.custom_words[..120] {
+            s.vocabulary.usage.insert(
+                key(w),
+                VocabularyUsageEntry {
+                    hit_count: 16,
+                    last_used_at: Some(now - 60),
+                },
+            );
+        }
+        let whisper = cloud_prompt(&s, Some("en"), 672).unwrap();
+        assert!(
+            whisper.contains("BrandNewWord"),
+            "fresh word must not starve out of 672B Whisper prompt: {whisper}"
+        );
+        let deepgram = compile_deepgram_keyterms(&s, Some("en"));
+        assert!(
+            deepgram.iter().any(|t| t == "BrandNewWord"),
+            "fresh word must not starve out of Deepgram 100-term cap"
+        );
+    }
+
+    #[test]
+    fn wait_for_hint_wakes_when_pending_lookup_publishes() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let generation = crate::recording::queue::test_take().generation();
+        // No lookup started -> returns immediately.
+        crate::recording::queue::wait_for_hint(generation, std::time::Duration::from_millis(50));
+        assert_eq!(crate::recording::queue::hint(generation), None);
+
+        let settler = crate::recording::queue::begin_hint_lookup(generation).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            crate::recording::queue::set_hint(
+                generation,
+                ContextHint {
+                    app_name: Some("Slack".into()),
+                    ..Default::default()
+                },
+            );
+            drop(settler);
+        });
+        crate::recording::queue::wait_for_hint(generation, std::time::Duration::from_millis(500));
+        assert_eq!(
+            crate::recording::queue::hint(generation)
+                .and_then(|h| h.app_name)
+                .as_deref(),
+            Some("Slack")
+        );
     }
 
     #[test]

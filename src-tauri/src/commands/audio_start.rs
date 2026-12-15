@@ -204,6 +204,8 @@ pub(super) fn construct(
                     && config.current_engine == "whisper"
                     && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
                     .then(|| {
+                        let prompt_app = app.clone();
+                        let prompt_gen = setup.generation;
                         crate::whisper::eager_final::sink_factory(
                             app,
                             setup.preview.eager_final,
@@ -211,10 +213,10 @@ pub(super) fn construct(
                             &config.speech_language,
                             setup.generation,
                             setup.path,
-                            |spoken| {
+                            move |spoken| {
                                 crate::writing::vocabulary_scope::whisper(
-                                    app,
-                                    setup.generation,
+                                    &prompt_app,
+                                    prompt_gen,
                                     spoken,
                                 )
                             },

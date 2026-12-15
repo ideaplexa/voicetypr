@@ -40,6 +40,11 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         AtStart::Read(None) => return,
         pid => pid,
     };
+    #[cfg(target_os = "windows")]
+    let pinned_hwnd = match at_start(foreground_hwnd) {
+        AtStart::Read(None) => return,
+        hwnd => hwnd,
+    };
 
     if BUSY
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -48,6 +53,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         return;
     }
     let lease = Lease;
+    let settler = crate::recording::queue::begin_hint_lookup(generation);
     let input_at_press = app
         .state::<crate::state::AppState>()
         .trigger_engine
@@ -55,6 +61,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
+        let _settler = settler;
         if crate::commands::audio::recording_generation_is_stale(generation) {
             return;
         }
@@ -65,7 +72,17 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let hint = resolve(pid, frontmost_pid)
             .flatten()
             .and_then(hint_for_process);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        let hint = resolve(pinned_hwnd, foreground_hwnd)
+            .flatten()
+            .and_then(|hwnd| {
+                if foreground_hwnd() != Some(hwnd) {
+                    return None;
+                }
+                let captured = crate::writing::capture_active_app_context()?;
+                (foreground_hwnd() == Some(hwnd)).then_some(captured)
+            });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let hint = crate::insertion::return_to_field::after_returns(
             crate::writing::capture_active_app_context,
         )
@@ -130,6 +147,14 @@ fn publish(
             true
         })
         .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn foreground_hwnd() -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: GetForegroundWindow only reads the current foreground handle.
+    let hwnd = unsafe { GetForegroundWindow().0 as isize };
+    (hwnd != 0).then_some(hwnd)
 }
 
 #[cfg(target_os = "macos")]

@@ -121,6 +121,7 @@ pub(crate) struct Record {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) eager_final: Option<crate::whisper::eager_final::Take>,
     hint: Option<ContextHint>,
+    hint_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     language: Option<LanguageResolution>,
     destination: Destination,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -1244,6 +1245,49 @@ pub(crate) fn test_hold(generation: u64) {
 /// The pill icon of the app this take started in, once its context is shown.
 pub(crate) fn set_icon(generation: u64, icon_key: Option<String>) {
     with_record(generation, |r| r.destination.icon_key = icon_key);
+}
+
+pub(crate) struct HintSettler {
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Drop for HintSettler {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.gate;
+        let mut settled = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *settled = true;
+        cvar.notify_all();
+    }
+}
+
+/// Register an in-flight start-app hint lookup so streaming/eager consumers can
+/// wait briefly for the press-time hint instead of racing ahead with an empty one.
+pub(crate) fn begin_hint_lookup(generation: u64) -> Option<HintSettler> {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let installed = with_record(generation, |r| {
+        if r.hint.is_none() {
+            r.hint_gate = Some(gate.clone());
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    installed.then_some(HintSettler { gate })
+}
+
+/// Wait up to `timeout` for a pending start-app hint lookup on `generation`.
+/// Returns immediately if no lookup was started or it already settled.
+pub(crate) fn wait_for_hint(generation: u64, timeout: Duration) {
+    let Some(gate) = with_record(generation, |r| r.hint_gate.clone()).flatten() else {
+        return;
+    };
+    let (lock, cvar) = &*gate;
+    let settled = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *settled {
+        return;
+    }
+    let _ = cvar.wait_timeout_while(settled, timeout, |done| !*done);
 }
 
 pub(crate) fn hint(generation: u64) -> Option<ContextHint> {

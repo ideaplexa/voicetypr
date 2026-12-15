@@ -37,7 +37,7 @@ pub use settings::{
     WritingProfile, WritingResult, WritingSettings, WritingStageTimings, WritingWarning,
     DEFAULT_AGENT_NOTE,
 };
-pub(crate) use vocabulary::{cloud_prompt, effective_vocabulary_terms};
+pub(crate) use vocabulary::{cloud_prompt, compile_polish_known_terms, effective_vocabulary_terms};
 #[allow(unused_imports)]
 pub use vocabulary::{
     compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,

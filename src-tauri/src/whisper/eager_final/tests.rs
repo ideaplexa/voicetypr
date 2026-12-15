@@ -422,7 +422,8 @@ fn eager_off_uses_existing_whisper_final() {
     let _guard = lifecycle();
     let (app, _root) = mock_app();
     let generation = dictation_take();
-    let compiled = std::cell::Cell::new(false);
+    let compiled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let compiled_cb = compiled.clone();
     let factory = sink_factory(
         app.handle(),
         false,
@@ -430,13 +431,16 @@ fn eager_off_uses_existing_whisper_final() {
         "en",
         generation,
         Path::new("raw.wav"),
-        |_| {
-            compiled.set(true);
+        move |_| {
+            compiled_cb.store(true, std::sync::atomic::Ordering::SeqCst);
             None
         },
     );
     assert!(factory.is_none());
-    assert!(!compiled.get(), "flag off compiles no eager prompt");
+    assert!(
+        !compiled.load(std::sync::atomic::Ordering::SeqCst),
+        "flag off compiles no eager prompt"
+    );
     assert_eq!(
         with_record(generation, |r| r.eager_final.is_none()),
         Some(true)

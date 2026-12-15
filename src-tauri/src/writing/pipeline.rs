@@ -661,11 +661,10 @@ async fn run_configured_polish(
             request.config.preset,
             request.transcript_language.as_deref(),
             request.settings.spoken_punctuation,
-            &super::effective_vocabulary_terms(
+            &super::compile_polish_known_terms(
                 request.settings,
                 request.transcript_language.as_deref(),
-            )
-            .join(", "),
+            ),
         )
         .await
     } else {

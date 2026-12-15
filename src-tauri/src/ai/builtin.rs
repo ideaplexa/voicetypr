@@ -380,7 +380,7 @@ fn device_hash() -> Result<&'static str, String> {
 
 fn guard_known_terms<R: tauri::Runtime>(app: &AppHandle<R>, language: Option<&str>) -> String {
     crate::writing::vocabulary_scope::load(app, None)
-        .map(|settings| crate::writing::effective_vocabulary_terms(&settings, language).join(", "))
+        .map(|settings| crate::writing::compile_polish_known_terms(&settings, language))
         .unwrap_or_default()
 }
 

@@ -427,24 +427,41 @@ const DEEPGRAM_KEYTERM_MAX: usize = 100;
 /// the audio). Terms are control-stripped, deduped case-insensitively, and
 /// capped at [`DEEPGRAM_KEYTERM_MAX`]. Returns an empty vec when the dictionary
 /// holds no matching entries.
+pub(crate) fn compile_polish_known_terms(
+    settings: &WritingSettings,
+    transcript_language: Option<&str>,
+) -> String {
+    let limit = ProviderContextTarget::SmartFormatting
+        .capabilities()
+        .max_bytes;
+    let ranked = ranked_vocabulary(settings, transcript_language);
+    let mut out = String::new();
+    for term in ranked.terms {
+        let sep = if out.is_empty() { 0 } else { 2 };
+        if out.len() + sep + term.len() > limit {
+            continue;
+        }
+        if sep > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&term);
+    }
+    out
+}
+
 pub fn compile_deepgram_keyterms(
     settings: &WritingSettings,
     transcript_language: Option<&str>,
 ) -> Vec<String> {
     let ranked = ranked_vocabulary(settings, transcript_language);
     let (personal, packs) = ranked.terms.split_at(ranked.personal_count);
-    let aliases = personal.iter().flat_map(|term| ranked.forms(term));
     let mut seen = HashSet::new();
     // Leave room for the endpoint and standard parameters in an 8 KiB request line.
     let mut remaining = 7_500usize;
-    personal
-        .iter()
-        .chain(aliases)
-        .chain(packs)
-        .map(|s| strip_control_chars(s).trim().to_owned())
-        .filter(|term| !term.is_empty() && seen.insert(term.to_lowercase()))
-        .filter(|term| {
-            let encoded = term
+    let mut out = Vec::new();
+    let encoded_len = |term: &str| -> usize {
+        "&keyterm=".len()
+            + term
                 .bytes()
                 .map(|b| {
                     if b.is_ascii_alphanumeric() || b"*-._ ".contains(&b) {
@@ -453,16 +470,72 @@ pub fn compile_deepgram_keyterms(
                         3
                     }
                 })
-                .sum::<usize>();
-            if let Some(left) = remaining.checked_sub("&keyterm=".len() + encoded) {
-                remaining = left;
+                .sum::<usize>()
+    };
+    let try_push =
+        |raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>, rem: &mut usize| -> bool {
+            if out.len() >= DEEPGRAM_KEYTERM_MAX {
+                return false;
+            }
+            let term = strip_control_chars(raw).trim().to_owned();
+            if term.is_empty() {
+                return false;
+            }
+            let lower = term.to_lowercase();
+            if seen.contains(&lower) {
+                return false;
+            }
+            let cost = encoded_len(&term);
+            if let Some(left) = rem.checked_sub(cost) {
+                *rem = left;
+                seen.insert(lower);
+                out.push(term);
                 true
             } else {
                 false
             }
-        })
-        .take(DEEPGRAM_KEYTERM_MAX)
-        .collect()
+        };
+    // Emit each ranked personal term together with its spoken forms as a whole
+    // entry so spoken forms stay adjacent and never orphan without their canonical.
+    for canonical in personal {
+        if out.len() >= DEEPGRAM_KEYTERM_MAX {
+            break;
+        }
+        let clean_canonical = strip_control_chars(canonical).trim().to_owned();
+        if clean_canonical.is_empty() {
+            continue;
+        }
+        let canonical_lower = clean_canonical.to_lowercase();
+        if seen.contains(&canonical_lower) {
+            continue;
+        }
+        let mut entry = vec![(clean_canonical, canonical_lower)];
+        for form in ranked.forms(canonical) {
+            let clean_form = strip_control_chars(form).trim().to_owned();
+            if clean_form.is_empty() {
+                continue;
+            }
+            let lower = clean_form.to_lowercase();
+            if !seen.contains(&lower) && !entry.iter().any(|(_, l)| l == &lower) {
+                entry.push((clean_form, lower));
+            }
+        }
+        let total_cost: usize = entry.iter().map(|(t, _)| encoded_len(t)).sum();
+        if out.len() + entry.len() <= DEEPGRAM_KEYTERM_MAX && total_cost <= remaining {
+            remaining -= total_cost;
+            for (term, lower) in entry {
+                seen.insert(lower);
+                out.push(term);
+            }
+        }
+    }
+    for pack in packs {
+        if out.len() >= DEEPGRAM_KEYTERM_MAX {
+            break;
+        }
+        let _ = try_push(pack, &mut seen, &mut out, &mut remaining);
+    }
+    out
 }
 
 pub fn compile_soniox_context(
@@ -1349,9 +1422,52 @@ mod tests {
         let terms = compile_deepgram_keyterms(&settings, Some("en"));
 
         assert_eq!(terms.len(), 100);
-        // Canonical personal terms keep priority over their spoken forms.
+        // Each ranked canonical term is immediately followed by its spoken form (whole-entry fitting).
         assert_eq!(terms[0], "term0");
-        assert_eq!(terms[99], "term53");
+        assert_eq!(terms[1], "spoken0");
+        assert_eq!(terms[98], "term142");
+        assert_eq!(terms[99], "spoken142");
+    }
+
+    #[test]
+    fn deepgram_fits_whole_entries_without_orphan_spoken_forms() {
+        let oversized = "X".repeat(7_600);
+        let settings = WritingSettings {
+            custom_words: vec![
+                custom_word(&oversized, Some("short alias"), Some("en"), true),
+                custom_word("ValidTerm", Some("valid alias"), Some("en"), true),
+            ],
+            ..WritingSettings::default()
+        };
+        let terms = compile_deepgram_keyterms(&settings, Some("en"));
+        assert!(!terms.iter().any(|t| t == "short alias"));
+        assert_eq!(terms, vec!["ValidTerm", "valid alias"]);
+    }
+
+    #[test]
+    fn compile_polish_known_terms_enforces_smart_formatting_byte_budget() {
+        let custom_words = (0..1_200)
+            .map(|i| {
+                custom_word(
+                    &format!("CustomDictionaryTerm{i:04}"),
+                    None,
+                    Some("en"),
+                    true,
+                )
+            })
+            .collect();
+        let settings = WritingSettings {
+            custom_words,
+            ..WritingSettings::default()
+        };
+        let known = compile_polish_known_terms(&settings, Some("en"));
+        assert!(!known.is_empty());
+        assert!(
+            known.len()
+                <= ProviderContextTarget::SmartFormatting
+                    .capabilities()
+                    .max_bytes
+        );
     }
 
     fn pack_priority_settings() -> WritingSettings {
@@ -1385,8 +1501,8 @@ mod tests {
 
         let deepgram = compile_deepgram_keyterms(&settings, Some("de-AT"));
         assert_eq!(deepgram[0], "CorrectedTerm");
-        assert_eq!(deepgram[1], "PersonalTerm");
-        assert_eq!(deepgram[2], "correct me");
+        assert_eq!(deepgram[1], "correct me");
+        assert_eq!(deepgram[2], "PersonalTerm");
         assert_eq!(deepgram[3], "personal spoken");
         assert_eq!(deepgram[4], ".NET");
         assert!(deepgram.len() <= 100);
@@ -1471,8 +1587,9 @@ mod tests {
         let terms = compile_deepgram_keyterms(&settings, Some("en"));
         assert_eq!(terms.len(), 100);
         assert_eq!(terms[0], "personal0");
-        assert_eq!(terms[59], "personal9");
-        assert_eq!(terms[60], "spoken0");
+        assert_eq!(terms[1], "spoken0");
+        assert_eq!(terms[98], "personal53");
+        assert_eq!(terms[99], "spoken53");
         assert!(!terms.iter().any(|term| term == "indemnification"));
     }
 

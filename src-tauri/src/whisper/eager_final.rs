@@ -160,7 +160,7 @@ pub(crate) fn sink_factory<R: Runtime>(
     speech_language: &str,
     generation: u64,
     raw: &Path,
-    compile_prompt: impl FnOnce(Option<&str>) -> Option<String>,
+    compile_prompt: impl Fn(Option<&str>) -> Option<String> + Send + Sync + 'static,
 ) -> Option<StreamTapSinkFactory> {
     if !eligible(flag, model)
         || !crate::recording::queue::desktop_dictation(generation)
@@ -173,13 +173,17 @@ pub(crate) fn sink_factory<R: Runtime>(
     }
     let app = app.clone();
     let raw = raw.to_owned();
-    let spoken = Some(speech_language.trim()).filter(|s| !s.is_empty());
-    let language = language(spoken);
-    let prompt = compile_prompt(spoken).unwrap_or_default();
-    if prompt.contains('\0') {
-        return None;
-    }
+    let spoken = Some(speech_language.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let language = language(spoken.as_deref());
+    // Compile the scoped prompt inside the stream-tap worker closure rather than
+    // synchronously on the hotkey start path so the start-app hint has settled.
     Some(Arc::new(move |rate, channels| {
+        let prompt = compile_prompt(spoken.as_deref()).unwrap_or_default();
+        if prompt.contains('\0') {
+            return None;
+        }
         attach(&app, generation, &raw, rate, channels, language, &prompt)
             .map(|sink| Box::new(sink) as Box<dyn StreamTapSink>)
     }))
