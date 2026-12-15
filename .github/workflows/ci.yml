@@ -9,7 +9,8 @@ on:
     branches: [main, 'hotfix/**', 'release/**']
     # Intentionally omits `labeled`/`unlabeled` so adding unrelated labels never
     # cancels an in-flight run via `concurrency.cancel-in-progress`. Apply
-    # `full-ci` or `return-probe` before pushing, or re-run the workflow.
+    # `full-ci` or `return-probe` before pushing (or close/reopen the PR); a
+    # plain workflow rerun replays the original pull_request event payload.
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
     inputs:

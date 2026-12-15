@@ -318,9 +318,10 @@ export function classifyChangedFiles(filePaths) {
     );
     const frontendRequired = applicationFiles.some((filePath) => isFrontendInput(filePath));
     // Ordinary PR changes under src-tauri/src/** intentionally run macos-checks +
-    // windows-checks without release bundles or Ivy Bridge / Haswell SDE; push to
-    // main/release/hotfix, workflow_dispatch, full-ci, and packaging/toolchain/Whisper
-    // changes always run the full bundle + SDE lanes.
+    // windows-checks without release bundles or Ivy Bridge / Haswell SDE. Packaging
+    // / Tauri config changes enable the matching bundle lanes; toolchain / deps /
+    // Whisper / Vulkan changes also enable Haswell SDE; push to main/release/hotfix,
+    // workflow_dispatch, and full-ci always run all 5 native lanes.
     // tools/rust-speech-cpu/-only PRs run standalone Ubuntu + macOS arm64 crate checks
     // AND windows-checks (which tests Windows affinity + src-tauri app integration).
     const nativeLaneRequired = nativeRequired && !rustSpeechCpuOnly;
