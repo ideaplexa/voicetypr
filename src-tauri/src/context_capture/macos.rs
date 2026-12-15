@@ -1,4 +1,5 @@
-//! Read-only AX capture. No document-value, clipboard, title, or path reads.
+//! Read-only AX capture. Only the terminal destination probe reads a title.
+//! No document-value, clipboard, or path reads.
 use super::Status;
 use crate::ai::context_reference::ContextReference;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
@@ -22,6 +23,7 @@ struct Range {
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
     fn AXUIElementCreateApplication(pid: i32) -> Ref;
+    fn AXUIElementGetTypeID() -> usize;
     fn AXUIElementSetMessagingTimeout(element: Ref, timeout: f32) -> i32;
     fn AXUIElementGetPid(element: Ref, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(element: Ref, attribute: Ref, value: *mut Ref) -> i32;
@@ -240,6 +242,10 @@ impl Budget<'_> {
         let value = Owned::new(value);
         status?;
         let value = value?;
+        self.bounded_string(value, range.length)
+    }
+
+    fn bounded_string(&self, value: Owned, max_length: isize) -> Result<String, Status> {
         // Never allocate according to an untrusted provider's unbounded length.
         // SAFETY: CF type is checked before any string operations.
         let length = unsafe {
@@ -248,7 +254,7 @@ impl Budget<'_> {
             }
             CFStringGetLength(value.0)
         };
-        if length < 0 || length > range.length {
+        if length < 0 || length > max_length {
             return Err(Status::Unsupported);
         }
         let mut units = vec![0; length as usize];
@@ -266,6 +272,39 @@ impl Budget<'_> {
         self.check()?;
         decode_bounded(&units)
     }
+}
+
+/// Reuse the checked AX/CF ownership and timeout handling. Only the closed
+/// match leaves this function. Never inspect a terminal's focused text field.
+pub(super) fn terminal_label(
+    pid: i32,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Option<crate::writing::PolishDestination> {
+    let per_call = || Budget {
+        deadline: deadline.min(Instant::now() + std::time::Duration::from_millis(25)),
+        cancelled,
+    };
+    let budget = per_call();
+    budget.security().ok()?;
+    // SAFETY: Create transfers ownership for the pinned application's PID.
+    let app = Owned::new(
+        budget
+            .call(|| unsafe { AXUIElementCreateApplication(pid) })
+            .ok()?,
+    )
+    .ok()?;
+    let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
+    // SAFETY: Copy returned a retained CF object. Validate its type before
+    // using it as an AX element with its own messaging timeout.
+    if unsafe { CFGetTypeID(window.0) != AXUIElementGetTypeID() } {
+        return None;
+    }
+    let budget = per_call();
+    budget.security().ok()?;
+    let title = budget.attribute(&window, c"AXTitle").ok()?;
+    let label = budget.bounded_string(title, 128).ok()?;
+    crate::writing::terminal_agents::detect_terminal_agent(Some(&label), None)
 }
 
 fn ax_result(code: i32) -> Result<(), Status> {

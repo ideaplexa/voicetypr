@@ -58,7 +58,7 @@ for (const path of rustFiles('src-tauri/src')) {
     const end = closing(source, match.index + match[0].length - 1, '(', ')');
     const call = source.slice(match.index, end + 1);
     // Direct arguments or captured format fields, not counts such as text.len().
-    const names = 'base_url|model_path|file_path|log_path|models_dir|output_path|recording_file|text|transcript';
+    const names = 'base_url|model_path|file_path|log_path|models_dir|output_path|recording_file|text|transcript|url|host|domain|site|argv|command_line|window_title|title';
     const captures = new RegExp(`\\{(?:${names})(?:[}:])`).test(call);
     const args = call.replace(/"(?:\\.|[^"\\])*"/gs, '""');
     const direct = new RegExp(`[,\\s]\\s*(?:&\\s*)?(?:${names})\\s*[,)]`).test(args);

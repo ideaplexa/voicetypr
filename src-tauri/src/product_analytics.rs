@@ -1183,6 +1183,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn terminal_title_never_enters_history_debug_or_analytics() {
+        let hint = crate::writing::ContextHint {
+            app_name: Some("Terminal".into()),
+            window_title: Some("ssh canary.host ~/canary/path --canary-arg".into()),
+            polish_destination: Some(crate::writing::PolishDestination::AgentPrompt),
+            ..Default::default()
+        };
+        let mut facts = dictation_facts();
+        facts.app_category = crate::writing::classify(&hint);
+        let mut event = Event::new("dictation_completed", "install-id");
+        insert_event_properties(&mut event, build_dictation_completed(facts));
+        let history = serde_json::to_string(&hint).unwrap();
+        assert!(history.contains("agent_prompt"));
+        for value in [
+            history,
+            format!("{hint:?}"),
+            serde_json::to_string(event.properties()).unwrap(),
+        ] {
+            assert!(!value.contains("canary"));
+        }
+        assert_eq!(event.properties()["app_category"], "terminal");
+    }
+
     fn dictation_event() -> Event {
         let mut event = Event::new("dictation_completed".to_string(), "install-id".to_string());
         insert_event_properties(&mut event, build_dictation_completed(dictation_facts()));
@@ -1304,6 +1328,12 @@ mod tests {
             "app_name",
             "bundle_id",
             "window_title",
+            "url",
+            "host",
+            "domain",
+            "site",
+            "argv",
+            "command_line",
             "file_path",
             "path",
             "key",

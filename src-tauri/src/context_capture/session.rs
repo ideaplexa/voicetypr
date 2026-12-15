@@ -88,6 +88,10 @@ pub(crate) fn stop(generation: u64) {
     });
 }
 
+pub(super) fn cancellation(generation: u64) -> Option<Arc<AtomicBool>> {
+    with_session(generation, |session| session.cancellation.clone())
+}
+
 pub(crate) fn begin(app: &AppHandle, generation: u64) {
     if crate::commands::audio::recording_generation_is_stale(generation) {
         return;

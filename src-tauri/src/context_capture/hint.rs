@@ -64,19 +64,20 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         #[cfg(target_os = "macos")]
         let hint = resolve(pid, frontmost_pid)
             .flatten()
-            .and_then(hint_for_process);
+            .and_then(|pid| hint_for_process(pid).map(|hint| (pid as u64, hint)));
         #[cfg(not(target_os = "macos"))]
-        let hint = crate::insertion::return_to_field::after_returns(
-            crate::writing::capture_active_app_context,
-        )
-        .flatten();
+        let hint =
+            crate::insertion::return_to_field::after_returns(crate::writing::capture_app_with_pid)
+                .flatten();
         // Any wait for a return is over before the publication lock is taken;
         // Secure Input is checked again under it.
-        let Some(hint) = hint else {
+        let Some((pid, mut hint)) = hint else {
             return;
         };
         let state = app.state::<crate::state::AppState>();
-        publish(
+        let terminal = crate::writing::classify(&hint) == crate::writing::AppCategory::Terminal;
+        let title = hint.window_title.take();
+        let published = publish(
             &state,
             generation,
             hint,
@@ -92,13 +93,16 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                 crate::insertion::agent_note::pin_take(generation, hint, note_at_start);
             },
         );
+        if published && terminal {
+            super::destination::spawn(app, generation, input_at_press, pid, title);
+        }
     });
 }
 
 /// Secure Input is on now, or came on (and maybe off again) since the press:
 /// this take's recording was open then, so it keeps no start app, even if
 /// its pin was still waiting on a return when Secure Input came and went.
-fn secure_input_since(
+pub(super) fn secure_input_since(
     at_press: keytrigger::SecureInputState,
     now: keytrigger::SecureInputState,
     on_now: bool,

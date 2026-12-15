@@ -204,7 +204,7 @@ pub struct WritingWarning {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ContextHint {
     #[serde(default)]
     pub app_name: Option<String>,
@@ -217,6 +217,17 @@ pub struct ContextHint {
     pub process_path: Option<String>,
     #[serde(default)]
     pub category: Option<crate::writing::AppCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polish_destination: Option<super::PolishDestination>,
+}
+
+impl std::fmt::Debug for ContextHint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContextHint")
+            .field("category", &self.category)
+            .field("polish_destination", &self.polish_destination)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

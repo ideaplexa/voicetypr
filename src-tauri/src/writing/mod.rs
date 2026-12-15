@@ -12,6 +12,10 @@ mod pipeline;
 mod protected_terms_tests;
 mod settings;
 mod snippets;
+pub(crate) mod terminal_agents;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use pipeline::capture_app_with_pid;
+pub use terminal_agents::PolishDestination;
 mod spoken_punctuation;
 #[cfg(test)]
 mod spoken_punctuation_controls_tests;

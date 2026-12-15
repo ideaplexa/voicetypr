@@ -1,5 +1,6 @@
 //! Ephemeral, generation-owned nearby text. Nothing in this module enters History.
 pub(crate) mod cli;
+mod destination;
 mod hint;
 #[cfg(target_os = "macos")]
 mod macos;

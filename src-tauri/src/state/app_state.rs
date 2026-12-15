@@ -527,6 +527,7 @@ mod app_context_tests {
         let state = AppState::new();
         state.set_recording_app_context(ContextHint {
             app_name: Some("Previous".into()),
+            polish_destination: None,
             window_title: None,
             process_path: None,
             category: None,

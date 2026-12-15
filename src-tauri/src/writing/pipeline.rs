@@ -75,6 +75,23 @@ pub struct EffectiveConfig {
     /// Polish runs through Voicetypr's built-in provider, not the user's own.
     pub builtin_polish: bool,
     pub category_hint: Option<AppCategory>,
+    pub polish_destination: Option<super::PolishDestination>,
+}
+
+impl EffectiveConfig {
+    pub(crate) fn prompt_guidance(&self) -> Option<String> {
+        let category = match (self.category_hint?, self.polish_destination) {
+            (AppCategory::Terminal, Some(super::PolishDestination::AgentPrompt)) => {
+                AppCategory::AiApps
+            }
+            (category, _) => category,
+        };
+        let hint = category_prompt_hint(category)?;
+        Some(format!(
+            "You are dictating into a {} context. {hint}",
+            category_label(category)
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +228,9 @@ pub fn resolve_pipeline_config(
         ai_effective,
         builtin_polish,
         category_hint,
+        polish_destination: active_app
+            .filter(|_| category_hint == Some(AppCategory::Terminal))
+            .and_then(|hint| hint.polish_destination),
     }
 }
 
@@ -436,6 +456,13 @@ pub(crate) fn language_scope_matches(
 /// local history metadata and may drive explicit App Rules; AI availability only
 /// controls whether the derived coarse category is added to a Polish prompt.
 pub fn capture_active_app_context() -> Option<ContextHint> {
+    capture_app_with_pid().map(|(_, mut hint)| {
+        hint.window_title = None;
+        hint
+    })
+}
+
+pub(crate) fn capture_app_with_pid() -> Option<(u64, ContextHint)> {
     if keytrigger::backend::secure_input_enabled() {
         return None;
     }
@@ -444,16 +471,19 @@ pub fn capture_active_app_context() -> Option<ContextHint> {
         return None;
     }
 
-    Some(ContextHint {
-        app_name: Some(window.app_name),
-        window_title: if window.title.trim().is_empty() {
-            None
-        } else {
-            Some(window.title)
+    Some((
+        window.process_id,
+        ContextHint {
+            app_name: Some(window.app_name),
+            window_title: if window.title.trim().is_empty() {
+                None
+            } else {
+                Some(window.title)
+            },
+            process_path: Some(window.process_path.to_string_lossy().to_string()),
+            ..Default::default()
         },
-        process_path: Some(window.process_path.to_string_lossy().to_string()),
-        ..Default::default()
-    })
+    ))
 }
 fn record_output_language_transform_fallback(
     warnings: &mut Vec<WritingWarning>,
@@ -622,19 +652,7 @@ async fn run_configured_polish(
     };
     let ai_context =
         smart_formatting_ai_context(request.settings, request.transcript_language.as_deref());
-    // Compose the behavioral nudge sentence for the resolved app category.
-    // EffectiveConfig.category_hint is None when an explicit per-app rule
-    // matched (user rule wins); Browser/Other carry no nudge, so we skip the
-    // sentence entirely instead of injecting a context-only preamble.
-    let app_category_hint: Option<String> = request.config.category_hint.and_then(|cat| {
-        category_prompt_hint(cat).map(|hint| {
-            format!(
-                "You are dictating into a {} context. {}",
-                category_label(cat),
-                hint
-            )
-        })
-    });
+    let app_category_hint = request.config.prompt_guidance();
     // The built-in model would have to guess where a long unpunctuated
     // stretch splits into sentences, and the guard rejects every end it adds
     // there; the speaker's words stay without spending the call.
@@ -887,6 +905,7 @@ async fn process_transcription_with_options(
     // Stamp resolved category for transparency (history badge).
     if let Some(hint) = &mut active_app {
         hint.category = pipeline_config.category_hint;
+        hint.polish_destination = pipeline_config.polish_destination;
     }
     let transcript_language = effective_transcript_language(&transcription);
     let output_profile = WritingProfile {
