@@ -1,0 +1,238 @@
+//! Precedence, isolation, and privacy tests for browser tab site awareness.
+
+use crate::ai::prompts::EnhancementPreset;
+use crate::commands::settings::FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT;
+use crate::insertion::agent_note::{self, NotePlan};
+use crate::insertion::send::{self, SendRequest};
+use crate::recording::queue;
+use crate::recording::take::TakeId;
+use crate::writing::pipeline::{app_and_config, PipelineConfigInputs};
+use crate::writing::{
+    category_label, category_prompt_hint, classify, AgentNote, AppCategory, AppFormattingRule,
+    ContextHint, PipelineAiState, WritingResult, WritingSettings, WritingStageTimings,
+};
+
+fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+    crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn inputs(global_preset: EnhancementPreset) -> PipelineConfigInputs {
+    PipelineConfigInputs {
+        global_preset,
+        final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.into(),
+        ai_state: PipelineAiState {
+            stored_ai_enabled: true,
+            has_model_and_key: true,
+            builtin_polish: false,
+        },
+    }
+}
+
+fn start_browser_take(
+    hint: ContextHint,
+    is_browser: bool,
+    site_category: Option<AppCategory>,
+) -> TakeId {
+    let take = queue::test_take();
+    queue::set_hint(take.generation(), hint);
+    queue::set_browser_destination(take.generation(), is_browser, false);
+    if is_browser {
+        queue::set_site_category(take.generation(), site_category);
+    }
+    take
+}
+
+fn chrome_hint() -> ContextHint {
+    ContextHint {
+        app_name: Some("Google Chrome".into()),
+        process_path: Some("/Applications/Google Chrome.app".into()),
+        ..Default::default()
+    }
+}
+
+fn aside_hint() -> ContextHint {
+    ContextHint {
+        app_name: Some("Aside".into()),
+        process_path: Some("/Applications/Aside.app".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn explicit_browser_formatting_rule_overrides_site_category_and_suppresses_nudge() {
+    let _guard = lifecycle();
+    let take = start_browser_take(chrome_hint(), true, Some(AppCategory::Email));
+    let settings = WritingSettings {
+        app_formatting_rules: vec![AppFormattingRule {
+            app_name: "chrome".into(),
+            preset: EnhancementPreset::Writing,
+            enabled: true,
+            press_enter: false,
+        }],
+        ..Default::default()
+    };
+
+    let (_hint, config) = app_and_config(
+        Some(take),
+        || None,
+        &settings,
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    assert_eq!(config.preset, EnhancementPreset::Writing);
+    assert_eq!(
+        config.category_hint, None,
+        "explicit browser rule must suppress automatic site category nudge"
+    );
+    assert_eq!(config.physical_category_hint, None);
+    assert!(!config.site_pending);
+}
+
+#[test]
+fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_note_history_or_telemetry(
+) {
+    let _guard = lifecycle();
+    let hint = chrome_hint();
+    let take = start_browser_take(hint.clone(), true, Some(AppCategory::AiApps));
+    let settings = WritingSettings::default();
+
+    let (resolved_hint, config) = app_and_config(
+        Some(take),
+        || None,
+        &settings,
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    let mut resolved_hint = resolved_hint.expect("pinned hint");
+    // Mirror pipeline.rs stamping of History badge category.
+    resolved_hint.category = config.physical_category_hint;
+
+    // 1. Polish prompt gets AiApps guidance.
+    assert_eq!(config.category_hint, Some(AppCategory::AiApps));
+    let prompt_nudge = category_prompt_hint(config.category_hint.unwrap()).unwrap();
+    assert!(
+        prompt_nudge.contains("AI assistant"),
+        "expected AiApps prompt hint, got: {prompt_nudge}"
+    );
+    assert_eq!(category_label(config.category_hint.unwrap()), "AI apps");
+
+    // 2. Physical classify() stays Browser for telemetry & delivery.
+    assert_eq!(classify(&resolved_hint), AppCategory::Browser);
+    assert_eq!(config.physical_category_hint, Some(AppCategory::Browser));
+    assert_eq!(resolved_hint.category, Some(AppCategory::Browser));
+
+    // 3. History serialization retains physical Browser, never site_category or URL.
+    let wr = WritingResult {
+        raw_text: "hello".into(),
+        final_text: "Hello.".into(),
+        output_language: "en".into(),
+        mode: config.preset,
+        ai_applied: true,
+        applied_operations: vec![],
+        warnings: vec![],
+        context_hint: Some(resolved_hint.clone()),
+        stage_timings: WritingStageTimings::default(),
+        polish_enabled: true,
+        ai_execution: None,
+        ai_error: None,
+    };
+    let serialized = serde_json::to_value(&wr).unwrap();
+    assert_eq!(serialized["context_hint"]["category"], "browser");
+    assert!(serialized["context_hint"].get("site_category").is_none());
+    assert!(serialized["context_hint"].get("window_title").is_none());
+
+    // 4. insertion::agent_note does NOT treat Chrome + chatgpt.com as a physical AI app.
+    let agent_note = AgentNote {
+        enabled: true,
+        line: "Dictated".into(),
+    };
+    assert_eq!(
+        agent_note::plan_for_test(&agent_note, false, &resolved_hint),
+        NotePlan::Nothing
+    );
+
+    // 5. insertion::send uses physical classify() only: even if site_category were Terminal,
+    // send.rs must NOT refuse Chrome as a Terminal.
+    let terminal_site_take = start_browser_take(chrome_hint(), true, Some(AppCategory::Terminal));
+    send::mark_send_take(terminal_site_take.generation());
+    assert_eq!(
+        send::for_take(terminal_site_take.generation()),
+        SendRequest::Enter {
+            app_name: "Google Chrome".into()
+        }
+    );
+    assert!(!send::app_wants_enter(&settings, Some(&resolved_hint)));
+}
+
+#[test]
+fn aside_verified_browser_defaults_to_neutral_browser_when_site_unknown() {
+    let _guard = lifecycle();
+    let take = start_browser_take(aside_hint(), true, None);
+    let settings = WritingSettings::default();
+
+    let (resolved_hint, config) = app_and_config(
+        Some(take),
+        || None,
+        &settings,
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    let resolved_hint = resolved_hint.unwrap();
+
+    // Polish must receive neutral Browser (no wrong AiApps nudge on non-AI tabs).
+    assert_eq!(config.category_hint, Some(AppCategory::Browser));
+    assert!(category_prompt_hint(config.category_hint.unwrap()).is_none());
+
+    // Physical classify() remains unchanged for Aside.
+    assert_eq!(classify(&resolved_hint), AppCategory::AiApps);
+    assert_eq!(config.physical_category_hint, Some(AppCategory::AiApps));
+
+    // When Aside visits an Email site, Polish receives Email.
+    let email_take = start_browser_take(aside_hint(), true, Some(AppCategory::Email));
+    let (_h, email_config) = app_and_config(
+        Some(email_take),
+        || None,
+        &settings,
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    assert_eq!(email_config.category_hint, Some(AppCategory::Email));
+}
+
+#[test]
+#[serial_test::serial(headless_arm)]
+fn headless_and_file_jobs_never_read_browser_site_category() {
+    let _guard = lifecycle();
+    let take = start_browser_take(chrome_hint(), true, Some(AppCategory::Email));
+
+    // File job (take = None) never reads any queue browser state.
+    let (file_app, file_config) = app_and_config(
+        None,
+        || panic!("file job must not inspect front app"),
+        &WritingSettings::default(),
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    assert_eq!(file_app, None);
+    assert_eq!(file_config.category_hint, None);
+
+    // Headless take ignores pinned hint and browser site state.
+    let feed = crate::audio::file_feed::FileFeed::new(vec![0.0; 160]);
+    let armed = crate::recording::headless::arm(crate::recording::headless::Spec {
+        feed,
+        engine: None,
+        model: None,
+        stall_ms: None,
+        faults: crate::recording::headless::Faults::default(),
+        persist: false,
+    })
+    .expect("headless arm");
+    crate::recording::headless::bind(take.generation());
+    let (headless_app, headless_config) = app_and_config(
+        Some(take),
+        || panic!("headless take must not inspect front app"),
+        &WritingSettings::default(),
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    assert_eq!(headless_app, None);
+    assert_eq!(headless_config.category_hint, None);
+    let _ = crate::recording::headless::finish(take.generation());
+    drop(armed);
+}

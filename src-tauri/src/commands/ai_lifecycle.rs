@@ -222,6 +222,36 @@ fn take_replenishment(
     .flatten()
 }
 
+fn ready_to_warm(config: &crate::writing::EffectiveConfig) -> bool {
+    !config.site_pending
+}
+
+async fn await_site_capture_if_pending(generation: u64, cancellation: &CancellationToken) {
+    let deadline = tokio::time::Instant::now()
+        + crate::context_capture::BUDGET
+        + std::time::Duration::from_millis(20);
+    let notifier = crate::recording::queue::site_capture_notifier();
+    loop {
+        if cancellation.is_cancelled()
+            || super::audio::recording_generation_is_stale(generation)
+            || !crate::recording::queue::browser_destination_state(generation).site_pending
+        {
+            return;
+        }
+        let notified = notifier.notified();
+        // Recheck after registering the waiter so a notify right before `notified()` is not missed.
+        if !crate::recording::queue::browser_destination_state(generation).site_pending {
+            return;
+        }
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return,
+            _ = tokio::time::sleep_until(deadline) => return,
+            _ = notified => {},
+        }
+    }
+}
+
 pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
     // Snapshot the runtime barrier before reading settings or awaiting anything.
     let epoch = hot_spare_generation();
@@ -253,12 +283,19 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
         &settings.speech_language,
     )
     .await;
+    await_site_capture_if_pending(generation, &cancellation).await;
+    if cancellation.is_cancelled() || super::audio::recording_generation_is_stale(generation) {
+        return;
+    }
     let Ok(config) = crate::writing::job_pipeline_config(
         &app,
         Some(crate::recording::take::TakeId::new(generation)),
     ) else {
         return;
     };
+    if !ready_to_warm(&config) {
+        return;
+    }
     let Ok(writing) = crate::writing::load_writing_settings(&app) else {
         return;
     };
@@ -357,17 +394,17 @@ mod tests {
     #[serial_test::serial]
     fn clipboard_success_replenishes_once_but_failures_and_stale_takes_do_not() {
         with_recording_lifecycle(async {
-            begin_recording(7);
-            recording_polish(7, async { remember_request(&request()) }).await;
-            assert!(take_replenishment(7, None, false).is_none());
-            assert!(take_replenishment(7, Some(false), false).is_none());
-            assert!(take_replenishment(7, Some(true), true).is_none());
-            assert!(take_replenishment(6, Some(true), false).is_none());
-            let (_, remembered, _) = take_replenishment(7, Some(true), false).unwrap();
+            let gen_id = crate::commands::audio::begin_recording_generation();
+            recording_polish(gen_id, async { remember_request(&request()) }).await;
+            assert!(take_replenishment(gen_id, None, false).is_none());
+            assert!(take_replenishment(gen_id, Some(false), false).is_none());
+            assert!(take_replenishment(gen_id, Some(true), true).is_none());
+            assert!(take_replenishment(gen_id - 1, Some(true), false).is_none());
+            let (_, remembered, _) = take_replenishment(gen_id, Some(true), false).unwrap();
             assert!(remembered.input_text.is_empty());
             assert!(remembered.reference.is_none());
             assert_eq!(remembered.prompt, "polish");
-            assert!(take_replenishment(7, Some(true), false).is_none());
+            assert!(take_replenishment(gen_id, Some(true), false).is_none());
             cancel_recording();
         });
     }
@@ -376,25 +413,25 @@ mod tests {
     #[serial_test::serial]
     fn cancelled_or_replaced_generation_cannot_polish_or_replenish() {
         with_recording_lifecycle(async {
-            begin_recording(10);
-            let token = recording_polish(10, async {
+            let first = crate::commands::audio::begin_recording_generation();
+            let token = recording_polish(first, async {
                 remember_request(&request());
                 polish_cancellation()
             })
             .await;
-            begin_recording(11);
+            let second = crate::commands::audio::begin_recording_generation();
             assert!(token.is_cancelled());
-            recording_polish(10, async {
+            recording_polish(first, async {
                 assert!(polish_cancellation().is_cancelled());
                 remember_request(&request());
             })
             .await;
-            assert!(take_replenishment(11, Some(true), false).is_none());
-            recording_polish(11, async { remember_request(&request()) }).await;
+            assert!(take_replenishment(second, Some(true), false).is_none());
+            recording_polish(second, async { remember_request(&request()) }).await;
             invalidate();
-            assert!(take_replenishment(11, Some(true), false).is_none());
+            assert!(take_replenishment(second, Some(true), false).is_none());
             cancel_recording();
-            recording_polish(11, async {
+            recording_polish(second, async {
                 assert!(polish_cancellation().is_cancelled());
             })
             .await;
@@ -416,5 +453,74 @@ mod tests {
         assert!(!warm_is_current(true, 7, 7));
         assert!(!warm_is_current(false, 7, 8));
         assert!(!warm_is_current(true, 7, 8));
+    }
+
+    #[test]
+    fn warm_up_skips_when_site_capture_is_pending_and_wakes_on_completion() {
+        let pending_cfg = crate::writing::EffectiveConfig {
+            preset: crate::ai::prompts::EnhancementPreset::CleanDictation,
+            final_text_language: "same_as_transcript".into(),
+            ai_effective: true,
+            builtin_polish: false,
+            category_hint: Some(crate::writing::AppCategory::Browser),
+            physical_category_hint: Some(crate::writing::AppCategory::Browser),
+            site_pending: true,
+        };
+        assert!(
+            !ready_to_warm(&pending_cfg),
+            "warm-up must skip rather than warm an incompatible prompt while site capture is pending"
+        );
+
+        let ready_cfg = crate::writing::EffectiveConfig {
+            site_pending: false,
+            category_hint: Some(crate::writing::AppCategory::Email),
+            ..pending_cfg
+        };
+        assert!(ready_to_warm(&ready_cfg));
+
+        with_recording_lifecycle(async {
+            let take = crate::recording::queue::test_take();
+            let generation = take.generation();
+            crate::recording::queue::set_hint(
+                generation,
+                crate::writing::ContextHint {
+                    app_name: Some("Google Chrome".into()),
+                    ..Default::default()
+                },
+            );
+            crate::recording::queue::set_browser_destination(generation, true, true);
+            assert!(crate::recording::queue::browser_destination_state(generation).site_pending);
+
+            let token = CancellationToken::new();
+            let waiter = tokio::spawn({
+                let token = token.clone();
+                async move { await_site_capture_if_pending(generation, &token).await }
+            });
+
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            assert!(!waiter.is_finished());
+
+            crate::recording::queue::set_site_category(
+                generation,
+                Some(crate::writing::AppCategory::Email),
+            );
+            tokio::time::timeout(std::time::Duration::from_millis(200), waiter)
+                .await
+                .expect("waiter must wake immediately after site capture completes")
+                .unwrap();
+
+            let state = crate::recording::queue::browser_destination_state(generation);
+            assert!(!state.site_pending);
+            assert_eq!(
+                state.site_category,
+                Some(crate::writing::AppCategory::Email)
+            );
+            let resolved = crate::writing::browser_site::resolve_polish_category(
+                false,
+                crate::recording::queue::hint(generation).as_ref(),
+                state,
+            );
+            assert_eq!(resolved, Some(crate::writing::AppCategory::Email));
+        });
     }
 }

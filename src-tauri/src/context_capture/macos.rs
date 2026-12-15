@@ -44,6 +44,7 @@ unsafe extern "C" {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    fn CFRetain(value: Ref) -> Ref;
     fn CFRelease(value: Ref);
     fn CFEqual(a: Ref, b: Ref) -> u8;
     fn CFGetTypeID(value: Ref) -> usize;
@@ -51,6 +52,9 @@ unsafe extern "C" {
     fn CFStringCreateWithCString(allocator: Ref, value: *const c_char, encoding: u32) -> Ref;
     fn CFStringGetLength(value: Ref) -> isize;
     fn CFStringGetCharacters(value: Ref, range: Range, buffer: *mut u16);
+    fn CFURLGetTypeID() -> usize;
+    fn CFURLCopyAbsoluteURL(url: Ref) -> Ref;
+    fn CFURLGetString(url: Ref) -> Ref;
 }
 
 struct Owned(Ref);
@@ -81,6 +85,11 @@ impl Owned {
 
     fn is_string(&self, value: &CStr) -> Result<bool, Status> {
         Ok(self.equals(&Self::string(value)?))
+    }
+
+    fn retain(&self) -> Result<Self, Status> {
+        // SAFETY: `self.0` is a valid CF/AX object; CFRetain returns an owned reference.
+        Self::new(unsafe { CFRetain(self.0) })
     }
 }
 
@@ -442,6 +451,170 @@ pub(super) fn validate(target: &Target, deadline: Instant) -> Result<(), Status>
             cancelled: &cancelled,
         },
     )
+}
+
+const MAX_AX_URL_UTF16: isize = 8192;
+const MAX_AX_ANCESTOR_DEPTH: usize = 32;
+
+fn frontmost_pid_and_bundle(budget: &Budget<'_>) -> Result<(i32, String), Status> {
+    budget.call(|| {
+        objc2::rc::autoreleasepool(|_| {
+            let workspace = NSWorkspace::sharedWorkspace();
+            // SAFETY: public NSWorkspace/NSRunningApplication selectors.
+            let app: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*workspace, frontmostApplication] };
+            let app = app.ok_or(Status::Denied)?;
+            let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
+            let bundle: Option<Retained<NSString>> = unsafe { msg_send![&*app, bundleIdentifier] };
+            let bundle = bundle.ok_or(Status::Denied)?.to_string();
+            Ok((pid, bundle))
+        })
+    })?
+}
+
+fn read_bounded_cf_string(budget: &Budget<'_>, cf_str: Ref) -> Option<String> {
+    if cf_str.is_null() {
+        return None;
+    }
+    // SAFETY: CF type is checked before string length/character reads.
+    let length = unsafe {
+        if CFGetTypeID(cf_str) != CFStringGetTypeID() {
+            return None;
+        }
+        CFStringGetLength(cf_str)
+    };
+    if length <= 0 || length > MAX_AX_URL_UTF16 {
+        return None;
+    }
+    let mut units = vec![0u16; length as usize];
+    // SAFETY: `units` holds the exact validated number of UTF-16 units.
+    unsafe {
+        CFStringGetCharacters(
+            cf_str,
+            Range {
+                location: 0,
+                length,
+            },
+            units.as_mut_ptr(),
+        );
+    }
+    budget.check().ok()?;
+    decode_bounded(&units).ok()
+}
+
+fn ax_url_string(budget: &Budget<'_>, element: &Owned, attr: &CStr) -> Option<String> {
+    let val = budget.attribute(element, attr).ok()?;
+    // SAFETY: CFGetTypeID reads a valid retained CF object.
+    let type_id = unsafe { CFGetTypeID(val.0) };
+    if type_id == unsafe { CFURLGetTypeID() } {
+        // SAFETY: `val.0` is a CFURLRef; CopyAbsoluteURL returns an owned CFURLRef.
+        let abs = Owned::new(unsafe { CFURLCopyAbsoluteURL(val.0) }).ok()?;
+        // SAFETY: `abs.0` is a live CFURLRef; CFURLGetString returns a borrowed CFStringRef.
+        let cf_str = unsafe { CFURLGetString(abs.0) };
+        read_bounded_cf_string(budget, cf_str)
+    } else if type_id == unsafe { CFStringGetTypeID() } {
+        read_bounded_cf_string(budget, val.0)
+    } else {
+        None
+    }
+}
+
+/// Extract the active tab's site category from a verified macOS browser without
+/// ever returning, logging, or retaining the raw URL outside this helper.
+pub(super) fn capture_browser_site_category(
+    pinned_pid: i32,
+    pinned_bundle: &str,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Option<crate::writing::AppCategory> {
+    if pinned_pid <= 0 || !super::browser_site::is_macos_browser_bundle(pinned_bundle) {
+        return None;
+    }
+    let budget = Budget {
+        deadline,
+        cancelled,
+    };
+    budget.security().ok()?;
+    let (front_pid, front_bundle) = frontmost_pid_and_bundle(&budget).ok()?;
+    if front_pid != pinned_pid || front_bundle != pinned_bundle {
+        return None;
+    }
+    // SAFETY: Create returns an owned AX application element for a live pid.
+    let app = Owned::new(
+        budget
+            .call(|| unsafe { AXUIElementCreateApplication(pinned_pid) })
+            .ok()?,
+    )
+    .ok()?;
+    let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
+    let element = budget.attribute(&app, c"AXFocusedUIElement").ok()?;
+    if budget.pid(&element).ok()? != pinned_pid {
+        return None;
+    }
+    if !budget
+        .attribute(&element, c"AXWindow")
+        .ok()?
+        .equals(&window)
+    {
+        return None;
+    }
+    let focused_role = budget.attribute(&element, c"AXRole").ok()?;
+    if focused_role.is_string(c"AXSecureTextField").ok()? {
+        return None;
+    }
+    match budget.attribute(&element, c"AXSubrole") {
+        Ok(subrole) if subrole.is_string(c"AXSecureTextField").ok()? => return None,
+        Err(Status::Unsupported) | Ok(_) => {}
+        Err(_) => return None,
+    }
+
+    let mut outermost_web_area: Option<Owned> = None;
+    let mut current = element;
+    for depth in 0..MAX_AX_ANCESTOR_DEPTH {
+        let is_web_area = if depth == 0 {
+            focused_role.is_string(c"AXWebArea").ok()?
+        } else {
+            budget
+                .attribute(&current, c"AXRole")
+                .ok()?
+                .is_string(c"AXWebArea")
+                .ok()?
+        };
+        if is_web_area {
+            outermost_web_area = Some(current.retain().ok()?);
+        }
+        match budget.attribute(&current, c"AXParent") {
+            Ok(parent) if !parent.equals(&current) => current = parent,
+            Ok(_) | Err(Status::Unsupported) => break,
+            Err(_) => return None,
+        }
+    }
+
+    let url = outermost_web_area
+        .as_ref()
+        .and_then(|web_area| ax_url_string(&budget, web_area, c"AXURL"))
+        .or_else(|| {
+            matches!(pinned_bundle, "at.studio.AsideBrowser" | "com.apple.Safari")
+                .then(|| ax_url_string(&budget, &window, c"AXDocument"))
+                .flatten()
+        })?;
+
+    budget.security().ok()?;
+    let (now_pid, now_bundle) = frontmost_pid_and_bundle(&budget).ok()?;
+    if now_pid != pinned_pid || now_bundle != pinned_bundle {
+        return None;
+    }
+    if !budget
+        .attribute(&app, c"AXFocusedWindow")
+        .ok()?
+        .equals(&window)
+    {
+        return None;
+    }
+
+    let category = crate::writing::browser_site::site_category(&url);
+    drop(url);
+    category
 }
 
 #[cfg(test)]
