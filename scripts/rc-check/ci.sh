@@ -6,7 +6,7 @@
 # sidecar, fake-parakeet.py). Nothing here touches a real Voicetypr profile.
 # Prints counts and timings only.
 set -euo pipefail
-[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "rc-check requires a disposable GitHub-hosted runner"; exit 2; }
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "rc-check requires a disposable GitHub Actions runner"; exit 2; }
 
 MODE="${1:-rows}"
 case "$MODE" in rows|faults) ;; *) echo "usage: ci.sh [rows|faults]"; exit 2 ;; esac

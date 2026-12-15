@@ -6,6 +6,7 @@ import {
   FieldTitle,
 } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
+import { isMacOS } from "@/lib/platform";
 
 const COMMANDS: [say: string, does: string][] = [
   ["new line", "Starts a new line"],
@@ -13,7 +14,7 @@ const COMMANDS: [say: string, does: string][] = [
   ["undo that", "Undoes the last change"],
   ["delete that", "Undoes the dictation you just made, if you haven't typed or switched windows since"],
   ["select all", "Selects everything in the field"],
-  ["send", "Presses Return to send"],
+  ["send", `Presses ${isMacOS ? "Return" : "Enter"} to send`],
 ];
 
 interface VoiceCommandsFieldProps {

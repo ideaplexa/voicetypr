@@ -67,6 +67,14 @@ describe("share card renderer", () => {
     await drawShareCard(document.createElement("canvas"), stats, () => false);
     expect(context.fillText.mock.calls.some((args) => args[0] === "speaking pace")).toBe(false);
   });
+  it.each([
+    [1, "1 day"],
+    [2, "2 days"],
+  ])("singularizes the streak label for %i day(s)", async (streak, label) => {
+    const stats = { ...toShareCardStats(createUsageFixture()), streak };
+    await drawShareCard(document.createElement("canvas"), stats, () => false);
+    expect(context.fillText.mock.calls.some((args) => args[0] === label)).toBe(true);
+  });
   it("does not export cancelled renders or missing canvas contexts", async () => {
     const stats = toShareCardStats(createUsageFixture());
     expect(await drawShareCard(document.createElement("canvas"), stats, () => true)).toBeNull();

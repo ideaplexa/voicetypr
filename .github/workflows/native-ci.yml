@@ -1,12 +1,38 @@
 name: Native CI
 
-# Reusable native lanes. Every job runs on a literal GitHub-hosted runner
-# label; callers cannot inject a runner label, matrix, timeout, or checkout
-# ref. The original caller `github` context (event, ref, sha) is retained,
-# so checkout lands on the caller's revision.
+# Reusable native lanes. Build and test jobs run on literal Depot runner labels
+# (depot-macos-26, depot-windows-2022-16, depot-ubuntu-24.04-8); the tiny
+# gate jobs stay on GitHub-hosted ubuntu-latest. Callers cannot inject a
+# runner label, matrix, timeout, or checkout ref. The original caller `github`
+# context (event, ref, sha) is retained, so checkout lands on the caller's revision.
 
 on:
   workflow_call:
+    inputs:
+      run_macos_checks:
+        type: boolean
+        required: false
+        default: true
+      run_macos_bundle:
+        type: boolean
+        required: false
+        default: true
+      run_windows_checks:
+        type: boolean
+        required: false
+        default: true
+      run_windows_bundle:
+        type: boolean
+        required: false
+        default: true
+      run_windows_haswell_sde:
+        type: boolean
+        required: false
+        default: true
+      run_rust_speech_cpu_only:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -15,18 +41,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ===========================================
-  # Build macOS (Apple Silicon)
-  # ===========================================
-  build-macos:
-    runs-on: macos-26
-    timeout-minutes: 210
+  # Both macOS lanes need Swift Parakeet via build.rs, only the bundle needs Local Polish.
+  macos-checks:
+    if: ${{ inputs.run_macos_checks }}
+    runs-on: depot-macos-26
+    timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v5
+      - &checkout
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
 
-      - name: Select Swift 6 toolchain and configure Clang runtime
+      - &swift-toolchain
+        name: Select Swift 6 toolchain and configure Clang runtime
         run: |
           xcode=$(
             find /Applications -maxdepth 1 \( -type d -o -type l \) \
@@ -56,11 +83,13 @@ jobs:
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
 
-      - name: Capture Swift toolchain cache key
+      - &swift-version
+        name: Capture Swift toolchain cache key
         id: swift-toolchain
         run: echo "hash=$(swift --version | shasum -a 256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Swift Parakeet build
+      - &swift-cache
+        name: Cache Swift Parakeet build
         uses: actions/cache@v5
         with:
           path: sidecar/parakeet-swift/.build
@@ -68,19 +97,15 @@ jobs:
           restore-keys: |
             parakeet-swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.hash }}-
 
-      - name: Setup Node.js
+      - &node
+        name: Setup Node.js
         uses: actions/setup-node@v5
         with:
           node-version: '22.19.0'
           package-manager-cache: false
 
-      - name: Setup pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@10.13.1 --activate
-          pnpm --version
-
-      - name: Setup Rust
+      - &rust
+        name: Setup Rust
         uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
         with:
           components: clippy
@@ -89,21 +114,16 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
-          # Only the batch branch saves, so its cache is not evicted (see docs/RELEASING.md).
-          save-if: ${{ github.ref == 'refs/heads/b9/batch' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build frontend
-        run: pnpm build
-
-      - name: Build and verify pinned Local Polish sidecar
-        uses: ./.github/actions/local-polish
-
       - name: Rust tests
-        run: cd src-tauri && cargo test --workspace
+        shell: bash
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          cargo test --workspace --locked --message-format=json-render-diagnostics |
+            awk -v receipt="$RUNNER_TEMP/workspace-tests.jsonl" '/^{"reason":/ { print > receipt; next } { print }'
 
       - name: Whisper eager CPU fixture parity
         env:
@@ -112,7 +132,7 @@ jobs:
           JFK_SHA256: 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e
           MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin
           MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
-        run: bash scripts/check-whisper-eager-fixture.sh
+        run: bash scripts/check-whisper-eager-fixture.sh "$RUNNER_TEMP/workspace-tests.jsonl"
 
       - name: Cache the RC check model and clips
         uses: actions/cache@v5
@@ -142,6 +162,43 @@ jobs:
 
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
+
+  macos-bundle:
+    if: ${{ inputs.run_macos_bundle }}
+    runs-on: depot-macos-26
+    timeout-minutes: 150
+    steps:
+      - *checkout
+      - *swift-toolchain
+      - *swift-version
+      - *swift-cache
+      - *node
+      - &pnpm
+        name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.13.1 --activate
+          pnpm --version
+
+      - *rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          prefix-key: v0-rust-whisper-eager-v1
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
+          workspaces: src-tauri
+
+      - &install
+        name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - &frontend
+        name: Build frontend
+        run: pnpm build
+
+      - name: Build and verify pinned Local Polish sidecar
+        uses: ./.github/actions/local-polish
 
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
@@ -176,93 +233,68 @@ jobs:
           path: src-tauri/target/release/voicetypr
           retention-days: 30
 
-  # Build Windows (CPU-safe app + Vulkan sidecar)
-  # ===========================================
-  build-windows:
-    runs-on: windows-2022
-    timeout-minutes: 210
-    env:
-      # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
-      CARGO_TARGET_DIR: D:\b\app
-      VULKAN_RUNTIME_VERSION: 1.3.296.0
+  # Keep the release gate names. The input-aware condition skips the gate on any
+  # failed or unacquired enabled child, so runner-capacity sees only the actual failures.
+  build-macos:
+    needs: [macos-checks, macos-bundle]
+    if: >-
+      ${{ !cancelled() &&
+      (inputs.run_macos_checks || inputs.run_macos_bundle) &&
+      (!inputs.run_macos_checks || needs.macos-checks.result == 'success') &&
+      (!inputs.run_macos_bundle || needs.macos-bundle.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ github.head_ref == 'b9/own-parakeet-v3-pilot' && '0' || '1' }}
+      - run: echo "macOS checks and bundle passed."
 
-      - name: Set GGML CPU baseline
+  windows-checks:
+    if: ${{ inputs.run_windows_checks }}
+    runs-on: depot-windows-2022-16
+    timeout-minutes: 150
+    outputs:
+      rss: ${{ steps.rss.outputs.receipt }}
+    env:
+      # Tauri checks externalBin even for clippy. Only the installer packages it.
+      TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
+    steps:
+      - *checkout
+
+      - &ggml
+        name: Set GGML CPU baseline
         uses: ./.github/actions/ggml-cpu-baseline
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22.19.0'
-          package-manager-cache: false
+      - *node
+      - *rust
 
-      - name: Setup pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@10.13.1 --activate
-          pnpm --version
-
-      - name: Prepare cargo target dir
+      - &target
+        name: Prepare cargo target dir
+        id: target
         shell: pwsh
-        run: New-Item -ItemType Directory -Force -Path $env:CARGO_TARGET_DIR | Out-Null
+        run: |
+          # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
+          $buildRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\b')).Replace('\', '/')
+          $appTarget = "$buildRoot/app"
+          $vulkanTarget = "$buildRoot/vulkan"
+          $localPolishScratch = "$buildRoot/local-polish"
+          New-Item -ItemType Directory -Force -Path $appTarget | Out-Null
+          "app-target=$appTarget" >> $env:GITHUB_OUTPUT
+          "vulkan-target=$vulkanTarget" >> $env:GITHUB_OUTPUT
+          "local-polish-scratch=$localPolishScratch" >> $env:GITHUB_OUTPUT
+          "CARGO_TARGET_DIR=$appTarget" >> $env:GITHUB_ENV
+          "VOICETYPR_VULKAN_TARGET_DIR=$vulkanTarget" >> $env:GITHUB_ENV
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
-        with:
-          components: clippy
-
-      - name: Rust cache
+      - &windows-test-cache
+        name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
           env-vars: GGML CMAKE
-          shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
-          save-if: ${{ github.ref == 'refs/heads/b9/batch' }}
-          workspaces: |
-            src-tauri -> ../../../../b/app
-            sidecar/whisper-vulkan -> ../../../../../b/vulkan
+          shared-key: windows-x64-tests
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
+          workspaces: src-tauri -> ../../b/app
 
-      - name: Install Vulkan SDK
-        uses: jakoch/install-vulkan-sdk-action@d17de7e2f5e50efb5d2123efed18497d3c58c533  # v1.7.0
-        with:
-          vulkan_version: 1.3.296.0
-          install_runtime: true
-          cache: true
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build and verify pinned Local Polish sidecar
-        env:
-          LOCAL_POLISH_SCRATCH: D:\b\local-polish
-        uses: ./.github/actions/local-polish
-
-      - name: Build Whisper Vulkan sidecar
-        shell: pwsh
-        env:
-          CARGO_TARGET_DIR: D:\b\vulkan
-          RUSTFLAGS: -C target-feature=+crt-static
-        run: |
-          cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release
-          if ($LASTEXITCODE -ne 0) {
-            throw "Whisper Vulkan sidecar build failed with exit code $LASTEXITCODE"
-          }
-          New-Item -ItemType Directory -Force -Path "sidecar/whisper-vulkan/dist" | Out-Null
-          $targetDir = $env:CARGO_TARGET_DIR
-          if ([string]::IsNullOrWhiteSpace($targetDir)) {
-            $targetDir = "sidecar/whisper-vulkan/target"
-          }
-          $sidecarExe = Join-Path $targetDir "release/whisper-vulkan-sidecar.exe"
-          if (-not (Test-Path $sidecarExe)) {
-            throw "Whisper Vulkan sidecar binary not found: $sidecarExe"
-          }
-          Copy-Item $sidecarExe "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
-
-      - name: Stage Visual C++ runtime DLLs
+      - &stage-dlls
+        name: Stage Visual C++ runtime DLLs
         shell: pwsh
         run: |
           pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
@@ -270,16 +302,13 @@ jobs:
           node scripts/stage-windows-ort.cjs
           if ($LASTEXITCODE -ne 0) { throw 'ORT staging failed.' }
 
-      - name: Build frontend
-        run: pnpm build
-
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build and run Rust tests on Windows
         shell: pwsh
         working-directory: src-tauri
-        run: ./run-tests.ps1
+        run: ./run-tests.ps1 -ArtifactFile "$env:RUNNER_TEMP/workspace-tests.jsonl"
 
       - name: Cache the RC check model and clips
         uses: actions/cache@v5
@@ -305,7 +334,13 @@ jobs:
       - name: Check compact decoder tokens against pinned ORT
         shell: pwsh
         working-directory: src-tauri
-        run: ./run-tests.ps1 -TestFilter own_v3_golden_tokens_vs_ort_fixture -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
+        run: |
+          $output = ./run-tests.ps1 -NoBuild -ArtifactFile "$env:RUNNER_TEMP/workspace-tests.jsonl" -TestFilter own_v3_golden_tokens_vs_ort_fixture -IgnoredOnly -VerifiedOrtDll windows/resources/vcredist/onnxruntime.dll
+          $exit = $LASTEXITCODE
+          $output | Write-Host
+          if ($exit -ne 0 -or -not ($output -match '::own_v3_golden_tokens_vs_ort_fixture \.\.\. ok$')) {
+            throw 'Compact decoder ORT fixture did not pass.'
+          }
 
       - name: Check compact runtime fixture and worker lifecycle
         shell: pwsh
@@ -316,6 +351,7 @@ jobs:
         run: "cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked --features test-fixtures --lib --test bias_corpus -- biased:: bias:: bpe_ encode_takes_the_best_scoring_spelling"
 
       - name: Measure cold compact-model RSS when a verified CI-local pack is present
+        id: rss
         if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
         shell: pwsh
         env:
@@ -326,8 +362,51 @@ jobs:
           if (-not $env:VT_OWN_V3_MODEL_DIRECTORY) {
             Set-Content -LiteralPath $env:VT_OWN_V3_RSS_JSON '{"status":"verified_model_not_available"}'
           } else {
-            ./run-tests.ps1 -TestFilter own_v3_cold_rss -IgnoredOnly
+            ./run-tests.ps1 -NoBuild -ArtifactFile "$env:RUNNER_TEMP/workspace-tests.jsonl" -TestFilter own_v3_cold_rss -IgnoredOnly
+            if ($LASTEXITCODE -ne 0) { throw 'Cold RSS test failed.' }
           }
+          $receipt = [Convert]::ToBase64String([IO.File]::ReadAllBytes($env:VT_OWN_V3_RSS_JSON))
+          "receipt=$receipt" >> $env:GITHUB_OUTPUT
+
+  windows-bundle:
+    if: ${{ inputs.run_windows_bundle }}
+    runs-on: depot-windows-2022-16
+    timeout-minutes: 150
+    env: &windows-env
+      VULKAN_RUNTIME_VERSION: 1.3.296.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.head_ref == 'b9/own-parakeet-v3-pilot' && '0' || '1' }}
+
+      - *ggml
+      - *node
+      - *pnpm
+      - *rust
+      - *target
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
+          env-vars: GGML CMAKE
+          shared-key: windows-x64-bundle
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
+          workspaces: src-tauri -> ../../b/app
+
+      - *install
+
+      - name: Build and verify pinned Local Polish sidecar
+        env:
+          LOCAL_POLISH_SCRATCH: ${{ steps.target.outputs.local-polish-scratch }}
+        uses: ./.github/actions/local-polish
+
+      - name: Restore or build Whisper Vulkan sidecar
+        uses: ./.github/actions/whisper-vulkan
+
+      - *stage-dlls
+      - *frontend
 
       # Build the real NSIS installer with the same flags as release.yml (static CRT,
       # relative PDB path) so the install check below tests what ships.
@@ -350,11 +429,11 @@ jobs:
 
       - name: Check CPU baseline (no AVX-512 code)
         shell: bash
-        run: bash scripts/check-cpu-baseline.sh D:/b/app/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
+        run: bash scripts/check-cpu-baseline.sh "${{ steps.target.outputs.app-target }}/release/voicetypr.exe" sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
 
       - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
         shell: bash
-        run: bash scripts/check-whisper-release-flags.sh D:/b/app/release/build D:/b/vulkan/release/build
+        run: bash scripts/check-whisper-release-flags.sh "${{ steps.target.outputs.app-target }}/release/build" "${{ steps.target.outputs.vulkan-target }}/release/build"
 
       - name: Check Windows installer (install, dependencies, launch, uninstall)
         shell: pwsh
@@ -413,34 +492,20 @@ jobs:
         uses: ./.github/actions/ivy-bridge-smoke
         timeout-minutes: 30
         with:
-          executable-path: ${{ env.CARGO_TARGET_DIR }}/release/voicetypr.exe
-
-      - name: Transcribe on Haswell (AVX2, no AVX-512, Intel SDE)
-        uses: ./.github/actions/haswell-whisper-smoke
-        timeout-minutes: 45
-        with:
-          sidecar-path: D:/b/vulkan/release/whisper-vulkan-sidecar.exe
-
-      - name: Upload cold compact-model RSS receipt
-        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: own-parakeet-cold-rss
-          path: ${{ runner.temp }}/own-parakeet-cold-rss.json
-          if-no-files-found: error
+          executable-path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe
 
       - name: Upload preview artifact
         uses: actions/upload-artifact@v6
         with:
           name: ci-windows-x64-preview
-          path: D:/b/app/release/voicetypr.exe
+          path: ${{ steps.target.outputs.app-target }}/release/voicetypr.exe
           retention-days: 30
 
       - name: Upload Windows installer for hardware evaluation
         uses: actions/upload-artifact@v6
         with:
           name: ci-windows-x64-nsis
-          path: D:/b/app/release/bundle/nsis/*.exe
+          path: ${{ steps.target.outputs.app-target }}/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -460,6 +525,113 @@ jobs:
           path: ${{ runner.temp }}/own-parakeet-installer-size.json
           if-no-files-found: error
 
+  # This smoke also compiles the app's test harness for the engine transcription.
+  windows-haswell-sde:
+    if: ${{ inputs.run_windows_haswell_sde }}
+    runs-on: depot-windows-2022-16
+    timeout-minutes: 150
+    env: *windows-env
+    steps:
+      - *checkout
+      - *ggml
+      - *node
+      - *rust
+      - *target
+      - *windows-test-cache
+
+      - name: Restore or build Whisper Vulkan sidecar with loader
+        uses: ./.github/actions/whisper-vulkan
+        with:
+          require-runtime: 'true'
+
+      - *stage-dlls
+
+      - name: Transcribe on Haswell (AVX2, no AVX-512, Intel SDE)
+        uses: ./.github/actions/haswell-whisper-smoke
+        timeout-minutes: 45
+        with:
+          sidecar-path: ${{ github.workspace }}/sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe
+
+  build-windows:
+    needs: [windows-checks, windows-bundle, windows-haswell-sde]
+    if: >-
+      ${{ !cancelled() &&
+      (inputs.run_windows_checks || inputs.run_windows_bundle || inputs.run_windows_haswell_sde) &&
+      (!inputs.run_windows_checks || needs.windows-checks.result == 'success') &&
+      (!inputs.run_windows_bundle || needs.windows-bundle.result == 'success') &&
+      (!inputs.run_windows_haswell_sde || needs.windows-haswell-sde.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Windows checks, installer and Haswell smoke passed."
+
+      # Keep the pilot receipt behind the installer and CPU smoke gates.
+      - name: Restore cold compact-model RSS receipt
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        env:
+          RECEIPT: ${{ needs.windows-checks.outputs.rss }}
+        run: |
+          test -n "$RECEIPT"
+          printf '%s' "$RECEIPT" | base64 --decode > "$RUNNER_TEMP/own-parakeet-cold-rss.json"
+
+      - name: Upload cold compact-model RSS receipt
+        if: ${{ github.event_name == 'pull_request' && github.head_ref == 'b9/own-parakeet-v3-pilot' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: own-parakeet-cold-rss
+          path: ${{ runner.temp }}/own-parakeet-cold-rss.json
+          if-no-files-found: error
+
+  rust-speech-cpu-checks:
+    if: ${{ inputs.run_rust_speech_cpu_only }}
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          workspaces: tools/rust-speech-cpu
+
+      - name: Rust tests
+        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked
+
+      - name: Clippy
+        run: cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings
+
+  rust-speech-cpu-macos:
+    if: ${{ inputs.run_rust_speech_cpu_only }}
+    runs-on: depot-macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@67b7c9de7d66c881487796e401478f3cb00704b0  # 1.91.1
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          workspaces: tools/rust-speech-cpu
+
+      - name: Rust tests (ARM64)
+        run: cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked
+
+      - name: Clippy (ARM64)
+        run: cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings
+
   # ===========================================
   # Older-take return rows on a Windows desktop session (#327 P1 to P4)
   # ===========================================
@@ -471,7 +643,7 @@ jobs:
   return-probe-rows:
     needs: build-windows
     if: ${{ contains(github.event.pull_request.labels.*.name, 'return-probe') }}
-    runs-on: windows-2022
+    runs-on: depot-windows-2022-16
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5

@@ -1,6 +1,6 @@
 [package]
 name = "voicetypr"
-version = "2.0.11"
+version = "2.1.0"
 description = "open source voice to text transcription app"
 authors = ["moinulmoin"]
 edition = "2021"
@@ -175,8 +175,43 @@ tauri-plugin-store = { path = "vendor/tauri-plugin-store" }
 # compile times. Audio preparation is CPU-heavy and otherwise runs unoptimized.
 opt-level = 1
 
+# Keep cold builds small. Only optimise the audio, inference and crypto hot paths.
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 0
+debug = 0
+# Avoid stripping proc-macro dylibs on macOS (misaligned LINKEDIT).
+strip = "none"
+
+[profile.dev.package]
+whisper-rs-sys = { opt-level = 3 }
+whisper-rs = { opt-level = 3 }
+rust-speech-cpu = { opt-level = 3 }
+parakeet-rs = { opt-level = 3 }
+ort = { opt-level = 3 }
+rubato = { opt-level = 3 }
+symphonia = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }
+symphonia-codec-pcm = { opt-level = 3 }
+symphonia-codec-aac = { opt-level = 3 }
+symphonia-codec-alac = { opt-level = 3 }
+symphonia-codec-adpcm = { opt-level = 3 }
+symphonia-codec-vorbis = { opt-level = 3 }
+symphonia-bundle-mp3 = { opt-level = 3 }
+symphonia-bundle-flac = { opt-level = 3 }
+hound = { opt-level = 3 }
+audiopus = { opt-level = 3 }
+realfft = { opt-level = 3 }
+cpal = { opt-level = 3 }
+image = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+
+# The large app test harness dominates even warm builds. Keep assertions,
+# overflow checks, line numbers and the dependency overrides above.
+[profile.test]
+opt-level = 0
+debug = "line-tables-only"
 
 [profile.release]
 # In-process PostHog symbolication needs line tables and symbols.

@@ -128,4 +128,20 @@ describe("AgentCliSection", () => {
     );
     expect(screen.getByText(/Copy a short prompt that teaches your agent/)).toBeInTheDocument();
   });
+
+  it("does not describe an uninstalled command as installed when the backend reports a placeholder path", async () => {
+    mockInvoke.mockResolvedValue({
+      ...healthyStatus,
+      installed: false,
+      path: "voicetypr",
+      command_version: null,
+      compatible: false,
+    });
+
+    render(<AgentCliSection />);
+
+    expect((await screen.findAllByText("Not installed")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Installed at voicetypr/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/needs repair/)).not.toBeInTheDocument();
+  });
 });
