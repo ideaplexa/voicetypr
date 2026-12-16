@@ -105,6 +105,10 @@ pub(crate) struct Destination {
     app_name: Option<String>,
     process_path: Option<String>,
     icon_key: Option<String>,
+    site_category: Option<crate::writing::AppCategory>,
+    browser_destination: bool,
+    site_capture_pending: bool,
+    hint_capture_pending: bool,
 }
 
 /// One take's own state. Nothing here is shared with another take.
@@ -230,6 +234,9 @@ impl Queue {
             record.phase = Phase::Settled;
             record.task = None;
             record.audio = None;
+            record.destination.site_category = None;
+            record.destination.site_capture_pending = false;
+            record.destination.hint_capture_pending = false;
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             drop(record.eager_final.take());
             // Its kept-index entry goes now, dropped by the caller outside the lock.
@@ -1269,7 +1276,98 @@ pub(crate) fn set_hint(generation: u64, hint: ContextHint) {
 }
 
 pub(crate) fn take_hint(generation: u64) -> Option<ContextHint> {
-    with_record(generation, |r| r.hint.take()).flatten()
+    let taken = with_record(generation, |r| {
+        r.destination.site_category = None;
+        r.destination.browser_destination = false;
+        r.destination.site_capture_pending = false;
+        r.destination.hint_capture_pending = false;
+        r.hint.take()
+    })
+    .flatten();
+    site_capture_notifier().notify_waiters();
+    taken
+}
+
+pub(crate) fn site_capture_notifier() -> &'static Arc<tokio::sync::Notify> {
+    static NOTIFY: LazyLock<Arc<tokio::sync::Notify>> =
+        LazyLock::new(|| Arc::new(tokio::sync::Notify::new()));
+    &NOTIFY
+}
+
+pub(crate) fn set_hint_capture_pending(generation: u64, pending: bool) {
+    with_record(generation, |r| {
+        if !r.cancelled && r.phase != Phase::Settled {
+            r.destination.hint_capture_pending = pending;
+        }
+    });
+    if !pending {
+        site_capture_notifier().notify_waiters();
+    }
+}
+
+pub(crate) fn set_browser_destination(generation: u64, is_browser: bool, site_pending: bool) {
+    with_record(generation, |r| {
+        if r.hint.is_some() && !r.cancelled && r.phase != Phase::Settled {
+            r.destination.browser_destination = is_browser;
+            r.destination.site_capture_pending = is_browser && site_pending;
+            if !is_browser {
+                r.destination.site_category = None;
+            }
+        }
+    });
+    if !is_browser || !site_pending {
+        site_capture_notifier().notify_waiters();
+    }
+}
+
+pub(crate) fn set_site_category(
+    generation: u64,
+    category: Option<crate::writing::AppCategory>,
+) -> bool {
+    let updated = with_record(generation, |r| {
+        if r.hint.is_some()
+            && r.destination.browser_destination
+            && !r.cancelled
+            && r.phase != Phase::Settled
+        {
+            r.destination.site_category = category;
+            r.destination.site_capture_pending = false;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    site_capture_notifier().notify_waiters();
+    updated
+}
+
+pub(crate) fn finish_site_capture(generation: u64) {
+    with_record(generation, |r| {
+        r.destination.site_capture_pending = false;
+        r.destination.hint_capture_pending = false;
+    });
+    site_capture_notifier().notify_waiters();
+}
+
+pub(crate) fn browser_destination_state(
+    generation: u64,
+) -> crate::writing::browser_site::BrowserDestinationState {
+    with_record(generation, |r| {
+        if r.cancelled || r.hint.is_none() {
+            return crate::writing::browser_site::BrowserDestinationState {
+                is_browser: false,
+                site_category: None,
+                site_pending: r.destination.hint_capture_pending && !r.cancelled,
+            };
+        }
+        crate::writing::browser_site::BrowserDestinationState {
+            is_browser: r.destination.browser_destination,
+            site_category: r.destination.site_category,
+            site_pending: r.destination.hint_capture_pending || r.destination.site_capture_pending,
+        }
+    })
+    .unwrap_or_default()
 }
 
 pub(crate) fn set_language(take: TakeId, resolution: LanguageResolution) {

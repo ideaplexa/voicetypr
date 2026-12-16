@@ -32,13 +32,28 @@ fn resolve<T>(start: AtStart<T>, read: impl FnOnce() -> T) -> Option<T> {
     }
 }
 
+struct HintPendingGuard(u64);
+impl Drop for HintPendingGuard {
+    fn drop(&mut self) {
+        crate::recording::queue::set_hint_capture_pending(self.0, false);
+    }
+}
+
 pub(super) fn spawn(app: &AppHandle, generation: u64) {
-    // This local NSWorkspace property is not AX IPC. The expensive hint lookup
-    // runs below, after the island has already been scheduled.
+    if crate::recording::headless::is(generation) {
+        return;
+    }
+    // This local NSWorkspace/CGWindowList query is not AX IPC. The expensive hint
+    // lookup runs below, after the island has already been scheduled.
     #[cfg(target_os = "macos")]
-    let pid = match at_start(frontmost_pid) {
+    let pinned_mac = match at_start(frontmost_pid_and_window) {
         AtStart::Read(None) => return,
-        pid => pid,
+        pinned => pinned,
+    };
+    #[cfg(target_os = "windows")]
+    let win_target = match at_start(super::browser_site::foreground_window_and_pid) {
+        AtStart::Read(None) => return,
+        target => target,
     };
 
     if BUSY
@@ -48,35 +63,104 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         return;
     }
     let lease = Lease;
+    crate::recording::queue::set_hint_capture_pending(generation, true);
     let input_at_press = app
         .state::<crate::state::AppState>()
         .trigger_engine
         .secure_input_state();
+    let key_downs_at_press = keytrigger::text_key_downs();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
-        if crate::commands::audio::recording_generation_is_stale(generation) {
+        let _pending = HintPendingGuard(generation);
+        if crate::commands::audio::recording_generation_is_stale(generation)
+            || crate::recording::take::abandoned(generation)
+        {
             return;
         }
         // Off the capture path, but before the slower app lookup.
         let enter_rules = crate::insertion::send::rules_now(&app);
         let note_at_start = crate::insertion::agent_note::at_start(&app);
         #[cfg(target_os = "macos")]
-        let hint = resolve(pid, frontmost_pid)
-            .flatten()
-            .and_then(|pid| hint_for_process(pid).map(|hint| (pid as u64, hint)));
-        #[cfg(not(target_os = "macos"))]
-        let hint =
-            crate::insertion::return_to_field::after_returns(crate::writing::capture_app_with_pid)
-                .flatten();
+        let (pid, mut hint, is_browser, site_target) = {
+            let Some((pid, window_id, hint, bundle_id)) =
+                resolve(pinned_mac, frontmost_pid_and_window)
+                    .flatten()
+                    .and_then(|(pid, window_id)| {
+                        hint_and_bundle_for_process(pid).map(|(h, b)| (pid, window_id, h, b))
+                    })
+            else {
+                return;
+            };
+            let is_browser = bundle_id
+                .as_deref()
+                .is_some_and(super::browser_site::is_macos_browser_bundle);
+            let target = bundle_id
+                .filter(|bundle| super::browser_site::is_macos_browser_bundle(bundle))
+                .zip(window_id)
+                .map(|(bundle_id, window_id)| super::browser_site::SiteTarget {
+                    pid,
+                    window_id,
+                    bundle_id,
+                });
+            (pid as u64, hint, is_browser, target)
+        };
+        #[cfg(target_os = "windows")]
+        let (pid, mut hint, is_browser, site_target) = {
+            let Some((hwnd, pinned_pid)) =
+                resolve(win_target, super::browser_site::foreground_window_and_pid).flatten()
+            else {
+                return;
+            };
+            let Some((process_hint, is_browser)) =
+                super::browser_site::hint_for_windows_process(pinned_pid)
+            else {
+                return;
+            };
+            if is_browser {
+                let target = Some(super::browser_site::SiteTarget {
+                    hwnd,
+                    pid: pinned_pid,
+                });
+                (u64::from(pinned_pid), process_hint, true, target)
+            } else {
+                // Browser pinning must not cost terminals their title: for a
+                // non-browser, re-read the same pinned foreground process with
+                // the pre-existing capture so the terminal-agent probe keeps
+                // its bounded title evidence.
+                let Some((captured_pid, captured_hint)) = crate::writing::capture_app_with_pid()
+                else {
+                    return;
+                };
+                if captured_pid != u64::from(pinned_pid) {
+                    return;
+                }
+                (captured_pid, captured_hint, false, None)
+            }
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let (pid, mut hint, is_browser, site_target) = {
+            let Some((pid, hint)) = crate::insertion::return_to_field::after_returns(
+                crate::writing::capture_app_with_pid,
+            )
+            .flatten() else {
+                return;
+            };
+            (pid, hint, false, None::<super::browser_site::SiteTarget>)
+        };
+        let should_extract_site = site_target.is_some()
+            && !crate::recording::headless::is(generation)
+            && crate::writing::polish_enabled(&app).unwrap_or(false)
+            && crate::writing::load_writing_settings(&app)
+                .map(|settings| {
+                    !crate::writing::has_matching_app_formatting_rule(&settings, Some(&hint))
+                })
+                .unwrap_or(false);
         // Any wait for a return is over before the publication lock is taken;
         // Secure Input is checked again under it.
-        let Some((pid, mut hint)) = hint else {
-            return;
-        };
-        let state = app.state::<crate::state::AppState>();
         let terminal = crate::writing::classify(&hint) == crate::writing::AppCategory::Terminal;
         let title = hint.window_title.take();
+        let state = app.state::<crate::state::AppState>();
         let published = publish(
             &state,
             generation,
@@ -93,8 +177,28 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                 crate::insertion::agent_note::pin_take(generation, hint, note_at_start);
             },
         );
-        if published && terminal {
-            super::destination::spawn(app, generation, input_at_press, pid, title);
+        if published {
+            state.pending_start.with_active(&state, generation, || {
+                crate::recording::queue::set_browser_destination(
+                    generation,
+                    is_browser,
+                    should_extract_site,
+                );
+            });
+            if should_extract_site {
+                if let Some(target) = site_target {
+                    super::browser_site::spawn_capture(
+                        &app,
+                        generation,
+                        input_at_press,
+                        key_downs_at_press,
+                        target,
+                    );
+                }
+            }
+            if terminal {
+                super::destination::spawn(app, generation, input_at_press, pid, title);
+            }
         }
     });
 }
@@ -108,6 +212,30 @@ pub(super) fn secure_input_since(
     on_now: bool,
 ) -> bool {
     on_now || now != at_press
+}
+
+/// Publish an ephemeral browser `site_category` under the `pending_start` /
+/// Secure Input publication lock, rejecting stale, stopped, cancelled,
+/// abandoned, or Secure Input-protected takes.
+pub(super) fn publish_site_category(
+    state: &crate::state::AppState,
+    generation: u64,
+    site_category: Option<crate::writing::AppCategory>,
+    secure_input_on: impl FnOnce() -> bool,
+) -> bool {
+    state
+        .pending_start
+        .with_active(state, generation, || {
+            if secure_input_on()
+                || crate::commands::audio::recording_generation_is_stale(generation)
+                || crate::recording::take::abandoned(generation)
+                || state.is_take_cancelled(generation)
+            {
+                return false;
+            }
+            crate::recording::queue::set_site_category(generation, site_category)
+        })
+        .unwrap_or(false)
 }
 
 /// Pin the take's start app, unless Secure Input came on after the lookup.
@@ -137,7 +265,13 @@ fn publish(
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(target_os = "macos")]
 pub(super) fn frontmost_pid() -> Option<i32> {
+    frontmost_pid_and_window().map(|(pid, _)| pid)
+}
+
+#[cfg(target_os = "macos")]
+fn frontmost_pid_and_window() -> Option<(i32, Option<u32>)> {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     objc2::rc::autoreleasepool(|_| {
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
@@ -147,12 +281,12 @@ pub(super) fn frontmost_pid() -> Option<i32> {
             unsafe { msg_send![&*workspace, frontmostApplication] };
         let app = app?;
         let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
-        (pid > 0).then_some(pid)
+        (pid > 0).then(|| (pid, super::macos::frontmost_window_id_for_pid(pid)))
     })
 }
 
 #[cfg(target_os = "macos")]
-fn hint_for_process(pid: i32) -> Option<crate::writing::ContextHint> {
+fn hint_and_bundle_for_process(pid: i32) -> Option<(crate::writing::ContextHint, Option<String>)> {
     use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
     use objc2_foundation::NSString;
     if keytrigger::backend::secure_input_enabled() {
@@ -169,20 +303,24 @@ fn hint_for_process(pid: i32) -> Option<crate::writing::ContextHint> {
         let url: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, bundleURL] };
         let path: Option<Retained<NSString>> =
             url.and_then(|url| unsafe { msg_send![&*url, path] });
+        let bundle_id: Option<Retained<NSString>> = unsafe { msg_send![&*app, bundleIdentifier] };
         if keytrigger::backend::secure_input_enabled() {
             return None;
         }
-        Some(crate::writing::ContextHint {
-            app_name: name.map(|s| s.to_string()),
-            process_path: path.map(|s| s.to_string()),
-            ..Default::default()
-        })
+        Some((
+            crate::writing::ContextHint {
+                app_name: name.map(|s| s.to_string()),
+                process_path: path.map(|s| s.to_string()),
+                ..Default::default()
+            },
+            bundle_id.map(|s| s.to_string()),
+        ))
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{at_start, publish, resolve, secure_input_since, AtStart};
+    use super::{at_start, publish, publish_site_category, resolve, secure_input_since, AtStart};
     use crate::state::AppState;
     use crate::writing::ContextHint;
     use crate::RecordingState;
@@ -379,5 +517,157 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn withdraw_start_app_clears_site_category_and_blocks_late_publication() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (state, generation) = starting_take();
+        let chrome = ContextHint {
+            app_name: Some("Google Chrome".into()),
+            ..ContextHint::default()
+        };
+        assert!(publish(&state, generation, chrome, || false, |_| {}));
+        crate::recording::queue::set_browser_destination(generation, true, true);
+        assert!(publish_site_category(
+            &state,
+            generation,
+            Some(crate::writing::AppCategory::AiApps),
+            || false
+        ));
+        let before = crate::recording::queue::browser_destination_state(generation);
+        assert!(before.is_browser);
+        assert_eq!(
+            before.site_category,
+            Some(crate::writing::AppCategory::AiApps)
+        );
+        assert!(!before.site_pending);
+
+        crate::recording::secure_input::withdraw_start_app(
+            &state,
+            crate::recording::take::TakeId::new(generation),
+        );
+        assert_eq!(crate::recording::queue::hint(generation), None);
+        let after_withdraw = crate::recording::queue::browser_destination_state(generation);
+        assert!(!after_withdraw.is_browser);
+        assert_eq!(after_withdraw.site_category, None);
+        assert!(!after_withdraw.site_pending);
+
+        // Late site publication after withdrawal must be refused.
+        assert!(!publish_site_category(
+            &state,
+            generation,
+            Some(crate::writing::AppCategory::Email),
+            || false
+        ));
+        assert_eq!(
+            crate::recording::queue::browser_destination_state(generation).site_category,
+            None
+        );
+    }
+
+    #[test]
+    fn stale_stopped_cancelled_and_secure_takes_never_publish_or_leak_site_category() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let chrome = ContextHint {
+            app_name: Some("Google Chrome".into()),
+            ..ContextHint::default()
+        };
+
+        // 1. Secure Input active/epoch-changed blocks site publication.
+        let (state, gen_secure) = starting_take();
+        assert!(publish(
+            &state,
+            gen_secure,
+            chrome.clone(),
+            || false,
+            |_| {}
+        ));
+        crate::recording::queue::set_browser_destination(gen_secure, true, true);
+        assert!(!publish_site_category(
+            &state,
+            gen_secure,
+            Some(crate::writing::AppCategory::Email),
+            || true
+        ));
+        assert_eq!(
+            crate::recording::queue::browser_destination_state(gen_secure).site_category,
+            None
+        );
+
+        // 2. Stopped take (RecordingState::Stopping) cannot publish late site_category.
+        let (state, gen_stopped) = starting_take();
+        assert!(publish(
+            &state,
+            gen_stopped,
+            chrome.clone(),
+            || false,
+            |_| {}
+        ));
+        crate::recording::queue::set_browser_destination(gen_stopped, true, true);
+        state
+            .transition_recording_state(RecordingState::Recording)
+            .unwrap();
+        state
+            .transition_recording_state(RecordingState::Stopping)
+            .unwrap();
+        assert!(!publish_site_category(
+            &state,
+            gen_stopped,
+            Some(crate::writing::AppCategory::Docs),
+            || false
+        ));
+        assert_eq!(
+            crate::recording::queue::browser_destination_state(gen_stopped).site_category,
+            None
+        );
+
+        // 3. Cancelled take cannot publish late site_category.
+        let (state, gen_cancelled) = starting_take();
+        assert!(publish(
+            &state,
+            gen_cancelled,
+            chrome.clone(),
+            || false,
+            |_| {}
+        ));
+        crate::recording::queue::set_browser_destination(gen_cancelled, true, true);
+        state.request_cancellation();
+        assert!(!publish_site_category(
+            &state,
+            gen_cancelled,
+            Some(crate::writing::AppCategory::Code),
+            || false
+        ));
+        assert_eq!(
+            crate::recording::queue::browser_destination_state(gen_cancelled).site_category,
+            None
+        );
+
+        // 4. Stale take replaced by a newer generation cannot publish or bleed across takes.
+        let (state, old_take) = starting_take();
+        assert!(publish(&state, old_take, chrome.clone(), || false, |_| {}));
+        crate::recording::queue::set_browser_destination(old_take, true, false);
+        assert!(publish_site_category(
+            &state,
+            old_take,
+            Some(crate::writing::AppCategory::AiApps),
+            || false
+        ));
+        let new_take = crate::recording::queue::test_take().generation();
+        let _ = state.capture_interrupts.begin(new_take);
+        assert!(!publish_site_category(
+            &state,
+            old_take,
+            Some(crate::writing::AppCategory::Email),
+            || false
+        ));
+        let new_state = crate::recording::queue::browser_destination_state(new_take);
+        assert!(!new_state.is_browser);
+        assert_eq!(new_state.site_category, None);
     }
 }

@@ -1,4 +1,7 @@
 mod app_category;
+pub(crate) mod browser_site;
+#[cfg(test)]
+mod browser_site_tests;
 pub(crate) mod clipboard_transaction;
 mod corrections;
 #[cfg(test)]
@@ -29,7 +32,7 @@ pub use app_category::{category_label, category_prompt_hint, classify, AppCatego
 pub use pipeline::{
     capture_active_app_context, job_pipeline_config, process_transcription,
     process_transcription_at, process_transcription_with_overrides, resolve_pipeline_config,
-    PipelineAiState, WritingPipelineOverrides,
+    EffectiveConfig, PipelineAiState, WritingPipelineOverrides,
 };
 #[allow(unused_imports)]
 pub use settings::{
@@ -60,9 +63,9 @@ pub(crate) use library_rules::{
 pub(crate) use pipeline::effective_transcript_language;
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
-    job_pipeline_config_with_overrides, language_scope_matches, normalize_language_scope,
-    polish_enabled, process_diarized_transcription_at, process_upload_transcription_at,
-    smart_formatting_ai_context, take_app,
+    has_matching_app_formatting_rule, job_pipeline_config_with_overrides, language_scope_matches,
+    normalize_language_scope, polish_enabled, process_diarized_transcription_at,
+    process_upload_transcription_at, smart_formatting_ai_context, take_app,
 };
 pub(crate) use spoken_punctuation::apply_spoken_punctuation;
 pub use spoken_punctuation::{spoken_punctuation_reference, SpokenPunctuationLanguage};

@@ -76,6 +76,8 @@ pub struct EffectiveConfig {
     pub builtin_polish: bool,
     pub category_hint: Option<AppCategory>,
     pub polish_destination: Option<super::PolishDestination>,
+    pub(crate) physical_category_hint: Option<AppCategory>,
+    pub(crate) site_pending: bool,
 }
 
 impl EffectiveConfig {
@@ -166,10 +168,10 @@ fn log_ai_formatting_decision(
     );
 }
 
-struct PipelineConfigInputs {
-    global_preset: EnhancementPreset,
-    final_text_language: String,
-    ai_state: PipelineAiState,
+pub(super) struct PipelineConfigInputs {
+    pub(super) global_preset: EnhancementPreset,
+    pub(super) final_text_language: String,
+    pub(super) ai_state: PipelineAiState,
 }
 
 fn matching_app_formatting_preset(
@@ -190,11 +192,36 @@ fn matching_app_formatting_preset(
     Some(matched_rule.preset)
 }
 
+pub(crate) fn has_matching_app_formatting_rule(
+    settings: &WritingSettings,
+    active_app: Option<&ContextHint>,
+) -> bool {
+    matching_app_formatting_preset(settings, active_app).is_some()
+}
+
 pub fn resolve_pipeline_config(
     settings: &WritingSettings,
     global_preset: EnhancementPreset,
     final_text_language: impl Into<String>,
     active_app: Option<&ContextHint>,
+    ai_state: PipelineAiState,
+) -> EffectiveConfig {
+    resolve_pipeline_config_with_destination(
+        settings,
+        global_preset,
+        final_text_language,
+        active_app,
+        super::browser_site::BrowserDestinationState::default(),
+        ai_state,
+    )
+}
+
+fn resolve_pipeline_config_with_destination(
+    settings: &WritingSettings,
+    global_preset: EnhancementPreset,
+    final_text_language: impl Into<String>,
+    active_app: Option<&ContextHint>,
+    browser: super::browser_site::BrowserDestinationState,
     ai_state: PipelineAiState,
 ) -> EffectiveConfig {
     let own_provider_effective = ai_state.stored_ai_enabled && ai_state.has_model_and_key;
@@ -204,11 +231,15 @@ pub fn resolve_pipeline_config(
     // Explicit per-app rule wins: suppress the auto category nudge based on
     // the raw rule match, not the AI-filtered preset, so a matching rule still
     // wins (and suppresses the nudge) even when AI is unavailable.
-    let category_hint = if matched_rule.is_some() {
+    let has_matching_rule = matched_rule.is_some();
+    let physical_category_hint = if has_matching_rule {
         None
     } else {
         active_app.map(classify)
     };
+    let category_hint =
+        super::browser_site::resolve_polish_category(has_matching_rule, active_app, browser);
+    let site_pending = !has_matching_rule && browser.site_pending;
     let app_preset = matched_rule.filter(|preset| ai_effective || !preset.requires_ai_formatting());
     let mut preset = app_preset.unwrap_or(global_preset);
 
@@ -231,6 +262,8 @@ pub fn resolve_pipeline_config(
         polish_destination: active_app
             .filter(|_| category_hint == Some(AppCategory::Terminal))
             .and_then(|hint| hint.polish_destination),
+        physical_category_hint,
+        site_pending,
     }
 }
 
@@ -312,25 +345,38 @@ fn job_app(
     take.and_then(|take| take_app(take, in_front))
 }
 
+fn browser_destination_for_job(
+    take: Option<TakeId>,
+) -> super::browser_site::BrowserDestinationState {
+    match take {
+        Some(take) if !crate::recording::headless::is(take.generation()) => {
+            crate::recording::queue::browser_destination_state(take.generation())
+        }
+        _ => super::browser_site::BrowserDestinationState::default(),
+    }
+}
+
 /// A job's app and the writing config it shapes.
-fn app_and_config(
+pub(super) fn app_and_config(
     take: Option<TakeId>,
     in_front: impl FnOnce() -> Option<ContextHint>,
     settings: &WritingSettings,
     inputs: PipelineConfigInputs,
 ) -> (Option<ContextHint>, EffectiveConfig) {
     let app = job_app(take, in_front);
-    let config = resolve_pipeline_config(
+    let browser = browser_destination_for_job(take);
+    let config = resolve_pipeline_config_with_destination(
         settings,
         inputs.global_preset,
         inputs.final_text_language,
         app.as_ref(),
+        browser,
         inputs.ai_state,
     );
     (app, config)
 }
 
-fn config_for_job(
+pub(super) fn config_for_job(
     take: Option<TakeId>,
     in_front: impl FnOnce() -> Option<ContextHint>,
     settings: &WritingSettings,
@@ -902,9 +948,9 @@ async fn process_transcription_with_options(
     let task_translates = transcription.task == TranscriptionTask::TranslateToEnglish;
     let (mut active_app, pipeline_config) =
         app_and_config(take, capture_active_app_context, &settings, inputs);
-    // Stamp resolved category for transparency (history badge).
+    // Stamp resolved physical category for transparency (history badge).
     if let Some(hint) = &mut active_app {
-        hint.category = pipeline_config.category_hint;
+        hint.category = pipeline_config.physical_category_hint;
         hint.polish_destination = pipeline_config.polish_destination;
     }
     let transcript_language = effective_transcript_language(&transcription);

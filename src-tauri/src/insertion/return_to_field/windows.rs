@@ -74,6 +74,13 @@ fn automation() -> Option<&'static IUIAutomation2> {
         .map(|automation| &automation.0)
 }
 
+/// Run UIA work inside the shared MTA apartment and bounded singleton.
+pub(crate) fn with_automation<T>(work: impl FnOnce(&IUIAutomation2) -> Option<T>) -> Option<T> {
+    let _apartment = Apartment::enter()?;
+    let automation = automation()?;
+    work(automation)
+}
+
 /// The focused element, and whether it is a password field (or its
 /// protection cannot be read, which counts as one).
 pub(in crate::insertion) fn focused() -> Option<(Element, bool)> {

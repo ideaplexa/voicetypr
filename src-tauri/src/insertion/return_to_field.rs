@@ -25,7 +25,7 @@ pub(super) mod macos;
 #[cfg(target_os = "macos")]
 pub(super) use macos as platform;
 #[cfg(target_os = "windows")]
-pub(super) mod windows;
+pub(crate) mod windows;
 #[cfg(target_os = "windows")]
 pub(super) use windows as platform;
 

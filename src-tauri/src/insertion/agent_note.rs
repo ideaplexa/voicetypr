@@ -86,6 +86,11 @@ fn plan(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn plan_for_test(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
+    plan(note, offered, take_app)
+}
+
 /// The note settings as the take starts, read before the slower app lookup.
 pub(crate) struct AtStart {
     note: AgentNote,
