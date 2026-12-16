@@ -1,5 +1,6 @@
 import { AppearanceCard } from "@/components/sections/general/AppearanceCard";
 import { AppBehaviorCard } from "@/components/sections/general/AppBehaviorCard";
+import { ProfileBackupCard } from "@/components/sections/general/ProfileBackupCard";
 import { TelemetrySection } from "@/components/sections/TelemetrySection";
 import { SettingsSection } from "@/components/settings/settings-ui";
 import { Button } from "@/components/settings/SettingsButton";
@@ -113,6 +114,9 @@ export function GeneralSettings({ embedded = false }: { embedded?: boolean } = {
                 onLaunchAtStartupResolved={() => {}}
               />
             </SettingsSection>
+            <SettingsSection label="Profile & backup">
+              <ProfileBackupCard pane />
+            </SettingsSection>
             <SettingsSection label="Privacy">
               <TelemetrySection bare />
             </SettingsSection>
@@ -135,6 +139,8 @@ export function GeneralSettings({ embedded = false }: { embedded?: boolean } = {
                 updateSettings({ launch_at_startup: enabled })
               }
             />
+
+            <ProfileBackupCard />
 
             <TelemetrySection />
           </>

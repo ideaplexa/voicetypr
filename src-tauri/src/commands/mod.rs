@@ -20,6 +20,7 @@ mod normalized_audio;
 pub mod permissions;
 pub(crate) mod pill_feedback;
 pub mod place;
+pub mod profile;
 pub mod recording_runtime;
 pub mod recording_toggle;
 pub mod remote;

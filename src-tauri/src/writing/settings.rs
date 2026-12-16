@@ -287,6 +287,13 @@ impl Default for AgentNote {
     }
 }
 
+impl WritingSettings {
+    /// Trim, normalize and drop invalid entries without changing runtime-only state.
+    pub fn sanitize(self) -> Self {
+        sanitize_writing_settings(self)
+    }
+}
+
 impl AgentNote {
     /// The user's line, or the default when they cleared it.
     pub fn line_or_default(&self) -> &str {

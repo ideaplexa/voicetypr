@@ -15,7 +15,7 @@ use serde_json::json;
 use tauri::{async_runtime::Mutex as AsyncMutex, AppHandle, Manager};
 
 /// Read only. The save path stages migrations with the patch after validation.
-pub(super) fn snapshot<R: tauri::Runtime>(
+pub(crate) fn snapshot<R: tauri::Runtime>(
     app: &AppHandle<R>,
     store: &tauri_plugin_store::Store<R>,
 ) -> Settings {

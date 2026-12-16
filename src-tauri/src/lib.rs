@@ -36,6 +36,7 @@ mod parakeet;
 mod perf;
 mod pill;
 mod product_analytics;
+mod profile;
 pub mod provider_capabilities;
 mod recognition;
 mod recording;
@@ -1473,6 +1474,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             update_enhancement_options,
             get_writing_settings,
             update_writing_settings,
+            commands::profile::export_profile_json,
+            commands::profile::inspect_profile_json,
+            commands::profile::import_profile_json,
+            commands::profile::save_profile_file,
+            commands::profile::open_profile_file,
             list_dictionary_packs,
             get_spoken_punctuation_commands,
             list_ai_providers,

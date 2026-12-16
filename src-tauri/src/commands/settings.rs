@@ -171,7 +171,7 @@ where
 }
 
 #[path = "settings_store.rs"]
-mod settings_store;
+pub(crate) mod settings_store;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) use settings_store::load_own_nano_metal;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -180,7 +180,7 @@ pub(crate) use settings_store::{load_own_parakeet_v3, load_parakeet_vocabulary_b
 mod settings_quick;
 pub(crate) use settings_quick::{save_quick_setting, QuickSetting};
 #[path = "settings_patch.rs"]
-mod settings_patch;
+pub(crate) mod settings_patch;
 
 #[cfg(test)]
 pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
@@ -735,9 +735,37 @@ pub async fn save_settings(
     update_channel_explicit: Option<bool>,
     changed_keys: Option<Vec<String>>,
 ) -> Result<(), String> {
-    save_settings_with(app, settings, update_channel_explicit, changed_keys, None)
-        .await
-        .map(|_| ())
+    save_settings_with(
+        app,
+        settings,
+        update_channel_explicit,
+        changed_keys,
+        None,
+        false,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Profile Replace imports own the complete portable recording-key state,
+/// including an intentionally absent separate push-to-talk key. Ordinary whole-object
+/// compatibility saves still preserve an absent optional key as before.
+pub(crate) async fn save_settings_for_profile_import(
+    app: AppHandle,
+    settings: Settings,
+    update_channel_explicit: Option<bool>,
+    changed_keys: Option<Vec<String>>,
+) -> Result<(), String> {
+    save_settings_with(
+        app,
+        settings,
+        update_channel_explicit,
+        changed_keys,
+        None,
+        true,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Saves `settings` only while the selection is still `change.expected` and no
@@ -748,7 +776,7 @@ pub(crate) async fn save_settings_guarded(
     settings: Settings,
     change: GuardedModelChange,
 ) -> Result<bool, String> {
-    save_settings_with(app, settings, None, None, Some(change)).await
+    save_settings_with(app, settings, None, None, Some(change), false).await
 }
 
 pub(crate) async fn when_local_selection_is(
@@ -774,6 +802,7 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
     update_channel_explicit: Option<bool>,
     changed_keys: Option<Vec<String>>,
     guarded: Option<GuardedModelChange>,
+    exact_recording_keys: bool,
 ) -> Result<bool, String> {
     let polish_epoch = BUILTIN_POLISH_OFF_EPOCH.load(Ordering::Acquire);
     let mut patch = if guarded.is_some() {
@@ -903,6 +932,15 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
     // is written only when this action changed it, so a save made from an
     // older copy never puts back a shortcut saved since.
     let next_recording_keys = |saved: &crate::trigger::policy::RecordingKeys| {
+        if exact_recording_keys {
+            return Ok(crate::trigger::policy::RecordingKeys {
+                hotkey: settings.hotkey.clone(),
+                recording_mode: settings.recording_mode.clone(),
+                use_different_ptt_key: settings.use_different_ptt_key,
+                ptt_hotkey: settings.ptt_hotkey.clone(),
+                ..saved.clone()
+            });
+        }
         Ok(recording_keys_changed_by(
             &settings,
             changed_keys.as_deref().unwrap_or_default(),

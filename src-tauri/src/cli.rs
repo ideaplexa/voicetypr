@@ -64,6 +64,8 @@ enum CliCommand {
     Diagnose(crate::agent_loop::diagnose::DiagnoseArgs),
     #[command(subcommand)]
     Vocabulary(vocabulary::Vocabulary),
+    /// Export, inspect or import a privacy-safe settings profile.
+    Profile(crate::profile::cli::ProfileArgs),
     /// List or explicitly run a macOS Shortcut.
     Action(crate::shortcuts_actions::ActionArgs),
     /// Read an agent reply aloud using the local system voice.
@@ -139,6 +141,7 @@ impl CliCommand {
             CliCommand::Diagnose(args) => args.json,
             CliCommand::Vocabulary(vocabulary::Vocabulary::Rank { json, .. }) => *json,
             CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_)) => false,
+            CliCommand::Profile(args) => args.wants_json(),
             CliCommand::Action(a) => a.wants_json(),
             CliCommand::Speak(a) => a.json,
             CliCommand::Clipboard(a) => a.wants_json(),
@@ -476,6 +479,7 @@ fn is_cli_entry_arg(first_arg: &str) -> bool {
             | "diagnose"
             | "status"
             | "vocabulary"
+            | "profile"
             | "mcp"
             | "dictate"
             | "hotkey"
@@ -718,7 +722,7 @@ pub fn maybe_run_from_env_with_context(
         return Ok(true);
     }
     // The stop probe transcribes only its pinned public clips (see stop_probe).
-    let measurement = matches!(
+    let skip_license_check = matches!(
         command,
         CliCommand::Command(_)
             | CliCommand::Polish(_)
@@ -726,6 +730,7 @@ pub fn maybe_run_from_env_with_context(
             | CliCommand::StopProbe(_)
             | CliCommand::LastTake(_)
             | CliCommand::Diagnose(_)
+            | CliCommand::Profile(_)
     );
     let wants_json = command.wants_json();
     if let CliCommand::Transcribe(args) = &command {
@@ -741,6 +746,7 @@ pub fn maybe_run_from_env_with_context(
             command,
             CliCommand::LastTake(_)
                 | CliCommand::Diagnose(_)
+                | CliCommand::Profile(_)
                 | CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_))
         );
         let app = build_cli_app_with_remote(context, local_agent).await?;
@@ -756,11 +762,14 @@ pub fn maybe_run_from_env_with_context(
         }
         // Agent commands bypass startup audio cleanup and provider warmup.
         // Last-take checks consent before licensing or audio I/O.
-        if !matches!(command, CliCommand::LastTake(_) | CliCommand::Diagnose(_)) {
+        if !matches!(
+            command,
+            CliCommand::LastTake(_) | CliCommand::Diagnose(_) | CliCommand::Profile(_)
+        ) {
             crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
             warm_ai_key_cache(&app_handle).await?;
         }
-        let license_check = if measurement {
+        let license_check = if skip_license_check {
             None
         } else {
             crate::license::trial_clock::observe(&app_handle);
@@ -773,6 +782,7 @@ pub fn maybe_run_from_env_with_context(
             }
             match command {
                 CliCommand::Vocabulary(_) | CliCommand::Agent(_) => unreachable!(),
+                CliCommand::Profile(args) => crate::profile::cli::run(&app_handle, args).await?,
                 CliCommand::LastTake(args) => args.run(&app_handle).await?,
                 CliCommand::Diagnose(args) => args.run(&app_handle).await?,
                 CliCommand::Action(_) => unreachable!("actions run before desktop initialization"),
@@ -1815,6 +1825,19 @@ pub(crate) fn parse_speak_for_test(argv: &[&str]) -> Option<crate::speech_out::S
     match Cli::try_parse_from(argv).ok()?.command? {
         CliCommand::Speak(args) => Some(args),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_profile_args_for_test(
+    argv: &[&str],
+) -> Result<crate::profile::cli::ProfileArgs, clap::Error> {
+    use clap::Parser;
+
+    let cli = Cli::try_parse_from(argv)?;
+    match cli.command {
+        Some(CliCommand::Profile(args)) => Ok(args),
+        other => panic!("expected profile command, got {:?}", other),
     }
 }
 
