@@ -352,6 +352,7 @@ fn stt_error(error: GeminiError) -> common::SttError {
         GeminiError::Server => common::SttError::Server,
         GeminiError::Network => common::SttError::Network,
         GeminiError::Timeout => common::SttError::Timeout,
+        GeminiError::TooLarge => common::SttError::AudioTooLarge,
         _ => common::SttError::BadResponse,
     }
 }

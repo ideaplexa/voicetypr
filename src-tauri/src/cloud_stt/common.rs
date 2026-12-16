@@ -47,6 +47,7 @@ pub(crate) enum SttError {
     Timeout,
     Network,
     Server,
+    AudioTooLarge,
     SourceChanged,
     BadResponse,
 }
@@ -69,6 +70,10 @@ impl SttError {
             Self::Timeout => format!("{} request timed out", provider_name),
             Self::Network => format!("Network error reaching {}", provider_name),
             Self::Server => format!("{} service error. Try again shortly.", provider_name),
+            Self::AudioTooLarge => format!(
+                "Recording exceeds {}'s audio size limit. Try a shorter clip or switch engines.",
+                provider_name
+            ),
             Self::BadResponse => format!("{}: unexpected response", provider_name),
             Self::SourceChanged => crate::recording::origin::REFUSED.into(),
         }
@@ -82,6 +87,7 @@ pub(super) fn classify_status(status: reqwest::StatusCode) -> SttError {
         reqwest::StatusCode::FORBIDDEN => SttError::ModelUnavailable,
         reqwest::StatusCode::NOT_FOUND => SttError::ModelUnavailable,
         reqwest::StatusCode::REQUEST_TIMEOUT => SttError::Timeout,
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE => SttError::AudioTooLarge,
         reqwest::StatusCode::TOO_MANY_REQUESTS => SttError::RateLimited,
         s if s.is_server_error() => SttError::Server,
         _ => SttError::BadResponse,
@@ -307,6 +313,7 @@ fn http_failure_log(label: &str, status: u16, error: &SttError) -> String {
         SttError::Timeout => "timeout",
         SttError::Network => "network",
         SttError::Server => "unavailable",
+        SttError::AudioTooLarge => "audio_too_large",
         SttError::BadResponse => "invalid_response",
         SttError::SourceChanged => "source_changed",
     };

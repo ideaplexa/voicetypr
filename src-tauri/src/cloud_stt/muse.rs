@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::cloud_stt::common;
@@ -599,6 +598,7 @@ fn stt_error(error: MuseError) -> common::SttError {
         MuseError::RateLimited => common::SttError::RateLimited,
         MuseError::Timeout => common::SttError::Timeout,
         MuseError::Network => common::SttError::Network,
+        MuseError::OversizedAudio => common::SttError::AudioTooLarge,
         _ => common::SttError::BadResponse,
     }
 }
@@ -681,7 +681,7 @@ async fn transcribe_with_read_timeout(
     .map_err(|_| MuseError::Timeout)??;
 
     let (mut sink, mut source) = stream.split();
-    let committed = AtomicBool::new(false);
+    let (committed_tx, mut committed_rx) = tokio::sync::watch::channel(false);
     let audio_duration_ms = pcm.len() as u64 * 1000 / (SAMPLE_RATE as u64 * 2);
     let upload = async {
         for chunk in pcm.chunks(CHUNK_BYTES) {
@@ -692,21 +692,33 @@ async fn transcribe_with_read_timeout(
             .await;
         }
         send(&mut sink, json_frame(&ClientEvent::EndStream)?).await?;
-        committed.store(true, Ordering::Release);
+        let _ = committed_tx.send(true);
         Ok::<(), MuseError>(())
     };
     let receive = async {
         let mut turns = FinalTurns::default();
         loop {
-            match timeout(read_timeout, next(&mut source))
-                .await
-                .map_err(|_| MuseError::Timeout)??
-            {
+            let message = if *committed_rx.borrow() {
+                timeout(read_timeout, next(&mut source))
+                    .await
+                    .map_err(|_| MuseError::Timeout)??
+            } else {
+                tokio::select! {
+                    message = next(&mut source) => message?,
+                    changed = committed_rx.changed() => {
+                        if changed.is_err() {
+                            return Err(MuseError::Network);
+                        }
+                        continue;
+                    }
+                }
+            };
+            match message {
                 Message::Text(body) => {
                     turns.accept(serde_json::from_str(&body).map_err(|_| MuseError::Protocol)?)?
                 }
                 Message::Close(Some(frame))
-                    if frame.code == CloseCode::Normal && committed.load(Ordering::Acquire) =>
+                    if frame.code == CloseCode::Normal && *committed_rx.borrow() =>
                 {
                     return Ok(turns.finish());
                 }
@@ -1250,6 +1262,7 @@ mod tests {
             (MuseError::RateLimited, "rate"),
             (MuseError::Timeout, "timeout"),
             (MuseError::Network, "network"),
+            (MuseError::OversizedAudio, "too_large"),
             (MuseError::Protocol, "bad"),
             (MuseError::InvalidWav, "bad"),
         ] {
@@ -1258,9 +1271,51 @@ mod tests {
                 "rate" => matches!(mapped, common::SttError::RateLimited),
                 "timeout" => matches!(mapped, common::SttError::Timeout),
                 "network" => matches!(mapped, common::SttError::Network),
+                "too_large" => matches!(mapped, common::SttError::AudioTooLarge),
                 _ => matches!(mapped, common::SttError::BadResponse),
             };
             assert!(matched, "{expected}");
         }
+    }
+
+    #[tokio::test]
+    async fn quiet_upload_longer_than_read_timeout_does_not_time_out_before_end_stream() {
+        // 320 ms of 16 kHz mono PCM (4 chunks of 80 ms) with a 100 ms read timeout.
+        // Server emits nothing until EndStream arrives, then returns the final turn.
+        let audio = wav(SAMPLE_RATE * 320 / 1000);
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let mut socket = mock(listener).await;
+            read_json(&mut socket).await;
+            reply(&mut socket, json!({"sessionId":"mock"})).await;
+            let mut chunks = 0;
+            loop {
+                match socket.next().await.unwrap().unwrap() {
+                    Message::Binary(_) => chunks += 1,
+                    Message::Text(body) => {
+                        let parsed: Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(parsed, json!({"type":"endStream"}));
+                        break;
+                    }
+                    other => panic!("unexpected frame: {other:?}"),
+                }
+            }
+            assert_eq!(chunks, 4);
+            reply(
+                &mut socket,
+                json!({"type":"speechComplete","turnId":1,"transcript":"quiet turn"}),
+            )
+            .await;
+            finish(&mut socket).await;
+        });
+        let transcript = transcribe_with_read_timeout(
+            audio.path(),
+            config(&endpoint),
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transcript.text, "quiet turn");
+        server.await.unwrap();
     }
 }

@@ -108,6 +108,14 @@ pub(crate) fn from_stt_error(err: &SttError, source: TranscriptionSource) -> Tra
                 crate::recording::origin::REFUSED,
             )
         }
+        E::AudioTooLarge => {
+            return TranscriptionError::new(
+                TranscriptionErrorCode::AudioInvalid,
+                source,
+                "Recording exceeds this cloud provider's audio size limit. Try a shorter clip or switch engines.",
+            )
+            .with_detail(err.message("Cloud STT"));
+        }
         E::Auth => TranscriptionErrorCode::Unauthorized,
         E::ModelUnavailable => TranscriptionErrorCode::ModelUnavailable,
         E::RateLimited | E::Network => TranscriptionErrorCode::TransportFailed,
@@ -307,6 +315,11 @@ mod tests {
             ),
             (SttError::Server, TranscriptionErrorCode::EngineFailed, true),
             (
+                SttError::AudioTooLarge,
+                TranscriptionErrorCode::AudioInvalid,
+                false,
+            ),
+            (
                 SttError::BadResponse,
                 TranscriptionErrorCode::ResponseInvalid,
                 false,
@@ -316,6 +329,8 @@ mod tests {
         for (err, code, retryable) in cases {
             assert_error(from_stt_error(&err, SOURCE), code, retryable);
         }
+        let oversized = from_stt_error(&SttError::AudioTooLarge, SOURCE);
+        assert!(oversized.user_message.contains("size limit"));
     }
 
     #[test]

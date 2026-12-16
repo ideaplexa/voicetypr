@@ -418,6 +418,7 @@ fn catalog_adapter_maps_errors_to_the_shared_cloud_taxonomy() {
         (GeminiError::Server, "server"),
         (GeminiError::Network, "network"),
         (GeminiError::Timeout, "timeout"),
+        (GeminiError::TooLarge, "too_large"),
         (GeminiError::BadRequest, "bad"),
         (GeminiError::Blocked, "bad"),
     ] {
@@ -428,6 +429,7 @@ fn catalog_adapter_maps_errors_to_the_shared_cloud_taxonomy() {
             "server" => matches!(mapped, common::SttError::Server),
             "network" => matches!(mapped, common::SttError::Network),
             "timeout" => matches!(mapped, common::SttError::Timeout),
+            "too_large" => matches!(mapped, common::SttError::AudioTooLarge),
             _ => matches!(mapped, common::SttError::BadResponse),
         };
         assert!(matched, "{check}");
