@@ -58,6 +58,8 @@ enum CliCommand {
     Vocabulary(vocabulary::Vocabulary),
     /// List or explicitly run a macOS Shortcut.
     Action(crate::shortcuts_actions::ActionArgs),
+    /// Read an agent reply aloud using the local system voice.
+    Speak(crate::speech_out::SpeakArgs),
     /// Verify clipboard delivery without opening the desktop app.
     Clipboard(crate::writing::clipboard_transaction::cli::ClipboardArgs),
     /// Diagnose shortcuts without opening a GUI or capturing input.
@@ -124,6 +126,7 @@ impl CliCommand {
         match self {
             CliCommand::Vocabulary(vocabulary::Vocabulary::Rank { json, .. }) => *json,
             CliCommand::Action(a) => a.wants_json(),
+            CliCommand::Speak(a) => a.json,
             CliCommand::Clipboard(a) => a.wants_json(),
             CliCommand::Hotkey(a) => a.wants_json(),
             CliCommand::Vad(a) => a.wants_json(),
@@ -482,6 +485,7 @@ pub fn maybe_run_from_env_with_context(
                 | "clipboard"
                 | "context"
                 | "action"
+                | "speak"
         )
     {
         return Ok(false);
@@ -514,6 +518,16 @@ pub fn maybe_run_from_env_with_context(
                     "{}",
                     format_cli_error(
                         "Invalid action arguments. See voicetypr action --help.",
+                        env::args().skip(1).any(|a| a == "--json")
+                    )
+                );
+                std::process::exit(2);
+            }
+            if first_arg == "speak" {
+                eprintln!(
+                    "{}",
+                    format_cli_error(
+                        "Invalid speech CLI arguments. Run voicetypr speak --help for usage.",
                         env::args().skip(1).any(|a| a == "--json")
                     )
                 );
@@ -569,6 +583,15 @@ pub fn maybe_run_from_env_with_context(
     }
     if let CliCommand::Action(args) = &command {
         std::process::exit(crate::shortcuts_actions::run(args));
+    }
+    if let CliCommand::Speak(args) = &command {
+        match crate::speech_out::run(args) {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("{}", format_cli_error(&error.to_string(), args.json));
+                std::process::exit(1);
+            }
+        }
     }
     // Talks to the running app only; it never sets one up here.
     if let CliCommand::Dictate(args) = &command {
@@ -692,6 +715,7 @@ pub fn maybe_run_from_env_with_context(
             match command {
                 CliCommand::Vocabulary(_) => unreachable!(),
                 CliCommand::Action(_) => unreachable!("actions run before desktop initialization"),
+                CliCommand::Speak(_) => unreachable!("speech runs before desktop initialization"),
                 CliCommand::Hotkey(_) => {
                     unreachable!("headless hotkey route returned before setup")
                 }
@@ -1710,6 +1734,14 @@ fn format_availability(snap: &crate::RecognitionAvailabilitySnapshot) -> String 
         "none".to_string()
     } else {
         parts.join(", ")
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_speak_for_test(argv: &[&str]) -> Option<crate::speech_out::SpeakArgs> {
+    match Cli::try_parse_from(argv).ok()?.command? {
+        CliCommand::Speak(args) => Some(args),
+        _ => None,
     }
 }
 
