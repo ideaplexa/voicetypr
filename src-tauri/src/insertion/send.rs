@@ -104,6 +104,17 @@ pub(crate) fn pin_take(generation: u64, rules: Vec<AppFormattingRule>) {
     pin(PinnedTake { generation, rules });
 }
 
+/// The take's start-time rows without consuming them. Delivery decisions that
+/// happen before Enter (audio routing) read this; `for_take` still owns the pin.
+pub(crate) fn pinned_rules(generation: u64) -> Option<Vec<AppFormattingRule>> {
+    PINNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|take| take.generation == generation)
+        .map(|take| take.rules.clone())
+}
+
 fn pin(take: PinnedTake) {
     let mut pinned = PINNED.lock().unwrap_or_else(|e| e.into_inner());
     pinned.retain(|other| other.generation != take.generation);
@@ -314,6 +325,7 @@ mod tests {
 
     fn rule(app_name: &str, enabled: bool, press_enter: bool) -> AppFormattingRule {
         AppFormattingRule {
+            delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: app_name.into(),
             preset: EnhancementPreset::Message,
             enabled,

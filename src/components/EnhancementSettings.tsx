@@ -97,7 +97,7 @@ export function EnhancementSettings({
 
     <SettingsCard title="Per-app styles" className="min-w-0" action={
       <Button size="sm" variant="ghost" aria-label="Add override" disabled={writingSettingsDisabled}
-        onClick={() => onWritingSettingsChange({ app_formatting_rules: [...rules, { app_name: "", preset, enabled: true, press_enter: false }] })}>
+        onClick={() => onWritingSettingsChange({ app_formatting_rules: [...rules, { app_name: "", preset, enabled: true, press_enter: false, delivery_mode: "text" }] })}>
         <Plus className="size-4" /> Add
       </Button>
     }>
@@ -108,15 +108,27 @@ export function EnhancementSettings({
             <input aria-label={`App name ${index + 1}`} placeholder="App name, e.g. Slack" value={rule.app_name}
               disabled={writingSettingsDisabled} onChange={(event) => updateRule(index, { app_name: event.target.value })}
               className="w-0 min-w-0 flex-1 bg-transparent text-[13px] font-medium text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
-            <Select value={rule.preset} disabled={writingSettingsDisabled} onValueChange={(value) => updateRule(index, { preset: value as EnhancementPreset })}>
+            {rule.delivery_mode === "text" ? <Select value={rule.preset} disabled={writingSettingsDisabled} onValueChange={(value) => updateRule(index, { preset: value as EnhancementPreset })}>
               <SelectTrigger size="sm" aria-label={`Style for ${rule.app_name || `app ${index + 1}`}`} className="h-7 w-auto shrink-0 rounded-md border-0 bg-transparent px-1 text-xs font-semibold text-sage shadow-none"><SelectValue>{modes.find((mode) => mode.value === rule.preset)?.label ?? rule.preset}</SelectValue></SelectTrigger>
               <SelectContent>{modes.map((mode) => <SelectItem key={mode.value} value={mode.value}
                 disabled={!aiFormattingEnabled && presetRequiresAiFormatting(mode.value) && rule.preset !== mode.value}>{mode.label}</SelectItem>)}</SelectContent>
-            </Select>
+            </Select> : null}
             <Switch aria-label={`Enable ${rule.app_name || `app ${index + 1}`} style`} checked={rule.enabled}
               disabled={writingSettingsDisabled} onCheckedChange={(enabled) => updateRule(index, { enabled })} />
             <Button variant="ghost" size="icon-sm" aria-label={`Delete ${rule.app_name || `app ${index + 1}`} style`} disabled={writingSettingsDisabled}
               onClick={() => onWritingSettingsChange({ app_formatting_rules: rules.filter((_, current) => current !== index) })}><Trash2 className="size-3.5" /></Button>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-[13px] text-foreground">Delivery</span>
+              {rule.delivery_mode === "audio_clip" ? <p className="mt-0.5 text-xs text-muted-foreground">Skips transcription and pastes your voice clip.</p> : null}
+            </div>
+            <Segmented label={`Delivery for ${rule.app_name || `app ${index + 1}`}`} value={rule.delivery_mode}
+              onValueChange={(value) => updateRule(index, { delivery_mode: value as AppFormattingRule["delivery_mode"] })}
+              options={[
+                { value: "text", label: "Dictate text", disabled: writingSettingsDisabled },
+                { value: "audio_clip", label: "Send audio clip", disabled: writingSettingsDisabled },
+              ]} />
           </div>
           <div className="mt-1.5 flex items-center justify-between gap-2">
             <span className="text-[13px] text-foreground">Press Enter after pasting</span>

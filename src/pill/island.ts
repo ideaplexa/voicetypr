@@ -21,6 +21,8 @@ export class IslandMachine {
   lastSession = -1;
   revision = -1;
   words = 0;
+  /** The terminal receipt is for a voice file rather than transcribed words. */
+  audioClip = false;
   error = '';
   startedAt = 0;
   frozenSeconds = 0;
@@ -81,7 +83,7 @@ export class IslandMachine {
     if (this.recording && (generation === undefined || generation <= this.takeGeneration)) return false;
     if (generation !== undefined && !this.observeGeneration(generation)) return false;
     this.activeTakeGeneration = generation;
-    this.clearStream(); this.words = 0; this.sawLiveWords = false;
+    this.clearStream(); this.words = 0; this.audioClip = false; this.sawLiveWords = false;
     this.startedAt = now; this.frozenSeconds = 0;
     this.state = 'listening'; this.pending = true;
     return true;
@@ -119,7 +121,7 @@ export class IslandMachine {
   }
   outcome(payload: PasteOutcomePayload) {
     if (this.recording || payload.generation !== undefined && !this.observeGeneration(payload.generation)) return false;
-    this.clearStream(); this.words = payload.words; this.state = payload.outcome;
+    this.clearStream(); this.words = payload.words; this.audioClip = payload.audio_clip === true; this.state = payload.outcome;
     return true;
   }
   rest() { this.state = 'rest'; this.pending = false; this.clearStream(); }

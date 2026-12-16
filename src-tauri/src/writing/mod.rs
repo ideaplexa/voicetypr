@@ -41,10 +41,10 @@ pub use pipeline::{
 #[allow(unused_imports)]
 pub use settings::{
     load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
-    AiExecutionMetadata, AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord,
-    Snippet, TermScope, TermSource, TextReplacementRule, WritingError, WritingOperationKind,
-    WritingProfile, WritingResult, WritingSettings, WritingStageTimings, WritingWarning,
-    DEFAULT_AGENT_NOTE,
+    AiExecutionMetadata, AppDeliveryMode, AppFormattingRule, AppliedWritingOperation, ContextHint,
+    CustomWord, Snippet, TermScope, TermSource, TextReplacementRule, WritingError,
+    WritingOperationKind, WritingProfile, WritingResult, WritingSettings, WritingStageTimings,
+    WritingWarning, DEFAULT_AGENT_NOTE,
 };
 pub(crate) use vocabulary::{cloud_prompt, compile_polish_known_terms, effective_vocabulary_terms};
 #[allow(unused_imports)]
@@ -69,8 +69,9 @@ pub(crate) use pipeline::effective_transcript_language;
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
     has_matching_app_formatting_rule, job_pipeline_config_with_overrides, language_scope_matches,
-    normalize_language_scope, polish_enabled, process_diarized_transcription_at,
-    process_upload_transcription_at, smart_formatting_ai_context, take_app,
+    matching_app_formatting_rule, normalize_language_scope, polish_enabled,
+    process_diarized_transcription_at, process_upload_transcription_at,
+    smart_formatting_ai_context, take_app,
 };
 pub(crate) use spoken_punctuation::apply_spoken_punctuation;
 pub use spoken_punctuation::{spoken_punctuation_reference, SpokenPunctuationLanguage};

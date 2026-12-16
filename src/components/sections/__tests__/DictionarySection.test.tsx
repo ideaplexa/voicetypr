@@ -379,7 +379,7 @@ describe("Dictionary regression cases", () => {
 
   it("shows the Off label for an existing per-app override", () => {
     render(<EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript"
-      writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ app_name: "Slack", preset: "PersonalDictation", enabled: true, press_enter: false }] }}
+      writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ app_name: "Slack", preset: "PersonalDictation", enabled: true, press_enter: false, delivery_mode: "text" }] }}
       aiFormattingEnabled={false} onPresetChange={() => {}}
       onFinalTextLanguageChange={() => {}} onWritingSettingsChange={() => {}} />);
     expect(screen.getByRole("combobox", { name: "Style for Slack" })).toHaveTextContent("Off");

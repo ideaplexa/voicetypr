@@ -1,5 +1,7 @@
 import type { EnhancementPreset } from "@/types/ai";
 
+export type AppDeliveryMode = "text" | "audio_clip";
+
 export interface AppFormattingRule {
   app_name: string;
   preset: EnhancementPreset;
@@ -7,7 +9,17 @@ export interface AppFormattingRule {
   enabled: boolean;
   /** Press Enter once after a dictation pasted into this app. */
   press_enter: boolean;
+  /** What a dictation into this app delivers. Missing legacy values mean text. */
+  delivery_mode: AppDeliveryMode;
 }
+
+export const normalizeAppFormattingRule = (rule: Partial<AppFormattingRule>): AppFormattingRule => ({
+  app_name: rule.app_name ?? "",
+  preset: rule.preset ?? "PersonalDictation",
+  enabled: rule.enabled ?? true,
+  press_enter: rule.press_enter ?? false,
+  delivery_mode: rule.delivery_mode === "audio_clip" ? "audio_clip" : "text",
+});
 
 export interface TextReplacementRule {
   from: string;
@@ -145,7 +157,9 @@ export const mergeWritingSettings = (
   enabled_dictionary_packs:
     partial.enabled_dictionary_packs ?? defaultWritingSettings.enabled_dictionary_packs,
   snippets: partial.snippets ?? defaultWritingSettings.snippets,
-  app_formatting_rules: partial.app_formatting_rules ?? defaultWritingSettings.app_formatting_rules,
+  app_formatting_rules: (partial.app_formatting_rules ?? defaultWritingSettings.app_formatting_rules).map(
+    normalizeAppFormattingRule,
+  ),
   spoken_punctuation: partial.spoken_punctuation ?? defaultWritingSettings.spoken_punctuation,
   editing_commands: partial.editing_commands ?? defaultWritingSettings.editing_commands,
   agent_note: { ...defaultWritingSettings.agent_note, ...partial.agent_note },

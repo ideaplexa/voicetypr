@@ -299,11 +299,11 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (machine.processing) layers.swapText(dom.get('.work-label'), label);
     else if (!machine.processing) text('.work-label', label);
     dom.get<HTMLButtonElement>('.skip').hidden = machine.context.kind === 'command' || state !== 'polishing' || !deps.actions.skip;
-    text('.done-count', `· ${machine.words} ${machine.words === 1 ? 'word' : 'words'}`);
-    text('.notice-title', state === 'error' ? machine.error : state === 'no_permission' ? 'Allow Accessibility to paste automatically' : copiedTitle(deps.mac));
+    text('.done-count', machine.audioClip ? '· voice clip' : `· ${machine.words} ${machine.words === 1 ? 'word' : 'words'}`);
+    text('.notice-title', state === 'error' ? machine.error : state === 'no_permission' ? 'Allow Accessibility to paste automatically' : machine.audioClip ? 'Audio clip copied' : copiedTitle(deps.mac));
     dom.get('.notice-title').title = dom.get('.notice-title').textContent ?? '';
-    text('.notice-count', state === 'error' ? '' : `${machine.words} words`);
-    text('.notice-sub', state === 'no_permission' ? `Your words are copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : state === 'copied' ? `${machine.context.app.name || 'The app'} didn't accept the paste` : '');
+    text('.notice-count', state === 'error' || machine.audioClip ? '' : `${machine.words} words`);
+    text('.notice-sub', state === 'no_permission' ? `${machine.audioClip ? 'Your voice clip' : 'Your words'} ${machine.audioClip ? 'is' : 'are'} copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : state === 'copied' ? `${machine.context.app.name || 'The app'} didn't accept the paste` : '');
     dom.get<HTMLButtonElement>('.privacy-settings').hidden = state !== 'no_permission' || !deps.actions.openPrivacySettings;
     text('.privacy-settings', deps.mac ? 'Open System Settings' : 'Open Privacy settings');
     dom.surface.classList.toggle('amber', state === 'copied' || state === 'no_permission');
@@ -778,8 +778,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (value.outcome !== 'pasted') copiedGeneration = value.generation ?? machine.generation;
       stack.dropLive(value.generation ?? machine.generation);
       pick = undefined;
-      polished = value.polished === true; pastedLeft=2400;pastedSince=performance.now();text('.done-label','Pasted');
-      timers(); announce(value.outcome === 'pasted' ? `Pasted · ${value.words} words` : value.outcome === 'no_permission' ? 'Copied — allow Accessibility to paste automatically' : copiedTitle(deps.mac));
+      polished = value.polished === true; pastedLeft=2400;pastedSince=performance.now();text('.done-label', value.audio_clip === true ? 'Audio clip pasted' : 'Pasted');
+      timers(); announce(value.audio_clip === true ? (value.outcome === 'pasted' ? 'Audio clip pasted' : 'Audio clip copied') : value.outcome === 'pasted' ? `Pasted · ${value.words} words` : value.outcome === 'no_permission' ? 'Copied — allow Accessibility to paste automatically' : copiedTitle(deps.mac));
       // A new outcome never inherits the previous take's pause: the clock and the dismissal timer both follow the pointer as it is now.
       pastedClock.pause(value.outcome === 'pasted' && hovering);
       if (value.outcome === 'pasted') pastedClock.start(2400);

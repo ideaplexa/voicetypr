@@ -569,6 +569,8 @@ struct PasteOutcomePayload {
     outcome: &'static str,
     words: u32,
     polished: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    audio_clip: bool,
 }
 
 fn paste_outcome_payload(
@@ -585,6 +587,7 @@ fn paste_outcome_payload(
         },
         words,
         polished,
+        audio_clip: false,
     }
 }
 
@@ -625,9 +628,11 @@ pub(crate) fn paste_outcome_wire(
     words: u32,
     polished: bool,
     generation: Option<u64>,
+    audio_clip: bool,
 ) -> (&'static str, serde_json::Value) {
     let mut payload = paste_outcome_payload(outcome, words, polished);
     payload.generation = generation;
+    payload.audio_clip = audio_clip;
     (payload.outcome, serde_json::to_value(payload).unwrap())
 }
 
@@ -1225,7 +1230,7 @@ fn insert_via_clipboard(
 
 /// Enter after a dictation's paste, through the same key path as the "send"
 /// voice command; see `insertion::send` for when it may go.
-fn press_enter_after_paste(
+pub(crate) fn press_enter_after_paste(
     app: &tauri::AppHandle,
     outcome: PasteOutcome,
     wants_enter: bool,
@@ -1269,7 +1274,9 @@ fn press_enter_after_paste(
     )
 }
 
-fn try_paste_with_applescript(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn try_paste_with_applescript(
+    current: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     current()?;
     // Use AppleScript on macOS
     #[cfg(target_os = "macos")]
@@ -1368,7 +1375,7 @@ pub(crate) fn copy_held_text(text: String, seal: impl FnOnce() -> bool) -> bool 
 
 // Shared with the blocking worker: aborting the waiter must not free its slot.
 pub(crate) struct InsertionGuard {
-    posted: AtomicBool,
+    pub(crate) posted: AtomicBool,
     history: Option<HistoryLease>,
     manual_window: Option<crate::insertion::voice_keys::Focus>,
     _slot: tokio::sync::MutexGuard<'static, ()>,
@@ -1380,7 +1387,7 @@ impl InsertionGuard {
         Self::acquire(None, None).await
     }
 
-    async fn acquire(
+    pub(crate) async fn acquire(
         generation: Option<u64>,
         history: Option<HistoryLease>,
     ) -> Result<Self, PasteError> {
@@ -1499,7 +1506,7 @@ fn try_paste_with_rdev(
 }
 
 #[cfg(target_os = "macos")]
-fn paste_mac(
+pub(crate) fn paste_mac(
     current: &dyn Fn() -> Result<(), String>,
     receipt: Option<&RetryPaste>,
 ) -> Result<(), String> {
@@ -1543,7 +1550,7 @@ fn paste_mac(
 }
 
 #[cfg(target_os = "windows")]
-fn paste_windows(
+pub(crate) fn paste_windows(
     current: &dyn Fn() -> Result<(), String>,
     receipt: Option<&RetryPaste>,
 ) -> Result<PasteOutcome, String> {

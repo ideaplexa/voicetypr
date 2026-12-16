@@ -227,6 +227,7 @@ fn a_take_written_into_its_field_never_presses_enter() {
             ..ContextHint::default()
         };
         let enter = AppFormattingRule {
+            delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: "Claude".into(),
             preset: EnhancementPreset::Message,
             enabled: true,
