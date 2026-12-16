@@ -82,52 +82,65 @@ fn percent_encoded_file_url(path: &str) -> String {
     url
 }
 
-pub(super) fn place_file(
+fn place_file_on_board(
+    board: &NSPasteboard,
     path: &Path,
     current: &dyn Fn() -> Result<(), String>,
-) -> Result<Box<dyn ClipboardRestore>, String> {
+) -> Result<PasteboardFile, String> {
     let path = path
         .to_str()
         .ok_or_else(|| "Audio clip path is not representable".to_string())?
         .to_owned();
-    objc2::rc::autoreleasepool(|_| {
-        let board = NSPasteboard::generalPasteboard();
-        let before = board.changeCount();
-        // Never overwrite clipboard contents that cannot be reliably snapshotted
-        // and restored afterwards.
-        let original = snapshot(&board).ok_or_else(|| {
-            "Clipboard could not be safely snapshotted before delivery".to_string()
-        })?;
-        current()?;
-        if board.changeCount() != before {
-            return Err("Clipboard changed before delivery; try again".to_string());
-        }
+    let before = board.changeCount();
+    // Never overwrite clipboard contents that cannot be reliably snapshotted
+    // and restored afterwards.
+    let original = snapshot(board)
+        .ok_or_else(|| "Clipboard could not be safely snapshotted before delivery".to_string())?;
+    current()?;
+    if board.changeCount() != before {
+        return Err("Clipboard changed before delivery; try again".to_string());
+    }
 
-        let item = NSPasteboardItem::new();
+    let item = NSPasteboardItem::new();
+    let url = percent_encoded_file_url(&path);
+    if !item.setString_forType(&NSString::from_str(&url), ns_string!("public.file-url")) {
+        return Err("Clipboard file representation unavailable".to_string());
+    }
+    let mut owned = board.clearContents();
+    if board.changeCount() != owned
+        || !board.writeObjects(&NSArray::from_slice(&[ProtocolObject::<
+            dyn NSPasteboardWriting,
+        >::from_ref(&*item)]))
+    {
+        restore_snapshot(board, &original, owned);
+        return Err("Clipboard file copy failed or ownership changed".to_string());
+    }
+    // Best-effort legacy filenames property list on the pasteboard itself
+    // (NSPasteboardItem only accepts UTIs and rejects NSFilenamesPboardType on
+    // modern AppKit). Never fail delivery if legacy declaration is declined.
+    if board.changeCount() == owned {
         let path_string = NSString::from_str(&path);
         let filenames = NSArray::arrayWithObject(&*path_string);
-        // The legacy filenames property list is still what Finder and several
-        // Electron targets key on; the modern file-url representation is included
-        // for apps that only read public.file-url.
-        let legacy_written = unsafe {
-            item.setPropertyList_forType(&filenames, ns_string!("NSFilenamesPboardType"))
-        };
-        let url = percent_encoded_file_url(&path);
-        let url_written =
-            item.setString_forType(&NSString::from_str(&url), ns_string!("public.file-url"));
-        if !legacy_written || !url_written {
-            return Err("Clipboard file representation unavailable".to_string());
+        let legacy_types = NSArray::from_slice(&[ns_string!("NSFilenamesPboardType")]);
+        let next_count = unsafe { board.addTypes_owner(&legacy_types, None) };
+        if next_count > 0 && board.changeCount() == next_count {
+            owned = next_count;
+            let _ = unsafe {
+                board.setPropertyList_forType(&filenames, ns_string!("NSFilenamesPboardType"))
+            };
         }
-        let owned = board.clearContents();
-        if board.changeCount() != owned
-            || !board.writeObjects(&NSArray::from_slice(&[ProtocolObject::<
-                dyn NSPasteboardWriting,
-            >::from_ref(&*item)]))
-        {
-            restore_snapshot(&board, &original, owned);
-            return Err("Clipboard file copy failed or ownership changed".to_string());
-        }
-        Ok(Box::new(PasteboardFile { original, owned }) as Box<dyn ClipboardRestore>)
+    }
+    Ok(PasteboardFile { original, owned })
+}
+
+pub(super) fn place_file(
+    path: &Path,
+    current: &dyn Fn() -> Result<(), String>,
+) -> Result<Box<dyn ClipboardRestore>, String> {
+    objc2::rc::autoreleasepool(|_| {
+        let board = NSPasteboard::generalPasteboard();
+        place_file_on_board(&board, path, current)
+            .map(|placed| Box::new(placed) as Box<dyn ClipboardRestore>)
     })
 }
 
@@ -236,6 +249,67 @@ pub(super) fn encode(input: &Path, dir: &Path) -> Result<EncodedClip, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_pasteboard_places_file_url_and_restores_original_bytes() {
+        objc2::rc::autoreleasepool(|_| {
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            let seed = NSPasteboardItem::new();
+            assert!(seed.setString_forType(
+                ns_string!("original text"),
+                ns_string!("public.utf8-plain-text")
+            ));
+            board.clearContents();
+            assert!(board.writeObjects(&NSArray::from_slice(&[ProtocolObject::<
+                dyn NSPasteboardWriting,
+            >::from_ref(&*seed)])));
+
+            let clip_path = Path::new("/tmp/audio clip-test.m4a");
+            let placed = place_file_on_board(&board, clip_path, &|| Ok(())).unwrap();
+            let written_url = board
+                .stringForType(ns_string!("public.file-url"))
+                .expect("public.file-url must be readable on the pasteboard")
+                .to_string();
+            assert_eq!(written_url, "file:///tmp/audio%20clip-test.m4a");
+            assert_eq!(board.changeCount(), placed.owned);
+
+            assert!(restore_snapshot(&board, &placed.original, placed.owned));
+            let restored = board
+                .stringForType(ns_string!("public.utf8-plain-text"))
+                .expect("original clipboard text must be restored")
+                .to_string();
+            assert_eq!(restored, "original text");
+        });
+    }
+
+    #[test]
+    fn private_pasteboard_restore_respects_newer_clipboard_owner() {
+        objc2::rc::autoreleasepool(|_| {
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            board.clearContents();
+            let placed =
+                place_file_on_board(&board, Path::new("/tmp/clip.m4a"), &|| Ok(())).unwrap();
+
+            let newer = NSPasteboardItem::new();
+            assert!(newer.setString_forType(
+                ns_string!("newer copy"),
+                ns_string!("public.utf8-plain-text")
+            ));
+            board.clearContents();
+            assert!(board.writeObjects(&NSArray::from_slice(&[ProtocolObject::<
+                dyn NSPasteboardWriting,
+            >::from_ref(&*newer)])));
+
+            assert!(!restore_snapshot(&board, &placed.original, placed.owned));
+            assert_eq!(
+                board
+                    .stringForType(ns_string!("public.utf8-plain-text"))
+                    .unwrap()
+                    .to_string(),
+                "newer copy"
+            );
+        });
+    }
 
     #[test]
     fn file_urls_percent_encode_bytes_but_keep_path_separators() {

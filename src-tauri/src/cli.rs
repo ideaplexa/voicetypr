@@ -464,6 +464,44 @@ struct StreamBenchArgs {
     preview_geometry: bool,
 }
 
+fn is_cli_entry_arg(first_arg: &str) -> bool {
+    matches!(
+        first_arg,
+        "-h" | "--help"
+            | "help"
+            | "-V"
+            | "--version"
+            | "agent"
+            | "last-take"
+            | "diagnose"
+            | "status"
+            | "vocabulary"
+            | "mcp"
+            | "dictate"
+            | "hotkey"
+            | "models"
+            | "transcribe"
+            | "transcribe-gemini"
+            | "transcribe-muse"
+            | "record"
+            | "stream-bench"
+            | "stop-bench"
+            | "return-probe"
+            | "stop-probe"
+            | "remove-cli-path"
+            | "restore-cli-path"
+            | "command"
+            | "polish"
+            | "polish-eval"
+            | "vad"
+            | "clipboard"
+            | "context"
+            | "action"
+            | "speak"
+            | "tone"
+    )
+}
+
 pub fn maybe_run_from_env_with_context(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<bool, Box<dyn Error>> {
@@ -473,37 +511,7 @@ pub fn maybe_run_from_env_with_context(
     let Some(first_arg) = first_arg.as_deref() else {
         return Ok(false);
     };
-    let is_help_or_version = matches!(first_arg, "-h" | "--help" | "help" | "-V" | "--version");
-    if !is_help_or_version
-        && !matches!(
-            first_arg,
-            "status"
-                | "vocabulary"
-                | "mcp"
-                | "dictate"
-                | "hotkey"
-                | "models"
-                | "transcribe"
-                | "transcribe-gemini"
-                | "transcribe-muse"
-                | "record"
-                | "stream-bench"
-                | "stop-bench"
-                | "return-probe"
-                | "stop-probe"
-                | "remove-cli-path"
-                | "restore-cli-path"
-                | "command"
-                | "polish"
-                | "polish-eval"
-                | "vad"
-                | "clipboard"
-                | "context"
-                | "action"
-                | "speak"
-                | "tone"
-        )
-    {
+    if !is_cli_entry_arg(first_arg) {
         return Ok(false);
     }
 
@@ -2473,6 +2481,26 @@ mod tests {
         );
         assert!(recording.delete_on_drop);
         drop(recording);
+    }
+
+    #[test]
+    fn every_clap_subcommand_is_dispatched_by_cli_entry_gate() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            assert!(
+                is_cli_entry_arg(name),
+                "subcommand `{name}` is missing from is_cli_entry_arg and would launch the GUI"
+            );
+            for alias in sub.get_all_aliases() {
+                assert!(
+                    is_cli_entry_arg(alias),
+                    "alias `{alias}` for `{name}` is missing from is_cli_entry_arg"
+                );
+            }
+        }
+        assert!(!is_cli_entry_arg("-psn_0_12345"));
     }
 
     #[test]
