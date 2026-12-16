@@ -1,3 +1,4 @@
+use crate::utils::stop_stages::{self, Mark};
 use cpal::traits::{DeviceTrait, HostTrait};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -1105,12 +1106,14 @@ impl AudioRecorder {
             };
 
             // Drain barrier: signal callback to drain and wait for acknowledgment
+            stop_stages::mark(Mark::StopReceived);
             stop_after_post_roll(
                 stop_reason.as_ref(),
                 &stop_rx,
                 &capture_metrics,
                 &stop_requested,
             );
+            stop_stages::mark(Mark::PostRollDone);
             let drain_start = Instant::now();
             let mut drain_timed_out = false;
             while !callback_drained.load(Ordering::SeqCst) && !capture_interrupt.is_interrupted() {
@@ -1125,6 +1128,7 @@ impl AudioRecorder {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
+            stop_stages::mark(Mark::DrainDone);
             let drain_acknowledged = callback_drained.load(Ordering::SeqCst) && !drain_timed_out;
             if drain_acknowledged {
                 log::info!("Drain complete: callback acknowledged stop");
@@ -1166,6 +1170,7 @@ impl AudioRecorder {
             if let Some(worker) = stream_tap_worker {
                 let _ = join_stream_tap_bounded(worker, STREAM_TAP_JOIN_TIMEOUT);
             }
+            stop_stages::mark(Mark::WriterTapJoined);
             let speech_detected = silence_detector
                 .lock()
                 .map(|detector| detector.speech_detected())

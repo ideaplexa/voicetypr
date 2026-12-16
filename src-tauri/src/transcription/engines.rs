@@ -288,14 +288,18 @@ where
         let _engine_turn = engine_turn;
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = local_model_gate;
-        transcriber.transcribe_payload(
+        use crate::utils::stop_stages::{self, Mark};
+        stop_stages::mark(Mark::DecodeStart);
+        let output = transcriber.transcribe_payload(
             &payload,
             language.as_deref(),
             translate,
             initial_prompt.as_deref(),
             audio_ctx,
             should_cancel_for_decode,
-        )
+        );
+        stop_stages::mark(Mark::DecodeEnd);
+        output
     })
     .await
     .map_err(|error| format!("Whisper transcription worker failed: {error}"))

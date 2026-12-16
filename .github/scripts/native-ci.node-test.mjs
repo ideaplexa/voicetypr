@@ -270,3 +270,19 @@ test('both Vulkan consumers use the checked binary and retain compiler evidence 
   assert.ok(action.includes('CARGO_TARGET_DIR: ${{ env.VOICETYPR_VULKAN_TARGET_DIR }}'));
   assert.ok(action.includes('bash scripts/check-whisper-release-flags.sh "$VOICETYPR_VULKAN_TARGET_DIR/release/build"'));
 });
+
+test('stop-stage label admits the Windows bundle and runs its preview with app-local DLLs', () => {
+  const label = "contains(github.event.pull_request.labels.*.name, 'stop-stage')";
+  const caller = job('native', ci);
+  assert.ok(caller.split('    uses:')[0].includes(label));
+  assert.ok(caller.split('\n').find((line) => line.trim().startsWith('run_windows_bundle:')).includes(label));
+  assert.ok(job('runner-capacity', ci).includes(label));
+  const rows = job('stop-stage-rows');
+  assert.ok(rows.includes(label));
+  assert.match(rows, /needs: build-windows[\s\S]*runs-on: depot-windows-2022-16/);
+  assert.match(job('windows-bundle'), /name: stop-stage-runtime\s+path: src-tauri\/windows\/resources\/vcredist\/\*\.dll/);
+  for (const artifact of ['ci-windows-x64-preview', 'stop-stage-runtime']) {
+    assert.ok(rows.includes(`name: ${artifact}\n          path: \${{ runner.temp }}/stop-stage-app`));
+  }
+  assert.doesNotMatch(rows, /[A-Za-z]:[\\/](?!\/)/);
+});
