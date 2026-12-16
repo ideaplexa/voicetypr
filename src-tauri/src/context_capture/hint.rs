@@ -55,7 +55,6 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         AtStart::Read(None) => return,
         target => target,
     };
-
     if BUSY
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -64,6 +63,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
     }
     let lease = Lease;
     crate::recording::queue::set_hint_capture_pending(generation, true);
+    let settler = crate::recording::queue::begin_hint_lookup(generation);
     let input_at_press = app
         .state::<crate::state::AppState>()
         .trigger_engine
@@ -73,6 +73,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
         let _pending = HintPendingGuard(generation);
+        let _settler = settler;
         if crate::commands::audio::recording_generation_is_stale(generation)
             || crate::recording::take::abandoned(generation)
         {
@@ -124,10 +125,6 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                 });
                 (u64::from(pinned_pid), process_hint, true, target)
             } else {
-                // Browser pinning must not cost terminals their title: for a
-                // non-browser, re-read the same pinned foreground process with
-                // the pre-existing capture so the terminal-agent probe keeps
-                // its bounded title evidence.
                 let Some((captured_pid, captured_hint)) = crate::writing::capture_app_with_pid()
                 else {
                     return;
@@ -264,7 +261,6 @@ fn publish(
         .unwrap_or(false)
 }
 
-#[cfg(target_os = "macos")]
 #[cfg(target_os = "macos")]
 pub(super) fn frontmost_pid() -> Option<i32> {
     frontmost_pid_and_window().map(|(pid, _)| pid)

@@ -1438,6 +1438,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             insertion::swap_back::copy_last_pre_polish,
             commands::dictionary_suggestions::update_transcription_text,
             commands::dictionary_suggestions::list_dictionary_suggestions,
+            writing::vocabulary_usage::get_vocabulary_usage,
+            writing::vocabulary_usage::reset_vocabulary_usage,
             commands::first_week::set_first_week_progress,
             commands::dictionary_suggestions::set_dictionary_suggestion_status,
             get_ai_settings,

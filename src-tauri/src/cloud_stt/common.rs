@@ -350,7 +350,7 @@ pub(super) async fn get_validate(
 }
 
 /// Byte budget for an OpenAI/Groq transcription prompt (applied by `cap_transcription_prompt`).
-pub(super) const TRANSCRIPTION_PROMPT_MAX_BYTES: usize = 672;
+pub(crate) const TRANSCRIPTION_PROMPT_MAX_BYTES: usize = 672;
 
 /// OpenAI/Groq only honor the final ~224 tokens of `prompt`, so an oversized
 /// dictionary would be truncated from the front by the provider. Cap it here on

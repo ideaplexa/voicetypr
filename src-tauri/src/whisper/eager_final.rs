@@ -95,9 +95,19 @@ struct SidecarKey {
 }
 
 impl SidecarKey {
-    fn new<R: Runtime>(app: &AppHandle<R>, model: &str, language: Option<String>) -> Self {
-        let vocabulary =
-            crate::writing::parakeet_vocabulary_for_request(app, model, language.as_deref(), None);
+    fn new<R: Runtime>(
+        app: &AppHandle<R>,
+        model: &str,
+        language: Option<String>,
+        generation: Option<u64>,
+    ) -> Self {
+        let vocabulary = crate::writing::parakeet_vocabulary_for_request(
+            app,
+            model,
+            language.as_deref(),
+            None,
+            generation,
+        );
         Self {
             model: model.to_owned(),
             language,
@@ -230,7 +240,7 @@ pub(crate) fn sink_factory<R: Runtime>(
     (speech_language, requested): (&str, &str),
     generation: u64,
     raw: &Path,
-    compile_prompt: impl FnOnce(Option<&str>) -> Option<String>,
+    compile_prompt: impl Fn(Option<&str>) -> Option<String> + Send + Sync + 'static,
 ) -> Option<StreamTapSinkFactory> {
     let mode = mode(eager, overlap, engine, model)?;
     let model_name = match mode {
@@ -251,30 +261,38 @@ pub(crate) fn sink_factory<R: Runtime>(
     }
     let app = app.clone();
     let raw = raw.to_owned();
-    let spoken = Some(speech_language.trim()).filter(|s| !s.is_empty());
-    let language = language(spoken);
-    let sidecar = (mode == Mode::Overlap && engine == PARAKEET).then(|| {
-        let spoken = (!speech_language.is_empty()).then(|| {
-            crate::commands::speech_language::resolve_for_source(
-                &app,
-                PARAKEET,
-                &model_name,
-                requested,
-            )
-            .used()
-            .unwrap_or(requested)
-            .to_owned()
-        });
-        SidecarKey::new(&app, &model_name, spoken)
-    });
-    let prompt = match sidecar {
-        Some(_) => String::new(),
-        None => compile_prompt(spoken).unwrap_or_default(),
-    };
-    if prompt.contains('\0') {
-        return None;
-    }
+    let spoken = Some(speech_language.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let language = language(spoken.as_deref());
+    let speech_language = speech_language.to_owned();
+    let requested = requested.to_owned();
+    let overlap_sidecar = mode == Mode::Overlap && engine == PARAKEET;
+    // Compile the scoped prompt inside the stream-tap worker closure rather than
+    // synchronously on the hotkey start path so the start-app hint has settled.
     Some(Arc::new(move |rate, channels| {
+        let sidecar = overlap_sidecar.then(|| {
+            let sidecar_language = (!speech_language.is_empty()).then(|| {
+                crate::commands::speech_language::resolve_for_source(
+                    &app,
+                    PARAKEET,
+                    &model_name,
+                    &requested,
+                )
+                .used()
+                .unwrap_or(requested.as_str())
+                .to_owned()
+            });
+            SidecarKey::new(&app, &model_name, sidecar_language, Some(generation))
+        });
+        let prompt = if sidecar.is_some() {
+            String::new()
+        } else {
+            compile_prompt(spoken.as_deref()).unwrap_or_default()
+        };
+        if prompt.contains('\0') {
+            return None;
+        }
         let route = (mode, model_name.as_str(), sidecar.as_ref());
         attach(
             &app, generation, &raw, rate, channels, route, language, &prompt,

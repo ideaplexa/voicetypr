@@ -382,6 +382,7 @@ pub(crate) fn apply_library_rules(
         };
     }
 
+    let settings = super::vocabulary_scope::resolve(settings, transcript_language);
     let replacement_result = apply_text_replacements_with_provenance(
         text,
         &settings.replacements,
@@ -530,6 +531,8 @@ mod tests {
             enabled: true,
         }];
         let words = [CustomWord {
+            scope: Default::default(),
+            source: Default::default(),
             phrase: "OpenAI".into(),
             spoken_form: Some("open ai".into()),
             language: Some("de".into()),
@@ -565,6 +568,8 @@ mod tests {
             enabled: true,
         }];
         let custom_words = vec![CustomWord {
+            scope: Default::default(),
+            source: Default::default(),
             phrase: "Voicetypr".to_string(),
             spoken_form: Some("voice typer".to_string()),
             language: Some("en".to_string()),
@@ -589,6 +594,8 @@ mod tests {
             "voice typer launched",
             &[],
             &[CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "Voicetypr".to_string(),
                 spoken_form: Some("voice typer".to_string()),
                 language: Some("en".to_string()),
@@ -698,6 +705,8 @@ mod tests {
             "shawn joined the call",
             &[],
             &[CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "Sean".to_string(),
                 spoken_form: None,
                 language: Some("en".to_string()),
@@ -768,6 +777,8 @@ mod tests {
                 enabled: true,
             }],
             &[CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "React".to_string(),
                 spoken_form: Some("react".to_string()),
                 language: Some("en".to_string()),
@@ -815,18 +826,24 @@ mod tests {
             }],
             &[
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "Voicetypr".to_string(),
                     spoken_form: Some("voice typer".to_string()),
                     language: Some("en".to_string()),
                     enabled: true,
                 },
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "Sean".to_string(),
                     spoken_form: None,
                     language: Some("en".to_string()),
                     enabled: true,
                 },
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "Bonjour".to_string(),
                     spoken_form: Some("hello".to_string()),
                     language: Some("fr".to_string()),

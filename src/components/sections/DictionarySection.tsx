@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { useVocabularyUsage, WordBadges, ScopeFields, ScopeFilter } from "@/components/settings/DictionaryScope";
 import { Button } from "@/components/settings/SettingsButton";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -12,6 +13,7 @@ import { useDictionarySuggestions } from "@/state/dictionarySuggestions";
 import { useWritingSettings } from "@/state/writingSettings";
 import type { CustomWord, Snippet, TextReplacementRule } from "@/types/writing";
 import {
+  scopeKey,
   dictionaryEntryError,
   dictionaryLanguageError,
   normalizeDictionaryLanguage,
@@ -55,6 +57,11 @@ export function DictionarySection() {
   const load = useWritingSettings((state) => state.load);
   const update = useWritingSettings((state) => state.update);
   const [tab, setTab] = useState<DictionaryTab>("words");
+  const [selectedScope, setScope] = useState("all");
+  const scope = selectedScope.startsWith("app:") &&
+    !settings.custom_words.some((word) => scopeKey(word.scope) === selectedScope)
+    ? "all" : selectedScope;
+  const { usage, reset } = useVocabularyUsage(settings.custom_words);
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<Editor | null>(null);
   const loadSuggestions = useDictionarySuggestions((state) => state.load);
@@ -120,6 +127,10 @@ export function DictionarySection() {
       return;
     }
     const draft = { ...activeEditor.draft, language: normalizeDictionaryLanguage(activeEditor.draft.language) };
+    if ("phrase" in draft && draft.scope?.kind === "app") {
+      draft.scope = { kind: "app", app_name: draft.scope.app_name.trim() };
+    }
+    if ("phrase" in draft && scope !== "all" && scopeKey(draft.scope) !== scope) setScope("all");
     updateList(
       tab,
       activeEditor.source
@@ -161,9 +172,10 @@ export function DictionarySection() {
               values: [item.trigger, item.body, item.language ?? "", item.enabled ? "On" : "Off"],
             }));
     return rows.filter((row) =>
+      (scope === "all" || !("phrase" in row.item) || scopeKey(row.item.scope) === scope) &&
       row.values.some((value) => value.toLocaleLowerCase().includes(normalized)),
     );
-  }, [tab, normalized, settings.custom_words, settings.replacements, settings.snippets]);
+  }, [scope, tab, normalized, settings.custom_words, settings.replacements, settings.snippets]);
   const label = tab === "words" ? "word" : tab === "corrections" ? "correction" : "snippet";
   const error = activeEditor
     ? dictionaryEntryError(tab, activeEditor.draft, settings, activeEditor.source)
@@ -206,6 +218,7 @@ export function DictionarySection() {
                 className="pl-9"
               />
             </div>
+            {tab === "words" && <ScopeFilter words={settings.custom_words} value={scope} onChange={(next) => { setScope(next); setEditing(null); }} reset={reset} />}
             {tab !== "words" ? (
               <Button
                 variant="outline"
@@ -245,6 +258,7 @@ export function DictionarySection() {
                     key={`${tab}-${entryId(item)}`}
                     index={index}
                     values={values}
+                    badges={"phrase" in item ? <WordBadges word={item} count={usage.get(item)?.hit_count} /> : null}
                     languageWarning={!!dictionaryLanguageError(item.language)}
                     editing={activeEditor?.source === item}
                     onEdit={() =>
@@ -258,7 +272,7 @@ export function DictionarySection() {
           </div>
           {filtered.length === 0 ? (
             <div className="px-5 py-10 text-center text-sm text-muted-foreground">
-              {normalized ? `No ${tab} match “${search}”.` : emptyCopy[tab]}
+              {normalized ? `No ${tab} match “${search}”.` : tab === "words" && scope !== "all" ? "No words in this scope." : emptyCopy[tab]}
             </div>
           ) : null}
           {activeEditor ? (
@@ -316,6 +330,7 @@ export function DictionarySection() {
 function Row({
   index,
   values,
+  badges,
   languageWarning,
   editing,
   onEdit,
@@ -323,6 +338,7 @@ function Row({
 }: {
   index: number;
   values: string[];
+  badges: React.ReactNode;
   languageWarning: boolean;
   editing: boolean;
   onEdit: () => void;
@@ -335,8 +351,11 @@ function Row({
           key={column}
           className={`truncate px-4 py-[11px] ${column === 0 ? "text-[13px] leading-[normal] font-medium text-foreground" : "text-xs text-muted-foreground"}`}
           title={value}
+          aria-label={column === 0 && badges ? value : undefined}
+          aria-describedby={column === 0 && badges ? `word-details-${index}` : undefined}
         >
           {value || "—"}
+          {column === 0 && badges && <span id={`word-details-${index}`}>{badges}</span>}
           {column === 2 && languageWarning ? (
             <span role="status" className="block whitespace-normal text-xs text-destructive">
               Unsupported language scope; preserved.
@@ -429,6 +448,7 @@ function WordFields({
         placeholder="Canonical phrase"
         onChange={(phrase) => onChange(index, { phrase })}
       />
+      <ScopeFields word={item} onChange={(scope) => onChange(index, { scope })} />
       <FieldInput
         label="Spoken"
         value={item.spoken_form ?? ""}

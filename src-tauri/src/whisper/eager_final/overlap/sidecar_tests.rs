@@ -731,7 +731,7 @@ fn dictionary_edit_mid_take_discards_the_speculation() {
         |_| None,
     )
     .is_some());
-    let key = SidecarKey::new(app, model, Some("en".into()));
+    let key = SidecarKey::new(app, model, Some("en".into()), Some(generation));
     let with_a = key.vocabulary.clone();
     assert!(!with_a.is_empty(), "dictionary A reaches the speculation");
     let take = sidecar_worker(
@@ -879,7 +879,12 @@ fn overlap_finish_consumes_the_sidecar_result_only_once() {
         speed: false,
         language: "en",
         prompt: String::new(),
-        sidecar: Some(SidecarKey::new(app, model, Some("en".into()))),
+        sidecar: Some(SidecarKey::new(
+            app,
+            model,
+            Some("en".into()),
+            Some(generation),
+        )),
     };
     let mut sink = start(generation, worker, key).unwrap();
     sink.send_frame(&frames[..RATE]);

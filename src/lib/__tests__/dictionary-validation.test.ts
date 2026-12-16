@@ -49,3 +49,13 @@ describe("dictionary language validation", () => {
       .toContain("supported language code");
   });
 });
+
+it("checks duplicate phrases only inside the same app and overlapping language", () => {
+  const word = { phrase: "JEV", enabled: true, language: "en", scope: { kind: "app" as const, app_name: "Slack" } };
+  const settings = { ...defaultWritingSettings, custom_words: [word] };
+  const candidate = { ...word, phrase: " jev ", scope: { ...word.scope, app_name: " SLACK " } };
+  expect(dictionaryEntryError("words", candidate, settings, null)).toContain("already exists");
+  expect(dictionaryEntryError("words", { ...candidate, language: "fr" }, settings, null)).toBeNull();
+  expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "global" } }, settings, null)).toBeNull();
+  expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "app", app_name: " " } }, settings, null)).toContain("app name");
+});

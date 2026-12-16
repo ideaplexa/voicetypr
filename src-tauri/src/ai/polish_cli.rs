@@ -68,6 +68,9 @@ impl Category {
 // Deliberately no Debug: --text is transcript content.
 #[derive(Args)]
 pub struct PolishArgs {
+    /// Limit app-specific vocabulary to this app.
+    #[arg(long)]
+    pub app: Option<String>,
     #[arg(long)]
     pub text: Option<String>,
     /// Private JSON file containing before_cursor and selection; never captures the desktop.
@@ -207,8 +210,9 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
         }
     } else {
         let runtime = runtime(app, &provider, &model)?;
-        let settings = crate::writing::load_writing_settings(app)
+        let mut settings = crate::writing::vocabulary_scope::load(app, None)
             .map_err(|_| "Cannot read writing settings")?;
+        settings.vocabulary.context.app_name.clone_from(&args.app);
         let context =
             crate::writing::smart_formatting_ai_context(&settings, args.language.as_deref());
         let hint = args.app_category.and_then(Category::hint);

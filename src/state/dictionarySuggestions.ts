@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { useWritingSettings } from "@/state/writingSettings";
-import type { CustomWord, TextReplacementRule, WritingSettings } from "@/types/writing";
+import { scopeKey } from "@/lib/dictionary-validation";
+import type { CustomWord, TermScope, WritingSettings } from "@/types/writing";
 import { getErrorMessage } from "@/utils/error";
 
 /** A word the user corrected in History, waiting to be added to the Dictionary. Local only. */
 export interface DictionarySuggestion {
   id: string;
+  scope?: TermScope;
   heard: string;
   word: string;
   status: "pending" | "accepted" | "dismissed";
@@ -21,43 +23,33 @@ type Change = {
   undo: (current: WritingSettings) => Partial<WritingSettings>;
 };
 
-const learnedWord = (entry: CustomWord, { heard, word }: DictionarySuggestion) =>
-  entry.phrase === word && entry.spoken_form?.toLowerCase() === heard.toLowerCase();
-
-// A corrected word becomes a Dictionary word with what was heard as its
-// "sounds like" form, so the spelling is fixed after every engine. If the word
-// already has a different sounds-like form, the fix is kept as a correction.
-function learn(settings: WritingSettings, suggestion: DictionarySuggestion): Change {
-  const { heard, word } = suggestion;
-  const existing = settings.custom_words.find((entry) => entry.phrase === word && !entry.language);
-  if (!existing || !existing.spoken_form) {
-    const added: CustomWord = { phrase: word, spoken_form: heard, language: null, enabled: true };
-    return {
-      apply: {
-        custom_words: existing
-          ? settings.custom_words.map((entry) =>
-              entry === existing ? { ...existing, spoken_form: heard } : entry,
-            )
-          : [...settings.custom_words, added],
-      },
-      present: (current) => current.custom_words.some((entry) => learnedWord(entry, suggestion)),
-      undo: (current) => ({
-        custom_words: existing
-          ? current.custom_words.map((entry) =>
-              learnedWord(entry, suggestion) ? { ...entry, spoken_form: null } : entry,
-            )
-          : current.custom_words.filter((entry) => !learnedWord(entry, suggestion)),
-      }),
-    };
-  }
-  const learnedRule = (rule: TextReplacementRule) =>
-    rule.to === word && rule.from.toLowerCase() === heard.toLowerCase();
+function learn(settings: WritingSettings, suggestion: DictionarySuggestion): Change | null {
+  const { heard, word, scope = { kind: "global" } } = suggestion;
+  const matches = (entry: CustomWord) =>
+    scopeKey(entry.scope) === scopeKey(scope) &&
+    entry.phrase.trim().toLowerCase() === word.trim().toLowerCase();
+  const existing = settings.custom_words.find(matches);
+  // Never create a global correction to work around an existing scoped alias.
+  if (existing?.spoken_form || existing?.language) return null;
+  const source = existing?.source ?? "learned";
+  const learned = (entry: CustomWord) =>
+    matches(entry) && entry.source === source && entry.spoken_form === heard;
+  const added: CustomWord = {
+    ...existing, phrase: word, spoken_form: heard, language: null,
+    enabled: true, source, scope,
+  };
   return {
     apply: {
-      replacements: [...settings.replacements, { from: heard, to: word, language: null, enabled: true }],
+      custom_words: existing
+        ? settings.custom_words.map((entry) => entry === existing ? added : entry)
+        : [...settings.custom_words, added],
     },
-    present: (current) => current.replacements.some(learnedRule),
-    undo: (current) => ({ replacements: current.replacements.filter((rule) => !learnedRule(rule)) }),
+    present: (current) => current.custom_words.some(learned),
+    undo: (current) => ({
+      custom_words: existing
+        ? current.custom_words.map((entry) => learned(entry) ? existing : entry)
+        : current.custom_words.filter((entry) => !learned(entry)),
+    }),
   };
 }
 
@@ -109,6 +101,10 @@ export const useDictionarySuggestions = create<DictionarySuggestionsState>((set,
         return;
       }
       const change = learn(useWritingSettings.getState().settings, suggestion);
+      if (!change) {
+        toast.error("This word already has a spoken form or language. Edit it in Dictionary.");
+        return;
+      }
       writing.update(change.apply);
       await writing.flush();
       if (!change.present(useWritingSettings.getState().settings)) return;

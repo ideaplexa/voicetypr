@@ -80,7 +80,7 @@ describe("Dictionary learns from corrections", () => {
     await user.click(offered.getByRole("button", { name: "Add Voicetypr to Dictionary" }));
     await waitFor(() =>
       expect(useWritingSettings.getState().settings.custom_words).toEqual([
-        { phrase: "Voicetypr", spoken_form: "voice typer", language: null, enabled: true },
+        { phrase: "Voicetypr", spoken_form: "voice typer", language: null, enabled: true, source: "learned", scope: { kind: "global" } },
       ]),
     );
     expect(invoke).toHaveBeenCalledWith("set_dictionary_suggestion_status", {
@@ -132,7 +132,7 @@ it("keeps a capitals-only fix as a sounds-like form so every engine spells it", 
     await user.click(await screen.findByRole("button", { name: "Add GitHub to Dictionary" }));
     await waitFor(() =>
       expect(useWritingSettings.getState().settings.custom_words).toEqual([
-        { phrase: "GitHub", spoken_form: "github", language: null, enabled: true },
+        { phrase: "GitHub", spoken_form: "github", language: null, enabled: true, source: "learned", scope: { kind: "global" } },
       ]),
     );
   });
@@ -167,4 +167,37 @@ it("keeps a capitals-only fix as a sounds-like form so every engine spells it", 
     undoLastToast();
     await waitFor(() => expect(useWritingSettings.getState().settings.custom_words).toEqual([]));
   });
+});
+
+it("keeps a History alias and its undo local to the originating app", async () => {
+  const global = { phrase: "Voicetypr", spoken_form: "voice typer", enabled: true };
+  useWritingSettings.setState({ loaded: true, settings: { ...defaultWritingSettings, custom_words: [global] } });
+  const scope = { kind: "app" as const, app_name: "Slack" };
+  await useDictionarySuggestions.getState().accept({ ...voicetypr, scope });
+  const settings = useWritingSettings.getState().settings;
+  expect(settings.custom_words[1]).toMatchObject({ scope, source: "learned" });
+  expect(settings.replacements).toEqual([]);
+  undoLastToast();
+  expect(useWritingSettings.getState().settings.custom_words).toEqual([global]);
+});
+
+it("preserves an existing word's manual source when accepting a History spoken-form suggestion", async () => {
+  const existing = {
+    phrase: "Voicetypr",
+    spoken_form: null,
+    language: null,
+    enabled: true,
+    source: "manual" as const,
+    scope: { kind: "global" as const },
+  };
+  useWritingSettings.setState({
+    loaded: true,
+    settings: { ...defaultWritingSettings, custom_words: [existing] },
+  });
+  await useDictionarySuggestions.getState().accept(voicetypr);
+  expect(useWritingSettings.getState().settings.custom_words).toEqual([
+    { ...existing, spoken_form: "voice typer", source: "manual" },
+  ]);
+  undoLastToast();
+  expect(useWritingSettings.getState().settings.custom_words).toEqual([existing]);
 });

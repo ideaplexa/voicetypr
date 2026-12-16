@@ -16,7 +16,17 @@ export interface TextReplacementRule {
   enabled: boolean;
 }
 
+export type TermScope = { kind: "global" } | { kind: "app"; app_name: string };
+export type TermSource = "manual" | "learned" | "imported";
+export interface VocabularyUsageEntry {
+  hit_count: number;
+  last_used_at: number | null;
+}
+
 export interface CustomWord {
+  scope?: TermScope;
+  source?: TermSource;
+  usage?: VocabularyUsageEntry;
   phrase: string;
   spoken_form?: string | null;
   language?: string | null;

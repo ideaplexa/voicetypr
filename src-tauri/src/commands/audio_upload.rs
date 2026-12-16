@@ -620,7 +620,12 @@ pub(crate) async fn transcribe_upload_audio(
                 },
                 spoken_language: Some(language.clone()),
                 task: transcription_job.task,
-                context: RequestContext::default(),
+                context: RequestContext {
+                    local_vocabulary: cli_options
+                        .and_then(|options| options.writing_settings.clone())
+                        .map(Box::new),
+                    ..Default::default()
+                },
                 timeout: TimeoutPolicy::Upload,
                 cancellation: cancellation.clone(),
                 initial_prompt,
@@ -895,6 +900,8 @@ mod cli {
     fn parakeet_vocabulary_override_uses_settings_and_desktop_fallback_is_unset() {
         let settings = crate::writing::WritingSettings {
             custom_words: vec![crate::writing::CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "Voicetypr".to_string(),
                 spoken_form: None,
                 language: None,
