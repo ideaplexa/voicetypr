@@ -1,6 +1,34 @@
 //! Desktop compatibility path for the portable text guard.
 pub use transcript_text::guard::*;
 
+pub(crate) fn long_for_language(text: &str, language: Option<&str>) -> bool {
+    if language
+        .and_then(transcript_text::scripts::IndicLanguage::from_language_code)
+        .is_some()
+    {
+        long_unpunctuated(&transcript_text::scripts::fold(text))
+    } else {
+        long_unpunctuated(text)
+    }
+}
+
+pub(crate) fn check_for_language(
+    input: &str,
+    output: &str,
+    language: Option<&str>,
+    terms: &str,
+    author: Author,
+) -> Result<(), OutputGuardReason> {
+    if language
+        .and_then(transcript_text::scripts::IndicLanguage::from_language_code)
+        .is_some()
+    {
+        check_indic(input, output, terms, author)
+    } else {
+        check_with_terms(input, output, false, terms, author)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::check_clean_dictation;

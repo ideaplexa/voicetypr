@@ -7,6 +7,7 @@ mod corrections;
 #[cfg(test)]
 mod edge_case_bank_tests;
 mod format;
+mod indic;
 mod library_rules;
 #[cfg(test)]
 mod multilingual_tests;

@@ -567,6 +567,7 @@ pub(crate) fn smart_formatting_ai_context(
 }
 
 struct SmartFormattingRequest<'a> {
+    indic: Option<transcript_text::scripts::IndicPolishIntent>,
     generation: u64,
     app: AppHandle,
     text: &'a str,
@@ -699,27 +700,9 @@ async fn run_configured_polish(
     let ai_context =
         smart_formatting_ai_context(request.settings, request.transcript_language.as_deref());
     let app_category_hint = request.config.prompt_guidance();
-    // The built-in model would have to guess where a long unpunctuated
-    // stretch splits into sentences, and the guard rejects every end it adds
-    // there; the speaker's words stay without spending the call.
-    if request.config.builtin_polish
-        && !request.needs_output_language_transform
-        && crate::ai::output_guard::long_unpunctuated(request.text)
-    {
-        let reason = crate::ai::output_guard::OutputGuardReason::LongUnpunctuated;
-        crate::observability::update(
-            request.generation,
-            "polish_guard_reason",
-            serde_json::json!(reason.code()),
-        );
-        return Err(crate::commands::ai::AiPolishAttemptError {
-            error: AiProviderError::OutputGuard(reason),
-            provider_id: String::new(),
-            model_id: String::new(),
-        });
-    }
     let result = if request.config.builtin_polish {
         crate::ai::builtin::polish(
+            request.generation,
             &request.app,
             request.text,
             request.config.preset,
@@ -742,6 +725,7 @@ async fn run_configured_polish(
             app_category_hint.as_deref(),
             request.needs_output_language_transform,
             request.settings.spoken_punctuation,
+            request.indic,
             request.generation,
         )
         .await
@@ -1088,7 +1072,12 @@ async fn process_transcription_with_options(
             translate: task_translates || needs_output_language_transform,
             keep_words: crate::ai::keep_words::read(&app),
         });
-
+    let own = super::indic::own_provider(
+        should_run_ai,
+        pipeline_config.builtin_polish,
+        local_polish,
+        needs_output_language_transform,
+    );
     let mut ai_error = None;
     let mut ai_polish_failed = false;
     let mut ai_polish_ms = None;
@@ -1097,7 +1086,7 @@ async fn process_transcription_with_options(
     // formatting a Polish-off take would get, without changing History operations.
     let mut deterministic = None;
     let mut light_input = None;
-    let mut final_text = if library_result.literal_locked {
+    let final_text = if library_result.literal_locked {
         if needs_output_language_transform {
             record_output_language_transform_fallback(
                 &mut warnings,
@@ -1126,6 +1115,7 @@ async fn process_transcription_with_options(
         let ai_polish_started = std::time::Instant::now();
         let polish_input = light_input.unwrap_or(&library_result.text);
         let smart_formatting = run_smart_formatting(SmartFormattingRequest {
+            indic: super::indic::intent(&settings, &output_language, own),
             generation,
             app: app.clone(),
             text: polish_input,
@@ -1210,17 +1200,27 @@ async fn process_transcription_with_options(
         )
     };
 
-    let (guarded_text, guard_operations) = apply_final_restoration_guard(
+    let (mut final_text, guard_operations) = apply_final_restoration_guard(
         &final_text,
         &library_result.provenance,
         library_result.literal_locked,
         needs_output_language_transform,
     );
-    final_text = guarded_text;
     applied_operations.extend(guard_operations);
     let ai_applied = should_run_ai
         && !ai_polish_failed
         && final_text != light_input.unwrap_or(&library_result.text);
+    if !library_result.literal_locked {
+        super::indic::Delivery {
+            code: &output_language,
+            settings: &settings,
+            recognized: (ai_applied && !needs_output_language_transform)
+                .then_some(library_result.text.as_str()),
+            attempted: own,
+            failed: ai_polish_failed,
+        }
+        .apply(&mut final_text, &mut applied_operations, &mut warnings);
+    }
     let ai_outcome = classify_ai_formatting_outcome(
         ai_enabled,
         pipeline_config.preset,

@@ -55,7 +55,7 @@ const STUTTERS: &[&str] = &[
     "could", "should", "am", "just",
 ];
 /// Words whose trailing period does not end a sentence.
-const ABBREVIATIONS: &[&str] = &[
+pub(super) const ABBREVIATIONS: &[&str] = &[
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "inc", "ltd", "co",
     "corp", "dept", "est", "fig", "no", "nr", "vol", "approx", "gen", "sen", "rep", "gov", "lt",
     "col", "capt", "sgt", "hon", "rev", "pres", "al", "ca", "bzw", "usw", "min", "max", "tel",
@@ -385,7 +385,7 @@ fn format_line(
     let trailing_space = line.ends_with(' ');
     let mut tokens = tokenize(line);
     let english = is_english(opts.language);
-    let german = language_base(opts.language) == "de";
+    let language = language_base(opts.language);
 
     if opts.remove_fillers && english {
         tokens = strip_fillers(tokens, starts_sentence, opts.protected_terms);
@@ -395,7 +395,7 @@ fn format_line(
             &mut tokens,
             starts_sentence,
             english,
-            german,
+            &language,
             opts.protected_terms,
         );
     }
@@ -427,8 +427,7 @@ fn format_line(
     }
     let next_starts = tokens
         .last()
-        .map(|token| ends_sentence(&token.text, german))
-        .unwrap_or(starts_sentence);
+        .map_or(starts_sentence, |t| ends_sentence(&t.text, &language));
     (out, next_starts)
 }
 
@@ -490,7 +489,7 @@ fn is_protected_word(core: &str, protected_terms: &[String]) -> bool {
 
 /// True when the token ends a sentence. Abbreviations, initials, numbers,
 /// ellipses, URLs and emails do not.
-fn ends_sentence(token: &str, german: bool) -> bool {
+fn ends_sentence(token: &str, language: &str) -> bool {
     let trimmed = token.trim_end_matches(CLOSING_PUNCTUATION);
     if trimmed.ends_with("..") || trimmed.ends_with('…') {
         return false;
@@ -500,6 +499,7 @@ fn ends_sentence(token: &str, german: bool) -> bool {
     }
     match trimmed.chars().last() {
         Some('!' | '?') => true,
+        Some('।' | '۔') => matches!(language, "bn" | "hi" | "ur"),
         Some('.') => {
             let body = trimmed.trim_end_matches('.');
             if body.is_empty() || body.contains('.') {
@@ -514,7 +514,7 @@ fn ends_sentence(token: &str, german: bool) -> bool {
             }
             let lowercase = core.to_lowercase();
             !(ABBREVIATIONS.contains(&lowercase.as_str())
-                || german && GERMAN_ABBREVIATIONS.contains(&lowercase.as_str()))
+                || language == "de" && GERMAN_ABBREVIATIONS.contains(&lowercase.as_str()))
         }
         _ => false,
     }
@@ -522,7 +522,7 @@ fn ends_sentence(token: &str, german: bool) -> bool {
 
 fn at_sentence_start(out: &[Token], line_starts_sentence: bool) -> bool {
     match out.last() {
-        Some(last) => ends_sentence(&last.text, false),
+        Some(last) => ends_sentence(&last.text, "en"),
         None => line_starts_sentence,
     }
 }
@@ -576,7 +576,7 @@ fn capitalize_tokens(
     tokens: &mut [Token],
     starts_sentence: bool,
     english: bool,
-    german: bool,
+    language: &str,
     protected_terms: &[String],
 ) {
     let mut at_start = starts_sentence;
@@ -587,7 +587,7 @@ fn capitalize_tokens(
         if english {
             capitalize_standalone_i(&mut token.text, protected_terms);
         }
-        at_start = ends_sentence(&token.text, german);
+        at_start = ends_sentence(&token.text, language);
     }
 }
 
@@ -878,7 +878,7 @@ fn paragraph_breaks(
         }
         let j = after - 1;
         if breaks.last() == Some(&j)
-            || !ends_sentence(&tokens[j].text, language_base(opts.language) == "de")
+            || !ends_sentence(&tokens[j].text, &language_base(opts.language))
         {
             continue;
         }
@@ -1006,7 +1006,7 @@ mod tests {
                 // German casing is currently disabled in the pipeline. Exercise
                 // the retained boundary logic directly for future language support.
                 let mut tokens = tokenize(&input);
-                capitalize_tokens(&mut tokens, true, false, true, &[]);
+                capitalize_tokens(&mut tokens, true, false, "de", &[]);
                 assert_eq!(
                     tokens
                         .iter()
@@ -1015,7 +1015,7 @@ mod tests {
                         .join(" "),
                     input
                 );
-                assert!(!ends_sentence(&format!("{abbreviation}."), true));
+                assert!(!ends_sentence(&format!("{abbreviation}."), "de"));
                 assert_eq!(fmt(&input, &opts), input, "{language}: {abbreviation}");
                 assert_eq!(fmt(&fmt(&input, &opts), &opts), input);
             }
@@ -1058,7 +1058,7 @@ mod tests {
                 language,
                 ..FormatOptions::default()
             };
-            assert!(ends_sentence("ggf.", false));
+            assert!(ends_sentence("ggf.", "en"));
             assert_eq!(
                 fmt("Use ggf. then continue.", &opts),
                 if language == "en" {

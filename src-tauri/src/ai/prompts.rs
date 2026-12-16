@@ -385,3 +385,32 @@ const CODE_TRANSFORM: &str = r#"Then format for code:
   - Comments: short, with correct terms.
   - Docs: purpose, parameters, returns.
   - Keep code, variable names, and technical terms exactly."#;
+
+pub(crate) fn apply_indic_output_rules(
+    mut prompt: String,
+    intent: Option<&transcript_text::scripts::IndicPolishIntent>,
+) -> String {
+    use transcript_text::scripts::{IndicLanguage, Target};
+    let Some(intent) = intent else { return prompt };
+    if intent.target.is_none() && !intent.keep_latin {
+        return prompt;
+    }
+    let language = match intent.language {
+        IndicLanguage::Bn => "Bangla",
+        IndicLanguage::Hi => "Hindi",
+        IndicLanguage::Ur => "Urdu",
+    };
+    let action = match intent.target {
+        Some(Target::Native) => "Transliterate only the selected language into its native script.",
+        Some(Target::Romanized) => "Romanize only the selected language into Latin letters.",
+        None => "Keep the recognized script.",
+    };
+    let latin = if intent.keep_latin {
+        " Preserve existing Latin words verbatim and keep English terms in Latin letters."
+    } else {
+        ""
+    };
+    let at = prompt.find(KNOWN_TERMS_HEADER).unwrap_or(prompt.len());
+    prompt.insert_str(at,&format!("\n\nExplicit {language} output rule, overriding only conflicting script instructions including Keep my words. {action}{latin} Never translate, paraphrase or answer. Preserve wording, order, negation, code, identifiers, URLs and known terms. Preserve every digit and its value. Numeral formatting happens separately."));
+    prompt
+}

@@ -1,7 +1,7 @@
 import type { Step } from "@/components/onboarding/onboardingTypes";
 import { createUsageFixture } from "@/ui-preview/usageFixture";
 import { DEFAULT_PILL_INDICATOR_MODE, type AppSettings, type BuiltinPolishAvailability, type LicenseStatus, type ModelInfo, type PolishStatus, type TranscriptionHistory } from "@/types";
-import type { DictionaryPack, WritingSettings } from "@/types/writing";
+import { defaultWritingSettings, type DictionaryPack, type WritingSettings } from "@/types/writing";
 import type { ShortcutActionDefinition, ShortcutSettings } from "@/types/shortcuts";
 import type { AiProvider, AIProviderModel } from "@/types/providers";
 import type { AISettings, EnhancementOptions } from "@/types/ai";
@@ -165,6 +165,7 @@ export const demoModels: ModelInfo[] = [
 ];
 
 export const demoWriting: WritingSettings = {
+  indic_output: defaultWritingSettings.indic_output,
   custom_words: [
     { phrase: "Voicetypr", spoken_form: "voice typer", enabled: true },
     { phrase: "Parakeet", spoken_form: "para keet", enabled: true },

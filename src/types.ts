@@ -322,3 +322,5 @@ export interface SavedConnection {
   plaintext_allowed?: boolean;
   capabilities?: Partial<RemoteCapabilities> | null;
 }
+
+export type { IndicLanguage, IndicOutputRule, IndicOutputSettings, IndicScript, IndicPunctuation, IndicNumerals, IndicEnglishTerms } from "@/types/writing";

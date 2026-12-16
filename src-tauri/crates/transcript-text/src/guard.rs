@@ -7,8 +7,10 @@ use language::{
 };
 
 mod clean_contract;
+mod indic;
 mod language;
 pub use clean_contract::Projection as CleanProjection;
+pub use indic::{check_indic, check_transliterated};
 
 pub fn project_clean_dictation(
     input: &str,
@@ -321,12 +323,12 @@ fn numbers(text: &str) -> Vec<String> {
                 .trim_end()
                 .chars()
                 .next_back()
-                .filter(|c| matches!(c, '§' | '€' | '$'));
+                .filter(|c| matches!(c, '§' | '€' | '$' | '£' | '¥' | '₹' | '৳' | '₨'));
             let suffix = text[found.end()..]
                 .trim_start()
                 .chars()
                 .next()
-                .filter(|c| matches!(c, '%' | '€' | '$'));
+                .filter(|c| matches!(c, '%' | '€' | '$' | '£' | '¥' | '₹' | '৳' | '₨'));
             raw.char_indices()
                 .filter(|(index, c)| {
                     c.is_ascii_digit()
