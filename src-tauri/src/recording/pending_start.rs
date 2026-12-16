@@ -62,6 +62,14 @@ impl StartRequests {
         let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !state.update_handoff.allows_start()
             || requests.is_some()
+            || super::queue::command_busy(state)
+            || (source == StartSource::CommandHotkey
+                && (self.1.waiting()
+                    || super::queue::has_unfinished(state)
+                    || !matches!(
+                        state.get_current_state(),
+                        RecordingState::Idle | RecordingState::Error
+                    )))
             || !permit.is_current_state(state)
             || matches!(
                 state.get_current_state(),
@@ -304,14 +312,23 @@ impl StartRequest<'_> {
         Some(work())
     }
 
+    #[cfg(test)]
     pub(crate) fn publish<R: crate::commands::recording_runtime::RecordingRuntime>(
         self,
         app: &AppHandle<R>,
     ) -> Result<Option<(u64, CaptureInterrupt)>, crate::outcome::Told> {
+        self.publish_with_command(app, None)
+    }
+    pub(crate) fn publish_with_command<R: crate::commands::recording_runtime::RecordingRuntime>(
+        self,
+        app: &AppHandle<R>,
+        command: Option<Arc<crate::command_mode::Command>>,
+    ) -> Result<Option<(u64, CaptureInterrupt)>, crate::outcome::Told> {
         let published = self.commit(|| {
             let state = app.state::<AppState>();
             let source = self.pending.source;
-            if !state.update_handoff.allows_start()
+            if (source == StartSource::CommandHotkey) != command.is_some()
+                || !state.update_handoff.allows_start()
                 || !self.pending.permit.is_current_state(&state)
                 || ptt_key_released(&state, source)
                 || super::onboarding_try::active()
@@ -319,6 +336,11 @@ impl StartRequest<'_> {
                     state.get_current_state(),
                     RecordingState::Starting | RecordingState::Recording
                 )
+            {
+                return Ok(None);
+            }
+            if super::queue::command_busy(&state)
+                || (source == StartSource::CommandHotkey && super::queue::has_unfinished(&state))
             {
                 return Ok(None);
             }
@@ -390,6 +412,7 @@ impl StartRequest<'_> {
                 state.cancellation_for(generation),
                 source,
             );
+            super::queue::with_record(generation, |r| r.command = command);
             audio::clear_pending_stop_after_start(&state);
             let interrupt = state.capture_interrupts.begin(generation);
             // Native hint capture is dispatched after the early island is scheduled.

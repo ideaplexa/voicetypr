@@ -55,7 +55,10 @@ pub(super) fn spawn(
             });
         });
     }
-    if config.ai_enabled && !config.ai_provider.is_empty() {
+    if !crate::recording::queue::is_command(generation)
+        && config.ai_enabled
+        && !config.ai_provider.is_empty()
+    {
         let app = app.clone();
         let provider_id = config.ai_provider.clone();
         let interrupt = capture_interrupt.clone();

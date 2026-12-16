@@ -104,6 +104,8 @@ pub(crate) async fn execute_with_rules(
         prompt.push_str(super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS);
     }
     let remembered = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: runtime.provider.clone(),
         model_id: runtime.model.clone(),
         reasoning_level: runtime.reasoning_level.clone(),
@@ -117,8 +119,10 @@ pub(crate) async fn execute_with_rules(
     };
     let result = runtime
         .executor
-        .polish_with_timings(
+        .execute_with_timings(
             AiPolishRequest {
+                kind: Default::default(),
+                max_output_tokens: None,
                 provider_id: runtime.provider.clone(),
                 model_id: runtime.model.clone(),
                 reasoning_level: runtime.reasoning_level.clone(),

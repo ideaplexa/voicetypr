@@ -1,6 +1,7 @@
 export type ShortcutAction =
   | "toggle_recording"
   | "hold_to_record"
+  | "command_mode"
   | "dictate_and_send"
   | "cancel_recording"
   | "copy_last_transcription"

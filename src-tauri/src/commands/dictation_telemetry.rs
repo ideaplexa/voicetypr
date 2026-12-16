@@ -36,6 +36,7 @@ fn recording_route(remote_online: bool, engine: &str, model: String) -> Dictatio
 /// Owns exactly one completed event from a real stop through every early exit,
 /// including an aborted transcription task. It never stores transcript text.
 pub(crate) struct DictationCompletionGuard {
+    pub(crate) command_result: Option<bool>,
     pub(crate) facts: crate::product_analytics::DictationFacts,
     stop_requested: Instant,
     text_ready_at: Option<Instant>,
@@ -108,6 +109,7 @@ impl DictationCompletionGuard {
             app_category,
         );
         guard.generation = generation;
+        guard.command_result = crate::recording::queue::is_command(generation).then_some(false);
         guard._trace_lease = trace_lease;
         guard
     }
@@ -146,6 +148,7 @@ impl DictationCompletionGuard {
             landing_permitted_at: None,
             native_posted_at: None,
             generation: 0,
+            command_result: None,
             delivered: None,
             awaiting_recovery: false,
             _trace_lease: None,
@@ -450,6 +453,16 @@ fn millis_between(start: Instant, end: Instant) -> u64 {
 impl Drop for DictationCompletionGuard {
     fn drop(&mut self) {
         if !crate::observability::claim_completion(self.generation) {
+            return;
+        }
+        if let Some(success) = self.command_result {
+            if let Some(epoch) = crate::observability::take_epoch(self.generation) {
+                crate::product_analytics::capture_at_epoch(
+                    crate::product_analytics::ProductEvent::CommandModeCompleted { success },
+                    self.generation,
+                    Some(epoch),
+                );
+            }
             return;
         }
         if self.text_ready_at.is_none() {

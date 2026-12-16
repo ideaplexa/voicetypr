@@ -72,6 +72,7 @@ impl RecordingShortcut {
             ShortcutAction::HoldToRecord
                 | ShortcutAction::ToggleRecording
                 | ShortcutAction::DictateAndSend
+                | ShortcutAction::CommandMode
         ) {
             return None;
         }

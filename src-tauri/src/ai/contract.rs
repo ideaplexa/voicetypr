@@ -19,8 +19,16 @@ pub struct AiModel {
     pub recommended: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    #[default]
+    Polish,
+    Command,
+}
+#[derive(Clone)]
 pub struct AiPolishRequest {
+    pub kind: RequestKind,
+    pub max_output_tokens: Option<u32>,
     pub provider_id: String,
     pub model_id: String,
     pub reasoning_level: Option<String>,
@@ -85,7 +93,19 @@ impl From<AiProviderError> for AiPolishError {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+impl std::fmt::Debug for AiPolishRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiPolishRequest")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for AiPolishResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AiPolishResult { redacted }")
+    }
+}
+#[derive(Clone, Serialize)]
 pub struct AiPolishResult {
     pub output_text: String,
     pub provider_id: String,

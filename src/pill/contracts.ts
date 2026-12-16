@@ -1,5 +1,7 @@
 import type { PillIndicatorPosition } from '@/types';
 export interface DictationContext {
+  kind: 'dictation' | 'command';
+  commandTarget?: 'selection' | 'generate';
   generation: number;
   app: { name: string; icon_key: string | null };
   polish: { will_run: boolean; style: string | null; key_ok: boolean; keep_words: boolean };
@@ -46,7 +48,7 @@ export interface IslandActions {
   feedback?: (kind: string) => void;
 }
 export const emptyContext = (): DictationContext => ({
-  generation: 0, app: { name: '', icon_key: null },
+  kind: 'dictation', generation: 0, app: { name: '', icon_key: null },
   polish: { will_run: false, style: null, key_ok: true, keep_words: true },
   mic: { name: 'Microphone', tooltip: 'Microphone', ok: true },
   engine: { short_name: 'Voice engine', kind: 'local' },

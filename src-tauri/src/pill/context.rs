@@ -16,6 +16,9 @@ struct ChangeKey {
 }
 #[derive(Clone, Serialize)]
 pub struct DictationContext {
+    kind: &'static str,
+    #[serde(rename = "commandTarget", skip_serializing_if = "Option::is_none")]
+    command_target: Option<&'static str>,
     generation: u64,
     app: App,
     polish: Polish,
@@ -131,6 +134,8 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
         .to_owned();
     Some(Snapshot {
         payload: DictationContext {
+            kind: "dictation",
+            command_target: None,
             generation: 0,
             app: App { name, icon_key },
             polish: Polish {
@@ -241,9 +246,15 @@ impl Snapshot {
             self.payload.changed_since_last = last.as_ref() != Some(&key);
             *last = Some(key);
             self.payload.generation = generation;
+            if let Some(target) = crate::command_mode::target(generation) {
+                self.payload.kind = "command";
+                self.payload.command_target = Some(target);
+                self.payload.polish.will_run = false;
+                self.payload.polish.style = None;
+            }
             crate::recording::queue::set_icon(generation, self.payload.app.icon_key.clone());
-            self.payload.show_start_card =
-                show_start_card(&self.details, self.payload.changed_since_last);
+            self.payload.show_start_card = self.payload.kind == "command"
+                || show_start_card(&self.details, self.payload.changed_since_last);
             for (key, value) in [
                 ("mode", serde_json::json!(self.payload.mode)),
                 (
@@ -442,6 +453,8 @@ mod tests {
     #[test]
     fn event_serialization_is_content_free() {
         let context = DictationContext {
+            kind: "dictation",
+            command_target: None,
             generation: 42,
             app: App {
                 name: "Editor".into(),

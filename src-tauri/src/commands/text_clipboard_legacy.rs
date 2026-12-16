@@ -12,7 +12,12 @@ pub(super) fn sequence() -> u32 {
 ///
 /// `transcript` is what we last placed on the clipboard; `original` is the
 /// user's clipboard content to restore once the transcript is no longer needed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl std::fmt::Debug for PendingClipboardRestore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingClipboardRestore { redacted }")
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct PendingClipboardRestore {
     /// Monotonic id of the insertion that scheduled this restore; the restore
     /// only acts on its own generation, so a newer insertion cancels it.
@@ -193,7 +198,6 @@ fn replace(
 pub(super) fn insert_retry(
     text: &str,
     keep: bool,
-    restore_empty: bool,
     current: &dyn Fn() -> Result<(), String>,
     receipt: &RetryPaste,
     dispatch: impl FnOnce(
@@ -232,19 +236,18 @@ pub(super) fn insert_retry(
             && retry_sequence() == Some(owned)
     };
     let result = dispatch(&owns, &|| retry_sequence() == Some(owned));
-    if receipt.may_have_posted() {
-        // With no prior text there is no deferred text restore to schedule.
-        // A swap still owes the user their empty clipboard after the paste.
-        if original.is_none() && !keep && restore_empty {
-            thread::sleep(CLIPBOARD_RESTORE_DELAY);
-            if owns() {
-                let mut board = clipboard.borrow_mut();
-                let clear = board.clear_with();
-                if retry_sequence() == Some(owned) {
-                    let _ = clear.default();
-                }
+    if receipt.may_have_posted() && original.is_none() && !keep {
+        // An empty clipboard has no text to put in the deferred restore slot.
+        // Keep ownership serialized through the same grace period, then clear only our write.
+        thread::sleep(CLIPBOARD_RESTORE_DELAY);
+        if owns() {
+            let mut board = clipboard.borrow_mut();
+            let clear = board.clear_with();
+            if retry_sequence() == Some(owned) {
+                let _ = clear.default();
             }
         }
+    } else if receipt.may_have_posted() {
         if let Some(original) = original.filter(|_| !keep) {
             let generation = CLIPBOARD_GENERATION
                 .fetch_add(1, Ordering::SeqCst)

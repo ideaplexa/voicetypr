@@ -276,5 +276,7 @@ fn read_back(element: &Element, tries: u32) -> bool {
     false
 }
 
+#[path = "../../command_mode/selection/windows.rs"]
+pub(crate) mod command;
 #[path = "../swap_back/windows.rs"]
 mod swap;

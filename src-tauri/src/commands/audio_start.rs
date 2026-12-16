@@ -74,11 +74,13 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
         };
-        let live = store
-            .as_ref()
-            .and_then(|s| s.get("transcription_mode"))
-            .and_then(|v| v.as_str().map(|s| s == "live_preview"))
-            .unwrap_or(false);
+        let command = crate::recording::queue::is_command(generation);
+        let live = !command
+            && store
+                .as_ref()
+                .and_then(|s| s.get("transcription_mode"))
+                .and_then(|v| v.as_str().map(|s| s == "live_preview"))
+                .unwrap_or(false);
         state
             .recording_live_preview
             .store(live, AtomicOrdering::SeqCst);
@@ -93,8 +95,8 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             MEDIA_CONTROLLER.resume_if_we_paused();
         }
         PreviewSettings {
-            tap: live || enabled("streaming_tap_enabled"),
-            engine: live || enabled("streaming_engine_enabled"),
+            tap: live || !command && enabled("streaming_tap_enabled"),
+            engine: live || !command && enabled("streaming_engine_enabled"),
             live,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             eager_final: enabled(crate::whisper::eager_final::STORE_FLAG),
@@ -286,6 +288,7 @@ fn stop_owned<R: Runtime>(
     generation: u64,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
+    crate::recording::queue::with_record(generation, crate::command_mode::discard);
     crate::context_capture::discard(generation);
     state.capture_interrupts.interrupt(generation);
     let recorder_state = app.state::<RecorderState>();

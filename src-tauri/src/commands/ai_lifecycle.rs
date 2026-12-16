@@ -62,12 +62,17 @@ pub(crate) fn cancel_take(generation: u64) {
     let lifecycle =
         crate::recording::queue::with_record(generation, |record| record.polish.take()).flatten();
     drop(lifecycle);
+    if crate::recording::queue::is_command(generation) {
+        crate::recording::queue::with_record(generation, crate::command_mode::discard);
+        return;
+    }
     invalidate_hot_spare();
 }
 
 pub(crate) fn invalidate() {
     let generation = LATEST.load(Ordering::SeqCst);
     crate::context_capture::cancel(generation);
+    crate::recording::queue::with_record(generation, crate::command_mode::discard);
     // Serialize against remembering a request and queuing replacement warmup.
     invalidate_hot_spare();
     with_lifecycle(generation, |recording| {
@@ -134,6 +139,8 @@ pub(crate) fn remember_request(request: &AiPolishRequest) {
                 recording.last_request = Some((
                     epoch,
                     AiPolishRequest {
+                        kind: Default::default(),
+                        max_output_tokens: None,
                         provider_id: request.provider_id.clone(),
                         model_id: request.model_id.clone(),
                         reasoning_level: request.reasoning_level.clone(),
@@ -334,6 +341,8 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
         return;
     };
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: runtime.provider,
         model_id: runtime.model,
         reasoning_level: runtime.reasoning_level,
@@ -357,6 +366,8 @@ mod tests {
 
     fn request() -> AiPolishRequest {
         AiPolishRequest {
+            kind: Default::default(),
+            max_output_tokens: None,
             provider_id: PROVIDER_CLAUDE_CODE.to_string(),
             model_id: "sonnet".to_string(),
             reasoning_level: None,

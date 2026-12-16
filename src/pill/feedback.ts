@@ -146,6 +146,17 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'polish_skipped': return card(e.kind,reasons[e.reason]);
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
     case 'send_skipped': return card(e.kind,sendSkipped[e.reason],e.reason === 'terminal' ? 'Turn on Enter for it in Polish' : '');
+    case 'command_mode': return card(e.kind, {
+      busy: 'Finish the current recording first',
+      provider: 'Set up your own AI provider in Polish',
+      secure_or_unsupported: 'Use a supported, non-private text field',
+      unknown: 'Place the cursor in an editable text field',
+      too_long: 'Select at most 12,000 characters',
+      timeout: 'Couldn’t read the selection · try again',
+      selection_changed: 'Selection changed · nothing pasted',
+      focus_changed: 'Focus changed · nothing pasted',
+      failed: 'Command failed · try again',
+    }[e.reason], '', 5000, 'neutral', []);
     case 'agent_note_offer': return card(e.kind,'Tell AI apps this was dictated?','Adds one line you choose, only if you turn it on',10000,'neutral',[action('Show me','open_agent_note')]);
     case 'parakeet_preparing': return {...card(`${e.kind}:${e.generation}`,'Loading the speech model','Up to half a minute. Your recording is safe.',null),liveGeneration:e.generation};
   }

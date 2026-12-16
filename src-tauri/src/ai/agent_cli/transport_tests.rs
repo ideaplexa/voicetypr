@@ -329,6 +329,8 @@ print('ok')
 #[cfg(unix)]
 fn typed_user_data() -> String {
     AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: PROVIDER_OMP.to_owned(),
         model_id: String::new(),
         reasoning_level: None,

@@ -4,7 +4,7 @@ pub(crate) mod cli;
 mod destination;
 mod hint;
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 mod session;
 
 pub(crate) use session::{

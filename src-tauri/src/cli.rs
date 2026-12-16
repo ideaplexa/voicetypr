@@ -63,6 +63,8 @@ enum CliCommand {
     Vad(crate::audio::vad_cli::VadArgs),
     /// Inspect nearby text without insertion; output is metadata-only by default.
     Context(crate::context_capture::cli::ContextArgs),
+    /// Execute a writing instruction read from stdin (plain text or JSON) with your configured AI provider.
+    Command(crate::command_mode::Args),
     /// Polish stdin or --text using the desktop Polish pipeline.
     Polish(crate::ai::polish_cli::PolishArgs),
     #[command(hide = true, name = "polish-eval")]
@@ -115,6 +117,7 @@ impl CliCommand {
             CliCommand::Hotkey(a) => a.wants_json(),
             CliCommand::Vad(a) => a.wants_json(),
             CliCommand::Context(a) => a.wants_json(),
+            CliCommand::Command(a) => a.json,
             CliCommand::Polish(a) => a.json,
             CliCommand::PolishEval(_) => false,
             CliCommand::Dictate(a) => a.json,
@@ -393,6 +396,7 @@ pub fn maybe_run_from_env_with_context(
                 | "stop-probe"
                 | "remove-cli-path"
                 | "restore-cli-path"
+                | "command"
                 | "polish"
                 | "polish-eval"
                 | "vad"
@@ -427,7 +431,7 @@ pub fn maybe_run_from_env_with_context(
             // why parsing failed; otherwise use clap's human-readable usage output.
             if matches!(
                 first_arg,
-                "polish" | "polish-eval" | "vad" | "clipboard" | "context"
+                "command" | "polish" | "polish-eval" | "vad" | "clipboard" | "context"
             ) {
                 eprintln!(
                     "{}",
@@ -522,7 +526,10 @@ pub fn maybe_run_from_env_with_context(
     // The stop probe transcribes only its pinned public clips (see stop_probe).
     let measurement = matches!(
         command,
-        CliCommand::Polish(_) | CliCommand::PolishEval(_) | CliCommand::StopProbe(_)
+        CliCommand::Command(_)
+            | CliCommand::Polish(_)
+            | CliCommand::PolishEval(_)
+            | CliCommand::StopProbe(_)
     );
     let wants_json = command.wants_json();
     if let CliCommand::Transcribe(args) = &command {
@@ -564,6 +571,7 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::Context(_) => {
                     unreachable!("context runs before desktop initialization")
                 }
+                CliCommand::Command(args) => crate::command_mode::cli(&app_handle, args).await?,
                 CliCommand::Polish(args) => crate::ai::polish_cli::run(&app_handle, args).await?,
                 CliCommand::PolishEval(args) => {
                     crate::ai::polish_eval::run_live(&app_handle, args).await?

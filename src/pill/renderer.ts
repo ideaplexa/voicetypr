@@ -295,10 +295,10 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (machine.committed || machine.tentative || layers.entries.words.alpha === 0) words.update(machine.committed, machine.tentative, reduced);
     dom.canvas.dataset.state = state; dom.canvas.hidden = !!pick || state === 'peek' || machine.pending;
     if (pick) dom.badge.hidden = true;
-    const label = finishing && machine.processing ? 'Finishing…' : state === 'polishing' ? `Polishing${machine.context.polish.style ? ` · ${styleName(machine.context)}` : ''}` : machine.waitingFor === 'file_transcription' ? 'Waiting for a file transcription' : machine.waitingFor === 'model' ? 'Waiting for the model' : 'Transcribing';
+    const label = machine.context.kind === 'command' ? 'Running command…' : finishing && machine.processing ? 'Finishing…' : state === 'polishing' ? `Polishing${machine.context.polish.style ? ` · ${styleName(machine.context)}` : ''}` : machine.waitingFor === 'file_transcription' ? 'Waiting for a file transcription' : machine.waitingFor === 'model' ? 'Waiting for the model' : 'Transcribing';
     if (machine.processing) layers.swapText(dom.get('.work-label'), label);
     else if (!machine.processing) text('.work-label', label);
-    dom.get<HTMLButtonElement>('.skip').hidden = state !== 'polishing' || !deps.actions.skip;
+    dom.get<HTMLButtonElement>('.skip').hidden = machine.context.kind === 'command' || state !== 'polishing' || !deps.actions.skip;
     text('.done-count', `· ${machine.words} ${machine.words === 1 ? 'word' : 'words'}`);
     text('.notice-title', state === 'error' ? machine.error : state === 'no_permission' ? 'Allow Accessibility to paste automatically' : copiedTitle(deps.mac));
     dom.get('.notice-title').title = dom.get('.notice-title').textContent ?? '';
@@ -375,7 +375,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     const c = machine.context, style = c.polish.style ? `✦ ${styleName(c)}` : '· not polished';
     layers.swapText(dom.get('.style-name'), c.polish.style ? styleName(c) : '· not polished'); text('.mic-name', contextMicName(c));
     dom.get<HTMLElement>('.style-icon').hidden = dom.get<HTMLElement>('.style-chevron').hidden = !c.polish.style;
-    dom.get<HTMLElement>('.mic-dot').classList.toggle('bad', !c.mic.ok); text('.engine-chip', c.engine.short_name);
+    dom.get<HTMLElement>('.mic-dot').classList.toggle('bad', !c.mic.ok); text('.engine-chip', c.kind === 'command' ? (c.commandTarget === 'selection' ? 'Command · Edit selection' : 'Command · Generate') : c.engine.short_name);
+    dom.get<HTMLElement>('.style-chip').hidden = c.kind === 'command';
     dom.get<HTMLElement>('.mic-chip').title = c.mic.tooltip;
     dom.get<HTMLElement>('.style-chip').classList.toggle('raw', !c.polish.style);
     if (pick) return; // Defer chip ink until its panel returns, then cross-fade it.

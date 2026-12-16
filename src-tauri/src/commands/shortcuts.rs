@@ -23,6 +23,7 @@ pub enum ShortcutAction {
     HoldToRecord,
     /// Toggle recording; the take ends with Enter after its paste.
     DictateAndSend,
+    CommandMode,
     CancelRecording,
     CopyLastTranscription,
     PasteLastTranscription,
@@ -37,6 +38,7 @@ impl ShortcutAction {
         match action {
             "toggle_recording" => Self::ToggleRecording,
             "hold_to_record" => Self::HoldToRecord,
+            "command_mode" => Self::CommandMode,
             "dictate_and_send" => Self::DictateAndSend,
             "cancel_recording" => Self::CancelRecording,
             "copy_last_transcription" => Self::CopyLastTranscription,
@@ -52,6 +54,7 @@ impl ShortcutAction {
         match self {
             Self::ToggleRecording => "toggle_recording",
             Self::HoldToRecord => "hold_to_record",
+            Self::CommandMode => "command_mode",
             Self::DictateAndSend => "dictate_and_send",
             Self::CancelRecording => "cancel_recording",
             Self::CopyLastTranscription => "copy_last_transcription",
@@ -801,6 +804,11 @@ fn prepare_shortcut_settings(
             ..binding
         };
 
+        if sanitized.action == ShortcutAction::CommandMode
+            && crate::trigger::mapping::to_trigger(&sanitized).is_none()
+        {
+            return Err("Command Mode requires a pressed key combination".into());
+        }
         if sanitized.enabled {
             prepare_enabled_shortcut(
                 &sanitized,
@@ -1232,6 +1240,14 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
             allows_single_key: true,
         },
         ShortcutActionDefinition {
+            action: ShortcutAction::CommandMode,
+            label: "Command Mode",
+            description: "Edit selected text or generate new text with your own AI provider.",
+            section: "Recording",
+            recommended_trigger: ShortcutTrigger::Pressed,
+            allows_single_key: false,
+        },
+        ShortcutActionDefinition {
             action: ShortcutAction::DictateAndSend,
             label: "Dictate and send",
             description: "Start or stop a dictation that presses Enter after pasting.",
@@ -1634,4 +1650,29 @@ mod primary_replacement_tests {
         ));
         assert_eq!(dispatched, &settings.bindings[row]);
     }
+}
+
+#[test]
+fn command_mode_is_an_unbound_pressed_combo() {
+    assert!(ShortcutSettings::default().bindings.is_empty());
+    assert!(shortcut_action_definitions()
+        .iter()
+        .any(|d| d.action == ShortcutAction::CommandMode && !d.allows_single_key));
+    let mut b:ShortcutBinding=serde_json::from_value(serde_json::json!({"action":"command_mode","shortcut":"Control+Alt+S","id":"command","trigger":"pressed","enabled":true,"allow_risky_combo":false})).unwrap();
+    assert_eq!(serde_json::to_value(&b).unwrap()["action"], "command_mode");
+    let valid = |b: &ShortcutBinding| {
+        validate_shortcut_settings(
+            ShortcutSettings {
+                bindings: vec![b.clone()],
+            },
+            &Default::default(),
+        )
+        .is_ok()
+    };
+    assert!(valid(&b));
+    b.trigger = ShortcutTrigger::Hold;
+    assert!(!valid(&b));
+    b.trigger = ShortcutTrigger::Pressed;
+    b.trigger_kind = TriggerKind::IsolatedTap;
+    assert!(!valid(&b));
 }

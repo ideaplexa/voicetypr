@@ -23,6 +23,8 @@ async fn execute(input: &str, output: &str, translation: bool) -> Result<String,
     executor
         .polish(
             AiPolishRequest {
+                kind: Default::default(),
+                max_output_tokens: None,
                 provider_id: "custom".into(),
                 model_id: "qwen-local".into(),
                 reasoning_level: None,

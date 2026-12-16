@@ -78,6 +78,7 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
                 ShortcutAction::ToggleRecording
                     | ShortcutAction::HoldToRecord
                     | ShortcutAction::DictateAndSend
+                    | ShortcutAction::CommandMode
             )
         })
         .map(|b| b.engine_id.clone())

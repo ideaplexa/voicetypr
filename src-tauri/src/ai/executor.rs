@@ -80,7 +80,7 @@ impl AiExecutor {
         request: AiPolishRequest,
         cancellation_token: CancellationToken,
     ) -> Result<AiPolishResult, AiPolishError> {
-        self.polish_with_timings(
+        self.execute_with_timings(
             request,
             cancellation_token,
             &mut super::polish::PolishTimings::default(),
@@ -88,7 +88,7 @@ impl AiExecutor {
         .await
     }
 
-    pub(crate) async fn polish_with_timings(
+    pub(crate) async fn execute_with_timings(
         &self,
         request: AiPolishRequest,
         cancellation_token: CancellationToken,
@@ -125,6 +125,16 @@ impl AiExecutor {
             match result {
                 Ok(output_text) => {
                     let validate_start = WallInstant::now();
+                    if request.kind == super::contract::RequestKind::Command {
+                        let validated = super::command::validate_command_output(&output_text)?;
+                        return Ok(AiPolishResult {
+                            output_text: validated,
+                            provider_id: request.provider_id,
+                            model_id: request.model_id,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            fast_mode_fallback,
+                        });
+                    }
                     let (cleaned, truncated) =
                         sanitize_ai_output(&output_text, request.input_text.len());
                     let validation = if truncated {
@@ -602,6 +612,8 @@ mod tests {
             Some("en"),
         );
         let mut request = AiPolishRequest {
+            kind: Default::default(),
+            max_output_tokens: None,
             provider_id: String::new(),
             model_id: String::new(),
             reasoning_level: None,
