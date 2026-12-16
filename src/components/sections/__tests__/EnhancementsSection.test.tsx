@@ -663,7 +663,7 @@ describe("EnhancementsSection", () => {
     ]);
     const behavior = screen.getByRole("heading", { name: "Polish behavior" }).closest("section")!;
     expect(within(behavior).getAllByRole("switch")).toEqual(
-      ["Keep my words", "Use nearby text", "Note for AI apps"].map((name) => within(behavior).getByRole("switch", { name })),
+      ["Keep my words", "Learn tone per app", "Use nearby text", "Note for AI apps"].map((name) => within(behavior).getByRole("switch", { name })),
     );
     expect(within(behavior).getByText("Final text language")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Choose provider and model" })).toHaveLength(1);

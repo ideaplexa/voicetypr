@@ -88,7 +88,7 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
     <section className="space-y-3 rounded-lg border p-4" aria-label="Learned tone">
       <div className="flex items-center justify-between gap-3">
         <label htmlFor="learned-tone" className="text-sm font-medium">Learn tone per app</label>
-        <Switch id="learned-tone" checked={enabled} onCheckedChange={onEnabledChange} />
+        <Switch id="learned-tone" aria-label="Learn tone per app" checked={enabled} onCheckedChange={onEnabledChange} />
       </div>
       <p className="text-sm text-muted-foreground">
         Confirm a recent dictation or share how you edited it. Profiles stay on this device. After three samples, Polish with your own provider can include a short style instruction.
