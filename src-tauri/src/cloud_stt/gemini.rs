@@ -7,7 +7,7 @@ use reqwest::{header::HeaderValue, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
-pub(crate) const DEFAULT_MODEL: &str = "gemini-3.5-transcribe";
+pub(crate) const DEFAULT_MODEL: &str = "gemini-transcribe-1";
 pub(crate) const MAX_VOCABULARY_PHRASES: usize = 1_000;
 const MAX_PHRASE_CHARS: usize = 100;
 const BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -180,14 +180,15 @@ pub(crate) async fn transcribe(
     let audio = read_audio(path).await?;
     let vocabulary = sanitize_vocabulary(config.vocabulary);
     let instruction = instruction(config, &vocabulary);
-    let native_config =
-        matches!(config.model, DEFAULT_MODEL | "gemini-transcribe-1").then_some(GenerationConfig {
+    let native_config = matches!(config.model, DEFAULT_MODEL | "gemini-3.5-transcribe").then_some(
+        GenerationConfig {
             audio_transcription_config: AudioTranscriptionConfig {
                 mode: if config.cleanup { "SMART" } else { "VERBATIM" },
                 language_codes: config.language.map(|language| [language]),
                 custom_vocabulary: &vocabulary,
             },
-        });
+        },
+    );
     let body = serde_json::to_vec(&Request {
         contents: [Content {
             parts: [
