@@ -53,17 +53,18 @@ fn restore_snapshot(board: &NSPasteboard, original: &Snapshot, mut owned: isize)
 }
 
 struct PasteboardFile {
-    original: Option<Snapshot>,
+    original: Snapshot,
     owned: isize,
 }
 
 impl ClipboardRestore for PasteboardFile {
     fn restore(self: Box<Self>) -> bool {
-        let Some(original) = self.original else {
-            return false;
-        };
         objc2::rc::autoreleasepool(|_| {
-            restore_snapshot(&NSPasteboard::generalPasteboard(), &original, self.owned)
+            restore_snapshot(
+                &NSPasteboard::generalPasteboard(),
+                &self.original,
+                self.owned,
+            )
         })
     }
 }
@@ -92,7 +93,11 @@ pub(super) fn place_file(
     objc2::rc::autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
         let before = board.changeCount();
-        let original = snapshot(&board);
+        // Never overwrite clipboard contents that cannot be reliably snapshotted
+        // and restored afterwards.
+        let original = snapshot(&board).ok_or_else(|| {
+            "Clipboard could not be safely snapshotted before delivery".to_string()
+        })?;
         current()?;
         if board.changeCount() != before {
             return Err("Clipboard changed before delivery; try again".to_string());
@@ -119,9 +124,7 @@ pub(super) fn place_file(
                 dyn NSPasteboardWriting,
             >::from_ref(&*item)]))
         {
-            if let Some(original) = &original {
-                restore_snapshot(&board, original, owned);
-            }
+            restore_snapshot(&board, &original, owned);
             return Err("Clipboard file copy failed or ownership changed".to_string());
         }
         Ok(Box::new(PasteboardFile { original, owned }) as Box<dyn ClipboardRestore>)
@@ -141,12 +144,20 @@ fn wait_for_command(mut child: std::process::Child) -> Result<std::process::Exit
                 let _ = child.wait();
                 return Err("Audio encoder timed out".to_string());
             }
-            Err(_) => return Err("Audio encoder status unavailable".to_string()),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Audio encoder status unavailable".to_string());
+            }
         }
     }
 }
 
 fn encode_aac(afconvert: &Path, input: &Path, output: &Path) -> Result<(), String> {
+    // Lease the target path for the duration of afconvert so a concurrent
+    // sweep/reset cannot race the in-progress output, and remove any partial
+    // artifact on every failure or timeout exit.
+    let _output_lease = crate::recording::kept::protect_path(output);
     let child = Command::new(afconvert)
         .arg("-f")
         .arg("m4af")
@@ -159,7 +170,13 @@ fn encode_aac(afconvert: &Path, input: &Path, output: &Path) -> Result<(), Strin
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| "Audio encoder unavailable".to_string())?;
-    let status = wait_for_command(child)?;
+    let status = match wait_for_command(child) {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = std::fs::remove_file(output);
+            return Err(error);
+        }
+    };
     if status.success() && output.is_file() {
         private_file(output);
         Ok(())

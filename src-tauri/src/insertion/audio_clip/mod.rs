@@ -46,8 +46,10 @@ impl EncodedClip {
     }
 
     /// Paste is reference-based: once the file representation reached the
-    /// clipboard, keep the backing file for the privacy sweep's short TTL.
-    pub(crate) fn keep_for_clipboard(mut self) {
+    /// clipboard, mark the backing file to survive drop for the privacy
+    /// sweep's short TTL while keeping the active lease alive until the
+    /// worker finishes.
+    pub(crate) fn mark_referenced(&mut self) {
         self.persist = true;
     }
 }
@@ -111,9 +113,6 @@ pub(crate) fn encode(input: &Path, app_data: &Path) -> Result<EncodedClip, Strin
 
 pub(crate) struct AudioClipInsertion {
     pub insertion: Insertion,
-    /// True once the file representation reached the clipboard. The caller
-    /// keeps the backing file for the TTL even when the paste key did not go.
-    pub file_referenced: bool,
 }
 
 fn post_paste_shortcut(
@@ -215,9 +214,13 @@ fn place_file(
 
 /// Paste a take's audio file. Every non-held outcome is presented as the
 /// audio-clip paste receipt; no path or audio ever enters feedback or logs.
+///
+/// Ownership of `clip` moves into the blocking worker so aborting this async
+/// task on cancellation can never unlink the file while the worker is placing
+/// it on the clipboard or posting paste.
 pub(crate) async fn paste_dictation_clip(
     app: tauri::AppHandle,
-    path: PathBuf,
+    mut clip: EncodedClip,
     generation: u64,
     send_request: SendRequest,
 ) -> AudioClipInsertion {
@@ -230,7 +233,6 @@ pub(crate) async fn paste_dictation_clip(
                     result: Err(error),
                     may_have_posted: false,
                 },
-                file_referenced: false,
             };
         }
     };
@@ -247,7 +249,6 @@ pub(crate) async fn paste_dictation_clip(
                     result: Err(PasteError::Busy),
                     may_have_posted: false,
                 },
-                file_referenced: false,
             };
         }
     };
@@ -289,15 +290,20 @@ pub(crate) async fn paste_dictation_clip(
 
         if let Err(error) = current() {
             return match held_at_key.take() {
-                Some(reason) => Ok((Err(reason), false)),
+                Some(reason) => Ok(Err(reason)),
                 None => Err(error),
             };
         }
-        let clipboard = match place_file(&path, &current) {
-            Ok(clipboard) => clipboard,
+        let clipboard = match place_file(clip.path(), &current) {
+            Ok(clipboard) => {
+                // Retain the backing file the moment the clipboard references
+                // it, while keeping `clip`'s active lease alive until exit.
+                clip.mark_referenced();
+                clipboard
+            }
             Err(error) => {
                 return match held_at_key.take() {
-                    Some(reason) => Ok((Err(reason), false)),
+                    Some(reason) => Ok(Err(reason)),
                     None => Err(error),
                 };
             }
@@ -331,13 +337,13 @@ pub(crate) async fn paste_dictation_clip(
             clipboard.restore();
         }
         match held_at_key.take() {
-            Some(reason) => Ok((Err(reason), true)),
-            None => Ok((Ok(outcome), true)),
+            Some(reason) => Ok(Err(reason)),
+            None => Ok(Ok(outcome)),
         }
     })
     .await;
 
-    let (outcome, file_referenced) = match result {
+    let outcome = match result {
         Ok(Ok(values)) => values,
         Ok(Err(error)) => {
             let state = app.state::<crate::AppState>();
@@ -357,7 +363,6 @@ pub(crate) async fn paste_dictation_clip(
                     result: Err(error),
                     may_have_posted: guard.posted.load(std::sync::atomic::Ordering::Acquire),
                 },
-                file_referenced: false,
             };
         }
         Err(_) => {
@@ -367,7 +372,6 @@ pub(crate) async fn paste_dictation_clip(
                     result: Err(PasteError::Failed),
                     may_have_posted: guard.posted.load(std::sync::atomic::Ordering::Acquire),
                 },
-                file_referenced: false,
             };
         }
     };
@@ -380,7 +384,6 @@ pub(crate) async fn paste_dictation_clip(
                     result: Ok(crate::commands::text::Inserted::Held(reason)),
                     may_have_posted: false,
                 },
-                file_referenced,
             };
         }
     };
@@ -398,7 +401,6 @@ pub(crate) async fn paste_dictation_clip(
             }),
             may_have_posted: guard.posted.load(std::sync::atomic::Ordering::Acquire),
         },
-        file_referenced,
     }
 }
 

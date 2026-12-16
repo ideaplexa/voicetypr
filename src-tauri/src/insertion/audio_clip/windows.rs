@@ -78,6 +78,12 @@ pub(super) fn place_file(
         return Err("Clipboard ownership unavailable".to_string());
     }
     let snapshot = snapshot(&clipboard);
+    if matches!(snapshot, Snapshot::Unsupported) {
+        return Err(
+            "Clipboard contains rich contents that cannot be safely restored; delivery skipped"
+                .to_string(),
+        );
+    }
     current()?;
     if sequence() != before {
         return Err("Clipboard changed before delivery; try again".to_string());

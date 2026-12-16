@@ -1,6 +1,8 @@
 //! Routing and stop lifecycle for per-app direct voice delivery.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use tauri::{AppHandle, Manager};
 
@@ -12,37 +14,123 @@ use crate::recording::delivery::Delivery;
 use crate::recording::storage::CaptureFiles;
 use crate::recording::take::TakeId;
 use crate::state::app_state::update_recording_state_for;
-use crate::writing::{AppDeliveryMode, WritingSettings};
+use crate::writing::{AppDeliveryMode, ContextHint, WritingSettings};
 use crate::{AppState, RecordingState};
 
-/// Whether this take's pinned start-time rows route it to a file instead of STT.
+/// Generation-pinned delivery decision computed once before any stream factory
+/// or recognizer starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeliveryDecision {
+    /// Normal dictation: transcribe and deliver text.
+    Text,
+    /// Direct voice delivery: skip all speech recognition and paste the clip.
+    AudioClip,
+    /// At least one AudioClip rule is enabled, but the foreground app could not
+    /// be identified when the take started. Fail closed without transcribing or
+    /// uploading audio to any recognizer.
+    AudioClipUnknown,
+}
+
+impl DeliveryDecision {
+    /// Whether all streaming taps, realtime cloud streams (Soniox/Deepgram),
+    /// LAN streams, and eager finalizers must stay off for this take.
+    pub(crate) fn suppresses_recognition(self) -> bool {
+        !matches!(self, Self::Text)
+    }
+}
+
+const MAX_PINNED_DECISIONS: usize = 64;
+static PINNED_DECISIONS: LazyLock<Mutex<BTreeMap<u64, DeliveryDecision>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn decide_from(settings: &WritingSettings, hint: Option<&ContextHint>) -> DeliveryDecision {
+    let has_audio_clip_rule = settings
+        .app_formatting_rules
+        .iter()
+        .any(|rule| rule.enabled && rule.delivery_mode == AppDeliveryMode::AudioClip);
+    if !has_audio_clip_rule {
+        return DeliveryDecision::Text;
+    }
+    let Some(hint) = hint else {
+        return DeliveryDecision::AudioClipUnknown;
+    };
+    if crate::writing::matching_app_formatting_rule(settings, Some(hint))
+        .is_some_and(|rule| rule.delivery_mode == AppDeliveryMode::AudioClip)
+    {
+        DeliveryDecision::AudioClip
+    } else {
+        DeliveryDecision::Text
+    }
+}
+
+/// Pin the take's authoritative delivery decision at start time, before any
+/// streaming tap, realtime cloud socket (Soniox/Deepgram), or eager recognizer
+/// is constructed.
+pub(crate) fn pin_decision<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    generation: u64,
+) -> DeliveryDecision {
+    let decision = if crate::recording::headless::is(generation)
+        || crate::recording::queue::is_command(generation)
+    {
+        DeliveryDecision::Text
+    } else {
+        let settings = crate::writing::load_writing_settings(app).unwrap_or_default();
+        let has_audio_clip_rule = settings
+            .app_formatting_rules
+            .iter()
+            .any(|rule| rule.enabled && rule.delivery_mode == AppDeliveryMode::AudioClip);
+        if !has_audio_clip_rule {
+            DeliveryDecision::Text
+        } else {
+            let hint = crate::writing::capture_active_app_context();
+            decide_from(&settings, hint.as_ref())
+        }
+    };
+    if let Ok(mut map) = PINNED_DECISIONS.lock() {
+        map.insert(generation, decision);
+        while map.len() > MAX_PINNED_DECISIONS {
+            let Some(&oldest) = map.keys().next() else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+    }
+    decision
+}
+
+fn pinned_decision(generation: u64) -> Option<DeliveryDecision> {
+    PINNED_DECISIONS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&generation).copied())
+}
+
+fn take_pinned_decision(generation: u64) -> Option<DeliveryDecision> {
+    PINNED_DECISIONS
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&generation))
+}
+
+/// Whether this take's pinned start-time decision routes it away from STT
+/// (either to direct audio-clip delivery or fail-closed abort when an
+/// AudioClip rule is active but the foreground app could not be identified).
 pub(crate) fn uses_audio_clip(generation: u64) -> bool {
     if crate::recording::headless::is(generation) || crate::recording::queue::is_command(generation)
     {
         return false;
+    }
+    if let Some(decision) = pinned_decision(generation) {
+        return decision.suppresses_recognition();
     }
     let rules = crate::insertion::send::pinned_rules(generation).unwrap_or_default();
     let settings = WritingSettings {
         app_formatting_rules: rules,
         ..WritingSettings::default()
     };
-    // Audio delivery never guesses from whatever is focused at stop time. Like
-    // Enter, it only follows the destination pinned when the take started.
     let app = crate::writing::take_app(TakeId::new(generation), || None);
-    crate::writing::matching_app_formatting_rule(&settings, app.as_ref())
-        .is_some_and(|rule| rule.delivery_mode == AppDeliveryMode::AudioClip)
-}
-
-/// Best-effort start-time routing from whatever is focused at the press. The
-/// delivery decision at stop uses the take's pinned hint instead; this exists
-/// so a voice-clip take never starts a live-preview recognizer tap. Preview is
-/// best-effort by design, so a rare divergence from the pinned routing only
-/// costs one take its live preview, never its transcription.
-pub(crate) fn focused_app_uses_audio_clip<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
-    let settings = crate::writing::load_writing_settings(app).unwrap_or_default();
-    let hint = crate::writing::capture_active_app_context();
-    crate::writing::matching_app_formatting_rule(&settings, hint.as_ref())
-        .is_some_and(|rule| rule.delivery_mode == AppDeliveryMode::AudioClip)
+    decide_from(&settings, app.as_ref()).suppresses_recognition()
 }
 
 fn finish_idle(app: &AppHandle, generation: u64) {
@@ -100,6 +188,13 @@ pub(crate) async fn finish_stop(
     if delivery_aborted(app_state.is_take_cancelled(generation), generation) {
         finalize_in_flight_audio(generation, &audio_path);
         finish_idle(&app, generation);
+        return;
+    }
+
+    let decision = take_pinned_decision(generation);
+    if decision == Some(DeliveryDecision::AudioClipUnknown) {
+        finalize_in_flight_audio(generation, &audio_path);
+        fail_before_delivery(&app, generation, &mut telemetry);
         return;
     }
 
@@ -172,14 +267,11 @@ pub(crate) async fn finish_stop(
     let result = crate::recording::delivery::deliver_audio_clip(
         &app,
         generation,
-        clip.path().to_path_buf(),
+        clip,
         send_request,
         &mut telemetry,
     )
     .await;
-    if result.file_referenced {
-        clip.keep_for_clipboard();
-    }
     telemetry.facts.delivery_outcome = result.delivery.analytics_outcome();
     match result.delivery {
         Delivery::Pasted { .. } | Delivery::Copied { .. } => {
@@ -256,5 +348,51 @@ mod tests {
                     .is_none_or(|rule| rule.delivery_mode == AppDeliveryMode::Text)
             );
         }
+    }
+
+    #[test]
+    fn missing_app_hint_fails_closed_when_an_audio_clip_rule_is_enabled() {
+        let with_clip = WritingSettings {
+            app_formatting_rules: vec![rule("slack", AppDeliveryMode::AudioClip)],
+            ..WritingSettings::default()
+        };
+        let decision = super::decide_from(&with_clip, None);
+        assert_eq!(decision, super::DeliveryDecision::AudioClipUnknown);
+        assert!(decision.suppresses_recognition());
+
+        let with_non_matching_app = ContextHint {
+            app_name: Some("Notes".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::decide_from(&with_clip, Some(&with_non_matching_app)),
+            super::DeliveryDecision::Text
+        );
+
+        let text_only = WritingSettings {
+            app_formatting_rules: vec![rule("slack", AppDeliveryMode::Text)],
+            ..WritingSettings::default()
+        };
+        assert_eq!(
+            super::decide_from(&text_only, None),
+            super::DeliveryDecision::Text
+        );
+    }
+
+    #[test]
+    fn audio_start_gates_soniox_realtime_and_factories_on_audio_clip() {
+        let source = include_str!("../commands/audio_start.rs");
+        assert!(
+            source.contains("let realtime = !setup.preview.audio_clip"),
+            "Soniox realtime override must be gated off for audio-clip takes"
+        );
+        assert!(
+            source.contains("let factory = if setup.preview.audio_clip"),
+            "All streaming factories must be suppressed for audio-clip takes"
+        );
+        assert!(
+            source.contains("let eager = (!setup.preview.audio_clip"),
+            "Eager finalizer must be suppressed for audio-clip takes"
+        );
     }
 }
