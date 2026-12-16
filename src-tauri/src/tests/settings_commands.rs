@@ -196,6 +196,7 @@ mod tests {
             update_channel: "stable".to_string(),
             first_week: Default::default(),
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
         };
 
         // Test serialization
@@ -304,6 +305,7 @@ mod tests {
             update_channel: "beta".to_string(),
             first_week: Default::default(),
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
         };
 
         let cloned = settings.clone();
@@ -1170,6 +1172,7 @@ mod tests {
             update_channel: "beta".to_string(),
             first_week: Default::default(),
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
         };
 
         let json = serde_json::to_string(&original).unwrap();

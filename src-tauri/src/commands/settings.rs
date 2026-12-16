@@ -311,6 +311,9 @@ pub struct Settings {
     /// program running as the user could otherwise open the microphone.
     #[serde(default)]
     pub allow_cli_dictation: bool,
+    /// Lets local agents retranscribe a saved recording. Desktop opt-in only.
+    #[serde(default)]
+    pub allow_agent_audio_access: bool,
     // Automatically paste transcription text into the active window
     pub auto_paste_transcription: bool,
     // Network sharing settings
@@ -386,6 +389,7 @@ impl Default for Settings {
             pill_indicator_offset: DEFAULT_INDICATOR_OFFSET,
             pause_media_during_recording: false, // Default to off; user opts in
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
             auto_paste_transcription: true, // Default to auto-pasting transcription
             sharing_port: Some(47842),      // Default network sharing port
             sharing_password: None,         // No password by default
@@ -634,6 +638,11 @@ pub fn normalize_spoken_languages(spoken: Vec<String>, speech_language: &str) ->
         }
     }
     normalized
+}
+
+pub(crate) fn read_settings_snapshot(app: &AppHandle) -> Result<Settings, String> {
+    let store = app.store("settings").map_err(|error| error.to_string())?;
+    Ok(settings_store::snapshot(app, &store))
 }
 
 #[tauri::command]

@@ -11,6 +11,7 @@ type WritingSettingsState = {
   settings: WritingSettings;
   loaded: boolean;
   load: (signal?: AbortSignal) => Promise<boolean>;
+  reload: () => Promise<boolean>;
   update: (patch: Partial<WritingSettings>) => void;
   /** Resolves once every save queued so far has finished or rolled back. */
   flush: () => Promise<void>;
@@ -66,6 +67,12 @@ export const useWritingSettings = create<WritingSettingsState>((set, get) => {
         });
       }
       return inFlightLoad.then((loaded) => loaded && !signal?.aborted);
+    },
+    reload: async () => {
+      await saveQueue;
+      await inFlightLoad;
+      set({ loaded: false });
+      return get().load();
     },
     update: (patch) => {
       const { settings, loaded } = get();

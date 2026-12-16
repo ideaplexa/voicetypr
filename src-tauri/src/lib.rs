@@ -13,6 +13,7 @@ use tauri_plugin_store::StoreExt;
 // Import our logging utilities
 use crate::utils::logger::*;
 
+mod agent_loop;
 mod ai;
 mod audio;
 pub mod cli;
@@ -608,7 +609,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if dictate_cli::app::handle_second_instance(app, &argv) {
+            if dictate_cli::app::handle_second_instance(app, &argv)
+                || agent_loop::vocabulary::handle_second_instance(app, &argv)
+            {
                 return;
             }
             // When a second instance is launched, bring the existing window to focus
