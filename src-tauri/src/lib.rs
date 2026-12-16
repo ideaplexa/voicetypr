@@ -24,6 +24,7 @@ mod hands_free;
 mod insertion;
 mod license;
 pub mod local_polish;
+mod mcp;
 mod media;
 mod menu;
 mod observability;
