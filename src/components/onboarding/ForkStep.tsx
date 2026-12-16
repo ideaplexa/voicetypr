@@ -21,15 +21,15 @@ function Choice({ icon: Icon, title, line, onClick }: { icon: LucideIcon; title:
 }
 
 /** 10 That’s the essentials: go deeper now, or finish. */
-export function ForkStep({ onDeeper, onDoneForNow }: { onDeeper: () => void; onDoneForNow: () => void }) {
+export function ForkStep({ polishOn, onDeeper, onDoneForNow }: { polishOn: boolean; onDeeper: () => void; onDoneForNow: () => void }) {
   return (
     <section className="flex w-[760px] flex-col items-center gap-[34px]">
       <FrameHeading title="That’s the essentials" line="Go deeper now, or open this part any time later from Help & feedback." />
       <div className="flex items-stretch gap-4 self-stretch">
         <Choice
           icon={Compass}
-          title="Set your style and see what else it does"
-          line="Pick what you mostly dictate, then a short tour of seven things Voicetypr can do."
+          title={polishOn ? "Set your style and see what else it does" : "See what else it does"}
+          line={polishOn ? "Pick what you mostly dictate, then take a short tour." : "Take a short tour of seven things Voicetypr can do."}
           onClick={onDeeper}
         />
         <Choice icon={CircleCheck} title="Done for now" line="Finish setting up. Everything else waits in Help & feedback." onClick={onDoneForNow} />

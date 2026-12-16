@@ -56,7 +56,7 @@ function launch(baseReady = false) {
       case "stop_onboarding_try": return stop(payload);
       case "cancel_onboarding_try": return cancel(payload);
       case "get_telemetry_status": return { enabled: false, consent_required: false };
-      case "polish_status": return { builtin: "unreachable" };
+      case "get_ai_settings": return { enabled: false, polishReady: false };
       case "get_active_remote_server":
       case "set_active_remote_server":
       case "stop_microphone_test":

@@ -16,7 +16,7 @@ export function PromiseStep({ busy, onBegin }: { busy: boolean; onBegin: () => v
         <h1 className="text-center text-[54px] leading-[1.04] font-semibold tracking-[-2.2px] whitespace-pre-line">
           {"Say it messy.\nIt lands clean."}
         </h1>
-        <p className="text-center text-base text-muted-foreground">Set it up in a few minutes, then hear it work on your own words.</p>
+        <p className="text-center text-base text-muted-foreground">Try dictation in a few minutes. Connect your own AI provider for optional cleanup.</p>
       </div>
       <Tag tone="plain">Example of Polish</Tag>
       <ProofPair raw={EXAMPLE.raw} dropped={EXAMPLE.dropped} clean={EXAMPLE.clean} rawLabel="You say" cleanLabel="It lands" size="sm" arrow />

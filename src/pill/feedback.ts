@@ -175,7 +175,7 @@ export const noticeCopy = {
   swap_busy:'Another insertion is in progress',
   swap_uncertain_write:'Check the field before pasting',
 
-  finishing:'Finishing…', polish_on:'Polish on', polish_off:'· not polished', polish_setup:'Set up an AI model to use Polish',
+  finishing:'Finishing…', polish_on:'Polish on', polish_off:'· not polished', polish_setup:'Connect a provider for Polish',
   shortcuts_retired:'Formatting-mode shortcuts were retired', long_silence:'Still listening…',
   silence_stopped:'Stopped after 5 min of silence · using the audio we got', silence_discarded:'Stopped after 5 min of silence · no audio captured',
   recording_failed:'Recording failed', copy_failed:"Couldn't copy · copy it from History", paste_failed:"Couldn't paste · copy it from History",

@@ -25,7 +25,7 @@ export function BuyStep({
   const ownWords = result !== null && !result.polished;
   const outcomes: [LucideIcon, string][] = [
     [AppWindow, "Works in every app you type in"],
-    [Sparkles, ownWords ? "Turn on Polish: messy speech lands clean" : "Messy speech lands clean, no AI key"],
+    [Sparkles, "Optional AI cleanup with your own provider"],
     source === "cloud" ? [Cloud, "Your chosen cloud engine, your own key"]
       : source === "remote" ? [Network, "Runs on your other computer’s engine"]
       : [Lock, `Private: runs on your ${machine}, works offline`],
