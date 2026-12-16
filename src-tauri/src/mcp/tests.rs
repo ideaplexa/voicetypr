@@ -524,11 +524,44 @@ fn dictate_consent_gate_defaults_to_off_without_touching_microphone() {
         .build(context)
         .unwrap();
     assert!(!cli_dictation_allowed(app.handle()));
+    use tauri::Manager;
     use tauri_plugin_store::StoreExt;
-    app.store("settings")
-        .unwrap()
-        .set("allow_cli_dictation", json!(true));
+    let store = app.store("settings").unwrap();
+    store.set("allow_cli_dictation", json!(true));
+    store.save().unwrap();
     assert!(cli_dictation_allowed(app.handle()));
+
+    // Simulate desktop app revoking consent on disk while MCP stays alive.
+    let settings_path = app.path().app_data_dir().unwrap().join("settings");
+    std::fs::write(&settings_path, r#"{"allow_cli_dictation":false}"#).unwrap();
+    assert!(
+        !cli_dictation_allowed(app.handle()),
+        "revoking allow_cli_dictation on disk must immediately deny MCP dictation"
+    );
+}
+
+#[test]
+fn orphaned_mcp_recordings_are_swept_on_reset() {
+    let data = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let recordings = crate::recording::file_jobs::cli_directory(data.path()).unwrap();
+    let orphan = recordings.join("mcp-recording-20261216000000000_deadbeef.wav");
+    std::fs::write(&orphan, b"RIFF").unwrap();
+    assert!(orphan.exists());
+
+    let removed = crate::recording::file_jobs::sweep(
+        data.path(),
+        temp.path(),
+        &std::collections::HashSet::new(),
+        std::time::SystemTime::now(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(removed, 1);
+    assert!(
+        !orphan.exists(),
+        "orphaned mcp-recording-*.wav must be deleted by file_jobs cleanup"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

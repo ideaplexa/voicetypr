@@ -166,6 +166,7 @@ pub fn sweep(
                 temp_name(&path) || crate::audio::decode::is_temp_path(&path)
             } else {
                 cli_name(&path, "cli-recording-")
+                    || cli_name(&path, "mcp-recording-")
                     || cli_name(&path, "cli-remote-normalized-")
                     || (dir == data.join("cli-recordings")
                         && crate::audio::decode::is_temp_path(&path))

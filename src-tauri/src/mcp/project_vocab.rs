@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -132,13 +131,14 @@ struct ParsedCargo {
     members: Vec<String>,
 }
 
+const MAX_WORKSPACE_SCAN: usize = 512;
+
 fn read_manifest(root: &Path, rel: &Path, kind: ManifestKind) -> Option<(String, String)> {
-    let path = confined_manifest_path(root, rel, kind.file_name())?;
     let (cap, truncate) = match kind {
         ManifestKind::Readme => (README_CAP_BYTES, true),
         _ => (MANIFEST_CAP_BYTES, false),
     };
-    let bytes = read_capped(&path, cap, truncate)?;
+    let bytes = read_confined_manifest(root, rel, kind.file_name(), cap, truncate)?;
     let text = match kind {
         ManifestKind::Readme => String::from_utf8_lossy(&bytes).into_owned(),
         _ => String::from_utf8(bytes).ok()?,
@@ -146,15 +146,47 @@ fn read_manifest(root: &Path, rel: &Path, kind: ManifestKind) -> Option<(String,
     Some((rel.to_string_lossy().replace('\\', "/"), text))
 }
 
-fn read_capped(path: &Path, cap: u64, truncate: bool) -> Option<Vec<u8>> {
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() {
+fn read_confined_manifest(
+    root: &Path,
+    rel: &Path,
+    expected_file_name: &str,
+    cap: u64,
+    truncate: bool,
+) -> Option<Vec<u8>> {
+    let canonical = confined_manifest_path(root, rel, expected_file_name)?;
+    let checked = std::fs::symlink_metadata(&canonical).ok()?;
+    if !checked.is_file() {
         return None;
     }
-    if !truncate && metadata.len() > cap {
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(&canonical).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() {
         return None;
     }
-    let file = File::open(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != checked.dev() || opened.ino() != checked.ino() {
+            return None;
+        }
+    }
+    // Re-check canonical confinement after open to narrow concurrent path swaps.
+    let after = root.join(rel).canonicalize().ok()?;
+    if after != canonical || !after.starts_with(root) {
+        return None;
+    }
+    if !truncate && opened.len() > cap {
+        return None;
+    }
+
     let mut bytes = Vec::new();
     file.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -212,6 +244,7 @@ fn workspace_manifest_candidates(
         };
         let Ok(mut entries) = std::fs::read_dir(parent_path).map(|entries| {
             entries
+                .take(MAX_WORKSPACE_SCAN)
                 .filter_map(Result::ok)
                 .map(|entry| entry.path())
                 .collect::<Vec<_>>()

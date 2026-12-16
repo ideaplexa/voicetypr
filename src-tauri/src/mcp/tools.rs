@@ -446,7 +446,25 @@ impl super::protocol::ToolExecutor for ProductionExecutor {
     }
 }
 
+fn reload_settings_store<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Ok(store) = app.store("settings") else {
+        return false;
+    };
+    let on_disk = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("settings"))
+        .is_some_and(|path| path.exists());
+    if on_disk {
+        store.reload_ignore_defaults().is_ok()
+    } else {
+        true
+    }
+}
+
 async fn status_tool(app: &AppHandle) -> Result<Value, String> {
+    let _ = reload_settings_store(app);
     let settings = get_settings(app.clone()).await?;
     let availability = crate::recognition::recognition_availability_snapshot(app).await;
     let engine = settings.current_model_engine.as_str();
@@ -531,10 +549,33 @@ pub(crate) fn validate_audio_file_path(path: &str) -> Result<PathBuf, String> {
     let canonical = path
         .canonicalize()
         .map_err(|_| "Audio file does not exist or cannot be read".to_string())?;
-    let metadata = std::fs::metadata(&canonical)
+    let checked = std::fs::symlink_metadata(&canonical)
+        .map_err(|_| "Audio file metadata cannot be read".to_string())?;
+    if !checked.is_file() {
+        return Err("Audio path must be a regular file".to_string());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(&canonical)
+        .map_err(|_| "Audio file does not exist or cannot be read".to_string())?;
+    let metadata = file
+        .metadata()
         .map_err(|_| "Audio file metadata cannot be read".to_string())?;
     if !metadata.is_file() {
         return Err("Audio path must be a regular file".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.dev() != checked.dev() || metadata.ino() != checked.ino() {
+            return Err("Audio file changed during validation".to_string());
+        }
     }
     if metadata.len() == 0 {
         return Err("Audio file is empty".to_string());
@@ -588,7 +629,18 @@ async fn writing_context(
     project_root: Option<&str>,
 ) -> Result<Option<McpWritingContext>, String> {
     if !apply_writing && packs.is_empty() && project_root.is_none() {
-        return Ok(None);
+        return Ok(Some(McpWritingContext {
+            cli_options: CliTranscriptionOptions {
+                writing_settings: None,
+                apply_writing: false,
+                force_ai_off: true,
+                engine_vocabulary: false,
+            },
+            overrides: crate::writing::WritingPipelineOverrides {
+                settings: None,
+                force_ai_off: true,
+            },
+        }));
     }
     let mut settings =
         crate::writing::load_writing_settings(app).map_err(|error| error.to_string())?;
@@ -639,6 +691,7 @@ async fn ensure_audio_license(app: &AppHandle) -> Result<(), String> {
 
 async fn transcribe_file_tool(app: &AppHandle, args: &TranscribeFileArgs) -> Result<Value, String> {
     let path = validate_audio_file_path(&args.path)?;
+    let _ = reload_settings_store(app);
     let settings = get_settings(app.clone()).await?;
     let availability = crate::recognition::recognition_availability_snapshot(app).await;
     let (model, engine) = crate::cli::resolve_cli_model_selection(None, None, &settings)
@@ -737,6 +790,9 @@ async fn transcribe_validated_file(
 }
 
 pub(crate) fn cli_dictation_allowed<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if !reload_settings_store(app) {
+        return false;
+    }
     app.store("settings")
         .ok()
         .and_then(|store| store.get("allow_cli_dictation"))
