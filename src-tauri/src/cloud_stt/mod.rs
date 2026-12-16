@@ -21,6 +21,7 @@ pub(crate) mod ws_session;
 // in commands::audio (plan 043).
 pub(crate) mod deepgram_rt;
 pub(crate) mod deepgram_ws;
+pub(crate) mod muse;
 pub(crate) mod soniox_rt;
 pub(crate) mod soniox_ws;
 pub(crate) use soniox::{cleanup_stored, storage_counts, SonioxCleanupResult, SonioxStorageCounts};

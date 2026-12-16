@@ -73,6 +73,8 @@ enum CliCommand {
     Models(OutputArgs),
     /// Transcribe an audio file locally, or via a remote Voicetypr server with --server.
     Transcribe(TranscribeArgs),
+    /// Evaluate Meta Muse using a local WAV and the MUSE_API_KEY environment variable.
+    TranscribeMuse(TranscribeMuseArgs),
     /// Record from the microphone until silence, then transcribe the result.
     /// On transcription failure, prints a retry WAV path on stderr. Retry files
     /// expire after 24 hours (cleaned at CLI/desktop startup) or on app reset.
@@ -112,6 +114,7 @@ impl CliCommand {
             CliCommand::Status(a) => a.json,
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
+            CliCommand::TranscribeMuse(a) => a.json,
             CliCommand::Record(a) => a.json,
             CliCommand::StreamBench(_) | CliCommand::StopBench(_) | CliCommand::ReturnProbe(_) => {
                 true
@@ -126,6 +129,68 @@ struct OutputArgs {
     /// Emit JSON instead of human-readable text.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+struct TranscribeMuseArgs {
+    /// A 16 kHz mono 16-bit PCM WAV.
+    file: PathBuf,
+    /// Emit the transcript, timings and formatting flags as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Optional language code such as bn, hi, or en. Defaults to auto.
+    #[arg(long)]
+    language: Option<String>,
+    /// UTF-8 vocabulary with one keyword or phrase per line.
+    #[arg(long)]
+    vocab_file: Option<PathBuf>,
+    /// WebSocket override. Use only a trusted wss URL or a loopback mock.
+    #[arg(long)]
+    endpoint: Option<String>,
+}
+
+impl std::fmt::Debug for TranscribeMuseArgs {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TranscribeMuseArgs")
+            .finish_non_exhaustive()
+    }
+}
+
+async fn run_transcribe_muse(
+    args: &TranscribeMuseArgs,
+) -> Result<(), crate::cloud_stt::muse::MuseError> {
+    use crate::cloud_stt::muse::{self, MuseConfig, MuseError};
+
+    let api_key = env::var("MUSE_API_KEY").map_err(|_| MuseError::Auth)?;
+    let started = std::time::Instant::now();
+    let output = muse::transcribe(
+        &args.file,
+        MuseConfig {
+            api_key: &api_key,
+            endpoint: args.endpoint.as_deref(),
+            language: args.language.as_deref(),
+            vocabulary_file: args.vocab_file.as_deref(),
+        },
+    )
+    .await?;
+    if args.json {
+        println!(
+            "{}",
+            json!({
+                "text": output.text,
+                "model": muse::MODEL,
+                "engine": "muse",
+                "audio_duration_ms": output.audio_duration_ms,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "formatted": output.formatted,
+                "needs_polish": output.needs_polish,
+            })
+        );
+    } else {
+        println!("{}", output.text);
+    }
+    Ok(())
 }
 
 #[derive(Args, Debug, Clone)]
@@ -354,6 +419,7 @@ pub fn maybe_run_from_env_with_context(
                 | "hotkey"
                 | "models"
                 | "transcribe"
+                | "transcribe-muse"
                 | "record"
                 | "stream-bench"
                 | "stop-bench"
@@ -394,7 +460,7 @@ pub fn maybe_run_from_env_with_context(
             // why parsing failed; otherwise use clap's human-readable usage output.
             if matches!(
                 first_arg,
-                "polish" | "polish-eval" | "vad" | "clipboard" | "context"
+                "polish" | "polish-eval" | "vad" | "clipboard" | "context" | "transcribe-muse"
             ) {
                 eprintln!(
                     "{}",
@@ -477,6 +543,23 @@ pub fn maybe_run_from_env_with_context(
         }
         return Ok(true);
     }
+    if let CliCommand::TranscribeMuse(args) = &command {
+        // Tungstenite can trace raw upgrade requests and audio frames. This
+        // standalone invocation exits before desktop setup and needs no logging.
+        log::set_max_level(log::LevelFilter::Off);
+        if let Err(error) = tauri::async_runtime::block_on(run_transcribe_muse(args)) {
+            if args.json {
+                eprintln!(
+                    "{}",
+                    json!({"error": error.to_string(), "code": error.code()})
+                );
+            } else {
+                emit_cli_error(&error, false);
+            }
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     if let CliCommand::PolishEval(args) = &command {
         if args.fixture.is_some() {
             if let Err(error) = crate::ai::polish_eval::run_fixture(args) {
@@ -530,6 +613,9 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::Status(args) => run_status(&app_handle, args).await?,
                 CliCommand::Models(args) => run_models(&app_handle, args).await?,
                 CliCommand::Transcribe(args) => run_transcribe(&app_handle, args).await?,
+                CliCommand::TranscribeMuse(_) => {
+                    unreachable!("Muse runs before desktop initialization")
+                }
                 CliCommand::Record(args) => run_record(&app_handle, args).await?,
                 CliCommand::StreamBench(args) => run_stream_bench(&app_handle, args).await?,
                 CliCommand::StopBench(args) => stop_bench::run(&app_handle, args).await?,
@@ -2146,6 +2232,37 @@ mod tests {
                 matches!(cli.command, Some(CliCommand::Transcribe(args)) if args.audio_ctx == expected)
             );
         }
+    }
+
+    #[test]
+    fn cli_parses_muse_probe_and_redacts_debug_arguments() {
+        let command = Cli::try_parse_from([
+            "voicetypr",
+            "transcribe-muse",
+            "private.wav",
+            "--json",
+            "--language",
+            "bn",
+            "--vocab-file",
+            "private.txt",
+            "--endpoint",
+            "ws://127.0.0.1:12345/private",
+        ])
+        .unwrap()
+        .command
+        .unwrap();
+        assert!(command.wants_json());
+        assert!(!format!("{command:?}").contains("private"));
+        let CliCommand::TranscribeMuse(args) = command else {
+            panic!("expected Muse probe");
+        };
+        assert_eq!(args.file, PathBuf::from("private.wav"));
+        assert_eq!(args.language.as_deref(), Some("bn"));
+        assert_eq!(args.vocab_file, Some(PathBuf::from("private.txt")));
+        assert_eq!(
+            args.endpoint.as_deref(),
+            Some("ws://127.0.0.1:12345/private")
+        );
     }
 
     #[test]
