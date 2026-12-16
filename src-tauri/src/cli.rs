@@ -1,3 +1,4 @@
+mod gemini_probe;
 mod return_probe;
 mod stop_bench;
 mod stop_probe;
@@ -81,6 +82,9 @@ enum CliCommand {
     Models(OutputArgs),
     /// Transcribe an audio file locally, or via a remote Voicetypr server with --server.
     Transcribe(TranscribeArgs),
+    /// Evaluate Gemini file transcription using GEMINI_API_KEY.
+    #[command(hide = true)]
+    TranscribeGemini(gemini_probe::GeminiArgs),
     /// Record from the microphone until silence, then transcribe the result.
     /// On transcription failure, prints a retry WAV path on stderr. Retry files
     /// expire after 24 hours (cleaned at CLI/desktop startup) or on app reset.
@@ -127,6 +131,7 @@ impl CliCommand {
             CliCommand::Status(a) => a.json,
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
+            CliCommand::TranscribeGemini(a) => a.json,
             CliCommand::Record(a) => a.json,
             CliCommand::StreamBench(_)
             | CliCommand::StopBench(_)
@@ -393,6 +398,7 @@ pub fn maybe_run_from_env_with_context(
                 | "hotkey"
                 | "models"
                 | "transcribe"
+                | "transcribe-gemini"
                 | "record"
                 | "stream-bench"
                 | "stop-bench"
@@ -435,7 +441,7 @@ pub fn maybe_run_from_env_with_context(
             // why parsing failed; otherwise use clap's human-readable usage output.
             if matches!(
                 first_arg,
-                "command" | "polish" | "polish-eval" | "vad" | "clipboard" | "context"
+                "command" | "polish" | "polish-eval" | "vad" | "clipboard" | "context" | "transcribe-gemini"
             ) {
                 eprintln!(
                     "{}",
@@ -499,6 +505,13 @@ pub fn maybe_run_from_env_with_context(
     if let CliCommand::ReturnProbe(args) = &command {
         if let Err(error) = return_probe::run(args) {
             eprintln!("{}", format_cli_error(&error, true));
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
+    if let CliCommand::TranscribeGemini(args) = &command {
+        if let Err(error) = tauri::async_runtime::block_on(gemini_probe::run(args)) {
+            emit_cli_error(&*error, args.json);
             std::process::exit(1);
         }
         return Ok(true);
@@ -591,6 +604,9 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::Status(args) => run_status(&app_handle, args).await?,
                 CliCommand::Models(args) => run_models(&app_handle, args).await?,
                 CliCommand::Transcribe(args) => run_transcribe(&app_handle, args).await?,
+                CliCommand::TranscribeGemini(_) => {
+                    unreachable!("Gemini probe runs before desktop initialization")
+                }
                 CliCommand::Record(args) => run_record(&app_handle, args).await?,
                 CliCommand::StreamBench(args) => run_stream_bench(&app_handle, args).await?,
                 CliCommand::StopBench(args) => stop_bench::run(&app_handle, args).await?,
