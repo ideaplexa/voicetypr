@@ -111,6 +111,7 @@ fn protected_lowercase_terms_never_leak_across_languages() {
         let stage = FormatStageSettings {
             paragraphs: false,
             remove_fillers: true,
+            ..FormatStageSettings::default()
         };
         let actual =
             format_for_transcription(&library.text, &transcription, case.language, stage, &terms)

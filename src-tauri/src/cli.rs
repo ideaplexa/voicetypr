@@ -1628,6 +1628,8 @@ mod tests {
             crate::writing::FormatStageSettings {
                 paragraphs: true,
                 remove_fillers: true,
+                editing_commands: settings.editing_commands,
+                spoken_punctuation: settings.spoken_punctuation,
             },
             &crate::writing::protected_terms(
                 settings,
