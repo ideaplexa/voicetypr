@@ -13,7 +13,7 @@ export type TryVia = "shortcut" | "click";
 export interface FirstDictation {
   /** What the engine returned: no library rules or Polish ran on it. */
   heard: string;
-  /** What built-in Polish made of it, or the same text when Polish didn't run. */
+  /** The text returned for the try, with cleanup when applied. */
   typed: string;
   polished: boolean;
   words: number;

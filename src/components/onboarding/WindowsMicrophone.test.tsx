@@ -101,7 +101,7 @@ beforeEach(() => {
       case "get_settings": return native.readSettings();
       case "save_settings":
       case "open_microphone_settings":
-      case "polish_status":
+      case "get_ai_settings":
       case "get_telemetry_status":
       case "get_active_remote_server": return null;
       case "check_accessibility_permission": return true;

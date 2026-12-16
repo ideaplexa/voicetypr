@@ -1,29 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import type { PolishStatus } from "@/types";
+import type { AISettings } from "@/types/ai";
 
-/**
- * `works`: the next dictation will be polished, by the user's own provider or by built-in Polish once
- * Voicetypr's server confirmed it. `waiting`: built-in Polish is on but not confirmed for this device.
- * `turn_on`: the user's own provider is set up but switched off. `needs_provider`: neither is set up.
- */
-export type PolishReadiness = "works" | "waiting" | "turn_on" | "needs_provider";
+export type PolishReadiness = "works" | "turn_on" | "needs_provider";
 
-/**
- * The gate dictation uses: `polish_status`'s `will_run` is what `polish_can_run` returns, read
- * once so Voicetypr's server is asked once. null until it loads.
- */
+/** Read the selected provider's setup and enabled state without checking remote availability. */
 export function usePolishCanRun(): PolishReadiness | null {
   const [readiness, setReadiness] = useState<PolishReadiness | null>(null);
   useEffect(() => {
     let active = true;
-    void invoke<PolishStatus>("polish_status")
-      .then((status): PolishReadiness =>
-        status.will_run ? "works"
-          : status.own_provider_ready ? "turn_on"
-          : status.builtin_enabled ? "waiting"
-          : "needs_provider")
-      .then((next) => { if (active) setReadiness(next); })
+    void invoke<Pick<AISettings, "polishReady" | "enabled"> | null>("get_ai_settings")
+      .then((settings) => {
+        if (!active) return;
+        setReadiness(!settings?.polishReady ? "needs_provider" : settings.enabled ? "works" : "turn_on");
+      })
       .catch(() => { if (active) setReadiness(null); });
     return () => { active = false; };
   }, []);

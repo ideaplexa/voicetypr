@@ -299,8 +299,6 @@ let agentCliProbeHandler:
   | ((args?: Record<string, unknown>) => Promise<typeof agentCliProbeResponse>)
   | undefined;
 let enhancementOptionsResponse = { preset: "PersonalDictation" };
-let builtinAvailability = "ready";
-let builtinChosenForStatus = false;
 
 const baseAppSettings = {
   hotkey: "CommandOrControl+Shift+Space",
@@ -375,8 +373,6 @@ describe("EnhancementsSection", () => {
     aiSettingsHandler = undefined;
     aiSettingsResponse = baseAISettings;
     enhancementOptionsResponse = { preset: "PersonalDictation" };
-    builtinAvailability = "ready";
-    builtinChosenForStatus = false;
     agentCliProbeResponse = {
       state: "missing",
     };
@@ -388,11 +384,6 @@ describe("EnhancementsSection", () => {
         }
         if (cmd === "get_settings") {
           return Promise.resolve(baseAppSettings);
-        }
-        if (cmd === "polish_status") {
-          const ownReady = builtinAvailability === "own_provider";
-          const ownOn = ownReady && aiSettingsResponse.enabled;
-          return Promise.resolve({ will_run: ownOn || (builtinChosenForStatus && builtinAvailability === "ready"), own_provider_ready: ownReady, own_provider_enabled: ownOn, builtin_enabled: builtinChosenForStatus, builtin: builtinAvailability });
         }
         if (cmd === "save_settings") {
           return Promise.resolve(undefined);
@@ -468,7 +459,6 @@ describe("EnhancementsSection", () => {
 
   describe("Legacy Polish settings", () => {
     const withSettings = (overrides: Record<string, unknown>) => {
-      builtinChosenForStatus = overrides.builtin_polish_enabled === true;
       const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
         | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
         | undefined;
@@ -485,27 +475,15 @@ describe("EnhancementsSection", () => {
       renderWithProviders();
 
       expect(await screen.findByText("Connect and enable an AI provider to translate the final text.")).toBeInTheDocument();
-      expect(screen.queryByText(/Voicetypr['’]s server|Cloudflare Workers AI|built-in Polish/i)).not.toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "Enable AI Polish" })).not.toBeChecked();
+      expect(screen.getByText("Polish is off")).toBeInTheDocument();
       expect(invoke).not.toHaveBeenCalledWith(
         "save_settings",
         expect.objectContaining({ settings: expect.objectContaining({ builtin_polish_enabled: false }) }),
       );
     });
 
-    it.each([
-      ["confirmed by the server", true, "ready", "Polish is on"],
-      ["waiting for the server", true, "unreachable", "Polish isn’t available yet"],
-      ["switched off with no provider", false, "ready", "Polish is off"],
-      ["set aside for an own provider that is switched off", true, "own_provider", "Polish is off"],
-    ] as const)("heads the page with what the next dictation gets when built-in Polish is %s", async (_, chosen, availability, label) => {
-      withSettings({ builtin_polish_enabled: chosen });
-      builtinAvailability = availability;
-      renderWithProviders();
-      const status = await screen.findByText(label);
-      expect(status.closest("header")?.querySelector("[role=switch]")).toBeNull();
-      expect(screen.getByRole("switch", { name: "Enable AI Polish" })).not.toBeChecked();
-      expect(screen.getByText("Connect a cloud API key or a local CLI agent like Claude Code to turn on Polish.")).toBeInTheDocument();
-    });
+
   });
 
   it("renders cloud providers in the provider setup tabs", async () => {
@@ -649,7 +627,7 @@ describe("EnhancementsSection", () => {
     });
     expect(screen.getByText("Results vary by provider and model.")).toBeInTheDocument();
     expect(screen.getByText("You said")).toBeInTheDocument();
-    expect(screen.getByText("You get")).toBeInTheDocument();
+    expect(screen.getByText("Style example")).toBeInTheDocument();
   });
 
   it("puts AI Polish first, with one setup entry, followed by style, behavior and offline tools", async () => {
@@ -667,7 +645,6 @@ describe("EnhancementsSection", () => {
     );
     expect(within(behavior).getByText("Final text language")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Choose provider and model" })).toHaveLength(1);
-    expect(screen.queryByText(/Voicetypr['’]s server|Cloudflare Workers AI/i)).not.toBeInTheDocument();
 
     await userEvent.setup().click(polishSwitch);
     expect(await screen.findByRole("tab", { name: "Cloud API" })).toBeInTheDocument();

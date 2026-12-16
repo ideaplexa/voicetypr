@@ -13,8 +13,6 @@ interface EnhancementSettingsProps {
   finalTextLanguage: string;
   writingSettings: WritingSettings;
   aiFormattingEnabled: boolean;
-  /** Whether the current provider supports translation. Defaults to aiFormattingEnabled. */
-  translationAvailable?: boolean;
   behaviorControls?: ReactNode;
   onPresetChange: (value: EnhancementPreset) => void;
   onFinalTextLanguageChange: (value: string) => void;
@@ -33,7 +31,7 @@ const modes: { value: EnhancementPreset; label: string; example: string }[] = [
 ];
 
 export function EnhancementSettings({
-  preset, finalTextLanguage, writingSettings, aiFormattingEnabled, translationAvailable = aiFormattingEnabled,
+  preset, finalTextLanguage, writingSettings, aiFormattingEnabled,
   behaviorControls, onPresetChange, onFinalTextLanguageChange, onWritingSettingsChange,
   disabled = false, writingSettingsDisabled = disabled,
 }: EnhancementSettingsProps) {
@@ -63,7 +61,7 @@ export function EnhancementSettings({
           </div>
           <ArrowRight className="hidden size-4 self-center text-muted-foreground sm:block" aria-hidden="true" />
           <div className="rounded-[10px] bg-sage-bg p-3.5">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">You get</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Style example</p>
             <p className="mt-1.5 text-[13px] leading-[19px] text-muted-foreground">{selectedExample}</p>
           </div>
         </div>
@@ -82,7 +80,7 @@ export function EnhancementSettings({
               onClick={() => onFinalTextLanguageChange(usingSpecificLanguage ? finalTextLanguage : "en")}>Specific language</Button>
           </div>} />
         {usingSpecificLanguage ? <div className="mb-3"><LanguageSelection value={finalTextLanguage} onValueChange={onFinalTextLanguageChange} className="w-full md:w-64" /></div> : null}
-        {!translationAvailable && finalTextLanguage !== "same_as_transcript" ? <p className="mb-3 text-xs text-muted-foreground">Connect and enable an AI provider to translate the final text.</p> : null}
+        {!aiFormattingEnabled && finalTextLanguage !== "same_as_transcript" ? <p className="mb-3 text-xs text-muted-foreground">Connect and enable an AI provider to translate the final text.</p> : null}
         <SettingRow title="Note for AI apps"
           description="The first dictation into an AI app such as ChatGPT or Claude starts with this line. It comes back after 30 minutes without dictating there."
           control={<Switch aria-label="Note for AI apps" checked={agentNote.enabled} disabled={writingSettingsDisabled}

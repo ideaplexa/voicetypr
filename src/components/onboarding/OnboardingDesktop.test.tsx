@@ -120,8 +120,9 @@ const platformMock = vi.hoisted(() => ({ isMacOS: true, isWindows: false, isLinu
 vi.mock("@/lib/platform", () => platformMock);
 
 const licensed: LicenseStatus = { status: "licensed", license_type: "pro" };
-const BUILTIN_READY = { will_run: true, own_provider_ready: false, own_provider_enabled: false, builtin_enabled: true, builtin: "ready" };
-let polishStatus: Record<string, unknown> = BUILTIN_READY;
+const AI_OFF = { enabled: false, polishReady: false };
+const AI_ON = { enabled: true, polishReady: true };
+let aiSettings = AI_OFF;
 
 const renderOnboarding = (props: Partial<OnboardingDesktopProps> = {}) =>
   render(
@@ -173,14 +174,14 @@ const reachSetup = async (user: User) => {
   await screen.findByRole("heading", { name: /let voicetypr hear you|can voicetypr hear you/i });
 };
 
-// From the shortcut page to the Polish switch.
+// From the shortcut page to Polish.
 const toPolish = async (user: User) => {
   await screen.findByRole("heading", { name: "Your shortcut" });
   await user.click(screen.getByRole("button", { name: /^continue$/i }));
   await screen.findByRole("heading", { name: "Let AI tidy your words" });
 };
 
-// From the shortcut page through the Polish switch, as it stands, to the first try.
+// From the shortcut page through Polish to the first try.
 const skipUse = async (user: User) => {
   await toPolish(user);
   await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -211,8 +212,8 @@ const nativeAnswer = (command: string, args?: unknown): Promise<unknown> => {
       return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
     case "set_active_remote_server":
       return Promise.resolve(true);
-    case "polish_status":
-      return Promise.resolve(polishStatus);
+    case "get_ai_settings":
+      return Promise.resolve(aiSettings);
     case "get_shortcut_settings":
       return Promise.resolve({ bindings: [] });
     case "get_onboarding_try":
@@ -276,10 +277,8 @@ beforeEach(() => {
     current_model_engine: "whisper",
     speech_language: "en",
     onboarding_completed: false,
-    // A fresh install: Rust turns built-in Polish on at startup.
-    builtin_polish_enabled: true,
   });
-  polishStatus = BUILTIN_READY;
+  aiSettings = AI_OFF;
   settingsView.current = settingsState;
   delete (settingsState as Record<string, unknown>).transcription_acceleration;
   delete (settingsState as Record<string, unknown>).recording_mode;
@@ -674,8 +673,8 @@ describe("OnboardingDesktop", () => {
           return Promise.resolve({ failed: null, peer: null, cloud: false, model: "base.en", engine: "whisper" });
         case "set_active_remote_server":
           return Promise.resolve(true);
-        case "polish_status":
-          return Promise.resolve(polishStatus);
+        case "get_ai_settings":
+          return Promise.resolve(aiSettings);
         default:
           return nativeAnswer(command);
       }
@@ -1642,6 +1641,7 @@ describe("OnboardingDesktop", () => {
   it.each(["macos", "windows"] as const)(
     "walks the promise, source, setup, Polish, first try, its result, the fork and done on %s",
     async (platform) => {
+      aiSettings = AI_ON;
       Object.assign(platformMock, {
         isMacOS: platform === "macos",
         isWindows: platform === "windows",
@@ -1671,7 +1671,7 @@ describe("OnboardingDesktop", () => {
       expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /skip for now/i }));
       await screen.findByRole("heading", { name: "That’s the essentials" });
-      await user.click(screen.getByRole("button", { name: /^set your style and see what else it does/i }));
+      await user.click(screen.getByRole("button", { name: /^(?:set your style and )?see what else it does/i }));
       await screen.findByRole("heading", { name: "What will you mostly dictate?" });
       expect(screen.getByRole("progressbar", { name: "Setup progress" })).toHaveAttribute("aria-valuenow", "9");
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -1915,7 +1915,6 @@ describe("OnboardingDesktop", () => {
   });
 
   it("shows the really cleaned text on the result and as Buy's proof when Polish cleaned the try", async () => {
-    polishStatus = { ...BUILTIN_READY, builtin: "first_try" };
     const base = invokeMock.getMockImplementation();
     invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
       command === "get_onboarding_try" ? Promise.resolve({ kind: "tries", left: 10 })
@@ -1948,6 +1947,7 @@ describe("OnboardingDesktop", () => {
     ["Skip for now", { kind: "tries", left: 9 }],
     ["the used-up screen's Continue", { kind: "usedUp" }],
   ])("keeps the user's own words on Buy after a try, then %s and the deeper path", async (_, later) => {
+    aiSettings = AI_ON;
     tryCommands();
     const user = userEvent.setup();
     renderOnboarding({ licenseStatus: { status: "none" } });
@@ -1961,7 +1961,7 @@ describe("OnboardingDesktop", () => {
     await user.click(screen.getByRole("button", { name: /try again/i }));
     await screen.findByRole("heading", { name: later.kind === "usedUp" ? "Your first tries are used up" : "Try it for real" });
     await user.click(screen.getByRole("button", { name: later.kind === "usedUp" ? /^continue$/i : /skip for now/i }));
-    await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+    await user.click(await screen.findByRole("button", { name: /^(?:set your style and )?see what else it does/i }));
     await screen.findByRole("heading", { name: "What will you mostly dictate?" });
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     await user.click(await screen.findByRole("button", { name: /skip for now/i }));
@@ -1990,11 +1990,7 @@ describe("OnboardingDesktop", () => {
   });
 
   it("says Polish didn’t run on the try even when Polish is on", async () => {
-    const base = invokeMock.getMockImplementation();
-    invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
-      command === "get_ai_settings" ? Promise.resolve({ enabled: true })
-        : command === "polish_can_run" ? Promise.resolve(true) : base?.(command, ...rest),
-    );
+    aiSettings = AI_ON;
     tryCommands(undefined, "um so let's move the sync to thursday no friday at three");
     const user = userEvent.setup();
     renderOnboarding();
@@ -2364,9 +2360,7 @@ describe("OnboardingDesktop", () => {
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       await skipUse(user);
       await user.click(await screen.findByRole("button", { name: /skip for now/i }));
-      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
-      await screen.findByRole("heading", { name: "What will you mostly dictate?" });
-      await user.click(screen.getByRole("button", { name: /^continue$/i }));
+      await user.click(await screen.findByRole("button", { name: /^(?:set your style and )?see what else it does/i }));
       await screen.findByRole("heading", { name: "Fix a word once" });
     };
 
@@ -2405,112 +2399,48 @@ describe("OnboardingDesktop", () => {
     });
   });
 
-  describe("the Polish switch", () => {
-    it("shows Polish on by default, says nothing is kept, and turns it off for the next dictation", async () => {
+  describe("optional Polish setup", () => {
+    it("explains provider setup and continues to first dictation without a provider", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
-      const toggle = screen.getByRole("switch", { name: "Clean up what I say" });
-      expect(toggle).toBeChecked();
-      expect(screen.getByRole("status")).toHaveTextContent("Your words go to Voicetypr’s server to be cleaned, then straight back. Nothing is kept.");
-      expect(screen.queryByRole("heading", { name: "What will you mostly dictate?" })).not.toBeInTheDocument();
-      await user.click(toggle);
-      // The same saved setting Settings → Polish writes, which the next dictation reads.
-      expect(updateSettingsMock).toHaveBeenCalledWith({ builtin_polish_enabled: false }, { publishAfterSave: true });
-      expect(await screen.findByRole("status")).toHaveTextContent("No AI cleanup. Your Dictionary and voice commands still apply.");
+      expect(screen.getByText(/API key from OpenAI, Anthropic, Groq or OpenRouter/)).toBeInTheDocument();
+      expect(screen.getByText(/Claude Code or Codex/)).toBeInTheDocument();
+      expect(screen.getByText("Local dictation, Dictionary and spoken punctuation work offline with Polish off.")).toBeInTheDocument();
+      expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+      expect(onCompleteMock).not.toHaveBeenCalled();
     });
 
-    it("keeps Polish off for an existing install that never chose it", async () => {
-      delete (settingsState as Record<string, unknown>).builtin_polish_enabled;
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachPolish(user);
-      expect(screen.getByRole("switch", { name: "Clean up what I say" })).not.toBeChecked();
-      expect(updateSettingsMock).not.toHaveBeenCalledWith({ builtin_polish_enabled: true }, { publishAfterSave: true });
-    });
-
-    it("drops the promise and the switch while Voicetypr's server isn't cleaning up dictation", async () => {
-      polishStatus = { ...BUILTIN_READY, builtin: "unreachable" };
-      const user = userEvent.setup();
-      renderOnboarding({ licenseStatus: { status: "none" } });
-      await reachPolish(user);
-      expect(await screen.findByRole("status")).toHaveTextContent(
-        "Voicetypr’s server isn’t cleaning up dictation right now, so your first try shows your words as heard.",
-      );
-      expect(screen.queryByText(/to be cleaned, then straight back/)).not.toBeInTheDocument();
-      expect(screen.queryByRole("switch", { name: "Clean up what I say" })).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
-    });
-
-    it.each([
-      ["not_entitled", "Not available on this device: built-in Polish needs a trial started with your email, or a license."],
-    ])("shows the saved choice, says why it can't run and lets it be turned off when the server says %s", async (builtin, line) => {
-      polishStatus = { ...BUILTIN_READY, builtin };
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachPolish(user);
-      expect(await screen.findByText(line)).toBeInTheDocument();
-      const toggle = screen.getByRole("switch", { name: "Clean up what I say" });
-      expect(toggle).toBeChecked();
-      expect(toggle).toBeEnabled();
-      await user.click(toggle);
-      expect(updateSettingsMock).toHaveBeenCalledWith({ builtin_polish_enabled: false }, { publishAfterSave: true });
-    });
-
-    it("shows the saved choice while Voicetypr's server is still being asked, never an off it can't change", async () => {
+    it("continues even if checking the provider does not finish", async () => {
       const base = invokeMock.getMockImplementation();
       invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
-        command === "polish_status" ? new Promise(() => undefined) : base?.(command, ...rest),
+        command === "get_ai_settings" ? new Promise(() => undefined) : base?.(command, ...rest),
       );
-      const user = userEvent.setup();
-      renderOnboarding({ licenseStatus: { status: "none" } });
-      await reachPolish(user);
-      const toggle = screen.getByRole("switch", { name: "Clean up what I say" });
-      expect(toggle).toBeChecked();
-      expect(toggle).toBeEnabled();
-    });
-
-    it("offers the switch before any trial, on the First try's own allowance", async () => {
-      polishStatus = { ...BUILTIN_READY, builtin: "first_try" };
-      const user = userEvent.setup();
-      renderOnboarding({ licenseStatus: { status: "none" } });
-      await reachPolish(user);
-      const toggle = screen.getByRole("switch", { name: "Clean up what I say" });
-      expect(toggle).toBeChecked();
-      expect(toggle).toBeEnabled();
-    });
-
-    it("says where Polish can be turned off and keeps the screen for a user's own provider", async () => {
-      polishStatus = { will_run: true, own_provider_ready: true, own_provider_enabled: true, builtin_enabled: false, builtin: "own_provider" };
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
-      expect(screen.getByRole("status")).toHaveTextContent("Polish is on and set up with your own AI provider.");
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+    });
+
+    it("shows when Polish is on with the user's own provider", async () => {
+      aiSettings = AI_ON;
+      const user = userEvent.setup();
+      renderOnboarding();
+      await reachPolish(user);
+      expect(screen.getByRole("status")).toHaveTextContent("Polish is on with your AI provider.");
       expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     });
 
-    it("opens Settings → Polish after setup for a user who wants their own provider", async () => {
+    it("opens Settings → Polish and remembers where to resume setup", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
-      await user.click(screen.getByRole("button", { name: "Use my own AI provider" }));
-      expect(screen.getByRole("button", { name: "Settings → Polish opens after setup" })).toHaveAttribute("aria-pressed", "true");
-      await user.click(screen.getByRole("button", { name: /^continue$/i }));
-      await user.click(await screen.findByRole("button", { name: /skip for now/i }));
-      await user.click(await screen.findByRole("button", { name: /^done for now/i }));
-      await user.click(await screen.findByRole("button", { name: "Start using Voicetypr" }));
+      await user.click(screen.getByRole("button", { name: "Open Settings → Polish" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("polish"));
-    });
-
-    it("says so on the step when the switch couldn't be saved, and offers to skip it", async () => {
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachPolish(user);
-      updateSettingsMock.mockImplementationOnce(() => Promise.reject(new Error("disk")));
-      await user.click(screen.getByRole("switch", { name: "Clean up what I say" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Voicetypr couldn’t save the Polish switch.");
-      await user.click(screen.getByRole("button", { name: "Skip this step" }));
-      expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
+      expect(localStorage.getItem("setup_resume_step")).toBe("polish");
     });
   });
 
@@ -2519,63 +2449,36 @@ describe("OnboardingDesktop", () => {
       await reachPolish(user);
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       await user.click(await screen.findByRole("button", { name: /skip for now/i }));
-      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+      await user.click(await screen.findByRole("button", { name: /^(?:set your style and )?see what else it does/i }));
       await screen.findByRole("heading", { name: "What will you mostly dictate?" });
     };
     const reachTourStart = () => screen.findByRole("heading", { name: "Fix a word once" });
 
     it("comes first on the deeper path only when Polish is on", async () => {
-      Object.assign(settingsState, { builtin_polish_enabled: false });
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       await user.click(await screen.findByRole("button", { name: /skip for now/i }));
-      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+      await user.click(await screen.findByRole("button", { name: /^(?:set your style and )?see what else it does/i }));
       await reachTourStart();
       expect(screen.queryByRole("heading", { name: "What will you mostly dictate?" })).not.toBeInTheDocument();
-    });
-
-    it("skips the style pick on the deeper path while Voicetypr's server isn't cleaning up dictation", async () => {
-      polishStatus = { ...BUILTIN_READY, builtin: "unreachable" };
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachPolish(user);
-      await user.click(screen.getByRole("button", { name: /^continue$/i }));
-      await user.click(await screen.findByRole("button", { name: /skip for now/i }));
-      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
-      await reachTourStart();
-      expect(screen.queryByRole("heading", { name: "What will you mostly dictate?" })).not.toBeInTheDocument();
-    });
-
-    it("applies the pick at once when built-in Polish is on, then starts the tour", async () => {
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachUse(user);
-      await user.click(screen.getByRole("button", { name: "Messages and email" }));
-      expect(screen.getByRole("button", { name: "Messages and email" })).toHaveAttribute("aria-pressed", "true");
-      await user.click(screen.getByRole("button", { name: /^continue$/i }));
-      await reachTourStart();
-      expect(invokeMock).toHaveBeenCalledWith("update_enhancement_options", { options: { preset: "Message" } });
-      // Kept too, so a provider of the user's own starts in the same style.
-      expect(updateSettingsMock).toHaveBeenCalledWith({ starting_polish_style: "Message" });
     });
 
     it("waits to apply the pick when the user's own provider is set up but off", async () => {
-      polishStatus = { will_run: false, own_provider_ready: true, own_provider_enabled: false, builtin_enabled: false, builtin: "own_provider" };
-      Object.assign(settingsState, { builtin_polish_enabled: false });
+      aiSettings = { enabled: false, polishReady: true };
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       await user.click(await screen.findByRole("button", { name: /skip for now/i }));
-      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+      await user.click(await screen.findByRole("button", { name: /^(?:set your style and )?see what else it does/i }));
       // Own provider off: Polish isn't on, so the deeper path starts with the tour.
       await reachTourStart();
     });
 
     it("sets the style right away when the user's own provider is on", async () => {
-      polishStatus = { will_run: true, own_provider_ready: true, own_provider_enabled: true, builtin_enabled: false, builtin: "own_provider" };
+      aiSettings = AI_ON;
       const user = userEvent.setup();
       renderOnboarding();
       await reachUse(user);
@@ -2587,6 +2490,7 @@ describe("OnboardingDesktop", () => {
     });
 
     it("continues without a pick, keeping today's default style", async () => {
+      aiSettings = AI_ON;
       const user = userEvent.setup();
       renderOnboarding();
       await reachUse(user);
@@ -2598,6 +2502,7 @@ describe("OnboardingDesktop", () => {
     });
 
     it("goes back from the tour to the pick, and from the pick to the fork", async () => {
+      aiSettings = AI_ON;
       const user = userEvent.setup();
       renderOnboarding();
       await reachUse(user);
@@ -2727,22 +2632,22 @@ describe("OnboardingDesktop", () => {
       expect(screen.getByText("Voicetypr couldn’t save or check a shortcut. Set one in Settings → Shortcuts.")).toBeInTheDocument();
     });
 
-    it("Skip on Polish keeps the switch as it is", async () => {
+    it("Skip on Polish continues to first dictation", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
-      expect(updateSettingsMock).not.toHaveBeenCalledWith(expect.objectContaining({ builtin_polish_enabled: expect.anything() }), expect.anything());
     });
 
     it("Skip on the style keeps today's style and goes on to the tour", async () => {
+      aiSettings = AI_ON;
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
       await skipForNow(user);
-      await user.click(await screen.findByRole("button", { name: /^set your style and see what else it does/i }));
+      await user.click(await screen.findByRole("button", { name: /^(?:set your style and )?see what else it does/i }));
       await screen.findByRole("heading", { name: "What will you mostly dictate?" });
       await skipForNow(user);
       expect(await screen.findByRole("button", { name: /^next$/i })).toBeInTheDocument();

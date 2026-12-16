@@ -62,10 +62,9 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
     return () => { active = false; };
   }, []);
   useEffect(() => { void loadWriting(); }, [loadWriting]);
-  // The gate dictation uses decides: built-in Polish waiting on the server is neither on nor off.
   const polish = {
-    on: polishReady === null || polishReady === "waiting" ? null : polishReady === "works",
-    label: polishReady === null ? "Checking…" : polishReady === "waiting" ? "Not available yet" : "Off",
+    on: polishReady === null ? null : polishReady === "works",
+    label: polishReady === null ? "Checking…" : "Off",
   };
   if (polish.on && polishStyle) polish.label = polishStyle;
 

@@ -19,7 +19,7 @@ it("saves rapid edits independently through the shared queue while Polish is off
   render(<IndicOutputField speechLanguage="auto" ownPolish={false} disabled={false} />);
   expect(screen.queryByText("Script")).toBeNull();
   click(/Language output/);
-  expect(screen.getByText(/inactive with Polish off/)).toBeTruthy();
+  expect(screen.getByText(/apply when you turn on Polish/)).toBeTruthy();
   click("Dari (।)");
   click("Hindi");
   click("हिन्दी (०१२३)");
@@ -46,7 +46,7 @@ it("tracks the selected language and hides the inactive hint for own Polish", ()
   const view = render(<IndicOutputField speechLanguage="hi_IN" ownPolish disabled={false} />);
   click(/Language output/);
   expect(screen.getByText("Danda (।)")).toBeTruthy();
-  expect(screen.queryByText(/inactive with Polish off/)).toBeNull();
+  expect(screen.queryByText(/apply when you turn on Polish/)).toBeNull();
   view.rerender(<IndicOutputField speechLanguage="ur-PK" ownPolish disabled={false} />);
   expect(screen.getByText("Urdu stop (۔)")).toBeTruthy();
 });

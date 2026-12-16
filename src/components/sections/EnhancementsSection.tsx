@@ -19,10 +19,7 @@ import { useReadinessState } from "@/contexts/ReadinessContext";
 import { LearnedToneSetting } from "@/components/polish/LearnedToneSetting";
 import { KeepWordsSetting } from "@/components/polish/KeepWordsSetting";
 import { PolishContextSetting } from "@/components/polish/PolishContextSetting";
-import { builtinPolishView } from "@/components/polish/BuiltInPolishSetting";
 import { OwnProviderSetting } from "@/components/polish/OwnProviderSetting";
-import { usePolishStatus } from "@/components/polish/usePolishStatus";
-import { useLicense } from "@/contexts/LicenseContext";
 import { SettingsPage } from "@/components/settings/settings-ui";
 import { SectionIntro } from "@/components/discovery/SectionIntro";
 import { IndicOutputField } from "@/components/sections/IndicOutputField";
@@ -30,7 +27,6 @@ import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationFie
 import { VoiceCommandsField } from "@/components/polish/VoiceCommandsField";
 export function EnhancementsSection() {
   const readiness = useReadinessState();
-  const { status: licenseStatus } = useLicense();
   const { settings, updateSettings } = useSettings();
   const [providerSearch, setProviderSearch] = useState("");
   const [providerSetupOpen, setProviderSetupOpen] = useState(false);
@@ -113,14 +109,8 @@ export function EnhancementsSection() {
     (aiSettings.model || isAgentCliProvider(aiSettings.provider)) &&
     (isUsingCustomProvider || providerApiKeys[aiSettings.provider]),
   );
-  const builtinChosen = settings?.builtin_polish_enabled === true;
-  const { status: polishStatus } = usePolishStatus(`${licenseStatus?.status}:${hasSelectedModel}:${aiSettings.enabled}:${builtinChosen}`);
-  const builtinPolishActive = builtinPolishView(polishStatus?.builtin ?? null, builtinChosen).active;
-  // The gate dictation uses, as Home and Capabilities read it.
-  const polishOutcome: PolishOutcome | null = !polishStatus ? null
-    : polishStatus.will_run ? "on"
-    : !polishStatus.own_provider_ready && polishStatus.builtin_enabled ? "waiting"
-    : "off";
+  const polishOn = aiSettings.enabled && hasSelectedModel;
+  const polishOutcome: PolishOutcome | null = settingsLoaded ? (polishOn ? "on" : "off") : null;
   const showAiModelReselectionNotice =
     aiModelNeedsReselection && aiSettings.enabled && !aiSettings.model;
   const effectiveFinalTextLanguage =
@@ -185,8 +175,7 @@ export function EnhancementsSection() {
           preset={enhancementOptions.preset}
           finalTextLanguage={effectiveFinalTextLanguage}
           writingSettings={writingSettings}
-          aiFormattingEnabled={aiSettings.enabled || builtinPolishActive}
-          translationAvailable={aiSettings.enabled && hasSelectedModel}
+          aiFormattingEnabled={polishOn}
           writingSettingsDisabled={!settingsLoaded}
           onPresetChange={(preset) => void persistEnhancementOptions({ preset })}
           onFinalTextLanguageChange={handleFinalTextLanguageChange}
@@ -195,7 +184,7 @@ export function EnhancementsSection() {
             <IndicOutputField
               speechLanguage={settings?.speech_language}
               disabled={!settingsLoaded}
-              ownPolish={Boolean(aiSettings.enabled && polishStatus?.own_provider_ready && polishStatus.will_run)}
+              ownPolish={polishOn}
             />
             <KeepWordsSetting checked={settings?.polish_keep_words ?? false}
               onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })} />

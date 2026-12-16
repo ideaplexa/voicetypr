@@ -110,8 +110,7 @@ export function IndicOutputField({ speechLanguage, ownPolish, disabled }: Props)
             <p className="font-medium">Requires own Polish provider</p>
             {!ownPolish && (
               <p className="mt-1">
-                Script and English terms are inactive with Polish off, Built-in Polish or Local
-                Light. Your choices stay saved.
+                Script and English term choices stay saved and apply when you turn on Polish with your own provider.
               </p>
             )}
           </div>

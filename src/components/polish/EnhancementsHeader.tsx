@@ -4,11 +4,10 @@ import { cn } from "@/lib/utils";
 import { useState } from "react";
 
 /** Whether Polish is ready for the next dictation. */
-export type PolishOutcome = "on" | "waiting" | "off";
+export type PolishOutcome = "on" | "off";
 
 const OUTCOME: Record<PolishOutcome, { label: string; chip: string; dot: string }> = {
   on: { label: "Polish is on", chip: "bg-sage-bg text-sage", dot: "bg-sage" },
-  waiting: { label: "Polish isn’t available yet", chip: "bg-warn-bg text-warn", dot: "bg-warn" },
   off: { label: "Polish is off", chip: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
 };
 
