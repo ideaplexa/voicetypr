@@ -2,7 +2,7 @@ import type { CommandSkippedReason, SendSkippedReason, PolishSkippedReason, Dict
 import type { IslandIcon } from '@/pill/icons';
 import { deliveryError, deliveryFeedback } from '@/lib/kept-delivery';
 import { elapsed } from '@/pill/copy';
-export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number };
+export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'copy_last_pre_polish' | 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number };
 export interface CardAction { label: string; call: CardCommand }
 export interface FeedbackCard { key: string; title: string; sub: string; tone: 'neutral' | 'amber' | 'red'; duration: number | null; expiresAt?: number; liveGeneration?: number; recoveryGeneration?: number; retryFailed?: boolean; micStatus?: { generation: number; resolves: 'new_take' | 'recording' }; glyph?: IslandIcon; closeLabel?: string; actions: CardAction[];
   /** The app tile replaces the glyph (a held take names the app it started in). */
@@ -152,6 +152,18 @@ export function noteCard(e: DictationNote): FeedbackCard {
 }
 export function shortCard(e: RecordingTooShort) { return card('too_short',`Too short — ${e.mode === 'hold' ? 'hold' : 'talk'} a bit longer`,'',2200); }
 export const noticeCopy = {
+  swapped_to_unpolished:'Original restored',
+  swap_nothing_to_undo:'No polished paste to undo',
+  swap_expired:'Too late to undo Polish',
+  swap_typed_since:'You typed after the paste',
+  swap_focus_changed:'The field changed',
+  swap_terminal:'Can’t undo Polish in a terminal',
+  swap_cant_verify:'Can’t verify the pasted text',
+  swap_secure_input:'Secure Input is on',
+  swap_not_watching:'Can’t check for typing',
+  swap_busy:'Another insertion is in progress',
+  swap_uncertain_write:'Check the field before pasting',
+
   finishing:'Finishing…', polish_on:'Polish on', polish_off:'· not polished', polish_setup:'Set up an AI model to use Polish',
   shortcuts_retired:'Formatting-mode shortcuts were retired', long_silence:'Still listening…',
   silence_stopped:'Stopped after 5 min of silence · using the audio we got', silence_discarded:'Stopped after 5 min of silence · no audio captured',
@@ -167,6 +179,12 @@ export const noticeCopy = {
   polish_toggle_failed:"Couldn't switch Polish · use Settings", open_dashboard_failed:"Couldn't open Voicetypr",
 } satisfies Record<IslandNotice['kind'],string>;
 export function noticeCard(e: IslandNotice) {
+  if (e.kind.startsWith('swap_')) {
+    const actions: CardAction[] = e.generation === undefined ? [] : [
+      {label:'Copy without Polish',call:{command:'copy_last_pre_polish',generation:e.generation}},
+    ];
+    return card(`notice:${e.kind}`,noticeCopy[e.kind],'',6500,e.kind === 'swap_uncertain_write' ? 'amber' : 'neutral',actions);
+  }
   if (e.kind === 'paste_uncertain_history' || e.kind === 'paste_uncertain_unsaved') {
     const recovery = e.kind === 'paste_uncertain_history'
       ? 'If the text is missing, copy it from History.'

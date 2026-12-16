@@ -94,6 +94,7 @@ pub(crate) async fn deliver_dictation(
     generation: u64,
     text: &str,
     polished: bool,
+    pre_polish: Option<&str>,
     held: Option<HeldReason>,
     auto_paste: bool,
     history: Option<HistoryLease>,
@@ -128,6 +129,7 @@ pub(crate) async fn deliver_dictation(
                         generation,
                         text,
                         polished,
+                        pre_polish,
                         history,
                         &mut *completion,
                     )
@@ -149,6 +151,7 @@ pub(crate) async fn deliver_dictation(
                     generation,
                     text,
                     polished,
+                    None,
                     history,
                     &mut *completion,
                 )
@@ -185,12 +188,14 @@ fn hold_delivery(
     Delivery::Held
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn paste(
     app: &AppHandle,
     state: &AppState,
     generation: u64,
     text: &str,
     polished: bool,
+    pre_polish: Option<&str>,
     history: Option<HistoryLease>,
     telemetry: &mut DictationCompletionGuard,
 ) -> Delivery {
@@ -199,10 +204,14 @@ async fn paste(
     let text_to_paste =
         crate::insertion::agent_note::text_for(&agent_note, in_note_app, text, Instant::now())
             .unwrap_or_else(|| text.to_owned());
+    let replacement = pre_polish.map(|original| {
+        let prefix = text_to_paste.strip_suffix(text).unwrap_or_default();
+        format!("{prefix}{original}")
+    });
     let Some(insert) = persist_if_current(state, generation, || {
         crate::commands::text::insert_dictation_text(
             app.clone(),
-            text_to_paste,
+            (text_to_paste, replacement),
             generation,
             polished,
             crate::insertion::send::for_take(generation),

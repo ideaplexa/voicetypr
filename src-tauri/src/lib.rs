@@ -1435,6 +1435,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             save_image_to_file,
             copy_text_to_clipboard,
             commands::original::copy_last_original,
+            insertion::swap_back::copy_last_pre_polish,
             commands::dictionary_suggestions::update_transcription_text,
             commands::dictionary_suggestions::list_dictionary_suggestions,
             commands::first_week::set_first_week_progress,
@@ -1605,6 +1606,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // emptied: the local dictation cache (managed `TranscriberCache`), and the
             // strong-host remote server's cache, dropped by stopping/joining its tasks.
             tauri::RunEvent::Exit => {
+                insertion::swap_back::invalidate();
                 let env = app_handle.env();
                 audio::vad_shadow::set_exit_cleanup(audio::vad_shadow::ExitCleanup {
                     #[cfg(target_os = "macos")]

@@ -653,3 +653,37 @@ fn a_still_finishing_refusal_notifies_once_per_take() {
     assert!(!super::wire::first_for_take(&last, 4));
     assert!(super::wire::first_for_take(&last, 5));
 }
+
+#[test]
+fn swap_notices_keep_only_the_copy_generation() {
+    use crate::insertion::swap_back::SwapSkipped::*;
+    for (reason, kind) in [
+        (NothingToUndo, "swap_nothing_to_undo"),
+        (Expired, "swap_expired"),
+        (TypedSince, "swap_typed_since"),
+        (FocusChanged, "swap_focus_changed"),
+        (Terminal, "swap_terminal"),
+        (CantVerify, "swap_cant_verify"),
+        (SecureInput, "swap_secure_input"),
+        (NotWatching, "swap_not_watching"),
+        (Busy, "swap_busy"),
+        (UncertainWrite, "swap_uncertain_write"),
+    ] {
+        let outcome = Outcome::ActionFailed(ActionFailed::SwapBack(reason));
+        assert_eq!(
+            pill_events(Scope::take(42), &outcome),
+            vec![("island-notice", json!({"kind":kind,"generation":42}))]
+        );
+        assert_eq!(
+            pill_events(Scope::Session, &outcome),
+            vec![("island-notice", json!({"kind":kind}))]
+        );
+    }
+    assert_eq!(
+        pill_events(
+            Scope::Session,
+            &Outcome::Changed(Changed::SwappedToUnpolished)
+        ),
+        vec![("island-notice", json!({"kind":"swapped_to_unpolished"}))]
+    );
+}

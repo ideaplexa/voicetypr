@@ -590,6 +590,7 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
         final_text: "final transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: Some("private deterministic text".into()),
         ai_applied: true,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
             kind: crate::writing::WritingOperationKind::AiCleanup,
@@ -620,6 +621,10 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
     assert!(metadata.get("raw_text").is_none());
     assert!(metadata.get("final_text").is_none());
     assert_eq!(metadata["original_text"], "raw transcript");
+    assert!(!metadata.to_string().contains("private deterministic text"));
+    assert!(!serde_json::to_string(&writing_result)
+        .unwrap()
+        .contains("private deterministic text"));
     assert_eq!(metadata["stage_timings"]["deterministic_ms"], 12);
     assert_eq!(metadata["stage_timings"]["ai_polish_ms"], 34);
 
@@ -653,6 +658,7 @@ fn build_writing_history_metadata_omits_original_text_when_ai_not_applied() {
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: None,
         ai_applied: false,
         applied_operations: vec![],
         warnings: vec![],
@@ -685,6 +691,7 @@ fn build_writing_history_metadata_omits_original_text_when_raw_equals_final() {
         final_text: "same text".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: None,
         ai_applied: true,
         applied_operations: vec![],
         warnings: vec![],
@@ -724,6 +731,7 @@ fn desktop_ai_polish_failure_delivers_saves_once_and_emits_failure() {
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: None,
         ai_applied: false,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
             kind: crate::writing::WritingOperationKind::Replacement,
@@ -1199,6 +1207,7 @@ fn minimal_writing_result_with_hint() -> crate::writing::WritingResult {
         final_text: "hello world".into(),
         output_language: "en".into(),
         mode: crate::ai::prompts::EnhancementPreset::PersonalDictation,
+        pre_polish_text: None,
         ai_applied: true,
         applied_operations: vec![],
         warnings: vec![],

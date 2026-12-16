@@ -228,6 +228,12 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
         }
         return Ok(());
     }
+    if id == "copy_last_pre_polish" {
+        if let Some(generation) = crate::insertion::swap_back::copy_fallback_generation() {
+            crate::insertion::swap_back::copy_last_pre_polish(generation).await?;
+        }
+        return Ok(());
+    }
     let mut settings = get_settings(app.clone()).await?;
     if apply_quick_setting(&mut settings, id) {
         crate::commands::engine_switch::clear_pending_language(&app);

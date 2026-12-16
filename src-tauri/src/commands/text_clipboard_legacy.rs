@@ -193,6 +193,7 @@ fn replace(
 pub(super) fn insert_retry(
     text: &str,
     keep: bool,
+    restore_empty: bool,
     current: &dyn Fn() -> Result<(), String>,
     receipt: &RetryPaste,
     dispatch: impl FnOnce(
@@ -232,6 +233,18 @@ pub(super) fn insert_retry(
     };
     let result = dispatch(&owns, &|| retry_sequence() == Some(owned));
     if receipt.may_have_posted() {
+        // With no prior text there is no deferred text restore to schedule.
+        // A swap still owes the user their empty clipboard after the paste.
+        if original.is_none() && !keep && restore_empty {
+            thread::sleep(CLIPBOARD_RESTORE_DELAY);
+            if owns() {
+                let mut board = clipboard.borrow_mut();
+                let clear = board.clear_with();
+                if retry_sequence() == Some(owned) {
+                    let _ = clear.default();
+                }
+            }
+        }
         if let Some(original) = original.filter(|_| !keep) {
             let generation = CLIPBOARD_GENERATION
                 .fetch_add(1, Ordering::SeqCst)

@@ -961,6 +961,11 @@ pub(crate) fn dispatch_action(
                 });
             }
         }
+        ShortcutAction::UndoPolish => {
+            if event_state == KeyPhase::Pressed {
+                tauri::async_runtime::spawn(crate::insertion::swap_back::run(app.clone()));
+            }
+        }
         ShortcutAction::ToggleAiFormatting => {
             if event_state == KeyPhase::Pressed {
                 let app_handle = app.clone();

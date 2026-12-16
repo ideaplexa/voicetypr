@@ -31,7 +31,7 @@ unsafe impl Send for Automation {}
 unsafe impl Sync for Automation {}
 
 /// A focused element and the top-level window it was in.
-pub(super) struct Element {
+pub(in crate::insertion) struct Element {
     element: IUIAutomationElement,
     window: isize,
 }
@@ -76,7 +76,7 @@ fn automation() -> Option<&'static IUIAutomation2> {
 
 /// The focused element, and whether it is a password field (or its
 /// protection cannot be read, which counts as one).
-pub(super) fn focused() -> Option<(Element, bool)> {
+pub(in crate::insertion) fn focused() -> Option<(Element, bool)> {
     let _apartment = Apartment::enter()?;
     let automation = automation()?;
     // SAFETY: UIA calls inside an MTA apartment.
@@ -95,7 +95,7 @@ pub(super) fn focused() -> Option<(Element, bool)> {
 /// focus inside a minimised or background window too, where a paste would not
 /// land: P2 on a Windows runner (10 Dec) read back a SetFocus into a minimised
 /// window, and only the check at the key kept the paste from going astray.
-pub(super) fn is_focused(element: &Element) -> Option<bool> {
+pub(in crate::insertion) fn is_focused(element: &Element) -> Option<bool> {
     let _apartment = Apartment::enter()?;
     let automation = automation()?;
     // SAFETY: UIA calls inside an MTA apartment; GetForegroundWindow only reads.
@@ -268,3 +268,6 @@ fn read_back(element: &Element, tries: u32) -> bool {
     }
     false
 }
+
+#[path = "../swap_back/windows.rs"]
+mod swap;

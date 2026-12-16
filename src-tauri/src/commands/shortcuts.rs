@@ -27,6 +27,7 @@ pub enum ShortcutAction {
     CopyLastTranscription,
     PasteLastTranscription,
     ToggleAiFormatting,
+    UndoPolish,
     OpenDashboard,
     Unknown,
 }
@@ -41,6 +42,7 @@ impl ShortcutAction {
             "copy_last_transcription" => Self::CopyLastTranscription,
             "paste_last_transcription" => Self::PasteLastTranscription,
             "toggle_ai_formatting" => Self::ToggleAiFormatting,
+            "undo_polish" => Self::UndoPolish,
             "open_dashboard" => Self::OpenDashboard,
             _ => Self::Unknown,
         }
@@ -55,6 +57,7 @@ impl ShortcutAction {
             Self::CopyLastTranscription => "copy_last_transcription",
             Self::PasteLastTranscription => "paste_last_transcription",
             Self::ToggleAiFormatting => "toggle_ai_formatting",
+            Self::UndoPolish => "undo_polish",
             Self::OpenDashboard => "open_dashboard",
             Self::Unknown => "unknown",
         }
@@ -1269,6 +1272,14 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
             allows_single_key: true,
         },
         ShortcutActionDefinition {
+            action: ShortcutAction::UndoPolish,
+            label: "Undo Polish",
+            description: "Restore the last pasted dictation without AI edits.",
+            section: "Polish",
+            recommended_trigger: ShortcutTrigger::Pressed,
+            allows_single_key: true,
+        },
+        ShortcutActionDefinition {
             action: ShortcutAction::OpenDashboard,
             label: "Open Voicetypr",
             description: "Open the Voicetypr main window.",
@@ -1288,6 +1299,22 @@ mod save_outcome_tests;
 #[cfg(test)]
 mod dictate_and_send_tests {
     use super::*;
+
+    #[test]
+    fn undo_polish_round_trips_under_polish() {
+        let action = ShortcutAction::UndoPolish;
+        assert_eq!(action.as_str(), "undo_polish");
+        assert_eq!(
+            ShortcutAction::from_persisted_action(action.as_str()),
+            action
+        );
+        let row = list_shortcut_actions()
+            .into_iter()
+            .find(|r| r.action == action)
+            .unwrap();
+        assert_eq!(row.section, "Polish");
+        assert_eq!(row.recommended_trigger, ShortcutTrigger::Pressed);
+    }
 
     #[test]
     fn dictate_and_send_is_a_listed_recording_shortcut_that_saves_and_loads() {

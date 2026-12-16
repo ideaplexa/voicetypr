@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub hold: bool,
     /// A copyable dictation exists, so "Copy last dictation" is enabled.
     pub has_history: bool,
+    /// Generation of a volatile pre-Polish copy fallback when available (for pill-off recovery).
+    pub pre_polish_copy_generation: Option<u64>,
     pub updates: bool,
 }
 /// The input a dictation started now would open: the chosen device while it is
@@ -251,6 +253,10 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
     } else {
         disabled("copy_last_transcription", copy_label)
     });
+    if s.pre_polish_copy_generation.is_some() {
+        let pre_polish_label = wording("Copy Without Polish", "Copy without Polish");
+        items.push(action("copy_last_pre_polish", pre_polish_label));
+    }
     items.push(Item::Separator);
     items.push(action(
         "nav_home",

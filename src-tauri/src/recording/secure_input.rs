@@ -181,6 +181,7 @@ pub(crate) fn withdraw_start_app(
 
 #[cfg(target_os = "macos")]
 pub(crate) fn changed(app: &tauri::AppHandle, state: keytrigger::SecureInputState) {
+    crate::insertion::swap_back::invalidate();
     let app_state = app.state::<crate::AppState>();
     let held = clear_holds(&app_state);
     if state.enabled {
