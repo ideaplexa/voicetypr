@@ -40,6 +40,7 @@ mod release_channel;
 mod remote;
 mod secure_store;
 mod simple_cache;
+mod speech_out;
 mod state;
 mod state_machine;
 mod store_lock;
