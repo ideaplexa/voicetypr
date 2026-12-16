@@ -1003,8 +1003,8 @@ fn overlap_and_final_send_the_same_vocabulary() {
     assert_eq!(
         serde_json::to_value(&options.custom_vocabulary).unwrap(),
         serde_json::json!([
-            { "text": "Voicetypr", "aliases": ["voice typer"] },
             { "text": "Moinul" },
+            { "text": "Voicetypr", "aliases": ["voice typer"] },
         ]),
         "both enabled English terms, the spoken form as an alias, the German term left out"
     );
