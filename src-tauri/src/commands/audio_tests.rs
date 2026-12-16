@@ -1799,7 +1799,7 @@ async fn local_preparation_keeps_whisper_pcm_and_the_half_second_boundary() {
 
 #[test]
 fn audio_clip_branch_precedes_every_speech_gate_engine_and_upload_in_the_stop_path() {
-    let source = include_str!("audio.rs");
+    let source = include_str!("audio.rs").replace("\r\n", "\n");
     let stop = source
         .split("async fn stop_take_with_action")
         .nth(1)

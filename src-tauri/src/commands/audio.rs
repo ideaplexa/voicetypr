@@ -2796,7 +2796,7 @@ pub(crate) async fn stop_take(
     task_generation: u64,
     send: bool,
 ) -> Result<String, String> {
-    stop_take_with_action(
+    Box::pin(stop_take_with_action(
         app,
         state,
         post_roll,
@@ -2809,7 +2809,7 @@ pub(crate) async fn stop_take(
         } else {
             StopAction::Normal
         },
-    )
+    ))
     .await
 }
 

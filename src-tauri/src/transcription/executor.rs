@@ -66,7 +66,7 @@ pub async fn transcribe_with_app(
         task: request.task,
     };
 
-    let outcome = run_with_policy(app, &request, &active, &job).await;
+    let outcome = Box::pin(run_with_policy(app, &request, &active, &job)).await;
 
     if let TranscriptionAudio::Path {
         path,

@@ -100,11 +100,11 @@ async fn run_bound<R: RecordingRuntime>(
     route: Option<crate::commands::audio::route::TakeRoute>,
 ) -> Result<(), String> {
     let (result, toggle_route) = if let Some(route) = route {
-        match crate::recording::toggle::toggle_with_route(
+        match Box::pin(crate::recording::toggle::toggle_with_route(
             app,
             crate::recording::start_source::StartSource::Tray,
             route,
-        )
+        ))
         .await
         {
             Ok(route) => (Ok(()), Some(route)),
@@ -112,7 +112,7 @@ async fn run_bound<R: RecordingRuntime>(
         }
     } else {
         let native = R::native(&app).ok_or("Native menu action unavailable")?;
-        (run_inner(native.clone(), id, source).await, None)
+        (Box::pin(run_inner(native.clone(), id, source)).await, None)
     };
     if result.is_ok() {
         let setting = if id.starts_with("style_") {

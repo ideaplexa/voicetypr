@@ -339,13 +339,13 @@ impl CloudProvider {
             return Err("API key cannot be empty".to_string());
         }
         match self {
-            Self::Soniox => soniox::validate_key(key).await,
-            Self::Openai => openai::validate_key(key).await,
-            Self::Groq => groq::validate_key(key).await,
-            Self::Deepgram => deepgram::validate_key(key).await,
-            Self::Cohere => cohere::validate_key(key).await,
-            Self::Gemini => gemini::validate_key(key).await,
-            Self::Muse => muse::validate_key(key).await,
+            Self::Soniox => Box::pin(soniox::validate_key(key)).await,
+            Self::Openai => Box::pin(openai::validate_key(key)).await,
+            Self::Groq => Box::pin(groq::validate_key(key)).await,
+            Self::Deepgram => Box::pin(deepgram::validate_key(key)).await,
+            Self::Cohere => Box::pin(cohere::validate_key(key)).await,
+            Self::Gemini => Box::pin(gemini::validate_key(key)).await,
+            Self::Muse => Box::pin(muse::validate_key(key)).await,
         }
     }
 
@@ -361,34 +361,55 @@ impl CloudProvider {
         match self {
             Self::Soniox => {
                 let model = self.resolve_model_id(Some(model));
-                let result =
-                    soniox::transcribe_typed(app, api_key, model, audio_path, language, vocabulary)
-                        .await;
+                let result = Box::pin(soniox::transcribe_typed(
+                    app, api_key, model, audio_path, language, vocabulary,
+                ))
+                .await;
                 if result.is_ok() {
                     log::debug!("provider=Soniox transport=rest model={model} finished=true");
                 }
                 result.map(CloudTranscript::from)
             }
             Self::Openai => {
-                openai::transcribe_typed(api_key, model, audio_path, language, vocabulary).await
+                Box::pin(openai::transcribe_typed(
+                    api_key, model, audio_path, language, vocabulary,
+                ))
+                .await
             }
             Self::Groq => {
-                groq::transcribe_typed(api_key, model, audio_path, language, vocabulary).await
-            }
-            Self::Deepgram => {
-                deepgram::transcribe_typed(app, api_key, model, audio_path, language, vocabulary)
-                    .await
-                    .map(CloudTranscript::from)
-            }
-            Self::Cohere => cohere::transcribe_typed(app, api_key, model, audio_path, language)
+                Box::pin(groq::transcribe_typed(
+                    api_key, model, audio_path, language, vocabulary,
+                ))
                 .await
-                .map(CloudTranscript::from),
+            }
+            Self::Deepgram => Box::pin(deepgram::transcribe_typed(
+                app, api_key, model, audio_path, language, vocabulary,
+            ))
+            .await
+            .map(CloudTranscript::from),
+            Self::Cohere => Box::pin(cohere::transcribe_typed(
+                app, api_key, model, audio_path, language,
+            ))
+            .await
+            .map(CloudTranscript::from),
             Self::Gemini => {
-                gemini::transcribe_typed(api_key, model, audio_path, language, Some(vocabulary))
-                    .await
+                Box::pin(gemini::transcribe_typed(
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    Some(vocabulary),
+                ))
+                .await
             }
             Self::Muse => {
-                muse::transcribe_typed(api_key, audio_path, language, Some(vocabulary)).await
+                Box::pin(muse::transcribe_typed(
+                    api_key,
+                    audio_path,
+                    language,
+                    Some(vocabulary),
+                ))
+                .await
             }
         }
     }
@@ -422,21 +443,21 @@ impl CloudProvider {
     ) -> Result<CloudTranscript, common::SttError> {
         match self {
             Self::Deepgram => {
-                deepgram::transcribe_typed_diarized(app, api_key, model, audio_path, language).await
+                Box::pin(deepgram::transcribe_typed_diarized(
+                    app, api_key, model, audio_path, language,
+                ))
+                .await
             }
             Self::Soniox => {
-                soniox::transcribe_typed_diarized(app, api_key, model, audio_path, language).await
+                Box::pin(soniox::transcribe_typed_diarized(
+                    app, api_key, model, audio_path, language,
+                ))
+                .await
             }
             _ => {
-                self.transcribe_typed(
-                    app,
-                    api_key,
-                    model,
-                    audio_path,
-                    language,
-                    &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
-                )
-                .await
+                let vocab = crate::writing::vocabulary_scope::load(app, None).unwrap_or_default();
+                Box::pin(self.transcribe_typed(app, api_key, model, audio_path, language, &vocab))
+                    .await
             }
         }
     }
