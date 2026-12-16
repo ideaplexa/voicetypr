@@ -358,6 +358,42 @@ done
         }
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn speculative_transcribe_requires_an_idle_child_holding_the_exact_model() {
+        let client = ParakeetClient::new("unused");
+        let command = test_nano_transcribe_cmd();
+        let send = || client.send_when_free(&command, Duration::ZERO, || true);
+        assert!(matches!(send().await, SlotRun::NoChild));
+        let guard = client.inner.write().await;
+        assert!(matches!(send().await, SlotRun::Busy));
+        drop(guard);
+        let first = client
+            .transcribe_ensuring_loaded_with(
+                "cohere-nano-8bit",
+                &test_nano_load_cmd(),
+                false,
+                || true,
+                &command,
+                None,
+                || async { spawn_fake_stateful_sidecar(None) },
+            )
+            .await;
+        assert!(first.response.is_ok());
+        let mut wrong = test_nano_transcribe_cmd();
+        if let ParakeetCommand::Transcribe { model_version, .. } = &mut wrong {
+            *model_version = Some("other".into());
+        }
+        assert!(matches!(
+            client.send_when_free(&wrong, Duration::ZERO, || true).await,
+            SlotRun::Closed
+        ));
+        assert!(matches!(
+            send().await,
+            SlotRun::Ran(Ok(ParakeetResponse::Transcription { .. }))
+        ));
+    }
+
     #[tokio::test]
     async fn transcribe_ensuring_loaded_tracks_child_state_across_unload_and_respawn() {
         let client = ParakeetClient::new("unused");

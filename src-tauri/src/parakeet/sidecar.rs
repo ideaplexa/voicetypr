@@ -935,6 +935,22 @@ impl ParakeetClient {
         let Some(sidecar) = slot.guard.as_mut().and_then(|g| g.as_mut()) else {
             return SlotRun::NoChild;
         };
+        // Speculative dictation may only use the resident model. Check under
+        // the same slot hold as the write, so an unload cannot race the request.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let ParakeetCommand::Transcribe {
+            model_id,
+            model_version,
+            ..
+        } = command
+        {
+            if !model_id
+                .as_deref()
+                .is_some_and(|id| sidecar.has_loaded_model(id, model_version.as_deref()))
+            {
+                return SlotRun::Closed;
+            }
+        }
         let invalidates = ParakeetSidecar::command_invalidates_loaded_model(command);
         slot.armed = true;
         match sidecar.write_warm(command, active).await {

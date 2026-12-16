@@ -13,7 +13,7 @@ fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+pub(super) fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     context.config_mut().identifier = root.path().to_str().unwrap().into();
@@ -24,7 +24,7 @@ fn mock_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     (app, root)
 }
 
-fn dictation_take() -> u64 {
+pub(super) fn dictation_take() -> u64 {
     let generation = crate::commands::audio::begin_recording_generation();
     crate::recording::queue::claim(
         &AppState::new(),
@@ -36,7 +36,7 @@ fn dictation_take() -> u64 {
     generation
 }
 
-fn take_request(generation: u64) -> TranscriptionRequest {
+pub(super) fn take_request(generation: u64) -> TranscriptionRequest {
     TranscriptionRequest {
         source: TranscriptionSource::DesktopRecording,
         audio: TranscriptionAudio::Bytes {
@@ -125,6 +125,7 @@ fn cpu_worker(
     let cancellation = CancellationToken::new();
     let raw = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
     let worker = Worker {
+        mode: Mode::Eager,
         cancellation: cancellation.clone(),
         generation,
         raw: raw.path().to_owned(),
@@ -132,6 +133,7 @@ fn cpu_worker(
         language: "en",
         prompt: String::new(),
         model: Arc::downgrade(model),
+        sidecar: None,
         gpu: false,
     };
     (worker, cancellation, raw)
@@ -226,6 +228,8 @@ fn output() -> Output {
         pieces: vec![native::Segment("fixture".into(), 0, 100)],
         samples: native::WINDOW + 1,
         tail: Duration::ZERO,
+        cut: None,
+        sidecar: None,
     }
 }
 
@@ -238,6 +242,7 @@ fn run_worker(samples: usize) -> (Result<Output, Reason>, u32) {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let worker = Worker {
+        mode: Mode::Eager,
         cancellation: CancellationToken::new(),
         generation: crate::commands::audio::begin_recording_generation(),
         raw: PathBuf::new(),
@@ -245,6 +250,7 @@ fn run_worker(samples: usize) -> (Result<Output, Reason>, u32) {
         language: "en",
         prompt: String::new(),
         model: Weak::new(),
+        sidecar: None,
         gpu: false,
     };
     let (mut sink, mut pending) = worker.start().unwrap();
@@ -425,9 +431,9 @@ fn eager_off_uses_existing_whisper_final() {
     let compiled = std::cell::Cell::new(false);
     let factory = sink_factory(
         app.handle(),
-        false,
-        TURBO,
-        "en",
+        (false, false),
+        ("whisper", TURBO),
+        ("en", "en"),
         generation,
         Path::new("raw.wav"),
         |_| {
@@ -453,9 +459,9 @@ fn eager_off_cpu_backend_keeps_stock_final_on_cpu_fixture() {
     let generation = dictation_take();
     assert!(sink_factory(
         app.handle(),
-        true,
-        TURBO,
-        "en",
+        (true, false),
+        ("whisper", TURBO),
+        ("en", "en"),
         generation,
         Path::new("raw.wav"),
         |_| None
@@ -464,10 +470,12 @@ fn eager_off_cpu_backend_keeps_stock_final_on_cpu_fixture() {
     let model = cpu_model();
     let (worker, _cancel, _raw) = cpu_worker(&model, generation);
     let key = Key {
+        mode: Mode::Eager,
         model: model_path(),
         speed: false,
         language: "en",
         prompt: String::new(),
+        sidecar: None,
     };
     assert!(start_on_metal(generation, worker, &model, key).is_none());
     assert_eq!(
@@ -514,6 +522,7 @@ async fn eager_final_failure_uses_full_retained_audio_once() {
     let lost_frames = tokio::task::spawn_blocking(|| {
         let _guard = lifecycle();
         let worker = Worker {
+            mode: Mode::Eager,
             cancellation: CancellationToken::new(),
             generation: crate::commands::audio::begin_recording_generation(),
             raw: PathBuf::new(),
@@ -521,6 +530,7 @@ async fn eager_final_failure_uses_full_retained_audio_once() {
             language: "en",
             prompt: String::new(),
             model: Weak::new(),
+            sidecar: None,
             gpu: false,
         };
         let (mut sink, mut pending) = worker.start().unwrap();
@@ -895,6 +905,131 @@ fn eager_tap_feed_never_allocates_or_blocks_in_callback() {
     assert!(sink.signals.dropped.load(Ordering::Acquire));
 }
 
+/// A dictionary of `(phrase, spoken form, language)` entries, all enabled.
+pub(super) fn dictionary(words: &[(&str, Option<&str>, &str)]) -> crate::writing::WritingSettings {
+    crate::writing::WritingSettings {
+        custom_words: words
+            .iter()
+            .map(|&(phrase, spoken, language)| crate::writing::CustomWord {
+                phrase: phrase.into(),
+                spoken_form: spoken.map(Into::into),
+                language: Some(language.into()),
+                enabled: true,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn overlap_admission_needs_its_own_flag_and_a_supported_sidecar() {
+    for model in ["parakeet-tdt-0.6b-v3", "parakeet-ultra"] {
+        assert_eq!(mode(false, false, PARAKEET, model), None);
+        assert_eq!(mode(true, false, PARAKEET, model), None);
+        assert_eq!(mode(true, true, PARAKEET, model), Some(Mode::Overlap));
+    }
+    assert_eq!(mode(false, true, PARAKEET, "parakeet-tdt-0.6b-v2"), None);
+    assert_eq!(mode(false, true, "whisper", TURBO), None);
+    assert_eq!(mode(true, true, "whisper", TURBO), Some(Mode::Eager));
+}
+
+#[test]
+fn overlap_and_final_send_the_same_vocabulary() {
+    use crate::parakeet::manager::ParakeetManager;
+    let _guard = lifecycle();
+    let (app, root) = mock_app();
+    let app = app.handle();
+    app.manage(AppState::new());
+    app.manage(ParakeetManager::new(root.path().join("parakeet")));
+    crate::writing::save_writing_settings(
+        app,
+        &dictionary(&[
+            ("Voicetypr", Some("voice typer"), "en"),
+            ("Moinul", None, "en"),
+            ("Grüße", None, "de"),
+        ]),
+    )
+    .unwrap();
+    let model = "parakeet-tdt-0.6b-v3";
+    let generation = dictation_take();
+    let raw = root.path().join("raw.wav");
+    let factory = sink_factory(
+        app,
+        (false, true),
+        (PARAKEET, model),
+        ("en", "en"),
+        generation,
+        &raw,
+        |_| None,
+    )
+    .expect("an overlap take");
+    drop(factory(16_000, 1).expect("the speculation starts"));
+    let key = with_record(generation, |r| {
+        r.eager_final.as_ref()?.key.as_ref()?.sidecar.clone()
+    })
+    .flatten()
+    .expect("the speculation's sidecar key");
+
+    let request = take_request(generation);
+    assert!(
+        key == SidecarKey::new(app, model, request.spoken_language.clone()),
+        "finish matches the take's own key"
+    );
+    let definition = ParakeetManager::new(PathBuf::new())
+        .get_model_definition(model)
+        .unwrap();
+    let audio = root.path().join("recording.wav");
+    let speculative = ParakeetManager::transcribe_command(
+        definition,
+        &audio,
+        key.language.clone(),
+        false,
+        key.vocabulary.clone(),
+    );
+    let options =
+        crate::transcription::executor::parakeet_options(app, model, &request, false, None);
+    assert_eq!(
+        serde_json::to_value(&options.custom_vocabulary).unwrap(),
+        serde_json::json!([
+            { "text": "Voicetypr", "aliases": ["voice typer"] },
+            { "text": "Moinul" },
+        ]),
+        "both enabled English terms, the spoken form as an alias, the German term left out"
+    );
+    let stock = ParakeetManager::transcribe_command(
+        definition,
+        &audio,
+        options.language,
+        options.translate,
+        options.custom_vocabulary,
+    );
+    assert_eq!(
+        serde_json::to_value(&speculative).unwrap(),
+        serde_json::to_value(&stock).unwrap()
+    );
+
+    // Main also supports explicit request dictionaries. Even an empty override
+    // must discard a speculation made with the desktop dictionary.
+    app.store("settings").unwrap().set(OVERLAP_FLAG, true);
+    let mut request = request;
+    request.parakeet_custom_vocabulary = Some(Vec::new());
+    let active = ActiveEngineSelection::Parakeet {
+        model_name: model.into(),
+    };
+    let job = TranscriptionJob {
+        engine: PARAKEET.into(),
+        model: model.into(),
+        ..turbo_job()
+    };
+    assert!(tauri::async_runtime::block_on(finish(app, &request, &active, &job)).is_none());
+    assert_eq!(
+        with_record(generation, |r| r.eager_final.as_ref().unwrap().reason),
+        Some(Reason::Mismatch)
+    );
+    assert!(!retains_capture(generation));
+}
+
 #[test]
 #[ignore = "timing harness: Metal Turbo model and a list of public 16 kHz WAVs; run by hand under the GPU lock"]
 fn eager_tail_split_on_metal() {
@@ -938,6 +1073,7 @@ fn eager_tail_split_on_metal() {
             }
             writer.finalize().unwrap();
             let worker = Worker {
+                mode: Mode::Eager,
                 cancellation: CancellationToken::new(),
                 generation,
                 raw: raw.path().to_owned(),
@@ -945,6 +1081,7 @@ fn eager_tail_split_on_metal() {
                 language: if path.contains("/de-") { "de" } else { "en" },
                 prompt: String::new(),
                 model: Arc::downgrade(&model),
+                sidecar: None,
                 gpu: true,
             };
             let (mut sink, mut pending) = worker.start().unwrap();
