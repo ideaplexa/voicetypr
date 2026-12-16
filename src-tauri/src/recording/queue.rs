@@ -135,6 +135,15 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn set_polish_destination(
+        &mut self,
+        destination: crate::writing::PolishDestination,
+    ) {
+        if let Some(hint) = self.hint.as_mut() {
+            hint.polish_destination = Some(destination);
+        }
+    }
+
     fn alive(&self) -> bool {
         self.phase.in_order() && !self.cancelled
     }

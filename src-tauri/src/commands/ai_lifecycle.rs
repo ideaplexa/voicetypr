@@ -278,15 +278,7 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
             config.final_text_language.as_str()
         };
     let context = crate::writing::smart_formatting_ai_context(&writing, transcript_language);
-    let category = config.category_hint.and_then(|category| {
-        crate::writing::category_prompt_hint(category).map(|hint| {
-            format!(
-                "You are dictating into a {} context. {}",
-                crate::writing::category_label(category),
-                hint
-            )
-        })
-    });
+    let category = config.prompt_guidance();
     let prompt = crate::ai::prompts::apply_spoken_punctuation_rule(
         crate::ai::polish::assemble_prompt(
             &crate::ai::EnhancementOptions {

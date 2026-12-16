@@ -653,6 +653,12 @@ mod tests {
         };
         assert_eq!(decide(pinned("Slack"), vec![], true), enter("Slack"));
         assert_eq!(decide(pinned("Slack"), vec![], false), SendRequest::Never);
+        let mut agent = app("Terminal");
+        agent.polish_destination = Some(crate::writing::PolishDestination::AgentPrompt);
+        assert_eq!(
+            decide(Some(agent), vec![], true),
+            SendRequest::Refused(SendSkipped::Terminal)
+        );
         for terminal in ["Terminal", "Ghostty"] {
             assert_eq!(
                 decide(pinned(terminal), vec![], true),
