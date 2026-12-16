@@ -167,6 +167,81 @@ pub(crate) async fn deliver_dictation(
     delivery
 }
 
+pub(crate) struct AudioClipDelivery {
+    pub(crate) delivery: Delivery,
+    /// Whether the clipboard ever referenced the backing file. The caller
+    /// keeps it for the audio-clips TTL even when the paste key did not go.
+    pub(crate) file_referenced: bool,
+}
+
+/// Deliver a finished take as a file. Unlike text, an older audio take has no
+/// in-memory Paste here representation: if focus no longer commits it, it is
+/// discarded rather than pasted into the wrong app.
+pub(crate) async fn deliver_audio_clip(
+    app: &AppHandle,
+    generation: u64,
+    path: std::path::PathBuf,
+    send_request: crate::insertion::send::SendRequest,
+    completion: &mut DictationCompletionGuard,
+) -> AudioClipDelivery {
+    let state = app.state::<AppState>();
+    let Some(insert) = persist_if_current(&state, generation, || {
+        crate::insertion::audio_clip::paste_dictation_clip(
+            app.clone(),
+            path,
+            generation,
+            send_request,
+        )
+    }) else {
+        log::info!("Skipped audio clip insertion for stale/cancelled generation {generation}");
+        return AudioClipDelivery {
+            delivery: Delivery::Discarded,
+            file_referenced: false,
+        };
+    };
+    let started = Instant::now();
+    let result = insert.await;
+    let file_referenced = result.file_referenced;
+    let delivery = match result.insertion.result {
+        Ok(Inserted::Held(_)) => Delivery::Discarded,
+        Ok(Inserted::Posted) => {
+            completion.native_posted();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            crate::whisper::eager_final::pasted(generation);
+            Delivery::Pasted {
+                posted: true,
+                ms: elapsed_ms(started),
+            }
+        }
+        Ok(Inserted::Copied) => Delivery::Pasted {
+            posted: false,
+            ms: elapsed_ms(started),
+        },
+        Ok(Inserted::NoPermission) => {
+            crate::outcome::present(
+                app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff),
+            );
+            Delivery::NoPermission {
+                ms: elapsed_ms(started),
+            }
+        }
+        Err(PasteError::Failed) if result.insertion.may_have_posted => Delivery::PasteUncertain {
+            ms: elapsed_ms(started),
+        },
+        Err(PasteError::Discarded) => Delivery::Discarded,
+        Err(PasteError::Busy | PasteError::Failed) => Delivery::PasteFailed {
+            ms: elapsed_ms(started),
+        },
+    };
+    completion.delivery(&delivery);
+    AudioClipDelivery {
+        delivery,
+        file_referenced,
+    }
+}
+
 fn hold_delivery(
     app: &AppHandle,
     state: &AppState,

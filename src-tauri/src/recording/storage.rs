@@ -589,6 +589,7 @@ fn validate_audio_roots(data: &Path, identifier: &str, base: &Path) -> Result<()
         "failed-recordings",
         "captures",
         "cli-recordings",
+        "audio-clips",
     ] {
         reset_directory::validate(&data.join(name), identifier, base)?;
     }

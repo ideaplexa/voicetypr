@@ -445,6 +445,7 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let enter_in_slack = || {
             vec![crate::writing::AppFormattingRule {
+                delivery_mode: crate::writing::AppDeliveryMode::Text,
                 app_name: "Slack".into(),
                 preset: crate::ai::prompts::EnhancementPreset::Message,
                 enabled: true,

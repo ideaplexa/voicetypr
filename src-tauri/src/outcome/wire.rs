@@ -627,16 +627,22 @@ fn island_state(outcome: &Outcome) -> Option<Value> {
 }
 
 fn paste_outcome_for(take: Option<u64>, outcome: &Outcome) -> Option<(&'static str, Value)> {
-    let Outcome::Delivered(Delivered::Text {
-        paste,
-        words,
-        polished,
-    }) = *outcome
-    else {
-        return None;
-    };
-    let payload = crate::commands::text::paste_outcome_wire(&paste, words, polished, take);
-    Some((payload.0, payload.1))
+    match *outcome {
+        Outcome::Delivered(Delivered::Text {
+            paste,
+            words,
+            polished,
+        }) => {
+            let payload =
+                crate::commands::text::paste_outcome_wire(&paste, words, polished, take, false);
+            Some((payload.0, payload.1))
+        }
+        Outcome::Delivered(Delivered::AudioClip { paste }) => {
+            let payload = crate::commands::text::paste_outcome_wire(&paste, 0, false, take, true);
+            Some((payload.0, payload.1))
+        }
+        _ => None,
+    }
 }
 
 fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {

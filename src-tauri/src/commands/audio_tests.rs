@@ -1796,3 +1796,35 @@ async fn local_preparation_keeps_whisper_pcm_and_the_half_second_boundary() {
         assert_eq!(prepared.pcm.is_some(), whisper);
     }
 }
+
+#[test]
+fn audio_clip_branch_precedes_every_speech_gate_engine_and_upload_in_the_stop_path() {
+    let source = include_str!("audio.rs");
+    let stop = source
+        .split("async fn stop_take_with_action")
+        .nth(1)
+        .unwrap();
+    let branch = stop
+        .find("audio_clip::uses_audio_clip(task_generation)")
+        .unwrap();
+    for speech_concern in [
+        "classify_speech_evidence",
+        "get_recording_config",
+        "select_direct_engine",
+        "SpeechEvidenceAttempt",
+    ] {
+        assert!(
+            branch < stop.find(speech_concern).unwrap(),
+            "audio clips must bypass {speech_concern}"
+        );
+    }
+    // The branch owns the take: it must not fall through into transcription afterwards.
+    let after = stop[branch..]
+        .split(
+            "return Ok(String::new());
+    }",
+        )
+        .nth(1)
+        .unwrap();
+    assert!(after.contains("classify_speech_evidence"));
+}

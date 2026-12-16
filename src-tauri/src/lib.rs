@@ -1664,6 +1664,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
                 audio::vad_shadow::restore_media_once();
+                if let Ok(data) = app_handle.path().app_data_dir() {
+                    recording::kept::with_protected_paths(|protected| {
+                        recording::file_jobs::clear_audio_clips(&data, protected);
+                    });
+                }
                 recording::kept::cleanup();
                 crate::commands::ai_lifecycle::cancel_recording();
                 product_analytics::shutdown();

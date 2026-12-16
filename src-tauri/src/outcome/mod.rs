@@ -150,6 +150,10 @@ pub enum Delivered {
         words: u32,
         polished: bool,
     },
+    /// The voice clip reached the clipboard and was pasted, or was left there.
+    AudioClip {
+        paste: crate::commands::text::PasteOutcome,
+    },
     /// The clipboard copy itself failed; \`in_history\` once History has the text.
     CopyFailed {
         in_history: bool,

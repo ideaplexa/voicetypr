@@ -110,6 +110,16 @@ pub struct Snippet {
     pub preserve_literal: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppDeliveryMode {
+    /// Transcribe, polish and insert text, as Voicetypr always has.
+    #[default]
+    Text,
+    /// Skip transcription and paste the voice clip itself as a file.
+    AudioClip,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppFormattingRule {
     pub app_name: String,
@@ -121,6 +131,10 @@ pub struct AppFormattingRule {
     /// `insertion::send`. Off unless the user turned it on.
     #[serde(default)]
     pub press_enter: bool,
+    /// What a dictation into this app delivers. Missing in settings written
+    /// before audio clips existed, so legacy rules deserialize as text.
+    #[serde(default)]
+    pub delivery_mode: AppDeliveryMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -491,6 +505,7 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                     preset: rule.preset,
                     enabled: rule.enabled,
                     press_enter: rule.press_enter,
+                    delivery_mode: rule.delivery_mode,
                 })
             })
             .collect(),
@@ -584,6 +599,57 @@ pub fn save_writing_settings<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_rules_saved_before_delivery_modes_deserialize_as_text() {
+        let rule: AppFormattingRule = serde_json::from_value(serde_json::json!({
+            "app_name": "Slack",
+            "preset": "personal_dictation",
+            "enabled": true,
+            "press_enter": true
+        }))
+        .unwrap();
+        assert_eq!(rule.delivery_mode, AppDeliveryMode::Text);
+
+        // A full legacy settings document reads cleanly too.
+        let settings: WritingSettings = serde_json::from_value(serde_json::json!({
+            "app_formatting_rules": [{
+                "app_name": "Slack",
+                "preset": "personal_dictation",
+                "enabled": true
+            }]
+        }))
+        .unwrap();
+        assert_eq!(
+            settings.app_formatting_rules[0].delivery_mode,
+            AppDeliveryMode::Text
+        );
+    }
+
+    #[test]
+    fn audio_clip_delivery_mode_round_trips_through_json_and_sanitize() {
+        let rule = AppFormattingRule {
+            app_name: "WhatsApp".into(),
+            preset: EnhancementPreset::PersonalDictation,
+            enabled: true,
+            press_enter: true,
+            delivery_mode: AppDeliveryMode::AudioClip,
+        };
+        let json = serde_json::to_value(&rule).unwrap();
+        assert_eq!(json["delivery_mode"], serde_json::json!("audio_clip"));
+        let back: AppFormattingRule = serde_json::from_value(json).unwrap();
+        assert_eq!(back.delivery_mode, AppDeliveryMode::AudioClip);
+
+        let sanitized = sanitize_writing_settings(WritingSettings {
+            app_formatting_rules: vec![back],
+            ..WritingSettings::default()
+        });
+        assert_eq!(
+            sanitized.app_formatting_rules[0].delivery_mode,
+            AppDeliveryMode::AudioClip
+        );
+        assert!(sanitized.app_formatting_rules[0].press_enter);
+    }
 
     #[test]
     fn settings_saved_before_the_ai_app_note_keep_it_off() {
@@ -774,6 +840,7 @@ mod tests {
         store.save().unwrap();
         let mut next = load_writing_settings(app.handle()).unwrap();
         next.app_formatting_rules.push(AppFormattingRule {
+            delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: "Editor".into(),
             preset: EnhancementPreset::Notes,
             enabled: true,
@@ -924,12 +991,14 @@ mod tests {
         let settings = sanitize_writing_settings(WritingSettings {
             app_formatting_rules: vec![
                 AppFormattingRule {
+                    delivery_mode: crate::writing::AppDeliveryMode::Text,
                     app_name: "  Slack  ".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: true,
                     press_enter: false,
                 },
                 AppFormattingRule {
+                    delivery_mode: crate::writing::AppDeliveryMode::Text,
                     app_name: "   ".to_string(),
                     preset: EnhancementPreset::Writing,
                     enabled: true,

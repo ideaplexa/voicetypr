@@ -3211,6 +3211,38 @@ async fn stop_take_with_action(
             }),
         );
     }
+
+    // A direct-voice app rule branches before every speech concern: no silence
+    // gate, no engine selection, no recognizer, no Polish and no cloud upload.
+    if crate::recording::audio_clip::uses_audio_clip(task_generation) {
+        finalizer.holds(audio_path.clone(), capture_files.clone());
+        if !claim_transcription(&app, task_generation, &audio_path) {
+            log::info!("Stop no longer owns its take; skipping audio clip delivery");
+            let _ = std::fs::remove_file(&audio_path);
+            finalizer.settled();
+            return Ok(String::new());
+        }
+        let app_for_task = app.clone();
+        let task_handle = tokio::spawn(crate::recording::audio_clip::finish_stop(
+            app_for_task,
+            task_generation,
+            audio_path,
+            ticket,
+            capture_files,
+            context_finish,
+            dictation_telemetry,
+        ));
+        if let Err(retired) = crate::recording::queue::track_task(task_generation, task_handle) {
+            if crate::recording::take::abandoned(task_generation)
+                || app.state::<AppState>().is_take_cancelled(task_generation)
+            {
+                retired.abort();
+            }
+        }
+        finalizer.settled();
+        return Ok(String::new());
+    }
+
     let evidence_class = classify_speech_evidence(capture_metrics, None);
     if evidence_class.would_skip_engine()
         && !(mic_dropped

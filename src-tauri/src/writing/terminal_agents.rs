@@ -146,6 +146,7 @@ mod tests {
             .ends_with(category_prompt_hint(AppCategory::AiApps).unwrap()));
         let settings = WritingSettings {
             app_formatting_rules: vec![AppFormattingRule {
+                delivery_mode: crate::writing::AppDeliveryMode::Text,
                 app_name: "Terminal".into(),
                 preset: EnhancementPreset::Message,
                 enabled: true,

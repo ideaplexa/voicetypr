@@ -75,7 +75,12 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
                 .unwrap_or(false)
         };
         let command = crate::recording::queue::is_command(generation);
+        // A voice-clip take never runs a recognizer: keep live preview's tap off
+        // it. The delivery routing at stop re-reads the pinned hint; see
+        // `recording::audio_clip` for why divergence is only cosmetic here.
+        let audio_clip = !command && crate::recording::audio_clip::focused_app_uses_audio_clip(app);
         let live = !command
+            && !audio_clip
             && store
                 .as_ref()
                 .and_then(|s| s.get("transcription_mode"))
@@ -95,8 +100,8 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             MEDIA_CONTROLLER.resume_if_we_paused();
         }
         PreviewSettings {
-            tap: live || !command && enabled("streaming_tap_enabled"),
-            engine: live || !command && enabled("streaming_engine_enabled"),
+            tap: live || !command && !audio_clip && enabled("streaming_tap_enabled"),
+            engine: live || !command && !audio_clip && enabled("streaming_engine_enabled"),
             live,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             eager_final: enabled(crate::whisper::eager_final::STORE_FLAG),

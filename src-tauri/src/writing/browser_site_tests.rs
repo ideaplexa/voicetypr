@@ -66,6 +66,7 @@ fn explicit_browser_formatting_rule_overrides_site_category_and_suppresses_nudge
     let take = start_browser_take(chrome_hint(), true, Some(AppCategory::Email));
     let settings = WritingSettings {
         app_formatting_rules: vec![AppFormattingRule {
+            delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: "chrome".into(),
             preset: EnhancementPreset::Writing,
             enabled: true,
