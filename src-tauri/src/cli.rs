@@ -51,6 +51,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum CliCommand {
+    /// List or explicitly run a macOS Shortcut.
+    Action(crate::shortcuts_actions::ActionArgs),
     /// Verify clipboard delivery without opening the desktop app.
     Clipboard(crate::writing::clipboard_transaction::cli::ClipboardArgs),
     /// Diagnose shortcuts without opening a GUI or capturing input.
@@ -102,6 +104,7 @@ impl CliCommand {
     /// as a parseable error object too.
     fn wants_json(&self) -> bool {
         match self {
+            CliCommand::Action(a) => a.wants_json(),
             CliCommand::Clipboard(a) => a.wants_json(),
             CliCommand::Hotkey(a) => a.wants_json(),
             CliCommand::Vad(a) => a.wants_json(),
@@ -365,6 +368,7 @@ pub fn maybe_run_from_env_with_context(
                 | "vad"
                 | "clipboard"
                 | "context"
+                | "action"
         )
     {
         return Ok(false);
@@ -392,6 +396,16 @@ pub fn maybe_run_from_env_with_context(
             }
             // A real usage error: in --json mode emit a parseable object so agents can read
             // why parsing failed; otherwise use clap's human-readable usage output.
+            if first_arg == "action" {
+                eprintln!(
+                    "{}",
+                    format_cli_error(
+                        "Invalid action arguments. See voicetypr action --help.",
+                        env::args().skip(1).any(|a| a == "--json")
+                    )
+                );
+                std::process::exit(2);
+            }
             if matches!(
                 first_arg,
                 "polish" | "polish-eval" | "vad" | "clipboard" | "context"
@@ -432,6 +446,9 @@ pub fn maybe_run_from_env_with_context(
                 std::process::exit(1);
             }
         }
+    }
+    if let CliCommand::Action(args) = &command {
+        std::process::exit(crate::shortcuts_actions::run(args));
     }
     // Talks to the running app only; it never sets one up here.
     if let CliCommand::Dictate(args) = &command {
@@ -512,6 +529,7 @@ pub fn maybe_run_from_env_with_context(
                 cli_transcription_gate(&command, check)?;
             }
             match command {
+                CliCommand::Action(_) => unreachable!("actions run before desktop initialization"),
                 CliCommand::Hotkey(_) => {
                     unreachable!("headless hotkey route returned before setup")
                 }

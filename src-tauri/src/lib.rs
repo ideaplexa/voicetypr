@@ -39,6 +39,7 @@ mod recording;
 mod release_channel;
 mod remote;
 mod secure_store;
+mod shortcuts_actions;
 mod simple_cache;
 mod state;
 mod state_machine;
