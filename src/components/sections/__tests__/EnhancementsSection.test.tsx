@@ -352,7 +352,8 @@ async function getProviderSetupPanel() {
     screen.queryByRole("dialog", { name: /Choose provider & model/i }) ??
     screen.queryByRole("dialog");
   if (!alreadyOpen) {
-    await fireEvent.click(launcher);
+    await waitFor(() => expect(launcher).toBeEnabled());
+    fireEvent.click(launcher);
   }
   return await screen.findByRole("dialog");
 }
@@ -401,6 +402,11 @@ describe("EnhancementsSection", () => {
         }
         if (cmd === "update_enhancement_options") {
           return Promise.resolve(undefined);
+        }
+        if (cmd === "get_spoken_punctuation_commands") {
+          return Promise.resolve([{ code: "en", prefix: "punctuation", escape: "literal", commands: [
+            { phrases: ["comma"], symbol: ",", trigger: "always" },
+          ] }]);
         }
         if (cmd === "get_writing_settings") {
           return Promise.resolve(defaultWritingSettings);
@@ -460,7 +466,7 @@ describe("EnhancementsSection", () => {
     );
   });
 
-  describe("Voicetypr Polish setting", () => {
+  describe("Legacy Polish settings", () => {
     const withSettings = (overrides: Record<string, unknown>) => {
       builtinChosenForStatus = overrides.builtin_polish_enabled === true;
       const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
@@ -473,77 +479,17 @@ describe("EnhancementsSection", () => {
       );
     };
 
-    it("says the text goes to Voicetypr's server and turns off with the switch", async () => {
-      withSettings({ builtin_polish_enabled: true });
-      const user = userEvent.setup();
-      renderWithProviders();
-
-      const toggle = await screen.findByRole("switch", { name: "Clean up on Voicetypr’s server" });
-      await waitFor(() => expect(toggle).toBeChecked());
-      expect(screen.getByText(/sent to\s+Voicetypr’s server/)).toBeInTheDocument();
-      expect(screen.getByText("On: used because you haven’t connected your own provider.")).toBeInTheDocument();
-
-      await user.click(toggle);
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith(
-          "save_settings",
-          expect.objectContaining({ settings: expect.objectContaining({ builtin_polish_enabled: false }) }),
-        ),
-      );
-    });
-
-    it("says built-in Polish keeps the transcript language", async () => {
+    it("keeps a legacy saved setting out of the setup UI without resetting it", async () => {
       withSettings({ builtin_polish_enabled: true, final_text_language: "de" });
       enhancementOptionsResponse = { preset: "CleanDictation" };
       renderWithProviders();
-      expect(
-        await screen.findByText(/built-in Polish keeps the transcript language\. Connect your own AI provider/),
-      ).toBeInTheDocument();
-    });
 
-    it("is off for a user who never chose it", async () => {
-      renderWithProviders();
-      const toggle = await screen.findByRole("switch", { name: "Clean up on Voicetypr’s server" });
-      expect(toggle).not.toBeChecked();
-      expect(screen.getByText("Off: built-in Polish won’t send your text.")).toBeInTheDocument();
-    });
-
-    it("explains it needs a trial or a license once the trial has ended", async () => {
-      licenseState.value = { status: "expired" };
-      builtinAvailability = "no_access";
-      enhancementOptionsResponse = { preset: "PersonalDictation" };
-      withSettings({ builtin_polish_enabled: true });
-      renderWithProviders();
-      expect(await screen.findByText("Works during your trial or with a license.")).toBeInTheDocument();
-      expect(screen.getByRole("switch", { name: "Clean up on Voicetypr’s server" })).toBeChecked();
-      expect(screen.getByText("Polish isn’t available yet")).toBeInTheDocument();
-      const styles = await screen.findByRole("group", { name: "Default style" });
-      await waitFor(() => expect(within(styles).getAllByRole("button", { pressed: true })).toHaveLength(1));
-      const aiStyles = within(styles).getAllByRole("button", { pressed: false });
-      expect(aiStyles.length).toBeGreaterThan(0);
-      for (const style of aiStyles) expect(style).toBeDisabled();
-    });
-
-    it("shows the saved choice and can always be switched off when Voicetypr's server refuses this device or can't be reached", async () => {
-      withSettings({ builtin_polish_enabled: true });
-      builtinAvailability = "unreachable";
-      const user = userEvent.setup();
-      const { unmount } = renderWithProviders();
-      expect(await screen.findByText(/server can’t take Polish right now/)).toBeInTheDocument();
-      const toggle = screen.getByRole("switch", { name: "Clean up on Voicetypr’s server" });
-      expect(toggle).toBeChecked();
-      expect(toggle).toBeEnabled();
-      await user.click(toggle);
-      await waitFor(() =>
-        expect(invoke).toHaveBeenCalledWith(
-          "save_settings",
-          expect.objectContaining({ settings: expect.objectContaining({ builtin_polish_enabled: false }) }),
-        ),
+      expect(await screen.findByText("Connect and enable an AI provider to translate the final text.")).toBeInTheDocument();
+      expect(screen.queryByText(/Voicetypr['’]s server|Cloudflare Workers AI|built-in Polish/i)).not.toBeInTheDocument();
+      expect(invoke).not.toHaveBeenCalledWith(
+        "save_settings",
+        expect.objectContaining({ settings: expect.objectContaining({ builtin_polish_enabled: false }) }),
       );
-      unmount();
-      builtinAvailability = "not_entitled";
-      renderWithProviders();
-      expect(await screen.findByText(/needs a trial started with your email, or a license/)).toBeInTheDocument();
     });
 
     it.each([
@@ -557,8 +503,8 @@ describe("EnhancementsSection", () => {
       renderWithProviders();
       const status = await screen.findByText(label);
       expect(status.closest("header")?.querySelector("[role=switch]")).toBeNull();
-      expect(screen.getByRole("switch", { name: "Clean up with my own AI provider" })).not.toBeChecked();
-      expect(screen.getByText("No provider set up yet: turn this on to choose one.")).toBeInTheDocument();
+      expect(screen.getByRole("switch", { name: "Enable AI Polish" })).not.toBeChecked();
+      expect(screen.getByText("Connect a cloud API key or a local CLI agent like Claude Code to turn on Polish.")).toBeInTheDocument();
     });
   });
 
@@ -701,20 +647,64 @@ describe("EnhancementsSection", () => {
       expect(invoke).toHaveBeenCalledWith("update_enhancement_options", { options: { preset: "Writing" } });
       expect(screen.getByText("Let's meet on Wednesday to review the draft.")).toBeInTheDocument();
     });
-    expect(screen.getByText("For your info: results depend on the selected provider and model.")).toBeInTheDocument();
+    expect(screen.getByText("Results vary by provider and model.")).toBeInTheDocument();
     expect(screen.getByText("You said")).toBeInTheDocument();
     expect(screen.getByText("You get")).toBeInTheDocument();
   });
 
-  it("puts the own-provider switch right under built-in Polish and opens provider setup from it when none is set up", async () => {
+  it("puts AI Polish first, with one setup entry, followed by style, behavior and offline tools", async () => {
     renderWithProviders();
-    const ownProvider = await screen.findByRole("switch", { name: "Clean up with my own AI provider" });
-    const builtin = screen.getByRole("switch", { name: "Clean up on Voicetypr’s server" });
-    expect(builtin.compareDocumentPosition(ownProvider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText("No provider set up yet: turn this on to choose one.")).toBeInTheDocument();
-    await userEvent.setup().click(ownProvider);
+
+    const provider = screen.getByRole("region", { name: "Provider" });
+    const polishSwitch = within(provider).getByRole("switch", { name: "Enable AI Polish" });
+    await waitFor(() => expect(polishSwitch).toBeEnabled());
+    expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
+      "Polish", "AI Polish", "Default style", "Polish behavior", "Per-app styles", "Offline dictation tools",
+    ]);
+    const behavior = screen.getByRole("heading", { name: "Polish behavior" }).closest("section")!;
+    expect(within(behavior).getAllByRole("switch")).toEqual(
+      ["Keep my words", "Use nearby text", "Note for AI apps"].map((name) => within(behavior).getByRole("switch", { name })),
+    );
+    expect(within(behavior).getByText("Final text language")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Choose provider and model" })).toHaveLength(1);
+    expect(screen.queryByText(/Voicetypr['’]s server|Cloudflare Workers AI/i)).not.toBeInTheDocument();
+
+    await userEvent.setup().click(polishSwitch);
     expect(await screen.findByRole("tab", { name: "Cloud API" })).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+  });
+
+  it("keeps both offline command references collapsed and saves their switches independently", async () => {
+    const user = userEvent.setup();
+    renderWithProviders();
+
+    const offline = within(screen.getByRole("region", { name: "Offline dictation tools" }));
+    const punctuation = offline.getByRole("switch", { name: "Spoken punctuation" });
+    const commands = offline.getByRole("switch", { name: "Voice commands" });
+    await waitFor(() => expect(commands).not.toHaveAttribute("aria-disabled", "true"));
+    expect(offline.queryByRole("table")).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("get_spoken_punctuation_commands");
+
+    const voiceReference = offline.getByRole("button", { name: "Show voice commands" });
+    await user.click(voiceReference);
+    expect(within(offline.getByRole("table")).getByText("delete that")).toBeInTheDocument();
+    await user.click(voiceReference);
+    expect(offline.queryByRole("table")).not.toBeInTheDocument();
+
+    const punctuationReference = offline.getByRole("button", { name: "Show commands" });
+    await user.click(punctuationReference);
+    expect(await offline.findByRole("cell", { name: "comma" })).toBeInTheDocument();
+    await user.click(punctuationReference);
+    expect(offline.queryByRole("table")).not.toBeInTheDocument();
+
+    await user.click(punctuation);
+    await waitFor(() => expect(punctuation).toBeChecked());
+    await user.click(commands);
+    await waitFor(() => expect(commands).toBeChecked());
+    expect(useWritingSettings.getState().settings).toMatchObject({
+      spoken_punctuation: true,
+      editing_commands: true,
+    });
   });
 
   it("shows cloud and local setup tabs when Polish is unconfigured", async () => {
@@ -724,7 +714,7 @@ describe("EnhancementsSection", () => {
         name: "Choose provider and model",
       }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Clean up with my own AI provider" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Enable AI Polish" })).toBeInTheDocument();
 
     const providersPanel = await getProviderSetupPanel();
     expect(
@@ -752,13 +742,13 @@ describe("EnhancementsSection", () => {
     const launcher = await screen.findByRole("button", {
       name: "Choose provider and model",
     });
-    expect(launcher).toHaveTextContent("Change");
     // The summary text arrives after the async settings load — wait for it
     // instead of asserting once (this raced under full-suite load).
     await waitFor(() => expect(launcher).toHaveTextContent("OpenAI · GPT-6.1 Sol"), {
       timeout: 3000,
     });
-    expect(launcher).toHaveTextContent("Active");
+    expect(launcher).toHaveTextContent("Change");
+    expect(launcher).toHaveTextContent("API key connected");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await user.click(launcher);
@@ -769,7 +759,7 @@ describe("EnhancementsSection", () => {
     // Closing may already unmount the dialog; assert the user-visible result.
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(launcher).toHaveTextContent("OpenAI · GPT-6.1 Sol");
-    expect(launcher).toHaveTextContent("Active");
+    expect(launcher).toHaveTextContent("API key connected");
     await user.click(launcher);
     const reopenedPanel = await screen.findByRole("dialog");
     expect(within(reopenedPanel).getByRole("combobox", { name: "Model for OpenAI" })).toHaveValue(
@@ -1169,14 +1159,14 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
 
     await waitFor(() => {
-      const polishSwitch = screen.getByRole("switch", { name: "Clean up with my own AI provider" });
+      const polishSwitch = screen.getByRole("switch", { name: "Enable AI Polish" });
       const providerSummary = screen.getByRole("button", {
         name: "Choose provider and model",
       });
       expect(polishSwitch).toBeChecked();
       expect(polishSwitch).not.toHaveAttribute("aria-disabled", "true");
       expect(providerSummary).toHaveTextContent("Anthropic · Claude Sonnet 5.5");
-      expect(providerSummary).toHaveTextContent("Active");
+      expect(providerSummary).toHaveTextContent("API key connected");
     });
   });
 
@@ -1197,7 +1187,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
 
     await waitFor(() => {
-      const polishSwitch = screen.getByRole("switch", { name: "Clean up with my own AI provider" });
+      const polishSwitch = screen.getByRole("switch", { name: "Enable AI Polish" });
       expect(polishSwitch).not.toHaveAttribute("aria-disabled", "true");
     });
   });
@@ -1215,8 +1205,8 @@ describe("EnhancementsSection", () => {
         name: "Choose provider and model",
       });
       expect(providerSummary).toHaveTextContent("OpenAI · GPT-6.1 Sol");
-      expect(providerSummary).toHaveTextContent("Active");
-      expect(screen.queryByText("Connect an AI to turn on Polish")).not.toBeInTheDocument();
+      expect(providerSummary).toHaveTextContent("API key connected");
+      expect(screen.queryByText(/Connect a cloud API key/i)).not.toBeInTheDocument();
     });
     expect(screen.queryByRole("region", { name: "Corrections" })).not.toBeInTheDocument();
 
@@ -1236,7 +1226,7 @@ describe("EnhancementsSection", () => {
         name: "Choose provider and model",
       }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Choose a cloud API or local agent")).toBeInTheDocument();
+    expect(screen.getByText(/Connect a cloud API key or a local CLI agent/i)).toBeInTheDocument();
     expect(container.querySelector(".lucide-lock")).toBeNull();
     expect(screen.queryByText(/premium|paywall|locked/i)).not.toBeInTheDocument();
   });
@@ -1345,7 +1335,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const aiToggle = await screen.findByRole("switch", { name: /clean up with my own ai provider/i });
+    const aiToggle = await screen.findByRole("switch", { name: "Enable AI Polish" });
     await waitFor(() => expect(aiToggle).toBeEnabled());
     await user.click(aiToggle);
 
@@ -1374,7 +1364,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const aiToggle = await screen.findByRole("switch", { name: /clean up with my own ai provider/i });
+    const aiToggle = await screen.findByRole("switch", { name: "Enable AI Polish" });
     await waitFor(() => expect(aiToggle).toBeEnabled());
     enhancementOptionsResponse = { preset };
     await user.click(aiToggle);
@@ -2231,7 +2221,7 @@ describe("EnhancementsSection", () => {
   });
 
   describe("Polish failure banner", () => {
-    const authCopy = "Polish failed — your API key was rejected. Update it below.";
+    const authCopy = "Polish failed. Your API key was rejected. Update it in provider settings.";
 
     const updatePolishError = (name: string, payload: unknown) => {
       act(() => {

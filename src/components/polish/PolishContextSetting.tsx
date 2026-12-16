@@ -30,5 +30,5 @@ export function PolishContextSetting({ checked, onCheckedChange }: {
       When Polish is on, text before your cursor and your selection are sent to your chosen Polish provider, including cloud providers. Voicetypr does not save this context.
       {checked && latest && <span className="mt-1 block" role="status">{statusLabels[latest.status]}</span>}
     </>}
-    control={<Switch id="polish-context-enabled" checked={checked} onCheckedChange={onCheckedChange} />} />;
+    control={<Switch id="polish-context-enabled" aria-label="Use nearby text" checked={checked} onCheckedChange={onCheckedChange} />} />;
 }
