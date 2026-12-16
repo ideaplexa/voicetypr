@@ -86,9 +86,9 @@ fn private_file(path: &Path) {
     }
 }
 
-/// Normalize and copy the canonical WAV for platforms without a compact
-/// encoder yet. macOS keeps its normalized file as the fallback instead.
-#[cfg(any(not(target_os = "macos"), test))]
+/// Normalize and copy the canonical 16 kHz mono WAV so every platform and AI
+/// app composer (including Gemini, Claude, and ChatGPT) attaches the clip
+/// without a lossy conversion subprocess.
 fn encode_wav(input: &Path, dir: &Path) -> Result<EncodedClip, String> {
     let output = available_clip_path(dir, "wav")?;
     crate::audio::decode::normalize_to_wav(input, &output)
@@ -101,14 +101,7 @@ pub(crate) fn encode(input: &Path, app_data: &Path) -> Result<EncodedClip, Strin
     let dir = app_data.join(AUDIO_CLIP_DIR);
     crate::recording::file_jobs::private_directory(&dir)
         .map_err(|_| "Audio clip storage unavailable".to_string())?;
-    #[cfg(target_os = "macos")]
-    {
-        macos::encode(input, &dir)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        encode_wav(input, &dir)
-    }
+    encode_wav(input, &dir)
 }
 
 pub(crate) struct AudioClipInsertion {
@@ -434,7 +427,11 @@ mod tests {
         writer.write_sample(0i16).unwrap();
         writer.finalize().unwrap();
 
-        let clip = encode_wav(&input, root.path()).unwrap();
+        let clip = encode(&input, root.path()).unwrap();
+        assert_eq!(
+            clip.path().parent().and_then(|p| p.file_name()),
+            Some(std::ffi::OsStr::new(AUDIO_CLIP_DIR))
+        );
         let name = clip.path().file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with(CLIP_PREFIX));
         assert!(name.ends_with(".wav"));

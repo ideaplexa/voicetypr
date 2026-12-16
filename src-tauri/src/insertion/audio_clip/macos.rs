@@ -1,14 +1,11 @@
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{ns_string, NSArray, NSData, NSString};
 
-use super::{available_clip_path, private_file, ClipboardRestore, EncodedClip};
+use super::ClipboardRestore;
 
-const AFCONVERT_TIMEOUT: Duration = Duration::from_secs(20);
 type Snapshot = Vec<Vec<(String, Vec<u8>)>>;
 
 fn snapshot(board: &NSPasteboard) -> Option<Snapshot> {
@@ -144,113 +141,12 @@ pub(super) fn place_file(
     })
 }
 
-fn wait_for_command(mut child: std::process::Child) -> Result<std::process::ExitStatus, String> {
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if started.elapsed() < AFCONVERT_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Audio encoder timed out".to_string());
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Audio encoder status unavailable".to_string());
-            }
-        }
-    }
-}
-
-fn encode_aac(afconvert: &Path, input: &Path, output: &Path) -> Result<(), String> {
-    // Lease the target path for the duration of afconvert so a concurrent
-    // sweep/reset cannot race the in-progress output, and remove any partial
-    // artifact on every failure or timeout exit.
-    let _output_lease = crate::recording::kept::protect_path(output);
-    let child = Command::new(afconvert)
-        .arg("-f")
-        .arg("m4af")
-        .arg("-d")
-        .arg("aac")
-        .arg(input)
-        .arg(output)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "Audio encoder unavailable".to_string())?;
-    let status = match wait_for_command(child) {
-        Ok(status) => status,
-        Err(error) => {
-            let _ = std::fs::remove_file(output);
-            return Err(error);
-        }
-    };
-    if status.success() && output.is_file() {
-        private_file(output);
-        Ok(())
-    } else {
-        let _ = std::fs::remove_file(output);
-        Err("Audio encoder failed".to_string())
-    }
-}
-
-fn encode_with_afconvert(
-    input: &Path,
-    dir: &Path,
-    afconvert: &Path,
-) -> Result<EncodedClip, String> {
-    // Normalize into an owned audio-clip WAV name. If the process dies before
-    // AAC conversion finishes, the privacy sweep still recognizes this file.
-    let normalized_path = available_clip_path(dir, "wav")?;
-    crate::audio::decode::normalize_to_wav(input, &normalized_path)
-        .map_err(|_| "Audio clip could not be prepared".to_string())?;
-    private_file(&normalized_path);
-    struct NormalizeCleanup {
-        path: PathBuf,
-        keep: bool,
-    }
-    impl NormalizeCleanup {
-        fn keep(mut self) -> PathBuf {
-            self.keep = true;
-            self.path.clone()
-        }
-    }
-    impl Drop for NormalizeCleanup {
-        fn drop(&mut self) {
-            if !self.keep {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-    }
-    let normalized = NormalizeCleanup {
-        path: normalized_path,
-        keep: false,
-    };
-
-    let output = available_clip_path(dir, "m4a")?;
-    if encode_aac(afconvert, &normalized.path, &output).is_ok() {
-        return Ok(EncodedClip::new(output));
-    }
-
-    // The compact encoder is best-effort. The canonical WAV is already the
-    // fallback artifact, so keep it rather than copying the voice a second time.
-    Ok(EncodedClip::new(normalized.keep()))
-}
-
-pub(super) fn encode(input: &Path, dir: &Path) -> Result<EncodedClip, String> {
-    encode_with_afconvert(input, dir, Path::new("/usr/bin/afconvert"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial]
     fn private_pasteboard_places_file_url_and_restores_original_bytes() {
         objc2::rc::autoreleasepool(|_| {
             let board = NSPasteboard::pasteboardWithUniqueName();
@@ -264,13 +160,13 @@ mod tests {
                 dyn NSPasteboardWriting,
             >::from_ref(&*seed)])));
 
-            let clip_path = Path::new("/tmp/audio clip-test.m4a");
+            let clip_path = Path::new("/tmp/audio clip-test.wav");
             let placed = place_file_on_board(&board, clip_path, &|| Ok(())).unwrap();
             let written_url = board
                 .stringForType(ns_string!("public.file-url"))
                 .expect("public.file-url must be readable on the pasteboard")
                 .to_string();
-            assert_eq!(written_url, "file:///tmp/audio%20clip-test.m4a");
+            assert_eq!(written_url, "file:///tmp/audio%20clip-test.wav");
             assert_eq!(board.changeCount(), placed.owned);
 
             assert!(restore_snapshot(&board, &placed.original, placed.owned));
@@ -283,12 +179,13 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn private_pasteboard_restore_respects_newer_clipboard_owner() {
         objc2::rc::autoreleasepool(|_| {
             let board = NSPasteboard::pasteboardWithUniqueName();
             board.clearContents();
             let placed =
-                place_file_on_board(&board, Path::new("/tmp/clip.m4a"), &|| Ok(())).unwrap();
+                place_file_on_board(&board, Path::new("/tmp/clip.wav"), &|| Ok(())).unwrap();
 
             let newer = NSPasteboardItem::new();
             assert!(newer.setString_forType(
@@ -314,53 +211,11 @@ mod tests {
     #[test]
     fn file_urls_percent_encode_bytes_but_keep_path_separators() {
         assert_eq!(
-            percent_encoded_file_url("/tmp/a clip-ü.m4a"),
-            "/tmp/a clip-ü.m4a"
+            percent_encoded_file_url("/tmp/a clip-ü.wav"),
+            "/tmp/a clip-ü.wav"
                 .replace("/tmp/", "file:///tmp/")
                 .replace(' ', "%20")
                 .replace("ü", "%C3%BC")
-        );
-    }
-
-    #[test]
-    fn afconvert_failure_falls_back_to_private_wav() {
-        let root = tempfile::tempdir().unwrap();
-        let input = root.path().join("input.wav");
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::create(&input, spec).unwrap();
-        writer.write_sample(0i16).unwrap();
-        writer.finalize().unwrap();
-
-        let missing_encoder = root.path().join("missing-afconvert");
-        let clip = encode_with_afconvert(&input, root.path(), &missing_encoder).unwrap();
-        assert_eq!(
-            clip.path().extension().and_then(|e| e.to_str()),
-            Some("wav")
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(clip.path()).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        let stray: Vec<_> = root
-            .path()
-            .read_dir()
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name != "input.wav" && !name.starts_with("audio-clip-"))
-            .collect();
-        assert!(
-            stray.is_empty(),
-            "no intermediate or partial artifacts remain: {stray:?}"
         );
     }
 }
