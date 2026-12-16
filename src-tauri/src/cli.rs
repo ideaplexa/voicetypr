@@ -70,6 +70,8 @@ enum CliCommand {
     Context(crate::context_capture::cli::ContextArgs),
     /// Execute a writing instruction read from stdin (plain text or JSON) with your configured AI provider.
     Command(crate::command_mode::Args),
+    /// List or reset locally learned per-app tone.
+    Tone(crate::writing::tone::ToneArgs),
     /// Polish stdin or --text using the desktop Polish pipeline.
     Polish(crate::ai::polish_cli::PolishArgs),
     #[command(hide = true, name = "polish-eval")]
@@ -133,6 +135,7 @@ impl CliCommand {
             CliCommand::Context(a) => a.wants_json(),
             CliCommand::Command(a) => a.json,
             CliCommand::Polish(a) => a.json,
+            CliCommand::Tone(a) => a.json,
             CliCommand::PolishEval(_) => false,
             CliCommand::Dictate(a) => a.json,
             CliCommand::Mcp => false,
@@ -486,6 +489,7 @@ pub fn maybe_run_from_env_with_context(
                 | "context"
                 | "action"
                 | "speak"
+                | "tone"
         )
     {
         return Ok(false);
@@ -543,6 +547,7 @@ pub fn maybe_run_from_env_with_context(
                     | "context"
                     | "transcribe-gemini"
                     | "transcribe-muse"
+                    | "tone"
             ) {
                 eprintln!(
                     "{}",
@@ -677,6 +682,13 @@ pub fn maybe_run_from_env_with_context(
         }
         return Ok(true);
     }
+    if let CliCommand::Tone(args) = &command {
+        if let Err(error) = crate::writing::tone::run_cli(&context.config().identifier, args) {
+            eprintln!("{}", format_cli_error(error, args.json));
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     // The stop probe transcribes only its pinned public clips (see stop_probe).
     let measurement = matches!(
         command,
@@ -729,6 +741,7 @@ pub fn maybe_run_from_env_with_context(
                     unreachable!("context runs before desktop initialization")
                 }
                 CliCommand::Command(args) => crate::command_mode::cli(&app_handle, args).await?,
+                CliCommand::Tone(_) => unreachable!("tone runs before desktop initialization"),
                 CliCommand::Polish(args) => crate::ai::polish_cli::run(&app_handle, args).await?,
                 CliCommand::PolishEval(args) => {
                     crate::ai::polish_eval::run_live(&app_handle, args).await?

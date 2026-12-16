@@ -23,6 +23,7 @@ pub use terminal_agents::PolishDestination;
 mod spoken_punctuation;
 #[cfg(test)]
 mod spoken_punctuation_controls_tests;
+pub(crate) mod tone;
 mod vocabulary;
 pub(crate) mod vocabulary_scope;
 pub(crate) mod vocabulary_usage;

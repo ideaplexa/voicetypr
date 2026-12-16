@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { ProviderSetupDialog } from "@/components/polish/ProviderSetupDialog";
 import { useSettings } from "@/contexts/SettingsContext";
 import { EnhancementsHeader, type PolishOutcome } from "@/components/polish/EnhancementsHeader";
@@ -15,6 +16,7 @@ import {
 } from "@/components/polish/agentCli";
 import { useCallback, useEffect, useState } from "react";
 import { useReadinessState } from "@/contexts/ReadinessContext";
+import { LearnedToneSetting } from "@/components/polish/LearnedToneSetting";
 import { KeepWordsSetting } from "@/components/polish/KeepWordsSetting";
 import { PolishContextSetting } from "@/components/polish/PolishContextSetting";
 import { builtinPolishView } from "@/components/polish/BuiltInPolishSetting";
@@ -197,6 +199,10 @@ export function EnhancementsSection() {
             />
             <KeepWordsSetting checked={settings?.polish_keep_words ?? false}
               onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })} />
+            <LearnedToneSetting enabled={settings?.learned_tone_enabled ?? false}
+              keepWords={settings?.polish_keep_words ?? false}
+              onEnabledChange={(checked) => void Promise.resolve(updateSettings({ learned_tone_enabled: checked }, { publishAfterSave: true }))
+                .catch(() => { toast.error("Couldn’t save the learned tone setting."); })} />
             <PolishContextSetting checked={settings?.polish_context_enabled ?? true}
               onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })} />
           </>}

@@ -1312,6 +1312,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            writing::tone::list_tone_profiles,
+            writing::tone::reset_tone_profiles,
+            writing::tone::tone_feedback_target,
+            writing::tone::record_tone_feedback,
             recording::kept::retry_kept_dictation,
             recording::kept::transcribe_anyway,
             recording::kept::discard_kept_dictation,

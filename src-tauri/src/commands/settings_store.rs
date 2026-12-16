@@ -56,6 +56,10 @@ pub(super) fn snapshot<R: tauri::Runtime>(
             store.get("polish_keep_words").as_ref(),
             false,
         ),
+        learned_tone_enabled: store
+            .get(crate::writing::tone::SETTING)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
         polish_context_enabled: load_polish_context(store),
         builtin_polish_enabled: store
             .get(crate::ai::builtin::SETTING_KEY)

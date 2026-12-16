@@ -124,6 +124,7 @@ export interface ActiveStreamCapabilities {
 // commands, not this bulk settings payload. Generic saves must preserve them.
 export interface AppSettings {
   polish_keep_words?: boolean;
+  learned_tone_enabled?: boolean;
   polish_context_enabled?: boolean; // default true; surrounding text is captured only with Polish on
   builtin_polish_enabled?: boolean | null; // Voicetypr's server Polish; null until decided, which counts as off
   labs_local_polish_enabled?: boolean | null;

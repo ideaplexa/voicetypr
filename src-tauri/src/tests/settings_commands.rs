@@ -144,6 +144,7 @@ mod tests {
     fn test_settings_serialization() {
         let settings = Settings {
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: false,
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
@@ -251,6 +252,7 @@ mod tests {
     fn test_settings_clone() {
         let settings = Settings {
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: true,
             builtin_polish_enabled: Some(false),
             labs_local_polish_enabled: None,
@@ -1116,6 +1118,7 @@ mod tests {
     fn test_settings_full_round_trip() {
         let original = Settings {
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: false,
             builtin_polish_enabled: Some(true),
             labs_local_polish_enabled: Some(true),

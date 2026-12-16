@@ -6,7 +6,7 @@ pub(crate) fn enabled(value: Option<&serde_json::Value>, cli_flag: bool) -> bool
     cli_flag || value.and_then(serde_json::Value::as_bool).unwrap_or(false)
 }
 
-pub(crate) fn read(app: &tauri::AppHandle) -> bool {
+pub(crate) fn read<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     app.store("settings")
         .ok()
         .and_then(|store| store.get("polish_keep_words"))
