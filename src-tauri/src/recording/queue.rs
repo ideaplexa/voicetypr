@@ -1629,6 +1629,18 @@ pub(crate) fn test_take() -> TakeId {
     TakeId::new(generation)
 }
 
+/// A queue-only take outside the recording-generation sequence, for tests that
+/// pin per-take state but must not share the process-wide current generation.
+/// The sparse sequence keeps arithmetic sentinels such as +1 or +1_000_000
+/// unowned.
+#[cfg(test)]
+pub(crate) fn detached_test_take() -> TakeId {
+    static NEXT_DETACHED_GENERATION: AtomicU64 = AtomicU64::new(1_u64 << 40);
+    let generation = NEXT_DETACHED_GENERATION.fetch_add(2_000_000, Ordering::Relaxed);
+    queue().takes.entry(generation).or_default().phase = Phase::Waiting;
+    TakeId::new(generation)
+}
+
 pub(crate) mod commands;
 pub(crate) mod recovery;
 
