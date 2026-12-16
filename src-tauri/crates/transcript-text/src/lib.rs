@@ -1,8 +1,14 @@
 use std::borrow::Cow;
 
 pub mod guard;
+pub mod inline_edit;
 pub mod packs;
 pub mod scripts;
+
+pub use inline_edit::{
+    apply_inline_edits, apply_inline_edits_with_options, InlineEditCommand, InlineEditOptions,
+    InlineEditRecord, InlineEditResult,
+};
 
 #[cfg(test)]
 mod french_spacing_fixtures;
