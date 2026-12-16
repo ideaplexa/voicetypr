@@ -92,7 +92,7 @@ async fn serve_bound<R: RecordingRuntime>(app: &AppHandle<R>, request: Request, 
     let _ = stream.shutdown().await;
 }
 
-async fn accept_request(port: u16, token: &str) -> Option<tokio::net::TcpStream> {
+pub(crate) async fn accept_request(port: u16, token: &str) -> Option<tokio::net::TcpStream> {
     let connect = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port));
     let mut stream = tokio::time::timeout(REPLY_CONNECT_TIMEOUT, connect)
         .await

@@ -54,6 +54,14 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum CliCommand {
+    /// Install or inspect the Voicetypr agent skill.
+    #[command(subcommand)]
+    Agent(crate::agent_loop::install::AgentCommand),
+    /// Recover the last saved dictation with desktop consent.
+    #[command(subcommand)]
+    LastTake(crate::agent_loop::last_take::LastTakeCommand),
+    /// Generate a privacy-scrubbed diagnostic bundle.
+    Diagnose(crate::agent_loop::diagnose::DiagnoseArgs),
     #[command(subcommand)]
     Vocabulary(vocabulary::Vocabulary),
     /// List or explicitly run a macOS Shortcut.
@@ -126,7 +134,11 @@ impl CliCommand {
     /// as a parseable error object too.
     fn wants_json(&self) -> bool {
         match self {
+            CliCommand::Agent(args) => args.wants_json(),
+            CliCommand::LastTake(args) => args.wants_json(),
+            CliCommand::Diagnose(args) => args.json,
             CliCommand::Vocabulary(vocabulary::Vocabulary::Rank { json, .. }) => *json,
+            CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_)) => false,
             CliCommand::Action(a) => a.wants_json(),
             CliCommand::Speak(a) => a.json,
             CliCommand::Clipboard(a) => a.wants_json(),
@@ -689,6 +701,14 @@ pub fn maybe_run_from_env_with_context(
         }
         return Ok(true);
     }
+    if let CliCommand::Agent(args) = command {
+        let json = args.wants_json();
+        if let Err(error) = args.run() {
+            emit_cli_error(&*error, json);
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     // The stop probe transcribes only its pinned public clips (see stop_probe).
     let measurement = matches!(
         command,
@@ -696,6 +716,8 @@ pub fn maybe_run_from_env_with_context(
             | CliCommand::Polish(_)
             | CliCommand::PolishEval(_)
             | CliCommand::StopProbe(_)
+            | CliCommand::LastTake(_)
+            | CliCommand::Diagnose(_)
     );
     let wants_json = command.wants_json();
     if let CliCommand::Transcribe(args) = &command {
@@ -705,14 +727,31 @@ pub fn maybe_run_from_env_with_context(
             crate::recording::file_jobs::refresh_retry(file);
         }
     }
+    let identifier = context.config().identifier.clone();
     let result = tauri::async_runtime::block_on(async move {
-        let app = build_cli_app(context).await?;
+        let local_agent = matches!(
+            command,
+            CliCommand::LastTake(_)
+                | CliCommand::Diagnose(_)
+                | CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_))
+        );
+        let app = build_cli_app_with_remote(context, local_agent).await?;
         let app_handle = app.handle().clone();
+        if let CliCommand::Vocabulary(vocabulary::Vocabulary::Add(args)) = &command {
+            if let Some(added) = args.forward(&app_handle, &identifier)? {
+                crate::agent_loop::vocabulary::AddArgs::print_result(added);
+                return Ok(());
+            }
+        }
         if let CliCommand::Vocabulary(args) = command {
             return args.run(&app_handle);
         }
-        crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
-        warm_ai_key_cache(&app_handle).await?;
+        // Agent commands bypass startup audio cleanup and provider warmup.
+        // Last-take checks consent before licensing or audio I/O.
+        if !matches!(command, CliCommand::LastTake(_) | CliCommand::Diagnose(_)) {
+            crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
+            warm_ai_key_cache(&app_handle).await?;
+        }
         let license_check = if measurement {
             None
         } else {
@@ -725,7 +764,9 @@ pub fn maybe_run_from_env_with_context(
                 cli_transcription_gate(&command, check)?;
             }
             match command {
-                CliCommand::Vocabulary(_) => unreachable!(),
+                CliCommand::Vocabulary(_) | CliCommand::Agent(_) => unreachable!(),
+                CliCommand::LastTake(args) => args.run(&app_handle).await?,
+                CliCommand::Diagnose(args) => args.run(&app_handle).await?,
                 CliCommand::Action(_) => unreachable!("actions run before desktop initialization"),
                 CliCommand::Speak(_) => unreachable!("speech runs before desktop initialization"),
                 CliCommand::Hotkey(_) => {
@@ -884,6 +925,13 @@ fn attach_parent_console() {
 pub(crate) async fn build_cli_app(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<tauri::App<tauri::Wry>, Box<dyn Error>> {
+    build_cli_app_with_remote(context, false).await
+}
+
+async fn build_cli_app_with_remote(
+    context: tauri::Context<tauri::Wry>,
+    read_only_remote: bool,
+) -> Result<tauri::App<tauri::Wry>, Box<dyn Error>> {
     #[cfg(not(target_os = "windows"))]
     crate::secure_store::initialize_encryption_key()?;
 
@@ -911,7 +959,12 @@ pub(crate) async fn build_cli_app(
     app.manage(GpuSidecarClient::new());
     app.manage(AppState::new());
     app.manage(AsyncMutex::new(RemoteServerManager::new()));
-    app.manage(AsyncMutex::new(load_remote_settings(app.handle())));
+    let remote = if read_only_remote {
+        crate::commands::remote::remote_store::read(app.handle()).0
+    } else {
+        load_remote_settings(app.handle())
+    };
+    app.manage(AsyncMutex::new(remote));
 
     Ok(app)
 }
@@ -1766,6 +1819,43 @@ mod tests {
         match Cli::try_parse_from(argv).unwrap().command.unwrap() {
             CliCommand::Transcribe(args) => args,
             _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn agent_loop_commands_parse_at_public_entry_points() {
+        for args in [
+            vec![
+                "agent",
+                "install",
+                "opencode",
+                "--with-mcp",
+                "--target-dir",
+                ".",
+                "--dry-run",
+                "--json",
+            ],
+            vec!["agent", "skill", "--print"],
+            vec!["last-take", "status", "--json"],
+            vec!["last-take", "retranscribe", "--project-root", ".", "--json"],
+            vec![
+                "vocabulary",
+                "add",
+                "--spoken-form",
+                "pair a kit",
+                "--",
+                "Parakeet",
+            ],
+            vec!["diagnose", "--bundle", "--repeat-term", "--json"],
+            vec![
+                "diagnose",
+                "--bundle",
+                "--repeat-term",
+                "opaque-marker",
+                "--json",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(std::iter::once("voicetypr").chain(args)).is_ok());
         }
     }
 

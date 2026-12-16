@@ -685,7 +685,7 @@ async fn writing_context(
     }))
 }
 
-async fn ensure_audio_license(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_audio_license(app: &AppHandle) -> Result<(), String> {
     crate::license::trial_clock::observe(app);
     let check = check_license_status(app.clone()).await;
     crate::cli::cli_license_decision(&check).map_err(str::to_string)

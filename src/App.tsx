@@ -7,6 +7,8 @@ import { ReadinessProvider } from "./contexts/ReadinessContext";
 import { SettingsProvider } from "./contexts/SettingsContext";
 import { ModelManagementProvider } from "./contexts/ModelManagementContext";
 import { ModelAvailabilityProvider } from "./contexts/ModelAvailabilityContext";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { useWritingSettings } from "@/state/writingSettings";
 import { useTheme } from "@/hooks/useTheme";
 
 /** Applies the stored theme to the document root. Must live inside SettingsProvider. */
@@ -16,6 +18,9 @@ function ThemeSync() {
 }
 
 export default function App() {
+  useTauriEvent("dictionary-changed", () => {
+    void useWritingSettings.getState().reload();
+  });
   return (
     <AppErrorBoundary>
       <LicenseProvider>

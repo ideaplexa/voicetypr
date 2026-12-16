@@ -1,3 +1,4 @@
+use crate::agent_loop::vocabulary::AddArgs;
 use crate::{
     provider_capabilities::{parakeet_vocabulary_bias, ParakeetBackend},
     writing,
@@ -6,6 +7,8 @@ use serde_json::json;
 
 #[derive(clap::Subcommand, Debug)]
 pub(super) enum Vocabulary {
+    /// Add a learned word to the desktop Dictionary.
+    Add(AddArgs),
     /// Show ranked spellings and provider budget use without transcribing audio.
     Rank {
         #[arg(long)]
@@ -23,7 +26,13 @@ impl Vocabulary {
             app,
             language,
             json,
-        } = self;
+        } = self
+        else {
+            if let Self::Add(args) = self {
+                AddArgs::print_result(args.save(handle)?);
+            }
+            return Ok(());
+        };
         let mut settings = writing::vocabulary_scope::load(handle, None)?;
         settings.vocabulary.context.app_name = app;
         let lang = language.as_deref();

@@ -173,6 +173,7 @@ export interface AppSettings {
   pause_media_during_recording?: boolean;
   /** Lets `voicetypr dictate` start and stop a dictation. Off by default. */
   allow_cli_dictation?: boolean;
+  allow_agent_audio_access?: boolean;
   // Network sharing settings
   sharing_port?: number;
   sharing_password?: string;

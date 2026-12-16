@@ -1,6 +1,6 @@
-mod project_vocab;
+pub(crate) mod project_vocab;
 mod protocol;
-mod tools;
+pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests;

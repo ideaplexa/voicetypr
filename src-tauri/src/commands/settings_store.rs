@@ -207,6 +207,10 @@ pub(super) fn snapshot<R: tauri::Runtime>(
             .get("pause_media_during_recording")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| Settings::default().pause_media_during_recording),
+        allow_agent_audio_access: store
+            .get("allow_agent_audio_access")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
         allow_cli_dictation: store
             .get("allow_cli_dictation")
             .and_then(|v| v.as_bool())
