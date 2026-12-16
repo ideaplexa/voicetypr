@@ -92,15 +92,16 @@ unsafe fn reject_embedded_terminal(
         {
             break;
         }
-        for attr in [
+        for bstr in [
             node.CurrentAutomationId(),
             node.CurrentClassName(),
             node.CurrentLocalizedControlType(),
-        ] {
-            if let Ok(bstr) = attr {
-                if is_embedded_terminal_structural(&bstr.to_string()) {
-                    return Err(Reason::SecureOrUnsupported);
-                }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if is_embedded_terminal_structural(&bstr.to_string()) {
+                return Err(Reason::SecureOrUnsupported);
             }
         }
         if depth <= 1 {
