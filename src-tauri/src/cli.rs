@@ -2482,7 +2482,7 @@ mod tests {
         let entry = source.split("let measurement =").nth(1).unwrap();
         assert!(
             entry.find("file_jobs::refresh_retry(&args.file)").unwrap()
-                < entry.find("build_cli_app(context).await").unwrap()
+                < entry.find("build_cli_app_with_remote(context,").unwrap()
         );
     }
 
