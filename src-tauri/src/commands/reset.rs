@@ -227,6 +227,11 @@ pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
         Err(error) => errors.push(error),
     }
 
+    match crate::writing::tone::reset_tone_profiles(app.clone(), None) {
+        Ok(()) => cleared_items.push("Learned tone profiles".to_string()),
+        Err(error) => errors.push(error.to_string()),
+    }
+
     for (name, item) in [
         ("settings", "Settings store"),
         ("transcriptions", "Transcriptions store"),

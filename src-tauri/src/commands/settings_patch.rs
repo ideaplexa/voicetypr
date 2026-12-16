@@ -82,6 +82,7 @@ settings_patch_fields! {
     final_text_language: String,
     theme: String,
     polish_keep_words: bool,
+    learned_tone_enabled: bool,
     polish_context_enabled: bool,
     builtin_polish_enabled: Option<bool>,
     labs_local_polish_enabled: Option<bool>,
@@ -438,6 +439,13 @@ impl SettingsPatch {
                 &mut changes,
                 "polish_keep_words",
                 settings.polish_keep_words,
+            );
+        }
+        if self.learned_tone_enabled.is_some() {
+            set(
+                &mut changes,
+                crate::writing::tone::SETTING,
+                settings.learned_tone_enabled,
             );
         }
         if self.polish_context_enabled.is_some() {

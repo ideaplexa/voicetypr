@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 pub mod guard;
 pub mod packs;
+pub mod tone;
 
 #[cfg(test)]
 mod french_spacing_fixtures;

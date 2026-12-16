@@ -501,6 +501,7 @@ struct SmartFormattingRequest<'a> {
     settings: &'a WritingSettings,
     needs_output_language_transform: bool,
     local_polish: bool,
+    tone_app_name: Option<&'a str>,
     applied_operations: &'a mut Vec<AppliedWritingOperation>,
     warnings: &'a mut Vec<WritingWarning>,
 }
@@ -672,6 +673,7 @@ async fn run_configured_polish(
             request.transcript_language.as_deref(),
             ai_context.as_deref(),
             app_category_hint.as_deref(),
+            request.tone_app_name,
             request.needs_output_language_transform,
             request.settings.spoken_punctuation,
             request.generation,
@@ -1059,6 +1061,14 @@ async fn process_transcription_with_options(
             settings: &settings,
             needs_output_language_transform,
             local_polish,
+            tone_app_name: active_app
+                .as_ref()
+                .and_then(|hint| hint.app_name.as_deref())
+                .filter(|_| {
+                    desktop_dictation
+                        && take.is_some()
+                        && !crate::recording::headless::is(generation)
+                }),
             applied_operations: &mut applied_operations,
             warnings: &mut warnings,
         })

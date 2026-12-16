@@ -245,6 +245,8 @@ pub struct Settings {
     pub theme: String,
     #[serde(default)]
     pub polish_keep_words: bool,
+    #[serde(default)]
+    pub learned_tone_enabled: bool,
     #[serde(default = "default_true")]
     pub polish_context_enabled: bool,
     /// Built-in Polish through Voicetypr's server; `None` until the user or
@@ -353,6 +355,7 @@ impl Default for Settings {
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "system".to_string(),
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: true,
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
@@ -991,6 +994,11 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
         }
         // None: the guarded change no longer holds, so nothing was saved.
         return committed.map_or(Ok(false), |result| result.map(|_| false));
+    }
+    if (patch.learned_tone_enabled.is_some() || patch.polish_keep_words.is_some())
+        && !crate::writing::tone::enabled(&app)
+    {
+        crate::writing::tone::discard_pending(&app);
     }
     if let Some(guard) = immediate_polish_off.take() {
         guard.commit();

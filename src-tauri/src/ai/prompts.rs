@@ -354,6 +354,19 @@ pub(crate) fn build_prompt_with_wording(
     prompt
 }
 
+pub(crate) fn with_learned_register(
+    mut prompt: String,
+    guidance: Option<&str>,
+    enabled: bool,
+) -> String {
+    if let Some(guidance) = guidance.filter(|_| enabled) {
+        // The known-terms parser treats the rest of the prompt as its term list.
+        let position = prompt.find(KNOWN_TERMS_HEADER).unwrap_or(prompt.len());
+        prompt.insert_str(position, &format!("\n\n{guidance}"));
+    }
+    prompt
+}
+
 const CLEAN_DICTATION_TRANSFORM: &str = r#"For longer dictation:
   - Start a new paragraph only at a clear topic or intent change.
   - Keep short dictation in one paragraph.

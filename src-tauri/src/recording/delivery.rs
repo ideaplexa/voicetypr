@@ -199,6 +199,9 @@ async fn paste(
     let text_to_paste =
         crate::insertion::agent_note::text_for(&agent_note, in_note_app, text, Instant::now())
             .unwrap_or_else(|| text.to_owned());
+    let tone_key = (text_to_paste == text)
+        .then(|| crate::writing::tone::active_key(app))
+        .flatten();
     let Some(insert) = persist_if_current(state, generation, || {
         crate::commands::text::insert_dictation_text(
             app.clone(),
@@ -221,6 +224,11 @@ async fn paste(
         }
         Ok(Inserted::Posted) => {
             telemetry.native_posted();
+            if let Some(key) =
+                tone_key.filter(|key| crate::writing::tone::active_key(app).as_ref() == Some(key))
+            {
+                crate::writing::tone::remember_insertion(app, generation, key, text);
+            }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             crate::whisper::eager_final::pasted(generation);
             log::debug!("Paste posted at cursor");
