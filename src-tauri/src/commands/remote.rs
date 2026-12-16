@@ -2045,7 +2045,8 @@ mod tests {
         );
 
         for engine in [
-            "soniox", "openai", "groq", "deepgram", "cohere", "Soniox", " soniox ",
+            "soniox", "openai", "groq", "deepgram", "cohere", "gemini", "muse", "Soniox",
+            " soniox ",
         ] {
             assert_eq!(ensure_sharing_engine_supported(engine), expected.clone());
         }

@@ -151,6 +151,7 @@ impl EngineStreamCapabilities {
             ProviderEngine::Groq => Self::GROQ,
             ProviderEngine::Deepgram => Self::DEEPGRAM,
             ProviderEngine::Cohere => Self::COHERE,
+            ProviderEngine::Gemini | ProviderEngine::Muse => Self::FINAL_ONLY,
             ProviderEngine::Remote => Self::REMOTE,
         }
     }

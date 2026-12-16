@@ -8,6 +8,8 @@ const SONIOX: &str = "af sq ar az eu be bn bs bg ca zh hr cs da nl en et fi fr g
 const COHERE: &str = "en de fr it es pt el nl pl vi zh ar ja ko";
 const NOVA_2: &str = "bg ca zh cs da nl en et fi fr de el hi hu id it ja ko lv lt ms no pl pt ro ru sk es sv th tr uk vi";
 const NOVA_3: &str = "af ar hy as be bn bs bg ca zh hr cs da nl en et fi fr ka de el gu he hi hu id it ja kn kk ko lv lt mk ms mr mn ne no ps fa pl pt pa ro ru sr sk sl es sv tl ta te th tr uk ur vi";
+const GEMINI: &str = "af am ar hy as az be bn bs bg my yue ca km hr cs da nl en et fa fi fr gl ka de el gu ha he hi hu is id it ja kn kk ko lv ln lt mk ms ml mt zh mr mn ne no pl pt pa ro ru sr sd sk sl es sw sv tg te th tr uk uz vi";
+const MUSE: &str = "ar bn nl en fr de he hi id it ja kn ko ms zh mr pl pt es tl ta te th tr vi";
 fn codes(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<&'static str> {
     if let Some(definition) = crate::parakeet::models::AVAILABLE_MODELS
         .iter()
@@ -21,6 +23,8 @@ fn codes(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<&'static s
         "soniox" => Some(SONIOX),
         "deepgram" if cloud_model == Some("nova-2") => Some(NOVA_2),
         "deepgram" => Some(NOVA_3),
+        "gemini" => Some(GEMINI),
+        "muse" => Some(MUSE),
         _ => None,
     } {
         set.split_whitespace().collect()
@@ -173,6 +177,22 @@ mod tests {
             }
         );
         assert!(resolve("soniox", "soniox", None, "bn").honoured());
+        assert!(resolve("gemini", "gemini", None, "bn").honoured());
+        assert_eq!(
+            resolve("gemini", "gemini", None, "ta"),
+            LanguageResolution::Unsupported {
+                requested: "ta".into(),
+                used: "en".into()
+            }
+        );
+        assert!(resolve("muse", "muse", None, "bn").honoured());
+        assert_eq!(
+            resolve("muse", "muse", None, "ur"),
+            LanguageResolution::Unsupported {
+                requested: "ur".into(),
+                used: "en".into()
+            }
+        );
         assert!(resolve("whisper", "large-v3", None, "pl").honoured());
         assert!(resolve("remote", "small.en", None, "ja").honoured());
     }
@@ -260,5 +280,17 @@ mod tests {
             supported("deepgram", "deepgram", Some("nova-3")).len()
                 > supported("deepgram", "deepgram", Some("nova-2")).len()
         );
+        assert_eq!(supported("gemini", "gemini", None).len(), 70);
+        for code in ["bn", "hi", "kn", "mr", "te", "zh", "no"] {
+            assert!(supported("gemini", "gemini", None)
+                .iter()
+                .any(|(supported, _)| supported == code));
+        }
+        assert_eq!(supported("muse", "muse", None).len(), 25);
+        for code in ["bn", "hi", "kn", "mr", "ta", "te"] {
+            assert!(supported("muse", "muse", None)
+                .iter()
+                .any(|(supported, _)| supported == code));
+        }
     }
 }

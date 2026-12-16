@@ -1558,7 +1558,8 @@ mod tests {
     fn beta5_residual_hint_sentence_without_prompt_provenance_is_speech() {
         let text = format!("{} Send it now.", super::super::WHISPER_STYLE_HINT);
         for engine in [
-            "parakeet", "soniox", "deepgram", "openai", "groq", "cohere", "remote", "whisper",
+            "parakeet", "soniox", "deepgram", "openai", "groq", "cohere", "gemini", "muse",
+            "remote", "whisper",
         ] {
             let mut transcription = english_result(&text);
             transcription.engine = engine.to_string();

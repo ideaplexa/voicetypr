@@ -1,13 +1,14 @@
-//! CLI-only Muse Voice Transcribe evaluation client.
+//! Muse Voice Transcribe batch transcription over its realtime WebSocket API.
 //! Wire reference: https://dev.meta.ai/docs/api-reference/voice/realtime
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::cloud_stt::common;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::time::{sleep, timeout};
@@ -80,6 +81,7 @@ pub(crate) struct MuseConfig<'a> {
     pub endpoint: Option<&'a str>,
     pub language: Option<&'a str>,
     pub vocabulary_file: Option<&'a Path>,
+    pub keywords: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -248,6 +250,22 @@ fn wav_pcm(wav: &[u8]) -> Result<&[u8], MuseError> {
         .ok_or(MuseError::InvalidWav)
 }
 
+fn keyword_list<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    lines
+        .into_iter()
+        .filter_map(|line| {
+            let term = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!term.is_empty()
+                && term.chars().count() <= MAX_KEYWORD_CHARS
+                && !term.chars().any(char::is_control)
+                && seen.insert(term.to_lowercase()))
+            .then_some(term)
+        })
+        .take(MAX_KEYWORDS)
+        .collect()
+}
+
 fn keywords(path: Option<&Path>) -> Result<Vec<String>, MuseError> {
     let Some(path) = path else {
         return Ok(Vec::new());
@@ -259,20 +277,14 @@ fn keywords(path: Option<&Path>) -> Result<Vec<String>, MuseError> {
         MuseError::InvalidVocabulary,
     )?;
     let source = std::str::from_utf8(&bytes).map_err(|_| MuseError::InvalidVocabulary)?;
-    let mut seen = HashSet::new();
-    Ok(source
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .filter_map(|line| {
-            let term = line.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!term.is_empty()
-                && term.chars().count() <= MAX_KEYWORD_CHARS
-                && !term.chars().any(char::is_control)
-                && seen.insert(term.to_lowercase()))
-            .then_some(term)
-        })
-        .take(MAX_KEYWORDS)
-        .collect())
+    Ok(keyword_list(source.trim_start_matches('\u{feff}').lines()))
+}
+
+fn configured_keywords(config: &MuseConfig<'_>) -> Result<Vec<String>, MuseError> {
+    if let Some(words) = &config.keywords {
+        return Ok(keyword_list(words.iter().map(String::as_str)));
+    }
+    keywords(config.vocabulary_file)
 }
 
 fn upgrade_request(endpoint: Option<&str>, key: &str) -> Result<(Request, String), MuseError> {
@@ -434,6 +446,163 @@ fn json_frame(value: &impl Serialize) -> Result<Message, MuseError> {
         .map_err(|_| MuseError::Protocol)
 }
 
+pub(crate) async fn validate_key(key: &str) -> Result<(), String> {
+    validate_key_at(None, key).await.map_err(validation_error)
+}
+
+fn validation_error(error: MuseError) -> String {
+    match error {
+        MuseError::Auth => "Invalid Meta Muse API key".to_string(),
+        MuseError::Timeout => {
+            "Meta Muse key validation timed out. Check your connection and try again.".to_string()
+        }
+        MuseError::Network => {
+            "Could not reach Meta Muse. Check your connection and try again.".to_string()
+        }
+        MuseError::RateLimited => "Meta Muse rate limit reached. Try again shortly.".to_string(),
+        MuseError::BadRequest => "Invalid Meta Muse key validation request.".to_string(),
+        _ => "Meta Muse API key validation failed.".to_string(),
+    }
+}
+
+async fn validate_key_at(endpoint: Option<&str>, key: &str) -> Result<(), MuseError> {
+    let (request, token) = upgrade_request(endpoint, key)?;
+    let connector = crate::tls::websocket_connector().map_err(|_| MuseError::Network)?;
+    let bounds = WebSocketConfig::default()
+        .read_buffer_size(16 * 1024)
+        .write_buffer_size(0)
+        .max_write_buffer_size(MAX_MESSAGE_BYTES * 2)
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES));
+    let (mut stream, _) = timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            Some(bounds),
+            false,
+            Some(connector),
+        ),
+    )
+    .await
+    .map_err(|_| MuseError::Timeout)?
+    .map_err(map_ws_error)?;
+    let handshake = json_frame(&Handshake {
+        authorization: Authorization {
+            access_token: &token,
+        },
+        audio_encoding: "PCM_16KHZ",
+        model: MODEL,
+        mode: "ENDPOINTING",
+        language_bias: None,
+        keywords: Vec::new(),
+    })?;
+    timeout(HANDSHAKE_TIMEOUT, async {
+        let result = async {
+            send(&mut stream, handshake).await?;
+            loop {
+                match next(&mut stream).await? {
+                    Message::Text(body) => match serde_json::from_str(&body)
+                        .map_err(|_| MuseError::Protocol)?
+                    {
+                        HandshakeReply::Ack(HandshakeAck { session_id })
+                            if !session_id.is_empty() =>
+                        {
+                            return Ok(())
+                        }
+                        HandshakeReply::Event(ServerEvent::Error {
+                            error_type,
+                            error_code,
+                        }) => {
+                            return Err(server_error(error_type.as_deref(), error_code.as_deref()));
+                        }
+                        _ => return Err(MuseError::Protocol),
+                    },
+                    Message::Ping(_) | Message::Pong(_) => {}
+                    Message::Close(Some(frame)) => return Err(close_error(frame.code)),
+                    _ => return Err(MuseError::Protocol),
+                }
+            }
+        }
+        .await;
+        let _ = timeout(WRITE_TIMEOUT, stream.close(None)).await;
+        result
+    })
+    .await
+    .map_err(|_| MuseError::Timeout)?
+}
+
+fn is_muse_wav(path: &Path) -> bool {
+    hound::WavReader::open(path).is_ok_and(|reader| {
+        let spec = reader.spec();
+        spec.channels == 1
+            && spec.sample_rate == SAMPLE_RATE as u32
+            && spec.bits_per_sample == 16
+            && spec.sample_format == hound::SampleFormat::Int
+    })
+}
+
+/// Transcribe through the cloud-provider catalog adapter. Cloud audio already
+/// arrives as canonical WAV; file jobs with another format are normalized into
+/// a temporary private WAV that is deleted when the attempt ends.
+pub(super) async fn transcribe_typed(
+    api_key: &str,
+    audio_path: &Path,
+    language: Option<&str>,
+    vocabulary: Option<&crate::writing::WritingSettings>,
+) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
+    transcribe_typed_at(None, api_key, audio_path, language, vocabulary).await
+}
+
+pub(super) async fn transcribe_typed_at(
+    endpoint: Option<&str>,
+    api_key: &str,
+    audio_path: &Path,
+    language: Option<&str>,
+    vocabulary: Option<&crate::writing::WritingSettings>,
+) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
+    common::check_submission()?;
+    let keywords = vocabulary
+        .map(|settings| crate::writing::effective_vocabulary_terms(settings, language))
+        .unwrap_or_default();
+    let normalized = if is_muse_wav(audio_path) {
+        None
+    } else {
+        Some(
+            crate::recording::file_jobs::normalize(audio_path.to_path_buf())
+                .await
+                .map_err(|_| common::SttError::BadResponse)?,
+        )
+    };
+    let input = normalized.as_ref().map_or(audio_path, |temp| temp.path());
+    let transcript = transcribe(
+        input,
+        MuseConfig {
+            api_key,
+            endpoint,
+            language,
+            vocabulary_file: None,
+            keywords: Some(keywords),
+        },
+    )
+    .await
+    .map_err(stt_error)?;
+    Ok(crate::cloud_stt::CloudTranscript {
+        text: transcript.text,
+        words: Vec::new(),
+        whisper_style_hint_sent: false,
+    })
+}
+
+fn stt_error(error: MuseError) -> common::SttError {
+    match error {
+        MuseError::Auth => common::SttError::Auth,
+        MuseError::RateLimited => common::SttError::RateLimited,
+        MuseError::Timeout => common::SttError::Timeout,
+        MuseError::Network => common::SttError::Network,
+        _ => common::SttError::BadResponse,
+    }
+}
+
 pub(crate) async fn transcribe(
     path: &Path,
     config: MuseConfig<'_>,
@@ -463,7 +632,7 @@ async fn transcribe_with_read_timeout(
         model: MODEL,
         mode: "ENDPOINTING",
         language_bias: language_name(config.language)?.map(|name| [name]),
-        keywords: keywords(config.vocabulary_file)?,
+        keywords: configured_keywords(&config)?,
     })?;
     let connector = crate::tls::websocket_connector().map_err(|_| MuseError::Network)?;
     let bounds = WebSocketConfig::default()
@@ -512,7 +681,7 @@ async fn transcribe_with_read_timeout(
     .map_err(|_| MuseError::Timeout)??;
 
     let (mut sink, mut source) = stream.split();
-    let committed = Cell::new(false);
+    let committed = AtomicBool::new(false);
     let audio_duration_ms = pcm.len() as u64 * 1000 / (SAMPLE_RATE as u64 * 2);
     let upload = async {
         for chunk in pcm.chunks(CHUNK_BYTES) {
@@ -523,7 +692,7 @@ async fn transcribe_with_read_timeout(
             .await;
         }
         send(&mut sink, json_frame(&ClientEvent::EndStream)?).await?;
-        committed.set(true);
+        committed.store(true, Ordering::Release);
         Ok::<(), MuseError>(())
     };
     let receive = async {
@@ -537,7 +706,7 @@ async fn transcribe_with_read_timeout(
                     turns.accept(serde_json::from_str(&body).map_err(|_| MuseError::Protocol)?)?
                 }
                 Message::Close(Some(frame))
-                    if frame.code == CloseCode::Normal && committed.get() =>
+                    if frame.code == CloseCode::Normal && committed.load(Ordering::Acquire) =>
                 {
                     return Ok(turns.finish());
                 }
@@ -584,6 +753,7 @@ mod tests {
             endpoint: Some(endpoint),
             language: None,
             vocabulary_file: None,
+            keywords: None,
         }
     }
 
@@ -924,5 +1094,173 @@ mod tests {
             terms[MAX_KEYWORDS - 1],
             format!("word {}", MAX_KEYWORDS - 1)
         );
+    }
+
+    #[tokio::test]
+    async fn validates_key_with_handshake_ack_and_cleans_up() {
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let mut socket = mock(listener).await;
+            let init = read_json(&mut socket).await;
+            assert_eq!(
+                init,
+                json!({
+                    "authorization": {"accessToken": format!("Bearer {KEY}")},
+                    "audioEncoding": "PCM_16KHZ",
+                    "model": MODEL,
+                    "mode": "ENDPOINTING"
+                })
+            );
+            reply(&mut socket, json!({"sessionId":"mock"})).await;
+            assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+        });
+        assert!(validate_key_at(Some(&endpoint), KEY).await.is_ok());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn validation_auth_failure_never_echoes_key_or_server_body() {
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let mut socket = mock(listener).await;
+            read_json(&mut socket).await;
+            reply(
+                &mut socket,
+                json!({
+                    "type":"error", "errorType":"authentication_error",
+                    "errorCode": KEY, "message": format!("{PRIVATE_BODY} {KEY}")
+                }),
+            )
+            .await;
+            let _ = socket.next().await;
+        });
+        assert_eq!(
+            validate_key_at(Some(&endpoint), KEY).await.unwrap_err(),
+            MuseError::Auth
+        );
+        let rendered = validation_error(MuseError::Auth);
+        assert!(!rendered.contains(KEY));
+        assert!(!rendered.contains(PRIVATE_BODY));
+        server.await.unwrap();
+    }
+
+    fn wav_with_rate(sample_rate: u32, samples: usize) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = hound::WavWriter::new(
+            file.reopen().unwrap(),
+            hound::WavSpec {
+                channels: 1,
+                sample_rate,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for _ in 0..samples {
+            writer.write_sample(321_i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        file
+    }
+
+    #[tokio::test]
+    async fn catalog_adapter_normalizes_audio_and_sends_scoped_keywords() {
+        let audio = wav_with_rate(8_000, 16);
+        assert!(!is_muse_wav(audio.path()));
+        let settings = crate::writing::WritingSettings {
+            custom_words: vec![
+                crate::writing::CustomWord {
+                    phrase: "Voicetypr".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                crate::writing::CustomWord {
+                    phrase: "Hidden".into(),
+                    enabled: false,
+                    ..Default::default()
+                },
+                crate::writing::CustomWord {
+                    phrase: "French Only".into(),
+                    language: Some("fr".into()),
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let mut socket = mock(listener).await;
+            assert_eq!(
+                read_json(&mut socket).await,
+                json!({
+                    "authorization": {"accessToken": format!("Bearer {KEY}")},
+                    "audioEncoding": "PCM_16KHZ",
+                    "model": MODEL,
+                    "mode": "ENDPOINTING",
+                    "languageBias": ["English"],
+                    "keywords": ["Voicetypr"]
+                })
+            );
+            reply(&mut socket, json!({"sessionId":"mock"})).await;
+            assert!(socket.next().await.unwrap().unwrap().is_binary());
+            assert_eq!(read_json(&mut socket).await, json!({"type":"endStream"}));
+            reply(
+                &mut socket,
+                json!({"type":"speechComplete","turnId":1,"transcript":"hello"}),
+            )
+            .await;
+            finish(&mut socket).await;
+        });
+        let transcript = transcribe_typed_at(
+            Some(&endpoint),
+            KEY,
+            audio.path(),
+            Some("en"),
+            Some(&settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transcript.text, "hello");
+        assert!(!transcript.whisper_style_hint_sent);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn catalog_adapter_maps_auth_failures_without_provider_details() {
+        let audio = wav(8);
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let result = accept_hdr_async(tcp, |_: &Request, _: Response| {
+                let mut response = ErrorResponse::new(Some(format!("{PRIVATE_BODY} {KEY}")));
+                *response.status_mut() = 401.try_into().unwrap();
+                Err(response)
+            })
+            .await;
+            assert!(result.is_err());
+        });
+        let error = transcribe_typed_at(Some(&endpoint), KEY, audio.path(), None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, common::SttError::Auth));
+        server.await.unwrap();
+
+        for (error, expected) in [
+            (MuseError::RateLimited, "rate"),
+            (MuseError::Timeout, "timeout"),
+            (MuseError::Network, "network"),
+            (MuseError::Protocol, "bad"),
+            (MuseError::InvalidWav, "bad"),
+        ] {
+            let mapped = stt_error(error);
+            let matched = match expected {
+                "rate" => matches!(mapped, common::SttError::RateLimited),
+                "timeout" => matches!(mapped, common::SttError::Timeout),
+                "network" => matches!(mapped, common::SttError::Network),
+                _ => matches!(mapped, common::SttError::BadResponse),
+            };
+            assert!(matched, "{expected}");
+        }
     }
 }

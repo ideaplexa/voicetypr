@@ -1047,7 +1047,8 @@ mod tests {
     #[test]
     fn test_model_engine_valid_values() {
         let valid_engines = vec![
-            "whisper", "parakeet", "soniox", "openai", "groq", "deepgram", "cohere",
+            "whisper", "parakeet", "soniox", "openai", "groq", "deepgram", "cohere", "gemini",
+            "muse",
         ];
 
         for engine in valid_engines {

@@ -1221,6 +1221,8 @@ mod tests {
                 ("deepgram", false),
                 ("soniox", false),
                 ("cohere", false),
+                ("gemini", false),
+                ("muse", false),
             ] {
                 let job = TranscriptionJob {
                     source,

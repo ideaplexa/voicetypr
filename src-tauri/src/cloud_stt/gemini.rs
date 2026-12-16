@@ -1,4 +1,4 @@
-//! File transcription spike for the Generative Language API.
+//! File transcription through the Generative Language API.
 
 use std::{collections::HashSet, path::Path, time::Duration};
 
@@ -6,6 +6,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{header::HeaderValue, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
+
+use crate::cloud_stt::common;
 
 pub(crate) const DEFAULT_MODEL: &str = "gemini-transcribe-1";
 pub(crate) const MAX_VOCABULARY_PHRASES: usize = 1_000;
@@ -223,8 +225,8 @@ pub(crate) async fn transcribe(
     parse_transcript(&body)
 }
 
-fn endpoint(config: &Config<'_>) -> Result<(Url, bool), GeminiError> {
-    let mut url = Url::parse(config.base_url).map_err(|_| GeminiError::Configuration)?;
+fn base_endpoint(base_url: &str) -> Result<(Url, bool), GeminiError> {
+    let url = Url::parse(base_url).map_err(|_| GeminiError::Configuration)?;
     let loopback = url.host_str().is_some_and(|host| {
         host == "localhost"
             || host
@@ -239,21 +241,133 @@ fn endpoint(config: &Config<'_>) -> Result<(Url, bool), GeminiError> {
         || url.query().is_some()
         || url.fragment().is_some()
         || url.path() != "/"
-        || !config
-            .model
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || config.model.len() > 128
-        || !config
-            .model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-        || config.language.is_some_and(|tag| !is_language_hint(tag))
     {
         return Err(GeminiError::Configuration);
     }
+    Ok((url, loopback))
+}
+
+fn valid_model(model: &str) -> bool {
+    model
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && model.len() <= 128
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+}
+
+pub(crate) async fn validate_key(key: &str) -> Result<(), String> {
+    validate_key_at(BASE_URL, key)
+        .await
+        .map_err(validation_error)
+}
+
+fn validation_error(error: GeminiError) -> String {
+    match error {
+        GeminiError::Auth => "Invalid Gemini API key".to_string(),
+        GeminiError::Timeout => {
+            "Gemini key validation timed out. Check your connection and try again.".to_string()
+        }
+        GeminiError::Network => {
+            "Could not reach Gemini. Check your connection and try again.".to_string()
+        }
+        GeminiError::RateLimited => "Gemini rate limit reached. Try again shortly.".to_string(),
+        GeminiError::Server => "Gemini is temporarily unavailable. Try again shortly.".to_string(),
+        _ => "Gemini API key validation failed.".to_string(),
+    }
+}
+
+async fn validate_key_at(base_url: &str, api_key: &str) -> Result<(), GeminiError> {
+    let (endpoint, loopback) = validation_endpoint(base_url)?;
+    let mut key = HeaderValue::from_str(api_key.trim()).map_err(|_| GeminiError::Auth)?;
+    if key.is_empty() {
+        return Err(GeminiError::Auth);
+    }
+    key.set_sensitive(true);
+    let mut client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15));
+    if loopback {
+        client = client.no_proxy();
+    }
+    let client = client.build().map_err(|e| transport_error(&e))?;
+    let response = client
+        .get(endpoint)
+        .header("x-goog-api-key", key)
+        .send()
+        .await
+        .map_err(|e| transport_error(&e))?;
+    check_status(response.status())
+}
+
+/// Transcribe through the cloud-provider catalog adapter. Gemini's cleanup is
+/// kept off because Voicetypr's writing pipeline owns post-processing.
+pub(super) async fn transcribe_typed(
+    api_key: &str,
+    model: &str,
+    audio_path: &Path,
+    language: Option<&str>,
+    vocabulary: Option<&crate::writing::WritingSettings>,
+) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
+    transcribe_typed_at(BASE_URL, api_key, model, audio_path, language, vocabulary).await
+}
+
+pub(super) async fn transcribe_typed_at(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    audio_path: &Path,
+    language: Option<&str>,
+    vocabulary: Option<&crate::writing::WritingSettings>,
+) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
+    common::check_submission()?;
+    let vocabulary = vocabulary
+        .map(|settings| crate::writing::effective_vocabulary_terms(settings, language).join("\n"))
+        .unwrap_or_default();
+    let config = Config {
+        model,
+        base_url,
+        language,
+        vocabulary: &vocabulary,
+        cleanup: false,
+        timeout: Duration::from_secs(30 * 60),
+    };
+    let text = transcribe(audio_path, api_key, &config)
+        .await
+        .map_err(stt_error)?;
+    Ok(crate::cloud_stt::CloudTranscript {
+        text,
+        words: Vec::new(),
+        whisper_style_hint_sent: false,
+    })
+}
+
+fn stt_error(error: GeminiError) -> common::SttError {
+    match error {
+        GeminiError::Auth => common::SttError::Auth,
+        GeminiError::RateLimited => common::SttError::RateLimited,
+        GeminiError::Server => common::SttError::Server,
+        GeminiError::Network => common::SttError::Network,
+        GeminiError::Timeout => common::SttError::Timeout,
+        _ => common::SttError::BadResponse,
+    }
+}
+
+fn endpoint(config: &Config<'_>) -> Result<(Url, bool), GeminiError> {
+    if !valid_model(config.model) || config.language.is_some_and(|tag| !is_language_hint(tag)) {
+        return Err(GeminiError::Configuration);
+    }
+    let (mut url, loopback) = base_endpoint(config.base_url)?;
     url.set_path(&format!("/v1beta/models/{}:generateContent", config.model));
+    Ok((url, loopback))
+}
+
+fn validation_endpoint(base_url: &str) -> Result<(Url, bool), GeminiError> {
+    let (mut url, loopback) = base_endpoint(base_url)?;
+    url.set_path(&format!("/v1beta/models/{DEFAULT_MODEL}"));
     Ok((url, loopback))
 }
 

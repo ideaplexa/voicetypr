@@ -1,11 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { resolveCloudModelLabel } from "./cloudProviders";
+import { CLOUD_PROVIDERS, resolveCloudModelLabel } from "./cloudProviders";
+import { getModelDisplayName } from "./model-display";
 
 describe("resolveCloudModelLabel", () => {
   const availableModels = [
     { id: "whisper-large-v3-turbo", display_name: "Whisper Large v3 Turbo" },
     { id: "whisper-large-v3", display_name: "Whisper Large v3" },
   ];
+
+
+  it("exposes Gemini and Meta Muse as first-class cloud providers", () => {
+    expect(CLOUD_PROVIDERS.gemini).toMatchObject({
+      id: "gemini",
+      engine: "gemini",
+      displayName: "Gemini",
+      providerName: "Gemini",
+      description: "Cloud speech transcription via Google Gemini",
+      docsUrl: "https://ai.google.dev/gemini-api/docs/audio",
+    });
+    expect(CLOUD_PROVIDERS.muse).toMatchObject({
+      id: "muse",
+      engine: "muse",
+      displayName: "Meta Muse",
+      providerName: "Meta Muse",
+      description: "Cloud speech transcription via Meta Muse Voice",
+      docsUrl: "https://dev.meta.ai/docs/api-reference/voice/realtime",
+    });
+    expect(getModelDisplayName("gemini")).toBe("Gemini (Cloud)");
+    expect(getModelDisplayName("gemini-transcribe-1")).toBe("Gemini Transcribe 1");
+    expect(getModelDisplayName("muse")).toBe("Meta Muse (Cloud)");
+    expect(getModelDisplayName("muse-voice-transcribe-1.0")).toBe("Muse Voice Transcribe 1.0");
+  });
 
   it("returns the friendly label for the selected API model", () => {
     expect(

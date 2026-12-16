@@ -307,3 +307,129 @@ fn rejects_unsafe_endpoint_and_instruction_parameters() {
         Err(GeminiError::Configuration)
     ));
 }
+
+async fn validation_mock(status: u16) -> (String, JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let count = socket.read(&mut buf).await.unwrap();
+            assert!(count > 0);
+            bytes.extend_from_slice(&buf[..count]);
+            if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let headers = String::from_utf8(bytes).unwrap();
+        let body = format!("{PRIVATE} {KEY}");
+        let response = format!(
+            "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        headers
+    });
+    (url, server)
+}
+
+#[tokio::test]
+async fn validates_key_with_get_header_and_never_echoes_it() {
+    for (status, expected) in [
+        (200, None),
+        (401, Some(GeminiError::Auth)),
+        (403, Some(GeminiError::Auth)),
+    ] {
+        let (url, server) = validation_mock(status).await;
+        let result = validate_key_at(&url, KEY).await;
+        match expected {
+            None => assert!(result.is_ok()),
+            Some(expected) => assert_eq!(result.unwrap_err(), expected),
+        }
+        let headers = server.await.unwrap();
+        assert_eq!(
+            headers.lines().next().unwrap(),
+            "GET /v1beta/models/gemini-transcribe-1 HTTP/1.1"
+        );
+        assert!(headers
+            .lines()
+            .any(|line| line == format!("x-goog-api-key: {KEY}")));
+        assert!(!headers.lines().next().unwrap().contains(KEY));
+    }
+    assert!(!validation_error(GeminiError::Auth).contains(KEY));
+    assert!(!validation_error(GeminiError::Network).contains(KEY));
+}
+
+#[tokio::test]
+async fn catalog_adapter_sends_scoped_vocabulary_without_cleanup() {
+    let (_tmp, path) = audio_file();
+    let (url, server) = mock(
+        200,
+        success(json!([{ "text": "Hello Voicetypr." }])),
+        Duration::ZERO,
+    )
+    .await;
+    let settings = crate::writing::WritingSettings {
+        custom_words: vec![
+            crate::writing::CustomWord {
+                phrase: "Voicetypr".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            crate::writing::CustomWord {
+                phrase: "Hidden".into(),
+                enabled: false,
+                ..Default::default()
+            },
+            crate::writing::CustomWord {
+                phrase: "French Only".into(),
+                language: Some("fr".into()),
+                enabled: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let transcript =
+        transcribe_typed_at(&url, KEY, DEFAULT_MODEL, &path, Some("en"), Some(&settings))
+            .await
+            .unwrap();
+    assert_eq!(transcript.text, "Hello Voicetypr.");
+    assert!(!transcript.whisper_style_hint_sent);
+
+    let (_, request) = server.await.unwrap();
+    let native = &request["generationConfig"]["audioTranscriptionConfig"];
+    assert_eq!(native["mode"], "VERBATIM");
+    assert_eq!(native["languageCodes"], json!(["en"]));
+    assert_eq!(native["customVocabulary"], json!(["Voicetypr"]));
+    let prompt = request["contents"][0]["parts"][0]["text"].as_str().unwrap();
+    assert!(prompt.contains("Keep spoken words"));
+    assert!(!prompt.contains("Hidden"));
+    assert!(!prompt.contains("French Only"));
+}
+
+#[test]
+fn catalog_adapter_maps_errors_to_the_shared_cloud_taxonomy() {
+    for (error, check) in [
+        (GeminiError::Auth, "auth"),
+        (GeminiError::RateLimited, "rate"),
+        (GeminiError::Server, "server"),
+        (GeminiError::Network, "network"),
+        (GeminiError::Timeout, "timeout"),
+        (GeminiError::BadRequest, "bad"),
+        (GeminiError::Blocked, "bad"),
+    ] {
+        let mapped = stt_error(error);
+        let matched = match check {
+            "auth" => matches!(mapped, common::SttError::Auth),
+            "rate" => matches!(mapped, common::SttError::RateLimited),
+            "server" => matches!(mapped, common::SttError::Server),
+            "network" => matches!(mapped, common::SttError::Network),
+            "timeout" => matches!(mapped, common::SttError::Timeout),
+            _ => matches!(mapped, common::SttError::BadResponse),
+        };
+        assert!(matched, "{check}");
+    }
+}

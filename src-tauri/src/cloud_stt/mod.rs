@@ -40,6 +40,8 @@ pub enum CloudProvider {
     Groq,
     Deepgram,
     Cohere,
+    Gemini,
+    Muse,
 }
 
 /// Transcript returned by a cloud provider, optionally with per-word speaker data.
@@ -114,15 +116,31 @@ const COHERE_MODELS: &[CloudSttModel] = &[
     },
 ];
 
+const GEMINI_MODELS: &[CloudSttModel] = &[CloudSttModel {
+    id: "gemini-transcribe-1",
+    display_name: "Gemini Transcribe 1",
+}];
+
+const MUSE_MODELS: &[CloudSttModel] = &[CloudSttModel {
+    id: "muse-voice-transcribe-1.0",
+    display_name: "Muse Voice Transcribe 1.0",
+}];
+
 /// Saved API model ids that now run as their successor. Soniox retired v5;
 /// Cohere recommends Transcribe 2 over its first-generation model, which was
-/// the only Cohere entry this app offered (docs.cohere.com/docs/transcribe).
+/// the only Cohere entry this app offered (docs.cohere.com/docs/transcribe);
+/// Gemini's preview id was renamed for the curated Transcribe 1 release.
 const MODEL_SUCCESSORS: &[(CloudProvider, &str, &str)] = &[
     (CloudProvider::Soniox, "stt-async-v5", "stt-async-v6"),
     (
         CloudProvider::Cohere,
         "cohere-transcribe-03-2026",
         "cohere-transcribe-2.0",
+    ),
+    (
+        CloudProvider::Gemini,
+        "gemini-3.5-transcribe",
+        "gemini-transcribe-1",
     ),
 ];
 
@@ -134,6 +152,8 @@ impl CloudProvider {
         Self::Groq,
         Self::Deepgram,
         Self::Cohere,
+        Self::Gemini,
+        Self::Muse,
     ];
 
     /// Canonical engine/model id used across settings, catalog, and the wire.
@@ -144,6 +164,8 @@ impl CloudProvider {
             Self::Groq => "groq",
             Self::Deepgram => "deepgram",
             Self::Cohere => "cohere",
+            Self::Gemini => "gemini",
+            Self::Muse => "muse",
         }
     }
 
@@ -155,6 +177,8 @@ impl CloudProvider {
             "groq" => Some(Self::Groq),
             "deepgram" => Some(Self::Deepgram),
             "cohere" => Some(Self::Cohere),
+            "gemini" => Some(Self::Gemini),
+            "muse" => Some(Self::Muse),
             _ => None,
         }
     }
@@ -167,6 +191,8 @@ impl CloudProvider {
             Self::Groq => "Groq",
             Self::Deepgram => "Deepgram",
             Self::Cohere => "Cohere",
+            Self::Gemini => "Gemini",
+            Self::Muse => "Meta Muse",
         }
     }
 
@@ -178,6 +204,8 @@ impl CloudProvider {
             Self::Groq => GROQ_MODELS,
             Self::Deepgram => DEEPGRAM_MODELS,
             Self::Cohere => COHERE_MODELS,
+            Self::Gemini => GEMINI_MODELS,
+            Self::Muse => MUSE_MODELS,
         }
     }
 
@@ -255,6 +283,8 @@ impl CloudProvider {
             Self::Groq => "stt_api_key_groq",
             Self::Deepgram => "stt_api_key_deepgram",
             Self::Cohere => "stt_api_key_cohere",
+            Self::Gemini => "stt_api_key_gemini",
+            Self::Muse => "stt_api_key_muse",
         }
     }
 
@@ -266,6 +296,8 @@ impl CloudProvider {
             Self::Groq => "https://api.groq.com",
             Self::Deepgram => "https://api.deepgram.com",
             Self::Cohere => "https://api.cohere.com",
+            Self::Gemini => "https://generativelanguage.googleapis.com",
+            Self::Muse => "https://api.meta.ai",
         }
     }
 
@@ -282,6 +314,8 @@ impl CloudProvider {
             Self::Groq => 9,
             Self::Deepgram => 9,
             Self::Cohere => 6,
+            Self::Gemini => 7,
+            Self::Muse => 5,
         }
     }
 
@@ -293,6 +327,8 @@ impl CloudProvider {
             Self::Groq => 8,
             Self::Deepgram => 8,
             Self::Cohere => 8,
+            Self::Gemini => 9,
+            Self::Muse => 8,
         }
     }
 
@@ -308,6 +344,8 @@ impl CloudProvider {
             Self::Groq => groq::validate_key(key).await,
             Self::Deepgram => deepgram::validate_key(key).await,
             Self::Cohere => cohere::validate_key(key).await,
+            Self::Gemini => gemini::validate_key(key).await,
+            Self::Muse => muse::validate_key(key).await,
         }
     }
 
@@ -345,6 +383,13 @@ impl CloudProvider {
             Self::Cohere => cohere::transcribe_typed(app, api_key, model, audio_path, language)
                 .await
                 .map(CloudTranscript::from),
+            Self::Gemini => {
+                gemini::transcribe_typed(api_key, model, audio_path, language, Some(vocabulary))
+                    .await
+            }
+            Self::Muse => {
+                muse::transcribe_typed(api_key, audio_path, language, Some(vocabulary)).await
+            }
         }
     }
 
@@ -502,6 +547,23 @@ mod tests {
             .is_none());
     }
 
+    #[test]
+    fn legacy_gemini_selection_resolves_to_transcribe_1() {
+        let gemini = CloudProvider::Gemini;
+        assert_eq!(gemini.resolve_model_id(None), "gemini-transcribe-1");
+        assert_eq!(
+            gemini.resolve_model_id(Some(" gemini-3.5-transcribe ")),
+            "gemini-transcribe-1"
+        );
+        assert_eq!(
+            gemini.canonical_model_id("gemini-3.5-transcribe"),
+            "gemini-transcribe-1"
+        );
+        assert!(CloudProvider::Muse
+            .model_by_id("gemini-3.5-transcribe")
+            .is_none());
+    }
+
     #[tokio::test]
     async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano() {
         let dir = tempfile::tempdir().unwrap();
@@ -519,7 +581,11 @@ mod tests {
                 .unwrap();
             store.set(
                 CLOUD_STT_MODELS_BY_PROVIDER_KEY,
-                serde_json::json!({ "cohere": saved, "soniox": "stt-async-v5" }),
+                serde_json::json!({
+                    "cohere": saved,
+                    "soniox": "stt-async-v5",
+                    "gemini": "gemini-3.5-transcribe"
+                }),
             );
             crate::commands::settings::persist_generic_settings(&store)
                 .await
@@ -528,7 +594,11 @@ mod tests {
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(
                 written[CLOUD_STT_MODELS_BY_PROVIDER_KEY],
-                serde_json::json!({ "cohere": expected, "soniox": "stt-async-v6" })
+                serde_json::json!({
+                    "cohere": expected,
+                    "soniox": "stt-async-v6",
+                    "gemini": "gemini-transcribe-1"
+                })
             );
         }
     }
@@ -649,6 +719,11 @@ mod tests {
             CloudProvider::Cohere.base_origin(),
             "https://api.cohere.com"
         );
+        assert_eq!(
+            CloudProvider::Gemini.base_origin(),
+            "https://generativelanguage.googleapis.com"
+        );
+        assert_eq!(CloudProvider::Muse.base_origin(), "https://api.meta.ai");
     }
 
     #[test]
@@ -708,6 +783,22 @@ mod tests {
                 ("cohere-transcribe-2.0-nano", "Cohere Transcribe 2 Nano"),
             ]
         );
+        assert_eq!(
+            CloudProvider::Gemini
+                .available_models()
+                .iter()
+                .map(|m| (m.id, m.display_name))
+                .collect::<Vec<_>>(),
+            vec![("gemini-transcribe-1", "Gemini Transcribe 1")]
+        );
+        assert_eq!(
+            CloudProvider::Muse
+                .available_models()
+                .iter()
+                .map(|m| (m.id, m.display_name))
+                .collect::<Vec<_>>(),
+            vec![("muse-voice-transcribe-1.0", "Muse Voice Transcribe 1.0")]
+        );
     }
 
     #[test]
@@ -733,6 +824,16 @@ mod tests {
             Some("nova-2")
         );
         assert_eq!(CloudProvider::Deepgram.model_by_id("nova-3-general"), None);
+        assert_eq!(
+            CloudProvider::Gemini.model_by_id("gemini-3.5-transcribe"),
+            Some(&GEMINI_MODELS[0])
+        );
+        assert_eq!(
+            CloudProvider::Muse
+                .model_by_id("muse-voice-transcribe-1.0")
+                .map(|m| m.id),
+            Some("muse-voice-transcribe-1.0")
+        );
     }
 
     #[test]

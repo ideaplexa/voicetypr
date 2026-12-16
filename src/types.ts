@@ -15,7 +15,9 @@ export type SpeechModelEngine =
   | "openai"
   | "groq"
   | "deepgram"
-  | "cohere";
+  | "cohere"
+  | "gemini"
+  | "muse";
 export type ModelKind = "local" | "cloud";
 
 /** A downloaded shareable model exposed by a remote Voicetypr host. */

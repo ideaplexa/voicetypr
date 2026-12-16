@@ -150,9 +150,17 @@ export const demoModels: ModelInfo[] = [
     // As the Parakeet catalog lists them (parakeet/models.rs); Whisper sends none.
     ...(engine === "parakeet" ? { supported_languages: [...PARAKEET_LANGUAGES[name]] } : {}),
   })),
-  ...(["soniox", "deepgram", "openai", "groq", "cohere"] as const).map((engine): ModelInfo => ({
+  ...([
+    ["soniox", "Soniox"],
+    ["deepgram", "Deepgram"],
+    ["openai", "OpenAI"],
+    ["groq", "Groq"],
+    ["cohere", "Cohere"],
+    ["gemini", "Gemini"],
+    ["muse", "Meta Muse"],
+  ] as const).map(([engine, display_name]): ModelInfo => ({
     name: engine,
-    display_name: engine[0].toUpperCase() + engine.slice(1),
+    display_name,
     engine,
     kind: "cloud",
     recommended: false,

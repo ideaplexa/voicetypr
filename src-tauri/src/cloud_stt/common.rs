@@ -287,10 +287,18 @@ async fn log_http_body_for_provider(
 }
 
 fn http_failure_log(label: &str, status: u16, error: &SttError) -> String {
-    let provider = ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere"]
-        .into_iter()
-        .find(|provider| label.starts_with(*provider))
-        .unwrap_or("unknown");
+    let provider = [
+        "Soniox",
+        "Deepgram",
+        "OpenAI",
+        "Groq",
+        "Cohere",
+        "Gemini",
+        "Meta Muse",
+    ]
+    .into_iter()
+    .find(|provider| label.starts_with(*provider))
+    .unwrap_or("unknown");
     let code = match error {
         SttError::Auth => "unauthorized",
         SttError::ModelUnavailable => "model_unavailable",

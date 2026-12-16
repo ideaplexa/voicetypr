@@ -216,6 +216,7 @@ async fn run_transcribe_muse(
             endpoint: args.endpoint.as_deref(),
             language: args.language.as_deref(),
             vocabulary_file: args.vocab_file.as_deref(),
+            keywords: None,
         },
     )
     .await?;

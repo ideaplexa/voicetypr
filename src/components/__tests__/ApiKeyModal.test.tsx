@@ -32,6 +32,19 @@ describe("ApiKeyModal", () => {
     expect(link.closest("a")).toHaveAttribute("href", "https://aistudio.google.com/apikey");
   });
 
+
+  it("shows provider-specific link for Meta Muse", () => {
+    render(<ApiKeyModal {...defaultProps} providerName="muse" />);
+
+    expect(screen.getByText("Add Meta Muse API Key")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Enter your Meta Muse API key")).toBeInTheDocument();
+    const link = screen.getByText("Get your Meta Muse API key");
+    expect(link.closest("a")).toHaveAttribute(
+      "href",
+      "https://dev.meta.ai/docs/api-reference/voice/realtime",
+    );
+  });
+
   it("shows provider-specific link for Anthropic", () => {
     render(<ApiKeyModal {...defaultProps} providerName="anthropic" />);
 

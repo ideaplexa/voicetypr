@@ -13,6 +13,8 @@ pub enum ProviderEngine {
     Groq,
     Deepgram,
     Cohere,
+    Gemini,
+    Muse,
     Remote,
 }
 
@@ -35,6 +37,8 @@ impl ProviderEngine {
             "groq" => Some(Self::Groq),
             "deepgram" => Some(Self::Deepgram),
             "cohere" => Some(Self::Cohere),
+            "gemini" => Some(Self::Gemini),
+            "muse" => Some(Self::Muse),
             "remote" => Some(Self::Remote),
             _ => None,
         }
@@ -49,6 +53,8 @@ impl ProviderEngine {
             Self::Groq => "groq",
             Self::Deepgram => "deepgram",
             Self::Cohere => "cohere",
+            Self::Gemini => "gemini",
+            Self::Muse => "muse",
             Self::Remote => "remote",
         }
     }
@@ -102,6 +108,20 @@ impl ProviderEngine {
                 supports_initial_prompt: false,
                 supports_structured_terms: false,
                 supports_vocabulary_terms: false,
+                supports_translate_task: false,
+            },
+            Self::Gemini => ProviderCapabilities {
+                shareable_remote: false,
+                supports_initial_prompt: false,
+                supports_structured_terms: false,
+                supports_vocabulary_terms: true,
+                supports_translate_task: false,
+            },
+            Self::Muse => ProviderCapabilities {
+                shareable_remote: false,
+                supports_initial_prompt: false,
+                supports_structured_terms: false,
+                supports_vocabulary_terms: true,
                 supports_translate_task: false,
             },
             Self::Remote => ProviderCapabilities {
@@ -210,6 +230,8 @@ mod tests {
             ProviderEngine::Groq,
             ProviderEngine::Deepgram,
             ProviderEngine::Cohere,
+            ProviderEngine::Gemini,
+            ProviderEngine::Muse,
             ProviderEngine::Remote,
         ];
 
@@ -379,6 +401,18 @@ mod tests {
                 supports_translate_task: false,
             }
         );
+        for engine in [ProviderEngine::Gemini, ProviderEngine::Muse] {
+            assert_eq!(
+                engine.capabilities(),
+                ProviderCapabilities {
+                    shareable_remote: false,
+                    supports_initial_prompt: false,
+                    supports_structured_terms: false,
+                    supports_vocabulary_terms: true,
+                    supports_translate_task: false,
+                }
+            );
+        }
         assert_eq!(
             ProviderEngine::Remote.capabilities(),
             ProviderCapabilities {
@@ -401,6 +435,8 @@ mod tests {
             ProviderEngine::Groq,
             ProviderEngine::Deepgram,
             ProviderEngine::Cohere,
+            ProviderEngine::Gemini,
+            ProviderEngine::Muse,
             ProviderEngine::Remote,
         ];
 
@@ -440,7 +476,14 @@ mod tests {
             .copied()
             .filter(|engine| engine.capabilities().supports_vocabulary_terms)
             .collect();
-        assert_eq!(vocabulary_terms_engines, vec![ProviderEngine::Deepgram]);
+        assert_eq!(
+            vocabulary_terms_engines,
+            vec![
+                ProviderEngine::Deepgram,
+                ProviderEngine::Gemini,
+                ProviderEngine::Muse
+            ]
+        );
 
         let translate_task_engines: Vec<_> = engines
             .iter()

@@ -42,7 +42,7 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `transcription/` | engine-agnostic layer: `executor.rs` (`transcribe_with_app`), `engines.rs`, `stream.rs` (live preview contract), `capabilities.rs` |
 | `whisper/` | in-process Whisper, model cache, decode-ahead preview, Windows GPU sidecar client |
 | `parakeet/` | Parakeet sidecar process client, protocol messages, model catalog |
-| `cloud_stt/` | Soniox and Deepgram (REST + realtime WebSocket), OpenAI, Groq, Cohere |
+| `cloud_stt/` | Soniox and Deepgram (REST + realtime WebSocket), OpenAI, Groq, Cohere, Gemini, Meta Muse |
 | `remote/` | LAN network sharing (warp HTTP server/client, UDP discovery) |
 | `writing/` | post-recognition text: vocabulary, library rules, app category, Polish pipeline |
 | `ai/` | Polish providers: HTTP APIs, agent CLIs (Claude Code, pi, omp), prompts, catalog |

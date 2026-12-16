@@ -1250,7 +1250,7 @@ describe("OnboardingDesktop", () => {
     await pickSource(user, /^Cloud, with your key/i);
     expect(screen.getByText(/your audio goes to the provider you pick/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
-    for (const provider of ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere"]) {
+    for (const provider of ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere", "Gemini", "Meta Muse"]) {
       expect(screen.getByText(provider)).toBeInTheDocument();
     }
     await user.click(screen.getByRole("button", { name: "Add API key for Soniox" }));
