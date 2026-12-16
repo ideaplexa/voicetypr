@@ -188,7 +188,7 @@ pub(super) fn install(
         ),
     };
     let skill_path = root.join("voicetypr/SKILL.md");
-    let skill = install_file(&skill_path, SKILL, dry_run)?;
+    let skill = install_file(&root, &skill_path, SKILL, dry_run)?;
     if skill == Outcome::ManualMerge {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -209,7 +209,8 @@ pub(super) fn install(
             config_path.set_extension("jsonc");
             Outcome::ManualMerge
         } else {
-            install_file(&config_path, configuration, dry_run)?
+            let mcp_root = config_path.parent().unwrap_or(&root);
+            install_file(mcp_root, &config_path, configuration, dry_run)?
         };
         Some(McpResult {
             path: config_path,
@@ -226,7 +227,41 @@ pub(super) fn install(
     })
 }
 
-fn install_file(path: &Path, contents: &str, dry_run: bool) -> io::Result<Outcome> {
+fn ensure_no_symlink_components(root: &Path, path: &Path) -> io::Result<()> {
+    if let Ok(meta) = root.symlink_metadata() {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Refusing to install through a symlinked target directory",
+            ));
+        }
+    }
+    let Ok(rel) = path.strip_prefix(root) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Install path escapes target root",
+        ));
+    };
+    let mut current = root.to_path_buf();
+    for component in rel.components() {
+        current.push(component);
+        match current.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Refusing to follow symlink inside install directory",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn install_file(root: &Path, path: &Path, contents: &str, dry_run: bool) -> io::Result<Outcome> {
+    ensure_no_symlink_components(root, path)?;
     if let Some(outcome) = existing_file(path, contents)? {
         return Ok(outcome);
     }
@@ -236,13 +271,27 @@ fn install_file(path: &Path, contents: &str, dry_run: bool) -> io::Result<Outcom
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Invalid install path"))?;
+    fs::create_dir_all(root)?;
+    let canonical_root = fs::canonicalize(root)?;
+    ensure_no_symlink_components(root, path)?;
     fs::create_dir_all(parent)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    let canonical_parent = fs::canonicalize(parent)?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Install parent resolved outside target root",
+        ));
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(&canonical_parent)?;
     temporary.write_all(contents.as_bytes())?;
-    match temporary.persist_noclobber(path) {
+    let confined_target = canonical_parent.join(
+        path.file_name()
+            .ok_or_else(|| io::Error::other("Invalid install file name"))?,
+    );
+    match temporary.persist_noclobber(&confined_target) {
         Ok(_) => Ok(Outcome::Installed),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-            Ok(existing_file(path, contents)?.unwrap_or(Outcome::ManualMerge))
+            Ok(existing_file(&confined_target, contents)?.unwrap_or(Outcome::ManualMerge))
         }
         Err(error) => Err(error.error),
     }

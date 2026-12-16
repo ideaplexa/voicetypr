@@ -727,19 +727,7 @@ pub fn maybe_run_from_env_with_context(
             crate::recording::file_jobs::refresh_retry(file);
         }
     }
-    if let CliCommand::Vocabulary(vocabulary::Vocabulary::Add(args)) = &command {
-        match args.forward(&context.config().identifier) {
-            Ok(Some(added)) => {
-                crate::agent_loop::vocabulary::AddArgs::print_result(added);
-                return Ok(true);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                eprintln!("{}", format_cli_error(error, false));
-                std::process::exit(1);
-            }
-        }
-    }
+    let identifier = context.config().identifier.clone();
     let result = tauri::async_runtime::block_on(async move {
         let local_agent = matches!(
             command,
@@ -749,6 +737,12 @@ pub fn maybe_run_from_env_with_context(
         );
         let app = build_cli_app_with_remote(context, local_agent).await?;
         let app_handle = app.handle().clone();
+        if let CliCommand::Vocabulary(vocabulary::Vocabulary::Add(args)) = &command {
+            if let Some(added) = args.forward(&app_handle, &identifier)? {
+                crate::agent_loop::vocabulary::AddArgs::print_result(added);
+                return Ok(());
+            }
+        }
         if let CliCommand::Vocabulary(args) = command {
             return args.run(&app_handle);
         }

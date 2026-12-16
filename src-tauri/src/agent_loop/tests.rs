@@ -289,3 +289,37 @@ fn learned_dictionary_word_is_visible_idempotent_and_preserves_user_entries() {
         Some("pair a kit")
     );
 }
+
+#[test]
+fn vocabulary_private_request_authenticates_and_consumes_once() {
+    let data = tempfile::tempdir().unwrap();
+    let add = super::vocabulary::AddArgs {
+        word: "StopInFlightGuard".into(),
+        spoken_form: Some("stop in flight guard".into()),
+    };
+    let (expected_ack, read_ack, parsed) =
+        super::vocabulary::roundtrip_private_request_for_test(data.path(), &add);
+    assert_eq!(expected_ack, read_ack);
+    let parsed = parsed.expect("private request must deserialize once");
+    assert_eq!(parsed.word, "StopInFlightGuard");
+    assert_eq!(parsed.spoken_form.as_deref(), Some("stop in flight guard"));
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_install_rejects_symlinked_parent_directory() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), root.path().join("voicetypr")).unwrap();
+    let err = super::install::install(
+        super::install::Target::Claude,
+        Some(root.path()),
+        false,
+        false,
+    )
+    .err()
+    .expect("symlinked parent directory must be rejected");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!outside.path().join("SKILL.md").exists());
+}

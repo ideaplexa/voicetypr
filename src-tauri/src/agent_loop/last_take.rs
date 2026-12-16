@@ -1,6 +1,6 @@
 use std::{
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{self, Read, Seek, Write},
     path::Path,
 };
@@ -200,37 +200,134 @@ pub(super) fn snapshot(audio: &mut File) -> io::Result<(tempfile::NamedTempFile,
 
 pub(super) fn open_latest(data: &Path) -> Result<Option<File>, &'static str> {
     let dir = data.join("recordings");
-    // Open the directory before enumeration. openat pins every Unix file open
-    // to this directory even if its pathname changes after enumeration.
+    // Open the directory before enumeration. Unix enumerates and stats through
+    // this exact pinned fd so pathname swaps cannot redirect selection or open.
     let directory = match open_directory(&dir) {
         Ok(directory) => directory,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(UNSAFE_TAKE),
     };
-    let mut latest = None;
-    for entry in fs::read_dir(&dir).map_err(|_| UNSAFE_TAKE)? {
-        let entry = entry.map_err(|_| UNSAFE_TAKE)?;
-        let path = entry.path();
-        if path.extension() != Some(OsStr::new("wav"))
-            || !crate::recording::storage::saved_name(&path)
+    #[cfg(unix)]
+    {
+        open_latest_unix(&directory)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut latest = None;
+        for entry in fs::read_dir(&dir).map_err(|_| UNSAFE_TAKE)? {
+            let entry = entry.map_err(|_| UNSAFE_TAKE)?;
+            let path = entry.path();
+            if path.extension() != Some(OsStr::new("wav"))
+                || !crate::recording::storage::saved_name(&path)
+            {
+                continue;
+            }
+            let metadata = fs::symlink_metadata(&path).map_err(|_| UNSAFE_TAKE)?;
+            let key = (
+                metadata.modified().map_err(|_| UNSAFE_TAKE)?,
+                entry.file_name(),
+            );
+            if latest.as_ref().is_none_or(|previous| key > *previous) {
+                latest = Some(key);
+            }
+        }
+        let Some((_, name)) = latest else {
+            return Ok(None);
+        };
+        open_recording(&directory, &dir, &name)
+            .map(Some)
+            .map_err(|_| UNSAFE_TAKE)
+    }
+}
+
+#[cfg(unix)]
+fn open_latest_unix(directory: &File) -> Result<Option<File>, &'static str> {
+    use std::{
+        ffi::{CStr, CString, OsString},
+        os::{
+            fd::AsRawFd,
+            unix::{ffi::OsStrExt, fs::MetadataExt},
+        },
+    };
+
+    struct DirGuard(*mut libc::DIR);
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            unsafe {
+                libc::closedir(self.0);
+            }
+        }
+    }
+
+    let dup_fd = unsafe { libc::dup(directory.as_raw_fd()) };
+    if dup_fd < 0 {
+        return Err(UNSAFE_TAKE);
+    }
+    let dir_ptr = unsafe { libc::fdopendir(dup_fd) };
+    if dir_ptr.is_null() {
+        unsafe {
+            libc::close(dup_fd);
+        }
+        return Err(UNSAFE_TAKE);
+    }
+    let _dir_guard = DirGuard(dir_ptr);
+
+    let mut latest: Option<((i64, i64), OsString, u64, u64)> = None;
+    loop {
+        let entry = unsafe { libc::readdir(dir_ptr) };
+        if entry.is_null() {
+            break;
+        }
+        let name_bytes = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes() };
+        if name_bytes == b"." || name_bytes == b".." {
+            continue;
+        }
+        let os_name = OsStr::from_bytes(name_bytes);
+        let candidate = Path::new(os_name);
+        if candidate.extension() != Some(OsStr::new("wav"))
+            || !crate::recording::storage::saved_name(candidate)
         {
             continue;
         }
-        let metadata = fs::symlink_metadata(&path).map_err(|_| UNSAFE_TAKE)?;
-        let key = (
-            metadata.modified().map_err(|_| UNSAFE_TAKE)?,
-            entry.file_name(),
-        );
-        if latest.as_ref().is_none_or(|previous| key > *previous) {
-            latest = Some(key);
+        let Ok(c_name) = CString::new(name_bytes) else {
+            return Err(UNSAFE_TAKE);
+        };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::fstatat(
+                directory.as_raw_fd(),
+                c_name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            return Err(UNSAFE_TAKE);
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_nlink != 1 {
+            return Err(UNSAFE_TAKE);
+        }
+        let key = (st.st_mtime, st.st_mtime_nsec);
+        let dev = st.st_dev as u64;
+        let ino = st.st_ino;
+        let name_owned = os_name.to_os_string();
+        if latest
+            .as_ref()
+            .is_none_or(|(prev_key, prev_name, _, _)| (key, &name_owned) > (*prev_key, prev_name))
+        {
+            latest = Some((key, name_owned, dev, ino));
         }
     }
-    let Some((_, name)) = latest else {
+
+    let Some((_, name, expected_dev, expected_ino)) = latest else {
         return Ok(None);
     };
-    open_recording(&directory, &dir, &name)
-        .map(Some)
-        .map_err(|_| UNSAFE_TAKE)
+    let file = open_recording(directory, Path::new(""), &name).map_err(|_| UNSAFE_TAKE)?;
+    let opened = file.metadata().map_err(|_| UNSAFE_TAKE)?;
+    if opened.dev() != expected_dev || opened.ino() != expected_ino {
+        return Err(UNSAFE_TAKE);
+    }
+    Ok(Some(file))
 }
 
 #[cfg(unix)]
