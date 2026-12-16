@@ -36,7 +36,7 @@ fn enabled_app_rules(settings: &WritingSettings) -> impl Iterator<Item = &AppFor
 pub struct PipelineAiState {
     pub stored_ai_enabled: bool,
     pub has_model_and_key: bool,
-    /// Voicetypr's built-in Polish is on and eligible (see `ai::builtin`).
+    /// Legacy input. It cannot authorize Polish.
     pub builtin_polish: bool,
 }
 
@@ -72,7 +72,7 @@ pub struct EffectiveConfig {
     pub preset: EnhancementPreset,
     pub final_text_language: String,
     pub ai_effective: bool,
-    /// Polish runs through Voicetypr's built-in provider, not the user's own.
+    /// Always false while hosted Polish is unavailable.
     pub builtin_polish: bool,
     pub category_hint: Option<AppCategory>,
     pub polish_destination: Option<super::PolishDestination>,
@@ -229,9 +229,7 @@ fn resolve_pipeline_config_with_destination(
     browser: super::browser_site::BrowserDestinationState,
     ai_state: PipelineAiState,
 ) -> EffectiveConfig {
-    let own_provider_effective = ai_state.stored_ai_enabled && ai_state.has_model_and_key;
-    let builtin_polish = ai_state.builtin_polish && !own_provider_effective;
-    let ai_effective = own_provider_effective || builtin_polish;
+    let ai_effective = ai_state.stored_ai_enabled && ai_state.has_model_and_key;
     let matched_rule = matching_app_formatting_preset(settings, active_app);
     // Explicit per-app rule wins: suppress the auto category nudge based on
     // the raw rule match, not the AI-filtered preset, so a matching rule still
@@ -252,8 +250,7 @@ fn resolve_pipeline_config_with_destination(
         preset = EnhancementPreset::PersonalDictation;
     }
 
-    // Built-in Polish cleans up; it never translates.
-    let final_text_language = if preset == EnhancementPreset::PersonalDictation || builtin_polish {
+    let final_text_language = if preset == EnhancementPreset::PersonalDictation {
         FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string()
     } else {
         final_text_language.into()
@@ -262,7 +259,7 @@ fn resolve_pipeline_config_with_destination(
         preset,
         final_text_language,
         ai_effective,
-        builtin_polish,
+        builtin_polish: false,
         category_hint,
         polish_destination: active_app
             .filter(|_| category_hint == Some(AppCategory::Terminal))
@@ -272,10 +269,10 @@ fn resolve_pipeline_config_with_destination(
     }
 }
 
-/// Whether Polish (the user's AI switch or built-in Polish) would run on the next transcript.
+/// Whether the user's AI switch is enabled.
 pub(crate) fn polish_enabled(app: &AppHandle) -> Result<bool, String> {
     let state = read_pipeline_config_inputs(app)?.ai_state;
-    Ok(state.stored_ai_enabled || state.builtin_polish)
+    Ok(state.stored_ai_enabled)
 }
 
 fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, String> {
@@ -708,37 +705,21 @@ async fn run_configured_polish(
     let ai_context =
         smart_formatting_ai_context(request.settings, request.transcript_language.as_deref());
     let app_category_hint = request.config.prompt_guidance();
-    let result = if request.config.builtin_polish {
-        crate::ai::builtin::polish(
-            request.generation,
-            &request.app,
-            request.text,
-            request.config.preset,
-            request.transcript_language.as_deref(),
-            request.settings.spoken_punctuation,
-            &super::compile_polish_known_terms(
-                request.settings,
-                request.transcript_language.as_deref(),
-            ),
-        )
-        .await
-    } else {
-        crate::commands::ai::polish_text_typed(
-            &request.app,
-            request.text,
-            &options,
-            request.translation_target,
-            request.transcript_language.as_deref(),
-            ai_context.as_deref(),
-            app_category_hint.as_deref(),
-            request.tone_app_name,
-            request.needs_output_language_transform,
-            request.settings.spoken_punctuation,
-            request.indic,
-            request.generation,
-        )
-        .await
-    };
+    let result = crate::commands::ai::polish_text_typed(
+        &request.app,
+        request.text,
+        &options,
+        request.translation_target,
+        request.transcript_language.as_deref(),
+        ai_context.as_deref(),
+        app_category_hint.as_deref(),
+        request.tone_app_name,
+        request.needs_output_language_transform,
+        request.settings.spoken_punctuation,
+        request.indic,
+        request.generation,
+    )
+    .await;
     match result {
         Ok(result) => {
             let crate::ai::contract::AiPolishResult {
@@ -843,22 +824,6 @@ fn resolve_smart_formatting_outcome(
     }
 }
 
-/// A built-in Polish failure pastes the fallback text without a notice: no
-/// error reaches the pill or the window, and no warning is kept in History.
-/// A guard rejection is not a failure of the service: the user is told why
-/// their words were kept, as with their own provider.
-fn reported_polish_error(
-    error: Option<AiProviderError>,
-    builtin_polish: bool,
-    warnings: &mut Vec<WritingWarning>,
-) -> Option<AiProviderError> {
-    if !builtin_polish {
-        return error;
-    }
-    warnings.retain(|warning| warning.code != "ai_formatting_failed");
-    error.filter(|error| matches!(error, AiProviderError::OutputGuard(_)))
-}
-
 pub async fn process_transcription(
     app: AppHandle,
     transcription: TranscriptionResult,
@@ -942,7 +907,7 @@ async fn process_transcription_with_options(
     };
     let mut inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     apply_pipeline_overrides(&mut inputs, overrides);
-    let ai_enabled = inputs.ai_state.stored_ai_enabled || inputs.ai_state.builtin_polish;
+    let ai_enabled = inputs.ai_state.stored_ai_enabled;
     let task_translates = transcription.task == TranscriptionTask::TranslateToEnglish;
     let (mut active_app, pipeline_config) =
         app_and_config(take, capture_active_app_context, &settings, inputs);
@@ -1185,11 +1150,7 @@ async fn process_transcription_with_options(
         if ai_failed && format_fallback.is_some() {
             applied_operations.append(&mut format_operations);
         }
-        ai_error = reported_polish_error(
-            outcome.error,
-            pipeline_config.builtin_polish && !local_polish,
-            &mut warnings,
-        );
+        ai_error = outcome.error;
         ai_polish_ms = outcome.duration_ms.or(Some(attempted_ai_polish_ms));
         ai_execution = outcome.execution;
         if let Some(duration_ms) = ai_polish_ms {
@@ -1764,7 +1725,7 @@ mod tests {
     }
 
     #[test]
-    fn built_in_polish_cleans_up_without_a_provider_and_never_translates() {
+    fn legacy_builtin_flag_cannot_enable_polish_or_translation() {
         let effective = resolve_pipeline_config(
             &WritingSettings::default(),
             EnhancementPreset::CleanDictation,
@@ -1776,57 +1737,13 @@ mod tests {
                 builtin_polish: true,
             },
         );
-        assert!(effective.ai_effective);
-        assert!(effective.builtin_polish);
-        assert_eq!(effective.preset, EnhancementPreset::CleanDictation);
+        assert!(!effective.ai_effective);
+        assert!(!effective.builtin_polish);
+        assert!(!effective.polishes());
+        assert_eq!(effective.preset, EnhancementPreset::PersonalDictation);
         assert_eq!(
             effective.final_text_language,
             FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT
-        );
-    }
-
-    #[test]
-    fn a_built_in_polish_failure_falls_back_without_a_notice() {
-        let mut warnings = Vec::new();
-        let outcome = resolve_smart_formatting_outcome(
-            Err(crate::commands::ai::AiPolishAttemptError {
-                error: AiProviderError::ServiceUnavailable,
-                provider_id: "voicetypr".to_string(),
-                model_id: String::new(),
-            }),
-            "engine text",
-            false,
-            Some("en"),
-            "en",
-            &mut warnings,
-        )
-        .unwrap();
-        assert_eq!(outcome.text, "engine text");
-        assert_eq!(
-            reported_polish_error(outcome.error.clone(), true, &mut warnings),
-            None
-        );
-        assert!(warnings.is_empty());
-
-        let mut own_warnings = vec![WritingWarning {
-            code: "ai_formatting_failed".to_string(),
-            message: String::new(),
-        }];
-        assert_eq!(
-            reported_polish_error(outcome.error, false, &mut own_warnings),
-            Some(AiProviderError::ServiceUnavailable),
-            "the user's own provider still reports its failures"
-        );
-        assert_eq!(own_warnings.len(), 1);
-    }
-
-    #[test]
-    fn a_built_in_polish_that_changed_the_meaning_says_why_the_words_were_kept() {
-        let rejected =
-            AiProviderError::OutputGuard(crate::ai::output_guard::OutputGuardReason::ChangedNumber);
-        assert_eq!(
-            reported_polish_error(Some(rejected.clone()), true, &mut Vec::new()),
-            Some(rejected)
         );
     }
 

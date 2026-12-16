@@ -105,12 +105,12 @@ fn local_polish_labs_off_leaves_provider_selection_unchanged() {
 }
 
 #[tokio::test]
-async fn local_polish_requires_trial_or_license_and_verified_weights() {
-    for (status, allowed) in [
-        (LicenseState::None, false),
-        (LicenseState::Expired, false),
-        (LicenseState::Trial, true),
-        (LicenseState::Licensed, true),
+async fn local_polish_cannot_replace_an_unavailable_hosted_provider() {
+    for status in [
+        LicenseState::None,
+        LicenseState::Expired,
+        LicenseState::Trial,
+        LicenseState::Licensed,
     ] {
         let cached = RuntimeLicenseCache::Ready(CachedLicense::new(LicenseStatus {
             status,
@@ -121,10 +121,15 @@ async fn local_polish_requires_trial_or_license_and_verified_weights() {
             verification_expires_at: None,
         }));
         let builtin = crate::ai::builtin::eligible(true, false, &cached);
-        assert_eq!(
-            selection(true, true, true, false, builtin, CleanDictation, false),
-            allowed
-        );
+        assert!(!selection(
+            true,
+            true,
+            true,
+            false,
+            builtin,
+            CleanDictation,
+            false
+        ));
     }
     super::labs::worker_test::missing_or_invalid_weights().await;
 }

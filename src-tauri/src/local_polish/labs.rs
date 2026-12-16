@@ -62,10 +62,6 @@ fn admitted(app: &AppHandle) -> Option<bool> {
     {
         return Some(false);
     }
-    let store = app.store("settings").ok()?;
-    if !crate::ai::builtin::setting_on(&store) {
-        return Some(false);
-    }
     let own_provider_ready = crate::commands::ai::has_ai_model_and_key(app).ok()?;
     if own_provider_ready {
         return Some(false);

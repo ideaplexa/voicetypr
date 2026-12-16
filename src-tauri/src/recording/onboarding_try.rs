@@ -102,7 +102,7 @@ pub struct TryStarted {
 pub struct TryText {
     /// The engine's text, before library rules or Polish.
     heard: String,
-    /// What built-in Polish made of it, when the switch is on and it ran.
+    /// Optional cleanup by the user's enabled provider.
     cleaned: Option<String>,
 }
 
@@ -520,12 +520,64 @@ pub async fn stop_onboarding_try(
     if !may_reply(&app, epoch) {
         return Err(GONE.to_string());
     }
-    let cleaned =
-        crate::ai::builtin::polish_first_try(&app, &heard, || may_reply(&app, epoch)).await;
+    let config = crate::writing::job_pipeline_config(&app, None).ok();
+    let cleaned = first_try_cleanup(
+        config.as_ref().is_some_and(|c| c.polishes()),
+        || may_reply(&app, epoch),
+        async {
+            use crate::ai::polish;
+            let (provider, model) =
+                crate::commands::ai::selected_ai_provider_and_model(&app).ok()?;
+            let runtime =
+                crate::commands::ai::prepare_polish_runtime(&app, &provider, &model).ok()?;
+            let options = crate::ai::EnhancementOptions {
+                preset: config.as_ref()?.preset,
+            };
+            // First Try has no destination, clipboard reference or translation target.
+            let prompt = polish::assemble_prompt(
+                &options,
+                None,
+                None,
+                None,
+                None,
+                crate::ai::keep_words::read(&app),
+            );
+            let result = polish::execute_prompt(
+                &runtime,
+                &heard,
+                prompt,
+                None,
+                &mut polish::PolishTimings::default(),
+                false,
+            )
+            .await
+            .ok()?;
+            Some(result.output_text)
+        },
+    )
+    .await;
     if !may_reply(&app, epoch) {
         return Err(GONE.to_string());
     }
     Ok(TryText { heard, cleaned })
+}
+
+async fn first_try_cleanup(
+    provider_enabled: bool,
+    still_current: impl Fn() -> bool,
+    cleanup: impl std::future::Future<Output = Option<String>>,
+) -> Option<String> {
+    if !provider_enabled || !still_current() {
+        return None;
+    }
+    tokio::select! {
+        result = cleanup => result,
+        () = async {
+            while still_current() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        } => None,
+    }
 }
 
 async fn transcribe(
@@ -562,6 +614,19 @@ async fn transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn first_try_never_submits_without_an_enabled_provider_or_after_leaving() {
+        for (enabled, current) in [(false, true), (true, false)] {
+            let cleaned = first_try_cleanup(enabled, || current, async {
+                panic!("unexpected Polish request")
+            })
+            .await;
+            assert_eq!(cleaned, None);
+        }
+        let cleaned = first_try_cleanup(true, || true, async { Some("Clean.".into()) }).await;
+        assert_eq!(cleaned.as_deref(), Some("Clean."));
+    }
 
     fn session(id: u64, epoch: u64, path: PathBuf) -> Session {
         Session {

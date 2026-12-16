@@ -284,7 +284,6 @@ mod tests {
                     .map(|t| t.text.clone())
                     .collect::<String>(),
                 smart_formatting_ai_context(&settings, None).unwrap_or_default(),
-                compile_polish_known_terms(&settings, None),
                 effective_vocabulary_terms(&settings, None).join(","),
                 super::super::vocabulary::case_protected_vocabulary_terms(&settings, None)
                     .join(","),

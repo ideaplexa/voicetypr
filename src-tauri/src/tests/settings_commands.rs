@@ -1097,6 +1097,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_builtin_polish_round_trips_without_changing_provider_settings() {
+        use crate::commands::settings::Settings;
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("builtin_polish_enabled");
+        let fresh: Settings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(fresh.builtin_polish_enabled, None);
+        for enabled in [true, false] {
+            json["builtin_polish_enabled"] = serde_json::json!(enabled);
+            let restored: Settings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(restored.builtin_polish_enabled, Some(enabled));
+            assert_eq!(serde_json::to_value(restored).unwrap(), json);
+        }
+    }
+
+    #[test]
     fn the_languages_you_speak_always_hold_the_dictation_language_first() {
         use crate::commands::settings::normalize_spoken_languages;
         let spoken = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();

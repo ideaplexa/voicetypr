@@ -427,28 +427,6 @@ const DEEPGRAM_KEYTERM_MAX: usize = 100;
 /// the audio). Terms are control-stripped, deduped case-insensitively, and
 /// capped at [`DEEPGRAM_KEYTERM_MAX`]. Returns an empty vec when the dictionary
 /// holds no matching entries.
-pub(crate) fn compile_polish_known_terms(
-    settings: &WritingSettings,
-    transcript_language: Option<&str>,
-) -> String {
-    let limit = ProviderContextTarget::SmartFormatting
-        .capabilities()
-        .max_bytes;
-    let ranked = ranked_vocabulary(settings, transcript_language);
-    let mut out = String::new();
-    for term in ranked.terms {
-        let sep = if out.is_empty() { 0 } else { 2 };
-        if out.len() + sep + term.len() > limit {
-            continue;
-        }
-        if sep > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(&term);
-    }
-    out
-}
-
 pub fn compile_deepgram_keyterms(
     settings: &WritingSettings,
     transcript_language: Option<&str>,
@@ -1442,32 +1420,6 @@ mod tests {
         let terms = compile_deepgram_keyterms(&settings, Some("en"));
         assert!(!terms.iter().any(|t| t == "short alias"));
         assert_eq!(terms, vec!["ValidTerm", "valid alias"]);
-    }
-
-    #[test]
-    fn compile_polish_known_terms_enforces_smart_formatting_byte_budget() {
-        let custom_words = (0..1_200)
-            .map(|i| {
-                custom_word(
-                    &format!("CustomDictionaryTerm{i:04}"),
-                    None,
-                    Some("en"),
-                    true,
-                )
-            })
-            .collect();
-        let settings = WritingSettings {
-            custom_words,
-            ..WritingSettings::default()
-        };
-        let known = compile_polish_known_terms(&settings, Some("en"));
-        assert!(!known.is_empty());
-        assert!(
-            known.len()
-                <= ProviderContextTarget::SmartFormatting
-                    .capabilities()
-                    .max_bytes
-        );
     }
 
     fn pack_priority_settings() -> WritingSettings {

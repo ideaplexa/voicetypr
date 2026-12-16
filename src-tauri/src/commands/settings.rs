@@ -249,8 +249,7 @@ pub struct Settings {
     pub learned_tone_enabled: bool,
     #[serde(default = "default_true")]
     pub polish_context_enabled: bool,
-    /// Built-in Polish through Voicetypr's server; `None` until the user or
-    /// the first run decides, which counts as off.
+    /// Legacy IPC and storage only. Hosted Polish is unavailable.
     #[serde(default)]
     pub builtin_polish_enabled: Option<bool>,
     #[serde(default)]
