@@ -173,7 +173,9 @@ fn platform_capture(
 
 #[cfg(target_os = "windows")]
 pub(super) fn foreground_window_and_pid() -> Option<(isize, u32)> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
     // SAFETY: GetForegroundWindow and GetWindowThreadProcessId only read window/thread state.
     unsafe {
         let hwnd = GetForegroundWindow();

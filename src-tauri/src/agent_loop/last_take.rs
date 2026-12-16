@@ -214,7 +214,7 @@ pub(super) fn open_latest(data: &Path) -> Result<Option<File>, &'static str> {
     #[cfg(not(unix))]
     {
         let mut latest = None;
-        for entry in fs::read_dir(&dir).map_err(|_| UNSAFE_TAKE)? {
+        for entry in std::fs::read_dir(&dir).map_err(|_| UNSAFE_TAKE)? {
             let entry = entry.map_err(|_| UNSAFE_TAKE)?;
             let path = entry.path();
             if path.extension() != Some(OsStr::new("wav"))
@@ -222,7 +222,7 @@ pub(super) fn open_latest(data: &Path) -> Result<Option<File>, &'static str> {
             {
                 continue;
             }
-            let metadata = fs::symlink_metadata(&path).map_err(|_| UNSAFE_TAKE)?;
+            let metadata = std::fs::symlink_metadata(&path).map_err(|_| UNSAFE_TAKE)?;
             let key = (
                 metadata.modified().map_err(|_| UNSAFE_TAKE)?,
                 entry.file_name(),

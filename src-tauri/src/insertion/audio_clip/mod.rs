@@ -84,6 +84,10 @@ fn private_file(path: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 /// Normalize and copy the canonical 16 kHz mono WAV so every platform and AI
