@@ -11,6 +11,7 @@
 mod cohere;
 pub(crate) mod common;
 mod deepgram;
+pub(crate) mod gemini;
 mod groq;
 mod openai;
 mod soniox;
