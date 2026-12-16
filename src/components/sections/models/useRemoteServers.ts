@@ -35,7 +35,7 @@ export interface RemoteServersManager {
   handleDeselectRemoteServer: () => Promise<void>;
   handleRemoveRemoteServer: (serverId: string) => Promise<void>;
   handleServerAdded: (server: SavedConnection) => void;
-  handleAddDiscoveredServer: (server: DiscoveredRemoteServer) => Promise<void>;
+  handleAddDiscoveredServer: (server: DiscoveredRemoteServer) => void;
   handleEditServer: (server: SavedConnection) => void;
   clearActiveRemote: () => Promise<void>;
 }
@@ -266,39 +266,11 @@ export function useRemoteServers(): RemoteServersManager {
     [refreshRemoteServers],
   );
 
-  const handleAddDiscoveredServer = useCallback(
-    async (server: DiscoveredRemoteServer) => {
-      if (server.auth_required) {
-        toast.info(
-          "This remote Voicetypr requires a password. Enter it to finish adding the server.",
-        );
-        setSelectedDiscoveredServer(server);
-        setEditingServer(null);
-        setAddServerModalOpen(true);
-        return;
-      }
-
-      try {
-        const added = await invoke<SavedConnection>("add_remote_server", {
-          host: server.host,
-          port: server.port,
-          password: null,
-          name: server.name,
-        });
-        handleServerAdded(added);
-        setDiscoveredServers((prev) =>
-          prev.filter(
-            (candidate) => !(candidate.host === server.host && candidate.port === server.port),
-          ),
-        );
-        toast.success(`${server.name} added`);
-      } catch (error) {
-        log.error("Failed to add discovered remote Voicetypr:", error);
-        toast.error(error instanceof Error ? error.message : "Failed to add remote Voicetypr");
-      }
-    },
-    [handleServerAdded],
-  );
+  const handleAddDiscoveredServer = useCallback((server: DiscoveredRemoteServer) => {
+    setSelectedDiscoveredServer(server);
+    setEditingServer(null);
+    setAddServerModalOpen(true);
+  }, []);
 
   const handleEditServer = useCallback((server: SavedConnection) => {
     setSelectedDiscoveredServer(null);

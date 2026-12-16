@@ -922,6 +922,8 @@ async fn first_peer_veto_keeps_the_original_source_after_restart() {
         host: peer.host.clone(),
         port: peer.port,
         password: None,
+        fingerprint: None,
+        plaintext_allowed: false,
     };
     let check = || origin.check_peer(app.handle(), &peer.id, &peer.host, peer.port);
     check().await.unwrap();

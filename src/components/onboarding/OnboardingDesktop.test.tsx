@@ -219,6 +219,8 @@ const nativeAnswer = (command: string, args?: unknown): Promise<unknown> => {
       return Promise.resolve({ kind: "tries", left: 10 });
     case "get_telemetry_status":
       return Promise.resolve(null);
+    case "probe_remote_identity":
+      return Promise.resolve("a".repeat(64));
     case "get_local_machine_id":
       return Promise.resolve("this-mac");
     case "get_current_audio_device":
@@ -1132,6 +1134,7 @@ describe("OnboardingDesktop", () => {
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText(/host address/i), "10.0.0.9");
     await user.click(within(dialog).getByRole("button", { name: /^add/i }));
+    await user.click(await within(dialog).findByRole("button", { name: "Trust" }));
     await user.click(within(dialog).getByRole("button", { name: /close/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
@@ -1181,6 +1184,7 @@ describe("OnboardingDesktop", () => {
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByLabelText(/host address/i), "10.0.0.9");
     await user.click(within(dialog).getByRole("button", { name: /^add/i }));
+    await user.click(await within(dialog).findByRole("button", { name: "Trust" }));
     await user.click(within(dialog).getByRole("button", { name: /close/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
     await user.click(screen.getByRole("button", { name: /^back$/i }));
@@ -1190,7 +1194,7 @@ describe("OnboardingDesktop", () => {
     expect(routeCalls()).not.toContainEqual({ serverId: "late" });
   });
 
-  it("holds Back while a computer found on the network is still being added", async () => {
+  it("requires trust before adding a computer found on the network", async () => {
     const user = userEvent.setup();
     const adding = deferred();
     const base = invokeMock.getMockImplementation();
@@ -1206,7 +1210,11 @@ describe("OnboardingDesktop", () => {
     await openSource(user);
     await pickSource(user, /^another computer/i);
     await user.click(await screen.findByRole("button", { name: /use this computer/i }));
-    expect(screen.getByRole("button", { name: /^back$/i })).toBeDisabled();
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: /^add/i }));
+    expect(invokeMock).not.toHaveBeenCalledWith("add_remote_server", expect.anything());
+    await user.click(await within(dialog).findByRole("button", { name: "Trust" }));
+    expect(within(dialog).getByText(/adding\.\.\./i)).toBeInTheDocument();
     await act(async () => adding.resolve(peer("found", "Studio Mac")));
     await waitFor(() => expect(routeCalls()).toContainEqual({ serverId: "found" }));
     await waitFor(() => expect(screen.getByRole("button", { name: /^back$/i })).toBeEnabled());

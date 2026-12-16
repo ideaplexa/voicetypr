@@ -24,6 +24,12 @@ pub enum TranscriptionStreamEvent {
         session_id: u64,
         revision: u64,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript_language: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     Cancelled {
         session_id: u64,
@@ -120,7 +126,14 @@ impl EngineStreamCapabilities {
         final_only: false,
     };
     pub const COHERE: Self = Self::FINAL_ONLY;
-    pub const REMOTE: Self = Self::FINAL_ONLY;
+    /// Protocol support. A specific peer must also advertise it over pinned TLS.
+    pub const REMOTE: Self = Self {
+        supports_streaming: true,
+        supports_committed_prefix: true,
+        supports_tentative_tail: true,
+        supports_endpointing: false,
+        final_only: false,
+    };
 
     pub fn for_engine(engine: ProviderEngine) -> Self {
         Self::for_platform(engine, std::env::consts::OS)
@@ -232,6 +245,9 @@ mod tests {
             session_id,
             revision,
             text: "done".to_string(),
+            model: None,
+            transcript_language: None,
+            duration_ms: None,
         }
     }
 
@@ -412,11 +428,11 @@ mod tests {
             },
         );
 
+        assert!(EngineStreamCapabilities::for_engine(ProviderEngine::Remote).supports_streaming);
         let final_only_engines = [
             ProviderEngine::Openai,
             ProviderEngine::Groq,
             ProviderEngine::Cohere,
-            ProviderEngine::Remote,
         ];
         for engine in final_only_engines {
             assert_eq!(
@@ -483,6 +499,9 @@ mod tests {
             session_id: 7,
             revision: 2,
             text: "hello world".to_string(),
+            model: None,
+            transcript_language: None,
+            duration_ms: None,
         };
 
         let value = serde_json::to_value(&event).unwrap();

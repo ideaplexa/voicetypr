@@ -107,6 +107,8 @@ impl SharedServerState {
 /// Uses std::sync::Mutex for the cache because transcription is inherently
 /// blocking/CPU-bound and we want to serialize requests (as per design).
 pub struct RealTranscriptionContext {
+    pub(super) stream_shutdown: tokio_util::sync::CancellationToken,
+    pub(super) tls_fingerprint: Option<String>,
     /// Server name (static)
     server_name: String,
     /// Password for authentication
@@ -152,6 +154,8 @@ impl RealTranscriptionContext {
             server_name,
             password,
             shared_state,
+            stream_shutdown: Default::default(),
+            tls_fingerprint: None,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
             license_cache: license_cache_for(app_handle.as_ref()),
             app_handle,
@@ -168,6 +172,8 @@ impl RealTranscriptionContext {
             server_name: config.server_name,
             password: config.password,
             shared_state,
+            stream_shutdown: Default::default(),
+            tls_fingerprint: None,
             cache: Arc::new(StdMutex::new(TranscriberCache::new())),
             app_handle: None,
             license_cache: license_cache_for(None),
@@ -245,6 +251,9 @@ fn parakeet_segments_to_transcription_segments(
 }
 
 impl ServerContext for RealTranscriptionContext {
+    fn tls_fingerprint(&self) -> Option<String> {
+        self.tls_fingerprint.clone()
+    }
     fn get_model_name(&self) -> String {
         // Read current model name from shared state (dynamic)
         self.shared_state.get_model_name()
@@ -276,13 +285,54 @@ impl ServerContext for RealTranscriptionContext {
         (snap.engine, snap.model_name)
     }
 
+    fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+        self.stream_shutdown.clone()
+    }
+    fn preview_window(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_inner(
+            wav,
+            language,
+            Some("transcribe"),
+            context,
+            EngineUse::UploadWindow,
+            None,
+        )
+    }
+    fn preview_window_cancellable(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_inner(
+            wav,
+            language,
+            Some("transcribe"),
+            context,
+            EngineUse::UploadWindow,
+            Some(cancelled),
+        )
+    }
     fn transcribe(
         &self,
         audio_data: &[u8],
         spoken_language: Option<&str>,
         transcription_task: Option<&str>,
     ) -> Result<TranscriptionResult, String> {
-        self.transcribe_inner(audio_data, spoken_language, transcription_task, None)
+        self.transcribe_inner(
+            audio_data,
+            spoken_language,
+            transcription_task,
+            None,
+            EngineUse::Dictation,
+            None,
+        )
     }
 
     fn transcribe_with_context(
@@ -292,7 +342,32 @@ impl ServerContext for RealTranscriptionContext {
         transcription_task: Option<&str>,
         context: Option<&str>,
     ) -> Result<TranscriptionResult, String> {
-        self.transcribe_inner(audio_data, spoken_language, transcription_task, context)
+        self.transcribe_inner(
+            audio_data,
+            spoken_language,
+            transcription_task,
+            context,
+            EngineUse::Dictation,
+            None,
+        )
+    }
+
+    fn transcribe_with_context_cancellable(
+        &self,
+        audio_data: &[u8],
+        spoken_language: Option<&str>,
+        transcription_task: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_inner(
+            audio_data,
+            spoken_language,
+            transcription_task,
+            context,
+            EngineUse::Dictation,
+            Some(cancelled),
+        )
     }
 
     fn get_model_control_snapshot(&self) -> Result<RemoteModelControlSnapshot, String> {
@@ -320,7 +395,14 @@ impl RealTranscriptionContext {
         spoken_language: Option<&str>,
         transcription_task: Option<&str>,
         context: Option<&str>,
+        turn: EngineUse,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<TranscriptionResult, String> {
+        let fallback_cancel = std::sync::atomic::AtomicBool::new(false);
+        let cancel = cancelled.unwrap_or(&fallback_cancel);
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Remote transcription cancelled".to_string());
+        }
         let start = Instant::now();
 
         // Get current engine and model info from one atomic shared-state snapshot.
@@ -407,14 +489,16 @@ impl RealTranscriptionContext {
         let decode_path = normalized
             .as_ref()
             .map_or(temp_path.as_path(), TempAudio::path);
-        let never_cancelled = std::sync::atomic::AtomicBool::new(false);
         let result = match opened {
             Ok(Some(mut windows)) => {
                 let mut parts = Vec::new();
                 let mut previous = String::new();
-                while let Some(window) = windows.next_window(&never_cancelled)? {
+                while let Some(window) = windows.next_window(cancel)? {
                     let prompt = upload_windows::window_prompt(context, &previous);
                     let _turn = ENGINE.acquire_blocking(EngineUse::UploadWindow);
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err("Remote transcription cancelled".to_string());
+                    }
                     let part = decode(window.audio.path(), prompt.as_deref())?;
                     previous.clone_from(&part.raw_text);
                     parts.push((window.start_ms, part));
@@ -422,12 +506,18 @@ impl RealTranscriptionContext {
                 upload_windows::join(&job, parts)
             }
             Ok(None) => {
-                let _turn = ENGINE.acquire_blocking(EngineUse::Dictation);
+                let _turn = ENGINE.acquire_blocking(turn);
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Remote transcription cancelled".to_string());
+                }
                 decode(decode_path, context)?
             }
             Err(_) => {
                 let _turn =
                     ENGINE.acquire_blocking(upload_windows::class_of_unwindowed(decode_path));
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Remote transcription cancelled".to_string());
+                }
                 decode(decode_path, context)?
             }
         };

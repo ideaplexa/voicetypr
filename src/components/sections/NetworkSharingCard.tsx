@@ -37,6 +37,13 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     updateSettings: sharing.updateSettings,
   });
 
+  const fingerprint = sharing.status.enabled && sharing.status.tls_fingerprint && (
+    <div className="space-y-1 px-4 py-3 text-sm">
+      <p>Server fingerprint (SHA-256)</p>
+      <code className="block select-text break-all text-xs">{sharing.status.tls_fingerprint}</code>
+    </div>
+  );
+
   if (pane)
     return (
       <div className="flex flex-col gap-3">
@@ -55,6 +62,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
               void actions.handleToggleSharing(checked);
             }}
           />
+          {fingerprint}
           {sharing.status.enabled ? (
             <>
               <SettingsPaneRow
@@ -210,6 +218,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
         }}
       />
 
+      {fingerprint}
       {sharing.status.enabled && (
         <SharingControls
           status={sharing.status}

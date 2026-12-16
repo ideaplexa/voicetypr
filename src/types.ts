@@ -288,3 +288,37 @@ export interface DictationContext {
 }
 export interface PillAudioLevel { generation: number; level: number }
 export type PillPointer = { inside: true; x: number; y: number } | { inside: false };
+
+export type ConnectionStatus = "Unknown" | "Online" | "Offline" | "AuthFailed" | "IdentityChanged" | "SelfConnection";
+export interface TlsPin {
+  v: number;
+  fingerprint: string;
+  trusted_at: number;
+  trusted_how: "Manual";
+}
+
+export interface RemoteCapabilities {
+  supports_streaming: boolean;
+  supports_initial_prompt: boolean;
+  supports_structured_terms: boolean;
+  supports_vocabulary_terms: boolean;
+  accepts_request_context: boolean;
+  max_context_bytes: number;
+  acceleration: string[];
+}
+
+export interface SavedConnection {
+  id: string;
+  host: string;
+  port: number;
+  password?: string | null;
+  has_password?: boolean;
+  name: string | null;
+  created_at: number;
+  model?: string | null;
+  status?: ConnectionStatus;
+  last_checked?: number;
+  tls?: TlsPin | null;
+  plaintext_allowed?: boolean;
+  capabilities?: Partial<RemoteCapabilities> | null;
+}

@@ -53,6 +53,7 @@ export interface PermissionState {
 }
 
 export interface DiscoveredRemoteServer {
+  tls_fingerprint?: string | null;
   name: string;
   host: string;
   port: number;

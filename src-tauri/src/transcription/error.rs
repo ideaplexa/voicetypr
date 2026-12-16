@@ -78,7 +78,8 @@ pub fn from_remote_client_error(
         // Per the shared error contract, every remaining remote-client failure
         // (connect, HTTP status, response decode/schema, request build, task
         // join) is a transport failure (design doc line 171).
-        E::ConnectFailed { .. }
+        E::IdentityChanged { .. }
+        | E::ConnectFailed { .. }
         | E::HttpStatus { .. }
         | E::ResponseDecode { .. }
         | E::ResponseSchema { .. }
@@ -87,6 +88,9 @@ pub fn from_remote_client_error(
     };
 
     let message = match err {
+        E::IdentityChanged { .. } => {
+            "The server identity changed. Verify its fingerprint in Edit Server."
+        }
         E::HostLicense { message, .. } => message,
         _ => user_message_for_code(code),
     };

@@ -124,7 +124,7 @@ Windows can use the bundled CPU transcription path on every supported machine. O
 | Backend | Rust recording, resampling, transcription orchestration, hotkeys, history, and cursor insertion |
 | Local engines | Whisper on macOS and Windows; Parakeet sidecar on Apple Silicon and Parakeet TDT v3 on supported Windows x64 CPUs |
 | Windows GPU isolation | Optional Vulkan Whisper sidecar; the main executable remains CPU-safe |
-| Network Sharing | Voicetypr server/client for remote transcription over an unencrypted local connection; password checking is optional for transcription and required for model control |
+| Network Sharing | Remote transcription over TLS with a pinned SHA-256 certificate fingerprint. A password is optional for transcription and required for model control. Legacy unencrypted connections require explicit consent. |
 
 ## Build from source
 

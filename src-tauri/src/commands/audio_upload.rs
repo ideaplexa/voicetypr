@@ -482,6 +482,8 @@ pub(crate) async fn transcribe_upload_audio(
         server_id,
         host,
         port,
+        fingerprint,
+        plaintext_allowed,
         password,
         ..
     } = &engine_selection
@@ -499,7 +501,8 @@ pub(crate) async fn transcribe_upload_audio(
         let audio_size_kb = audio_data.len() as f64 / 1024.0;
         log::info!("🌐 [Remote Upload] Sending {:.1} KB audio", audio_size_kb);
 
-        let server_conn = RemoteServerConnection::new(host.clone(), *port, password.clone());
+        let server_conn = RemoteServerConnection::new(host.clone(), *port, password.clone())
+            .with_trust(fingerprint.clone(), *plaintext_allowed);
 
         let origin = retry_generation
             .map(crate::recording::origin::Origin::for_take)

@@ -6,21 +6,18 @@ import type { StatusResponse, TestStatus } from "./AddServerModalFields";
 
 const log = createLogger("server-modal");
 
-export interface SavedConnection {
-  id: string;
-  host: string;
-  port: number;
-  password?: string | null;
-  has_password?: boolean;
-  name: string | null;
-  created_at: number;
-}
+import type { SavedConnection } from "@/types";
+export type { SavedConnection } from "@/types";
+
+type Trust = { fingerprint: string | null; plaintext_allowed: boolean };
+type Challenge = { trust: Trust; action: "save" | "test"; address: string };
 
 export interface InitialServerValues {
   host: string;
   port: number;
   name?: string | null;
   authRequired?: boolean;
+  tlsFingerprint?: string | null;
 }
 
 export const MIN_REMOTE_SERVER_PORT = 1;
@@ -62,6 +59,11 @@ export function useAddServerModal({
   const [isSelfConnection, setIsSelfConnection] = useState(false);
   const [clearSavedPassword, setClearSavedPassword] = useState(false);
 
+  const [challenge, setChallenge] = useState<Challenge | null>(null);
+  const [trusted, setTrusted] = useState<Trust | null>(null);
+  const address = JSON.stringify([host.trim(), port]);
+  const probeRevision = React.useRef(0);
+
   const isEditMode = !!editServer;
   const testRequiresReplacementPassword =
     isEditMode && !!editServer?.has_password && !password && !clearSavedPassword;
@@ -79,6 +81,8 @@ export function useAddServerModal({
         : "blank";
   if (appliedFormKey !== formKey) {
     setAppliedFormKey(formKey);
+    setChallenge(null);
+    setTrusted(null);
     if (editServer && open) {
       setHost(editServer.host);
       setPort(editServer.port.toString());
@@ -105,7 +109,14 @@ export function useAddServerModal({
     }
   }, [open, localMachineId]);
 
+  const resetTrust = () => {
+    probeRevision.current++;
+    setTrusted(null);
+    setChallenge(null);
+    setSaving(false);
+  };
   const resetForm = () => {
+    resetTrust();
     setHost("");
     setPort("47842");
     setPassword("");
@@ -137,21 +148,37 @@ export function useAddServerModal({
   };
 
   const updateHost = (value: string) => {
+    resetTrust();
     setHost(value);
-    if (initialServerRequiresPassword) resetConnectionTest();
+    resetConnectionTest();
   };
 
   const updatePort = (value: string) => {
+    resetTrust();
     setPort(value);
-    if (initialServerRequiresPassword) resetConnectionTest();
+    resetConnectionTest();
   };
 
   const updatePassword = (value: string) => {
     setPassword(value);
-    if (initialServerRequiresPassword) resetConnectionTest();
+    resetConnectionTest();
   };
 
-  const handleTestConnection = async () => {
+  const requestTrust = async (validatedPort: number, action: Challenge["action"]) => {
+    const revision = ++probeRevision.current;
+    const fingerprint = await invoke<string | null>("probe_remote_identity", {
+      host: host.trim(), port: validatedPort, tlsOnly: !!editServer?.tls,
+    });
+    if (revision !== probeRevision.current) return null;
+    const trust = { fingerprint, plaintext_allowed: fingerprint === null };
+    if (fingerprint && fingerprint === editServer?.tls?.fingerprint) return trust;
+    if (editServer?.tls && !fingerprint) throw new Error("A pinned server requires TLS.");
+    setChallenge({ trust, action, address });
+    setTestStatus("idle");
+    return null;
+  };
+
+  const handleTestConnection = async (approved = trusted) => {
     if (!host.trim()) {
       toast.error("Please enter a host address");
       return;
@@ -172,7 +199,10 @@ export function useAddServerModal({
     }
 
     try {
+      const trust = approved ?? await requestTrust(validatedPort, "test");
+      if (!trust) return;
       const data = await invoke<StatusResponse>("test_remote_connection", {
+        trust,
         host: host.trim(),
         port: validatedPort,
         password: password || null,
@@ -210,7 +240,7 @@ export function useAddServerModal({
     }
   };
 
-  const handleSaveServer = async () => {
+  const handleSaveServer = async (approved = trusted) => {
     if (!host.trim()) {
       toast.error("Please enter a host address");
       return;
@@ -241,10 +271,13 @@ export function useAddServerModal({
 
     setSaving(true);
     try {
+      const trust = approved ?? await requestTrust(validatedPort, "save");
+      if (!trust) return;
       let server: SavedConnection;
       if (isEditMode && editServer) {
         const preservePassword = !!editServer.has_password && !password && !clearSavedPassword;
         server = await invoke<SavedConnection>("update_remote_server", {
+          trust,
           serverId: editServer.id,
           host: host.trim(),
           port: validatedPort,
@@ -255,6 +288,7 @@ export function useAddServerModal({
         toast.success(`"${server.name || server.host}" updated`);
       } else {
         server = await invoke<SavedConnection>("add_remote_server", {
+          trust,
           host: host.trim(),
           port: validatedPort,
           password: password || null,
@@ -268,7 +302,7 @@ export function useAddServerModal({
     } catch (error) {
       log.error(`Failed to ${isEditMode ? "update" : "add"} server:`, error);
       const errorMessage =
-        error instanceof Error
+        typeof error === "string" ? error : error instanceof Error
           ? error.message
           : `Failed to ${isEditMode ? "update" : "add"} server`;
       toast.error(errorMessage);
@@ -277,7 +311,16 @@ export function useAddServerModal({
     }
   };
 
+  const acceptTrust = () => {
+    if (!challenge || challenge.address !== address) return;
+    setTrusted(challenge.trust);
+    setChallenge(null);
+    if (challenge.action === "test") void handleTestConnection(challenge.trust);
+    else void handleSaveServer(challenge.trust);
+  };
+
   return {
+    challenge, acceptTrust,
     host,
     port,
     password,

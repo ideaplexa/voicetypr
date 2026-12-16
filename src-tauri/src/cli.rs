@@ -264,6 +264,12 @@ struct TranscribeArgs {
     /// Transcribe via a remote Voicetypr server given as host:port (e.g. 192.168.1.10:47842) instead of locally.
     #[arg(long)]
     server: Option<String>,
+    /// SHA-256 fingerprint shown in the host's Sharing panel.
+    #[arg(long, requires = "server", conflicts_with = "server_allow_plaintext")]
+    server_fingerprint: Option<String>,
+    /// Allow unencrypted audio and password transport to a legacy host.
+    #[arg(long, requires = "server")]
+    server_allow_plaintext: bool,
     /// Remote server password. Prefer --password-stdin or VOICETYPR_REMOTE_PASSWORD for automation.
     #[arg(long)]
     password: Option<String>,
@@ -300,6 +306,12 @@ struct RecordArgs {
     /// Transcribe via a remote Voicetypr server given as host:port (e.g. 192.168.1.10:47842) instead of locally.
     #[arg(long)]
     server: Option<String>,
+    /// SHA-256 fingerprint shown in the host's Sharing panel.
+    #[arg(long, requires = "server", conflicts_with = "server_allow_plaintext")]
+    server_fingerprint: Option<String>,
+    /// Allow unencrypted audio and password transport to a legacy host.
+    #[arg(long, requires = "server")]
+    server_allow_plaintext: bool,
     /// Remote server password. Prefer --password-stdin or VOICETYPR_REMOTE_PASSWORD for automation.
     #[arg(long)]
     password: Option<String>,
@@ -861,7 +873,16 @@ async fn transcribe_one(
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     Ok(match target {
         CliTarget::Remote { server, password } => {
-            transcribe_via_remote(app, file, server, password.clone(), writing).await?
+            transcribe_via_remote(
+                app,
+                file,
+                server,
+                password.clone(),
+                args.server_fingerprint.clone(),
+                args.server_allow_plaintext,
+                writing,
+            )
+            .await?
         }
         CliTarget::Local { model, engine } => {
             let cli_options = writing
@@ -1095,9 +1116,16 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
     let transcription = async {
         if let Some(server) = args.server.as_deref() {
             let password = resolve_password(args.password.clone(), args.password_stdin)?;
-            let mut payload =
-                transcribe_via_remote(app, &output_path, server, password, writing.as_ref())
-                    .await?;
+            let mut payload = transcribe_via_remote(
+                app,
+                &output_path,
+                server,
+                password,
+                args.server_fingerprint.clone(),
+                args.server_allow_plaintext,
+                writing.as_ref(),
+            )
+            .await?;
             payload["stop_reason"] = json!(stop_message);
             Ok::<_, Box<dyn Error>>(payload)
         } else {
@@ -1360,6 +1388,8 @@ async fn transcribe_via_remote(
     file: &Path,
     server: &str,
     password: Option<String>,
+    fingerprint: Option<String>,
+    plaintext_allowed: bool,
     cli_writing: Option<&CliWritingContext>,
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     let settings = get_settings(app.clone()).await?;
@@ -1391,7 +1421,8 @@ async fn transcribe_via_remote(
         normalized_file.path().to_string_lossy().as_ref(),
         TranscriptionSource::Upload,
     );
-    let connection = RemoteServerConnection::new(host, port, password);
+    let connection = RemoteServerConnection::new(host, port, password)
+        .with_trust(fingerprint, plaintext_allowed);
     let response = client::transcribe_audio(&connection, request, timeout_ms).await?;
 
     let job = TranscriptionJob::from_legacy_settings(
@@ -2157,6 +2188,23 @@ mod tests {
             assert!(
                 matches!(cli.command, Some(CliCommand::Transcribe(args)) if args.audio_ctx == expected)
             );
+        }
+    }
+
+    #[test]
+    fn remote_tls_and_legacy_consent_are_mutually_exclusive() {
+        let fingerprint = "ab".repeat(32);
+        for command in ["record", "transcribe"] {
+            let mut args = vec!["voicetypr", command, "--server", "localhost:47842"];
+            if command == "transcribe" {
+                args.extend(["--file", "sample.wav"]);
+            } else {
+                args.push("--until-silence");
+            }
+            args.extend(["--server-fingerprint", &fingerprint]);
+            assert!(Cli::try_parse_from(&args).is_ok());
+            args.push("--server-allow-plaintext");
+            assert!(Cli::try_parse_from(&args).is_err());
         }
     }
 

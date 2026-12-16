@@ -167,15 +167,18 @@ pub(super) fn construct(
             let realtime = config.current_engine == "soniox"
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
                 && direct;
-            let supported = crate::transcription::stream::EngineStreamCapabilities::for_engine(
-                ProviderEngine::from_engine_str(&config.current_engine)
-                    .unwrap_or(ProviderEngine::Remote),
-            )
-            .supports_streaming;
-            let tap = (setup.preview.tap || realtime) && supported;
+            let supported = !direct
+                || crate::transcription::stream::EngineStreamCapabilities::for_engine(
+                    ProviderEngine::from_engine_str(&config.current_engine)
+                        .unwrap_or(ProviderEngine::Remote),
+                )
+                .supports_streaming;
+            let tap = direct && (setup.preview.tap || realtime) && supported;
             let engine = (setup.preview.engine || realtime) && supported;
             let factory = match config.current_engine.as_str() {
-                "soniox" | "deepgram" if !direct => None,
+                _ if !direct => {
+                    lan::stream_factory(app, config, setup.preview.live, setup.generation)
+                }
                 "parakeet" => build_parakeet_stream_sink_factory(
                     app,
                     config,
@@ -202,6 +205,7 @@ pub(super) fn construct(
                 ),
                 _ => None,
             };
+            let tap = tap || factory.is_some();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (tap, factory) = {
                 let eager = (direct

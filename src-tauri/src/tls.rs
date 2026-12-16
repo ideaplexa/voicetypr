@@ -1,8 +1,7 @@
 //! One TLS provider for GUI, CLI, and cloud WebSockets.
 //!
-//! Reqwest 0.13 enables AWS-LC; the updater also enables ring. Rustls cannot
-//! infer a default with both enabled. Do not rely on an updater request having
-//! installed a provider before the first dictation.
+//! The updater shares reqwest’s AWS-LC provider.
+pub(crate) mod sharing;
 
 use std::sync::{Arc, Once};
 

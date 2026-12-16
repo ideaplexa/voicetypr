@@ -49,8 +49,10 @@ reqwest = { version = "0.13.4", features = ["json", "stream", "multipart", "bloc
 # Soniox realtime STT (plan 043): wss client. rustls-webpki-roots reuses the tree's
 # existing rustls 0.23 stack (verified via cargo tree) — no second TLS backend.
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
-# Both providers are already in the graph (reqwest: AWS-LC, updater: ring).
-# Select AWS-LC at startup; reuse the WebSocket client's existing root set.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = "0.26.4"
+time = "0.3"
+subtle = "2"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "0.26"
 enigo = "0.5.0"
@@ -63,7 +65,7 @@ dirs = "5"
 log = "0.4"
 tauri-plugin-log = { version = "2", features = ["colored"] }
 chrono = { version = "0.4", features = ["serde"] }
-tauri-plugin-updater = "2.9.0"
+tauri-plugin-updater = { version = "2.9.0", default-features = false, features = ["zip"] }
 tauri-plugin-process = "2.3.0"
 once_cell = "1.20"
 dotenv = "0.15"

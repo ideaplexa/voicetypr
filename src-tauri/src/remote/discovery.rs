@@ -36,6 +36,8 @@ struct DiscoveryRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveredRemoteServer {
+    #[serde(default)]
+    pub tls_fingerprint: Option<String>,
     pub name: String,
     pub host: String,
     pub port: u16,
@@ -46,6 +48,7 @@ pub struct DiscoveredRemoteServer {
 
 #[derive(Clone)]
 pub struct DiscoveryResponderConfig {
+    pub tls_fingerprint: Option<String>,
     pub server_name: String,
     pub model_name: Arc<dyn Fn() -> String + Send + Sync>,
     pub port: u16,
@@ -133,7 +136,7 @@ pub async fn start_discovery_responder(
                         port: config.port,
                         model: model_name,
                         auth_required: config.auth_required,
-                        machine_id: config.machine_id.clone(),
+                        machine_id: config.machine_id.clone(),tls_fingerprint:config.tls_fingerprint.clone(),
                     };
 
                     let Ok(payload) = serde_json::to_vec(&response) else {
@@ -219,6 +222,7 @@ mod tests {
             port: 47842,
             model: "Parakeet V3".to_string(),
             auth_required: true,
+            tls_fingerprint: None,
             machine_id: "machine-a".to_string(),
         };
 
