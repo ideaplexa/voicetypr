@@ -95,7 +95,7 @@ async fn sends_inline_audio_key_locale_and_bounded_vocabulary() {
     let (headers, request) = server.await.unwrap();
     assert_eq!(
         headers.lines().next().unwrap(),
-        "POST /v1beta/models/gemini-3.5-transcribe:generateContent HTTP/1.1"
+        "POST /v1beta/models/gemini-transcribe-1:generateContent HTTP/1.1"
     );
     assert!(headers
         .lines()
@@ -127,6 +127,7 @@ async fn cleanup_and_model_override_change_the_wire_request() {
     let (_tmp, path) = audio_file();
     for (model, expected) in [
         (DEFAULT_MODEL, json!("SMART")),
+        ("gemini-3.5-transcribe", json!("SMART")),
         ("gemini-3.5-flash-lite", Value::Null),
     ] {
         let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
