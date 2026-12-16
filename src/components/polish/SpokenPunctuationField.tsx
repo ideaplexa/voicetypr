@@ -117,15 +117,13 @@ export function SpokenPunctuationField({ enabled, disabled, onChange }: SpokenPu
   };
 
   return (
-    <FieldSet className="rounded-xl border border-border/60 bg-card p-4">
+    <FieldSet className="gap-2 rounded-xl border border-border/60 bg-card p-4">
       <Field orientation="horizontal">
         <FieldContent>
           <FieldTitle>Spoken punctuation</FieldTitle>
           <FieldDescription>
-            Say punctuation while dictating in English, German, French, Spanish, Italian,
-            Portuguese, Dutch or Polish, for example “comma”, “question mark” or “new paragraph”.
-            Works offline, with or without Polish. Some ordinary words may be mistaken for commands;
-            use the escape word shown below to keep them literal.
+            Say “comma”, “question mark” or “new paragraph” while dictating. The command list shows
+            supported languages and how to keep a punctuation word as text.
           </FieldDescription>
         </FieldContent>
         <Switch
@@ -136,7 +134,7 @@ export function SpokenPunctuationField({ enabled, disabled, onChange }: SpokenPu
         />
       </Field>
       <Collapsible onOpenChange={loadCommands}>
-        <CollapsibleTrigger className="mt-2 flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+        <CollapsibleTrigger className="flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
           Show commands
           <ChevronDown className="size-3.5" />
         </CollapsibleTrigger>

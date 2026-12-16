@@ -14,7 +14,7 @@ function renderStyles(disabled = false) {
   const change = vi.fn();
   render(<EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript"
     writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [...rules] }}
-    aiFormattingEnabled providerContent={<p>Provider</p>} onPresetChange={vi.fn()}
+    aiFormattingEnabled onPresetChange={vi.fn()}
     onFinalTextLanguageChange={vi.fn()} onWritingSettingsChange={change} writingSettingsDisabled={disabled} />);
   return change;
 }
@@ -89,7 +89,7 @@ it("shows the note for AI apps off, with the exact line it would add", () => {
 function NoteSettings({ onSave }: { onSave: (settings: WritingSettings) => void }) {
   const [settings, setSettings] = useState<WritingSettings>(defaultWritingSettings);
   return <EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript" writingSettings={settings}
-    aiFormattingEnabled providerContent={<p>Provider</p>} onPresetChange={vi.fn()} onFinalTextLanguageChange={vi.fn()}
+    aiFormattingEnabled onPresetChange={vi.fn()} onFinalTextLanguageChange={vi.fn()}
     onWritingSettingsChange={(patch) => { const next = { ...settings, ...patch }; setSettings(next); onSave(next); }} />;
 }
 

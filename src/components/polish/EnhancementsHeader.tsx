@@ -3,7 +3,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { cn } from "@/lib/utils";
 import { useState } from "react";
 
-/** What the next dictation gets: polished, not yet (built-in Polish waits for the server), or not polished. */
+/** Whether Polish is ready for the next dictation. */
 export type PolishOutcome = "on" | "waiting" | "off";
 
 const OUTCOME: Record<PolishOutcome, { label: string; chip: string; dot: string }> = {
@@ -12,14 +12,13 @@ const OUTCOME: Record<PolishOutcome, { label: string; chip: string; dot: string 
   off: { label: "Polish is off", chip: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
 };
 
-/** The page title with a status only: the switches that decide it are rows on the page. */
 export function EnhancementsHeader({ outcome }: {
-  /** null while built-in Polish is still being asked about. */
+  /** null while the Polish status is loading. */
   outcome: PolishOutcome | null;
 }) {
   const [guideOpen, setGuideOpen] = useState(false);
   return <>
-    <PageHeader title="Polish" description="AI cleans up fillers, false starts and punctuation. Your words stay yours."
+    <PageHeader title="Polish" description="Clean up fillers, false starts and punctuation."
       action={<>
         <InfoButton label="Polish guide" onClick={() => setGuideOpen(true)} />
         <span role="status">

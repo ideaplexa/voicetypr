@@ -1,8 +1,7 @@
-import { toast } from "sonner";
 import { ProviderSetupDialog } from "@/components/polish/ProviderSetupDialog";
 import { useSettings } from "@/contexts/SettingsContext";
 import { EnhancementsHeader, type PolishOutcome } from "@/components/polish/EnhancementsHeader";
-import { EnhancementSettingsPanel } from "@/components/polish/EnhancementSettingsPanel";
+import { EnhancementSettings } from "@/components/EnhancementSettings";
 import { EnhancementsProviderModals } from "@/components/polish/EnhancementsProviderModals";
 import { useAiProviderSettings, type ProviderTab } from "@/components/polish/useAiProviderSettings";
 import { usePolishSectionSettings } from "@/components/polish/usePolishSectionSettings";
@@ -18,7 +17,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useReadinessState } from "@/contexts/ReadinessContext";
 import { KeepWordsSetting } from "@/components/polish/KeepWordsSetting";
 import { PolishContextSetting } from "@/components/polish/PolishContextSetting";
-import { BuiltInPolishSetting, builtinPolishView } from "@/components/polish/BuiltInPolishSetting";
+import { builtinPolishView } from "@/components/polish/BuiltInPolishSetting";
 import { OwnProviderSetting } from "@/components/polish/OwnProviderSetting";
 import { usePolishStatus } from "@/components/polish/usePolishStatus";
 import { useLicense } from "@/contexts/LicenseContext";
@@ -166,56 +165,49 @@ export function EnhancementsSection() {
   return (
     <div className="h-full min-h-0 min-w-0 flex flex-col overflow-x-hidden">
       <SettingsPage className="gap-[18px]">
-      <EnhancementsHeader outcome={polishOutcome} />
-      <SectionIntro
-        art="polish"
-        line={!settingsLoaded || hasSelectedModel || builtinChosen ? "Pick a default style, and give any app its own." : "Polish needs an AI provider below: a key, or a tool you already have like Claude Code."}
-      />
-      <VoiceCommandsField
-        enabled={writingSettings.editing_commands}
-        disabled={!settingsLoaded}
-        onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
-      />
-      <SpokenPunctuationField
-        enabled={writingSettings.spoken_punctuation}
-        disabled={!settingsLoaded}
-        onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
-      />
-
-      <BuiltInPolishSetting chosen={settings?.builtin_polish_enabled === true}
-        availability={polishStatus?.builtin ?? null}
-        onCheckedChange={(checked) => void Promise.resolve(updateSettings({ builtin_polish_enabled: checked }, { publishAfterSave: true }))
-          .catch(() => { toast.error("Couldn’t save the Polish switch. Try again."); })} />
-      <OwnProviderSetting enabled={aiSettings.enabled} hasSelectedModel={hasSelectedModel}
-        providerName={activeProviderName}
-        onCheckedChange={handleToggleEnabled} onOpenProviderSetup={openProviderSetup} />
-      <KeepWordsSetting checked={settings?.polish_keep_words ?? false}
-        onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })} />
-      <PolishContextSetting checked={settings?.polish_context_enabled ?? true}
-        onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })} />
-
-          <EnhancementSettingsPanel
-            preset={enhancementOptions.preset}
-            finalTextLanguage={effectiveFinalTextLanguage}
-            writingSettings={writingSettings}
-            aiFormattingEnabled={aiSettings.enabled || builtinPolishActive}
-            translationAvailable={aiSettings.enabled && hasSelectedModel}
-            writingSettingsDisabled={!settingsLoaded}
-            onPresetChange={(preset) => void persistEnhancementOptions({ preset })}
-            onFinalTextLanguageChange={handleFinalTextLanguageChange}
-            onWritingSettingsChange={handleWritingSettingsChange}
-            providerSetup={{
-              aiSettings,
-              setProviderSetupOpen,
-              setProviderTab,
-              setProviderSearch,
-              hasSelectedModel,
-              showGuidedSetup,
-              activeProviderName,
-              activeModelName,
-              activeReasoningName,
-            }}
+        <EnhancementsHeader outcome={polishOutcome} />
+        <SectionIntro art="polish" line="Choose a default writing style and customize it for individual apps." />
+        <OwnProviderSetting
+          enabled={aiSettings.enabled}
+          hasSelectedModel={hasSelectedModel}
+          providerName={activeProviderName}
+          modelName={activeModelName}
+          reasoningName={activeReasoningName}
+          connectionLabel={isAgentCliProvider(aiSettings.provider) ? "Local agent"
+            : isUsingCustomProvider ? "Custom connection" : "API key connected"}
+          onCheckedChange={handleToggleEnabled}
+          onOpenProviderSetup={openProviderSetup}
+        />
+        <EnhancementSettings
+          preset={enhancementOptions.preset}
+          finalTextLanguage={effectiveFinalTextLanguage}
+          writingSettings={writingSettings}
+          aiFormattingEnabled={aiSettings.enabled || builtinPolishActive}
+          translationAvailable={aiSettings.enabled && hasSelectedModel}
+          writingSettingsDisabled={!settingsLoaded}
+          onPresetChange={(preset) => void persistEnhancementOptions({ preset })}
+          onFinalTextLanguageChange={handleFinalTextLanguageChange}
+          onWritingSettingsChange={handleWritingSettingsChange}
+          behaviorControls={<>
+            <KeepWordsSetting checked={settings?.polish_keep_words ?? false}
+              onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })} />
+            <PolishContextSetting checked={settings?.polish_context_enabled ?? true}
+              onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })} />
+          </>}
+        />
+        <section aria-labelledby="offline-dictation-tools" className="space-y-3">
+          <h2 id="offline-dictation-tools" className="text-sm font-semibold">Offline dictation tools</h2>
+          <SpokenPunctuationField
+            enabled={writingSettings.spoken_punctuation}
+            disabled={!settingsLoaded}
+            onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
           />
+          <VoiceCommandsField
+            enabled={writingSettings.editing_commands}
+            disabled={!settingsLoaded}
+            onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
+          />
+        </section>
       </SettingsPage>
 
       <ProviderSetupDialog
