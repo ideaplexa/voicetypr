@@ -73,6 +73,8 @@ enum CliCommand {
     /// Prints one line; exits 0 when something changed, 3 when the app is not running,
     /// 4 when it did not answer, and 1 when nothing happened.
     Dictate(crate::dictate_cli::DictateArgs),
+    /// Run a Model Context Protocol server on stdio for local agent integrations.
+    Mcp,
     /// Show version, the selected model/engine, language, and which engines are available.
     Status(StatusArgs),
     /// List speech models and whether each one is downloaded.
@@ -121,6 +123,7 @@ impl CliCommand {
             CliCommand::Polish(a) => a.json,
             CliCommand::PolishEval(_) => false,
             CliCommand::Dictate(a) => a.json,
+            CliCommand::Mcp => false,
             CliCommand::Status(a) => a.json,
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
@@ -156,7 +159,7 @@ fn valid_dictionary_pack_id_list() -> String {
         .join(", ")
 }
 
-fn parse_cli_dictionary_pack_id(value: &str) -> Result<String, String> {
+pub(crate) fn parse_cli_dictionary_pack_id(value: &str) -> Result<String, String> {
     let normalized = value.trim().to_ascii_lowercase();
     if let Some(id) = transcript_text::packs::sanitize_dictionary_pack_ids(&[normalized]).first() {
         return Ok(id.clone());
@@ -385,6 +388,7 @@ pub fn maybe_run_from_env_with_context(
             first_arg,
             "status"
                 | "vocabulary"
+                | "mcp"
                 | "dictate"
                 | "hotkey"
                 | "models"
@@ -523,6 +527,13 @@ pub fn maybe_run_from_env_with_context(
             return Ok(true);
         }
     }
+    if matches!(command, CliCommand::Mcp) {
+        if let Err(error) = tauri::async_runtime::block_on(crate::mcp::run(context)) {
+            eprintln!("MCP server failed: {error}");
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     // The stop probe transcribes only its pinned public clips (see stop_probe).
     let measurement = matches!(
         command,
@@ -565,6 +576,7 @@ pub fn maybe_run_from_env_with_context(
                 }
                 CliCommand::Vad(_) => unreachable!("VAD runs before desktop initialization"),
                 CliCommand::Dictate(_) => unreachable!("dictate forwards before setup"),
+                CliCommand::Mcp => unreachable!("MCP runs before desktop initialization"),
                 CliCommand::Clipboard(_) => {
                     unreachable!("clipboard verification runs before setup")
                 }
@@ -705,7 +717,7 @@ fn attach_parent_console() {
     }
 }
 
-async fn build_cli_app(
+pub(crate) async fn build_cli_app(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<tauri::App<tauri::Wry>, Box<dyn Error>> {
     #[cfg(not(target_os = "windows"))]
@@ -740,7 +752,7 @@ async fn build_cli_app(
     Ok(app)
 }
 
-async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
+pub(crate) async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
     for key_name in ai_provider_key_names() {
         let stored = keyring_get(app.clone(), key_name.clone())?;
         // Debug builds only, like VOICETYPR_API_URL: lets the accuracy harness
@@ -962,7 +974,7 @@ fn cli_transcription_gate(
 
 /// The CLI takes the hotkey's licence decision. A check that failed is
 /// reported as a failed check, never as an ended trial.
-fn cli_license_decision(
+pub(crate) fn cli_license_decision(
     check: &Result<crate::license::LicenseStatus, String>,
 ) -> Result<(), &'static str> {
     match recording_license_state(&RuntimeLicenseCache::from_check(check)) {
@@ -1013,7 +1025,7 @@ fn wait_for_capture_end(
     }
 }
 
-fn resolve_cli_model_selection(
+pub(crate) fn resolve_cli_model_selection(
     model: Option<&str>,
     engine: Option<&str>,
     settings: &crate::commands::settings::Settings,
