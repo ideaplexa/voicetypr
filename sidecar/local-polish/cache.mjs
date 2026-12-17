@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
+import { release, version } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from './contracts.mjs';
@@ -19,13 +20,15 @@ export function buildIdentity() {
   }
   const pin = JSON.parse(readFileSync(join(root, 'source.json'), 'utf8'));
   if (process.env.GITHUB_ACTIONS) {
-    for (const key of ['RUNNER_OS', 'RUNNER_ARCH', 'ImageOS', 'ImageVersion']) {
+    for (const key of ['RUNNER_OS', 'RUNNER_ARCH']) {
       assert.ok(process.env[key], `Missing runner cache identity: ${key}`);
     }
   }
   return cacheKey(pin, inputs, {
     os: process.platform, arch: process.arch, runnerOS: process.env.RUNNER_OS,
-    runnerArch: process.env.RUNNER_ARCH, image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
+    runnerArch: process.env.RUNNER_ARCH,
+    image: process.env.ImageOS || `${process.platform}-${release()}`,
+    imageVersion: process.env.ImageVersion || version(),
   });
 }
 

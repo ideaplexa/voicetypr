@@ -392,7 +392,7 @@ jobs:
     runs-on: depot-windows-2022-16
     timeout-minutes: 150
     env: &windows-env
-      VULKAN_RUNTIME_VERSION: 1.3.296.0
+      VULKAN_RUNTIME_VERSION: 1.4.328.1
     steps:
       - uses: actions/checkout@v5
         with:

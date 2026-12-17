@@ -24,7 +24,7 @@ sha256() { node -e 'process.stdout.write(require("crypto").createHash("sha256").
 
 if [ "${RC_CHECK_SKIP_BUILD:-0}" != "1" ] || [ ! -x "$TARGET/debug/$EXE" ]; then
   echo "::group::Build the debug app as $ID"
-  (cd "$ROOT/src-tauri" && TAURI_CONFIG="{\"identifier\":\"$ID\",\"plugins\":{\"updater\":{\"endpoints\":[\"https://127.0.0.1:9/never.json\"]}}}" cargo build --bin voicetypr)
+  (cd "$ROOT/src-tauri" && TAURI_CONFIG="{\"identifier\":\"$ID\",\"bundle\":{\"externalBin\":[]},\"plugins\":{\"updater\":{\"endpoints\":[\"https://127.0.0.1:9/never.json\"]}}}" cargo build --bin voicetypr)
   echo "::endgroup::"
 fi
 

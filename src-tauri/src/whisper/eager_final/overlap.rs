@@ -375,10 +375,16 @@ where
         if prefix == Some(false) {
             return (Err(Reason::Mismatch), None);
         }
-        if cut > wav.len() || (whisper_gain(&wav[..cut]) - whisper_gain(&wav)).abs() > 1e-3 {
+        if cut > wav.len() {
             return (Err(Reason::Mismatch), None);
         }
         let verdict = tail(&wav, cut, checks.post_roll_speech, checks.silero);
+        if verdict.is_err() {
+            return (verdict, None);
+        }
+        if (whisper_gain(&wav[..cut]) - whisper_gain(&wav)).abs() > 1e-3 {
+            return (Err(Reason::Mismatch), None);
+        }
         (verdict, prefix.is_none().then_some(wav))
     })
     .await

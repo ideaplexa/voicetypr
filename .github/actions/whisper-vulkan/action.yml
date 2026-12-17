@@ -31,7 +31,7 @@ runs:
     # Haswell also needs the pinned loader when the binary is a cache hit.
     - name: Install Vulkan SDK
       if: steps.sidecar.outputs.cache-hit != 'true' || inputs.require-runtime == 'true'
-      uses: jakoch/install-vulkan-sdk-action@d17de7e2f5e50efb5d2123efed18497d3c58c533  # v1.7.0
+      uses: jakoch/install-vulkan-sdk-action@7fe84289ddbf750f7eff9f8e4588e600e1dd06c8  # v1.8.1
       with:
         vulkan_version: ${{ env.VULKAN_RUNTIME_VERSION }}
         install_runtime: true
