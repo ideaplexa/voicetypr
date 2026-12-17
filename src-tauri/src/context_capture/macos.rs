@@ -1,4 +1,5 @@
-//! Read-only AX capture. No document-value, clipboard, title, or path reads.
+//! Read-only AX capture. Only the terminal destination probe reads a title.
+//! No document-value, clipboard, or path reads.
 use super::Status;
 use crate::ai::context_reference::ContextReference;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
@@ -22,6 +23,7 @@ struct Range {
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
     fn AXUIElementCreateApplication(pid: i32) -> Ref;
+    fn AXUIElementGetTypeID() -> usize;
     fn AXUIElementSetMessagingTimeout(element: Ref, timeout: f32) -> i32;
     fn AXUIElementGetPid(element: Ref, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(element: Ref, attribute: Ref, value: *mut Ref) -> i32;
@@ -42,8 +44,20 @@ unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    #[allow(non_upper_case_globals)]
+    static kCGWindowOwnerPID: Ref;
+    #[allow(non_upper_case_globals)]
+    static kCGWindowLayer: Ref;
+    #[allow(non_upper_case_globals)]
+    static kCGWindowNumber: Ref;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> Ref;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    fn CFRetain(value: Ref) -> Ref;
     fn CFRelease(value: Ref);
     fn CFEqual(a: Ref, b: Ref) -> u8;
     fn CFGetTypeID(value: Ref) -> usize;
@@ -51,6 +65,15 @@ unsafe extern "C" {
     fn CFStringCreateWithCString(allocator: Ref, value: *const c_char, encoding: u32) -> Ref;
     fn CFStringGetLength(value: Ref) -> isize;
     fn CFStringGetCharacters(value: Ref, range: Range, buffer: *mut u16);
+    fn CFURLGetTypeID() -> usize;
+    fn CFURLCopyAbsoluteURL(url: Ref) -> Ref;
+    fn CFURLGetString(url: Ref) -> Ref;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
+    fn CFArrayGetCount(array: Ref) -> isize;
+    fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
+    fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> u8;
 }
 
 struct Owned(Ref);
@@ -82,6 +105,11 @@ impl Owned {
     fn is_string(&self, value: &CStr) -> Result<bool, Status> {
         Ok(self.equals(&Self::string(value)?))
     }
+
+    fn retain(&self) -> Result<Self, Status> {
+        // SAFETY: `self.0` is a valid CF/AX object; CFRetain returns an owned reference.
+        Self::new(unsafe { CFRetain(self.0) })
+    }
 }
 
 impl Drop for Owned {
@@ -91,7 +119,7 @@ impl Drop for Owned {
     }
 }
 
-pub(super) struct Target {
+pub(crate) struct Target {
     pid: i32,
     bundle: String,
     window: Owned,
@@ -240,6 +268,10 @@ impl Budget<'_> {
         let value = Owned::new(value);
         status?;
         let value = value?;
+        self.bounded_string(value, range.length)
+    }
+
+    fn bounded_string(&self, value: Owned, max_length: isize) -> Result<String, Status> {
         // Never allocate according to an untrusted provider's unbounded length.
         // SAFETY: CF type is checked before any string operations.
         let length = unsafe {
@@ -248,7 +280,7 @@ impl Budget<'_> {
             }
             CFStringGetLength(value.0)
         };
-        if length < 0 || length > range.length {
+        if length < 0 || length > max_length {
             return Err(Status::Unsupported);
         }
         let mut units = vec![0; length as usize];
@@ -266,6 +298,38 @@ impl Budget<'_> {
         self.check()?;
         decode_bounded(&units)
     }
+}
+
+/// Reuse the checked AX/CF ownership and timeout handling. Only the closed
+/// match leaves this function. Never inspect a terminal's focused text field.
+pub(super) fn terminal_label(
+    pid: i32,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Option<crate::writing::PolishDestination> {
+    let per_call = || Budget {
+        deadline: deadline.min(Instant::now() + std::time::Duration::from_millis(25)),
+        cancelled,
+    };
+    let budget = per_call();
+    budget.security().ok()?;
+    // SAFETY: Create transfers ownership for the pinned application's PID.
+    // Wrap in Owned inside the closure so a post-call timeout still releases it.
+    let app = budget
+        .call(|| Owned::new(unsafe { AXUIElementCreateApplication(pid) }))
+        .ok()?
+        .ok()?;
+    let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
+    // SAFETY: Copy returned a retained CF object. Validate its type before
+    // using it as an AX element with its own messaging timeout.
+    if unsafe { CFGetTypeID(window.0) != AXUIElementGetTypeID() } {
+        return None;
+    }
+    let budget = per_call();
+    budget.security().ok()?;
+    let title = budget.attribute(&window, c"AXTitle").ok()?;
+    let label = budget.bounded_string(title, 128).ok()?;
+    crate::writing::terminal_agents::detect_terminal_agent(Some(&label), None)
 }
 
 fn ax_result(code: i32) -> Result<(), Status> {
@@ -338,7 +402,7 @@ fn snapshot(budget: &Budget<'_>) -> Result<Target, Status> {
     // answers kAXErrorCannotComplete for focus queries under a short messaging
     // timeout (observed with TextEdit), which would make every capture time out.
     // SAFETY: Create returns an owned AX application element for a live pid.
-    let app = Owned::new(budget.call(|| unsafe { AXUIElementCreateApplication(pid) })?)?;
+    let app = budget.call(|| Owned::new(unsafe { AXUIElementCreateApplication(pid) }))??;
     let window = budget.attribute(&app, c"AXFocusedWindow")?;
     let element = budget.attribute(&app, c"AXFocusedUIElement")?;
     if budget.pid(&element)? != pid {
@@ -444,6 +508,250 @@ pub(super) fn validate(target: &Target, deadline: Instant) -> Result<(), Status>
     )
 }
 
+const MAX_AX_URL_UTF16: isize = 8192;
+const MAX_AX_ANCESTOR_DEPTH: usize = 32;
+
+fn frontmost_pid_and_bundle(budget: &Budget<'_>) -> Result<(i32, String), Status> {
+    budget.call(|| {
+        objc2::rc::autoreleasepool(|_| {
+            let workspace = NSWorkspace::sharedWorkspace();
+            // SAFETY: public NSWorkspace/NSRunningApplication selectors.
+            let app: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*workspace, frontmostApplication] };
+            let app = app.ok_or(Status::Denied)?;
+            let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
+            let bundle: Option<Retained<NSString>> = unsafe { msg_send![&*app, bundleIdentifier] };
+            let bundle = bundle.ok_or(Status::Denied)?.to_string();
+            Ok((pid, bundle))
+        })
+    })?
+}
+
+fn read_bounded_cf_string(budget: &Budget<'_>, cf_str: Ref) -> Option<String> {
+    if cf_str.is_null() {
+        return None;
+    }
+    // SAFETY: CF type is checked before string length/character reads.
+    let length = unsafe {
+        if CFGetTypeID(cf_str) != CFStringGetTypeID() {
+            return None;
+        }
+        CFStringGetLength(cf_str)
+    };
+    if length <= 0 || length > MAX_AX_URL_UTF16 {
+        return None;
+    }
+    let mut units = vec![0u16; length as usize];
+    // SAFETY: `units` holds the exact validated number of UTF-16 units.
+    unsafe {
+        CFStringGetCharacters(
+            cf_str,
+            Range {
+                location: 0,
+                length,
+            },
+            units.as_mut_ptr(),
+        );
+    }
+    budget.check().ok()?;
+    decode_bounded(&units).ok()
+}
+
+fn ax_url_string(budget: &Budget<'_>, element: &Owned, attr: &CStr) -> Option<String> {
+    let val = budget.attribute(element, attr).ok()?;
+    // SAFETY: CFGetTypeID reads a valid retained CF object.
+    let type_id = unsafe { CFGetTypeID(val.0) };
+    if type_id == unsafe { CFURLGetTypeID() } {
+        // SAFETY: `val.0` is a CFURLRef; CopyAbsoluteURL returns an owned CFURLRef.
+        let abs = Owned::new(unsafe { CFURLCopyAbsoluteURL(val.0) }).ok()?;
+        // SAFETY: `abs.0` is a live CFURLRef; CFURLGetString returns a borrowed CFStringRef.
+        let cf_str = unsafe { CFURLGetString(abs.0) };
+        read_bounded_cf_string(budget, cf_str)
+    } else if type_id == unsafe { CFStringGetTypeID() } {
+        read_bounded_cf_string(budget, val.0)
+    } else {
+        None
+    }
+}
+
+const ON_SCREEN_ONLY: u32 = 1 << 0;
+const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+const CF_SINT32: isize = 3;
+
+fn dict_i32(dict: Ref, key: Ref) -> Option<i32> {
+    // SAFETY: caller verified `dict` is a CFDictionaryRef.
+    let val = unsafe { CFDictionaryGetValue(dict, key) };
+    if val.is_null() || unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut out = 0i32;
+    let ok = unsafe { CFNumberGetValue(val, CF_SINT32, (&mut out as *mut i32).cast()) };
+    (ok != 0).then_some(out)
+}
+
+/// Returns the frontmost normal-layer window ID (`CGWindowNumber`) owned by `pid`
+/// without any AX IPC or window title reads.
+pub(super) fn frontmost_window_id_for_pid(pid: i32) -> Option<u32> {
+    if pid <= 0 {
+        return None;
+    }
+    // SAFETY: CoreGraphics returns an owned CFArray of window info dictionaries.
+    let list = Owned::new(unsafe {
+        CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0)
+    })
+    .ok()?;
+    let count = unsafe { CFArrayGetCount(list.0) };
+    for index in 0..count {
+        let dict = unsafe { CFArrayGetValueAtIndex(list.0, index) };
+        if dict.is_null() || unsafe { CFGetTypeID(dict) != CFDictionaryGetTypeID() } {
+            continue;
+        }
+        let owner = unsafe { dict_i32(dict, kCGWindowOwnerPID) };
+        let layer = unsafe { dict_i32(dict, kCGWindowLayer) };
+        if owner == Some(pid) && layer == Some(0) {
+            let number = unsafe { dict_i32(dict, kCGWindowNumber) }?;
+            if number > 0 {
+                return Some(number as u32);
+            }
+        }
+    }
+    None
+}
+
+/// Extract the active tab's site category from a verified macOS browser without
+/// ever returning, logging, or retaining the raw URL outside this helper.
+pub(super) fn capture_browser_site_category(
+    pinned_pid: i32,
+    pinned_window_id: u32,
+    pinned_bundle: &str,
+    key_downs_at_press: u64,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Option<crate::writing::AppCategory> {
+    if pinned_pid <= 0
+        || pinned_window_id == 0
+        || !super::browser_site::is_macos_browser_bundle(pinned_bundle)
+        || keytrigger::text_key_downs() != key_downs_at_press
+    {
+        return None;
+    }
+    let budget = Budget {
+        deadline,
+        cancelled,
+    };
+    budget.security().ok()?;
+    let (front_pid, front_bundle) = frontmost_pid_and_bundle(&budget).ok()?;
+    if front_pid != pinned_pid || front_bundle != pinned_bundle {
+        return None;
+    }
+    if frontmost_window_id_for_pid(pinned_pid) != Some(pinned_window_id) {
+        return None;
+    }
+    // SAFETY: Create returns an owned AX application element for a live pid.
+    let app = Owned::new(
+        budget
+            .call(|| unsafe { AXUIElementCreateApplication(pinned_pid) })
+            .ok()?,
+    )
+    .ok()?;
+    let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
+    let element = budget.attribute(&app, c"AXFocusedUIElement").ok()?;
+    let focused_before = element.retain().ok()?;
+    if budget.pid(&element).ok()? != pinned_pid {
+        return None;
+    }
+    if !budget
+        .attribute(&element, c"AXWindow")
+        .ok()?
+        .equals(&window)
+    {
+        return None;
+    }
+    let focused_role = budget.attribute(&element, c"AXRole").ok()?;
+    if focused_role.is_string(c"AXSecureTextField").ok()? {
+        return None;
+    }
+    match budget.attribute(&element, c"AXSubrole") {
+        Ok(subrole) if subrole.is_string(c"AXSecureTextField").ok()? => return None,
+        Err(Status::Unsupported) | Ok(_) => {}
+        Err(_) => return None,
+    }
+
+    let mut outermost_web_area: Option<Owned> = None;
+    let mut current = element;
+    let mut reached_outer_boundary = false;
+    for depth in 0..MAX_AX_ANCESTOR_DEPTH {
+        let is_web_area = if depth == 0 {
+            focused_role.is_string(c"AXWebArea").ok()?
+        } else {
+            budget
+                .attribute(&current, c"AXRole")
+                .ok()?
+                .is_string(c"AXWebArea")
+                .ok()?
+        };
+        if is_web_area {
+            outermost_web_area = Some(current.retain().ok()?);
+        }
+        if current.equals(&window) {
+            reached_outer_boundary = true;
+            break;
+        }
+        match budget.attribute(&current, c"AXParent") {
+            Ok(parent) if !parent.equals(&current) => current = parent,
+            Ok(_) | Err(Status::Unsupported) => {
+                reached_outer_boundary = true;
+                break;
+            }
+            Err(_) => return None,
+        }
+    }
+    // Fail closed if ancestor traversal exhausted its depth cap before reaching
+    // the window/root boundary so an inner iframe can never masquerade as the tab.
+    if !reached_outer_boundary {
+        return None;
+    }
+
+    let url = outermost_web_area
+        .as_ref()
+        .and_then(|web_area| ax_url_string(&budget, web_area, c"AXURL"))
+        .or_else(|| {
+            matches!(pinned_bundle, "at.studio.AsideBrowser" | "com.apple.Safari")
+                .then(|| ax_url_string(&budget, &window, c"AXDocument"))
+                .flatten()
+        })?;
+
+    budget.security().ok()?;
+    if keytrigger::text_key_downs() != key_downs_at_press {
+        return None;
+    }
+    let (now_pid, now_bundle) = frontmost_pid_and_bundle(&budget).ok()?;
+    if now_pid != pinned_pid || now_bundle != pinned_bundle {
+        return None;
+    }
+    if frontmost_window_id_for_pid(pinned_pid) != Some(pinned_window_id) {
+        return None;
+    }
+    if !budget
+        .attribute(&app, c"AXFocusedWindow")
+        .ok()?
+        .equals(&window)
+    {
+        return None;
+    }
+    if !budget
+        .attribute(&app, c"AXFocusedUIElement")
+        .ok()?
+        .equals(&focused_before)
+    {
+        return None;
+    }
+
+    let category = crate::writing::browser_site::site_category(&url);
+    drop(url);
+    category
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,3 +841,7 @@ mod tests {
         assert_send::<Target>();
     }
 }
+
+// Share the bounded AX primitives without exposing raw handles to callers.
+#[path = "../command_mode/selection/macos.rs"]
+pub(crate) mod command;

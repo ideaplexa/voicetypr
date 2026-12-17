@@ -78,7 +78,8 @@ pub fn from_remote_client_error(
         // Per the shared error contract, every remaining remote-client failure
         // (connect, HTTP status, response decode/schema, request build, task
         // join) is a transport failure (design doc line 171).
-        E::ConnectFailed { .. }
+        E::IdentityChanged { .. }
+        | E::ConnectFailed { .. }
         | E::HttpStatus { .. }
         | E::ResponseDecode { .. }
         | E::ResponseSchema { .. }
@@ -87,6 +88,9 @@ pub fn from_remote_client_error(
     };
 
     let message = match err {
+        E::IdentityChanged { .. } => {
+            "The server identity changed. Verify its fingerprint in Edit Server."
+        }
         E::HostLicense { message, .. } => message,
         _ => user_message_for_code(code),
     };
@@ -103,6 +107,14 @@ pub(crate) fn from_stt_error(err: &SttError, source: TranscriptionSource) -> Tra
                 source,
                 crate::recording::origin::REFUSED,
             )
+        }
+        E::AudioTooLarge => {
+            return TranscriptionError::new(
+                TranscriptionErrorCode::AudioInvalid,
+                source,
+                "Recording exceeds this cloud provider's audio size limit. Try a shorter clip or switch engines.",
+            )
+            .with_detail(err.message("Cloud STT"));
         }
         E::Auth => TranscriptionErrorCode::Unauthorized,
         E::ModelUnavailable => TranscriptionErrorCode::ModelUnavailable,
@@ -303,6 +315,11 @@ mod tests {
             ),
             (SttError::Server, TranscriptionErrorCode::EngineFailed, true),
             (
+                SttError::AudioTooLarge,
+                TranscriptionErrorCode::AudioInvalid,
+                false,
+            ),
+            (
                 SttError::BadResponse,
                 TranscriptionErrorCode::ResponseInvalid,
                 false,
@@ -312,6 +329,8 @@ mod tests {
         for (err, code, retryable) in cases {
             assert_error(from_stt_error(&err, SOURCE), code, retryable);
         }
+        let oversized = from_stt_error(&SttError::AudioTooLarge, SOURCE);
+        assert!(oversized.user_message.contains("size limit"));
     }
 
     #[test]

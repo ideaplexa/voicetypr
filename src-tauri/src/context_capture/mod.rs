@@ -1,8 +1,10 @@
 //! Ephemeral, generation-owned nearby text. Nothing in this module enters History.
+mod browser_site;
 pub(crate) mod cli;
+mod destination;
 mod hint;
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 mod session;
 
 pub(crate) use session::{

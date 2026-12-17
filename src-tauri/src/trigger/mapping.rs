@@ -41,6 +41,17 @@ pub(crate) fn island_escape_trigger() -> Trigger {
 }
 
 pub fn to_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
+    if binding.action == ShortcutAction::CommandMode {
+        if binding.trigger_kind != TriggerKind::Combo
+            || binding.trigger != ShortcutTrigger::Pressed
+            || binding.modifier.is_some()
+        {
+            return None;
+        }
+        return parse_combo(&binding.shortcut)
+            .ok()
+            .filter(|t| matches!(t, Trigger::ComboExact { .. }));
+    }
     match binding.trigger_kind {
         TriggerKind::Combo => parse_combo(&binding.shortcut).ok(),
         TriggerKind::ModifierHold => {

@@ -78,6 +78,14 @@ pub(super) fn finishing_press(outcome: Outcome, pill_off: impl FnOnce() -> bool)
 /// With the pill off, a shortcut that did nothing says why in a notification.
 pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str, &'static str) {
     match failed {
+        ActionFailed::SwapBack(reason) => {
+            let body = if reason.offers_copy() {
+                "Copy without Polish is available in the Voicetypr menu."
+            } else {
+                "Check your last dictation in the editor."
+            };
+            (reason.message(), body)
+        }
         ActionFailed::NothingInHistory => (
             "No transcription yet",
             "Dictate something first, then the shortcut can copy or paste it.",
@@ -430,6 +438,14 @@ pub(super) fn pill_events(scope: Scope, outcome: &Outcome) -> Vec<(&'static str,
         )];
     }
     if let Some(kind) = notice_kind(outcome) {
+        if matches!(outcome, Outcome::ActionFailed(ActionFailed::SwapBack(_)))
+            && scope.generation().is_some()
+        {
+            return vec![(
+                "island-notice",
+                json!({"kind":kind,"generation":generation}),
+            )];
+        }
         return vec![("island-notice", json!({ "kind": kind }))];
     }
     if let Some((_, payload)) = paste_outcome_for(scope.generation(), outcome) {
@@ -555,6 +571,7 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             Delivered::CopyFailed { in_history: false }
             | Delivered::PasteFailed { in_history: false },
         ) => NoticeKind::TextLost,
+        Outcome::Changed(Changed::SwappedToUnpolished) => NoticeKind::SwappedToUnpolished,
         Outcome::Changed(Changed::PolishOn) => NoticeKind::PolishOn,
         Outcome::Changed(Changed::PolishOff) => NoticeKind::PolishOff,
         Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,
@@ -566,6 +583,21 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             ActionFailed::PasteLast => NoticeKind::PasteLastFailed,
             ActionFailed::PasteLastCopied => NoticeKind::PasteLastCopied,
             ActionFailed::Cancel => NoticeKind::CancelFailed,
+            ActionFailed::SwapBack(reason) => {
+                use crate::insertion::swap_back::SwapSkipped::*;
+                match reason {
+                    NothingToUndo => NoticeKind::SwapNothingToUndo,
+                    Expired => NoticeKind::SwapExpired,
+                    TypedSince => NoticeKind::SwapTypedSince,
+                    FocusChanged => NoticeKind::SwapFocusChanged,
+                    Terminal => NoticeKind::SwapTerminal,
+                    CantVerify => NoticeKind::SwapCantVerify,
+                    SecureInput => NoticeKind::SwapSecureInput,
+                    NotWatching => NoticeKind::SwapNotWatching,
+                    Busy => NoticeKind::SwapBusy,
+                    UncertainWrite => NoticeKind::SwapUncertainWrite,
+                }
+            }
             ActionFailed::PolishToggle => NoticeKind::PolishToggleFailed,
             ActionFailed::OpenDashboard => NoticeKind::OpenDashboardFailed,
         },
@@ -595,16 +627,22 @@ fn island_state(outcome: &Outcome) -> Option<Value> {
 }
 
 fn paste_outcome_for(take: Option<u64>, outcome: &Outcome) -> Option<(&'static str, Value)> {
-    let Outcome::Delivered(Delivered::Text {
-        paste,
-        words,
-        polished,
-    }) = *outcome
-    else {
-        return None;
-    };
-    let payload = crate::commands::text::paste_outcome_wire(&paste, words, polished, take);
-    Some((payload.0, payload.1))
+    match *outcome {
+        Outcome::Delivered(Delivered::Text {
+            paste,
+            words,
+            polished,
+        }) => {
+            let payload =
+                crate::commands::text::paste_outcome_wire(&paste, words, polished, take, false);
+            Some((payload.0, payload.1))
+        }
+        Outcome::Delivered(Delivered::AudioClip { paste }) => {
+            let payload = crate::commands::text::paste_outcome_wire(&paste, 0, false, take, true);
+            Some((payload.0, payload.1))
+        }
+        _ => None,
+    }
 }
 
 fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {

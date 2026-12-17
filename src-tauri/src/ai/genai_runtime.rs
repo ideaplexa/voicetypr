@@ -82,10 +82,15 @@ impl GenaiRuntime {
             .await
             .map_err(|error| map_genai_error(&error))?;
 
-        // A max-tokens stop means the response is partial; pasting it would
-        // silently inject a truncated rewrite at the cursor.
-        if matches!(response.stop_reason, Some(StopReason::MaxTokens(_))) {
-            return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+        // Reject truncated, filtered, tool-call, or refusal stops so partial or
+        // refused responses are never pasted into the user's document.
+        if let Some(reason) = &response.stop_reason {
+            if !matches!(
+                reason,
+                StopReason::Completed(_) | StopReason::StopSequence(_)
+            ) {
+                return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+            }
         }
         response
             .into_first_text()
@@ -150,11 +155,13 @@ fn chat_options(request: &AiPolishRequest, standard_after_fast_refusal: bool) ->
         &request.model_id,
         request.reasoning_level.as_deref(),
     );
-    let max_tokens = output_token_cap_for_input(
-        request.input_text.len(),
-        thinking_token_allowance(effort.as_deref()),
-        model.and_then(|model| model.output),
-    );
+    let max_tokens = request.max_output_tokens.unwrap_or_else(|| {
+        output_token_cap_for_input(
+            request.input_text.len(),
+            thinking_token_allowance(effort.as_deref()),
+            model.and_then(|model| model.output),
+        )
+    });
 
     let mut options = ChatOptions::default().with_max_tokens(max_tokens);
     let reasoning_model = model.is_some_and(|model| model.reasoning);

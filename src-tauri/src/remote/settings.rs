@@ -16,13 +16,43 @@ pub enum ConnectionStatus {
     Online,
     Offline,
     AuthFailed,
+    IdentityChanged,
     /// This server is actually this machine (can't use self)
     SelfConnection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum TlsTrustMethod {
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TlsPin {
+    pub v: u8,
+    pub fingerprint: String,
+    pub trusted_at: u64,
+    pub trusted_how: TlsTrustMethod,
+}
+
+impl TlsPin {
+    pub fn manual(fingerprint: String) -> Result<Self, String> {
+        crate::tls::sharing::pinned(&fingerprint).map_err(|_| "Invalid fingerprint")?;
+        Ok(Self {
+            v: 1,
+            fingerprint: fingerprint.to_ascii_lowercase(),
+            trusted_at: current_timestamp(),
+            trusted_how: TlsTrustMethod::Manual,
+        })
+    }
 }
 
 /// A saved connection with metadata
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct SavedConnection {
+    #[serde(default)]
+    pub tls: Option<TlsPin>,
+    #[serde(default)]
+    pub plaintext_allowed: bool,
     /// Unique identifier for this connection
     pub id: String,
     /// Hostname or IP address
@@ -112,6 +142,8 @@ impl RemoteSettings {
         let created_at = current_timestamp();
 
         let saved = SavedConnection {
+            tls: None,
+            plaintext_allowed: false,
             id,
             host,
             port,
@@ -210,8 +242,10 @@ impl Serialize for SavedConnection {
     {
         let mut state = serializer.serialize_struct(
             "SavedConnection",
-            if self.capabilities.is_some() { 10 } else { 9 },
+            if self.capabilities.is_some() { 12 } else { 11 },
         )?;
+        state.serialize_field("tls", &self.tls)?;
+        state.serialize_field("plaintext_allowed", &self.plaintext_allowed)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("host", &self.host)?;
         state.serialize_field("port", &self.port)?;
@@ -270,6 +304,8 @@ mod tests {
             ..Default::default()
         };
         let saved = SavedConnection {
+            tls: None,
+            plaintext_allowed: false,
             id: "server-1".to_string(),
             host: "192.168.1.10".to_string(),
             port: 47842,

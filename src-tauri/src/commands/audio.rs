@@ -92,409 +92,13 @@ use cloud_ws::take_cloud_ws_final;
 #[cfg(test)]
 use cloud_ws::{soniox_stream_sink_eligible, CLOUD_WS_FINAL};
 
-struct ParakeetPreviewStreamSink {
-    app: AppHandle,
-    handle: Arc<ParakeetStreamHandle>,
-    session_id: u64,
-    revision: Arc<AtomicU64>,
-    gate: Arc<Mutex<StreamSessionGate>>,
-    failed: bool,
-}
-
-impl ParakeetPreviewStreamSink {
-    fn next_revision(&self) -> u64 {
-        self.revision.fetch_add(1, AtomicOrdering::SeqCst) + 1
-    }
-
-    fn emit(&self, event: TranscriptionStreamEvent) {
-        emit_stream_event(&self.app, &self.gate, event);
-    }
-}
-
-impl StreamTapSink for ParakeetPreviewStreamSink {
-    fn send_frame(&mut self, samples: &[i16]) {
-        if let Err(error) = self.handle.send_chunk(samples) {
-            log::warn!("Failed to enqueue Parakeet stream audio chunk: {}", error);
-            if !std::mem::replace(&mut self.failed, true) {
-                crate::commands::dictation_telemetry::preview_stream_failed(self.session_id);
-            }
-        }
-    }
-
-    // Preview only: the batch decode is authoritative and the island ignores
-    // stream events once recording has ended, so the stop does not wait for the
-    // preview final. The final still completes (a cancel would kill the sidecar),
-    // overlapping normalize; the batch decode queues behind it for the sidecar.
-    fn finalize(&mut self, dropped_frames: u64) -> Option<StreamTapFinal> {
-        let handle = self.handle.clone();
-        Some(StreamTapFinal::Parakeet(tauri::async_runtime::spawn(
-            async move { handle.finalize_report(dropped_frames).await },
-        )))
-    }
-
-    fn cancel(&mut self) {
-        self.handle.cancel();
-        self.emit(TranscriptionStreamEvent::Cancelled {
-            session_id: self.session_id,
-            revision: self.next_revision(),
-        });
-    }
-}
-
-fn emit_stream_event(
-    app: &AppHandle,
-    gate: &Arc<Mutex<StreamSessionGate>>,
-    event: TranscriptionStreamEvent,
-) {
-    let admitted = gate
-        .lock()
-        .map(|mut gate| gate.admit(&event))
-        .unwrap_or(crate::transcription::stream::Admit::StaleSession);
-    if !matches!(admitted, crate::transcription::stream::Admit::Accept) {
-        log::debug!("Dropping stale Parakeet stream event: {:?}", admitted);
-        return;
-    }
-    if crate::recording::headless::preview_event(&event) {
-        return;
-    }
-    if let Err(error) = emit_to_window(app, "pill", TRANSCRIPTION_STREAM_EVENT, event) {
-        log::warn!("Failed to emit Parakeet stream event: {}", error);
-    }
-}
-
-/// Pure eligibility gate for [`build_parakeet_stream_sink_factory`], extracted so
-/// the regular-mode-with-dev-flags regression — the missing `!live_preview_mode`
-/// guard that let SlidingWindow produce a garbled preview — is unit-testable
-/// without an `AppHandle<Wry>`. Mirrors the inline guards on the Whisper/Soniox/
-/// Deepgram factories (all include `live_preview_mode`).
-fn parakeet_preview_sink_eligible(
-    streaming_tap_enabled: bool,
-    streaming_engine_enabled: bool,
-    live_preview_mode: bool,
-    config: &RecordingConfig,
-) -> bool {
-    streaming_tap_enabled
-        && streaming_engine_enabled
-        && live_preview_mode
-        && cfg!(target_os = "macos")
-        && config.current_engine == "parakeet"
-        && !config.current_model.is_empty()
-}
-
-/// The live-preview engine for a sidecar model; `None` for a model that has
-/// no streaming decode (Cohere Transcribe 2), which then dictates without one.
-/// TDT uses decode-ahead because FluidAudio's EOU path is still unreliable.
-/// Native streaming models use their own stateful managers and built-in
-/// punctuation/capitalization.
-fn parakeet_stream_engine_for_model(model_name: &str) -> Option<ParakeetStreamEngine> {
-    if !crate::parakeet::models::model_streams(model_name) {
-        return None;
-    }
-    Some(match model_name {
-        "parakeet-unified-640ms" => ParakeetStreamEngine::UnifiedEnglish,
-        "nemotron-multilingual-1120ms" => ParakeetStreamEngine::NemotronMultilingual,
-        _ => ParakeetStreamEngine::DecodeAhead,
-    })
-}
-
-fn build_parakeet_stream_sink_factory(
-    app: &AppHandle,
-    config: &RecordingConfig,
-    streaming_tap_enabled: bool,
-    streaming_engine_enabled: bool,
-    live_preview_mode: bool,
-    recording_generation: u64,
-) -> Option<StreamTapSinkFactory> {
-    if !parakeet_preview_sink_eligible(
-        streaming_tap_enabled,
-        streaming_engine_enabled,
-        live_preview_mode,
-        config,
-    ) {
-        return None;
-    }
-    let stream_engine = parakeet_stream_engine_for_model(&config.current_model)?;
-
-    let app = app.clone();
-    let model_name = config.current_model.clone();
-    let language = (!config.speech_language.is_empty()).then(|| {
-        super::speech_language::language_for_source(
-            &app,
-            &config.current_engine,
-            &config.current_model,
-            &config.speech_language,
-        )
-    });
-    Some(Arc::new(move |sample_rate, channels| {
-        let app_for_stream = app.clone();
-        let model_name_for_stream = model_name.clone();
-        let language_for_stream = language.clone();
-        let gate = Arc::new(Mutex::new(StreamSessionGate::new(recording_generation)));
-        let revision = Arc::new(AtomicU64::new(0));
-        let committed = Arc::new(Mutex::new(String::new()));
-        let first_partial_logged = Arc::new(AtomicBool::new(false));
-        let first_confirmed_logged = Arc::new(AtomicBool::new(false));
-        let started = Instant::now();
-
-        let callback_app = app_for_stream.clone();
-        let callback_gate = gate.clone();
-        let callback_revision = revision.clone();
-        let callback_committed = committed.clone();
-        let callback_first_partial_logged = first_partial_logged.clone();
-        let callback_first_confirmed_logged = first_confirmed_logged.clone();
-
-        let opened = tauri::async_runtime::block_on(async move {
-            let parakeet_manager = app_for_stream.state::<ParakeetManager>();
-            parakeet_manager
-                .load_model(&app_for_stream, &model_name_for_stream)
-                .await
-                .map_err(|error| error.to_string())?;
-            parakeet_manager
-                .open_stream_for_take(
-                    crate::parakeet::manager::ParakeetStreamRequest {
-                        app: app_for_stream.clone(),
-                        model_name: &model_name_for_stream,
-                        language: if stream_engine.accepts_language_hint() {
-                            language_for_stream
-                        } else {
-                            None
-                        },
-                        sample_rate,
-                        channels,
-                        engine: stream_engine,
-                        chunk_ms: matches!(stream_engine, ParakeetStreamEngine::Eou).then_some(320),
-                        config: matches!(stream_engine, ParakeetStreamEngine::SlidingWindow)
-                            .then_some(ParakeetStreamConfig::streaming()),
-                    },
-                    Some(recording_generation),
-                    move |partial| {
-                        if !callback_first_partial_logged.swap(true, AtomicOrdering::SeqCst) {
-                            log_performance(
-                                "PARAKEET_STREAM_FIRST_PARTIAL",
-                                started.elapsed().as_millis() as u64,
-                                Some("source=preview"),
-                            );
-                        }
-
-                        let mut committed_guard = match callback_committed.lock() {
-                            Ok(guard) => guard,
-                            Err(_) => {
-                                log::warn!("Parakeet stream committed guard poisoned");
-                                return;
-                            }
-                        };
-
-                        let (committed_text, tentative_text) = if partial.is_confirmed {
-                            if !callback_first_confirmed_logged.swap(true, AtomicOrdering::SeqCst) {
-                                log_performance(
-                                    "PARAKEET_STREAM_FIRST_CONFIRMED",
-                                    started.elapsed().as_millis() as u64,
-                                    Some("source=preview"),
-                                );
-                            }
-                            if !StreamSessionGate::assert_committed_monotonic(
-                                &committed_guard,
-                                &partial.text,
-                            ) {
-                                log::warn!("Rejected non-monotonic Parakeet committed stream text");
-                                return;
-                            }
-                            *committed_guard = partial.text.clone();
-                            (committed_guard.clone(), String::new())
-                        } else {
-                            (committed_guard.clone(), partial.text)
-                        };
-                        drop(committed_guard);
-
-                        let event = TranscriptionStreamEvent::Partial {
-                            session_id: recording_generation,
-                            revision: callback_revision.fetch_add(1, AtomicOrdering::SeqCst) + 1,
-                            committed: committed_text,
-                            tentative: tentative_text,
-                        };
-                        if !recording_generation_is_stale(recording_generation) {
-                            emit_stream_event(&callback_app, &callback_gate, event);
-                        }
-                    },
-                )
-                .await
-        });
-
-        match opened {
-            Ok(handle) if recording_generation_is_stale(recording_generation) => {
-                tauri::async_runtime::spawn(async move {
-                    let _ = handle.finalize().await;
-                });
-                None
-            }
-            Ok(handle) => {
-                emit_stream_event(
-                    &app,
-                    &gate,
-                    TranscriptionStreamEvent::Started {
-                        session_id: recording_generation,
-                        engine: "parakeet".to_string(),
-                        revision: 0,
-                    },
-                );
-                Some(Box::new(ParakeetPreviewStreamSink {
-                    app: app.clone(),
-                    handle: Arc::new(handle),
-                    session_id: recording_generation,
-                    revision,
-                    gate,
-                    failed: false,
-                }) as Box<dyn StreamTapSink>)
-            }
-            Err(error) => {
-                crate::commands::dictation_telemetry::preview_stream_failed(recording_generation);
-                log::warn!("Failed to open Parakeet preview stream: {}", error);
-                None
-            }
-        }
-    }))
-}
-
-/// Live-preview sink for local Whisper via decode-ahead (plan 032). Mirrors
-/// `ParakeetPreviewStreamSink`, but the streaming `Partial` events are emitted from the
-/// decode thread's callback (Whisper isn't final-only); this sink handles Final/Cancel.
-struct WhisperPreviewStreamSink {
-    app: AppHandle,
-    handle: crate::whisper::decode_stream::WhisperDecodeStreamHandle,
-    session_id: u64,
-    revision: Arc<AtomicU64>,
-    gate: Arc<Mutex<StreamSessionGate>>,
-}
-
-impl WhisperPreviewStreamSink {
-    fn next_revision(&self) -> u64 {
-        self.revision.fetch_add(1, AtomicOrdering::SeqCst) + 1
-    }
-
-    fn emit(&self, event: TranscriptionStreamEvent) {
-        emit_stream_event(&self.app, &self.gate, event);
-    }
-}
-
-impl StreamTapSink for WhisperPreviewStreamSink {
-    fn send_frame(&mut self, samples: &[i16]) {
-        self.handle.send_chunk(samples);
-    }
-
-    // Preview only, as for Parakeet: the stop never waits for a preview decode in
-    // flight. Cancelling aborts it at its next graph boundary, which frees the GPU
-    // for the batch decode sooner.
-    fn finalize(&mut self, _dropped_frames: u64) -> Option<StreamTapFinal> {
-        self.handle.cancel();
-        None
-    }
-
-    fn cancel(&mut self) {
-        self.handle.cancel();
-        self.emit(TranscriptionStreamEvent::Cancelled {
-            session_id: self.session_id,
-            revision: self.next_revision(),
-        });
-    }
-}
-
-/// Build a Whisper decode-ahead preview sink factory (mirror of the Parakeet one).
-/// Returns None unless the engine is Whisper in live-preview mode with a loaded model.
-fn build_whisper_stream_sink_factory(
-    app: &AppHandle,
-    config: &RecordingConfig,
-    streaming_tap_enabled: bool,
-    streaming_engine_enabled: bool,
-    live_preview_mode: bool,
-    recording_generation: u64,
-) -> Option<StreamTapSinkFactory> {
-    if !streaming_tap_enabled
-        || !streaming_engine_enabled
-        || !live_preview_mode
-        || config.current_engine != "whisper"
-        || config.current_model.is_empty()
-    {
-        return None;
-    }
-
-    let app = app.clone();
-    let model_name = config.current_model.clone();
-    let language = {
-        let trimmed = config.speech_language.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    };
-
-    Some(Arc::new(move |sample_rate, channels| {
-        let app_for_stream = app.clone();
-        let model_name = model_name.clone();
-        let language = language.clone();
-        let gate = Arc::new(Mutex::new(StreamSessionGate::new(recording_generation)));
-        let revision = Arc::new(AtomicU64::new(0));
-
-        // Resolve the already-loaded model from the shared cache (Arc clone — no second
-        // model load). If it isn't loaded, get_or_create loads it here; preview is best
-        // effort, so any failure just yields no sink (falls back to non-preview).
-        let transcriber = tauri::async_runtime::block_on(async {
-            let model_path = app_for_stream
-                .state::<AsyncRwLock<WhisperManager>>()
-                .read()
-                .await
-                .get_model_path(&model_name)?;
-            let speed_mode = crate::commands::settings::read_whisper_speed_mode(&app_for_stream);
-            let cache_state =
-                app_for_stream.state::<AsyncMutex<crate::whisper::cache::TranscriberCache>>();
-            let mut cache = cache_state.lock().await;
-            // Peek only — NEVER load the model on the recorder thread. A miss means the
-            // model isn't warm yet, so we skip preview this recording (best effort).
-            cache.get_loaded(&model_path, speed_mode)
-        })?;
-
-        let callback_app = app_for_stream.clone();
-        let callback_gate = gate.clone();
-        let callback_revision = revision.clone();
-        let on_partial = move |partial: crate::whisper::decode_ahead::DecodeAheadPartial| {
-            let event = TranscriptionStreamEvent::Partial {
-                session_id: recording_generation,
-                revision: callback_revision.fetch_add(1, AtomicOrdering::SeqCst) + 1,
-                committed: partial.committed,
-                tentative: partial.tentative,
-            };
-            emit_stream_event(&callback_app, &callback_gate, event);
-        };
-
-        let handle = crate::whisper::decode_stream::open(
-            crate::whisper::decode_stream::WhisperStreamConfig {
-                transcriber,
-                input_sample_rate: sample_rate,
-                channels,
-                language,
-            },
-            on_partial,
-        );
-
-        emit_stream_event(
-            &app,
-            &gate,
-            TranscriptionStreamEvent::Started {
-                session_id: recording_generation,
-                engine: "whisper".to_string(),
-                revision: 0,
-            },
-        );
-
-        Some(Box::new(WhisperPreviewStreamSink {
-            app: app.clone(),
-            handle,
-            session_id: recording_generation,
-            revision,
-            gate,
-        }) as Box<dyn StreamTapSink>)
-    }))
-}
+#[path = "audio_preview.rs"]
+mod preview;
+use preview::{
+    build_parakeet_stream_sink_factory, build_whisper_stream_sink_factory, emit_stream_event,
+};
+#[cfg(test)]
+use preview::{parakeet_preview_sink_eligible, parakeet_stream_engine_for_model};
 
 /// Open a new recording generation. Called at the top of `start_recording`
 /// before `Starting` is published, so every stop/cancel and spawned
@@ -502,6 +106,7 @@ fn build_whisper_stream_sink_factory(
 pub(crate) fn begin_take() -> TakeId {
     let generation =
         crate::commands::pill_feedback::advance_recording_generation(&RECORDING_GENERATION);
+    crate::insertion::swap_back::invalidate();
     crate::observability::begin(generation);
     crate::recording::queue::begin(generation);
     super::ai_lifecycle::begin_recording(generation);
@@ -977,7 +582,7 @@ fn should_hide_pill_when_idle(mode: &str) -> bool {
 }
 
 /// Focus settles after the pill hides; a take that hid nothing waits for nothing.
-fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
+pub(crate) fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
     hidden.then_some(Duration::from_millis(20))
 }
 
@@ -1351,9 +956,9 @@ fn transcription_failure_class(failure: &TranscriptionFailure) -> String {
             }
         }
         TranscriptionFailure::Remote(err) => match err {
-            RemoteClientError::AuthFailed { .. } | RemoteClientError::HostLicense { .. } => {
-                "remote_auth"
-            }
+            RemoteClientError::IdentityChanged { .. }
+            | RemoteClientError::AuthFailed { .. }
+            | RemoteClientError::HostLicense { .. } => "remote_auth",
             RemoteClientError::Timeout { .. } => "remote_timeout",
             RemoteClientError::ConnectFailed { .. } => "remote_connect",
             RemoteClientError::HttpStatus { .. } => "remote_http",
@@ -1422,6 +1027,7 @@ impl TranscriptionFailure {
 
 fn remote_client_error_kind(error: &RemoteClientError) -> &'static str {
     match error {
+        RemoteClientError::IdentityChanged { .. } => "remote_identity_changed",
         RemoteClientError::AuthFailed { .. } => "remote_auth_failed",
         RemoteClientError::HostLicense { .. } => "remote_host_license",
         RemoteClientError::Timeout { .. } => "remote_timeout",
@@ -1452,7 +1058,7 @@ pub(crate) fn build_failed_transcription_row(
     })
 }
 
-fn build_transcription_job(
+pub(crate) fn build_transcription_job(
     source: TranscriptionSource,
     engine: impl Into<String>,
     model: impl Into<String>,
@@ -1697,7 +1303,7 @@ pub fn compile_remote_request_context(
     app: &tauri::AppHandle,
     transcript_language: Option<&str>,
 ) -> Option<String> {
-    let settings = crate::writing::load_writing_settings(app).ok()?;
+    let settings = crate::writing::vocabulary_scope::load(app, None).ok()?;
     crate::writing::compile_context_for_target(
         &settings,
         transcript_language,
@@ -1722,6 +1328,7 @@ pub(crate) fn compile_whisper_initial_prompt(
 mod lan;
 #[path = "audio_stop.rs"]
 mod stop;
+pub(crate) use stop::{build_desktop_transcription_request, prepare_local_audio};
 
 fn classify_polish_outcome(
     polish_enabled: bool,
@@ -2610,6 +2217,21 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             message,
         ));
     }
+    let command = if source == crate::recording::start_source::StartSource::CommandHotkey {
+        match request
+            .validate(crate::command_mode::prepare(&app, start_permit))
+            .await
+        {
+            Some(Ok(command)) => Some(command),
+            Some(Err(reason)) => {
+                crate::command_mode::note(&app, reason);
+                return Ok(false);
+            }
+            None => return Ok(false),
+        }
+    } else {
+        None
+    };
     let validation_start = Instant::now();
     log::debug!(
         "⏱️ [REC TIMING] starting validation (+{}ms)",
@@ -2686,7 +2308,9 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         }
     }
 
-    let Some((recording_generation, capture_interrupt)) = request.publish(&app)? else {
+    let Some((recording_generation, capture_interrupt)) =
+        request.publish_with_command(&app, command)?
+    else {
         return Ok(false);
     };
 
@@ -2759,7 +2383,7 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         config.show_pill_widget && config.pill_indicator_mode != "never" && !headless;
     let early_pill = should_show_pill.then(|| EarlyPillShow::spawn(&app, recording_generation));
     if let Some(native_app) = R::native(&app) {
-        if !headless {
+        if !headless && !crate::recording::queue::is_command(recording_generation) {
             crate::context_capture::begin(native_app, recording_generation);
         }
         start_prefetch::spawn(
@@ -3172,7 +2796,7 @@ pub(crate) async fn stop_take(
     task_generation: u64,
     send: bool,
 ) -> Result<String, String> {
-    stop_take_with_action(
+    Box::pin(stop_take_with_action(
         app,
         state,
         post_roll,
@@ -3185,7 +2809,7 @@ pub(crate) async fn stop_take(
         } else {
             StopAction::Normal
         },
-    )
+    ))
     .await
 }
 
@@ -3282,6 +2906,10 @@ async fn stop_take_with_action(
     let mut stop_os_error = None;
     // Stop recording (lock only within this scope to stay Send)
     log::info!("🛑 Stopping recording...");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if action != StopAction::Silence && !post_roll.is_zero() {
+        crate::whisper::eager_final::release_mark(task_generation);
+    }
     {
         let mut recorder = state
             .inner()
@@ -3389,6 +3017,7 @@ async fn stop_take_with_action(
         return Ok(String::new());
     }
 
+    let command_take = crate::recording::queue::is_command(task_generation);
     let stopped = crate::recording::kept::judge_stopped_capture(
         capture_files
             .as_ref()
@@ -3403,6 +3032,16 @@ async fn stop_take_with_action(
             task_generation,
         ),
     );
+    if command_take
+        && (stop_integrity_failure || stopped.ends_before_delivery() || stopped.keep.is_some())
+    {
+        discard_cloud_final(task_generation);
+        app_state.current_recording_path.take(task_generation);
+        crate::command_mode::note(&app, crate::command_mode::Reason::Failed);
+        start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
+        finalizer.settled();
+        return Ok(String::new());
+    }
     if disk_full {
         let free = app
             .path()
@@ -3572,6 +3211,38 @@ async fn stop_take_with_action(
             }),
         );
     }
+
+    // A direct-voice app rule branches before every speech concern: no silence
+    // gate, no engine selection, no recognizer, no Polish and no cloud upload.
+    if crate::recording::audio_clip::uses_audio_clip(task_generation) {
+        finalizer.holds(audio_path.clone(), capture_files.clone());
+        if !claim_transcription(&app, task_generation, &audio_path) {
+            log::info!("Stop no longer owns its take; skipping audio clip delivery");
+            let _ = std::fs::remove_file(&audio_path);
+            finalizer.settled();
+            return Ok(String::new());
+        }
+        let app_for_task = app.clone();
+        let task_handle = tokio::spawn(crate::recording::audio_clip::finish_stop(
+            app_for_task,
+            task_generation,
+            audio_path,
+            ticket,
+            capture_files,
+            context_finish,
+            dictation_telemetry,
+        ));
+        if let Err(retired) = crate::recording::queue::track_task(task_generation, task_handle) {
+            if crate::recording::take::abandoned(task_generation)
+                || app.state::<AppState>().is_take_cancelled(task_generation)
+            {
+                retired.abort();
+            }
+        }
+        finalizer.settled();
+        return Ok(String::new());
+    }
+
     let evidence_class = classify_speech_evidence(capture_metrics, None);
     if evidence_class.would_skip_engine()
         && !(mic_dropped
@@ -3708,6 +3379,8 @@ async fn stop_take_with_action(
                 host: remote_conn.host,
                 port: remote_conn.port,
                 password: remote_conn.password,
+                fingerprint: remote_conn.tls.map(|p| p.fingerprint),
+                plaintext_allowed: remote_conn.plaintext_allowed,
             }
         } else {
             dictation_telemetry
@@ -4008,6 +3681,19 @@ async fn stop_take_with_action(
         } else {
             SpeechEvidenceOutcome::EngineFailure
         });
+        let Some(voice_utterance) = crate::command_mode::dictation_only(command_take, || {
+            match &transcription_result {
+                Ok(transcription) => super::voice_commands::classify(&app_for_task, transcription),
+                Err(_) => crate::writing::Utterance::Dictation,
+            }
+        }) else {
+            finalize_in_flight_audio(task_generation, &audio_path_clone);
+            let instruction = transcription_result.as_ref().ok().map(|r| r.raw_text.as_str());
+            dictation_telemetry.command_result = Some(
+                crate::command_mode::finish(&app_for_task, task_generation, instruction).await
+            );
+            return;
+        };
         // A take with no text to land still tells the user in start order.
         let has_words = matches!(&transcription_result, Ok(result) if !is_non_speech_transcript(&result.raw_text));
         if !has_words
@@ -4028,10 +3714,6 @@ async fn stop_take_with_action(
             app_state.is_take_cancelled(task_generation) || crate::recording::take::abandoned(task_generation);
         // A voice command is decided here, before any audio is saved, so a
         // command's recording is never written.
-        let voice_utterance = match &transcription_result {
-            Ok(transcription) => super::voice_commands::classify(&app_for_task, transcription),
-            Err(_) => crate::writing::Utterance::Dictation,
-        };
         let is_voice_command = matches!(voice_utterance, crate::writing::Utterance::Command(_));
         let mut recording_file =
             if should_save_recording_audio(pre_discard || is_voice_command, transcription_result.as_ref().err()) {
@@ -4242,7 +3924,9 @@ async fn stop_take_with_action(
                     let mut saved_copy = saved_copy;
                     let formatting_started = Instant::now();
 
+                    let mut usage_hits = Vec::new();
                     // 1. Process the transcription and enhancement
+                    let mut pre_polish_text = None;
                     let (final_text, mut writing_metadata, should_deliver, writing_succeeded) =
                         match super::ai_lifecycle::recording_polish(
                             task_generation,
@@ -4332,6 +4016,8 @@ async fn stop_take_with_action(
                                     &transcription_for_process,
                                     &writing_result,
                                 );
+                                pre_polish_text = writing_result.pre_polish_text;
+                                usage_hits = writing_result.usage_hits;
                                 debug_assert_eq!(plan.save_history_entries, 1);
                                 (
                                     plan.final_text,
@@ -4510,7 +4196,7 @@ async fn stop_take_with_action(
                     let polished = writing_metadata.as_ref().is_some_and(|m| m.get("original_text").is_some());
                     saved_copy.history = (cfg!(target_os = "windows") && auto_paste).then(Default::default);
                     dictation_telemetry.delivery_started();
-                    let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, held, auto_paste, saved_copy.history.clone(), &mut dictation_telemetry).await;
+                    let delivery = crate::recording::delivery::deliver_dictation(&app_for_process, task_generation, &final_text, polished, pre_polish_text.as_deref(), held, auto_paste, saved_copy.history.clone(), &mut dictation_telemetry).await;
                     use crate::product_analytics::DictationPaste;
                     use crate::recording::delivery::Delivery;
                     dictation_telemetry.facts.delivery_outcome = delivery.analytics_outcome();
@@ -4566,6 +4252,10 @@ async fn stop_take_with_action(
                         return;
                     }
 
+                    if delivered && writing_succeeded && !usage_hits.is_empty() {
+                        let handle = app_for_process.clone();
+                        tauri::async_runtime::spawn_blocking(move || crate::writing::vocabulary_usage::record(&handle, usage_hits));
+                    }
                     super::ai_lifecycle::delivered_if_successful(&app_for_process, task_generation, delivery_journey.succeeded);
                     // 5. Save to history inside the take, before Idle, so the next
                     // take cannot make a delivered dictation's save stale.

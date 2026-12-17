@@ -171,7 +171,7 @@ where
 }
 
 #[path = "settings_store.rs"]
-mod settings_store;
+pub(crate) mod settings_store;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) use settings_store::load_own_nano_metal;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -180,7 +180,7 @@ pub(crate) use settings_store::{load_own_parakeet_v3, load_parakeet_vocabulary_b
 mod settings_quick;
 pub(crate) use settings_quick::{save_quick_setting, QuickSetting};
 #[path = "settings_patch.rs"]
-mod settings_patch;
+pub(crate) mod settings_patch;
 
 #[cfg(test)]
 pub(crate) async fn persist_generic_settings<R: tauri::Runtime>(
@@ -245,10 +245,11 @@ pub struct Settings {
     pub theme: String,
     #[serde(default)]
     pub polish_keep_words: bool,
+    #[serde(default)]
+    pub learned_tone_enabled: bool,
     #[serde(default = "default_true")]
     pub polish_context_enabled: bool,
-    /// Built-in Polish through Voicetypr's server; `None` until the user or
-    /// the first run decides, which counts as off.
+    /// Legacy IPC and storage only. Hosted Polish is unavailable.
     #[serde(default)]
     pub builtin_polish_enabled: Option<bool>,
     #[serde(default)]
@@ -309,6 +310,9 @@ pub struct Settings {
     /// program running as the user could otherwise open the microphone.
     #[serde(default)]
     pub allow_cli_dictation: bool,
+    /// Lets local agents retranscribe a saved recording. Desktop opt-in only.
+    #[serde(default)]
+    pub allow_agent_audio_access: bool,
     // Automatically paste transcription text into the active window
     pub auto_paste_transcription: bool,
     // Network sharing settings
@@ -353,6 +357,7 @@ impl Default for Settings {
             final_text_language: FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string(),
             theme: "system".to_string(),
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: true,
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
@@ -383,6 +388,7 @@ impl Default for Settings {
             pill_indicator_offset: DEFAULT_INDICATOR_OFFSET,
             pause_media_during_recording: false, // Default to off; user opts in
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
             auto_paste_transcription: true, // Default to auto-pasting transcription
             sharing_port: Some(47842),      // Default network sharing port
             sharing_password: None,         // No password by default
@@ -633,6 +639,11 @@ pub fn normalize_spoken_languages(spoken: Vec<String>, speech_language: &str) ->
     normalized
 }
 
+pub(crate) fn read_settings_snapshot(app: &AppHandle) -> Result<Settings, String> {
+    let store = app.store("settings").map_err(|error| error.to_string())?;
+    Ok(settings_store::snapshot(app, &store))
+}
+
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> Result<Settings, String> {
     let _guard = crate::commands::telemetry::CONSENT_MUTATION_LOCK
@@ -724,9 +735,37 @@ pub async fn save_settings(
     update_channel_explicit: Option<bool>,
     changed_keys: Option<Vec<String>>,
 ) -> Result<(), String> {
-    save_settings_with(app, settings, update_channel_explicit, changed_keys, None)
-        .await
-        .map(|_| ())
+    save_settings_with(
+        app,
+        settings,
+        update_channel_explicit,
+        changed_keys,
+        None,
+        false,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Profile Replace imports own the complete portable recording-key state,
+/// including an intentionally absent separate push-to-talk key. Ordinary whole-object
+/// compatibility saves still preserve an absent optional key as before.
+pub(crate) async fn save_settings_for_profile_import(
+    app: AppHandle,
+    settings: Settings,
+    update_channel_explicit: Option<bool>,
+    changed_keys: Option<Vec<String>>,
+) -> Result<(), String> {
+    save_settings_with(
+        app,
+        settings,
+        update_channel_explicit,
+        changed_keys,
+        None,
+        true,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Saves `settings` only while the selection is still `change.expected` and no
@@ -737,7 +776,7 @@ pub(crate) async fn save_settings_guarded(
     settings: Settings,
     change: GuardedModelChange,
 ) -> Result<bool, String> {
-    save_settings_with(app, settings, None, None, Some(change)).await
+    save_settings_with(app, settings, None, None, Some(change), false).await
 }
 
 pub(crate) async fn when_local_selection_is(
@@ -763,6 +802,7 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
     update_channel_explicit: Option<bool>,
     changed_keys: Option<Vec<String>>,
     guarded: Option<GuardedModelChange>,
+    exact_recording_keys: bool,
 ) -> Result<bool, String> {
     let polish_epoch = BUILTIN_POLISH_OFF_EPOCH.load(Ordering::Acquire);
     let mut patch = if guarded.is_some() {
@@ -892,6 +932,15 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
     // is written only when this action changed it, so a save made from an
     // older copy never puts back a shortcut saved since.
     let next_recording_keys = |saved: &crate::trigger::policy::RecordingKeys| {
+        if exact_recording_keys {
+            return Ok(crate::trigger::policy::RecordingKeys {
+                hotkey: settings.hotkey.clone(),
+                recording_mode: settings.recording_mode.clone(),
+                use_different_ptt_key: settings.use_different_ptt_key,
+                ptt_hotkey: settings.ptt_hotkey.clone(),
+                ..saved.clone()
+            });
+        }
         Ok(recording_keys_changed_by(
             &settings,
             changed_keys.as_deref().unwrap_or_default(),
@@ -991,6 +1040,11 @@ async fn save_settings_with<R: super::recording_runtime::RecordingRuntime>(
         }
         // None: the guarded change no longer holds, so nothing was saved.
         return committed.map_or(Ok(false), |result| result.map(|_| false));
+    }
+    if (patch.learned_tone_enabled.is_some() || patch.polish_keep_words.is_some())
+        && !crate::writing::tone::enabled(&app)
+    {
+        crate::writing::tone::discard_pending(&app);
     }
     if let Some(guard) = immediate_polish_off.take() {
         guard.commit();

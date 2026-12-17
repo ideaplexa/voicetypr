@@ -40,7 +40,7 @@ export function ShortcutBindingRow({
   isCapturing,
   showRecordingCheckbox = action.action === "toggle_recording" ||
     action.action === "hold_to_record" ||
-    action.action === "dictate_and_send",
+    action.action === "dictate_and_send" || action.action === "command_mode",
   startEditing,
   saveEdit,
   cancelEdit,
@@ -83,14 +83,14 @@ export function ShortcutBindingRow({
             }
             placeholder="Press a key or key combo"
             validationRules={
-              showRecordingCheckbox
+              showRecordingCheckbox && action.action !== "command_mode"
                 ? RECORDING_CAPTURE_RULES
                 : action.allows_single_key
                   ? singleKeyValidation
                   : ValidationPresets.standard()
             }
             onBareModifier={
-              showRecordingCheckbox
+              showRecordingCheckbox && action.action !== "command_mode"
                 ? (spec) =>
                     setEditingCapture((prev) =>
                       prev

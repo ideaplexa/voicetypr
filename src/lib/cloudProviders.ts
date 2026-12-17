@@ -51,6 +51,20 @@ const cloudProviderDefinitions = [
     description: "Cloud transcription via Cohere Transcribe",
     docsUrl: "https://docs.cohere.com/docs/transcribe",
   },
+  {
+    id: "gemini",
+    displayName: "Gemini",
+    providerName: "Gemini",
+    description: "Cloud speech transcription via Google Gemini",
+    docsUrl: "https://ai.google.dev/gemini-api/docs/audio",
+  },
+  {
+    id: "muse",
+    displayName: "Meta Muse",
+    providerName: "Meta Muse",
+    description: "Cloud speech transcription via Meta Muse Voice",
+    docsUrl: "https://dev.meta.ai/docs/api-reference/voice/realtime",
+  },
 ] as const satisfies ReadonlyArray<
   Pick<CloudProviderDefinition, "id" | "displayName" | "providerName" | "description" | "docsUrl">
 >;

@@ -64,8 +64,31 @@ pub struct TextReplacementRule {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TermScope {
+    #[default]
+    Global,
+    App {
+        app_name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TermSource {
+    #[default]
+    Manual,
+    Learned,
+    Imported,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CustomWord {
+    #[serde(default)]
+    pub scope: TermScope,
+    #[serde(default)]
+    pub source: TermSource,
     pub phrase: String,
     #[serde(default)]
     pub spoken_form: Option<String>,
@@ -87,6 +110,16 @@ pub struct Snippet {
     pub preserve_literal: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppDeliveryMode {
+    /// Transcribe, polish and insert text, as Voicetypr always has.
+    #[default]
+    Text,
+    /// Skip transcription and paste the voice clip itself as a file.
+    AudioClip,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppFormattingRule {
     pub app_name: String,
@@ -98,10 +131,113 @@ pub struct AppFormattingRule {
     /// `insertion::send`. Off unless the user turned it on.
     #[serde(default)]
     pub press_enter: bool,
+    /// What a dictation into this app delivers. Missing in settings written
+    /// before audio clips existed, so legacy rules deserialize as text.
+    #[serde(default)]
+    pub delivery_mode: AppDeliveryMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicScript {
+    Native,
+    Romanized,
+    #[default]
+    #[serde(other)]
+    AsRecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicPunctuation {
+    Native,
+    FullStop,
+    #[default]
+    #[serde(other)]
+    AsRecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicNumerals {
+    Native,
+    Latin,
+    #[default]
+    #[serde(other)]
+    AsRecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicEnglishTerms {
+    KeepLatin,
+    #[default]
+    #[serde(other)]
+    AsRecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct IndicOutputRule {
+    pub script: IndicScript,
+    pub punctuation: IndicPunctuation,
+    pub numerals: IndicNumerals,
+    pub english_terms: IndicEnglishTerms,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+pub struct IndicOutputSettings {
+    pub bn: IndicOutputRule,
+    pub hi: IndicOutputRule,
+    pub ur: IndicOutputRule,
+}
+
+impl<'de> Deserialize<'de> for IndicOutputSettings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let Ok(map) =
+            std::collections::BTreeMap::<String, serde_json::Value>::deserialize(deserializer)
+        else {
+            return Ok(Self::default());
+        };
+        let mut settings = Self::default();
+        let mut exact = [false; 3];
+        for (key, value) in map {
+            let Some(lang) = transcript_text::scripts::IndicLanguage::from_language_code(&key)
+            else {
+                continue;
+            };
+            let Ok(rule) = serde_json::from_value::<IndicOutputRule>(value) else {
+                continue;
+            };
+            let idx = match lang {
+                transcript_text::scripts::IndicLanguage::Bn => 0,
+                transcript_text::scripts::IndicLanguage::Hi => 1,
+                transcript_text::scripts::IndicLanguage::Ur => 2,
+            };
+            let is_exact = matches!(key.as_str(), "bn" | "hi" | "ur");
+            if is_exact || !exact[idx] {
+                match lang {
+                    transcript_text::scripts::IndicLanguage::Bn => settings.bn = rule,
+                    transcript_text::scripts::IndicLanguage::Hi => settings.hi = rule,
+                    transcript_text::scripts::IndicLanguage::Ur => settings.ur = rule,
+                }
+                exact[idx] = is_exact;
+            }
+        }
+        Ok(settings)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WritingSettings {
+    /// Local runtime inputs only. Never accepted from IPC or persisted.
+    #[serde(skip)]
+    pub(crate) vocabulary: super::vocabulary_scope::Snapshot,
+    #[serde(default)]
+    pub indic_output: IndicOutputSettings,
     #[serde(default)]
     pub replacements: Vec<TextReplacementRule>,
     #[serde(default)]
@@ -151,6 +287,13 @@ impl Default for AgentNote {
     }
 }
 
+impl WritingSettings {
+    /// Trim, normalize and drop invalid entries without changing runtime-only state.
+    pub fn sanitize(self) -> Self {
+        sanitize_writing_settings(self)
+    }
+}
+
 impl AgentNote {
     /// The user's line, or the default when they cleared it.
     pub fn line_or_default(&self) -> &str {
@@ -190,6 +333,7 @@ pub enum WritingOperationKind {
     FinalGuard,
     /// Shared local formatting: capitals, spacing, optional fillers, paragraph breaks.
     FormatTranscript,
+    IndicOutput,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,7 +348,7 @@ pub struct WritingWarning {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ContextHint {
     #[serde(default)]
     pub app_name: Option<String>,
@@ -217,6 +361,17 @@ pub struct ContextHint {
     pub process_path: Option<String>,
     #[serde(default)]
     pub category: Option<crate::writing::AppCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polish_destination: Option<super::PolishDestination>,
+}
+
+impl std::fmt::Debug for ContextHint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContextHint")
+            .field("category", &self.category)
+            .field("polish_destination", &self.polish_destination)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -236,11 +391,15 @@ pub struct AiExecutionMetadata {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WritingResult {
+    #[serde(skip)]
+    pub(crate) usage_hits: Vec<String>,
     pub raw_text: String,
     pub final_text: String,
     pub output_language: String,
     pub mode: EnhancementPreset,
     pub ai_applied: bool,
+    #[serde(skip)]
+    pub pre_polish_text: Option<String>,
     #[serde(default)]
     pub applied_operations: Vec<AppliedWritingOperation>,
     #[serde(default)]
@@ -259,6 +418,7 @@ pub struct WritingResult {
 
 pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
     WritingSettings {
+        vocabulary: settings.vocabulary,
         replacements: settings
             .replacements
             .into_iter()
@@ -296,7 +456,21 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                     let trimmed = value.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 });
+                let scope = match word.scope {
+                    TermScope::Global => TermScope::Global,
+                    TermScope::App { app_name } => {
+                        let name = app_name.trim();
+                        if name.is_empty() || name.chars().any(char::is_control) {
+                            return None;
+                        }
+                        TermScope::App {
+                            app_name: name.to_owned(),
+                        }
+                    }
+                };
                 Some(CustomWord {
+                    scope,
+                    source: word.source,
                     phrase: phrase.to_string(),
                     spoken_form,
                     language: normalize_language_scope(word.language.as_deref()),
@@ -338,9 +512,11 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                     preset: rule.preset,
                     enabled: rule.enabled,
                     press_enter: rule.press_enter,
+                    delivery_mode: rule.delivery_mode,
                 })
             })
             .collect(),
+        indic_output: settings.indic_output,
         spoken_punctuation: settings.spoken_punctuation,
         editing_commands: settings.editing_commands,
         agent_note: settings.agent_note.sanitized(),
@@ -430,6 +606,57 @@ pub fn save_writing_settings<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_rules_saved_before_delivery_modes_deserialize_as_text() {
+        let rule: AppFormattingRule = serde_json::from_value(serde_json::json!({
+            "app_name": "Slack",
+            "preset": "personal_dictation",
+            "enabled": true,
+            "press_enter": true
+        }))
+        .unwrap();
+        assert_eq!(rule.delivery_mode, AppDeliveryMode::Text);
+
+        // A full legacy settings document reads cleanly too.
+        let settings: WritingSettings = serde_json::from_value(serde_json::json!({
+            "app_formatting_rules": [{
+                "app_name": "Slack",
+                "preset": "personal_dictation",
+                "enabled": true
+            }]
+        }))
+        .unwrap();
+        assert_eq!(
+            settings.app_formatting_rules[0].delivery_mode,
+            AppDeliveryMode::Text
+        );
+    }
+
+    #[test]
+    fn audio_clip_delivery_mode_round_trips_through_json_and_sanitize() {
+        let rule = AppFormattingRule {
+            app_name: "WhatsApp".into(),
+            preset: EnhancementPreset::PersonalDictation,
+            enabled: true,
+            press_enter: true,
+            delivery_mode: AppDeliveryMode::AudioClip,
+        };
+        let json = serde_json::to_value(&rule).unwrap();
+        assert_eq!(json["delivery_mode"], serde_json::json!("audio_clip"));
+        let back: AppFormattingRule = serde_json::from_value(json).unwrap();
+        assert_eq!(back.delivery_mode, AppDeliveryMode::AudioClip);
+
+        let sanitized = sanitize_writing_settings(WritingSettings {
+            app_formatting_rules: vec![back],
+            ..WritingSettings::default()
+        });
+        assert_eq!(
+            sanitized.app_formatting_rules[0].delivery_mode,
+            AppDeliveryMode::AudioClip
+        );
+        assert!(sanitized.app_formatting_rules[0].press_enter);
+    }
 
     #[test]
     fn settings_saved_before_the_ai_app_note_keep_it_off() {
@@ -620,6 +847,7 @@ mod tests {
         store.save().unwrap();
         let mut next = load_writing_settings(app.handle()).unwrap();
         next.app_formatting_rules.push(AppFormattingRule {
+            delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: "Editor".into(),
             preset: EnhancementPreset::Notes,
             enabled: true,
@@ -729,6 +957,8 @@ mod tests {
             ],
             custom_words: vec![
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: " OpenAI ".to_string(),
                     spoken_form: Some(" open ai ".to_string()),
                     language: Some("en".to_string()),
@@ -768,12 +998,14 @@ mod tests {
         let settings = sanitize_writing_settings(WritingSettings {
             app_formatting_rules: vec![
                 AppFormattingRule {
+                    delivery_mode: crate::writing::AppDeliveryMode::Text,
                     app_name: "  Slack  ".to_string(),
                     preset: EnhancementPreset::Message,
                     enabled: true,
                     press_enter: false,
                 },
                 AppFormattingRule {
+                    delivery_mode: crate::writing::AppDeliveryMode::Text,
                     app_name: "   ".to_string(),
                     preset: EnhancementPreset::Writing,
                     enabled: true,

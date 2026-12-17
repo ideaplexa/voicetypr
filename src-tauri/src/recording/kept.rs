@@ -964,6 +964,11 @@ async fn handoff_with(
     capture: CaptureRecovery,
     attempted: Option<RetrySelection>,
 ) {
+    if super::queue::is_command(generation) {
+        audio::finalize_in_flight_audio(generation, path);
+        crate::command_mode::note(app, crate::command_mode::Reason::Failed);
+        return;
+    }
     if crate::recording::headless::is(generation) {
         crate::recording::headless::note(
             generation,
@@ -1509,14 +1514,14 @@ pub async fn retry_kept_dictation<R: crate::commands::recording_runtime::Recordi
     id: String,
     engine: Option<String>,
 ) -> Result<(), String> {
-    retry(app, id, engine, false).await
+    Box::pin(retry(app, id, engine, false)).await
 }
 #[tauri::command]
 pub async fn transcribe_anyway<R: crate::commands::recording_runtime::RecordingRuntime>(
     app: AppHandle<R>,
     id: String,
 ) -> Result<(), String> {
-    retry(app, id, None, true).await
+    Box::pin(retry(app, id, None, true)).await
 }
 async fn retry<R: crate::commands::recording_runtime::RecordingRuntime>(
     app: AppHandle<R>,
@@ -1554,7 +1559,14 @@ async fn retry<R: crate::commands::recording_runtime::RecordingRuntime>(
         })
         .unwrap_or("none");
     let mut attempted = None;
-    let mut result = retry_work::run(&app, &lease, generation, engine, &mut attempted).await;
+    let mut result = Box::pin(retry_work::run(
+        &app,
+        &lease,
+        generation,
+        engine,
+        &mut attempted,
+    ))
+    .await;
     let sealed = result.is_ok()
         || matches!(
             result,

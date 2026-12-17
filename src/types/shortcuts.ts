@@ -1,11 +1,13 @@
 export type ShortcutAction =
   | "toggle_recording"
   | "hold_to_record"
+  | "command_mode"
   | "dictate_and_send"
   | "cancel_recording"
   | "copy_last_transcription"
   | "paste_last_transcription"
   | "toggle_ai_formatting"
+  | "undo_polish"
   | "open_dashboard";
 
 export type ShortcutTrigger = "pressed" | "hold";

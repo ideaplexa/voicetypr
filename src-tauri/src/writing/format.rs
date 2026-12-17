@@ -55,7 +55,7 @@ const STUTTERS: &[&str] = &[
     "could", "should", "am", "just",
 ];
 /// Words whose trailing period does not end a sentence.
-const ABBREVIATIONS: &[&str] = &[
+pub(super) const ABBREVIATIONS: &[&str] = &[
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "inc", "ltd", "co",
     "corp", "dept", "est", "fig", "no", "nr", "vol", "approx", "gen", "sen", "rep", "gov", "lt",
     "col", "capt", "sgt", "hon", "rev", "pres", "al", "ca", "bzw", "usw", "min", "max", "tel",
@@ -86,6 +86,12 @@ pub struct FormatOptions<'a> {
     pub language: &'a str,
     pub paragraphs: bool,
     pub remove_fillers: bool,
+    /// Opt-in inline editing commands ("scratch that", "delete last word", etc.).
+    pub editing_commands: bool,
+    /// True when `spoken_punctuation` already ran upstream, so inline
+    /// `"new line"` / `"new paragraph"` (and their `"literal ..."` escapes)
+    /// are not double-applied.
+    pub spoken_punctuation: bool,
     /// The engine already produces its own casing (Parakeet, Soniox, Deepgram):
     /// sentence-start capitals and "i" are left to it.
     pub engine_casing_native: bool,
@@ -211,10 +217,12 @@ pub fn engine_has_native_casing(engine: &str) -> bool {
 }
 
 /// What the pipeline decides before running the stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FormatStageSettings {
     pub paragraphs: bool,
     pub remove_fillers: bool,
+    pub editing_commands: bool,
+    pub spoken_punctuation: bool,
 }
 
 /// The stage runs only for deterministic output: never for a literal snippet
@@ -251,6 +259,8 @@ pub(crate) fn format_for_transcription(
             language: language.unwrap_or(""),
             paragraphs: stage.paragraphs,
             remove_fillers: stage.remove_fillers,
+            editing_commands: stage.editing_commands,
+            spoken_punctuation: stage.spoken_punctuation,
             engine_casing_native: engine_has_native_casing(&transcription.engine),
             audio_duration_ms: audio_duration_ms(transcription),
             protected_terms: protected,
@@ -273,12 +283,38 @@ pub fn format_transcript<'a>(
         return Cow::Borrowed(text);
     }
 
-    // Paragraph breaks from pauses only apply to engine text without its own breaks.
-    let single_line = !text.contains('\n');
-    let mut out = String::with_capacity(text.len() + 8);
+    let inline_result = if opts.editing_commands {
+        let res = transcript_text::apply_inline_edits_with_options(
+            text,
+            transcript_text::InlineEditOptions {
+                apply_line_breaks: !opts.spoken_punctuation,
+            },
+        );
+        res.changed().then_some(res)
+    } else {
+        None
+    };
+    let working = inline_result
+        .as_ref()
+        .map(|res| res.text.as_str())
+        .unwrap_or(text);
+    let inline_changed = inline_result.is_some();
+    if working.trim().is_empty() {
+        return if inline_changed {
+            Cow::Owned(String::new())
+        } else {
+            Cow::Borrowed(text)
+        };
+    }
+
+    // Paragraph breaks from pauses only apply to engine text without its own breaks
+    // and whose word offsets still match the transcription.
+    let single_line = !working.contains('\n');
+    let active_pauses = if inline_changed { &[] } else { pauses };
+    let mut out = String::with_capacity(working.len() + 8);
     let mut at_sentence_start = true;
     let mut code_fence = None;
-    for (index, line) in text.split('\n').enumerate() {
+    for (index, line) in working.split('\n').enumerate() {
         if index > 0 {
             out.push('\n');
         }
@@ -314,14 +350,15 @@ pub fn format_transcript<'a>(
         }
         let normalized =
             transcript_text::normalize_transcript_spacing_for_language(line, Some(opts.language));
-        let hints = if single_line { pauses } else { &[] };
+        let hints = if single_line { active_pauses } else { &[] };
         let (formatted, next_at_start) = format_line(&normalized, at_sentence_start, hints, opts);
         out.push_str(&formatted);
         at_sentence_start = next_at_start;
     }
 
-    // Never turn a take into nothing (a lone "um" stays as spoken).
-    if out.trim().is_empty() || out == text {
+    // Never turn a take into nothing via filler stripping (a lone "um" stays as spoken),
+    // unless an explicit inline edit removed all spoken content.
+    if (!inline_changed && out.trim().is_empty()) || out == text {
         return Cow::Borrowed(text);
     }
     Cow::Owned(out)
@@ -385,7 +422,7 @@ fn format_line(
     let trailing_space = line.ends_with(' ');
     let mut tokens = tokenize(line);
     let english = is_english(opts.language);
-    let german = language_base(opts.language) == "de";
+    let language = language_base(opts.language);
 
     if opts.remove_fillers && english {
         tokens = strip_fillers(tokens, starts_sentence, opts.protected_terms);
@@ -395,7 +432,7 @@ fn format_line(
             &mut tokens,
             starts_sentence,
             english,
-            german,
+            &language,
             opts.protected_terms,
         );
     }
@@ -427,8 +464,7 @@ fn format_line(
     }
     let next_starts = tokens
         .last()
-        .map(|token| ends_sentence(&token.text, german))
-        .unwrap_or(starts_sentence);
+        .map_or(starts_sentence, |t| ends_sentence(&t.text, &language));
     (out, next_starts)
 }
 
@@ -490,7 +526,7 @@ fn is_protected_word(core: &str, protected_terms: &[String]) -> bool {
 
 /// True when the token ends a sentence. Abbreviations, initials, numbers,
 /// ellipses, URLs and emails do not.
-fn ends_sentence(token: &str, german: bool) -> bool {
+fn ends_sentence(token: &str, language: &str) -> bool {
     let trimmed = token.trim_end_matches(CLOSING_PUNCTUATION);
     if trimmed.ends_with("..") || trimmed.ends_with('…') {
         return false;
@@ -500,6 +536,7 @@ fn ends_sentence(token: &str, german: bool) -> bool {
     }
     match trimmed.chars().last() {
         Some('!' | '?') => true,
+        Some('।' | '۔') => matches!(language, "bn" | "hi" | "ur"),
         Some('.') => {
             let body = trimmed.trim_end_matches('.');
             if body.is_empty() || body.contains('.') {
@@ -514,7 +551,7 @@ fn ends_sentence(token: &str, german: bool) -> bool {
             }
             let lowercase = core.to_lowercase();
             !(ABBREVIATIONS.contains(&lowercase.as_str())
-                || german && GERMAN_ABBREVIATIONS.contains(&lowercase.as_str()))
+                || language == "de" && GERMAN_ABBREVIATIONS.contains(&lowercase.as_str()))
         }
         _ => false,
     }
@@ -522,7 +559,7 @@ fn ends_sentence(token: &str, german: bool) -> bool {
 
 fn at_sentence_start(out: &[Token], line_starts_sentence: bool) -> bool {
     match out.last() {
-        Some(last) => ends_sentence(&last.text, false),
+        Some(last) => ends_sentence(&last.text, "en"),
         None => line_starts_sentence,
     }
 }
@@ -576,7 +613,7 @@ fn capitalize_tokens(
     tokens: &mut [Token],
     starts_sentence: bool,
     english: bool,
-    german: bool,
+    language: &str,
     protected_terms: &[String],
 ) {
     let mut at_start = starts_sentence;
@@ -587,7 +624,7 @@ fn capitalize_tokens(
         if english {
             capitalize_standalone_i(&mut token.text, protected_terms);
         }
-        at_start = ends_sentence(&token.text, german);
+        at_start = ends_sentence(&token.text, language);
     }
 }
 
@@ -878,7 +915,7 @@ fn paragraph_breaks(
         }
         let j = after - 1;
         if breaks.last() == Some(&j)
-            || !ends_sentence(&tokens[j].text, language_base(opts.language) == "de")
+            || !ends_sentence(&tokens[j].text, &language_base(opts.language))
         {
             continue;
         }
@@ -1006,7 +1043,7 @@ mod tests {
                 // German casing is currently disabled in the pipeline. Exercise
                 // the retained boundary logic directly for future language support.
                 let mut tokens = tokenize(&input);
-                capitalize_tokens(&mut tokens, true, false, true, &[]);
+                capitalize_tokens(&mut tokens, true, false, "de", &[]);
                 assert_eq!(
                     tokens
                         .iter()
@@ -1015,7 +1052,7 @@ mod tests {
                         .join(" "),
                     input
                 );
-                assert!(!ends_sentence(&format!("{abbreviation}."), true));
+                assert!(!ends_sentence(&format!("{abbreviation}."), "de"));
                 assert_eq!(fmt(&input, &opts), input, "{language}: {abbreviation}");
                 assert_eq!(fmt(&fmt(&input, &opts), &opts), input);
             }
@@ -1058,7 +1095,7 @@ mod tests {
                 language,
                 ..FormatOptions::default()
             };
-            assert!(ends_sentence("ggf.", false));
+            assert!(ends_sentence("ggf.", "en"));
             assert_eq!(
                 fmt("Use ggf. then continue.", &opts),
                 if language == "en" {
@@ -1431,6 +1468,7 @@ mod tests {
         let stage = FormatStageSettings {
             paragraphs: false,
             remove_fillers: true,
+            ..FormatStageSettings::default()
         };
         for (input, expected) in [
             ("They took him to the ER.", "They took him to the ER."),
@@ -2375,6 +2413,7 @@ mod tests {
         let stage = FormatStageSettings {
             paragraphs: true,
             remove_fillers: false,
+            ..FormatStageSettings::default()
         };
         let whisper = transcription("hello world. i agree");
         assert_eq!(
@@ -2401,12 +2440,14 @@ mod tests {
         let stage = FormatStageSettings {
             paragraphs: true,
             remove_fillers: false,
+            ..FormatStageSettings::default()
         };
         let out = format_for_transcription(&text, &result, Some("en"), stage, &[]).unwrap();
         assert!(out.contains(".\n\n"));
         let off = FormatStageSettings {
             paragraphs: false,
             remove_fillers: false,
+            ..FormatStageSettings::default()
         };
         let out = format_for_transcription(&text, &result, Some("en"), off, &[]).unwrap();
         assert!(!out.contains('\n'));
@@ -2431,6 +2472,8 @@ mod tests {
                 },
             ],
             custom_words: vec![CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "pnpm".into(),
                 spoken_form: None,
                 language: None,
@@ -2446,6 +2489,8 @@ mod tests {
         use crate::writing::CustomWord;
         let settings = WritingSettings {
             custom_words: vec![CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "PersonalTerm".into(),
                 spoken_form: None,
                 language: None,
@@ -2529,5 +2574,161 @@ mod tests {
     #[test]
     fn lone_punctuation_tokens_survive() {
         assert_eq!(fmt("one - two. three", &en()), "One - two. Three");
+    }
+
+    #[test]
+    fn inline_edits_are_gated_by_editing_commands() {
+        let sample = "send the draft to Alex scratch that send it to Sam";
+        let whisper = transcription(sample);
+
+        let disabled = FormatStageSettings {
+            paragraphs: true,
+            remove_fillers: false,
+            editing_commands: false,
+            spoken_punctuation: false,
+        };
+        assert_eq!(
+            format_for_transcription(sample, &whisper, Some("en"), disabled, &[]),
+            Some("Send the draft to Alex scratch that send it to Sam".to_string())
+        );
+
+        let enabled = FormatStageSettings {
+            editing_commands: true,
+            ..disabled
+        };
+        assert_eq!(
+            format_for_transcription(sample, &whisper, Some("en"), enabled, &[]),
+            Some("Send it to Sam".to_string())
+        );
+
+        assert_eq!(
+            format_for_transcription(
+                "we should ship Tuesday. Wait, scratch that, ship Thursday",
+                &transcription("we should ship Tuesday. Wait, scratch that, ship Thursday"),
+                Some("en"),
+                enabled,
+                &[],
+            ),
+            Some("We should ship Tuesday. Ship Thursday".to_string())
+        );
+        assert_eq!(
+            format_for_transcription(
+                "first point is speed. delete last sentence",
+                &transcription("first point is speed. delete last sentence"),
+                Some("en"),
+                enabled,
+                &[],
+            ),
+            Some(String::new())
+        );
+        assert_eq!(
+            format_for_transcription(
+                "hello world delete last word",
+                &transcription("hello world delete last word"),
+                Some("en"),
+                enabled,
+                &[],
+            ),
+            Some("Hello".to_string())
+        );
+    }
+
+    #[test]
+    fn inline_edits_compose_safely_with_spoken_punctuation() {
+        use crate::writing::{
+            apply_spoken_punctuation, classify_utterance, Utterance, VoiceCommand,
+        };
+
+        // Without spoken_punctuation, inline editing handles new line / new paragraph
+        // and literal escapes deterministically.
+        let edits_only = FormatStageSettings {
+            paragraphs: true,
+            remove_fillers: false,
+            editing_commands: true,
+            spoken_punctuation: false,
+        };
+        assert_eq!(
+            format_for_transcription(
+                "line one new line line two",
+                &transcription("line one new line line two"),
+                Some("en"),
+                edits_only,
+                &[],
+            ),
+            Some("Line one\nline two".to_string())
+        );
+        assert_eq!(
+            format_for_transcription(
+                "para one new paragraph para two",
+                &transcription("para one new paragraph para two"),
+                Some("en"),
+                edits_only,
+                &[],
+            ),
+            Some("Para one\n\npara two".to_string())
+        );
+        assert_eq!(
+            format_for_transcription(
+                "line one literal new line line two",
+                &transcription("line one literal new line line two"),
+                Some("en"),
+                edits_only,
+                &[],
+            ),
+            Some("Line one new line line two".to_string())
+        );
+
+        // With spoken_punctuation enabled upstream, format.rs does not double-apply
+        // or re-convert a literal-escaped "new line", while still running "scratch that".
+        let both = FormatStageSettings {
+            paragraphs: true,
+            remove_fillers: false,
+            editing_commands: true,
+            spoken_punctuation: true,
+        };
+        let literal_newline = "line one literal new line line two";
+        let after_sp = apply_spoken_punctuation(literal_newline, Some("en"))
+            .unwrap_or_else(|| literal_newline.to_string());
+        assert_eq!(after_sp, "line one new line line two");
+        assert_eq!(
+            format_for_transcription(&after_sp, &transcription(&after_sp), Some("en"), both, &[],),
+            Some("Line one new line line two".to_string())
+        );
+
+        let mixed = "line one new line line two scratch that line three";
+        let after_sp_mixed =
+            apply_spoken_punctuation(mixed, Some("en")).unwrap_or_else(|| mixed.to_string());
+        assert_eq!(after_sp_mixed, "line one\nline two scratch that line three");
+        assert_eq!(
+            format_for_transcription(
+                &after_sp_mixed,
+                &transcription(&after_sp_mixed),
+                Some("en"),
+                both,
+                &[],
+            ),
+            Some("Line one\nline three".to_string())
+        );
+
+        // Standalone whole-utterance commands are still owned by voice_commands,
+        // and literal-escaped standalone commands stay verbatim through format.rs.
+        assert_eq!(
+            classify_utterance("scratch that", Some("en"), true),
+            Utterance::Command(VoiceCommand::DeleteThat)
+        );
+        assert_eq!(
+            classify_utterance("literal scratch that", Some("en"), false),
+            Utterance::Literal("scratch that".to_string())
+        );
+        assert_eq!(
+            format_for_transcription(
+                "scratch that",
+                &transcription("scratch that"),
+                Some("en"),
+                edits_only,
+                &[],
+            ),
+            Some("Scratch that".to_string())
+        );
     }
 }

@@ -61,8 +61,7 @@ export function useSetupExits(
    * Nothing on screen that Continue hasn't applied is applied on the way out,
    * so the engine stays as it was before this step, as Home's Engine shows.
    */
-  const finishLater = async () => {
-    const open: ScreenId = "home";
+  const finishLater = async (open: ScreenId = "home") => {
     setLeaving(true);
     flow.leavePlace();
     if (!previewStep) leaveSetupForLater(currentStep);

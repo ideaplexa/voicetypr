@@ -80,7 +80,7 @@ impl AiExecutor {
         request: AiPolishRequest,
         cancellation_token: CancellationToken,
     ) -> Result<AiPolishResult, AiPolishError> {
-        self.polish_with_timings(
+        self.execute_with_timings(
             request,
             cancellation_token,
             &mut super::polish::PolishTimings::default(),
@@ -88,7 +88,7 @@ impl AiExecutor {
         .await
     }
 
-    pub(crate) async fn polish_with_timings(
+    pub(crate) async fn execute_with_timings(
         &self,
         request: AiPolishRequest,
         cancellation_token: CancellationToken,
@@ -125,6 +125,16 @@ impl AiExecutor {
             match result {
                 Ok(output_text) => {
                     let validate_start = WallInstant::now();
+                    if request.kind == super::contract::RequestKind::Command {
+                        let validated = super::command::validate_command_output(&output_text)?;
+                        return Ok(AiPolishResult {
+                            output_text: validated,
+                            provider_id: request.provider_id,
+                            model_id: request.model_id,
+                            duration_ms: start.elapsed().as_millis() as u64,
+                            fast_mode_fallback,
+                        });
+                    }
                     let (cleaned, truncated) =
                         sanitize_ai_output(&output_text, request.input_text.len());
                     let validation = if truncated {
@@ -135,6 +145,7 @@ impl AiExecutor {
                             &request.input_text,
                             request.needs_output_language_transform,
                             &known_words(&request),
+                            request.indic.as_ref(),
                         )
                     };
                     timings.validate += super::polish::elapsed_ms(validate_start);
@@ -332,7 +343,7 @@ fn known_words(request: &AiPolishRequest) -> String {
 
 #[cfg(test)]
 fn validate_ai_output(output: &str, input: &str) -> Result<String, AiProviderError> {
-    validate_ai_output_with_intent(output, input, false, "")
+    validate_ai_output_with_intent(output, input, false, "", None)
 }
 
 fn validate_ai_output_with_intent(
@@ -340,6 +351,7 @@ fn validate_ai_output_with_intent(
     input: &str,
     translation: bool,
     known_terms: &str,
+    indic: Option<&transcript_text::scripts::IndicPolishIntent>,
 ) -> Result<String, AiProviderError> {
     let output = strip_wrapping_quotes(strip_markdown_fence(output).trim(), input);
     let output = strip_known_preamble(output, input);
@@ -349,13 +361,26 @@ fn validate_ai_output_with_intent(
     if cleaned.is_empty() {
         return Err(AiProviderError::BadResponse);
     }
-    super::output_guard::check_with_terms(
-        input,
-        &cleaned,
-        translation,
-        known_terms,
-        super::output_guard::Author::Hosted,
-    )
+    if let Some(intent) = indic {
+        if intent.target.is_some() || intent.keep_latin {
+            super::output_guard::check_transliterated(input, &cleaned, intent, known_terms)
+        } else {
+            super::output_guard::check_indic(
+                input,
+                &cleaned,
+                known_terms,
+                super::output_guard::Author::Hosted,
+            )
+        }
+    } else {
+        super::output_guard::check_with_terms(
+            input,
+            &cleaned,
+            translation,
+            known_terms,
+            super::output_guard::Author::Hosted,
+        )
+    }
     .map_err(AiProviderError::OutputGuard)?;
 
     if super::output_guard::starts_with_refusal_or_commentary(&cleaned, input)
@@ -560,6 +585,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_script_conversion_uses_the_dedicated_guard() {
+        use transcript_text::scripts::{IndicLanguage, IndicPolishIntent, Target};
+        let rule = IndicPolishIntent {
+            language: IndicLanguage::Bn,
+            target: Some(Target::Romanized),
+            keep_latin: true,
+            terms: vec![],
+        };
+        let validate =
+            |s: &str| validate_ai_output_with_intent(s, "আমি API ১০", false, "", Some(&rule));
+        assert_eq!(validate("Ami API 10").unwrap(), "Ami API 10");
+        assert!(validate("Ami API 11").is_err());
+        assert!(validate("I API 10").is_err());
+        assert!(validate("আমি API ১০").is_err());
+    }
+
+    #[test]
     fn known_words_are_the_terms_and_context_never_how_terms_are_heard() {
         let prompt = super::super::prompts::build_enhancement_prompt(
             Some(&format!(
@@ -570,6 +612,8 @@ mod tests {
             Some("en"),
         );
         let mut request = AiPolishRequest {
+            kind: Default::default(),
+            max_output_tokens: None,
             provider_id: String::new(),
             model_id: String::new(),
             reasoning_level: None,
@@ -579,6 +623,7 @@ mod tests {
                 before_cursor: "Dear Christine".into(),
                 selection: String::new(),
             }),
+            indic: None,
             needs_output_language_transform: false,
             prompt,
             timeout_ms: 0,

@@ -87,6 +87,8 @@ fn protected_lowercase_terms_never_leak_across_languages() {
             custom_words: ["um", "pnpm"]
                 .into_iter()
                 .map(|phrase| CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: phrase.into(),
                     spoken_form: None,
                     language: scope.map(str::to_string),
@@ -111,6 +113,7 @@ fn protected_lowercase_terms_never_leak_across_languages() {
         let stage = FormatStageSettings {
             paragraphs: false,
             remove_fillers: true,
+            ..FormatStageSettings::default()
         };
         let actual =
             format_for_transcription(&library.text, &transcription, case.language, stage, &terms)
@@ -144,6 +147,8 @@ fn identical_terms_use_only_matching_entries_and_global_user_vocabulary() {
         ]
         .into_iter()
         .map(|(phrase, language, enabled)| CustomWord {
+            scope: Default::default(),
+            source: Default::default(),
             phrase: phrase.into(),
             spoken_form: None,
             language: language.map(str::to_string),

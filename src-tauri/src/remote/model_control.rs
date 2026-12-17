@@ -86,14 +86,16 @@ fn current_model_info(
         })
 }
 
+static MODEL_CONTROL_UPDATE_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 pub async fn build_remote_model_control_snapshot(
     app: &AppHandle,
     shared_state: &SharedServerState,
 ) -> Result<RemoteModelControlSnapshot, String> {
     let available = list_shareable_remote_models(app).await;
-    let model_name = shared_state.get_model_name();
-    let engine = shared_state.get_engine();
-    let current = current_model_info(&model_name, &engine, &available);
+    let state = shared_state.snapshot();
+    let current = current_model_info(&state.model_name, &state.engine, &available);
 
     Ok(RemoteModelControlSnapshot { current, available })
 }
@@ -104,6 +106,7 @@ pub async fn update_remote_shared_model(
     model_id: &str,
     engine: &str,
 ) -> Result<RemoteModelControlSnapshot, String> {
+    let _guard = MODEL_CONTROL_UPDATE_LOCK.lock().await;
     let (model_path, resolved_engine) =
         resolve_shareable_model_config(app, model_id, engine).await?;
 

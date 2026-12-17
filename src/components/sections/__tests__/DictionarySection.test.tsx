@@ -124,7 +124,7 @@ describe("Dictionary", () => {
       const loaded = useWritingSettings((state) => state.loaded);
       return <>
         <EnhancementSettings preset="PersonalDictation" finalTextLanguage="same_as_transcript" writingSettings={settings}
-          aiFormattingEnabled={false} providerContent={<p>Provider</p>} onPresetChange={() => {}}
+          aiFormattingEnabled={false} onPresetChange={() => {}}
           onFinalTextLanguageChange={() => {}} onWritingSettingsChange={update} writingSettingsDisabled={!loaded} />
         <DictionarySection />
       </>;
@@ -379,10 +379,32 @@ describe("Dictionary regression cases", () => {
 
   it("shows the Off label for an existing per-app override", () => {
     render(<EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript"
-      writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ app_name: "Slack", preset: "PersonalDictation", enabled: true, press_enter: false }] }}
-      aiFormattingEnabled={false} providerContent={<p>Provider</p>} onPresetChange={() => {}}
+      writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ app_name: "Slack", preset: "PersonalDictation", enabled: true, press_enter: false, delivery_mode: "text" }] }}
+      aiFormattingEnabled={false} onPresetChange={() => {}}
       onFinalTextLanguageChange={() => {}} onWritingSettingsChange={() => {}} />);
     expect(screen.getByRole("combobox", { name: "Style for Slack" })).toHaveTextContent("Off");
     expect(screen.getByRole("combobox", { name: "Style for Slack" })).not.toHaveTextContent("PersonalDictation");
   });
+});
+
+it("saves a named scope, filters by it and resets usage separately", async () => {
+  const user = userEvent.setup();
+  await ready();
+  await user.click(screen.getByRole("button", { name: "Add word" }));
+  await user.type(screen.getByLabelText("Canonical"), "JEV");
+  await user.selectOptions(screen.getByLabelText("Scope"), "app");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.type(screen.getByLabelText("App name"), " Slack ");
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "get_vocabulary_usage" ? [{ hit_count: 7, last_used_at: 123 }] : undefined,
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("7 hits")).toBeInTheDocument();
+  expect(useWritingSettings.getState().settings.custom_words[0]?.scope).toEqual({ kind: "app", app_name: "Slack" });
+  await user.selectOptions(screen.getByLabelText("Filter by scope"), "global");
+  expect(screen.queryByText("JEV")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Filter by scope"), "app:slack");
+  expect(screen.getByText("JEV")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Reset usage" }));
+  expect(invoke).toHaveBeenCalledWith("reset_vocabulary_usage");
 });

@@ -291,7 +291,7 @@ impl ParakeetManager {
     /// The transcribe request names its model so the sidecar decodes with it
     /// even if another job loaded a different model, or the child was respawned.
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-    fn transcribe_command(
+    pub(crate) fn transcribe_command(
         definition: &ParakeetModelDefinition,
         audio_path: &Path,
         language: Option<String>,
@@ -311,6 +311,29 @@ impl ParakeetManager {
             attention: None,
             local_attention_context: None,
             custom_vocabulary: (!custom_vocabulary.is_empty()).then_some(custom_vocabulary),
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) async fn transcribe_if_idle(
+        &self,
+        model: &str,
+        path: &Path,
+        language: Option<String>,
+        vocabulary: Vec<ParakeetVocabularyTerm>,
+        proceed: impl Fn() -> bool,
+    ) -> Result<Option<ParakeetResponse>, ParakeetError> {
+        let Some(definition) = self.get_model_definition(model) else {
+            return Ok(None);
+        };
+        let command = Self::transcribe_command(definition, path, language, false, vocabulary);
+        match self
+            .client
+            .send_when_free(&command, std::time::Duration::ZERO, proceed)
+            .await
+        {
+            super::sidecar::SlotRun::Ran(result) => result.map(Some),
+            _ => Ok(None),
         }
     }
 
@@ -879,11 +902,16 @@ impl ParakeetManager {
                 gpu.abort_active_process().await;
             }
         }
+        use crate::utils::stop_stages::{self, Mark};
         let start = Instant::now();
-        self.onnx
-            .load(directory, cancel)
-            .await
-            .map_err(ParakeetError::Unavailable)?;
+        if cold {
+            stop_stages::mark(Mark::ModelLoadStart);
+        }
+        let load = self.onnx.load(directory, cancel).await;
+        if cold {
+            stop_stages::mark(Mark::ModelLoadEnd);
+        }
+        load.map_err(ParakeetError::Unavailable)?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         self.last_model_load_ms.store(elapsed_ms, Ordering::Relaxed);
         if cold {

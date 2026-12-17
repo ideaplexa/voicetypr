@@ -31,23 +31,11 @@ import { createLogger } from "@/lib/logger";
 
 const log = createLogger("remote-server-card");
 
-// Connection status enum matching backend
-export type ConnectionStatus = "Unknown" | "Online" | "Offline" | "AuthFailed" | "SelfConnection";
-
-export interface SavedConnection {
-  id: string;
-  host: string;
-  port: number;
-  password?: string | null;
-  has_password?: boolean;
-  name: string | null;
-  created_at: number;
-  model?: string | null;
-  status?: ConnectionStatus;
-  last_checked?: number;
-}
+import type { ConnectionStatus, SavedConnection } from "@/types";
+export type { ConnectionStatus, SavedConnection } from "@/types";
 
 export interface StatusResponse {
+  tls_fingerprint?: string | null;
   status: string;
   version: string;
   model: string;
@@ -402,6 +390,7 @@ export function RemoteServerCard({
   const getDisplayStatus = ():
     | "unknown"
     | "online"
+    | "identity_changed"
     | "auth_failed"
     | "offline"
     | "self_connection" => {
@@ -410,6 +399,8 @@ export function RemoteServerCard({
         return "online";
       case "Offline":
         return "offline";
+      case "IdentityChanged":
+        return "identity_changed";
       case "AuthFailed":
         return "auth_failed";
       case "SelfConnection":
@@ -491,6 +482,7 @@ export function RemoteServerCard({
               >
                 {displayName}
               </h3>
+              {server.plaintext_allowed && !server.tls && <Badge variant="outline" className="text-warn">Unencrypted</Badge>}
               {isActive && (
                 <Badge
                   variant="outline"
@@ -510,7 +502,7 @@ export function RemoteServerCard({
                     <>
                       <AlertTriangle className="size-3" />
                       Routing risk:{" "}
-                      {status === "auth_failed"
+                      {status === "identity_changed" ? "Identity changed" : status === "auth_failed"
                         ? "Auth failed"
                         : status === "offline"
                           ? "Offline"
@@ -547,6 +539,8 @@ export function RemoteServerCard({
                   {modelDisplayName && <span>• {modelDisplayName}</span>}
                   {isRefreshing && <Spinner className="size-3" />}
                 </>
+              ) : status === "identity_changed" ? (
+                <span className="text-warn">Identity changed. Edit to verify the new fingerprint.</span>
               ) : status === "auth_failed" ? (
                 <>
                   <KeyRound className="size-3 text-warn" />
@@ -570,6 +564,11 @@ export function RemoteServerCard({
                 <>
                   <WifiOff className="size-3 text-destructive" />
                   <span className="text-destructive">Offline</span>
+                  {server.tls === null && !server.plaintext_allowed && (
+                    <button type="button" className="underline" onClick={handleEdit}>
+                      Verify server identity
+                    </button>
+                  )}
                   {isRefreshing && <Spinner className="size-3" />}
                 </>
               )}

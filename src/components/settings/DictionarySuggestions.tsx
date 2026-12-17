@@ -28,6 +28,7 @@ export function DictionarySuggestions({ only }: { only?: string[] }) {
                   ? `instead of “${suggestion.heard}”`
                   : `heard as “${suggestion.heard}”`}
               </span>
+            {suggestion.scope?.kind === "app" && <span className="ml-2 text-xs text-muted-foreground">{suggestion.scope.app_name}</span>}
             </p>
             <div className="flex gap-1.5">
               <Button

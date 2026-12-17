@@ -11,6 +11,7 @@ export type RemoteAvailabilityStatus =
   | "unknown"
   | "online"
   | "offline"
+  | "identity_changed"
   | "auth_failed"
   | "self_connection";
 
@@ -19,6 +20,7 @@ type RemoteAvailabilityStatusPayload =
   | "Unknown"
   | "Online"
   | "Offline"
+  | "IdentityChanged"
   | "AuthFailed"
   | "SelfConnection";
 
@@ -104,6 +106,9 @@ function normalizeRemoteStatus(
     case "offline":
     case "Offline":
       return "offline";
+    case "identity_changed":
+    case "IdentityChanged":
+      return "identity_changed";
     case "auth_failed":
     case "AuthFailed":
       return "auth_failed";

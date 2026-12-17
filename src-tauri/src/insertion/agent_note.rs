@@ -86,6 +86,11 @@ fn plan(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn plan_for_test(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
+    plan(note, offered, take_app)
+}
+
 /// The note settings as the take starts, read before the slower app lookup.
 pub(crate) struct AtStart {
     note: AgentNote,
@@ -249,6 +254,9 @@ mod tests {
 
     #[test]
     fn only_an_ai_app_the_take_started_in_gets_the_note() {
+        let mut agent = app("Terminal");
+        agent.polish_destination = Some(crate::writing::PolishDestination::AgentPrompt);
+        assert_eq!(plan(&on("Dictated"), false, &agent), NotePlan::Nothing);
         for other in ["Slack", "Terminal", "Notes", "Mail"] {
             assert_eq!(plan(&on("Dictated"), false, &app(other)), NotePlan::Nothing);
             assert_eq!(

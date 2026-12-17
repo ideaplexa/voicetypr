@@ -64,6 +64,9 @@ export function ApiKeyModal({
         return "Anthropic";
       case "soniox":
         return "Soniox";
+      case "meta muse":
+      case "muse":
+        return "Meta Muse";
       default:
         return providerName;
     }
@@ -79,6 +82,9 @@ export function ApiKeyModal({
         return "https://console.anthropic.com/settings/keys";
       case "soniox":
         return "https://soniox.com/docs/stt/get-started";
+      case "meta muse":
+      case "muse":
+        return "https://dev.meta.ai/docs/api-reference/voice/realtime";
       default:
         return "";
     }

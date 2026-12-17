@@ -23,10 +23,12 @@ pub enum ShortcutAction {
     HoldToRecord,
     /// Toggle recording; the take ends with Enter after its paste.
     DictateAndSend,
+    CommandMode,
     CancelRecording,
     CopyLastTranscription,
     PasteLastTranscription,
     ToggleAiFormatting,
+    UndoPolish,
     OpenDashboard,
     Unknown,
 }
@@ -36,11 +38,13 @@ impl ShortcutAction {
         match action {
             "toggle_recording" => Self::ToggleRecording,
             "hold_to_record" => Self::HoldToRecord,
+            "command_mode" => Self::CommandMode,
             "dictate_and_send" => Self::DictateAndSend,
             "cancel_recording" => Self::CancelRecording,
             "copy_last_transcription" => Self::CopyLastTranscription,
             "paste_last_transcription" => Self::PasteLastTranscription,
             "toggle_ai_formatting" => Self::ToggleAiFormatting,
+            "undo_polish" => Self::UndoPolish,
             "open_dashboard" => Self::OpenDashboard,
             _ => Self::Unknown,
         }
@@ -50,11 +54,13 @@ impl ShortcutAction {
         match self {
             Self::ToggleRecording => "toggle_recording",
             Self::HoldToRecord => "hold_to_record",
+            Self::CommandMode => "command_mode",
             Self::DictateAndSend => "dictate_and_send",
             Self::CancelRecording => "cancel_recording",
             Self::CopyLastTranscription => "copy_last_transcription",
             Self::PasteLastTranscription => "paste_last_transcription",
             Self::ToggleAiFormatting => "toggle_ai_formatting",
+            Self::UndoPolish => "undo_polish",
             Self::OpenDashboard => "open_dashboard",
             Self::Unknown => "unknown",
         }
@@ -798,6 +804,11 @@ fn prepare_shortcut_settings(
             ..binding
         };
 
+        if sanitized.action == ShortcutAction::CommandMode
+            && crate::trigger::mapping::to_trigger(&sanitized).is_none()
+        {
+            return Err("Command Mode requires a pressed key combination".into());
+        }
         if sanitized.enabled {
             prepare_enabled_shortcut(
                 &sanitized,
@@ -1229,6 +1240,14 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
             allows_single_key: true,
         },
         ShortcutActionDefinition {
+            action: ShortcutAction::CommandMode,
+            label: "Command Mode",
+            description: "Edit selected text or generate new text with your own AI provider.",
+            section: "Recording",
+            recommended_trigger: ShortcutTrigger::Pressed,
+            allows_single_key: false,
+        },
+        ShortcutActionDefinition {
             action: ShortcutAction::DictateAndSend,
             label: "Dictate and send",
             description: "Start or stop a dictation that presses Enter after pasting.",
@@ -1269,6 +1288,14 @@ fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
             allows_single_key: true,
         },
         ShortcutActionDefinition {
+            action: ShortcutAction::UndoPolish,
+            label: "Undo Polish",
+            description: "Restore the last pasted dictation without AI edits.",
+            section: "Polish",
+            recommended_trigger: ShortcutTrigger::Pressed,
+            allows_single_key: true,
+        },
+        ShortcutActionDefinition {
             action: ShortcutAction::OpenDashboard,
             label: "Open Voicetypr",
             description: "Open the Voicetypr main window.",
@@ -1288,6 +1315,22 @@ mod save_outcome_tests;
 #[cfg(test)]
 mod dictate_and_send_tests {
     use super::*;
+
+    #[test]
+    fn undo_polish_round_trips_under_polish() {
+        let action = ShortcutAction::UndoPolish;
+        assert_eq!(action.as_str(), "undo_polish");
+        assert_eq!(
+            ShortcutAction::from_persisted_action(action.as_str()),
+            action
+        );
+        let row = list_shortcut_actions()
+            .into_iter()
+            .find(|r| r.action == action)
+            .unwrap();
+        assert_eq!(row.section, "Polish");
+        assert_eq!(row.recommended_trigger, ShortcutTrigger::Pressed);
+    }
 
     #[test]
     fn dictate_and_send_is_a_listed_recording_shortcut_that_saves_and_loads() {
@@ -1607,4 +1650,29 @@ mod primary_replacement_tests {
         ));
         assert_eq!(dispatched, &settings.bindings[row]);
     }
+}
+
+#[test]
+fn command_mode_is_an_unbound_pressed_combo() {
+    assert!(ShortcutSettings::default().bindings.is_empty());
+    assert!(shortcut_action_definitions()
+        .iter()
+        .any(|d| d.action == ShortcutAction::CommandMode && !d.allows_single_key));
+    let mut b:ShortcutBinding=serde_json::from_value(serde_json::json!({"action":"command_mode","shortcut":"Control+Alt+S","id":"command","trigger":"pressed","enabled":true,"allow_risky_combo":false})).unwrap();
+    assert_eq!(serde_json::to_value(&b).unwrap()["action"], "command_mode");
+    let valid = |b: &ShortcutBinding| {
+        validate_shortcut_settings(
+            ShortcutSettings {
+                bindings: vec![b.clone()],
+            },
+            &Default::default(),
+        )
+        .is_ok()
+    };
+    assert!(valid(&b));
+    b.trigger = ShortcutTrigger::Hold;
+    assert!(!valid(&b));
+    b.trigger = ShortcutTrigger::Pressed;
+    b.trigger_kind = TriggerKind::IsolatedTap;
+    assert!(!valid(&b));
 }

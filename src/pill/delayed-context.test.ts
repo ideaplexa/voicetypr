@@ -46,3 +46,17 @@ it.each(['transcribing','polishing','rest'] as const)('hydrates context after le
   expect(m.contextEvent({...emptyContext(),generation:1,show_start_card:true})).toBe(true);
   expect(m.state).toBe(state);
 });
+
+it.each([['selection', 'Edit selection'], ['generate', 'Generate']] as const)('shows a %s command without Polish controls', async (commandTarget, label) => {
+  h = pillHarness();
+  await h.settle(0);
+  state('starting');
+  state('recording');
+  h.context({ generation: 1, kind: 'command', commandTarget, show_start_card: true });
+  expect(h.get('.engine-chip').textContent).toBe(`Command · ${label}`);
+  expect(h.get('.style-chip').hidden).toBe(true);
+  h.emit('transcription-started', { generation: 1 });
+  await h.settle(300);
+  expect(h.get('.work-label').textContent).toBe('Running command…');
+  expect(h.get('.skip').hidden).toBe(true);
+});

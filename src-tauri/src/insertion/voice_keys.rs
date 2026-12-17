@@ -31,6 +31,8 @@ enum Modifier {
     Shift,
     /// ⌘ on macOS, Ctrl elsewhere.
     Primary,
+    #[cfg(target_os = "macos")]
+    Redo,
 }
 
 type Press = (Key, Modifier);
@@ -204,6 +206,16 @@ fn check_record(
     Ok(())
 }
 
+pub(super) fn undo(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    wait_for_modifiers_released(current)?;
+    press(Key::Z, Modifier::Primary, current)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn redo(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    press(Key::Z, Modifier::Redo, current)
+}
+
 fn presses_for(command: VoiceCommand) -> Vec<Press> {
     match command {
         VoiceCommand::NewLine => vec![LINE_BREAK],
@@ -307,6 +319,7 @@ fn press(
         Modifier::None => CGEventFlags::empty(),
         Modifier::Shift => CGEventFlags::CGEventFlagShift,
         Modifier::Primary => CGEventFlags::CGEventFlagCommand,
+        Modifier::Redo => CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagShift,
     };
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "Failed to create CGEventSource".to_string())?;

@@ -16,6 +16,7 @@ use super::server::{
     host_license_refusal, ErrorResponse, RemoteCapabilities, RemoteModelControlSnapshot,
     RemoteModelControlUpdate, StatusResponse, TranscribeResponse, REMOTE_PROTOCOL_VERSION,
 };
+use super::upload::UploadLimits;
 use crate::commands::audio::recording_license_state;
 use crate::commands::license::RuntimeLicenseCache;
 use crate::license::recording_readiness::wait_for_recording_license;
@@ -25,18 +26,11 @@ use crate::transcription::TranscriptionResult;
 const AUTH_HEADER: &str = "X-Voicetypr-Key";
 const CONTEXT_HEADER: &str = "X-Voicetypr-Context";
 
-/// Maximum wall-clock time for a single remote transcription. Bounds how long
-/// the single serialization permit can be held so a slow upload or a runaway
-/// engine run cannot starve other remote clients.
-const REMOTE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(3600); // 1 hour
+/// Maximum time the client waits. The engine keeps its permit while draining.
+const REMOTE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// In-memory OOM-safety ceiling on the request body (warp buffers the whole
-/// body before the handler runs). Replaces the former 50 MB cap that rejected
-/// legitimate long recordings — 512 MB comfortably holds well over an hour of
-/// audio. The real bound on server resources is [`REMOTE_TRANSCRIBE_TIMEOUT`];
-/// this just stops a pathological upload from exhausting host memory. (Streaming
-/// the body to disk would avoid the in-memory copy, but the engine trait takes
-/// `&[u8]` and re-materializes to a tempfile internally, so it isn't worth it.)
+/// Header ceiling. The shared byte budget also limits simultaneous buffered
+/// audio, including bodies queued for the engine.
 const MAX_AUDIO_BODY_BYTES: u64 = 512 * 1024 * 1024; // 512 MB
 const MAX_CONTEXT_HEADER_BYTES: usize = 4096;
 const MAX_CONTEXT_HEADER_ENCODED_BYTES: usize = MAX_CONTEXT_HEADER_BYTES.div_ceil(3) * 4;
@@ -77,6 +71,32 @@ pub fn count_recent_clients(
 
 /// Trait for server context (allows mocking in tests)
 pub trait ServerContext: Send + Sync {
+    fn tls_fingerprint(&self) -> Option<String> {
+        None
+    }
+    fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+        Default::default()
+    }
+    fn preview_window(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+    ) -> Result<TranscriptionResult, String> {
+        self.transcribe_with_context(wav, language, Some("transcribe"), context)
+    }
+    fn preview_window_cancellable(
+        &self,
+        wav: &[u8],
+        language: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<TranscriptionResult, String> {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        self.preview_window(wav, language, context)
+    }
     fn get_model_name(&self) -> String;
     fn get_server_name(&self) -> String;
     fn get_password(&self) -> Option<String>;
@@ -115,6 +135,19 @@ pub trait ServerContext: Send + Sync {
         let _ = context;
         self.transcribe(audio_data, spoken_language, transcription_task)
     }
+    fn transcribe_with_context_cancellable(
+        &self,
+        audio_data: &[u8],
+        spoken_language: Option<&str>,
+        transcription_task: Option<&str>,
+        context: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::transcription::TranscriptionResult, String> {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        self.transcribe_with_context(audio_data, spoken_language, transcription_task, context)
+    }
     fn get_model_control_snapshot(&self) -> Result<RemoteModelControlSnapshot, String> {
         Err("Remote model control is unavailable for this host".to_string())
     }
@@ -143,20 +176,21 @@ pub(crate) fn licensed_host_cache() -> Arc<RwLock<RuntimeLicenseCache>> {
 
 /// Create all warp routes for the remote transcription API.
 ///
-/// Uses production defaults for the transcription timeout (1 hour) and disk
-/// guard (2 GB). Tests that need to control either should use
+/// Uses the production engine timeout, request cap and shared upload budget.
+/// Tests that need to control these should use
 /// [`create_routes_with_limits`].
 pub fn create_routes<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
     transcription_guard: Arc<Semaphore>,
     client_activity: ClientActivityMap,
-) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
+) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
     create_routes_with_limits(
         ctx,
         transcription_guard,
         client_activity,
         REMOTE_TRANSCRIBE_TIMEOUT,
         MAX_AUDIO_BODY_BYTES,
+        UploadLimits::default(),
     )
 }
 
@@ -164,12 +198,15 @@ pub fn create_routes<T: ServerContext + 'static>(
 /// guard, for tests. Production callers always use [`create_routes`] which
 /// passes the module-level defaults.
 pub fn create_routes_with_limits<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
     transcription_guard: Arc<Semaphore>,
     client_activity: ClientActivityMap,
     transcribe_timeout: Duration,
     audio_disk_guard: u64,
-) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
+    uploads: UploadLimits,
+) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
+    let stream_route =
+        super::stream::route(ctx.clone(), transcription_guard.clone(), uploads.clone());
     let status_route = status_endpoint(ctx.clone());
     let transcribe_route = transcribe_endpoint(
         ctx.clone(),
@@ -177,15 +214,21 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
         client_activity,
         transcribe_timeout,
         audio_disk_guard,
+        uploads,
     );
     let control_models_route = control_models_endpoint(ctx);
 
-    status_route.or(transcribe_route).or(control_models_route)
+    status_route
+        .or(transcribe_route)
+        .or(control_models_route)
+        .or(stream_route)
+        .map(Reply::into_response)
+        .boxed()
 }
 
 /// GET /api/v1/status - Returns server status and model info
 fn status_endpoint<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
 ) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
     warp::path!("api" / "v1" / "status")
         .and(warp::get())
@@ -196,11 +239,12 @@ fn status_endpoint<T: ServerContext + 'static>(
 
 /// POST /api/v1/transcribe - Accepts audio and returns transcription
 fn transcribe_endpoint<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
     transcription_guard: Arc<Semaphore>,
     client_activity: ClientActivityMap,
     transcribe_timeout: Duration,
     audio_disk_guard: u64,
+    uploads: UploadLimits,
 ) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
     // Auth preflight runs first and carries NO permit/body filters, so an unauthenticated
     // client is rejected before it can take the single transcription permit or stream the
@@ -238,43 +282,64 @@ fn transcribe_endpoint<T: ServerContext + 'static>(
             "X-Voicetypr-Transcription-Task",
         ))
         .and(warp::header::optional::<String>(CONTEXT_HEADER))
-        // Buffer the body BEFORE acquiring the transcription permit. A client
-        // that sends the audio headers then stalls or trickles the upload used
-        // to hold the single serialization permit for the entire (unbounded)
-        // upload, queuing every other remote transcription behind it with no
-        // 408. Now the stalled upload just fills memory — bounded by
-        // `content_length_limit` above — while the permit stays free, so other
-        // clients keep transcribing. The permit + 1h timeout then bound only
-        // the actual transcription. The permit is still owned inside the
-        // spawn_blocking task in `handle_transcribe`, so a timeout or client
-        // disconnect drops it without releasing it early.
         .and(warp::body::content_length_limit(audio_disk_guard))
-        .and(warp::body::bytes())
-        .and(with_transcription_permit(transcription_guard))
-        .map(
+        .and(warp::header::<u32>("content-length"))
+        .and(warp::body::stream())
+        .and(
+            warp::ext::optional::<SocketAddr>()
+                .and(warp::addr::remote())
+                .map(|peer: Option<SocketAddr>, remote| peer.or(remote)),
+        )
+        .and(with_context(ctx))
+        .and(with_client_activity(client_activity))
+        .and_then(
             move |auth_key,
                   content_type,
                   spoken_language,
                   transcription_task,
                   request_context,
-                  body,
-                  permit| {
-                TranscribeRequestParts {
-                    auth_key,
-                    content_type,
-                    spoken_language,
-                    transcription_task,
-                    request_context,
-                    body,
-                    transcribe_timeout,
-                    permit,
+                  length,
+                  stream,
+                  addr,
+                  ctx,
+                  activity| {
+                let uploads = uploads.clone();
+                let guard = transcription_guard.clone();
+                async move {
+                    let (body, budget) = match uploads.read(length, stream).await {
+                        Ok(value) => value,
+                        Err(status) => {
+                            return Ok::<_, Rejection>(
+                                warp::reply::with_header(status, "connection", "close")
+                                    .into_response(),
+                            )
+                        }
+                    };
+                    let permit = guard
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| warp::reject::reject())?;
+                    handle_transcribe(
+                        TranscribeRequestParts {
+                            auth_key,
+                            content_type,
+                            spoken_language,
+                            transcription_task,
+                            request_context,
+                            body,
+                            transcribe_timeout,
+                            permit,
+                            budget,
+                        },
+                        addr,
+                        ctx,
+                        activity,
+                    )
+                    .await
+                    .map(Reply::into_response)
                 }
             },
-        )
-        .and(warp::filters::addr::remote())
-        .and(with_context(ctx))
-        .and(with_client_activity(client_activity))
-        .and_then(handle_transcribe);
+        );
 
     auth_error_route
         .or(content_type_error_route)
@@ -283,13 +348,10 @@ fn transcribe_endpoint<T: ServerContext + 'static>(
 }
 
 /// Waits for a pending check like the hotkey does; anything but ready refuses.
-async fn handle_transcribe_license_preflight<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
+pub(super) async fn handle_transcribe_license_preflight<T: ServerContext + 'static>(
+    ctx: Arc<T>,
 ) -> Result<Box<dyn Reply>, Rejection> {
-    let (license_cache, observe) = {
-        let ctx = ctx.read().await;
-        (ctx.license_cache(), ctx.trial_clock_observer())
-    };
+    let (license_cache, observe) = (ctx.license_cache(), ctx.trial_clock_observer());
     if let Some(observe) = observe {
         let _ = tokio::task::spawn_blocking(observe).await;
     }
@@ -315,11 +377,11 @@ fn host_license_refused(code: &'static str) -> warp::reply::WithStatus<warp::rep
 /// with not_found so the request falls through to the main route. A server without a password
 /// leaves transcription open and always falls through. Mirrors the handler's own auth check,
 /// which stays as defense-in-depth.
-async fn handle_transcribe_auth_preflight<T: ServerContext + 'static>(
+pub(super) async fn handle_transcribe_auth_preflight<T: ServerContext + 'static>(
     auth_key: Option<String>,
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
 ) -> Result<Box<dyn Reply>, Rejection> {
-    let required_password = { ctx.read().await.get_password() };
+    let required_password = ctx.get_password();
     let Some(required_password) = required_password else {
         // Open server: no password configured. Fall through to the main route,
         // which performs transcription without authentication.
@@ -372,7 +434,7 @@ async fn handle_transcribe_content_type_preflight(
 
 /// GET/PATCH /api/v1/control/models - Password-gated remote model control
 fn control_models_endpoint<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
 ) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
     let get_route = warp::path!("api" / "v1" / "control" / "models")
         .and(warp::get())
@@ -400,29 +462,9 @@ fn control_models_endpoint<T: ServerContext + 'static>(
 
 /// Helper to inject context into handlers
 fn with_context<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
-) -> impl Filter<Extract = (Arc<RwLock<T>>,), Error = std::convert::Infallible> + Clone {
+    ctx: Arc<T>,
+) -> impl Filter<Extract = (Arc<T>,), Error = std::convert::Infallible> + Clone {
     warp::any().map(move || ctx.clone())
-}
-
-/// Acquire an owned transcription permit, waiting if all permits are in use.
-/// This filter runs AFTER the body has been fully buffered, so a slow or
-/// stalled upload consumes only memory (bounded by `content_length_limit`) and
-/// never the serialization permit — other remote clients keep transcribing
-/// while a trickled upload drains. The permit is then owned by the blocking
-/// transcription task, bounding only the actual engine work.
-fn with_transcription_permit(
-    guard: Arc<Semaphore>,
-) -> impl Filter<Extract = (OwnedSemaphorePermit,), Error = Rejection> + Clone {
-    warp::any().and_then(move || {
-        let guard = guard.clone();
-        async move {
-            guard
-                .acquire_owned()
-                .await
-                .map_err(|_| warp::reject::reject())
-        }
-    })
 }
 
 /// Helper to inject the client-activity map into the transcribe handler
@@ -459,12 +501,9 @@ fn auth_matches(provided: &str, required: &str) -> bool {
 
 async fn require_control_auth<T: ServerContext + 'static>(
     auth_key: Option<String>,
-    ctx: Arc<RwLock<T>>,
-) -> Result<Arc<RwLock<T>>, Rejection> {
-    let (password, allow_model_control) = {
-        let ctx = ctx.read().await;
-        (ctx.get_password(), ctx.allow_model_control())
-    };
+    ctx: Arc<T>,
+) -> Result<Arc<T>, Rejection> {
+    let (password, allow_model_control) = (ctx.get_password(), ctx.allow_model_control());
 
     check_control_auth(&password, allow_model_control, auth_key)
         .map_err(|_| warp::reject::not_found())?;
@@ -474,12 +513,9 @@ async fn require_control_auth<T: ServerContext + 'static>(
 
 async fn handle_patch_control_preflight<T: ServerContext + 'static>(
     auth_key: Option<String>,
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
 ) -> Result<Box<dyn Reply>, Rejection> {
-    let (password, allow_model_control) = {
-        let ctx = ctx.read().await;
-        (ctx.get_password(), ctx.allow_model_control())
-    };
+    let (password, allow_model_control) = (ctx.get_password(), ctx.allow_model_control());
 
     match check_control_auth(&password, allow_model_control, auth_key) {
         Ok(()) => Err(warp::reject::not_found()),
@@ -539,9 +575,8 @@ fn control_auth_error(failure: ControlAuthFailure) -> Box<dyn Reply> {
 /// Handle GET /api/v1/control/models
 async fn handle_get_model_control<T: ServerContext + 'static>(
     auth_key: Option<String>,
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
 ) -> Result<Box<dyn Reply>, Rejection> {
-    let ctx = ctx.read().await;
     if let Err(failure) =
         check_control_auth(&ctx.get_password(), ctx.allow_model_control(), auth_key)
     {
@@ -562,11 +597,9 @@ async fn handle_get_model_control<T: ServerContext + 'static>(
 
 /// Handle PATCH /api/v1/control/models
 async fn handle_patch_model_control<T: ServerContext + 'static>(
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
     update: RemoteModelControlUpdate,
 ) -> Result<Box<dyn Reply>, Rejection> {
-    let ctx = ctx.write().await;
-
     match ctx.update_shared_model(&update.model, &update.engine) {
         Ok(snapshot) => Ok(Box::new(warp::reply::with_status(
             warp::reply::json(&snapshot),
@@ -582,9 +615,8 @@ async fn handle_patch_model_control<T: ServerContext + 'static>(
 /// Handle GET /api/v1/status
 async fn handle_status<T: ServerContext + 'static>(
     auth_key: Option<String>,
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
 ) -> Result<impl Reply, Rejection> {
-    let ctx = ctx.read().await;
     let server_name = ctx.get_server_name();
 
     info!(
@@ -616,6 +648,9 @@ async fn handle_status<T: ServerContext + 'static>(
     let machine_id =
         crate::remote::discovery::sharing_machine_id().unwrap_or_else(|_| "unknown".to_string());
     let (engine, model) = ctx.model_status_snapshot();
+    let mut capabilities = remote_capabilities_for_engine(&engine);
+    capabilities.supports_streaming =
+        super::stream::supported(&engine, &model, ctx.tls_fingerprint().is_some());
     let response = StatusResponse {
         status: "ok".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -623,8 +658,9 @@ async fn handle_status<T: ServerContext + 'static>(
         name: ctx.get_server_name(),
         machine_id,
         protocol_version: REMOTE_PROTOCOL_VERSION,
+        tls_fingerprint: ctx.tls_fingerprint(),
         engine: Some(engine.clone()),
-        capabilities: Some(remote_capabilities_for_engine(&engine)),
+        capabilities: Some(capabilities),
     };
 
     info!(
@@ -641,6 +677,7 @@ async fn handle_status<T: ServerContext + 'static>(
 fn remote_capabilities_for_engine(engine: &str) -> RemoteCapabilities {
     match crate::provider_capabilities::capabilities_for_engine(engine) {
         Some(capabilities) => RemoteCapabilities {
+            supports_streaming: false,
             supports_initial_prompt: capabilities.supports_initial_prompt,
             supports_structured_terms: capabilities.supports_structured_terms,
             supports_vocabulary_terms: false,
@@ -711,17 +748,16 @@ struct TranscribeRequestParts {
     /// task and held for the full engine run (not released early on timeout or
     /// client disconnect).
     permit: OwnedSemaphorePermit,
+    budget: OwnedSemaphorePermit,
 }
 
 /// Handle POST /api/v1/transcribe
 ///
-/// The transcription (the blocking CPU work) is wrapped in a
-/// `tokio::time::timeout` so a runaway engine run releases the single
-/// serialization permit within the deadline.
+/// The response has a deadline. The engine retains both permits until it exits.
 async fn handle_transcribe<T: ServerContext + 'static>(
     parts: TranscribeRequestParts,
     client_addr: Option<SocketAddr>,
-    ctx: Arc<RwLock<T>>,
+    ctx: Arc<T>,
     client_activity: ClientActivityMap,
 ) -> Result<impl Reply, Rejection> {
     let TranscribeRequestParts {
@@ -733,11 +769,11 @@ async fn handle_transcribe<T: ServerContext + 'static>(
         body,
         transcribe_timeout,
         permit,
+        budget,
     } = parts;
 
     let audio_size_kb = body.len() as f64 / 1024.0;
     let (server_name, model_name, required_password, license_cache) = {
-        let ctx = ctx.read().await;
         (
             ctx.get_server_name(),
             ctx.get_model_name(),
@@ -837,9 +873,8 @@ async fn handle_transcribe<T: ServerContext + 'static>(
     let outcome = tokio::time::timeout(transcribe_timeout, async move {
         let body_for_blocking = body.clone();
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let guard = ctx_for_blocking.blocking_read();
-            guard.transcribe_with_context(
+            let _permits = (permit, budget);
+            ctx_for_blocking.transcribe_with_context(
                 &body_for_blocking,
                 spoken_language.as_deref(),
                 transcription_task.as_deref(),
@@ -1093,6 +1128,7 @@ mod tests {
 
     /// Signals entry to `transcribe` and parks with the engine and permit in flight.
     struct GatedMockContext {
+        protected: bool,
         started: Arc<Notify>,
         /// Blocking release gate: `transcribe` parks on `recv()`. The test
         /// holds the matching `Sender` and drops it to open the gate. Wrapped
@@ -1108,6 +1144,7 @@ mod tests {
             let started = Arc::new(Notify::new());
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             let ctx = Self {
+                protected: false,
                 started: started.clone(),
                 release: Arc::new(std::sync::Mutex::new(release_rx)),
             };
@@ -1127,7 +1164,10 @@ mod tests {
             "gated-mock-server".to_string()
         }
         fn get_password(&self) -> Option<String> {
-            None
+            self.protected.then(|| "secret".into())
+        }
+        fn allow_model_control(&self) -> bool {
+            true
         }
         fn transcribe(
             &self,
@@ -1344,7 +1384,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_status_uses_single_model_status_snapshot() {
-        let ctx = Arc::new(RwLock::new(ConsistentStatusMock));
+        let ctx = Arc::new(ConsistentStatusMock);
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -1369,7 +1409,7 @@ mod tests {
     async fn transcribe_owned_permit_held_when_handler_future_dropped() {
         let (context, started, release_tx) = GatedMockContext::new();
         let guard = test_transcription_guard();
-        let ctx = Arc::new(RwLock::new(context));
+        let ctx = Arc::new(context);
 
         // Acquire the permit explicitly so the test can hand it to the handler
         // (mirroring what the filter chain does before the body is read).
@@ -1387,6 +1427,7 @@ mod tests {
                     request_context: None,
                     body: bytes::Bytes::from_static(b"audio"),
                     transcribe_timeout: REMOTE_TRANSCRIBE_TIMEOUT,
+                    budget: test_transcription_guard().try_acquire_owned().unwrap(),
                     permit,
                 },
                 None, // client_addr — not relevant to this permit-hold test
@@ -1419,7 +1460,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_status_advertises_protocol_engine_and_capabilities() {
-        let ctx = Arc::new(RwLock::new(MockContext));
+        let ctx = Arc::new(MockContext);
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -1444,9 +1485,9 @@ mod tests {
     #[tokio::test]
     async fn test_transcribe_forwards_context_header() {
         let captured_context = Arc::new(Mutex::new(None));
-        let ctx = Arc::new(RwLock::new(ContextCaptureMock {
+        let ctx = Arc::new(ContextCaptureMock {
             captured_context: captured_context.clone(),
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let context = "project glossary: José 中";
@@ -1468,9 +1509,9 @@ mod tests {
     #[tokio::test]
     async fn test_transcribe_without_context_header_passes_none() {
         let captured_context = Arc::new(Mutex::new(Some("stale".to_string())));
-        let ctx = Arc::new(RwLock::new(ContextCaptureMock {
+        let ctx = Arc::new(ContextCaptureMock {
             captured_context: captured_context.clone(),
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -1488,9 +1529,9 @@ mod tests {
     #[tokio::test]
     async fn test_transcribe_drops_oversized_context_header() {
         let captured_context = Arc::new(Mutex::new(Some("stale".to_string())));
-        let ctx = Arc::new(RwLock::new(ContextCaptureMock {
+        let ctx = Arc::new(ContextCaptureMock {
             captured_context: captured_context.clone(),
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
         let oversized_context = BASE64.encode(vec![b'a'; MAX_CONTEXT_HEADER_BYTES + 1]);
 
@@ -1510,9 +1551,9 @@ mod tests {
     #[tokio::test]
     async fn test_transcribe_drops_invalid_base64_context() {
         let captured_context = Arc::new(Mutex::new(Some("stale".to_string())));
-        let ctx = Arc::new(RwLock::new(ContextCaptureMock {
+        let ctx = Arc::new(ContextCaptureMock {
             captured_context: captured_context.clone(),
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -1536,13 +1577,14 @@ mod tests {
     async fn transcribe_rejects_body_exceeding_max_body() {
         // Inject a tiny guard (1 KB) so we can test the rejection without
         // allocating gigabytes. Production uses MAX_AUDIO_BODY_BYTES (512 MB).
-        let ctx = Arc::new(RwLock::new(MockContext));
+        let ctx = Arc::new(MockContext);
         let routes = create_routes_with_limits(
             ctx,
             test_transcription_guard(),
             test_client_activity(),
             REMOTE_TRANSCRIBE_TIMEOUT,
-            1024, // 1 KB guard
+            1024,
+            UploadLimits::default(),
         );
 
         // 2 KB body exceeds the 1 KB injected guard → 413.
@@ -1561,7 +1603,7 @@ mod tests {
     async fn transcribe_accepts_body_above_old_50mb_cap() {
         // 60 MB — comfortably above the former 50 MB cap. The body is buffered
         // in memory under the 512 MB ceiling, so this is accepted instead of 413.
-        let ctx = Arc::new(RwLock::new(MockContext));
+        let ctx = Arc::new(MockContext);
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let large_audio = vec![0u8; 60 * 1024 * 1024];
@@ -1582,8 +1624,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn transcribe_timeout_returns_408_then_serializes_next() {
         let (slow_context, started, release_tx) = GatedMockContext::new();
-        let slow_ctx = Arc::new(RwLock::new(slow_context));
-        let fast_ctx = Arc::new(RwLock::new(MockContext));
+        let slow_ctx = Arc::new(slow_context);
+        let fast_ctx = Arc::new(MockContext);
         let guard = test_transcription_guard();
         let transcribe_timeout = Duration::from_millis(100);
 
@@ -1593,6 +1635,7 @@ mod tests {
             test_client_activity(),
             transcribe_timeout,
             MAX_AUDIO_BODY_BYTES,
+            UploadLimits::default(),
         );
         let fast_routes = create_routes_with_limits(
             fast_ctx,
@@ -1600,6 +1643,7 @@ mod tests {
             test_client_activity(),
             Duration::from_secs(5),
             MAX_AUDIO_BODY_BYTES,
+            UploadLimits::default(),
         );
 
         let first = warp::test::request()
@@ -1699,7 +1743,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_transcribe_endpoint_handles_multibyte_preview_safely() {
-        let ctx = Arc::new(RwLock::new(Utf8PreviewContext));
+        let ctx = Arc::new(Utf8PreviewContext);
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -1723,7 +1767,7 @@ mod tests {
         // succeeds WHILE that gate is still closed. If /status were serialized
         // behind transcription it would hang and hit the 5s watchdog.
         let (mock_ctx, started, release_tx) = GatedMockContext::new();
-        let context = Arc::new(RwLock::new(mock_ctx));
+        let context = Arc::new(mock_ctx);
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
@@ -1809,7 +1853,7 @@ mod tests {
     async fn transcribe_runs_off_runtime_worker() {
         let (context, started, release_tx) = GatedMockContext::new();
         let routes = create_routes(
-            Arc::new(RwLock::new(context)),
+            Arc::new(context),
             test_transcription_guard(),
             test_client_activity(),
         );
@@ -1848,7 +1892,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_concurrent_transcribe_requests_serialize() {
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(100)));
+        let context = Arc::new(DelayedMockContext::new(100));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
@@ -1918,7 +1962,7 @@ mod tests {
             .expect("request 2 failed")
             .status()
             .is_success());
-        let ctx = context.read().await;
+        let ctx = context;
         assert_eq!(
             ctx.max_concurrent_transcriptions(),
             1,
@@ -1931,7 +1975,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_transcription_guard_is_shared_across_route_instances() {
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(100)));
+        let context = Arc::new(DelayedMockContext::new(100));
         let guard = Arc::new(Semaphore::new(1));
         let routes_a = create_routes(context.clone(), guard.clone(), test_client_activity());
         let routes_b = create_routes(context.clone(), guard, test_client_activity());
@@ -1959,7 +2003,7 @@ mod tests {
 
         assert_eq!(response_a.expect("request A panicked").status(), 200);
         assert_eq!(response_b.expect("request B panicked").status(), 200);
-        assert_eq!(context.read().await.max_concurrent_transcriptions(), 1);
+        assert_eq!(context.max_concurrent_transcriptions(), 1);
     }
 
     #[tokio::test]
@@ -1967,7 +2011,7 @@ mod tests {
         let (context, started, release_tx) = GatedMockContext::new();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let routes = create_routes(
-            Arc::new(RwLock::new(context)),
+            Arc::new(context),
             test_transcription_guard(),
             test_client_activity(),
         );
@@ -2025,7 +2069,7 @@ mod tests {
     #[tokio::test]
     async fn test_rapid_sequential_requests_all_complete() {
         // Create context with small delay to simulate work
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(10)));
+        let context = Arc::new(DelayedMockContext::new(10));
 
         // Start server
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -2097,7 +2141,7 @@ mod tests {
         );
 
         // Verify request counter
-        let ctx = context.read().await;
+        let ctx = context;
         assert_eq!(
             ctx.request_counter.load(Ordering::SeqCst),
             num_requests as u32,
@@ -2114,7 +2158,7 @@ mod tests {
     /// Verifies no data corruption or mixing between requests
     #[tokio::test]
     async fn test_rapid_requests_return_correct_responses() {
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(5)));
+        let context = Arc::new(DelayedMockContext::new(5));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
@@ -2206,7 +2250,7 @@ mod tests {
     #[tokio::test]
     async fn test_error_in_one_request_doesnt_affect_others() {
         // Fail on request 2 and 4
-        let context = Arc::new(RwLock::new(FailingMockContext::new(vec![2, 4])));
+        let context = Arc::new(FailingMockContext::new(vec![2, 4]));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
@@ -2264,7 +2308,7 @@ mod tests {
     /// Verifies server stability and no data corruption under stress
     #[tokio::test]
     async fn test_high_load_no_data_corruption() {
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(2)));
+        let context = Arc::new(DelayedMockContext::new(2));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
@@ -2356,7 +2400,7 @@ mod tests {
         );
 
         // Verify request counter matches
-        let ctx = context.read().await;
+        let ctx = context;
         assert_eq!(
             ctx.request_counter.load(Ordering::SeqCst),
             num_requests as u32,
@@ -2372,7 +2416,7 @@ mod tests {
     #[tokio::test]
     async fn test_requests_queued_not_rejected() {
         // Use longer delay to ensure requests overlap
-        let context = Arc::new(RwLock::new(DelayedMockContext::new(50)));
+        let context = Arc::new(DelayedMockContext::new(50));
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
@@ -2439,7 +2483,7 @@ mod tests {
         assert!(all_success, "All requests should succeed (none rejected)");
 
         // Verify all requests were processed
-        let ctx = context.read().await;
+        let ctx = context;
         assert_eq!(
             ctx.request_counter.load(Ordering::SeqCst),
             num_requests as u32,
@@ -2509,7 +2553,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_control_models_requires_password_when_unconfigured() {
-        let ctx = Arc::new(RwLock::new(MockContext));
+        let ctx = Arc::new(MockContext);
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2525,11 +2569,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_control_models_rejects_missing_password() {
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2543,11 +2587,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_control_models_patch_rejects_missing_password_before_body() {
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2565,11 +2609,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_control_models_get_returns_snapshot_with_auth() {
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2587,11 +2631,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_control_models_patch_validates_unknown_model() {
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2608,11 +2652,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_control_models_patch_updates_model_with_auth() {
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2630,11 +2674,11 @@ mod tests {
     }
     #[tokio::test]
     async fn test_control_models_rejects_when_host_opt_in_disabled() {
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: false,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2651,11 +2695,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_control_models_patch_rejects_when_host_opt_in_disabled() {
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: false,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2689,11 +2733,11 @@ mod tests {
     async fn transcribe_rejects_empty_configured_password_with_empty_key() {
         // A configured-but-empty password (`Some("")`) plus an empty X-Voicetypr-Key
         // must NOT authorize via `"" == ""`. Fail closed with 401.
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: String::new(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2713,11 +2757,11 @@ mod tests {
     #[tokio::test]
     async fn transcribe_rejects_empty_configured_password_with_no_key() {
         // No key against an empty configured password: still 401 (never treated as open).
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: String::new(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2734,11 +2778,11 @@ mod tests {
     #[tokio::test]
     async fn transcribe_rejects_empty_provided_key_for_nonempty_password() {
         // An empty X-Voicetypr-Key must never authorize a non-empty password.
-        let ctx = Arc::new(RwLock::new(PasswordedControlContext {
+        let ctx = Arc::new(PasswordedControlContext {
             password: "secret".to_string(),
             model_name: "base.en".to_string(),
             allow_model_control: true,
-        }));
+        });
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2760,7 +2804,7 @@ mod tests {
     #[tokio::test]
     async fn audio_with_content_type_params_is_accepted() {
         // "audio/wav; charset=binary" must pass the starts_with("audio/") preflight.
-        let ctx = Arc::new(RwLock::new(MockContext));
+        let ctx = Arc::new(MockContext);
         let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
 
         let response = warp::test::request()
@@ -2780,7 +2824,7 @@ mod tests {
         // transcription, a non-audio request must return 415 immediately from the
         // content-type preflight — without waiting for the permit or buffering its body.
         let (context, started, release_tx) = GatedMockContext::new();
-        let ctx = Arc::new(RwLock::new(context));
+        let ctx = Arc::new(context);
         let guard = Arc::new(Semaphore::new(1));
         let routes = create_routes(ctx, guard, test_client_activity());
 
@@ -2844,7 +2888,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpStream;
 
-        let ctx = Arc::new(RwLock::new(MockContext));
+        let ctx = Arc::new(MockContext);
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (addr_tx, addr_rx) = tokio::sync::oneshot::channel();
 
@@ -2945,4 +2989,6 @@ mod tests {
         let _ = shutdown_tx.send(());
         let _ = tokio::time::timeout(Duration::from_secs(5), server_handle).await;
     }
+
+    mod admission;
 }

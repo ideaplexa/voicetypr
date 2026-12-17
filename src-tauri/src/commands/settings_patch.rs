@@ -82,6 +82,7 @@ settings_patch_fields! {
     final_text_language: String,
     theme: String,
     polish_keep_words: bool,
+    learned_tone_enabled: bool,
     polish_context_enabled: bool,
     builtin_polish_enabled: Option<bool>,
     labs_local_polish_enabled: Option<bool>,
@@ -108,6 +109,7 @@ settings_patch_fields! {
     pill_indicator_offset: u32,
     pause_media_during_recording: bool,
     allow_cli_dictation: bool,
+    allow_agent_audio_access: bool,
     auto_paste_transcription: bool,
     sharing_port: Option<u16>,
     save_recordings: bool,
@@ -410,6 +412,13 @@ impl SettingsPatch {
                 settings.pause_media_during_recording,
             );
         }
+        if self.allow_agent_audio_access.is_some() {
+            set(
+                &mut changes,
+                "allow_agent_audio_access",
+                settings.allow_agent_audio_access,
+            );
+        }
         if self.allow_cli_dictation.is_some() {
             set(
                 &mut changes,
@@ -438,6 +447,13 @@ impl SettingsPatch {
                 &mut changes,
                 "polish_keep_words",
                 settings.polish_keep_words,
+            );
+        }
+        if self.learned_tone_enabled.is_some() {
+            set(
+                &mut changes,
+                crate::writing::tone::SETTING,
+                settings.learned_tone_enabled,
             );
         }
         if self.polish_context_enabled.is_some() {

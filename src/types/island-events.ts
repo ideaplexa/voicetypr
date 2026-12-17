@@ -41,6 +41,7 @@ export type DictationNote = { generation: number; queued_take?: boolean } & (
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }
   | { kind: "polish_skipped"; reason: PolishSkippedReason }
+  | { kind: "command_mode"; reason: "busy" | "provider" | "secure_or_unsupported" | "unknown" | "too_long" | "timeout" | "selection_changed" | "focus_changed" | "failed" }
   | { kind: "command_skipped"; reason: CommandSkippedReason }
   | { kind: "send_skipped"; reason: SendSkippedReason }
 );
@@ -69,5 +70,16 @@ export interface IslandNotice {
     | 'copy_failed' | 'paste_failed' | 'text_lost' | 'transcription_failed' | 'history_retry'
     | 'shortcut_throttled' | 'no_speech' | 'secure_input'
     | 'nothing_in_history' | 'copy_last_failed' | 'paste_last_failed' | 'paste_last_copied' | 'cancel_failed'
+    | 'swapped_to_unpolished'
+    | 'swap_nothing_to_undo'
+    | 'swap_expired'
+    | 'swap_typed_since'
+    | 'swap_focus_changed'
+    | 'swap_terminal'
+    | 'swap_cant_verify'
+    | 'swap_secure_input'
+    | 'swap_not_watching'
+    | 'swap_busy'
+    | 'swap_uncertain_write'
     | 'polish_toggle_failed' | 'open_dashboard_failed';
 }

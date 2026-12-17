@@ -24,13 +24,12 @@ import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from 
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 import { SETUP_STEPS, SETUP_TOTAL } from "@/components/onboarding/setupSteps";
 import { useSetupExits } from "@/components/onboarding/useSetupExits";
-import { usePolishStatus } from "@/components/polish/usePolishStatus";
+import { usePolishCanRun } from "@/lib/polish-ready";
 import { showDownloadFailuresOnScreen } from "@/hooks/useModelManagement";
 import { shownLocalModels } from "@/components/onboarding/ReadinessLocalPanel";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
-import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import type { LicenseStatus } from "@/types";
@@ -68,8 +67,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const [rechecking, setRechecking] = useState(false);
   const [startedWithAccess] = useState(() => licenseStatus?.status === "licensed" || licenseStatus?.status === "trial");
 
-  const { settings, updateSettings } = useSettings();
-  const { status: polishStatus } = usePolishStatus(`${licenseStatus?.status}:${currentStep}`);
+  const polishReadiness = usePolishCanRun();
 
   // The models whose failed download this screen shows with its reason and Retry (Engine's model list, the first
   // try's download card); everywhere else, the chip included, the toast says it.
@@ -99,12 +97,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     if (!licenseCheckFailed) void onRecheckLicense?.();
   }, [onPaidStep, licenseCheckFailed, onRecheckLicense]);
 
-  // The user's saved choice; a fresh install starts with it on (set in Rust at startup).
-  const builtinChosen = settings?.builtin_polish_enabled === true;
-  const ownReady = polishStatus?.own_provider_ready === true;
-  const ownPolishOn = ownReady && polishStatus.own_provider_enabled;
-  // Polish is switched on, though the server may not run it before a trial.
-  const polishChosen = ownReady ? ownPolishOn : builtinChosen;
+  const polishOn = polishReadiness === "works";
   const caps = capturedBareModifier
     ? [formatBareModifierLabel(capturedBareModifier)]
     : shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows");
@@ -303,13 +296,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       case "polish":
         frame.body = (
           <PolishStep
-            status={polishStatus}
-            builtinChosen={builtinChosen}
-            onBuiltinChange={(on) => void run(() => Promise.resolve(updateSettings({ builtin_polish_enabled: on }, { publishAfterSave: true }))
-              .then(() => flow.failStep(null), () => flow.failStep("Voicetypr couldn’t save the Polish switch.")))}
-            saving={busy}
-            ownProviderLater={remembered === "polish"}
-            onOwnProvider={() => setRemembered("polish")}
+            readiness={polishReadiness}
+            busy={busy || exits.leaving}
+            onOpenPolish={() => void run(() => exits.finishLater("polish"))}
             onNext={() => goTo("try")}
           />
         );
@@ -349,7 +338,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         frame.body = firstTry ? (
           <ResultStep
             result={firstTry}
-            polishOn={polishChosen}
+            polishOn={polishOn}
             shortcut={shortcutLabel}
             shortcutProof={shortcutProof?.shortcut === shortcutInForce ? shortcutProof.by : null}
             onShortcutPressed={() => setShortcutProof({ shortcut: shortcutInForce, by: "press" })}
@@ -362,10 +351,11 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
         frame.back = () => goTo(firstTry ? "result" : "try");
         frame.body = (
           <ForkStep
+            polishOn={polishOn}
             onDeeper={() => {
               setTourIndex(0);
               // Polish style setup is offered only when Polish can run.
-              flow.leaveFork(true, polishChosen && (ownReady || polishStatus?.builtin !== "unreachable"));
+              flow.leaveFork(true, polishOn);
             }}
             onDoneForNow={() => flow.leaveFork(false, false)}
           />
@@ -376,9 +366,8 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
           <UseStep
             saving={busy}
             onChoose={(style) => void run(() => flow.chooseStartingStyle(style, {
-              // Set it now unless a provider of the user's own is set up but off; that waits for it to turn on.
-              applyNow: ownPolishOn || !ownReady,
-              keepForOwnProvider: !ownPolishOn,
+              applyNow: polishOn,
+              keepForOwnProvider: false,
             }).catch(() => flow.failStep("Voicetypr couldn’t save your style.")))}
           />
         );

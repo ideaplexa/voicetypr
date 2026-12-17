@@ -1,9 +1,13 @@
 mod app_category;
+pub(crate) mod browser_site;
+#[cfg(test)]
+mod browser_site_tests;
 pub(crate) mod clipboard_transaction;
 mod corrections;
 #[cfg(test)]
 mod edge_case_bank_tests;
 mod format;
+mod indic;
 mod library_rules;
 #[cfg(test)]
 mod multilingual_tests;
@@ -12,10 +16,17 @@ mod pipeline;
 mod protected_terms_tests;
 mod settings;
 mod snippets;
+pub(crate) mod terminal_agents;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use pipeline::capture_app_with_pid;
+pub use terminal_agents::PolishDestination;
 mod spoken_punctuation;
 #[cfg(test)]
 mod spoken_punctuation_controls_tests;
+pub(crate) mod tone;
 mod vocabulary;
+pub(crate) mod vocabulary_scope;
+pub(crate) mod vocabulary_usage;
 pub(crate) use vocabulary::SPOKEN_FORM;
 mod voice_commands;
 
@@ -25,20 +36,21 @@ pub use app_category::{category_label, category_prompt_hint, classify, AppCatego
 pub use pipeline::{
     capture_active_app_context, job_pipeline_config, process_transcription,
     process_transcription_at, process_transcription_with_overrides, resolve_pipeline_config,
-    PipelineAiState, WritingPipelineOverrides,
+    EffectiveConfig, PipelineAiState, WritingPipelineOverrides,
 };
 #[allow(unused_imports)]
 pub use settings::{
     load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
-    AiExecutionMetadata, AppFormattingRule, AppliedWritingOperation, ContextHint, CustomWord,
-    Snippet, TextReplacementRule, WritingError, WritingOperationKind, WritingProfile,
-    WritingResult, WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
+    AiExecutionMetadata, AppDeliveryMode, AppFormattingRule, AppliedWritingOperation, ContextHint,
+    CustomWord, Snippet, TermScope, TermSource, TextReplacementRule, WritingError,
+    WritingOperationKind, WritingProfile, WritingResult, WritingSettings, WritingStageTimings,
+    WritingWarning, DEFAULT_AGENT_NOTE,
 };
-pub(crate) use vocabulary::effective_vocabulary_terms;
+pub(crate) use vocabulary::{cloud_prompt, effective_vocabulary_terms};
 #[allow(unused_imports)]
 pub use vocabulary::{
     compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,
-    compile_soniox_context, compile_whisper_initial_prompt_for_settings, load_parakeet_vocabulary,
+    compile_soniox_context, compile_whisper_initial_prompt_for_settings,
     parakeet_vocabulary_for_model, parakeet_vocabulary_for_request, strip_whisper_style_hint,
     with_whisper_style_hint, ProviderContextCapabilities, ProviderContextTarget, SonioxContext,
     SonioxContextField, WHISPER_STYLE_HINT,
@@ -56,8 +68,9 @@ pub(crate) use library_rules::{
 pub(crate) use pipeline::effective_transcript_language;
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
-    job_pipeline_config_with_overrides, language_scope_matches, normalize_language_scope,
-    polish_enabled, process_diarized_transcription_at, process_upload_transcription_at,
+    has_matching_app_formatting_rule, job_pipeline_config_with_overrides, language_scope_matches,
+    matching_app_formatting_rule, normalize_language_scope, polish_enabled,
+    process_diarized_transcription_at, process_upload_transcription_at,
     smart_formatting_ai_context, take_app,
 };
 pub(crate) use spoken_punctuation::apply_spoken_punctuation;

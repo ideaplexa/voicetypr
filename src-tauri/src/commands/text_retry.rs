@@ -14,6 +14,11 @@ const POSTED: u8 = 4;
 #[derive(Clone, Default)]
 pub(crate) struct RetryPaste(Arc<AtomicU8>);
 
+pub(super) enum ClipboardPolicy {
+    Retry { keep: bool },
+    Swap,
+}
+
 pub(super) struct Target<'a> {
     pub(super) receipt: &'a RetryPaste,
     pub(super) same_window: &'a dyn Fn() -> bool,
@@ -68,19 +73,41 @@ impl RetryPaste {
         self.0.store(POSTED, Ordering::SeqCst);
     }
 
+    pub(crate) fn swap(
+        text: &str,
+        app: &tauri::AppHandle,
+        current: &dyn Fn() -> Result<(), String>,
+    ) -> bool {
+        matches!(
+            Self::default().insert(
+                text,
+                Some(app),
+                &|| true,
+                ClipboardPolicy::Swap,
+                current,
+                &|| Commit::Paste,
+                false,
+            ),
+            Ok(Ok(PasteOutcome::Pasted))
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn insert(
         &self,
         text: &str,
         authorized_app: Option<&tauri::AppHandle>,
         same_window: &dyn Fn() -> bool,
-        keep: bool,
+        policy: ClipboardPolicy,
         current: &dyn Fn() -> Result<(), String>,
         commit: &dyn Fn() -> Commit,
+        replacement: bool,
     ) -> Result<Result<PasteOutcome, HeldReason>, String> {
+        let keep = matches!(policy, ClipboardPolicy::Retry { keep: true });
         let dispatch = |owned: &dyn Fn() -> bool, token_current: &dyn Fn() -> bool| {
             let authorize = || {
                 current()?;
-                match commit() {
+                match if replacement { Commit::Paste } else { commit() } {
                     Commit::Paste => (),
                     Commit::Hold(reason) => return Ok(Some(reason)),
                     Commit::Cancelled => {
@@ -103,6 +130,12 @@ impl RetryPaste {
                     && menu_tracking::paste_ready(authorized_app)
             };
             if authorized_app.is_none() || !ready() {
+                if replacement {
+                    return Err("Command paste unavailable".into());
+                }
+                if matches!(policy, ClipboardPolicy::Swap) {
+                    return Err("Swap no longer authorized".into());
+                }
                 if let Some(reason) = authorize()? {
                     return Ok(Err(reason));
                 }
@@ -127,13 +160,16 @@ impl RetryPaste {
                 if !ready() {
                     return Err("Retry paste no longer ready".to_string());
                 }
-                if !same_window() {
+                if !replacement && !same_window() {
                     held.set(Some(HeldReason::NotInFront));
                     return Err("Retry window changed".to_string());
                 }
                 current()?;
                 if keytrigger::backend::secure_input_enabled() || !token_current() {
                     return Err("Retry paste no longer safe".to_string());
+                }
+                if replacement && commit() != Commit::Paste {
+                    return Err("Command cancelled".into());
                 }
                 self.seal()
             };

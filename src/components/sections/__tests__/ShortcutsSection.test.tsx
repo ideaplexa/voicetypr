@@ -41,6 +41,14 @@ const actionDefinitions: ShortcutActionDefinition[] = [
     allows_single_key: true,
   },
   {
+    action: "command_mode",
+    label: "Command Mode",
+    description: "Edit selected text or generate new text with your own AI provider.",
+    section: "Recording",
+    recommended_trigger: "pressed",
+    allows_single_key: false,
+  },
+  {
     action: "dictate_and_send",
     label: "Dictate and send",
     description: "Start or stop a dictation that presses Enter after pasting.",
@@ -76,6 +84,14 @@ const actionDefinitions: ShortcutActionDefinition[] = [
     action: "toggle_ai_formatting",
     label: "Toggle Polish",
     description: "Turn Polish on or off.",
+    section: "Polish",
+    recommended_trigger: "pressed",
+    allows_single_key: true,
+  },
+  {
+    action: "undo_polish",
+    label: "Undo Polish",
+    description: "Restore the last pasted dictation without AI edits.",
     section: "Polish",
     recommended_trigger: "pressed",
     allows_single_key: true,
@@ -157,6 +173,7 @@ describe("ShortcutsSection", () => {
       screen.getByText("Press Escape twice while recording to cancel the current take."),
     ).toBeInTheDocument();
     expect(screen.getByText("Copy Last Transcription")).toBeInTheDocument();
+    expect(screen.getByText("Undo Polish")).toBeInTheDocument();
     expect(screen.getByText("Toggle Polish")).toBeInTheDocument();
     expect(screen.getByText("Open Voicetypr")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Set shortcut" })).toHaveLength(
@@ -195,11 +212,11 @@ describe("ShortcutsSection", () => {
     });
   });
 
-  it("saves a dictate-and-send shortcut through the same save path as a pressed toggle", async () => {
+  it.each([["Dictate and send", "dictate_and_send"], ["Command Mode", "command_mode"]])("saves %s as a pressed toggle", async (label, action) => {
     const user = userEvent.setup();
     render(<ShortcutsSection />);
 
-    const sendRow = await screen.findByRole("group", { name: "Dictate and send" });
+    const sendRow = await screen.findByRole("group", { name: label });
     await user.click(within(sendRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Control>}{Alt>}s{/Alt}{/Control}");
     await waitFor(() => expect(within(sendRow).getByRole("button", { name: "Save" })).toBeEnabled());
@@ -214,7 +231,7 @@ describe("ShortcutsSection", () => {
         settings: {
           bindings: [
             expect.objectContaining({
-              action: "dictate_and_send",
+              action,
               shortcut: "Control+Alt+S",
               trigger: "pressed",
               enabled: true,

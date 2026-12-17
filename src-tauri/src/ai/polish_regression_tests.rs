@@ -72,6 +72,7 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let out = tempfile::tempdir().unwrap();
     let args = EvalArgs {
+        app: None,
         golden: repo.join("perf-corpus/polish/golden.jsonl"),
         fixture: Some(repo.join("perf-corpus/polish/fixtures/claude-haiku-baseline.jsonl")),
         out: out.path().to_path_buf(),

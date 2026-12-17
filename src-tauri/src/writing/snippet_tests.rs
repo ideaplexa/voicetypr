@@ -21,6 +21,10 @@ struct Fixture {
 #[test]
 fn multilingual_snippets_match_only_the_intended_whole_utterance() {
     let fixtures = [
+        ("bn-dari", "ঠিক।", Some("bn-BD"), "ঠিক", true),
+        ("hi-danda", "आज।", Some("hi_IN"), "आज", true),
+        ("ur-stop", "آج۔", Some("ur-PK"), "آج", true),
+        ("unknown-dari", "ঠিক।", None, "ঠিক", false),
         ("de-case", "ÖFFNE.", Some("de"), "Öffne", true),
         ("de-region", "öffne!", Some("de-AT"), "Öffne", true),
         ("de-nfd", "O\u{308}ffne?", Some("de-CH"), "öffne", true),
@@ -181,6 +185,7 @@ fn multilingual_snippets_match_only_the_intended_whole_utterance() {
                     FormatStageSettings {
                         paragraphs: false,
                         remove_fillers: false,
+                        ..FormatStageSettings::default()
                     },
                     &[],
                 )

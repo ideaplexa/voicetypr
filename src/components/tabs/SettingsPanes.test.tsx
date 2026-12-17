@@ -81,6 +81,9 @@ describe("Settings pane controls", () => {
     expect(screen.getByText("Appearance")).toBeInTheDocument();
     expect(screen.getByText("Open at login")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Updates" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Profile & backup" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export profile" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import profile" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Privacy" })).toBeInTheDocument();
     expect(screen.queryByText("Menu bar icon")).not.toBeInTheDocument();
     screen.getByRole("button", { name: "Dark" }).focus();

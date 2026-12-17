@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { EnhancementSettings } from "@/components/EnhancementSettings";
@@ -6,15 +6,15 @@ import { useState } from "react";
 import { DEFAULT_AGENT_NOTE_LINE, defaultWritingSettings, mergeWritingSettings, type WritingSettings } from "@/types/writing";
 
 const rules = [
-  { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
-  { app_name: "Cursor", preset: "Code", enabled: false, press_enter: true },
+  { app_name: "Slack", preset: "Message", enabled: true, press_enter: false, delivery_mode: "text" },
+  { app_name: "Cursor", preset: "Code", enabled: false, press_enter: true, delivery_mode: "text" },
 ] as const;
 
 function renderStyles(disabled = false) {
   const change = vi.fn();
   render(<EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript"
     writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [...rules] }}
-    aiFormattingEnabled providerContent={<p>Provider</p>} onPresetChange={vi.fn()}
+    aiFormattingEnabled onPresetChange={vi.fn()}
     onFinalTextLanguageChange={vi.fn()} onWritingSettingsChange={change} writingSettingsDisabled={disabled} />);
   return change;
 }
@@ -68,7 +68,33 @@ it("turns Enter after pasting on for one app without touching its style", async 
 it("adds a new app with Enter after pasting off", async () => {
   const change = renderStyles();
   await userEvent.setup().click(screen.getByRole("button", { name: "Add override" }));
-  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [...rules, { app_name: "", preset: "CleanDictation", enabled: true, press_enter: false }] });
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [...rules, { app_name: "", preset: "CleanDictation", enabled: true, press_enter: false, delivery_mode: "text" }] });
+});
+
+it("switches one app to audio clip delivery, hiding its style but keeping Enter after pasting", async () => {
+  const change = renderStyles();
+  expect(screen.getByRole("combobox", { name: "Style for Slack" })).toBeInTheDocument();
+  expect(screen.queryByText("Skips transcription and pastes your voice clip.")).not.toBeInTheDocument();
+  const delivery = screen.getByRole("group", { name: "Delivery for Slack" });
+  await userEvent.setup().click(within(delivery).getByRole("button", { name: "Send audio clip" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], delivery_mode: "audio_clip" }, rules[1]] });
+});
+
+it("hides the style picker in audio mode while the Enter switch stays available", async () => {
+  const change = vi.fn();
+  render(<EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript"
+    writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ ...rules[0], delivery_mode: "audio_clip" as const }] }}
+    aiFormattingEnabled onPresetChange={vi.fn()}
+    onFinalTextLanguageChange={vi.fn()} onWritingSettingsChange={change} />);
+  expect(screen.queryByRole("combobox", { name: "Style for Slack" })).not.toBeInTheDocument();
+  expect(screen.getByText("Skips transcription and pastes your voice clip.")).toBeInTheDocument();
+  const enter = screen.getByRole("switch", { name: "Press Enter after pasting in Slack" });
+  expect(enter).toHaveAttribute("aria-checked", "false");
+  await userEvent.setup().click(enter);
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], delivery_mode: "audio_clip", press_enter: true }] });
+  const delivery = screen.getByRole("group", { name: "Delivery for Slack" });
+  await userEvent.setup().click(within(delivery).getByRole("button", { name: "Dictate text" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], delivery_mode: "text" }] });
 });
 
 it("disables every app-rule control while settings are unavailable", () => {
@@ -89,7 +115,7 @@ it("shows the note for AI apps off, with the exact line it would add", () => {
 function NoteSettings({ onSave }: { onSave: (settings: WritingSettings) => void }) {
   const [settings, setSettings] = useState<WritingSettings>(defaultWritingSettings);
   return <EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript" writingSettings={settings}
-    aiFormattingEnabled providerContent={<p>Provider</p>} onPresetChange={vi.fn()} onFinalTextLanguageChange={vi.fn()}
+    aiFormattingEnabled onPresetChange={vi.fn()} onFinalTextLanguageChange={vi.fn()}
     onWritingSettingsChange={(patch) => { const next = { ...settings, ...patch }; setSettings(next); onSave(next); }} />;
 }
 
@@ -120,3 +146,13 @@ it("keeps the note off for settings saved before it existed", () => {
   expect(mergeWritingSettings(old).agent_note).toEqual({ enabled: false, line: DEFAULT_AGENT_NOTE_LINE });
 });
 
+it("reads rules saved before delivery modes existed as text dictation", () => {
+  const legacy = {
+    ...defaultWritingSettings,
+    app_formatting_rules: [{ app_name: "Slack", preset: "Message", enabled: true, press_enter: true }],
+  } as unknown as Partial<typeof defaultWritingSettings>;
+  const merged = mergeWritingSettings(legacy);
+  expect(merged.app_formatting_rules).toEqual([
+    { app_name: "Slack", preset: "Message", enabled: true, press_enter: true, delivery_mode: "text" },
+  ]);
+});

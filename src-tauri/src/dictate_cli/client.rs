@@ -93,10 +93,24 @@ pub(crate) fn kept_request(
     timeout: Duration,
     forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
 ) -> Result<serde_json::Value, Reply> {
+    json_request(
+        timeout,
+        super::KEPT,
+        |port, token| forwarded_args(super::DictateAction::Kept, port, token),
+        forward,
+    )
+}
+
+pub(crate) fn json_request(
+    timeout: Duration,
+    label: &str,
+    args: impl FnOnce(u16, &str) -> Vec<String>,
+    forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
+) -> Result<serde_json::Value, Reply> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Reply::Failed)?;
     let port = listener.local_addr().map_err(|_| Reply::Failed)?.port();
     let token = new_token();
-    match forward(&forwarded_args(super::DictateAction::Kept, port, &token)) {
+    match forward(&args(port, &token)) {
         Ok(()) => {}
         Err(ForwardError::NotRunning) => return Err(Reply::NotRunning),
         Err(ForwardError::NoAnswer) => return Err(Reply::NoAnswer),
@@ -106,7 +120,7 @@ pub(crate) fn kept_request(
     let mut lines = accept_app(&listener, &token, deadline).ok_or(Reply::NoAnswer)?;
     lines.max = MAX_TAKE_LINE_BYTES;
     let line = lines.next(deadline).ok_or(Reply::NoAnswer)?;
-    let prefix = format!("{token} {} ", super::KEPT);
+    let prefix = format!("{token} {label} ");
     match line.trim_end().strip_prefix(&prefix) {
         Some(kept) => serde_json::from_str(kept).map_err(|_| Reply::Failed),
         None => Err(parse_reply_line(&line, &token).unwrap_or(Reply::NoAnswer)),
@@ -365,7 +379,7 @@ pub(crate) fn socket_path(identifier: &str) -> std::path::PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn forward(identifier: &str, args: &[String]) -> Result<(), ForwardError> {
+pub(crate) fn forward(identifier: &str, args: &[String]) -> Result<(), ForwardError> {
     forward_to_socket(&socket_path(identifier), args)
 }
 
@@ -400,7 +414,7 @@ pub(crate) fn forward_to_socket(
 /// tauri-plugin-single-instance 2.x on Windows: a hidden window named after the
 /// identifier takes WM_COPYDATA "cwd|arg|arg..." with dwData 1542.
 #[cfg(windows)]
-fn forward(identifier: &str, args: &[String]) -> Result<(), ForwardError> {
+pub(crate) fn forward(identifier: &str, args: &[String]) -> Result<(), ForwardError> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -448,6 +462,6 @@ pub(crate) fn windows_payload(args: &[String]) -> Vec<u8> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn forward(_identifier: &str, _args: &[String]) -> Result<(), ForwardError> {
+pub(crate) fn forward(_identifier: &str, _args: &[String]) -> Result<(), ForwardError> {
     Err(ForwardError::Failed)
 }

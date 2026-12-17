@@ -21,7 +21,46 @@ fn profile(dir: &tempfile::TempDir) -> tauri::App<MockRuntime> {
 }
 
 async fn save(app: &AppHandle<MockRuntime>, settings: Settings, key: &str) -> Result<bool, String> {
-    save_settings_with(app.clone(), settings, None, Some(vec![key.into()]), None).await
+    save_settings_with(
+        app.clone(),
+        settings,
+        None,
+        Some(vec![key.into()]),
+        None,
+        false,
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::serial(settings_save_lock)]
+async fn only_an_exact_profile_import_save_can_clear_a_separate_push_to_talk_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = profile(&dir);
+    let app = app.handle();
+    let store = app.store("settings").unwrap();
+    store.set("ptt_hotkey", json!("Control+Shift+P"));
+    store.save().unwrap();
+
+    let keys = || Some(vec!["ptt_hotkey".into()]);
+    let without_ptt = Settings::default();
+
+    // Compatibility whole-object saves still treat an absent optional value as
+    // "not changed"; profile Replace is the one exact portable-state writer.
+    assert!(
+        save_settings_with(app.clone(), without_ptt.clone(), None, keys(), None, false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.get("ptt_hotkey"), Some(json!("Control+Shift+P")));
+
+    assert!(
+        save_settings_with(app.clone(), without_ptt, None, keys(), None, true)
+            .await
+            .unwrap()
+    );
+    assert!(store.get("ptt_hotkey").is_none());
+    assert!(disk(&dir).get("ptt_hotkey").is_none());
 }
 
 fn disk(dir: &tempfile::TempDir) -> Value {
@@ -152,6 +191,7 @@ async fn failed_immediate_polish_off_restores_previous_value_in_memory_and_on_la
         None,
         Some(vec![key.into(), "hotkey".into()]),
         None,
+        false,
     )
     .await
     .unwrap_err();
@@ -213,6 +253,7 @@ async fn overlapping_failing_immediate_polish_offs_restore_original_committed_va
             None,
             Some(vec![key.into(), "hotkey".into()]),
             None,
+            false,
         )
     };
 
@@ -264,6 +305,7 @@ async fn failed_immediate_polish_off_restores_disk_if_concurrent_save_flushed_un
         None,
         Some(vec![key.into(), "hotkey".into()]),
         None,
+        false,
     );
     tokio::pin!(theme_save, invalid_off);
     assert!(futures_util::poll!(&mut theme_save).is_pending());
@@ -303,6 +345,7 @@ async fn second_overlapping_failing_off_after_concurrent_flush_still_restores_di
             None,
             Some(vec![key.into(), "hotkey".into()]),
             None,
+            false,
         )
     };
 

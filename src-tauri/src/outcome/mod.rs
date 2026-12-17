@@ -150,6 +150,10 @@ pub enum Delivered {
         words: u32,
         polished: bool,
     },
+    /// The voice clip reached the clipboard and was pasted, or was left there.
+    AudioClip {
+        paste: crate::commands::text::PasteOutcome,
+    },
     /// The clipboard copy itself failed; \`in_history\` once History has the text.
     CopyFailed {
         in_history: bool,
@@ -172,6 +176,7 @@ pub struct Held {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Changed {
+    SwappedToUnpolished,
     PolishOn,
     PolishOff,
     PolishNeedsSetup,
@@ -197,6 +202,7 @@ pub enum ActionFailed {
     Cancel,
     /// Polish could not be switched on or off.
     PolishToggle,
+    SwapBack(crate::insertion::swap_back::SwapSkipped),
     /// The main window could not be opened.
     OpenDashboard,
 }

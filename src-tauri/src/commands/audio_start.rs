@@ -51,8 +51,11 @@ pub(super) struct PreviewSettings {
     pub tap: bool,
     pub engine: bool,
     pub live: bool,
+    pub audio_clip: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub eager_final: bool,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub overlap_final: bool,
 }
 
 pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option<PreviewSettings> {
@@ -72,11 +75,19 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
         };
-        let live = store
-            .as_ref()
-            .and_then(|s| s.get("transcription_mode"))
-            .and_then(|v| v.as_str().map(|s| s == "live_preview"))
-            .unwrap_or(false);
+        let command = crate::recording::queue::is_command(generation);
+        // Pin one authoritative delivery decision for this generation BEFORE
+        // any streaming tap, realtime cloud socket (Soniox/Deepgram), LAN
+        // stream, or eager recognizer is constructed.
+        let decision = crate::recording::audio_clip::pin_decision(app, generation);
+        let audio_clip = decision.suppresses_recognition();
+        let live = !command
+            && !audio_clip
+            && store
+                .as_ref()
+                .and_then(|s| s.get("transcription_mode"))
+                .and_then(|v| v.as_str().map(|s| s == "live_preview"))
+                .unwrap_or(false);
         state
             .recording_live_preview
             .store(live, AtomicOrdering::SeqCst);
@@ -91,11 +102,14 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             MEDIA_CONTROLLER.resume_if_we_paused();
         }
         PreviewSettings {
-            tap: live || enabled("streaming_tap_enabled"),
-            engine: live || enabled("streaming_engine_enabled"),
+            tap: live || !command && !audio_clip && enabled("streaming_tap_enabled"),
+            engine: live || !command && !audio_clip && enabled("streaming_engine_enabled"),
             live,
+            audio_clip,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            eager_final: enabled(crate::whisper::eager_final::STORE_FLAG),
+            eager_final: !audio_clip && enabled(crate::whisper::eager_final::STORE_FLAG),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            overlap_final: !audio_clip && enabled(crate::whisper::eager_final::OVERLAP_FLAG),
         }
     })
 }
@@ -160,59 +174,82 @@ pub(super) fn construct(
                     .route
                     .at_capture(&config.current_engine, &config.current_model),
             );
-            let realtime = config.current_engine == "soniox"
+            let realtime = !setup.preview.audio_clip
+                && config.current_engine == "soniox"
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
                 && direct;
-            let supported = crate::transcription::stream::EngineStreamCapabilities::for_engine(
-                ProviderEngine::from_engine_str(&config.current_engine)
-                    .unwrap_or(ProviderEngine::Remote),
-            )
-            .supports_streaming;
-            let tap = (setup.preview.tap || realtime) && supported;
-            let engine = (setup.preview.engine || realtime) && supported;
-            let factory = match config.current_engine.as_str() {
-                "soniox" | "deepgram" if !direct => None,
-                "parakeet" => build_parakeet_stream_sink_factory(
-                    app,
-                    config,
-                    tap,
-                    engine,
-                    setup.preview.live,
-                    setup.generation,
-                ),
-                "whisper" => build_whisper_stream_sink_factory(
-                    app,
-                    config,
-                    tap,
-                    engine,
-                    setup.preview.live,
-                    setup.generation,
-                ),
-                "soniox" | "deepgram" => cloud_ws::factory(
-                    app,
-                    config,
-                    tap,
-                    engine,
-                    setup.preview.live,
-                    setup.generation,
-                ),
-                _ => None,
+            let supported = !direct
+                || crate::transcription::stream::EngineStreamCapabilities::for_engine(
+                    ProviderEngine::from_engine_str(&config.current_engine)
+                        .unwrap_or(ProviderEngine::Remote),
+                )
+                .supports_streaming;
+            let tap =
+                !setup.preview.audio_clip && direct && (setup.preview.tap || realtime) && supported;
+            let engine =
+                !setup.preview.audio_clip && (setup.preview.engine || realtime) && supported;
+            let factory = if setup.preview.audio_clip {
+                None
+            } else {
+                match config.current_engine.as_str() {
+                    _ if !direct => {
+                        lan::stream_factory(app, config, setup.preview.live, setup.generation)
+                    }
+                    "parakeet" => build_parakeet_stream_sink_factory(
+                        app,
+                        config,
+                        tap,
+                        engine,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                    "whisper" => build_whisper_stream_sink_factory(
+                        app,
+                        config,
+                        tap,
+                        engine,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                    "soniox" | "deepgram" => cloud_ws::factory(
+                        app,
+                        config,
+                        tap,
+                        engine,
+                        setup.preview.live,
+                        setup.generation,
+                    ),
+                    _ => None,
+                }
             };
+            let tap = tap || factory.is_some();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (tap, factory) = {
-                let eager = (direct
-                    && config.current_engine == "whisper"
+                let eager = (!setup.preview.audio_clip
+                    && direct
+                    && match config.current_engine.as_str() {
+                        "whisper" => true,
+                        // Live preview owns the sidecar through release.
+                        "parakeet" => factory.is_none(),
+                        _ => false,
+                    }
                     && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE)
                     .then(|| {
+                        let prompt_app = app.clone();
+                        let prompt_gen = setup.generation;
                         crate::whisper::eager_final::sink_factory(
                             app,
-                            setup.preview.eager_final,
-                            &config.current_model,
-                            &config.speech_language,
+                            (setup.preview.eager_final, setup.preview.overlap_final),
+                            (&config.current_engine, &config.current_model),
+                            (&config.speech_language, config.language.requested()),
                             setup.generation,
                             setup.path,
-                            |spoken| {
-                                crate::commands::audio::compile_whisper_initial_prompt(app, spoken)
+                            move |spoken| {
+                                crate::writing::vocabulary_scope::whisper(
+                                    &prompt_app,
+                                    prompt_gen,
+                                    spoken,
+                                )
                             },
                         )
                     })
@@ -267,6 +304,7 @@ fn stop_owned<R: Runtime>(
     generation: u64,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
+    crate::recording::queue::with_record(generation, crate::command_mode::discard);
     crate::context_capture::discard(generation);
     state.capture_interrupts.interrupt(generation);
     let recorder_state = app.state::<RecorderState>();

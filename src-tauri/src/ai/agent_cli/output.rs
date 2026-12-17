@@ -64,6 +64,47 @@ pub(super) fn parse_plain_text(stdout: &[u8]) -> Result<String, MappedAiProvider
     }
 }
 
+fn is_truncated_or_refused_reason(reason: &str) -> bool {
+    matches!(
+        reason.trim().to_ascii_lowercase().as_str(),
+        "length"
+            | "max_tokens"
+            | "max_output_tokens"
+            | "model_context_window_exceeded"
+            | "content_filter"
+            | "refusal"
+            | "safety"
+            | "incomplete"
+            | "aborted"
+            | "error"
+            | "error_max_turns"
+    )
+}
+
+fn value_has_bad_stop_reason(value: &Value) -> bool {
+    for key in [
+        "stopReason",
+        "stop_reason",
+        "finishReason",
+        "finish_reason",
+        "subtype",
+        "status",
+    ] {
+        if let Some(reason) = value.get(key).and_then(Value::as_str) {
+            if is_truncated_or_refused_reason(reason) {
+                return true;
+            }
+        }
+    }
+    if value
+        .get("incomplete_details")
+        .is_some_and(|v| !v.is_null())
+    {
+        return true;
+    }
+    false
+}
+
 fn parse_codex_jsonl(stdout: &[u8]) -> Result<String, MappedAiProviderError> {
     let text = String::from_utf8_lossy(stdout);
     let mut last_message = None;
@@ -75,6 +116,12 @@ fn parse_codex_jsonl(stdout: &[u8]) -> Result<String, MappedAiProviderError> {
             return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
                 cli_error_message(&value),
             )));
+        }
+        if value_has_bad_stop_reason(&value)
+            || value.get("response").is_some_and(value_has_bad_stop_reason)
+            || value.get("item").is_some_and(value_has_bad_stop_reason)
+        {
+            return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
         }
         if value.get("type").and_then(Value::as_str) != Some("item.completed") {
             continue;
@@ -117,6 +164,9 @@ pub(super) fn parse_claude_json(stdout: &[u8]) -> Result<String, MappedAiProvide
         return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
             cli_error_message(&value),
         )));
+    }
+    if value_has_bad_stop_reason(&value) {
+        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
     }
 
     if let Some(result) = value.get("result").and_then(Value::as_str) {
@@ -210,6 +260,14 @@ fn parse_pi_jsonl(stdout: &[u8]) -> Result<String, MappedAiProviderError> {
             return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
                 message,
             )));
+        }
+        if value_has_bad_stop_reason(&value)
+            || value
+                .get("message")
+                .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                .is_some_and(value_has_bad_stop_reason)
+        {
+            return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
         }
         if let Some(message_text) = assistant_message_text(&value) {
             if !message_text.trim().is_empty() {
@@ -463,5 +521,28 @@ not a json line\n";
         assert!(extract_json_payload("no braces").is_none());
         // `}` before `{` → empty slice rejected.
         assert!(extract_json_payload("} {").is_none());
+    }
+
+    #[test]
+    fn structured_cli_parsers_reject_max_token_and_refusal_stops() {
+        // OMP / pi JSONL truncated assistant response must fail closed.
+        let pi_truncated = b"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"length\",\"content\":[{\"type\":\"text\",\"text\":\"Partial truncated\"}]}}\n";
+        assert!(parse_pi_jsonl(pi_truncated).is_err());
+
+        let pi_max_tokens = b"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"max_tokens\",\"content\":[{\"type\":\"text\",\"text\":\"Partial truncated\"}]}}\n";
+        assert!(parse_pi_jsonl(pi_max_tokens).is_err());
+
+        let pi_ok = b"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"Complete output.\"}]}}\n";
+        assert_eq!(parse_pi_jsonl(pi_ok).unwrap(), "Complete output.");
+
+        // Claude JSON refusal / max_tokens must fail closed.
+        let claude_refusal =
+            br#"{"type":"result","result":"Sorry","stop_reason":"refusal","is_error":false}"#;
+        assert!(parse_claude_json(claude_refusal).is_err());
+
+        // Codex JSONL incomplete response must fail closed.
+        let codex_incomplete = br#"{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"Partial"}}
+{"type":"response.incomplete","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}"#;
+        assert!(parse_codex_jsonl(codex_incomplete).is_err());
     }
 }

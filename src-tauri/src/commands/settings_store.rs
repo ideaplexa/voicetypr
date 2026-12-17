@@ -15,7 +15,7 @@ use serde_json::json;
 use tauri::{async_runtime::Mutex as AsyncMutex, AppHandle, Manager};
 
 /// Read only. The save path stages migrations with the patch after validation.
-pub(super) fn snapshot<R: tauri::Runtime>(
+pub(crate) fn snapshot<R: tauri::Runtime>(
     app: &AppHandle<R>,
     store: &tauri_plugin_store::Store<R>,
 ) -> Settings {
@@ -56,6 +56,10 @@ pub(super) fn snapshot<R: tauri::Runtime>(
             store.get("polish_keep_words").as_ref(),
             false,
         ),
+        learned_tone_enabled: store
+            .get(crate::writing::tone::SETTING)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
         polish_context_enabled: load_polish_context(store),
         builtin_polish_enabled: store
             .get(crate::ai::builtin::SETTING_KEY)
@@ -203,6 +207,10 @@ pub(super) fn snapshot<R: tauri::Runtime>(
             .get("pause_media_during_recording")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| Settings::default().pause_media_during_recording),
+        allow_agent_audio_access: store
+            .get("allow_agent_audio_access")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
         allow_cli_dictation: store
             .get("allow_cli_dictation")
             .and_then(|v| v.as_bool())

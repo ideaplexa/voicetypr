@@ -482,6 +482,8 @@ pub(crate) async fn transcribe_upload_audio(
         server_id,
         host,
         port,
+        fingerprint,
+        plaintext_allowed,
         password,
         ..
     } = &engine_selection
@@ -499,7 +501,8 @@ pub(crate) async fn transcribe_upload_audio(
         let audio_size_kb = audio_data.len() as f64 / 1024.0;
         log::info!("🌐 [Remote Upload] Sending {:.1} KB audio", audio_size_kb);
 
-        let server_conn = RemoteServerConnection::new(host.clone(), *port, password.clone());
+        let server_conn = RemoteServerConnection::new(host.clone(), *port, password.clone())
+            .with_trust(fingerprint.clone(), *plaintext_allowed);
 
         let origin = retry_generation
             .map(crate::recording::origin::Origin::for_take)
@@ -617,7 +620,12 @@ pub(crate) async fn transcribe_upload_audio(
                 },
                 spoken_language: Some(language.clone()),
                 task: transcription_job.task,
-                context: RequestContext::default(),
+                context: RequestContext {
+                    local_vocabulary: cli_options
+                        .and_then(|options| options.writing_settings.clone())
+                        .map(Box::new),
+                    ..Default::default()
+                },
                 timeout: TimeoutPolicy::Upload,
                 cancellation: cancellation.clone(),
                 initial_prompt,
@@ -892,6 +900,8 @@ mod cli {
     fn parakeet_vocabulary_override_uses_settings_and_desktop_fallback_is_unset() {
         let settings = crate::writing::WritingSettings {
             custom_words: vec![crate::writing::CustomWord {
+                scope: Default::default(),
+                source: Default::default(),
                 phrase: "Voicetypr".to_string(),
                 spoken_form: None,
                 language: None,

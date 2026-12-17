@@ -13,12 +13,15 @@ async fn real_configured_agent_cli_round_trip() {
     );
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: provider,
         model_id: String::new(),
         reasoning_level: Some("low".to_string()),
         fast_mode: false,
         input_text: "reply okay".to_string(),
         reference: None,
+        indic: None,
         needs_output_language_transform: false,
         prompt: "Return exactly OK. Do not use tools.".to_string(),
         timeout_ms: 9_000,
@@ -39,12 +42,15 @@ async fn real_configured_agent_cli_round_trip() {
 async fn real_claude_code_cold_spawn_round_trip() {
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: PROVIDER_CLAUDE_CODE.to_string(),
         model_id: String::new(),
         reasoning_level: Some("low".to_string()),
         fast_mode: false,
         input_text: "uhh so basically like um lets fix the bug".to_string(),
         reference: None,
+        indic: None,
         needs_output_language_transform: false,
         prompt:
             "Clean up this voice dictation into clear written English. Output only the fixed text."
@@ -66,12 +72,15 @@ async fn real_claude_code_cold_spawn_round_trip() {
 async fn real_pi_cold_spawn_round_trip() {
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: PROVIDER_PI.to_string(),
         model_id: String::new(),
         reasoning_level: Some("off".to_string()),
         fast_mode: false,
         input_text: "uhh so basically like um lets fix the bug".to_string(),
         reference: None,
+        indic: None,
         needs_output_language_transform: false,
         prompt:
             "Clean up this voice dictation into clear written English. Output only the fixed text."
@@ -92,12 +101,15 @@ async fn real_pi_cold_spawn_round_trip() {
 async fn real_omp_cold_spawn_round_trip() {
     let runtime = AgentCliRuntime::new();
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: PROVIDER_OMP.to_string(),
         model_id: String::new(),
         reasoning_level: Some("off".to_string()),
         fast_mode: false,
         input_text: "hello; echo $HOME $(whoami)".to_string(),
         reference: None,
+        indic: None,
         needs_output_language_transform: false,
         prompt:
             "Clean up this voice dictation into clear written English. Output only the fixed text."

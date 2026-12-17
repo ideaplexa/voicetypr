@@ -458,6 +458,17 @@ mod tests {
     }
 
     #[test]
+    fn sharing_identity_survives_reopening_secure_store() {
+        initialize_encryption_key().unwrap();
+        let dir = TempDir::new().unwrap();
+        let open = || {
+            let (app, _plugin) = mock_store_app(&dir);
+            crate::tls::sharing::identity(Some(app.handle())).unwrap().1
+        };
+        assert_eq!(open(), open());
+    }
+
+    #[test]
     fn compare_and_set_restores_a_value_only_while_it_is_still_the_expected_one() {
         initialize_encryption_key().unwrap();
         let dir = TempDir::new().unwrap();

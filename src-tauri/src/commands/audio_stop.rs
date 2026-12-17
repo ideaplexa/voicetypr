@@ -244,14 +244,14 @@ fn select_best_fallback_model(
     })
 }
 
-pub(super) struct PreparedAudio {
+pub(crate) struct PreparedAudio {
     pub path: PathBuf,
     pub metrics: Option<crate::audio::normalizer::NormalizationMetrics>,
     pub pcm: Option<voicetypr_speech::SealedCapture>,
 }
 
 /// On failure the stop owner removes the partial output after recovery.
-pub(super) async fn prepare_local_audio(
+pub(crate) async fn prepare_local_audio(
     audio_path: &Path,
     whisper: bool,
 ) -> Result<PreparedAudio, PathBuf> {
@@ -382,7 +382,7 @@ pub(super) fn desktop_job(
 /// Build a [`TranscriptionRequest`] for the desktop record→insert hot path from an
 /// already-resolved [`ActiveEngineSelection`]. The desktop owns History and cleanup;
 /// the executor enforces the watchdog, Whisper retries and normalization.
-fn build_desktop_transcription_request(
+pub(crate) fn build_desktop_transcription_request(
     app: &AppHandle,
     active: &ActiveEngineSelection,
     job: &TranscriptionJob,
@@ -397,7 +397,7 @@ fn build_desktop_transcription_request(
     })?;
     let spoken_language = job.spoken_language.clone();
     let initial_prompt = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
-        compile_whisper_initial_prompt(app, spoken_language.as_deref())
+        crate::writing::vocabulary_scope::whisper(app, generation, spoken_language.as_deref())
     } else {
         None
     };
@@ -441,10 +441,13 @@ pub(super) async fn recognize(
             server_id,
             host,
             port,
+            fingerprint,
+            plaintext_allowed,
             password,
             ..
         } => {
-            let server = RemoteServerConnection::new(host.clone(), *port, password.clone());
+            let server = RemoteServerConnection::new(host.clone(), *port, password.clone())
+                .with_trust(fingerprint.clone(), *plaintext_allowed);
             return lan::transcribe_live(app, server_id, server, job, path, generation).await;
         }
         ActiveEngineSelection::Cloud {

@@ -288,14 +288,18 @@ where
         let _engine_turn = engine_turn;
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = local_model_gate;
-        transcriber.transcribe_payload(
+        use crate::utils::stop_stages::{self, Mark};
+        stop_stages::mark(Mark::DecodeStart);
+        let output = transcriber.transcribe_payload(
             &payload,
             language.as_deref(),
             translate,
             initial_prompt.as_deref(),
             audio_ctx,
             should_cancel_for_decode,
-        )
+        );
+        stop_stages::mark(Mark::DecodeEnd);
+        output
     })
     .await
     .map_err(|error| format!("Whisper transcription worker failed: {error}"))
@@ -340,6 +344,8 @@ pub(crate) enum ActiveEngineSelection {
         host: String,
         port: u16,
         password: Option<String>,
+        fingerprint: Option<String>,
+        plaintext_allowed: bool,
     },
 }
 
@@ -414,6 +420,8 @@ pub(crate) async fn resolve_engine_for_model<R: tauri::Runtime>(
                     host: remote_conn.host,
                     port: remote_conn.port,
                     password: remote_conn.password,
+                    fingerprint: remote_conn.tls.map(|p| p.fingerprint),
+                    plaintext_allowed: remote_conn.plaintext_allowed,
                 });
             }
 
@@ -662,6 +670,8 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port: 47842,
                 password: None,
+                fingerprint: None,
+                plaintext_allowed: false,
             },
         ];
 
@@ -680,6 +690,8 @@ mod tests {
                 host: "peer.invalid".into(),
                 port: 41357,
                 password: None,
+                fingerprint: None,
+                plaintext_allowed: false,
             };
             assert_eq!(remote.model_name(), label);
             assert_eq!(remote.route(), "remote");

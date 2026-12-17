@@ -23,12 +23,15 @@ async fn execute(input: &str, output: &str, translation: bool) -> Result<String,
     executor
         .polish(
             AiPolishRequest {
+                kind: Default::default(),
+                max_output_tokens: None,
                 provider_id: "custom".into(),
                 model_id: "qwen-local".into(),
                 reasoning_level: None,
                 fast_mode: false,
                 input_text: input.into(),
                 reference: None,
+                indic: None,
                 needs_output_language_transform: translation,
                 prompt: "Polish".into(),
                 timeout_ms: 2000,
@@ -228,6 +231,7 @@ fn fix_round_fixture_rejects_private_fallback_metadata() {
     )
     .unwrap();
     let args = super::polish_eval::EvalArgs {
+        app: None,
         golden: repo.join("perf-corpus/polish/golden.jsonl"),
         fixture: Some(fixture),
         out: dir.path().join("out"),

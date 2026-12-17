@@ -63,6 +63,9 @@ static SEND_TAKES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Mark a take the "dictate and send" shortcut started or stopped.
 pub(crate) fn mark_send_take(generation: u64) {
+    if crate::recording::queue::is_command(generation) {
+        return;
+    }
     let mut takes = SEND_TAKES.lock().unwrap_or_else(|e| e.into_inner());
     takes.retain(|take| *take != generation);
     takes.push(generation);
@@ -99,6 +102,17 @@ pub(crate) fn rules_now(app: &tauri::AppHandle) -> Vec<AppFormattingRule> {
 /// Pin the Enter rows a take read at its start.
 pub(crate) fn pin_take(generation: u64, rules: Vec<AppFormattingRule>) {
     pin(PinnedTake { generation, rules });
+}
+
+/// The take's start-time rows without consuming them. Delivery decisions that
+/// happen before Enter (audio routing) read this; `for_take` still owns the pin.
+pub(crate) fn pinned_rules(generation: u64) -> Option<Vec<AppFormattingRule>> {
+    PINNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|take| take.generation == generation)
+        .map(|take| take.rules.clone())
 }
 
 fn pin(take: PinnedTake) {
@@ -311,6 +325,7 @@ mod tests {
 
     fn rule(app_name: &str, enabled: bool, press_enter: bool) -> AppFormattingRule {
         AppFormattingRule {
+            delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: app_name.into(),
             preset: EnhancementPreset::Message,
             enabled,
@@ -653,6 +668,12 @@ mod tests {
         };
         assert_eq!(decide(pinned("Slack"), vec![], true), enter("Slack"));
         assert_eq!(decide(pinned("Slack"), vec![], false), SendRequest::Never);
+        let mut agent = app("Terminal");
+        agent.polish_destination = Some(crate::writing::PolishDestination::AgentPrompt);
+        assert_eq!(
+            decide(Some(agent), vec![], true),
+            SendRequest::Refused(SendSkipped::Terminal)
+        );
         for terminal in ["Terminal", "Ghostty"] {
             assert_eq!(
                 decide(pinned(terminal), vec![], true),

@@ -105,11 +105,17 @@ pub(crate) struct Destination {
     app_name: Option<String>,
     process_path: Option<String>,
     icon_key: Option<String>,
+    site_category: Option<crate::writing::AppCategory>,
+    browser_destination: bool,
+    site_capture_pending: bool,
+    hint_capture_pending: bool,
 }
 
 /// One take's own state. Nothing here is shared with another take.
 #[derive(Default)]
 pub(crate) struct Record {
+    // Record is memory-only and never serialized. Row is the explicit IPC projection.
+    pub(crate) command: Option<Arc<crate::command_mode::Command>>,
     pub(crate) origin: super::origin::Origin,
     owner: u64,
     phase: Phase,
@@ -121,6 +127,7 @@ pub(crate) struct Record {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) eager_final: Option<crate::whisper::eager_final::Take>,
     hint: Option<ContextHint>,
+    hint_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     language: Option<LanguageResolution>,
     destination: Destination,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -135,6 +142,15 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn set_polish_destination(
+        &mut self,
+        destination: crate::writing::PolishDestination,
+    ) {
+        if let Some(hint) = self.hint.as_mut() {
+            hint.polish_destination = Some(destination);
+        }
+    }
+
     fn alive(&self) -> bool {
         self.phase.in_order() && !self.cancelled
     }
@@ -218,9 +234,13 @@ impl Queue {
     fn settle(&mut self, generation: u64, newest: bool) -> Option<Record> {
         if newest {
             let record = self.takes.get_mut(&generation)?;
+            crate::command_mode::discard(record);
             record.phase = Phase::Settled;
             record.task = None;
             record.audio = None;
+            record.destination.site_category = None;
+            record.destination.site_capture_pending = false;
+            record.destination.hint_capture_pending = false;
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             drop(record.eager_final.take());
             // Its kept-index entry goes now, dropped by the caller outside the lock.
@@ -341,6 +361,7 @@ impl Queue {
             .takes
             .get_mut(&generation)
             .filter(|r| r.owner == owner && r.alive() && !r.committed)?;
+        crate::command_mode::discard(record);
         record.cancelled = true;
         Some(Cancelled {
             token: record.cancellation.clone(),
@@ -492,6 +513,19 @@ pub(crate) fn cancel_retry_dispatch(generation: u64) {
     });
 }
 
+pub(crate) fn is_command(generation: u64) -> bool {
+    with_record(generation, |r| {
+        r.start_source == Some(super::start_source::StartSource::CommandHotkey)
+    })
+    .unwrap_or(false)
+}
+pub(crate) fn command_busy(state: &AppState) -> bool {
+    queue().takes.values().any(|r| {
+        r.owner == state.take_owner
+            && r.alive()
+            && r.start_source == Some(super::start_source::StartSource::CommandHotkey)
+    })
+}
 pub(crate) fn desktop_dictation(generation: u64) -> bool {
     with_record(generation, |record| record.start_source)
         .flatten()
@@ -746,6 +780,9 @@ async fn index_audio<R: RecordingRuntime>(
     audio: PathBuf,
     phase: Phase,
 ) {
+    if is_command(generation) {
+        return;
+    }
     let on_disk = app.store("settings").ok().is_some_and(|store| {
         let setting =
             |key: &str, default: bool| store.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
@@ -1246,6 +1283,49 @@ pub(crate) fn set_icon(generation: u64, icon_key: Option<String>) {
     with_record(generation, |r| r.destination.icon_key = icon_key);
 }
 
+pub(crate) struct HintSettler {
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Drop for HintSettler {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.gate;
+        let mut settled = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *settled = true;
+        cvar.notify_all();
+    }
+}
+
+/// Register an in-flight start-app hint lookup so streaming/eager consumers can
+/// wait briefly for the press-time hint instead of racing ahead with an empty one.
+pub(crate) fn begin_hint_lookup(generation: u64) -> Option<HintSettler> {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let installed = with_record(generation, |r| {
+        if r.hint.is_none() {
+            r.hint_gate = Some(gate.clone());
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    installed.then_some(HintSettler { gate })
+}
+
+/// Wait up to `timeout` for a pending start-app hint lookup on `generation`.
+/// Returns immediately if no lookup was started or it already settled.
+pub(crate) fn wait_for_hint(generation: u64, timeout: Duration) {
+    let Some(gate) = with_record(generation, |r| r.hint_gate.clone()).flatten() else {
+        return;
+    };
+    let (lock, cvar) = &*gate;
+    let settled = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *settled {
+        return;
+    }
+    let _ = cvar.wait_timeout_while(settled, timeout, |done| !*done);
+}
+
 pub(crate) fn hint(generation: u64) -> Option<ContextHint> {
     with_record(generation, |r| r.hint.clone()).flatten()
 }
@@ -1260,7 +1340,98 @@ pub(crate) fn set_hint(generation: u64, hint: ContextHint) {
 }
 
 pub(crate) fn take_hint(generation: u64) -> Option<ContextHint> {
-    with_record(generation, |r| r.hint.take()).flatten()
+    let taken = with_record(generation, |r| {
+        r.destination.site_category = None;
+        r.destination.browser_destination = false;
+        r.destination.site_capture_pending = false;
+        r.destination.hint_capture_pending = false;
+        r.hint.take()
+    })
+    .flatten();
+    site_capture_notifier().notify_waiters();
+    taken
+}
+
+pub(crate) fn site_capture_notifier() -> &'static Arc<tokio::sync::Notify> {
+    static NOTIFY: LazyLock<Arc<tokio::sync::Notify>> =
+        LazyLock::new(|| Arc::new(tokio::sync::Notify::new()));
+    &NOTIFY
+}
+
+pub(crate) fn set_hint_capture_pending(generation: u64, pending: bool) {
+    with_record(generation, |r| {
+        if !r.cancelled && r.phase != Phase::Settled {
+            r.destination.hint_capture_pending = pending;
+        }
+    });
+    if !pending {
+        site_capture_notifier().notify_waiters();
+    }
+}
+
+pub(crate) fn set_browser_destination(generation: u64, is_browser: bool, site_pending: bool) {
+    with_record(generation, |r| {
+        if r.hint.is_some() && !r.cancelled && r.phase != Phase::Settled {
+            r.destination.browser_destination = is_browser;
+            r.destination.site_capture_pending = is_browser && site_pending;
+            if !is_browser {
+                r.destination.site_category = None;
+            }
+        }
+    });
+    if !is_browser || !site_pending {
+        site_capture_notifier().notify_waiters();
+    }
+}
+
+pub(crate) fn set_site_category(
+    generation: u64,
+    category: Option<crate::writing::AppCategory>,
+) -> bool {
+    let updated = with_record(generation, |r| {
+        if r.hint.is_some()
+            && r.destination.browser_destination
+            && !r.cancelled
+            && r.phase != Phase::Settled
+        {
+            r.destination.site_category = category;
+            r.destination.site_capture_pending = false;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    site_capture_notifier().notify_waiters();
+    updated
+}
+
+pub(crate) fn finish_site_capture(generation: u64) {
+    with_record(generation, |r| {
+        r.destination.site_capture_pending = false;
+        r.destination.hint_capture_pending = false;
+    });
+    site_capture_notifier().notify_waiters();
+}
+
+pub(crate) fn browser_destination_state(
+    generation: u64,
+) -> crate::writing::browser_site::BrowserDestinationState {
+    with_record(generation, |r| {
+        if r.cancelled || r.hint.is_none() {
+            return crate::writing::browser_site::BrowserDestinationState {
+                is_browser: false,
+                site_category: None,
+                site_pending: r.destination.hint_capture_pending && !r.cancelled,
+            };
+        }
+        crate::writing::browser_site::BrowserDestinationState {
+            is_browser: r.destination.browser_destination,
+            site_category: r.destination.site_category,
+            site_pending: r.destination.hint_capture_pending || r.destination.site_capture_pending,
+        }
+    })
+    .unwrap_or_default()
 }
 
 pub(crate) fn set_language(take: TakeId, resolution: LanguageResolution) {
@@ -1410,7 +1581,6 @@ pub(crate) fn idle_for_update(state: &AppState) -> bool {
 }
 
 /// True while takes this app owns are still finishing.
-#[cfg(test)]
 pub(crate) fn has_unfinished(state: &AppState) -> bool {
     queue().unfinished(state.take_owner) > 0
 }
@@ -1455,6 +1625,18 @@ pub(crate) fn publish<R: RecordingRuntime>(app: &AppHandle<R>) {
 #[cfg(test)]
 pub(crate) fn test_take() -> TakeId {
     let generation = crate::commands::audio::begin_recording_generation();
+    queue().takes.entry(generation).or_default().phase = Phase::Waiting;
+    TakeId::new(generation)
+}
+
+/// A queue-only take outside the recording-generation sequence, for tests that
+/// pin per-take state but must not share the process-wide current generation.
+/// The sparse sequence keeps arithmetic sentinels such as +1 or +1_000_000
+/// unowned.
+#[cfg(test)]
+pub(crate) fn detached_test_take() -> TakeId {
+    static NEXT_DETACHED_GENERATION: AtomicU64 = AtomicU64::new(1_u64 << 40);
+    let generation = NEXT_DETACHED_GENERATION.fetch_add(2_000_000, Ordering::Relaxed);
     queue().takes.entry(generation).or_default().phase = Phase::Waiting;
     TakeId::new(generation)
 }

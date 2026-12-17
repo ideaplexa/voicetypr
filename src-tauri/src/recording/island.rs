@@ -93,6 +93,9 @@ pub enum PolishReason {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Note {
+    CommandMode {
+        reason: crate::command_mode::Reason,
+    },
     MicDropped {
         captured_ms: u64,
     },

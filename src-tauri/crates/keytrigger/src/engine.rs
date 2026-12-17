@@ -422,6 +422,12 @@ impl TriggerEngine {
         self.health() == EngineHealth::Running
     }
 
+    /// A receipt cannot trust the key count across a gap in observation.
+    pub fn running_epoch(&self) -> Option<u64> {
+        let health = self.health.lock();
+        (health.state == EngineHealth::Running).then_some(health.epoch)
+    }
+
     pub fn health(&self) -> EngineHealth {
         self.health.lock().state.clone()
     }
@@ -1758,12 +1764,15 @@ mod tests {
         let engine = TriggerEngine::new();
         let (epoch, exit, report) = start_exiting(&engine);
         assert_eq!(engine.health(), EngineHealth::Running);
+        assert_eq!(engine.running_epoch(), Some(epoch));
         assert_eq!(exit_and_wait(&exit, &report), epoch);
+        assert_eq!(engine.running_epoch(), None);
         assert_eq!(engine.health(), EngineHealth::Exited);
         assert!(!engine.is_running());
         engine
             .start_with_source(quiet(), |_| {})
             .expect("start after exit");
+        assert!(engine.running_epoch().is_some_and(|new| new != epoch));
         assert!(engine.is_running());
         engine.stop();
     }

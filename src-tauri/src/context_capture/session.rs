@@ -71,6 +71,10 @@ pub(crate) async fn scope<F: Future>(generation: u64, future: F) -> F::Output {
     GENERATION.scope(generation, future).await
 }
 
+pub(super) fn cancellation_token(generation: u64) -> Option<Arc<AtomicBool>> {
+    with_session(generation, |session| session.cancellation.clone())
+}
+
 /// Cancel one take's session; other takes keep theirs.
 pub(crate) fn cancel(generation: u64) {
     discard(generation);
@@ -79,6 +83,7 @@ pub(crate) fn discard(generation: u64) {
     let previous =
         crate::recording::queue::with_record(generation, |record| record.context.take()).flatten();
     drop(previous);
+    crate::recording::queue::finish_site_capture(generation);
 }
 // Stop cancels outstanding reads, not an already completed snapshot needed by
 // this take's Polish. New takes and discard erase both.
@@ -86,6 +91,11 @@ pub(crate) fn stop(generation: u64) {
     with_session(generation, |session| {
         session.cancellation.store(true, Ordering::Release);
     });
+    crate::recording::queue::finish_site_capture(generation);
+}
+
+pub(super) fn cancellation(generation: u64) -> Option<Arc<AtomicBool>> {
+    with_session(generation, |session| session.cancellation.clone())
 }
 
 pub(crate) fn begin(app: &AppHandle, generation: u64) {

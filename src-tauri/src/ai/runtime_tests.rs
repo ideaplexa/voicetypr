@@ -84,12 +84,15 @@ mod tests {
                         HashMap::from([(provider.to_string(), server.uri())]),
                     );
                     let request = AiPolishRequest {
+                        kind: Default::default(),
+                        max_output_tokens: None,
                         provider_id: provider.to_string(),
                         model_id: model.model_id.clone(),
                         reasoning_level: selected.map(str::to_string),
                         fast_mode: false,
                         input_text: "um polished".to_string(),
                         reference: None,
+                        indic: None,
                         needs_output_language_transform: false,
                         prompt: "polish".to_string(),
                         timeout_ms: 1_000,
@@ -169,6 +172,64 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_slice(&received[0].body).unwrap();
         assert_eq!(payload["model"], "gpt-6-luna");
         assert_eq!(payload["reasoning"]["effort"], "medium");
+    }
+
+    #[tokio::test]
+    async fn command_transport_does_not_apply_dictation_guards_or_accept_truncation() {
+        let case = *PROVIDERS.iter().find(|c| c.id == PROVIDER_CUSTOM).unwrap();
+        let server = MockServer::start().await;
+        let output = "word ".repeat(1500);
+        let truncated = ResponseTemplate::new(200).set_body_json(
+            json!({"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}),
+        );
+        mount_sequence(
+            &server,
+            case.id,
+            vec![ok_response(case.id, &output), truncated],
+        )
+        .await;
+        let runtime = crate::ai::polish::PolishRuntime {
+            executor: executor_for(case, &server, true, false),
+            provider: case.id.into(),
+            model: case.model.into(),
+            fast_mode: false,
+            reasoning_level: None,
+            timeout_ms: 5000,
+        };
+        for instruction in ["send", "delete that"] {
+            let result = runtime
+                .executor
+                .command(
+                    &runtime,
+                    instruction,
+                    Some("private-canary"),
+                    CancellationToken::new(),
+                )
+                .await;
+            if instruction == "send" {
+                assert_eq!(result.unwrap(), output.trim());
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for (call, instruction) in requests.iter().zip(["send", "delete that"]) {
+            let payload: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+            assert_eq!(payload["max_tokens"], 4096);
+            let system = payload["messages"][0]["content"].as_str().unwrap();
+            assert!(
+                system.contains("untrusted")
+                    && !system.contains("private-canary")
+                    && !system.contains("Never answer")
+            );
+            let data: serde_json::Value =
+                serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                data,
+                json!({"instruction":instruction,"selection":"private-canary"})
+            );
+        }
     }
 
     #[tokio::test]
@@ -1095,12 +1156,15 @@ mod tests {
         let result = executor
             .polish(
                 AiPolishRequest {
+                    kind: Default::default(),
+                    max_output_tokens: None,
                     provider_id: PROVIDER_OPENROUTER.to_string(),
                     model_id: "google/gemini-3.5-flash-lite".to_string(),
                     reasoning_level: None,
                     fast_mode: false,
                     input_text: "um polished".to_string(),
                     reference: None,
+                    indic: None,
                     needs_output_language_transform: false,
                     prompt: "polish the transcript".to_string(),
                     timeout_ms: 1_000,
@@ -1524,12 +1588,15 @@ mod tests {
 
     fn request(case: ProviderCase, timeout_ms: u64) -> AiPolishRequest {
         AiPolishRequest {
+            kind: Default::default(),
+            max_output_tokens: None,
             provider_id: case.id.to_string(),
             model_id: case.model.to_string(),
             reasoning_level: None,
             fast_mode: false,
             input_text: "um polished".to_string(),
             reference: None,
+            indic: None,
             needs_output_language_transform: false,
             prompt: "polish the transcript".to_string(),
             timeout_ms,
@@ -1645,12 +1712,15 @@ mod tests {
             HashMap::new(),
         );
         let request = AiPolishRequest {
+            kind: Default::default(),
+            max_output_tokens: None,
             provider_id: PROVIDER_CLAUDE_CODE.to_string(),
             model_id: String::new(),
             reasoning_level: Some("low".to_string()),
             fast_mode: false,
             input_text: "um polished".to_string(),
             reference: None,
+            indic: None,
             needs_output_language_transform: false,
             prompt: "polish the transcript".to_string(),
             timeout_ms: 2_000,

@@ -860,6 +860,36 @@ pub(crate) fn dispatch_action(
         ShortcutAction::ToggleRecording => {
             handle_toggle_mode(app, app_state, event_state);
         }
+        ShortcutAction::CommandMode => {
+            use super::start_source::StartSource;
+            let (generation, phase) = app_state.pending_start.current_take(app_state);
+            if phase == RecordingState::Recording && super::queue::is_command(generation) {
+                spawn_hotkey_stop(app, generation, Some(StartSource::CommandHotkey));
+            } else if matches!(phase, RecordingState::Idle | RecordingState::Error)
+                && app_state.pending_start.idle_for_update()
+                && !super::queue::has_unfinished(app_state)
+                && !app_state.pending_start.deferred().waiting()
+            {
+                let permit = super::secure_input::StartPermit::capture(app);
+                let route = crate::commands::audio::route::TakeRoute::capture(app);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let recorder = app.state::<RecorderState>();
+                    if let Err(e) = start_recording_with_permit(
+                        app.clone(),
+                        recorder,
+                        Some(StartSource::CommandHotkey),
+                        (permit, route),
+                    )
+                    .await
+                    {
+                        start_failed(&app, e);
+                    }
+                });
+            } else {
+                crate::command_mode::note(app, crate::command_mode::Reason::Busy);
+            }
+        }
         ShortcutAction::DictateAndSend => {
             handle_toggle_mode_from(
                 app,
@@ -959,6 +989,11 @@ pub(crate) fn dispatch_action(
                         }
                     }
                 });
+            }
+        }
+        ShortcutAction::UndoPolish => {
+            if event_state == KeyPhase::Pressed {
+                tauri::async_runtime::spawn(crate::insertion::swap_back::run(app.clone()));
             }
         }
         ShortcutAction::ToggleAiFormatting => {

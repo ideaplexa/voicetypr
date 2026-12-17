@@ -283,3 +283,109 @@ async fn cancelled_normalization_owns_output_until_worker_finishes() {
     .await
     .unwrap();
 }
+
+#[test]
+fn audio_clips_have_a_short_ttl_and_reset_and_shutdown_clear_them() {
+    let data = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let now = SystemTime::now();
+    let clip = data
+        .path()
+        .join("audio-clips/audio-clip-20261031123000123_abcdef12.m4a");
+    let wav_clip = data
+        .path()
+        .join("audio-clips/audio-clip-20261031123000123_12345678.wav");
+    let young = data
+        .path()
+        .join("audio-clips/audio-clip-20261031123000123_aabbccdd.wav");
+    let unrelated = [
+        data.path().join("audio-clips/personal.wav"),
+        data.path().join("audio-clips/audio-clip-notes.wav"),
+        data.path()
+            .join("audio-clips/audio-clip-20261031123000123_abcdef12.mp3"),
+    ];
+    aged(&clip, now, AUDIO_CLIP_TTL);
+    aged(&wav_clip, now, AUDIO_CLIP_TTL + Duration::from_secs(1));
+    aged(&young, now, AUDIO_CLIP_TTL - Duration::from_secs(1));
+    for path in &unrelated {
+        aged(path, now, AUDIO_CLIP_TTL + Duration::from_secs(1));
+    }
+    // The CLI's 24-hour retry files must never become voice-clip-short.
+    let retry = data
+        .path()
+        .join("cli-recordings/cli-recording-20261031123000123_abcdef12.wav");
+    aged(&retry, now, AUDIO_CLIP_TTL + Duration::from_secs(1));
+
+    assert_eq!(
+        sweep(data.path(), temp.path(), &HashSet::new(), now, false),
+        Ok(2)
+    );
+    assert!(!clip.exists());
+    assert!(!wav_clip.exists());
+    assert!(young.exists());
+    assert!(
+        retry.exists(),
+        "CLI retries keep their own 24-hour age gate"
+    );
+    assert!(unrelated.iter().all(|p| p.exists()));
+
+    // A live lease survives reset; reset otherwise ignores age, sweeping the
+    // young CLI retry along with every other owned file.
+    let lease = protect_path(&young);
+    assert_eq!(
+        sweep(
+            data.path(),
+            temp.path(),
+            &HashSet::from([young.clone()]),
+            now,
+            true
+        ),
+        Ok(1)
+    );
+    assert!(young.exists());
+    assert!(!retry.exists());
+    drop(lease);
+    assert_eq!(
+        sweep(data.path(), temp.path(), &HashSet::new(), now, true),
+        Ok(1)
+    );
+    assert!(!young.exists());
+
+    // Shutdown clears every owned clip regardless of age, but never a live lease.
+    let fresh = data
+        .path()
+        .join("audio-clips/audio-clip-20261031123000123_00ff00ff.wav");
+    aged(&fresh, now, Duration::from_secs(1));
+    let leased = data
+        .path()
+        .join("audio-clips/audio-clip-20261031123000123_00ff00fe.wav");
+    aged(&leased, now, Duration::from_secs(1));
+    assert_eq!(
+        clear_audio_clips(data.path(), &HashSet::from([leased.clone()])),
+        1
+    );
+    assert!(!fresh.exists());
+    assert!(leased.exists());
+    assert!(unrelated.iter().all(|p| p.exists()));
+}
+
+#[test]
+fn audio_clip_names_require_the_exact_owned_shape() {
+    let dir = Path::new("audio-clips");
+    assert!(audio_clip_name(
+        &dir.join("audio-clip-20261031123000123_abcdef12.wav")
+    ));
+    assert!(audio_clip_name(
+        &dir.join("audio-clip-20261031123000123_abcdef12.m4a")
+    ));
+    for name in [
+        "audio-clip-20261031123000123_abcdef12.mp3",
+        "audio-clip-20261031123000123_abcdef1.wav",
+        "audio-clip-2026103112300012_abcdef12.wav",
+        "audio-clip-20261399123000123_abcdef12.wav",
+        "audio-clip-personal_abcdef12.wav",
+        "cli-recording-20261031123000123_abcdef12.wav",
+    ] {
+        assert!(!audio_clip_name(&dir.join(name)), "{name}");
+    }
+}

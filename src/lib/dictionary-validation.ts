@@ -27,6 +27,9 @@ export function dictionaryLanguageError(value: string | null | undefined): strin
 }
 const scopesOverlap = (a: string | null, b: string | null) => a === null || b === null || a === b;
 
+export const scopeKey = (scope: CustomWord["scope"]) =>
+  scope?.kind === "app" ? "app:" + scope.app_name.trim().toLowerCase() : "global";
+
 export function dictionaryEntryError(kind: DictionaryKind, entry: DictionaryEntry, settings: WritingSettings, original: DictionaryEntry | null): string | null {
   const languageError = dictionaryLanguageError(entry.language);
   const identity = (value: DictionaryEntry) => kind === "words"
@@ -37,9 +40,11 @@ export function dictionaryEntryError(kind: DictionaryKind, entry: DictionaryEntr
   if (languageError && !preservedLegacyScope) return languageError;
   if (kind === "words") {
     const word = entry as CustomWord;
+    if (word.scope?.kind === "app" && !word.scope.app_name.trim()) return "Enter an app name.";
     if (!word.phrase.trim()) return "Enter a word or phrase.";
     if (settings.custom_words.some((candidate) => candidate !== original &&
-      normalizedText(candidate.phrase) === normalizedText(word.phrase) &&
+      scopeKey(candidate.scope) === scopeKey(word.scope) &&
+      candidate.phrase.trim().toLowerCase() === word.phrase.trim().toLowerCase() &&
       scopesOverlap(languageScope(candidate.language), languageScope(word.language)))) {
       return "This word already exists for the same language.";
     }

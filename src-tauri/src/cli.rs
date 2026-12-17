@@ -1,5 +1,8 @@
+mod gemini_probe;
 mod return_probe;
 mod stop_bench;
+mod stop_probe;
+mod vocabulary;
 
 use std::env;
 use std::error::Error;
@@ -51,6 +54,22 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum CliCommand {
+    /// Install or inspect the Voicetypr agent skill.
+    #[command(subcommand)]
+    Agent(crate::agent_loop::install::AgentCommand),
+    /// Recover the last saved dictation with desktop consent.
+    #[command(subcommand)]
+    LastTake(crate::agent_loop::last_take::LastTakeCommand),
+    /// Generate a privacy-scrubbed diagnostic bundle.
+    Diagnose(crate::agent_loop::diagnose::DiagnoseArgs),
+    #[command(subcommand)]
+    Vocabulary(vocabulary::Vocabulary),
+    /// Export, inspect or import a privacy-safe settings profile.
+    Profile(crate::profile::cli::ProfileArgs),
+    /// List or explicitly run a macOS Shortcut.
+    Action(crate::shortcuts_actions::ActionArgs),
+    /// Read an agent reply aloud using the local system voice.
+    Speak(crate::speech_out::SpeakArgs),
     /// Verify clipboard delivery without opening the desktop app.
     Clipboard(crate::writing::clipboard_transaction::cli::ClipboardArgs),
     /// Diagnose shortcuts without opening a GUI or capturing input.
@@ -59,6 +78,10 @@ enum CliCommand {
     Vad(crate::audio::vad_cli::VadArgs),
     /// Inspect nearby text without insertion; output is metadata-only by default.
     Context(crate::context_capture::cli::ContextArgs),
+    /// Execute a writing instruction read from stdin (plain text or JSON) with your configured AI provider.
+    Command(crate::command_mode::Args),
+    /// List or reset locally learned per-app tone.
+    Tone(crate::writing::tone::ToneArgs),
     /// Polish stdin or --text using the desktop Polish pipeline.
     Polish(crate::ai::polish_cli::PolishArgs),
     #[command(hide = true, name = "polish-eval")]
@@ -67,12 +90,19 @@ enum CliCommand {
     /// Prints one line; exits 0 when something changed, 3 when the app is not running,
     /// 4 when it did not answer, and 1 when nothing happened.
     Dictate(crate::dictate_cli::DictateArgs),
+    /// Run a Model Context Protocol server on stdio for local agent integrations.
+    Mcp,
     /// Show version, the selected model/engine, language, and which engines are available.
     Status(StatusArgs),
     /// List speech models and whether each one is downloaded.
     Models(OutputArgs),
     /// Transcribe an audio file locally, or via a remote Voicetypr server with --server.
     Transcribe(TranscribeArgs),
+    /// Evaluate Gemini file transcription using GEMINI_API_KEY.
+    #[command(hide = true)]
+    TranscribeGemini(gemini_probe::GeminiArgs),
+    /// Evaluate Meta Muse using a local WAV and the MUSE_API_KEY environment variable.
+    TranscribeMuse(TranscribeMuseArgs),
     /// Record from the microphone until silence, then transcribe the result.
     /// On transcription failure, prints a retry WAV path on stderr. Retry files
     /// expire after 24 hours (cleaned at CLI/desktop startup) or on app reset.
@@ -87,6 +117,10 @@ enum CliCommand {
     /// marker through the older-take return and append one JSON line to --out.
     #[command(hide = true, name = "return-probe")]
     ReturnProbe(return_probe::ReturnProbeArgs),
+    /// Time pinned public clips' takes stage by stage, from a hold key's
+    /// release to the paste, and append one JSON line per take to --out.
+    #[command(hide = true, name = "stop-probe")]
+    StopProbe(stop_probe::StopProbeArgs),
     /// Remove this installation's folder from the user PATH (run by the Windows
     /// uninstaller). Exits 0 when an entry was removed and 3 when there was none.
     #[command(hide = true, name = "remove-cli-path")]
@@ -102,20 +136,34 @@ impl CliCommand {
     /// as a parseable error object too.
     fn wants_json(&self) -> bool {
         match self {
+            CliCommand::Agent(args) => args.wants_json(),
+            CliCommand::LastTake(args) => args.wants_json(),
+            CliCommand::Diagnose(args) => args.json,
+            CliCommand::Vocabulary(vocabulary::Vocabulary::Rank { json, .. }) => *json,
+            CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_)) => false,
+            CliCommand::Profile(args) => args.wants_json(),
+            CliCommand::Action(a) => a.wants_json(),
+            CliCommand::Speak(a) => a.json,
             CliCommand::Clipboard(a) => a.wants_json(),
             CliCommand::Hotkey(a) => a.wants_json(),
             CliCommand::Vad(a) => a.wants_json(),
             CliCommand::Context(a) => a.wants_json(),
+            CliCommand::Command(a) => a.json,
             CliCommand::Polish(a) => a.json,
+            CliCommand::Tone(a) => a.json,
             CliCommand::PolishEval(_) => false,
             CliCommand::Dictate(a) => a.json,
+            CliCommand::Mcp => false,
             CliCommand::Status(a) => a.json,
             CliCommand::Models(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
+            CliCommand::TranscribeGemini(a) => a.json,
+            CliCommand::TranscribeMuse(a) => a.json,
             CliCommand::Record(a) => a.json,
-            CliCommand::StreamBench(_) | CliCommand::StopBench(_) | CliCommand::ReturnProbe(_) => {
-                true
-            }
+            CliCommand::StreamBench(_)
+            | CliCommand::StopBench(_)
+            | CliCommand::ReturnProbe(_)
+            | CliCommand::StopProbe(_) => true,
             CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => false,
         }
     }
@@ -126,6 +174,69 @@ struct OutputArgs {
     /// Emit JSON instead of human-readable text.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+struct TranscribeMuseArgs {
+    /// A 16 kHz mono 16-bit PCM WAV.
+    file: PathBuf,
+    /// Emit the transcript, timings and formatting flags as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Optional language code such as bn, hi, or en. Defaults to auto.
+    #[arg(long)]
+    language: Option<String>,
+    /// UTF-8 vocabulary with one keyword or phrase per line.
+    #[arg(long)]
+    vocab_file: Option<PathBuf>,
+    /// WebSocket override. Use only a trusted wss URL or a loopback mock.
+    #[arg(long)]
+    endpoint: Option<String>,
+}
+
+impl std::fmt::Debug for TranscribeMuseArgs {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TranscribeMuseArgs")
+            .finish_non_exhaustive()
+    }
+}
+
+async fn run_transcribe_muse(
+    args: &TranscribeMuseArgs,
+) -> Result<(), crate::cloud_stt::muse::MuseError> {
+    use crate::cloud_stt::muse::{self, MuseConfig, MuseError};
+
+    let api_key = env::var("MUSE_API_KEY").map_err(|_| MuseError::Auth)?;
+    let started = std::time::Instant::now();
+    let output = muse::transcribe(
+        &args.file,
+        MuseConfig {
+            api_key: &api_key,
+            endpoint: args.endpoint.as_deref(),
+            language: args.language.as_deref(),
+            vocabulary_file: args.vocab_file.as_deref(),
+            keywords: None,
+        },
+    )
+    .await?;
+    if args.json {
+        println!(
+            "{}",
+            json!({
+                "text": output.text,
+                "model": muse::MODEL,
+                "engine": "muse",
+                "audio_duration_ms": output.audio_duration_ms,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+                "formatted": output.formatted,
+                "needs_polish": output.needs_polish,
+            })
+        );
+    } else {
+        println!("{}", output.text);
+    }
+    Ok(())
 }
 
 #[derive(Args, Debug, Clone)]
@@ -143,7 +254,7 @@ fn valid_dictionary_pack_id_list() -> String {
         .join(", ")
 }
 
-fn parse_cli_dictionary_pack_id(value: &str) -> Result<String, String> {
+pub(crate) fn parse_cli_dictionary_pack_id(value: &str) -> Result<String, String> {
     let normalized = value.trim().to_ascii_lowercase();
     if let Some(id) = transcript_text::packs::sanitize_dictionary_pack_ids(&[normalized]).first() {
         return Ok(id.clone());
@@ -200,11 +311,14 @@ async fn load_cli_writing_context(
     apply_writing: bool,
     no_polish: bool,
     packs: &[String],
+    app_name: Option<String>,
 ) -> Result<Option<CliWritingContext>, Box<dyn Error>> {
-    if !cli_writing_flags_active(apply_writing, packs) {
+    if !cli_writing_flags_active(apply_writing, packs) && app_name.is_none() {
         return Ok(None);
     }
-    let base = crate::writing::load_writing_settings(app).map_err(std::io::Error::other)?;
+    let mut base =
+        crate::writing::vocabulary_scope::load(app, None).map_err(std::io::Error::other)?;
+    base.vocabulary.context.app_name = app_name;
     Ok(Some(CliWritingContext {
         settings: merge_cli_writing_settings(&base, packs),
         apply_writing,
@@ -258,6 +372,12 @@ struct TranscribeArgs {
     /// Transcribe via a remote Voicetypr server given as host:port (e.g. 192.168.1.10:47842) instead of locally.
     #[arg(long)]
     server: Option<String>,
+    /// SHA-256 fingerprint shown in the host's Sharing panel.
+    #[arg(long, requires = "server", conflicts_with = "server_allow_plaintext")]
+    server_fingerprint: Option<String>,
+    /// Allow unencrypted audio and password transport to a legacy host.
+    #[arg(long, requires = "server")]
+    server_allow_plaintext: bool,
     /// Remote server password. Prefer --password-stdin or VOICETYPR_REMOTE_PASSWORD for automation.
     #[arg(long)]
     password: Option<String>,
@@ -273,6 +393,9 @@ struct TranscribeArgs {
     /// Enable an industry dictionary pack for this run, for example legal-de or software-dev. Repeat --pack for multiple packs; unknown IDs fail with the valid list.
     #[arg(long = "pack", value_name = "ID", value_parser = parse_cli_dictionary_pack_id)]
     pack: Vec<String>,
+    /// Use vocabulary for this app locally. Writing still requires --apply-writing.
+    #[arg(long, conflicts_with = "server")]
+    app: Option<String>,
     /// Emit a JSON result (text, words, metadata); default prints just the transcript text.
     #[arg(long)]
     json: bool,
@@ -294,6 +417,12 @@ struct RecordArgs {
     /// Transcribe via a remote Voicetypr server given as host:port (e.g. 192.168.1.10:47842) instead of locally.
     #[arg(long)]
     server: Option<String>,
+    /// SHA-256 fingerprint shown in the host's Sharing panel.
+    #[arg(long, requires = "server", conflicts_with = "server_allow_plaintext")]
+    server_fingerprint: Option<String>,
+    /// Allow unencrypted audio and password transport to a legacy host.
+    #[arg(long, requires = "server")]
+    server_allow_plaintext: bool,
     /// Remote server password. Prefer --password-stdin or VOICETYPR_REMOTE_PASSWORD for automation.
     #[arg(long)]
     password: Option<String>,
@@ -309,6 +438,9 @@ struct RecordArgs {
     /// Enable an industry dictionary pack for this run, for example legal-de or software-dev. Repeat --pack for multiple packs; unknown IDs fail with the valid list.
     #[arg(long = "pack", value_name = "ID", value_parser = parse_cli_dictionary_pack_id)]
     pack: Vec<String>,
+    /// Use vocabulary for this app locally. Writing still requires --apply-writing.
+    #[arg(long, conflicts_with = "server")]
+    app: Option<String>,
     /// Emit a JSON result (text, words, metadata, stop_reason); default prints just the transcript text.
     #[arg(long)]
     json: bool,
@@ -336,6 +468,45 @@ struct StreamBenchArgs {
     preview_geometry: bool,
 }
 
+fn is_cli_entry_arg(first_arg: &str) -> bool {
+    matches!(
+        first_arg,
+        "-h" | "--help"
+            | "help"
+            | "-V"
+            | "--version"
+            | "agent"
+            | "last-take"
+            | "diagnose"
+            | "status"
+            | "vocabulary"
+            | "profile"
+            | "mcp"
+            | "dictate"
+            | "hotkey"
+            | "models"
+            | "transcribe"
+            | "transcribe-gemini"
+            | "transcribe-muse"
+            | "record"
+            | "stream-bench"
+            | "stop-bench"
+            | "return-probe"
+            | "stop-probe"
+            | "remove-cli-path"
+            | "restore-cli-path"
+            | "command"
+            | "polish"
+            | "polish-eval"
+            | "vad"
+            | "clipboard"
+            | "context"
+            | "action"
+            | "speak"
+            | "tone"
+    )
+}
+
 pub fn maybe_run_from_env_with_context(
     context: tauri::Context<tauri::Wry>,
 ) -> Result<bool, Box<dyn Error>> {
@@ -345,28 +516,7 @@ pub fn maybe_run_from_env_with_context(
     let Some(first_arg) = first_arg.as_deref() else {
         return Ok(false);
     };
-    let is_help_or_version = matches!(first_arg, "-h" | "--help" | "help" | "-V" | "--version");
-    if !is_help_or_version
-        && !matches!(
-            first_arg,
-            "status"
-                | "dictate"
-                | "hotkey"
-                | "models"
-                | "transcribe"
-                | "record"
-                | "stream-bench"
-                | "stop-bench"
-                | "return-probe"
-                | "remove-cli-path"
-                | "restore-cli-path"
-                | "polish"
-                | "polish-eval"
-                | "vad"
-                | "clipboard"
-                | "context"
-        )
-    {
+    if !is_cli_entry_arg(first_arg) {
         return Ok(false);
     }
 
@@ -392,9 +542,37 @@ pub fn maybe_run_from_env_with_context(
             }
             // A real usage error: in --json mode emit a parseable object so agents can read
             // why parsing failed; otherwise use clap's human-readable usage output.
+            if first_arg == "action" {
+                eprintln!(
+                    "{}",
+                    format_cli_error(
+                        "Invalid action arguments. See voicetypr action --help.",
+                        env::args().skip(1).any(|a| a == "--json")
+                    )
+                );
+                std::process::exit(2);
+            }
+            if first_arg == "speak" {
+                eprintln!(
+                    "{}",
+                    format_cli_error(
+                        "Invalid speech CLI arguments. Run voicetypr speak --help for usage.",
+                        env::args().skip(1).any(|a| a == "--json")
+                    )
+                );
+                std::process::exit(2);
+            }
             if matches!(
                 first_arg,
-                "polish" | "polish-eval" | "vad" | "clipboard" | "context"
+                "command"
+                    | "polish"
+                    | "polish-eval"
+                    | "vad"
+                    | "clipboard"
+                    | "context"
+                    | "transcribe-gemini"
+                    | "transcribe-muse"
+                    | "tone"
             ) {
                 eprintln!(
                     "{}",
@@ -433,6 +611,18 @@ pub fn maybe_run_from_env_with_context(
             }
         }
     }
+    if let CliCommand::Action(args) = &command {
+        std::process::exit(crate::shortcuts_actions::run(args));
+    }
+    if let CliCommand::Speak(args) = &command {
+        match crate::speech_out::run(args) {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("{}", format_cli_error(&error.to_string(), args.json));
+                std::process::exit(1);
+            }
+        }
+    }
     // Talks to the running app only; it never sets one up here.
     if let CliCommand::Dictate(args) = &command {
         std::process::exit(crate::dictate_cli::client::run(
@@ -462,6 +652,13 @@ pub fn maybe_run_from_env_with_context(
         }
         return Ok(true);
     }
+    if let CliCommand::TranscribeGemini(args) = &command {
+        if let Err(error) = tauri::async_runtime::block_on(gemini_probe::run(args)) {
+            emit_cli_error(&*error, args.json);
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     if let CliCommand::Vad(args) = &command {
         if let Err(error) = crate::audio::vad_cli::run(args) {
             eprintln!("{}", format_cli_error(error, args.wants_json()));
@@ -477,6 +674,23 @@ pub fn maybe_run_from_env_with_context(
         }
         return Ok(true);
     }
+    if let CliCommand::TranscribeMuse(args) = &command {
+        // Tungstenite can trace raw upgrade requests and audio frames. This
+        // standalone invocation exits before desktop setup and needs no logging.
+        log::set_max_level(log::LevelFilter::Off);
+        if let Err(error) = tauri::async_runtime::block_on(run_transcribe_muse(args)) {
+            if args.json {
+                eprintln!(
+                    "{}",
+                    json!({"error": error.to_string(), "code": error.code()})
+                );
+            } else {
+                emit_cli_error(&error, false);
+            }
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
     if let CliCommand::PolishEval(args) = &command {
         if args.fixture.is_some() {
             if let Err(error) = crate::ai::polish_eval::run_fixture(args) {
@@ -486,7 +700,39 @@ pub fn maybe_run_from_env_with_context(
             return Ok(true);
         }
     }
-    let measurement = matches!(command, CliCommand::Polish(_) | CliCommand::PolishEval(_));
+    if matches!(command, CliCommand::Mcp) {
+        if let Err(error) = tauri::async_runtime::block_on(crate::mcp::run(context)) {
+            eprintln!("MCP server failed: {error}");
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
+    if let CliCommand::Tone(args) = &command {
+        if let Err(error) = crate::writing::tone::run_cli(&context.config().identifier, args) {
+            eprintln!("{}", format_cli_error(error, args.json));
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
+    if let CliCommand::Agent(args) = command {
+        let json = args.wants_json();
+        if let Err(error) = args.run() {
+            emit_cli_error(&*error, json);
+            std::process::exit(1);
+        }
+        return Ok(true);
+    }
+    // The stop probe transcribes only its pinned public clips (see stop_probe).
+    let skip_license_check = matches!(
+        command,
+        CliCommand::Command(_)
+            | CliCommand::Polish(_)
+            | CliCommand::PolishEval(_)
+            | CliCommand::StopProbe(_)
+            | CliCommand::LastTake(_)
+            | CliCommand::Diagnose(_)
+            | CliCommand::Profile(_)
+    );
     let wants_json = command.wants_json();
     if let CliCommand::Transcribe(args) = &command {
         // Before app setup, license checks and our own startup expiry sweep.
@@ -495,12 +741,36 @@ pub fn maybe_run_from_env_with_context(
             crate::recording::file_jobs::refresh_retry(file);
         }
     }
+    let identifier = context.config().identifier.clone();
     let result = tauri::async_runtime::block_on(async move {
-        let app = build_cli_app(context).await?;
+        let local_agent = matches!(
+            command,
+            CliCommand::LastTake(_)
+                | CliCommand::Diagnose(_)
+                | CliCommand::Profile(_)
+                | CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_))
+        );
+        let app = build_cli_app_with_remote(context, local_agent).await?;
         let app_handle = app.handle().clone();
-        crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
-        warm_ai_key_cache(&app_handle).await?;
-        let license_check = if measurement {
+        if let CliCommand::Vocabulary(vocabulary::Vocabulary::Add(args)) = &command {
+            if let Some(added) = args.forward(&app_handle, &identifier)? {
+                crate::agent_loop::vocabulary::AddArgs::print_result(added);
+                return Ok(());
+            }
+        }
+        if let CliCommand::Vocabulary(args) = command {
+            return args.run(&app_handle);
+        }
+        // Agent commands bypass startup audio cleanup and provider warmup.
+        // Last-take checks consent before licensing or audio I/O.
+        if !matches!(
+            command,
+            CliCommand::LastTake(_) | CliCommand::Diagnose(_) | CliCommand::Profile(_)
+        ) {
+            crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
+            warm_ai_key_cache(&app_handle).await?;
+        }
+        let license_check = if skip_license_check {
             None
         } else {
             crate::license::trial_clock::observe(&app_handle);
@@ -512,17 +782,26 @@ pub fn maybe_run_from_env_with_context(
                 cli_transcription_gate(&command, check)?;
             }
             match command {
+                CliCommand::Vocabulary(_) | CliCommand::Agent(_) => unreachable!(),
+                CliCommand::Profile(args) => crate::profile::cli::run(&app_handle, args).await?,
+                CliCommand::LastTake(args) => args.run(&app_handle).await?,
+                CliCommand::Diagnose(args) => args.run(&app_handle).await?,
+                CliCommand::Action(_) => unreachable!("actions run before desktop initialization"),
+                CliCommand::Speak(_) => unreachable!("speech runs before desktop initialization"),
                 CliCommand::Hotkey(_) => {
                     unreachable!("headless hotkey route returned before setup")
                 }
                 CliCommand::Vad(_) => unreachable!("VAD runs before desktop initialization"),
                 CliCommand::Dictate(_) => unreachable!("dictate forwards before setup"),
+                CliCommand::Mcp => unreachable!("MCP runs before desktop initialization"),
                 CliCommand::Clipboard(_) => {
                     unreachable!("clipboard verification runs before setup")
                 }
                 CliCommand::Context(_) => {
                     unreachable!("context runs before desktop initialization")
                 }
+                CliCommand::Command(args) => crate::command_mode::cli(&app_handle, args).await?,
+                CliCommand::Tone(_) => unreachable!("tone runs before desktop initialization"),
                 CliCommand::Polish(args) => crate::ai::polish_cli::run(&app_handle, args).await?,
                 CliCommand::PolishEval(args) => {
                     crate::ai::polish_eval::run_live(&app_handle, args).await?
@@ -530,9 +809,16 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::Status(args) => run_status(&app_handle, args).await?,
                 CliCommand::Models(args) => run_models(&app_handle, args).await?,
                 CliCommand::Transcribe(args) => run_transcribe(&app_handle, args).await?,
+                CliCommand::TranscribeGemini(_) => {
+                    unreachable!("Gemini probe runs before desktop initialization")
+                }
+                CliCommand::TranscribeMuse(_) => {
+                    unreachable!("Muse runs before desktop initialization")
+                }
                 CliCommand::Record(args) => run_record(&app_handle, args).await?,
                 CliCommand::StreamBench(args) => run_stream_bench(&app_handle, args).await?,
                 CliCommand::StopBench(args) => stop_bench::run(&app_handle, args).await?,
+                CliCommand::StopProbe(args) => stop_probe::run(&app_handle, args).await?,
                 CliCommand::RemoveCliPath | CliCommand::RestoreCliPath => {
                     unreachable!("PATH maintenance runs before desktop initialization")
                 }
@@ -655,8 +941,15 @@ fn attach_parent_console() {
     }
 }
 
-async fn build_cli_app(
+pub(crate) async fn build_cli_app(
     context: tauri::Context<tauri::Wry>,
+) -> Result<tauri::App<tauri::Wry>, Box<dyn Error>> {
+    build_cli_app_with_remote(context, false).await
+}
+
+async fn build_cli_app_with_remote(
+    context: tauri::Context<tauri::Wry>,
+    read_only_remote: bool,
 ) -> Result<tauri::App<tauri::Wry>, Box<dyn Error>> {
     #[cfg(not(target_os = "windows"))]
     crate::secure_store::initialize_encryption_key()?;
@@ -668,7 +961,6 @@ async fn build_cli_app(
         .build(context)?;
 
     crate::ai::agent_cli::initialize_private_input(app.path().app_local_data_dir()?);
-    app.manage(crate::ai::builtin::CliProcess);
     crate::recording::file_jobs::initialize_temp_dir(&app.config().identifier);
 
     #[cfg(target_os = "windows")]
@@ -685,12 +977,17 @@ async fn build_cli_app(
     app.manage(GpuSidecarClient::new());
     app.manage(AppState::new());
     app.manage(AsyncMutex::new(RemoteServerManager::new()));
-    app.manage(AsyncMutex::new(load_remote_settings(app.handle())));
+    let remote = if read_only_remote {
+        crate::commands::remote::remote_store::read(app.handle()).0
+    } else {
+        load_remote_settings(app.handle())
+    };
+    app.manage(AsyncMutex::new(remote));
 
     Ok(app)
 }
 
-async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
+pub(crate) async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
     for key_name in ai_provider_key_names() {
         let stored = keyring_get(app.clone(), key_name.clone())?;
         // Debug builds only, like VOICETYPR_API_URL: lets the accuracy harness
@@ -785,8 +1082,14 @@ async fn run_transcribe(
         }
     };
 
-    let writing =
-        load_cli_writing_context(app, args.apply_writing, args.no_polish, &args.pack).await?;
+    let writing = load_cli_writing_context(
+        app,
+        args.apply_writing,
+        args.no_polish,
+        &args.pack,
+        args.app.clone(),
+    )
+    .await?;
 
     if let Some(threads) = args.onnx_threads {
         crate::parakeet::onnx::threads::set_cli_override(threads.into());
@@ -797,7 +1100,7 @@ async fn run_transcribe(
         if args.json {
             println!("{}", serde_json::to_string_pretty(&payload)?);
         } else {
-            println!("{}", payload["text"].as_str().unwrap_or_default());
+            print_transcript(&payload);
         }
         return Ok(());
     }
@@ -812,7 +1115,7 @@ async fn run_transcribe(
                 payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
                 println!("{}", serde_json::to_string(&payload)?);
             }
-            Ok(payload) => println!("{}", payload["text"].as_str().unwrap_or_default()),
+            Ok(payload) => print_transcript(&payload),
             Err(error) if args.json => {
                 failed += 1;
                 println!("{}", json!({ "file": file, "error": error.to_string() }));
@@ -849,7 +1152,16 @@ async fn transcribe_one(
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     Ok(match target {
         CliTarget::Remote { server, password } => {
-            transcribe_via_remote(app, file, server, password.clone(), writing).await?
+            transcribe_via_remote(
+                app,
+                file,
+                server,
+                password.clone(),
+                args.server_fingerprint.clone(),
+                args.server_allow_plaintext,
+                writing,
+            )
+            .await?
         }
         CliTarget::Local { model, engine } => {
             let cli_options = writing
@@ -897,7 +1209,7 @@ fn cli_transcription_gate(
 
 /// The CLI takes the hotkey's licence decision. A check that failed is
 /// reported as a failed check, never as an ended trial.
-fn cli_license_decision(
+pub(crate) fn cli_license_decision(
     check: &Result<crate::license::LicenseStatus, String>,
 ) -> Result<(), &'static str> {
     match recording_license_state(&RuntimeLicenseCache::from_check(check)) {
@@ -948,7 +1260,7 @@ fn wait_for_capture_end(
     }
 }
 
-fn resolve_cli_model_selection(
+pub(crate) fn resolve_cli_model_selection(
     model: Option<&str>,
     engine: Option<&str>,
     settings: &crate::commands::settings::Settings,
@@ -996,8 +1308,14 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
             "`record` currently supports only stop-on-silence. Re-run with --until-silence.".into(),
         );
     }
-    let writing =
-        load_cli_writing_context(app, args.apply_writing, args.no_polish, &args.pack).await?;
+    let writing = load_cli_writing_context(
+        app,
+        args.apply_writing,
+        args.no_polish,
+        &args.pack,
+        args.app.clone(),
+    )
+    .await?;
 
     let settings = get_settings(app.clone()).await?;
     let recordings_dir = crate::recording::file_jobs::cli_directory(&app.path().app_data_dir()?)?;
@@ -1083,9 +1401,16 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
     let transcription = async {
         if let Some(server) = args.server.as_deref() {
             let password = resolve_password(args.password.clone(), args.password_stdin)?;
-            let mut payload =
-                transcribe_via_remote(app, &output_path, server, password, writing.as_ref())
-                    .await?;
+            let mut payload = transcribe_via_remote(
+                app,
+                &output_path,
+                server,
+                password,
+                args.server_fingerprint.clone(),
+                args.server_allow_plaintext,
+                writing.as_ref(),
+            )
+            .await?;
             payload["stop_reason"] = json!(stop_message);
             Ok::<_, Box<dyn Error>>(payload)
         } else {
@@ -1130,7 +1455,7 @@ async fn run_record(app: &tauri::AppHandle, args: RecordArgs) -> Result<(), Box<
     if args.json {
         println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
-        println!("{}", payload["text"].as_str().unwrap_or_default());
+        print_transcript(&payload);
     }
     recording_guard.delete_on_drop = true;
     Ok(())
@@ -1343,11 +1668,31 @@ impl Drop for TempRecording {
     }
 }
 
+fn print_transcript(payload: &serde_json::Value) {
+    if let Some(warnings) = payload
+        .get("warnings")
+        .or_else(|| payload.pointer("/metadata/warnings"))
+        .and_then(|v| v.as_array())
+    {
+        for warning in warnings {
+            if let Some(code) = warning["code"].as_str() {
+                eprintln!(
+                    "Warning [{code}] {}",
+                    warning["message"].as_str().unwrap_or_default()
+                );
+            }
+        }
+    }
+    println!("{}", payload["text"].as_str().unwrap_or_default());
+}
+
 async fn transcribe_via_remote(
     app: &tauri::AppHandle,
     file: &Path,
     server: &str,
     password: Option<String>,
+    fingerprint: Option<String>,
+    plaintext_allowed: bool,
     cli_writing: Option<&CliWritingContext>,
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     let settings = get_settings(app.clone()).await?;
@@ -1379,7 +1724,8 @@ async fn transcribe_via_remote(
         normalized_file.path().to_string_lossy().as_ref(),
         TranscriptionSource::Upload,
     );
-    let connection = RemoteServerConnection::new(host, port, password);
+    let connection = RemoteServerConnection::new(host, port, password)
+        .with_trust(fingerprint, plaintext_allowed);
     let response = client::transcribe_audio(&connection, request, timeout_ms).await?;
 
     let job = TranscriptionJob::from_legacy_settings(
@@ -1476,6 +1822,27 @@ fn format_availability(snap: &crate::RecognitionAvailabilitySnapshot) -> String 
 }
 
 #[cfg(test)]
+pub(crate) fn parse_speak_for_test(argv: &[&str]) -> Option<crate::speech_out::SpeakArgs> {
+    match Cli::try_parse_from(argv).ok()?.command? {
+        CliCommand::Speak(args) => Some(args),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_profile_args_for_test(
+    argv: &[&str],
+) -> Result<crate::profile::cli::ProfileArgs, clap::Error> {
+    use clap::Parser;
+
+    let cli = Cli::try_parse_from(argv)?;
+    match cli.command {
+        Some(CliCommand::Profile(args)) => Ok(args),
+        other => panic!("expected profile command, got {:?}", other),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1484,6 +1851,80 @@ mod tests {
             CliCommand::Transcribe(args) => args,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn agent_loop_commands_parse_at_public_entry_points() {
+        for args in [
+            vec![
+                "agent",
+                "install",
+                "opencode",
+                "--with-mcp",
+                "--target-dir",
+                ".",
+                "--dry-run",
+                "--json",
+            ],
+            vec!["agent", "skill", "--print"],
+            vec!["last-take", "status", "--json"],
+            vec!["last-take", "retranscribe", "--project-root", ".", "--json"],
+            vec![
+                "vocabulary",
+                "add",
+                "--spoken-form",
+                "pair a kit",
+                "--",
+                "Parakeet",
+            ],
+            vec!["diagnose", "--bundle", "--repeat-term", "--json"],
+            vec![
+                "diagnose",
+                "--bundle",
+                "--repeat-term",
+                "opaque-marker",
+                "--json",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(std::iter::once("voicetypr").chain(args)).is_ok());
+        }
+    }
+
+    #[test]
+    fn vocabulary_rank_and_explicit_app_are_local_only() {
+        let rank = Cli::try_parse_from([
+            "voicetypr",
+            "vocabulary",
+            "rank",
+            "--app",
+            "Slack",
+            "--language",
+            "en",
+            "--json",
+        ])
+        .unwrap();
+        assert!(rank.command.unwrap().wants_json());
+        let args = transcribe_args(&[
+            "voicetypr",
+            "transcribe",
+            "--file",
+            "test.wav",
+            "--app",
+            "Slack",
+        ]);
+        assert_eq!(args.app.as_deref(), Some("Slack"));
+        assert!(!args.apply_writing);
+        assert!(Cli::try_parse_from([
+            "voicetypr",
+            "transcribe",
+            "--file",
+            "test.wav",
+            "--app",
+            "Slack",
+            "--server",
+            "localhost:8080"
+        ])
+        .is_err());
     }
 
     #[test]
@@ -1557,12 +1998,16 @@ mod tests {
         let base = WritingSettings {
             custom_words: vec![
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "kubernetes".to_string(),
                     spoken_form: None,
                     language: None,
                     enabled: true,
                 },
                 CustomWord {
+                    scope: Default::default(),
+                    source: Default::default(),
                     phrase: "Voicetypr".to_string(),
                     spoken_form: None,
                     language: None,
@@ -1587,8 +2032,8 @@ mod tests {
         assert_eq!(merged.custom_words[0].phrase, "kubernetes");
 
         let terms = crate::writing::effective_vocabulary_terms(&merged, Some("en"));
-        assert_eq!(terms[0], "kubernetes");
-        assert_eq!(terms[1], "Voicetypr");
+        assert_eq!(terms[0], "Voicetypr");
+        assert_eq!(terms[1], "kubernetes");
         assert_eq!(
             terms
                 .iter()
@@ -1628,6 +2073,8 @@ mod tests {
             crate::writing::FormatStageSettings {
                 paragraphs: true,
                 remove_fillers: true,
+                editing_commands: settings.editing_commands,
+                spoken_punctuation: settings.spoken_punctuation,
             },
             &crate::writing::protected_terms(
                 settings,
@@ -1681,6 +2128,27 @@ mod tests {
             deterministic_writing_output(&settings, "kubectl apply works. say kubernetes now."),
             "kubectl apply works. Use Kubernetes now."
         );
+    }
+
+    #[test]
+    fn cli_no_polish_preserves_saved_language_output_for_local_and_remote_jobs() {
+        let saved: crate::writing::WritingSettings = serde_json::from_value(
+            json!({"indic_output":{"bn":{"numerals":"native","script":"romanized"}}}),
+        )
+        .unwrap();
+        let context = CliWritingContext {
+            settings: merge_cli_writing_settings(&saved, &[]),
+            apply_writing: true,
+            force_ai_off: true,
+        };
+        let local = context.transcription_options();
+        let remote = context.pipeline_overrides();
+        assert!(local.apply_writing && remote.force_ai_off);
+        assert_eq!(
+            local.writing_settings.unwrap().indic_output,
+            saved.indic_output
+        );
+        assert_eq!(remote.settings.unwrap().indic_output, saved.indic_output);
     }
 
     #[test]
@@ -2040,12 +2508,32 @@ mod tests {
     }
 
     #[test]
+    fn every_clap_subcommand_is_dispatched_by_cli_entry_gate() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            assert!(
+                is_cli_entry_arg(name),
+                "subcommand `{name}` is missing from is_cli_entry_arg and would launch the GUI"
+            );
+            for alias in sub.get_all_aliases() {
+                assert!(
+                    is_cli_entry_arg(alias),
+                    "alias `{alias}` for `{name}` is missing from is_cli_entry_arg"
+                );
+            }
+        }
+        assert!(!is_cli_entry_arg("-psn_0_12345"));
+    }
+
+    #[test]
     fn retry_refresh_precedes_cli_app_setup_and_startup_sweep() {
         let source = include_str!("cli.rs");
         let entry = source.split("let measurement =").nth(1).unwrap();
         assert!(
             entry.find("file_jobs::refresh_retry(&args.file)").unwrap()
-                < entry.find("build_cli_app(context).await").unwrap()
+                < entry.find("build_cli_app_with_remote(context,").unwrap()
         );
     }
 
@@ -2146,6 +2634,54 @@ mod tests {
                 matches!(cli.command, Some(CliCommand::Transcribe(args)) if args.audio_ctx == expected)
             );
         }
+    }
+
+    #[test]
+    fn remote_tls_and_legacy_consent_are_mutually_exclusive() {
+        let fingerprint = "ab".repeat(32);
+        for command in ["record", "transcribe"] {
+            let mut args = vec!["voicetypr", command, "--server", "localhost:47842"];
+            if command == "transcribe" {
+                args.extend(["--file", "sample.wav"]);
+            } else {
+                args.push("--until-silence");
+            }
+            args.extend(["--server-fingerprint", &fingerprint]);
+            assert!(Cli::try_parse_from(&args).is_ok());
+            args.push("--server-allow-plaintext");
+            assert!(Cli::try_parse_from(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn cli_parses_muse_probe_and_redacts_debug_arguments() {
+        let command = Cli::try_parse_from([
+            "voicetypr",
+            "transcribe-muse",
+            "private.wav",
+            "--json",
+            "--language",
+            "bn",
+            "--vocab-file",
+            "private.txt",
+            "--endpoint",
+            "ws://127.0.0.1:12345/private",
+        ])
+        .unwrap()
+        .command
+        .unwrap();
+        assert!(command.wants_json());
+        assert!(!format!("{command:?}").contains("private"));
+        let CliCommand::TranscribeMuse(args) = command else {
+            panic!("expected Muse probe");
+        };
+        assert_eq!(args.file, PathBuf::from("private.wav"));
+        assert_eq!(args.language.as_deref(), Some("bn"));
+        assert_eq!(args.vocab_file, Some(PathBuf::from("private.txt")));
+        assert_eq!(
+            args.endpoint.as_deref(),
+            Some("ws://127.0.0.1:12345/private")
+        );
     }
 
     #[test]

@@ -325,6 +325,9 @@ impl From<crate::ai::prompts::EnhancementPreset> for PolishPreset {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProductEvent {
+    CommandModeCompleted {
+        success: bool,
+    },
     AppStarted,
     Observability {
         name: &'static str,
@@ -372,6 +375,7 @@ pub enum ProductEvent {
 impl ProductEvent {
     const fn name(&self) -> &'static str {
         match self {
+            Self::CommandModeCompleted { .. } => "command_mode_completed",
             Self::AppStarted => "app_started",
             Self::Observability { name, .. } => name,
             Self::OnboardingCompleted => "onboarding.completed",
@@ -547,6 +551,17 @@ pub(crate) fn capture_with_trace(
     epoch: Option<u64>,
     trace_id: Option<String>,
 ) {
+    if !matches!(
+        event,
+        ProductEvent::CommandModeCompleted { .. }
+            | ProductEvent::AppStarted
+            | ProductEvent::OnboardingCompleted
+    ) && crate::observability::properties(dictation_generation)
+        .iter()
+        .any(|(key, value)| *key == "start_source" && value == "command_hotkey")
+    {
+        return;
+    }
     #[cfg(test)]
     TEST_CAPTURES.with(|captures| {
         captures.borrow_mut().push((
@@ -623,6 +638,9 @@ fn insert_event_properties(event: &mut Event, product_event: ProductEvent) {
             for (key, value) in properties {
                 let _ = event.insert_prop(key, value);
             }
+        }
+        ProductEvent::CommandModeCompleted { success } => {
+            let _ = event.insert_prop("success", success);
         }
         ProductEvent::AppStarted => {
             for (key, value) in crate::observability::startup_properties() {
@@ -886,6 +904,10 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
                 ("model", Value::String(model.to_string())),
             ])
         }
+        "command_mode_completed" => Some(vec![(
+            "success",
+            Value::Bool(properties.get("success")?.as_bool()?),
+        )]),
         "dictation_completed" => {
             const DYNAMIC_KEYS: &[&str] = &[
                 "start_source",
@@ -1183,6 +1205,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn terminal_title_never_enters_history_debug_or_analytics() {
+        let hint = crate::writing::ContextHint {
+            app_name: Some("Terminal".into()),
+            window_title: Some("ssh canary.host ~/canary/path --canary-arg".into()),
+            polish_destination: Some(crate::writing::PolishDestination::AgentPrompt),
+            ..Default::default()
+        };
+        let mut facts = dictation_facts();
+        facts.app_category = crate::writing::classify(&hint);
+        let mut event = Event::new("dictation_completed", "install-id");
+        insert_event_properties(&mut event, build_dictation_completed(facts));
+        let history = serde_json::to_string(&hint).unwrap();
+        assert!(history.contains("agent_prompt"));
+        for value in [
+            history,
+            format!("{hint:?}"),
+            serde_json::to_string(event.properties()).unwrap(),
+        ] {
+            assert!(!value.contains("canary"));
+        }
+        assert_eq!(event.properties()["app_category"], "terminal");
+    }
+
     fn dictation_event() -> Event {
         let mut event = Event::new("dictation_completed".to_string(), "install-id".to_string());
         insert_event_properties(&mut event, build_dictation_completed(dictation_facts()));
@@ -1304,6 +1350,12 @@ mod tests {
             "app_name",
             "bundle_id",
             "window_title",
+            "url",
+            "host",
+            "domain",
+            "site",
+            "argv",
+            "command_line",
             "file_path",
             "path",
             "key",
@@ -1624,6 +1676,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn command_completion_only_accepts_a_boolean() {
+        let mut event = event_with_generation("command_mode_completed", 1);
+        assert!(validated_dynamic_properties(&event).is_none());
+        insert_event_properties(
+            &mut event,
+            ProductEvent::CommandModeCompleted { success: true },
+        );
+        let _ = event.insert_prop("selection", "private-canary");
+        assert_eq!(
+            validated_dynamic_properties(&event),
+            Some(vec![("success", Value::Bool(true))])
+        );
+    }
     #[test]
     #[serial_test::serial(analytics_runtime)]
     fn dictation_completed_scrubber_keeps_only_closed_properties() {

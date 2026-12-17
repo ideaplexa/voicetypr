@@ -23,7 +23,7 @@ const ABOUT: Record<string, string> = {
   Deepgram: "Supports real-time words",
 };
 
-const ORDER = ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere"];
+const ORDER = ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere", "Gemini", "Meta Muse"];
 
 const rowButton = "flex items-center gap-1.5 rounded-lg border border-border px-3 py-[7px] text-[13.5px] font-medium text-foreground hover:bg-accent";
 

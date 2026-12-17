@@ -586,10 +586,12 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "raw transcript".to_string(),
         final_text: "final transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: Some("private deterministic text".into()),
         ai_applied: true,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
             kind: crate::writing::WritingOperationKind::AiCleanup,
@@ -598,6 +600,7 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
         warnings: vec![],
         context_hint: Some(crate::writing::ContextHint {
             app_name: Some("Slack".to_string()),
+            polish_destination: None,
             window_title: Some("Secret DM subject line".to_string()),
             process_path: Some("/Applications/Slack.app".to_string()),
             category: Some(crate::writing::AppCategory::Chat),
@@ -620,6 +623,10 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
     assert!(metadata.get("raw_text").is_none());
     assert!(metadata.get("final_text").is_none());
     assert_eq!(metadata["original_text"], "raw transcript");
+    assert!(!metadata.to_string().contains("private deterministic text"));
+    assert!(!serde_json::to_string(&writing_result)
+        .unwrap()
+        .contains("private deterministic text"));
     assert_eq!(metadata["stage_timings"]["deterministic_ms"], 12);
     assert_eq!(metadata["stage_timings"]["ai_polish_ms"], 34);
 
@@ -649,10 +656,12 @@ fn build_writing_history_metadata_omits_original_text_when_ai_not_applied() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "raw transcript".to_string(),
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: None,
         ai_applied: false,
         applied_operations: vec![],
         warnings: vec![],
@@ -681,10 +690,12 @@ fn build_writing_history_metadata_omits_original_text_when_raw_equals_final() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "same text".to_string(),
         final_text: "same text".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: None,
         ai_applied: true,
         applied_operations: vec![],
         warnings: vec![],
@@ -720,10 +731,12 @@ fn desktop_ai_polish_failure_delivers_saves_once_and_emits_failure() {
     )
     .with_transcript_language(Some("en".to_string()));
     let writing_result = crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "raw transcript".to_string(),
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
+        pre_polish_text: None,
         ai_applied: false,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
             kind: crate::writing::WritingOperationKind::Replacement,
@@ -1195,10 +1208,12 @@ fn minimal_transcription_result() -> crate::transcription::TranscriptionResult {
 
 fn minimal_writing_result_with_hint() -> crate::writing::WritingResult {
     crate::writing::WritingResult {
+        usage_hits: vec![],
         raw_text: "hello world".into(),
         final_text: "hello world".into(),
         output_language: "en".into(),
         mode: crate::ai::prompts::EnhancementPreset::PersonalDictation,
+        pre_polish_text: None,
         ai_applied: true,
         applied_operations: vec![],
         warnings: vec![],
@@ -1780,4 +1795,36 @@ async fn local_preparation_keeps_whisper_pcm_and_the_half_second_boundary() {
         assert!(prepared.metrics.is_some());
         assert_eq!(prepared.pcm.is_some(), whisper);
     }
+}
+
+#[test]
+fn audio_clip_branch_precedes_every_speech_gate_engine_and_upload_in_the_stop_path() {
+    let source = include_str!("audio.rs").replace("\r\n", "\n");
+    let stop = source
+        .split("async fn stop_take_with_action")
+        .nth(1)
+        .unwrap();
+    let branch = stop
+        .find("audio_clip::uses_audio_clip(task_generation)")
+        .unwrap();
+    for speech_concern in [
+        "classify_speech_evidence",
+        "get_recording_config",
+        "select_direct_engine",
+        "SpeechEvidenceAttempt",
+    ] {
+        assert!(
+            branch < stop.find(speech_concern).unwrap(),
+            "audio clips must bypass {speech_concern}"
+        );
+    }
+    // The branch owns the take: it must not fall through into transcription afterwards.
+    let after = stop[branch..]
+        .split(
+            "return Ok(String::new());
+    }",
+        )
+        .nth(1)
+        .unwrap();
+    assert!(after.contains("classify_speech_evidence"));
 }

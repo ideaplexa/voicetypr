@@ -175,6 +175,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
                 port: selectedDiscoveredServer.port,
                 name: selectedDiscoveredServer.name,
                 authRequired: selectedDiscoveredServer.auth_required,
+                tlsFingerprint: selectedDiscoveredServer.tls_fingerprint,
               }
             : null
         }

@@ -1,7 +1,7 @@
 import type { Step } from "@/components/onboarding/onboardingTypes";
 import { createUsageFixture } from "@/ui-preview/usageFixture";
-import { DEFAULT_PILL_INDICATOR_MODE, type AppSettings, type BuiltinPolishAvailability, type LicenseStatus, type ModelInfo, type PolishStatus, type TranscriptionHistory } from "@/types";
-import type { DictionaryPack, WritingSettings } from "@/types/writing";
+import { DEFAULT_PILL_INDICATOR_MODE, type AppSettings, type LicenseStatus, type ModelInfo, type TranscriptionHistory } from "@/types";
+import { defaultWritingSettings, type DictionaryPack, type WritingSettings } from "@/types/writing";
 import type { ShortcutActionDefinition, ShortcutSettings } from "@/types/shortcuts";
 import type { AiProvider, AIProviderModel } from "@/types/providers";
 import type { AISettings, EnhancementOptions } from "@/types/ai";
@@ -21,11 +21,8 @@ export type PreviewOptions = {
   onboardingCase?: OnboardingPreviewCase;
   /** `?license=none`: a device whose free trial has not been started. */
   trialNotStarted?: boolean;
-  /**
-   * `?polish=`: built-in Polish switched `off`, or what Voicetypr's server says about this device
-   * (`no_access`, `not_entitled`, `unreachable`). Default: on and confirmed.
-   */
-  polish?: "off" | BuiltinPolishAvailability;
+  /** `?polish=off`: an existing provider switched off. */
+  polish?: "off";
   /** A new person: press-to-toggle, no Polish provider, empty Dictionary, sharing off. */
   fresh?: boolean;
   /** `?switched=1`: choosing German just switched Parakeet V2 to Parakeet V3. */
@@ -153,9 +150,17 @@ export const demoModels: ModelInfo[] = [
     // As the Parakeet catalog lists them (parakeet/models.rs); Whisper sends none.
     ...(engine === "parakeet" ? { supported_languages: [...PARAKEET_LANGUAGES[name]] } : {}),
   })),
-  ...(["soniox", "deepgram", "openai", "groq", "cohere"] as const).map((engine): ModelInfo => ({
+  ...([
+    ["soniox", "Soniox"],
+    ["deepgram", "Deepgram"],
+    ["openai", "OpenAI"],
+    ["groq", "Groq"],
+    ["cohere", "Cohere"],
+    ["gemini", "Gemini"],
+    ["muse", "Meta Muse"],
+  ] as const).map(([engine, display_name]): ModelInfo => ({
     name: engine,
-    display_name: engine[0].toUpperCase() + engine.slice(1),
+    display_name,
     engine,
     kind: "cloud",
     recommended: false,
@@ -165,6 +170,7 @@ export const demoModels: ModelInfo[] = [
 ];
 
 export const demoWriting: WritingSettings = {
+  indic_output: defaultWritingSettings.indic_output,
   custom_words: [
     { phrase: "Voicetypr", spoken_form: "voice typer", enabled: true },
     { phrase: "Parakeet", spoken_form: "para keet", enabled: true },
@@ -191,9 +197,9 @@ export const demoWriting: WritingSettings = {
     },
   ],
   app_formatting_rules: [
-    { app_name: "Slack", preset: "Message", enabled: true, press_enter: false },
-    { app_name: "Cursor", preset: "Code", enabled: true, press_enter: false },
-    { app_name: "Claude", preset: "CleanDictation", enabled: false, press_enter: true },
+    { app_name: "Slack", preset: "Message", enabled: true, press_enter: false, delivery_mode: "text" },
+    { app_name: "Cursor", preset: "Code", enabled: true, press_enter: false, delivery_mode: "text" },
+    { app_name: "Claude", preset: "CleanDictation", enabled: false, press_enter: true, delivery_mode: "text" },
   ],
   spoken_punctuation: false,
   editing_commands: false,
@@ -256,6 +262,14 @@ const shortcutActions: ShortcutActionDefinition[] = [
     allows_single_key: false,
   },
   {
+    action: "command_mode",
+    label: "Command Mode",
+    description: "Edit selected text or generate new text with your own AI provider.",
+    section: "Recording",
+    recommended_trigger: "pressed",
+    allows_single_key: false,
+  },
+  {
     action: "dictate_and_send",
     label: "Dictate and send",
     description: "Start or stop a dictation that presses Enter after pasting.",
@@ -296,6 +310,14 @@ const shortcutActions: ShortcutActionDefinition[] = [
     allows_single_key: false,
   },
   {
+    action: "undo_polish",
+    label: "Undo Polish",
+    description: "Restore the last pasted dictation without AI edits.",
+    section: "Polish",
+    recommended_trigger: "pressed",
+    allows_single_key: true,
+  },
+  {
     action: "open_dashboard",
     label: "Open Voicetypr",
     description: "Show the main window.",
@@ -332,7 +354,6 @@ export function createFixtures(options: PreviewOptions) {
     spoken_languages: board && !oneLanguage ? ["en", "de", "pl"] : options.engineSwitched ? ["de", "en"] : ["en"],
     theme: options.theme,
     onboarding_completed: !options.onboarding,
-    builtin_polish_enabled: options.polish !== "off",
     check_updates_automatically: false,
     recording_mode: options.onboarding || options.fresh ? "toggle" : "push_to_talk",
     selected_microphone: defaultMic,
@@ -411,20 +432,14 @@ export function createFixtures(options: PreviewOptions) {
     { id: "anthropic", name: "Anthropic", status: "production", requires_api_key: true },
     { id: "gemini", name: "Gemini", status: "production", requires_api_key: true },
   ];
-  const ownProvider = !options.fresh && !options.onboarding;
-  const builtinAvailability: BuiltinPolishAvailability = ownProvider ? "own_provider" : options.polish && options.polish !== "off" ? options.polish : "ready";
-  const previewPolish: PolishStatus = {
-    will_run: ownProvider || (options.polish !== "off" && builtinAvailability === "ready"),
-    own_provider_ready: ownProvider,
-    own_provider_enabled: ownProvider,
-    builtin_enabled: options.polish !== "off",
-    builtin: builtinAvailability,
-  };
+  const ownProvider = !options.fresh && (!options.onboarding || options.onboardingCase === "polished");
+  const polishOn = ownProvider && options.polish !== "off";
   const aiSettings: AISettings = {
-    enabled: !options.fresh && (!options.onboarding || options.onboardingCase === "polished"),
+    enabled: polishOn,
+    polishReady: ownProvider,
     provider: "openai",
     model: "gpt-6-luna",
-    hasApiKey: true,
+    hasApiKey: ownProvider,
     modelsByProvider: { openai: "gpt-6-luna" },
     reasoningByProvider: {},
     fastModeByProvider: {},
@@ -552,8 +567,6 @@ export function createFixtures(options: PreviewOptions) {
     get_effective_primary_shortcut: effectivePrimaryShortcut,
     list_shortcut_actions: shortcutActions,
     get_ai_settings: aiSettings,
-    polish_status: previewPolish,
-    polish_can_run: previewPolish.will_run,
     get_ai_settings_for_provider: aiSettings,
     list_ai_providers: providers,
     get_enhancement_options: enhancement,
@@ -581,7 +594,7 @@ export function createFixtures(options: PreviewOptions) {
     start_onboarding_try: { id: "preview", left: 9 },
     stop_onboarding_try: {
       heard: "um so let's move the the sync to thursday no wait friday at three and uh i'll send the notes before",
-      cleaned: options.polish && options.polish !== "ready" ? null : "Let’s move the sync to Friday at 3, and I’ll send the notes before.",
+      cleaned: polishOn ? "Let’s move the sync to Friday at 3, and I’ll send the notes before." : null,
     },
     arm_onboarding_try: null,
     cli_tool_status: {

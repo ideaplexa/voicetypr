@@ -94,6 +94,7 @@ pub(crate) async fn deliver_dictation(
     generation: u64,
     text: &str,
     polished: bool,
+    pre_polish: Option<&str>,
     held: Option<HeldReason>,
     auto_paste: bool,
     history: Option<HistoryLease>,
@@ -128,6 +129,7 @@ pub(crate) async fn deliver_dictation(
                         generation,
                         text,
                         polished,
+                        pre_polish,
                         history,
                         &mut *completion,
                     )
@@ -149,6 +151,7 @@ pub(crate) async fn deliver_dictation(
                     generation,
                     text,
                     polished,
+                    None,
                     history,
                     &mut *completion,
                 )
@@ -162,6 +165,78 @@ pub(crate) async fn deliver_dictation(
         give_back.finish(delivery.may_have_posted()).await;
     }
     delivery
+}
+
+pub(crate) struct AudioClipDelivery {
+    pub(crate) delivery: Delivery,
+}
+
+/// Deliver a finished take as a file. Unlike text, an older audio take has no
+/// in-memory Paste here representation: if focus no longer commits it, it is
+/// discarded rather than pasted into the wrong app.
+///
+/// Ownership of `clip` (and its `ProtectedPath` lease) transfers into the
+/// blocking paste worker so aborting the outer async task can never unlink
+/// the backing file while the worker is placing it on the clipboard or posting
+/// paste.
+pub(crate) async fn deliver_audio_clip(
+    app: &AppHandle,
+    generation: u64,
+    clip: crate::insertion::audio_clip::EncodedClip,
+    send_request: crate::insertion::send::SendRequest,
+    completion: &mut DictationCompletionGuard,
+) -> AudioClipDelivery {
+    let state = app.state::<AppState>();
+    let Some(insert) = persist_if_current(&state, generation, || {
+        crate::insertion::audio_clip::paste_dictation_clip(
+            app.clone(),
+            clip,
+            generation,
+            send_request,
+        )
+    }) else {
+        log::info!("Skipped audio clip insertion for stale/cancelled generation {generation}");
+        return AudioClipDelivery {
+            delivery: Delivery::Discarded,
+        };
+    };
+    let started = Instant::now();
+    let result = insert.await;
+    let delivery = match result.insertion.result {
+        Ok(Inserted::Held(_)) => Delivery::Discarded,
+        Ok(Inserted::Posted) => {
+            completion.native_posted();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            crate::whisper::eager_final::pasted(generation);
+            Delivery::Pasted {
+                posted: true,
+                ms: elapsed_ms(started),
+            }
+        }
+        Ok(Inserted::Copied) => Delivery::Pasted {
+            posted: false,
+            ms: elapsed_ms(started),
+        },
+        Ok(Inserted::NoPermission) => {
+            crate::outcome::present(
+                app,
+                crate::outcome::Scope::take(generation),
+                crate::outcome::Outcome::Refused(crate::outcome::Refusal::AccessibilityOff),
+            );
+            Delivery::NoPermission {
+                ms: elapsed_ms(started),
+            }
+        }
+        Err(PasteError::Failed) if result.insertion.may_have_posted => Delivery::PasteUncertain {
+            ms: elapsed_ms(started),
+        },
+        Err(PasteError::Discarded) => Delivery::Discarded,
+        Err(PasteError::Busy | PasteError::Failed) => Delivery::PasteFailed {
+            ms: elapsed_ms(started),
+        },
+    };
+    completion.delivery(&delivery);
+    AudioClipDelivery { delivery }
 }
 
 fn hold_delivery(
@@ -185,12 +260,14 @@ fn hold_delivery(
     Delivery::Held
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn paste(
     app: &AppHandle,
     state: &AppState,
     generation: u64,
     text: &str,
     polished: bool,
+    pre_polish: Option<&str>,
     history: Option<HistoryLease>,
     telemetry: &mut DictationCompletionGuard,
 ) -> Delivery {
@@ -199,10 +276,17 @@ async fn paste(
     let text_to_paste =
         crate::insertion::agent_note::text_for(&agent_note, in_note_app, text, Instant::now())
             .unwrap_or_else(|| text.to_owned());
+    let replacement = pre_polish.map(|original| {
+        let prefix = text_to_paste.strip_suffix(text).unwrap_or_default();
+        format!("{prefix}{original}")
+    });
+    let tone_key = (text_to_paste == text)
+        .then(|| crate::writing::tone::active_key(app))
+        .flatten();
     let Some(insert) = persist_if_current(state, generation, || {
         crate::commands::text::insert_dictation_text(
             app.clone(),
-            text_to_paste,
+            (text_to_paste, replacement),
             generation,
             polished,
             crate::insertion::send::for_take(generation),
@@ -221,6 +305,11 @@ async fn paste(
         }
         Ok(Inserted::Posted) => {
             telemetry.native_posted();
+            if let Some(key) =
+                tone_key.filter(|key| crate::writing::tone::active_key(app).as_ref() == Some(key))
+            {
+                crate::writing::tone::remember_insertion(app, generation, key, text);
+            }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             crate::whisper::eager_final::pasted(generation);
             log::debug!("Paste posted at cursor");

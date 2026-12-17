@@ -100,11 +100,11 @@ async fn run_bound<R: RecordingRuntime>(
     route: Option<crate::commands::audio::route::TakeRoute>,
 ) -> Result<(), String> {
     let (result, toggle_route) = if let Some(route) = route {
-        match crate::recording::toggle::toggle_with_route(
+        match Box::pin(crate::recording::toggle::toggle_with_route(
             app,
             crate::recording::start_source::StartSource::Tray,
             route,
-        )
+        ))
         .await
         {
             Ok(route) => (Ok(()), Some(route)),
@@ -112,7 +112,7 @@ async fn run_bound<R: RecordingRuntime>(
         }
     } else {
         let native = R::native(&app).ok_or("Native menu action unavailable")?;
-        (run_inner(native.clone(), id, source).await, None)
+        (Box::pin(run_inner(native.clone(), id, source)).await, None)
     };
     if result.is_ok() {
         let setting = if id.starts_with("style_") {
@@ -225,6 +225,12 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
             crate::commands::shortcuts::latest_copyable_transcription_text(&app).await?
         {
             crate::commands::text::copy_text_to_clipboard(text).await?;
+        }
+        return Ok(());
+    }
+    if id == "copy_last_pre_polish" {
+        if let Some(generation) = crate::insertion::swap_back::copy_fallback_generation() {
+            crate::insertion::swap_back::copy_last_pre_polish(generation).await?;
         }
         return Ok(());
     }

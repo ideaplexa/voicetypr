@@ -364,10 +364,13 @@ async fn run_validation_probe(
     reasoning_level: Option<String>,
 ) -> Result<(), AiProviderError> {
     let request = AiPolishRequest {
+        kind: Default::default(),
+        max_output_tokens: None,
         provider_id: provider.to_string(),
         model_id: model.to_string(),
         input_text: "ok".to_string(),
         reference: None,
+        indic: None,
         needs_output_language_transform: false,
         reasoning_level,
         fast_mode: false,
@@ -1384,8 +1387,10 @@ pub async fn polish_text_typed(
     transcript_language: Option<&str>,
     context: Option<&str>,
     app_category_hint: Option<&str>,
+    tone_app_name: Option<&str>,
     needs_output_language_transform: bool,
     spoken_punctuation: bool,
+    indic: Option<transcript_text::scripts::IndicPolishIntent>,
     generation: u64,
 ) -> Result<crate::ai::contract::AiPolishResult, AiPolishAttemptError> {
     crate::observability::update(
@@ -1407,9 +1412,13 @@ pub async fn polish_text_typed(
     );
     let (provider, model) =
         selected_ai_provider_and_model(app).map_err(AiPolishAttemptError::unattributed)?;
+    let keep_words = crate::ai::keep_words::read(app);
+    let tone_guidance = crate::writing::tone::prompt_guidance(app, tone_app_name, keep_words);
     // Zero-wait: already-clean text needs no model call. The caller decides
     // eligibility (no translation pending); unknown/non-English transcripts always run.
-    if !needs_output_language_transform
+    if tone_guidance.is_none()
+        && !needs_output_language_transform
+        && indic.is_none()
         && !spoken_punctuation
         && crate::ai::skip::should_skip(text, options.preset, transcript_language)
     {
@@ -1423,13 +1432,17 @@ pub async fn polish_text_typed(
         });
     }
     let prompt = crate::ai::prompts::apply_spoken_punctuation_rule(
-        crate::ai::polish::assemble_prompt(
-            options,
-            output_language,
-            transcript_language,
-            context,
-            app_category_hint,
-            crate::ai::keep_words::read(app),
+        crate::ai::prompts::with_learned_register(
+            crate::ai::polish::assemble_prompt(
+                options,
+                output_language,
+                transcript_language,
+                context,
+                app_category_hint,
+                keep_words,
+            ),
+            tone_guidance.as_deref(),
+            !keep_words,
         ),
         spoken_punctuation,
     );
@@ -1455,13 +1468,14 @@ pub async fn polish_text_typed(
         );
     })?;
     let mut timings = crate::ai::polish::PolishTimings::default();
-    let result = crate::ai::polish::execute_prompt(
+    let result = crate::ai::polish::execute_with_rules(
         &runtime,
         text,
         prompt,
         crate::ai::polish::desktop_reference(app).await,
         &mut timings,
         needs_output_language_transform,
+        indic,
     )
     .await
     .map_err(|failure| {

@@ -9,6 +9,7 @@ use std::{
 use super::kept::{protect_path, ProtectedPath};
 
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const AUDIO_CLIP_TTL: Duration = Duration::from_secs(10 * 60);
 const TEMP_PREFIX: &str = "voicetypr-audio-";
 static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -124,6 +125,23 @@ pub fn refresh_retry(path: &Path) {
     }
 }
 
+fn audio_clip_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "wav" | "m4a"))
+        && path.file_stem().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.strip_prefix("audio-clip-")
+                .and_then(|s| s.split_once('_'))
+                .is_some_and(|(stamp, id)| {
+                    stamp.len() == 17
+                        && stamp.bytes().all(|b| b.is_ascii_digit())
+                        && chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d%H%M%S%3f").is_ok()
+                        && id.len() == 8
+                        && id.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+        })
+}
+
 fn temp_name(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "wav")
         && path
@@ -147,6 +165,7 @@ pub fn sweep(
     for (dir, os_temp) in [
         (data.join("cli-recordings"), false),
         (data.join("recordings"), false),
+        (data.join("audio-clips"), false),
         (temp.to_owned(), true),
     ] {
         let entries = match std::fs::read_dir(&dir) {
@@ -162,10 +181,13 @@ pub fn sweep(
                 continue;
             };
             let path = entry.path();
+            let audio_clip = dir == data.join("audio-clips") && audio_clip_name(&path);
             let known = if os_temp {
                 temp_name(&path) || crate::audio::decode::is_temp_path(&path)
             } else {
-                cli_name(&path, "cli-recording-")
+                audio_clip
+                    || cli_name(&path, "cli-recording-")
+                    || cli_name(&path, "mcp-recording-")
                     || cli_name(&path, "cli-remote-normalized-")
                     || (dir == data.join("cli-recordings")
                         && crate::audio::decode::is_temp_path(&path))
@@ -189,7 +211,9 @@ pub fn sweep(
                             .modified()
                             .ok()
                             .and_then(|time| now.duration_since(time).ok())
-                            .is_some_and(|age| age >= MAX_AGE))
+                            .is_some_and(|age| {
+                                age >= if audio_clip { AUDIO_CLIP_TTL } else { MAX_AGE }
+                            }))
             {
                 match std::fs::remove_file(path) {
                     Ok(()) => removed += 1,
@@ -203,6 +227,28 @@ pub fn sweep(
     } else {
         Ok(removed)
     }
+}
+
+/// Shutdown clears only delivered voice clips, never CLI retry captures. Live
+/// in-process leases still win over deletion just like reset.
+pub fn clear_audio_clips(data: &Path, protected: &HashSet<PathBuf>) -> usize {
+    let mut removed = 0;
+    let entries = match std::fs::read_dir(data.join("audio-clips")) {
+        Ok(entries) => entries,
+        Err(_) => return 0,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !audio_clip_name(&path) || protected.contains(&path) {
+            continue;
+        }
+        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+            && std::fs::remove_file(path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 pub async fn startup(data: PathBuf) {

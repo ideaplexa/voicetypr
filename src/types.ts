@@ -15,7 +15,9 @@ export type SpeechModelEngine =
   | "openai"
   | "groq"
   | "deepgram"
-  | "cohere";
+  | "cohere"
+  | "gemini"
+  | "muse";
 export type ModelKind = "local" | "cloud";
 
 /** A downloaded shareable model exposed by a remote Voicetypr host. */
@@ -124,8 +126,9 @@ export interface ActiveStreamCapabilities {
 // commands, not this bulk settings payload. Generic saves must preserve them.
 export interface AppSettings {
   polish_keep_words?: boolean;
+  learned_tone_enabled?: boolean;
   polish_context_enabled?: boolean; // default true; surrounding text is captured only with Polish on
-  builtin_polish_enabled?: boolean | null; // Voicetypr's server Polish; null until decided, which counts as off
+  builtin_polish_enabled?: boolean | null; // Legacy IPC compatibility.
   labs_local_polish_enabled?: boolean | null;
   readonly labs_own_parakeet_v3?: boolean;
   readonly labs_own_nano_metal?: boolean; // hidden macOS arm64 pilot; set in the store by hand, never by a generic save
@@ -172,6 +175,7 @@ export interface AppSettings {
   pause_media_during_recording?: boolean;
   /** Lets `voicetypr dictate` start and stop a dictation. Off by default. */
   allow_cli_dictation?: boolean;
+  allow_agent_audio_access?: boolean;
   // Network sharing settings
   sharing_port?: number;
   sharing_password?: string;
@@ -239,18 +243,6 @@ export interface TranscriptionHistory {
   writing?: TranscriptionWritingMeta;
 }
 
-/** Whether built-in Polish would clean the next dictation if its switch is on (`polish_status`). */
-export type BuiltinPolishAvailability = "own_provider" | "no_access" | "first_try" | "ready" | "not_entitled" | "unreachable";
-
-/** Where Polish stands for the next dictation, from the same settings dictation reads. */
-export interface PolishStatus {
-  will_run: boolean;
-  own_provider_ready: boolean;
-  own_provider_enabled: boolean;
-  builtin_enabled: boolean;
-  builtin: BuiltinPolishAvailability;
-}
-
 export interface LicenseStatus {
   status: "licensed" | "trial" | "expired" | "none";
   trial_days_left?: number;
@@ -288,3 +280,39 @@ export interface DictationContext {
 }
 export interface PillAudioLevel { generation: number; level: number }
 export type PillPointer = { inside: true; x: number; y: number } | { inside: false };
+
+export type ConnectionStatus = "Unknown" | "Online" | "Offline" | "AuthFailed" | "IdentityChanged" | "SelfConnection";
+export interface TlsPin {
+  v: number;
+  fingerprint: string;
+  trusted_at: number;
+  trusted_how: "Manual";
+}
+
+export interface RemoteCapabilities {
+  supports_streaming: boolean;
+  supports_initial_prompt: boolean;
+  supports_structured_terms: boolean;
+  supports_vocabulary_terms: boolean;
+  accepts_request_context: boolean;
+  max_context_bytes: number;
+  acceleration: string[];
+}
+
+export interface SavedConnection {
+  id: string;
+  host: string;
+  port: number;
+  password?: string | null;
+  has_password?: boolean;
+  name: string | null;
+  created_at: number;
+  model?: string | null;
+  status?: ConnectionStatus;
+  last_checked?: number;
+  tls?: TlsPin | null;
+  plaintext_allowed?: boolean;
+  capabilities?: Partial<RemoteCapabilities> | null;
+}
+
+export type { IndicLanguage, IndicOutputRule, IndicOutputSettings, IndicScript, IndicPunctuation, IndicNumerals, IndicEnglishTerms } from "@/types/writing";

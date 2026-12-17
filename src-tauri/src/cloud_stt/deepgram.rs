@@ -75,29 +75,15 @@ fn build_listen_params(
     params
 }
 
-/// Load the personal dictionary and compile it into Deepgram keyterms. Failures
-/// to read settings are non-fatal (transcription continues without vocabulary),
-/// mirroring how Soniox loads its context.
-fn compile_keyterms(app: &AppHandle, language: Option<&str>) -> Vec<String> {
-    match crate::writing::load_writing_settings(app) {
-        Ok(settings) => crate::writing::compile_deepgram_keyterms(&settings, language),
-        Err(err) => {
-            log::warn!(
-                "Failed to load writing settings for Deepgram keyterms; continuing without vocabulary: {err}"
-            );
-            Vec::new()
-        }
-    }
-}
-
 pub(super) async fn transcribe_typed(
     app: &AppHandle,
     key: &str,
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
+    vocabulary: &crate::writing::WritingSettings,
 ) -> Result<String, common::SttError> {
-    let keyterms = compile_keyterms(app, language);
+    let keyterms = crate::writing::compile_deepgram_keyterms(vocabulary, language);
     let paragraphs = crate::commands::settings::read_transcript_paragraphs(app);
     transcribe_at(
         "https://api.deepgram.com",
@@ -187,7 +173,10 @@ pub(super) async fn transcribe_typed_diarized(
     audio_path: &Path,
     language: Option<&str>,
 ) -> Result<super::CloudTranscript, common::SttError> {
-    let keyterms = compile_keyterms(app, language);
+    let keyterms = crate::writing::compile_deepgram_keyterms(
+        &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
+        language,
+    );
     transcribe_at_diarized(
         "https://api.deepgram.com",
         key,

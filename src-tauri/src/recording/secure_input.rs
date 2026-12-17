@@ -79,6 +79,9 @@ impl StartPermit {
             hold: None,
         }
     }
+    pub(crate) fn secure(self) -> bool {
+        self.input.enabled
+    }
     pub(crate) fn for_hold(self, epoch: Option<u64>) -> Self {
         Self {
             hold: epoch,
@@ -181,13 +184,21 @@ pub(crate) fn withdraw_start_app(
 
 #[cfg(target_os = "macos")]
 pub(crate) fn changed(app: &tauri::AppHandle, state: keytrigger::SecureInputState) {
+    crate::insertion::swap_back::invalidate();
     let app_state = app.state::<crate::AppState>();
     let held = clear_holds(&app_state);
     if state.enabled {
         withdraw_start_app(&app_state, crate::commands::audio::current_take());
     }
     let generation = crate::commands::audio::current_recording_generation();
-    if interrupt_capture(&app_state, generation, state.enabled, held) {
+    if state.enabled && crate::command_mode::target(generation).is_some() {
+        super::queue::with_record(generation, crate::command_mode::discard);
+        app_state.capture_interrupts.interrupt(generation);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = super::take::TakeId::new(generation).cancel(app).await;
+        });
+    } else if interrupt_capture(&app_state, generation, state.enabled, held) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             // Stopping already owns finalization and transcription of the

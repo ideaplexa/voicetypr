@@ -11,7 +11,40 @@ use super::{
     discover_capabilities_for_polish, invalidate_hot_spare, list_models, model_cache,
     resolve_binary,
 };
-use crate::ai::contract::AiPolishRequest;
+use crate::ai::contract::{AiPolishRequest, RequestKind};
+
+#[derive(Debug, PartialEq, Eq)]
+enum SpareAction {
+    Bypass,
+    Consume,
+    Invalidate,
+}
+fn spare_action(kind: RequestKind, provider: &str) -> SpareAction {
+    match (kind, provider) {
+        (RequestKind::Command, _) => SpareAction::Bypass,
+        (_, PROVIDER_CLAUDE_CODE) => SpareAction::Consume,
+        _ => SpareAction::Invalidate,
+    }
+}
+#[test]
+fn commands_always_use_isolated_cold_invocations() {
+    for provider in [PROVIDER_CLAUDE_CODE, PROVIDER_PI, PROVIDER_OMP] {
+        assert_eq!(
+            spare_action(RequestKind::Command, provider),
+            SpareAction::Bypass
+        );
+    }
+    let spec = spec_for(PROVIDER_CLAUDE_CODE).unwrap();
+    let args = super::policy::cold_argv(spec, "command system");
+    for flag in [
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--no-chrome",
+        "--tools",
+    ] {
+        assert!(args.iter().any(|arg| arg == flag));
+    }
+}
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use crate::ai::providers::{PROVIDER_CLAUDE_CODE, PROVIDER_OMP, PROVIDER_PI};
 use std::time::{Duration, Instant};
@@ -87,7 +120,11 @@ impl AgentCliRuntime {
         let prompt = request.prompt.clone();
         let user_data = request.user_data();
         let input_text = if spec.system_prompt == SystemPromptPolicy::None {
-            compose_cli_input(&prompt, &user_data)
+            if request.kind == RequestKind::Command {
+                format!("{prompt}\n\n{user_data}")
+            } else {
+                compose_cli_input(&prompt, &user_data)
+            }
         } else {
             user_data
         };
@@ -109,13 +146,17 @@ impl AgentCliRuntime {
         // At most half of the remaining outer budget is spent on the warm
         // attempt, leaving the rest for a cold process if it fails.
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let hot_result = if spec.provider_id == PROVIDER_CLAUDE_CODE {
-            CLAUDE_SPARE
-                .take_and_run_with_budget(&binary_path, &argv, &input_text, remaining / 2)
-                .await
-        } else {
-            invalidate_hot_spare();
-            None
+        let hot_result = match spare_action(request.kind, spec.provider_id) {
+            SpareAction::Bypass => None,
+            SpareAction::Consume => {
+                CLAUDE_SPARE
+                    .take_and_run_with_budget(&binary_path, &argv, &input_text, remaining / 2)
+                    .await
+            }
+            SpareAction::Invalidate => {
+                invalidate_hot_spare();
+                None
+            }
         };
         let mut result = match hot_result {
             Some(Ok(text)) => Ok(text),

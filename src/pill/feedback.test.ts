@@ -29,6 +29,7 @@ const notes: Array<[DictationNote,string]> = [
   [{generation:1,kind:'send_skipped',reason:'key_failed'},"Enter may not have gone through"],
   [{generation:1,kind:'send_skipped',reason:'terminal'},"Not sent · it's a terminal"],
   [{generation:1,kind:'send_skipped',reason:'unknown_app'},"Not sent · couldn't tell the app"],
+  [{generation:1,kind:'command_mode',reason:'selection_changed'},'Selection changed · nothing pasted'],
   [{generation:1,kind:'agent_note_offer'},"Tell AI apps this was dictated?"],
 ];
 const fixture=(key:string,duration:number|null=1000):FeedbackCard=>({key,title:key,sub:'',tone:'neutral',duration,actions:[]});
@@ -86,6 +87,16 @@ describe('complete event copy mapping',()=>{
     s.dropLive(7);expect(s.items).toHaveLength(0);
   });
   it.each(['hold','toggle'] as const)('uses %s too-short copy',mode=>{expect(shortCard({generation:1,mode}).title).toBe(`Too short — ${mode==='hold'?'hold':'talk'} a bit longer`);});
+  it('binds Undo Polish recovery to the refused paste only',()=>{
+    expect(noticeCard({kind:'swapped_to_unpolished'}).title).toBe('Original restored');
+    const kinds = (Object.keys(noticeCopy) as Array<keyof typeof noticeCopy>).filter(kind=>kind.startsWith('swap_'));
+    expect(kinds).toHaveLength(10);
+    for(const kind of kinds){
+      expect(noticeCard({kind}).actions).toEqual([]);
+      expect(noticeCard({kind,generation:42}).actions).toEqual([{label:'Copy without Polish',call:{command:'copy_last_pre_polish',generation:42}}]);
+    }
+    expect(noticeCard({kind:'swap_uncertain_write'}).tone).toBe('amber');
+  });
   it.each(Object.keys(noticeCopy) as Array<keyof typeof noticeCopy>)('maps enumerated notice %s',kind=>{expect(noticeCard({kind}).title).toBe(noticeCopy[kind]);});
   it.each(['mic_permission_denied','accessibility_off'] as const)('uses Windows privacy copy for %s',kind=>{expect(blockedCard({generation:1,kind,action:'open_mic_settings'},false).actions[0].label).toBe('Open Privacy settings');});
 });
@@ -93,6 +104,16 @@ let h:ReturnType<typeof pillHarness>|undefined;
 afterEach(()=>{h?.destroy();h=undefined;platform.mac=true;});
 async function mount(mac=true){platform.mac=mac;h=pillHarness();await h.settle(0);return h;}
 describe('feedback transport and actions',()=>{
+  it('only copies a terminal refusal when the user clicks its generation-bound action',async()=>{
+    const h=await mount();
+    h.emit('island-notice',{kind:'swap_terminal',generation:42});
+    await h.settle(500);
+    expect(h.invoke).not.toHaveBeenCalledWith('copy_last_pre_polish',expect.anything());
+    expect(h.get('.act').textContent).toBe('Copy without Polish');
+    fireEvent.click(h.get('.act'));
+    await h.settle(0);
+    expect(h.invoke).toHaveBeenCalledWith('copy_last_pre_polish',{generation:42});
+  });
   it('never releases sticky feedback ownership and requests native hide',async()=>{
     const h=await mount();h.emit('dictation-blocked',{generation:1,kind:'mic_missing',action:'choose_mic'});await h.settle(1500);
     expect(h.invoke).toHaveBeenCalledWith('pill_feedback_visible',{visible:true,epoch:0});

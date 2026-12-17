@@ -47,6 +47,7 @@ pub(crate) enum SttError {
     Timeout,
     Network,
     Server,
+    AudioTooLarge,
     SourceChanged,
     BadResponse,
 }
@@ -69,6 +70,10 @@ impl SttError {
             Self::Timeout => format!("{} request timed out", provider_name),
             Self::Network => format!("Network error reaching {}", provider_name),
             Self::Server => format!("{} service error. Try again shortly.", provider_name),
+            Self::AudioTooLarge => format!(
+                "Recording exceeds {}'s audio size limit. Try a shorter clip or switch engines.",
+                provider_name
+            ),
             Self::BadResponse => format!("{}: unexpected response", provider_name),
             Self::SourceChanged => crate::recording::origin::REFUSED.into(),
         }
@@ -82,6 +87,7 @@ pub(super) fn classify_status(status: reqwest::StatusCode) -> SttError {
         reqwest::StatusCode::FORBIDDEN => SttError::ModelUnavailable,
         reqwest::StatusCode::NOT_FOUND => SttError::ModelUnavailable,
         reqwest::StatusCode::REQUEST_TIMEOUT => SttError::Timeout,
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE => SttError::AudioTooLarge,
         reqwest::StatusCode::TOO_MANY_REQUESTS => SttError::RateLimited,
         s if s.is_server_error() => SttError::Server,
         _ => SttError::BadResponse,
@@ -287,10 +293,18 @@ async fn log_http_body_for_provider(
 }
 
 fn http_failure_log(label: &str, status: u16, error: &SttError) -> String {
-    let provider = ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere"]
-        .into_iter()
-        .find(|provider| label.starts_with(*provider))
-        .unwrap_or("unknown");
+    let provider = [
+        "Soniox",
+        "Deepgram",
+        "OpenAI",
+        "Groq",
+        "Cohere",
+        "Gemini",
+        "Meta Muse",
+    ]
+    .into_iter()
+    .find(|provider| label.starts_with(*provider))
+    .unwrap_or("unknown");
     let code = match error {
         SttError::Auth => "unauthorized",
         SttError::ModelUnavailable => "model_unavailable",
@@ -299,6 +313,7 @@ fn http_failure_log(label: &str, status: u16, error: &SttError) -> String {
         SttError::Timeout => "timeout",
         SttError::Network => "network",
         SttError::Server => "unavailable",
+        SttError::AudioTooLarge => "audio_too_large",
         SttError::BadResponse => "invalid_response",
         SttError::SourceChanged => "source_changed",
     };
@@ -350,7 +365,7 @@ pub(super) async fn get_validate(
 }
 
 /// Byte budget for an OpenAI/Groq transcription prompt (applied by `cap_transcription_prompt`).
-pub(super) const TRANSCRIPTION_PROMPT_MAX_BYTES: usize = 672;
+pub(crate) const TRANSCRIPTION_PROMPT_MAX_BYTES: usize = 672;
 
 /// OpenAI/Groq only honor the final ~224 tokens of `prompt`, so an oversized
 /// dictionary would be truncated from the front by the provider. Cap it here on

@@ -468,6 +468,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockResolvedValueOnce({
         status: "ok",
         version: "1.0.0",
@@ -487,6 +488,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "192.168.1.100");
       fireEvent.click(screen.getByText("Test Connection"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(screen.getByText("Connected")).toBeInTheDocument();
@@ -497,6 +499,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockRejectedValueOnce("Failed to connect");
 
       const user = userEvent.setup();
@@ -510,6 +513,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "192.168.1.100");
       fireEvent.click(screen.getByText("Test Connection"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(screen.getByText("Connection failed")).toBeInTheDocument();
@@ -520,6 +524,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockRejectedValueOnce("Authentication failed");
 
       const user = userEvent.setup();
@@ -533,6 +538,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "192.168.1.100");
       fireEvent.click(screen.getByText("Test Connection"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(screen.getByText(/check password/i)).toBeInTheDocument();
@@ -543,6 +549,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockResolvedValueOnce({
         status: "ok",
         version: "1.0.0",
@@ -562,6 +569,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "192.168.1.100");
       fireEvent.click(screen.getByText("Test Connection"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(screen.getByLabelText("Display Name (optional)")).toHaveValue("Auto Server Name");
@@ -578,6 +586,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("same-machine-id"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockResolvedValueOnce({
         status: "ok",
         version: "1.0.0",
@@ -597,6 +606,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "localhost");
       fireEvent.click(screen.getByText("Test Connection"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(screen.getByText("Self-connection detected")).toBeInTheDocument();
@@ -607,6 +617,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("same-machine-id"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockResolvedValueOnce({
         status: "ok",
         version: "1.0.0",
@@ -626,6 +637,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "localhost");
       fireEvent.click(screen.getByText("Test Connection"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(screen.getByText("Add Server")).toBeDisabled();
@@ -637,11 +649,33 @@ describe("AddServerModal", () => {
   // Form Submission
   // ============================================================================
 
+  it("requires separate consent for a legacy server and clears it when the address changes", async () => {
+    const user = userEvent.setup();
+    const commands = vi.mocked(invoke);
+    commands.mockResolvedValueOnce("local").mockResolvedValueOnce(null).mockResolvedValueOnce("b".repeat(64));
+    render(<AddServerModal open onOpenChange={mockOnOpenChange} />);
+    const host = screen.getByLabelText("Host Address");
+    await user.type(host, "legacy.local");
+    await user.type(screen.getByLabelText(/Password \(if required\)/i), "fixture");
+    await user.click(screen.getByText("Add Server"));
+    expect(await screen.findByText("Allow unencrypted connection")).toBeInTheDocument();
+    expect(commands).toHaveBeenLastCalledWith("probe_remote_identity", {
+      host: "legacy.local", port: 47842, tlsOnly: false,
+    });
+    await user.clear(host);
+    await user.type(host, "other.local");
+    expect(screen.queryByText("Allow unencrypted connection")).not.toBeInTheDocument();
+    await user.click(screen.getByText("Add Server"));
+    expect(await screen.findByText("b".repeat(64))).toBeInTheDocument();
+    expect(commands).not.toHaveBeenCalledWith("add_remote_server", expect.anything());
+  });
+
   describe("Form submission", () => {
     it("calls add_remote_server when adding new server", async () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockResolvedValueOnce({
         id: "new-server-id",
         host: "192.168.1.100",
@@ -663,9 +697,11 @@ describe("AddServerModal", () => {
       await user.type(screen.getByLabelText("Host Address"), "192.168.1.100");
       await user.type(screen.getByLabelText("Display Name (optional)"), "Test Server");
       fireEvent.click(screen.getByText("Add Server"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(invokeMock).toHaveBeenCalledWith("add_remote_server", {
+          trust: {fingerprint: "a".repeat(64), plaintext_allowed: false},
           host: "192.168.1.100",
           port: 47842,
           password: null,
@@ -678,6 +714,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockResolvedValueOnce({
         id: "existing-id",
         host: "192.168.1.200",
@@ -712,9 +749,11 @@ describe("AddServerModal", () => {
       await user.type(hostInput, "192.168.1.200");
 
       fireEvent.click(screen.getByText("Save Changes"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(invokeMock).toHaveBeenCalledWith("update_remote_server", {
+          trust: {fingerprint: "a".repeat(64), plaintext_allowed: false},
           serverId: "existing-id",
           host: "192.168.1.200",
           port: 47842,
@@ -729,6 +768,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       const newServer = {
         id: "new-server-id",
         host: "192.168.1.100",
@@ -750,6 +790,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "192.168.1.100");
       fireEvent.click(screen.getByText("Add Server"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(mockOnServerAdded).toHaveBeenCalledWith(newServer);
@@ -760,6 +801,7 @@ describe("AddServerModal", () => {
       const { invoke } = await import("@tauri-apps/api/core");
       const invokeMock = invoke as unknown as Mock;
       invokeMock.mockResolvedValueOnce("machine-123"); // get_local_machine_id
+      invokeMock.mockResolvedValueOnce("a".repeat(64));
       invokeMock.mockResolvedValueOnce({
         id: "new-server-id",
         host: "192.168.1.100",
@@ -780,6 +822,7 @@ describe("AddServerModal", () => {
 
       await user.type(screen.getByLabelText("Host Address"), "192.168.1.100");
       fireEvent.click(screen.getByText("Add Server"));
+      fireEvent.click(await screen.findByRole("button", { name: "Trust" }));
 
       await waitFor(() => {
         expect(mockOnOpenChange).toHaveBeenCalledWith(false);

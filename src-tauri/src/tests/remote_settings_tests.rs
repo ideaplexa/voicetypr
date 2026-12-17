@@ -372,6 +372,8 @@ fn test_add_connection_with_password() {
 #[test]
 fn test_saved_connection_equality() {
     let conn1 = crate::remote::settings::SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "test-id".to_string(),
         host: "192.168.1.100".to_string(),
         port: 47842,
@@ -385,6 +387,8 @@ fn test_saved_connection_equality() {
     };
 
     let conn2 = crate::remote::settings::SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "test-id".to_string(),
         host: "192.168.1.100".to_string(),
         port: 47842,
@@ -398,6 +402,8 @@ fn test_saved_connection_equality() {
     };
 
     let conn3 = crate::remote::settings::SavedConnection {
+        tls: None,
+        plaintext_allowed: false,
         id: "different-id".to_string(),
         host: "192.168.1.100".to_string(),
         port: 47842,

@@ -32,6 +32,8 @@ mod tests {
             (ProviderEngine::Groq, false, true, false),
             (ProviderEngine::Deepgram, false, true, false),
             (ProviderEngine::Cohere, false, false, false),
+            (ProviderEngine::Gemini, false, true, false),
+            (ProviderEngine::Muse, false, true, false),
             (ProviderEngine::Remote, true, false, false),
         ];
 

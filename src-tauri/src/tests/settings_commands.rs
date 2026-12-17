@@ -144,6 +144,7 @@ mod tests {
     fn test_settings_serialization() {
         let settings = Settings {
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: false,
             builtin_polish_enabled: None,
             labs_local_polish_enabled: None,
@@ -195,6 +196,7 @@ mod tests {
             update_channel: "stable".to_string(),
             first_week: Default::default(),
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
         };
 
         // Test serialization
@@ -251,6 +253,7 @@ mod tests {
     fn test_settings_clone() {
         let settings = Settings {
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: true,
             builtin_polish_enabled: Some(false),
             labs_local_polish_enabled: None,
@@ -302,6 +305,7 @@ mod tests {
             update_channel: "beta".to_string(),
             first_week: Default::default(),
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
         };
 
         let cloned = settings.clone();
@@ -1043,7 +1047,8 @@ mod tests {
     #[test]
     fn test_model_engine_valid_values() {
         let valid_engines = vec![
-            "whisper", "parakeet", "soniox", "openai", "groq", "deepgram", "cohere",
+            "whisper", "parakeet", "soniox", "openai", "groq", "deepgram", "cohere", "gemini",
+            "muse",
         ];
 
         for engine in valid_engines {
@@ -1093,6 +1098,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_builtin_polish_round_trips_without_changing_provider_settings() {
+        use crate::commands::settings::Settings;
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("builtin_polish_enabled");
+        let fresh: Settings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(fresh.builtin_polish_enabled, None);
+        for enabled in [true, false] {
+            json["builtin_polish_enabled"] = serde_json::json!(enabled);
+            let restored: Settings = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(restored.builtin_polish_enabled, Some(enabled));
+            assert_eq!(serde_json::to_value(restored).unwrap(), json);
+        }
+    }
+
+    #[test]
     fn the_languages_you_speak_always_hold_the_dictation_language_first() {
         use crate::commands::settings::normalize_spoken_languages;
         let spoken = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();
@@ -1116,6 +1138,7 @@ mod tests {
     fn test_settings_full_round_trip() {
         let original = Settings {
             polish_keep_words: false,
+            learned_tone_enabled: false,
             polish_context_enabled: false,
             builtin_polish_enabled: Some(true),
             labs_local_polish_enabled: Some(true),
@@ -1167,6 +1190,7 @@ mod tests {
             update_channel: "beta".to_string(),
             first_week: Default::default(),
             allow_cli_dictation: false,
+            allow_agent_audio_access: false,
         };
 
         let json = serde_json::to_string(&original).unwrap();

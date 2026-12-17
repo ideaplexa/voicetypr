@@ -60,6 +60,17 @@ async fn active_model_capabilities(
     app: &AppHandle,
     engine: ProviderEngine,
 ) -> Result<EngineStreamCapabilities, String> {
+    if engine == ProviderEngine::Remote {
+        let remote = app.state::<AsyncMutex<RemoteSettings>>();
+        if !remote
+            .lock()
+            .await
+            .get_active_connection()
+            .is_some_and(crate::remote::stream_client::eligible)
+        {
+            return Ok(EngineStreamCapabilities::FINAL_ONLY);
+        }
+    }
     if engine == ProviderEngine::Parakeet {
         let settings = crate::commands::settings::get_settings(app.clone()).await?;
         if !crate::parakeet::models::model_streams(&settings.current_model) {

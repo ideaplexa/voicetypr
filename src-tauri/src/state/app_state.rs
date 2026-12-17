@@ -189,9 +189,16 @@ impl AppState {
         crate::recording::queue::hint(take.generation())
     }
     pub fn capture_recording_app_context(&self, capture: impl FnOnce() -> Option<ContextHint>) {
-        let _ = self.take_recording_app_context();
+        self.capture_recording_app_context_for(crate::commands::audio::current_take(), capture);
+    }
+    pub(crate) fn capture_recording_app_context_for(
+        &self,
+        take: TakeId,
+        capture: impl FnOnce() -> Option<ContextHint>,
+    ) {
+        let _ = self.take_recording_app_context_for(take);
         if let Some(hint) = capture() {
-            self.set_recording_app_context(hint);
+            self.set_recording_app_context_for(take, hint);
         }
     }
     pub fn take_recording_app_context(&self) -> Option<ContextHint> {
@@ -525,22 +532,27 @@ mod app_context_tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let state = AppState::new();
-        state.set_recording_app_context(ContextHint {
-            app_name: Some("Previous".into()),
-            window_title: None,
-            process_path: None,
-            category: None,
-        });
-        state.capture_recording_app_context(|| {
-            assert!(state.take_recording_app_context().is_none());
+        let take = crate::recording::queue::detached_test_take();
+        state.set_recording_app_context_for(
+            take,
+            ContextHint {
+                app_name: Some("Previous".into()),
+                polish_destination: None,
+                window_title: None,
+                process_path: None,
+                category: None,
+            },
+        );
+        state.capture_recording_app_context_for(take, || {
+            assert!(state.take_recording_app_context_for(take).is_none());
             None
         });
-        assert!(state.take_recording_app_context().is_none());
+        assert!(state.take_recording_app_context_for(take).is_none());
     }
     #[test]
     fn only_the_owning_take_consumes_its_pinned_app() {
         let state = AppState::new();
-        let live = crate::recording::queue::test_take();
+        let live = crate::recording::queue::detached_test_take();
         let other = TakeId::new(live.generation() + 1_000_000);
         state.set_recording_app_context_for(
             live,
@@ -561,7 +573,7 @@ mod app_context_tests {
     #[test]
     fn a_retry_reads_its_pinned_app_and_leaves_it_for_its_writing() {
         let state = AppState::new();
-        let retry = crate::recording::queue::test_take();
+        let retry = crate::recording::queue::detached_test_take();
         state.set_recording_app_context_for(
             retry,
             ContextHint {

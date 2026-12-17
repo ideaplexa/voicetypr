@@ -5,6 +5,7 @@ import { CaptureControlsCard } from "./recording/CaptureControlsCard";
 import { RecordingGuideDialog } from "./recording/RecordingGuideDialog";
 import { RecordingIndicatorCard } from "./recording/RecordingIndicatorCard";
 import {
+  AgentAudioAccessRow,
   CliDictationRow,
   PauseMediaRow,
   TranscriptHandlingCard,
@@ -30,6 +31,7 @@ export function RecordingSettings() {
         <PauseMediaRow />
         <AudioFeedbackDetailRows />
         <CliDictationRow />
+        <AgentAudioAccessRow />
       </SettingsCard>
     </SettingsPage>
   );

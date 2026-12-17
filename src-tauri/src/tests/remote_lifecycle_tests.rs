@@ -924,6 +924,7 @@ fn test_shared_server_state_clone_shares_data() {
 #[test]
 fn test_sharing_status_serializes_correctly() {
     let status = SharingStatus {
+        tls_fingerprint: None,
         enabled: true,
         port: Some(47842),
         model_name: Some("large-v3".to_string()),
@@ -946,6 +947,7 @@ fn test_sharing_status_serializes_correctly() {
 #[test]
 fn test_sharing_status_disabled_serializes_correctly() {
     let status = SharingStatus {
+        tls_fingerprint: None,
         enabled: false,
         port: None,
         model_name: None,

@@ -141,7 +141,7 @@ export function formatDiagnostics(data: ReportDiagnostics): string {
     `Arch: ${choice(data.arch, ["aarch64", "x86_64", "arm", "x86"])}`,
     ...(data.install_id && UUID_V4.test(data.install_id) ? [`Anonymous install ID: ${data.install_id}`] : []),
     `Dictation IDs: ${data.dictation_ids.filter(id => UUID_V4.test(id)).slice(-5).join(", ") || "none"}`,
-    `Engine: ${choice(data.engine, ["whisper", "parakeet", "cloud", "remote", "none", "Whisper", "Whisper Tiny", "Whisper Base", "Whisper Small", "Whisper Medium", "Whisper Large", "Whisper Turbo", "Parakeet", "Parakeet V2", "Parakeet Unified", "Nemotron", "Network", "Soniox", "Deepgram", "OpenAI", "Groq", "Cohere"])}`,
+    `Engine: ${choice(data.engine, ["whisper", "parakeet", "cloud", "remote", "none", "Whisper", "Whisper Tiny", "Whisper Base", "Whisper Small", "Whisper Medium", "Whisper Large", "Whisper Turbo", "Parakeet", "Parakeet V2", "Parakeet Unified", "Nemotron", "Network", "Soniox", "Deepgram", "OpenAI", "Groq", "Cohere", "Gemini", "Meta Muse"])}`,
     `Pill mode: ${choice(data.pill_mode, ["always", "when_recording", "never"])}`,
   ].join("\n");
 }

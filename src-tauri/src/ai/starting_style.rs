@@ -35,8 +35,7 @@ pub(crate) fn take_enabled_options<R: tauri::Runtime>(store: &Store<R>) -> Enhan
     }
 }
 
-/// Where Polish stands for the next dictation: the user's own provider, or
-/// Voicetypr's built-in Polish, by the same settings dictation reads.
+/// Only a configured and enabled user provider can run Polish.
 #[derive(serde::Serialize, Debug, PartialEq, Eq)]
 pub struct PolishStatus {
     /// The next dictation will be polished.
@@ -47,20 +46,18 @@ pub struct PolishStatus {
     builtin: crate::ai::builtin::Availability,
 }
 
-fn status(
-    own_provider_ready: bool,
-    own_provider_enabled: bool,
-    builtin_enabled: bool,
-    builtin: crate::ai::builtin::Availability,
-) -> PolishStatus {
-    let will_run = (own_provider_ready && own_provider_enabled)
-        || (builtin_enabled && builtin == crate::ai::builtin::Availability::Ready);
+fn status(own_provider_ready: bool, own_provider_enabled: bool) -> PolishStatus {
+    use crate::ai::builtin::Availability;
     PolishStatus {
-        will_run,
+        will_run: own_provider_ready && own_provider_enabled,
         own_provider_ready,
         own_provider_enabled,
-        builtin_enabled,
-        builtin,
+        builtin_enabled: false,
+        builtin: if own_provider_ready {
+            Availability::OwnProvider
+        } else {
+            Availability::NoAccess
+        },
     }
 }
 
@@ -73,18 +70,9 @@ pub async fn polish_status(app: tauri::AppHandle) -> Result<PolishStatus, String
         .get("ai_enabled")
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
-    let builtin_enabled = crate::ai::builtin::setting_on(&store);
-    let builtin = crate::ai::builtin::availability(&app, own_provider_ready).await;
-    Ok(status(
-        own_provider_ready,
-        own_provider_enabled,
-        builtin_enabled,
-        builtin,
-    ))
+    Ok(status(own_provider_ready, own_provider_enabled))
 }
 
-/// Whether the next dictation will be polished, by the user's own provider or
-/// by built-in Polish once Voicetypr's server has confirmed it for this device.
 #[tauri::command]
 pub async fn polish_can_run(app: tauri::AppHandle) -> Result<bool, String> {
     Ok(polish_status(app).await?.will_run)
@@ -95,22 +83,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn polish_runs_only_when_switched_on_and_confirmed() {
-        use crate::ai::builtin::Availability::*;
-        assert!(status(true, true, false, OwnProvider).will_run);
-        assert!(!status(true, false, true, OwnProvider).will_run);
-        assert!(status(false, false, true, Ready).will_run);
-        assert!(!status(false, false, false, Ready).will_run);
-        for refused in [NoAccess, NotEntitled, Unreachable] {
-            assert!(!status(false, false, true, refused).will_run);
-            assert!(!status(false, false, true, refused).will_run);
+    fn polish_requires_an_enabled_user_provider() {
+        for ready in [true, false] {
+            for enabled in [true, false] {
+                let state = status(ready, enabled);
+                assert_eq!(state.will_run, ready && enabled);
+                assert!(!state.builtin_enabled);
+            }
         }
-    }
-
-    #[test]
-    fn dictation_is_never_polished_on_the_first_try_allowance() {
-        use crate::ai::builtin::Availability::FirstTry;
-        assert!(!status(false, false, true, FirstTry).will_run);
     }
 
     #[test]

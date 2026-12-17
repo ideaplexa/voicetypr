@@ -42,7 +42,7 @@ impl OpenAiCompatibleRuntime {
                 { "role": "user", "content": request.user_data() }
             ],
             "temperature": 0.2,
-            "max_tokens": output_token_cap_for_input(request.input_text.len(), 0, None),
+            "max_tokens": request.max_output_tokens.unwrap_or_else(|| output_token_cap_for_input(request.input_text.len(), 0, None)),
             "stream": false
         });
         if request.provider_id == "openrouter" {
@@ -89,12 +89,22 @@ impl OpenAiCompatibleRuntime {
 
         let value: Value = serde_json::from_str(&body)
             .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
-        if matches!(
-            value
-                .pointer("/choices/0/finish_reason")
-                .and_then(Value::as_str),
-            Some("length" | "max_tokens")
-        ) {
+        if let Some(reason) = value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+        {
+            if matches!(
+                reason.trim().to_ascii_lowercase().as_str(),
+                "length" | "max_tokens" | "content_filter" | "refusal" | "incomplete" | "error"
+            ) {
+                return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+            }
+        }
+        if value
+            .pointer("/choices/0/message/refusal")
+            .and_then(Value::as_str)
+            .is_some_and(|r| !r.trim().is_empty())
+        {
             return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
         }
         value

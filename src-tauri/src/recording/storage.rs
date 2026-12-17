@@ -314,7 +314,7 @@ fn recovery_name(path: &Path) -> bool {
             .and_then(|n| n.to_str())
             .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok() || n.starts_with(".tmp"))
 }
-fn saved_name(path: &Path) -> bool {
+pub(crate) fn saved_name(path: &Path) -> bool {
     path.file_stem()
         .and_then(|n| n.to_str())
         .and_then(|n| n.rsplit_once('_'))
@@ -589,6 +589,7 @@ fn validate_audio_roots(data: &Path, identifier: &str, base: &Path) -> Result<()
         "failed-recordings",
         "captures",
         "cli-recordings",
+        "audio-clips",
     ] {
         reset_directory::validate(&data.join(name), identifier, base)?;
     }

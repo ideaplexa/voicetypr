@@ -14,6 +14,10 @@ const KNOWN_MODEL_DISPLAY_NAMES: Record<string, string> = {
   groq: "Groq (Cloud)",
   deepgram: "Deepgram (Cloud)",
   cohere: "Cohere (Cloud)",
+  gemini: "Gemini (Cloud)",
+  "gemini-transcribe-1": "Gemini Transcribe 1",
+  muse: "Meta Muse (Cloud)",
+  "muse-voice-transcribe-1.0": "Muse Voice Transcribe 1.0",
 };
 
 function titleCaseToken(token: string) {

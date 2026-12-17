@@ -6,7 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
-use tokio::sync::{oneshot, RwLock, Semaphore};
+use tokio::sync::{oneshot, Semaphore};
 
 use super::discovery::{
     start_discovery_responder, DiscoveryResponderConfig, DiscoveryResponderHandle,
@@ -32,6 +32,8 @@ pub struct BindingResult {
 
 /// Handle to a running server, used to stop it
 pub struct ServerHandle {
+    stream_shutdown: tokio_util::sync::CancellationToken,
+    tls_fingerprint: String,
     /// Channels to signal server shutdown (one per bound IP)
     shutdown_txs: Vec<oneshot::Sender<()>>,
     /// Handles to spawned server tasks for awaiting completion
@@ -80,6 +82,7 @@ fn set_remote_whisper_cache_handle(
 impl ServerHandle {
     /// Stop the server gracefully
     pub async fn stop(&mut self) {
+        self.stream_shutdown.cancel();
         if let Some(handle) = self.discovery_handle.take() {
             handle.stop().await;
         }
@@ -121,6 +124,7 @@ impl ServerHandle {
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
+        self.stream_shutdown.cancel();
         if let Some(handle) = self.discovery_handle.take() {
             drop(handle);
         }
@@ -136,6 +140,8 @@ impl Drop for ServerHandle {
 
 /// Server lifecycle manager
 pub struct RemoteServerManager {
+    #[cfg(test)]
+    fail_identity_write: bool,
     /// Handle to the currently running server (if any)
     handle: Option<ServerHandle>,
     /// Server configuration
@@ -156,6 +162,8 @@ impl RemoteServerManager {
     /// Create a new server manager
     pub fn new() -> Self {
         Self {
+            #[cfg(test)]
+            fail_identity_write: false,
             handle: None,
             config: None,
             shared_state: None,
@@ -211,6 +219,15 @@ impl RemoteServerManager {
             );
         }
 
+        #[cfg(test)]
+        let identity = if self.fail_identity_write {
+            crate::tls::sharing::load("fixture1", None, |_| Err("storage unavailable".into()))
+        } else {
+            crate::tls::sharing::identity(app_handle.as_ref())
+        };
+        #[cfg(not(test))]
+        let identity = crate::tls::sharing::identity(app_handle.as_ref());
+        let (acceptor, fingerprint) = identity?;
         let config = TranscriptionServerConfig {
             server_name: server_name.clone(),
             password: password.clone(),
@@ -226,7 +243,7 @@ impl RemoteServerManager {
 
         // Create the transcription context with shared state and app handle
         // App handle is needed for Parakeet engine support
-        let context = RealTranscriptionContext::new_with_shared_state(
+        let mut context = RealTranscriptionContext::new_with_shared_state(
             server_name.clone(),
             password,
             shared_state.clone(),
@@ -234,7 +251,9 @@ impl RemoteServerManager {
         );
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let whisper_cache = context.whisper_cache_handle();
-        let ctx = Arc::new(RwLock::new(context));
+        context.tls_fingerprint = Some(fingerprint.clone());
+        let stream_shutdown = context.stream_shutdown.clone();
+        let ctx = Arc::new(context);
         log::info!(
             "⏱️ [SERVER TIMING] Context created (+{}ms)",
             start_time.elapsed().as_millis()
@@ -283,18 +302,11 @@ impl RemoteServerManager {
         let client_activity: ClientActivityMap = Arc::new(Mutex::new(HashMap::new()));
         self.client_activity = Some(client_activity.clone());
 
+        let routes = create_routes(ctx, transcription_guard, client_activity);
         for ip in bind_ips {
             let bind_start = Instant::now();
             let addr: SocketAddr = SocketAddr::new(ip, port);
             let ip_str = ip.to_string();
-
-            // Clone routes for each server instance; all bound IPs share one transcription guard
-            // and one client-activity map.
-            let routes = create_routes(
-                ctx.clone(),
-                transcription_guard.clone(),
-                client_activity.clone(),
-            );
 
             // Create shutdown channel for this instance
             let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -308,18 +320,46 @@ impl RemoteServerManager {
                 addr,
                 start_time.elapsed().as_millis()
             );
-            match warp::serve(routes).try_bind_with_graceful_shutdown(addr, async move {
-                shutdown_rx.await.ok();
-                log::info!(
-                    "[Remote Server] Received shutdown signal for {}; draining in-flight requests",
-                    shutdown_ip
-                );
-            }) {
-                Ok((bound_addr, server_future)) => {
+            match tokio::net::TcpListener::bind(addr).await {
+                Ok(listener) => {
+                    let bound_addr = addr;
+                    let incoming = tls_incoming(listener, acceptor.clone());
+                    // Warp's serve_incoming adapter discards the peer address.
+                    // Preserve it for authenticated active-device accounting.
+                    use warp::hyper::{
+                        server::accept::from_stream,
+                        service::{make_service_fn, service_fn, Service},
+                        Request, Server,
+                    };
+                    let service = warp::service(routes.clone());
+                    let factory = make_service_fn(move |tls: &PermittedTlsStream| {
+                        let peer = tls.peer_addr();
+                        let service = service.clone();
+                        async move {
+                            Ok::<_, std::convert::Infallible>(service_fn(
+                                move |mut req: Request<_>| {
+                                    if let Some(addr) = peer {
+                                        req.extensions_mut().insert(addr);
+                                    }
+                                    service.clone().call(req)
+                                },
+                            ))
+                        }
+                    });
+                    let server_future = Server::builder(from_stream(incoming))
+                        .http1_only(true)
+                        .http1_keepalive(false)
+                        .serve(factory)
+                        .with_graceful_shutdown(async move {
+                            shutdown_rx.await.ok();
+                            log::info!("[Remote Server] Draining {}", shutdown_ip);
+                        });
                     shutdown_txs.push(shutdown_tx);
 
                     let handle = tokio::spawn(async move {
-                        server_future.await;
+                        if server_future.await.is_err() {
+                            log::warn!("[Remote Server] TLS listener stopped unexpectedly");
+                        }
                         log::info!("[Remote Server] Server task completed for {}", server_ip);
                     });
                     task_handles.push(handle);
@@ -376,6 +416,7 @@ impl RemoteServerManager {
                         .as_ref()
                         .is_some_and(|config| config.password.is_some()),
                     machine_id,
+                    tls_fingerprint: Some(fingerprint.clone()),
                 })
                 .await
                 {
@@ -390,6 +431,8 @@ impl RemoteServerManager {
         };
 
         self.handle = Some(ServerHandle {
+            stream_shutdown,
+            tls_fingerprint: fingerprint,
             shutdown_txs,
             task_handles,
             port,
@@ -472,6 +515,7 @@ impl RemoteServerManager {
 /// Information about the sharing status
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SharingStatus {
+    pub tls_fingerprint: Option<String>,
     /// Whether sharing is currently enabled
     pub enabled: bool,
     /// Port the server is listening on (if enabled)
@@ -501,6 +545,7 @@ impl RemoteServerManager {
                 .unwrap_or(0);
             SharingStatus {
                 enabled: true,
+                tls_fingerprint: Some(handle.tls_fingerprint.clone()),
                 port: Some(handle.port),
                 model_name: self
                     .shared_state
@@ -514,6 +559,7 @@ impl RemoteServerManager {
         } else {
             SharingStatus {
                 enabled: false,
+                tls_fingerprint: None,
                 port: None,
                 model_name: None,
                 server_name: None,
@@ -523,6 +569,170 @@ impl RemoteServerManager {
             }
         }
     }
+}
+
+/// Maximum concurrent active TLS HTTP connections per listener.
+const MAX_ACTIVE_TLS_CONNECTIONS: usize = 64;
+/// Maximum concurrent in-flight peek/handshake tasks per listener.
+const MAX_PENDING_HANDSHAKES: usize = 128;
+/// Maximum time a TLS client may spend sending HTTP/1 request headers before
+/// the connection is closed and its active-connection slot is released.
+const DEFAULT_HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) struct PermittedTlsStream {
+    inner: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    header_timeout: std::pin::Pin<Box<tokio::time::Sleep>>,
+    header_crlf_state: u8,
+}
+
+impl PermittedTlsStream {
+    pub(crate) fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.inner.get_ref().0.peer_addr().ok()
+    }
+
+    fn advance_header_state(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.header_crlf_state = match (self.header_crlf_state, b) {
+                (4, _) => 4,
+                (0, b'\r') => 1,
+                (1, b'\n') => 2,
+                (2, b'\r') => 3,
+                (3, b'\n') => 4,
+                (_, b'\r') => 1,
+                _ => 0,
+            };
+            if self.header_crlf_state == 4 {
+                break;
+            }
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for PermittedTlsStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use std::future::Future;
+        let before = buf.filled().len();
+        match std::pin::Pin::new(&mut self.inner).poll_read(cx, buf) {
+            std::task::Poll::Ready(Ok(())) => {
+                if self.header_crlf_state < 4 {
+                    let newly_read = buf.filled()[before..].to_vec();
+                    self.advance_header_state(&newly_read);
+                }
+                std::task::Poll::Ready(Ok(()))
+            }
+            std::task::Poll::Ready(Err(err)) => std::task::Poll::Ready(Err(err)),
+            std::task::Poll::Pending => {
+                if self.header_crlf_state < 4 && self.header_timeout.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "HTTP header read timed out",
+                    )));
+                }
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for PermittedTlsStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+pub(crate) fn tls_incoming(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+) -> impl futures_util::Stream<Item = std::io::Result<PermittedTlsStream>> {
+    tls_incoming_with_timeouts(
+        listener,
+        acceptor,
+        Duration::from_secs(2),
+        Duration::from_secs(3),
+        DEFAULT_HTTP_HEADER_TIMEOUT,
+        MAX_ACTIVE_TLS_CONNECTIONS,
+    )
+}
+
+pub(crate) fn tls_incoming_with_timeouts(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    peek_timeout: Duration,
+    handshake_timeout: Duration,
+    header_timeout: Duration,
+    max_active: usize,
+) -> impl futures_util::Stream<Item = std::io::Result<PermittedTlsStream>> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    // A stalled handshake must not serialize other clients or create unbounded tasks.
+    const UPGRADE: &[u8] = b"HTTP/1.1 426 Upgrade Required\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"tls_required\"}";
+    let active_connections = Arc::new(tokio::sync::Semaphore::new(max_active.max(1)));
+    futures_util::stream::unfold(listener, |listener| async move {
+        let tcp = listener.accept().await;
+        if tcp.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Some((tcp, listener))
+    })
+    .map(move |tcp| {
+        let acceptor = acceptor.clone();
+        let active_connections = active_connections.clone();
+        async move {
+            let (mut tcp, _) = tcp.ok()?;
+            let mut first = [0];
+            let peeked = tokio::time::timeout(peek_timeout, tcp.peek(&mut first))
+                .await
+                .ok()?
+                .ok()?;
+            if peeked == 0 {
+                return None;
+            }
+            if first[0] != 0x16 {
+                let _ = tokio::time::timeout(peek_timeout, async {
+                    let _ = tcp.write_all(UPGRADE).await;
+                    let _ = tcp.shutdown().await;
+                })
+                .await;
+                return None;
+            }
+            let permit = active_connections.try_acquire_owned().ok()?;
+            let inner = tokio::time::timeout(handshake_timeout, acceptor.accept(tcp))
+                .await
+                .ok()?
+                .ok()?;
+            Some(Ok(PermittedTlsStream {
+                inner,
+                _permit: permit,
+                header_timeout: Box::pin(tokio::time::sleep(header_timeout)),
+                header_crlf_state: 0,
+            }))
+        }
+    })
+    .buffer_unordered(MAX_PENDING_HANDSHAKES)
+    .filter_map(std::future::ready)
 }
 
 #[cfg(test)]
@@ -555,6 +765,8 @@ mod tests {
         let shared = SharedServerState::new("first".into(), PathBuf::new(), "whisper".into());
         manager.shared_state = Some(shared.clone());
         manager.handle = Some(ServerHandle {
+            stream_shutdown: Default::default(),
+            tls_fingerprint: String::new(),
             port: 1,
             shutdown_txs: vec![],
             task_handles: vec![],
@@ -570,6 +782,31 @@ mod tests {
 
         shared.update_model("second".into(), PathBuf::new(), "whisper".into());
         assert_eq!(manager.get_status().model_name.as_deref(), Some("second"));
+    }
+
+    #[tokio::test]
+    async fn identity_write_failure_prevents_binding() {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut manager = RemoteServerManager::new();
+        manager.fail_identity_write = true;
+        let result = manager
+            .start(
+                addr.port(),
+                None,
+                "fixture".into(),
+                PathBuf::new(),
+                "model".into(),
+                "whisper".into(),
+                None,
+            )
+            .await;
+        assert_eq!(result.unwrap_err(), "storage unavailable");
+        assert!(!manager.is_running());
+        assert!(manager.get_config().is_none());
+        assert!(std::net::TcpListener::bind(addr).is_ok());
     }
 
     #[tokio::test]

@@ -10,6 +10,8 @@ pub enum StartSource {
     /// The "dictate and send" shortcut: a toggle whose take ends with Enter.
     #[serde(skip)]
     SendHotkey,
+    #[serde(skip)]
+    CommandHotkey,
     Pointer,
     Tray,
     /// `voicetypr dictate`, forwarded to the running app.
@@ -26,12 +28,18 @@ impl StartSource {
     pub fn is_toggle(self) -> bool {
         matches!(
             self,
-            Self::Pointer | Self::Tray | Self::SendHotkey | Self::Cli | Self::FileTake
+            Self::CommandHotkey
+                | Self::Pointer
+                | Self::Tray
+                | Self::SendHotkey
+                | Self::Cli
+                | Self::FileTake
         )
     }
     pub fn telemetry_label(self) -> &'static str {
         match self {
             Self::Hotkey | Self::HoldHotkey | Self::SendHotkey => "hotkey",
+            Self::CommandHotkey => "command_hotkey",
             Self::Pointer => "pointer",
             Self::Tray => "tray",
             Self::Cli => "cli",

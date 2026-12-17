@@ -83,6 +83,9 @@ pub struct RequestCorrection {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RequestContext {
+    /// Explicit local CLI settings. Never part of the LAN or provider payload.
+    #[serde(skip)]
+    pub(crate) local_vocabulary: Option<Box<crate::writing::WritingSettings>>,
     pub terms: Vec<RequestTerm>,
     pub corrections: Vec<RequestCorrection>,
     pub max_bytes: u32,
@@ -246,6 +249,7 @@ mod tests {
 
     fn sample_context() -> RequestContext {
         RequestContext {
+            local_vocabulary: None,
             terms: vec![
                 RequestTerm {
                     text: "alpha".to_string(),
@@ -272,6 +276,21 @@ mod tests {
 
     fn serialized_len(context: &RequestContext) -> u32 {
         serde_json::to_vec(context).unwrap().len() as u32
+    }
+
+    #[test]
+    fn local_scope_is_never_serialized_or_accepted_from_the_wire() {
+        let mut context = sample_context();
+        let mut wire = serde_json::to_value(&context).unwrap();
+        let mut settings = crate::writing::WritingSettings::default();
+        settings.vocabulary.context.app_name = Some("PrivateApp".into());
+        context.local_vocabulary = Some(Box::new(settings));
+        assert_eq!(serde_json::to_value(&context).unwrap(), wire);
+        wire["local_vocabulary"] = serde_json::json!({"app_name":"PrivateApp"});
+        assert_eq!(
+            serde_json::from_value::<RequestContext>(wire).unwrap(),
+            sample_context()
+        );
     }
 
     #[test]

@@ -43,6 +43,33 @@ pub(super) fn build_remote_transcription_result(
     result
 }
 
+pub(super) fn stream_factory(
+    app: &AppHandle,
+    config: &RecordingConfig,
+    live: bool,
+    generation: u64,
+) -> Option<StreamTapSinkFactory> {
+    if !live || config.transcription_task != TRANSCRIPTION_TASK_TRANSCRIBE {
+        return None;
+    }
+    let saved = app
+        .state::<AsyncMutex<RemoteSettings>>()
+        .try_lock()
+        .ok()?
+        .get_active_connection()?
+        .clone();
+    let language = (!config.speech_language.is_empty()).then(|| config.speech_language.clone());
+    let gate = Arc::new(Mutex::new(StreamSessionGate::new(generation)));
+    let target = app.clone();
+    crate::remote::stream_client::factory(app, saved, generation, language, move |event| {
+        if !recording_generation_is_stale(generation)
+            && !target.state::<AppState>().is_take_cancelled(generation)
+        {
+            emit_stream_event(&target, &gate, event);
+        }
+    })
+}
+
 /// Recheck the active peer and cancellation across the capability probe.
 pub(super) async fn transcribe_live(
     app: &AppHandle,
@@ -52,9 +79,45 @@ pub(super) async fn transcribe_live(
     audio_path: &Path,
     task_generation: u64,
 ) -> Result<TranscriptionResult, TranscriptionFailure> {
-    let remote_start = std::time::Instant::now();
-    log::info!("🌐 [Remote] Starting transcription");
+    let stream_wait = Duration::from_millis(timeout_ms_for_wav_file(
+        audio_path.to_string_lossy().as_ref(),
+        RemoteTimeoutSource::LiveRecording,
+    ));
+    let response = crate::remote::stream_client::final_or_batch(
+        task_generation,
+        &server_conn,
+        job,
+        stream_wait,
+        batch(
+            app,
+            server_id,
+            &server_conn,
+            job,
+            audio_path,
+            task_generation,
+        ),
+    )
+    .await?;
+    crate::recording::origin::Origin::for_take(task_generation)
+        .check_peer(app, server_id, &server_conn.host, server_conn.port)
+        .await
+        .map_err(TranscriptionFailure::local)?;
+    if app.state::<AppState>().is_take_cancelled(task_generation) {
+        return Err(TranscriptionFailure::local("Dictation cancelled".into()));
+    }
+    Ok(build_remote_transcription_result(job, response))
+}
 
+async fn batch(
+    app: &AppHandle,
+    server_id: &str,
+    server_conn: &RemoteServerConnection,
+    job: &TranscriptionJob,
+    audio_path: &Path,
+    task_generation: u64,
+) -> Result<crate::remote::server::TranscribeResponse, TranscriptionFailure> {
+    let remote_start = std::time::Instant::now();
+    let origin = crate::recording::origin::Origin::for_take(task_generation);
     let audio_data = std::fs::read(audio_path)
         .map_err(|e| TranscriptionFailure::local(format!("Failed to read audio file: {}", e)))?;
 
@@ -65,7 +128,6 @@ pub(super) async fn transcribe_live(
         remote_start.elapsed().as_millis()
     );
 
-    let origin = crate::recording::origin::Origin::for_take(task_generation);
     origin
         .check_peer(app, server_id, &server_conn.host, server_conn.port)
         .await
@@ -97,7 +159,7 @@ pub(super) async fn transcribe_live(
         return Err(TranscriptionFailure::local("Dictation cancelled".into()));
     }
     let sent = std::time::Instant::now();
-    let response = client::transcribe_audio(&server_conn, request, timeout_ms).await;
+    let response = client::transcribe_audio(server_conn, request, timeout_ms).await;
     crate::commands::dictation_telemetry::stage_since(
         task_generation,
         crate::commands::dictation_telemetry::Stage::Inference,
@@ -109,7 +171,7 @@ pub(super) async fn transcribe_live(
                 "🌐 [Remote] Transcription COMPLETED: {} chars received",
                 response.text.len()
             );
-            Ok(build_remote_transcription_result(job, response))
+            Ok(response)
         }
         Err(error) => {
             log::warn!(

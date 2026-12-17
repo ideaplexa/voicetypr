@@ -13,10 +13,12 @@ use tauri_plugin_store::StoreExt;
 // Import our logging utilities
 use crate::utils::logger::*;
 
+mod agent_loop;
 mod ai;
 mod audio;
 pub mod cli;
 mod cloud_stt;
+mod command_mode;
 mod commands;
 mod context_capture;
 mod dictate_cli;
@@ -24,6 +26,7 @@ mod hands_free;
 mod insertion;
 mod license;
 pub mod local_polish;
+mod mcp;
 mod media;
 mod menu;
 mod observability;
@@ -33,13 +36,16 @@ mod parakeet;
 mod perf;
 mod pill;
 mod product_analytics;
+mod profile;
 pub mod provider_capabilities;
 mod recognition;
 mod recording;
 mod release_channel;
 mod remote;
 mod secure_store;
+mod shortcuts_actions;
 mod simple_cache;
+mod speech_out;
 mod state;
 mod state_machine;
 mod store_lock;
@@ -304,9 +310,10 @@ use commands::{
         add_remote_server, check_remote_server_status, discover_remote_servers,
         get_active_remote_server, get_file_peer, get_firewall_status, get_local_ips,
         get_local_machine_id, get_remote_transcription_control, get_sharing_status,
-        list_remote_servers, open_firewall_settings, refresh_active_remote_server_status,
-        refresh_remote_servers, remove_remote_server, set_active_remote_server,
-        source_choice_required, start_sharing, stop_sharing, test_remote_connection,
+        list_remote_servers, open_firewall_settings,
+        pairing::{probe_remote_identity, test_remote_connection},
+        refresh_active_remote_server_status, refresh_remote_servers, remove_remote_server,
+        set_active_remote_server, source_choice_required, start_sharing, stop_sharing,
         test_remote_server, transcribe_remote, update_remote_model_control_enabled,
         update_remote_server, update_remote_transcription_control,
     },
@@ -603,7 +610,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if dictate_cli::app::handle_second_instance(app, &argv) {
+            if dictate_cli::app::handle_second_instance(app, &argv)
+                || agent_loop::vocabulary::handle_second_instance(app, &argv)
+            {
                 return;
             }
             // When a second instance is launched, bring the existing window to focus
@@ -1307,6 +1316,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            writing::tone::list_tone_profiles,
+            writing::tone::reset_tone_profiles,
+            writing::tone::tone_feedback_target,
+            writing::tone::record_tone_feedback,
             recording::kept::retry_kept_dictation,
             recording::kept::transcribe_anyway,
             recording::kept::discard_kept_dictation,
@@ -1434,8 +1447,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             save_image_to_file,
             copy_text_to_clipboard,
             commands::original::copy_last_original,
+            insertion::swap_back::copy_last_pre_polish,
             commands::dictionary_suggestions::update_transcription_text,
             commands::dictionary_suggestions::list_dictionary_suggestions,
+            writing::vocabulary_usage::get_vocabulary_usage,
+            writing::vocabulary_usage::reset_vocabulary_usage,
             commands::first_week::set_first_week_progress,
             commands::dictionary_suggestions::set_dictionary_suggestion_status,
             get_ai_settings,
@@ -1458,6 +1474,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             update_enhancement_options,
             get_writing_settings,
             update_writing_settings,
+            commands::profile::export_profile_json,
+            commands::profile::inspect_profile_json,
+            commands::profile::import_profile_json,
+            commands::profile::save_profile_file,
+            commands::profile::open_profile_file,
             list_dictionary_packs,
             get_spoken_punctuation_commands,
             list_ai_providers,
@@ -1514,6 +1535,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             remove_remote_server,
             update_remote_server,
             list_remote_servers,
+            probe_remote_identity,
             test_remote_connection,
             test_remote_server,
             set_active_remote_server,
@@ -1603,6 +1625,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // emptied: the local dictation cache (managed `TranscriberCache`), and the
             // strong-host remote server's cache, dropped by stopping/joining its tasks.
             tauri::RunEvent::Exit => {
+                insertion::swap_back::invalidate();
                 let env = app_handle.env();
                 audio::vad_shadow::set_exit_cleanup(audio::vad_shadow::ExitCleanup {
                     #[cfg(target_os = "macos")]
@@ -1650,6 +1673,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
                 audio::vad_shadow::restore_media_once();
+                if let Ok(data) = app_handle.path().app_data_dir() {
+                    recording::kept::with_protected_paths(|protected| {
+                        recording::file_jobs::clear_audio_clips(&data, protected);
+                    });
+                }
                 recording::kept::cleanup();
                 crate::commands::ai_lifecycle::cancel_recording();
                 product_analytics::shutdown();
@@ -2036,7 +2064,9 @@ mod startup_selection_tests {
 
     #[test]
     fn cloud_engine_selection_is_kept_at_startup() {
-        for engine in ["soniox", "deepgram", "openai", "groq", "cohere"] {
+        for engine in [
+            "soniox", "deepgram", "openai", "groq", "cohere", "gemini", "muse",
+        ] {
             assert!(cloud_selection_is_kept(engine), "{engine}");
         }
         for engine in ["whisper", "parakeet", "", "remote"] {

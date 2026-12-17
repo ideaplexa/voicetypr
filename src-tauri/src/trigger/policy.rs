@@ -72,6 +72,7 @@ impl RecordingShortcut {
             ShortcutAction::HoldToRecord
                 | ShortcutAction::ToggleRecording
                 | ShortcutAction::DictateAndSend
+                | ShortcutAction::CommandMode
         ) {
             return None;
         }
@@ -706,12 +707,13 @@ fn stage_locked<R: Runtime>(
             serde_json::json!(next.use_different_ptt_key),
         );
     }
-    if let Some(ptt) = next
-        .ptt_hotkey
-        .as_ref()
-        .filter(|_| next.ptt_hotkey != saved.ptt_hotkey)
-    {
-        store.set("ptt_hotkey", serde_json::json!(ptt));
+    if next.ptt_hotkey != saved.ptt_hotkey {
+        match next.ptt_hotkey.as_ref() {
+            Some(ptt) => store.set("ptt_hotkey", serde_json::json!(ptt)),
+            None => {
+                store.delete("ptt_hotkey");
+            }
+        }
     }
     if next.bindings != saved.bindings || next.unreadable_rows != saved.unreadable_rows {
         let stored = store.get(SHORTCUT_BINDINGS_KEY);

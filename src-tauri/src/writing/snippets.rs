@@ -17,6 +17,10 @@ fn comparison_text(text: &str, turkic: bool) -> String {
 
 fn is_terminator(ch: char, language: Option<&str>) -> bool {
     matches!(ch, '.' | '!' | '?')
+        || matches!(
+            (language, ch),
+            (Some("bn" | "hi"), '।' | '॥') | (Some("ur"), '۔' | '؟')
+        )
         || (matches!(language, Some("ja" | "zh")) && matches!(ch, '。' | '！' | '？'))
 }
 
