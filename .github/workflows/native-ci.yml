@@ -274,9 +274,10 @@ jobs:
           # Keep Windows paths short to avoid MSBuild/FileTracker failures on deep dependency trees.
           $buildRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\b')).Replace('\', '/')
           $appTarget = "$buildRoot/app"
-          $vulkanTarget = "$buildRoot/vulkan"
+          $vulkanRoot = [IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE).Replace('\', '/')
+          $vulkanTarget = "${vulkanRoot}v"
           $localPolishScratch = "$buildRoot/local-polish"
-          New-Item -ItemType Directory -Force -Path $appTarget | Out-Null
+          New-Item -ItemType Directory -Force -Path $appTarget, $vulkanTarget | Out-Null
           "app-target=$appTarget" >> $env:GITHUB_OUTPUT
           "vulkan-target=$vulkanTarget" >> $env:GITHUB_OUTPUT
           "local-polish-scratch=$localPolishScratch" >> $env:GITHUB_OUTPUT
