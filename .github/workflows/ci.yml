@@ -127,7 +127,7 @@ jobs:
       (github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false') ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') ||
       needs.changes.outputs.frontend_required != 'false') }}
-    runs-on: depot-ubuntu-24.04-8
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
@@ -175,7 +175,7 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'stop-stage') ||
       github.head_ref == 'b9/own-parakeet-v3-pilot' ||
       needs.changes.outputs.native_required != 'false') }}
-    uses: ./.github/workflows/native-ci.yml
+    uses: ideaplexa/voicetypr/.github/workflows/native-ci.yml@main
     with:
       run_macos_checks: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_checks_required == 'true' }}
       run_macos_bundle: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.changes.result != 'success' || needs.changes.outputs.macos_bundle_required == 'true' }}

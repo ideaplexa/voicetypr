@@ -167,7 +167,7 @@ test('windows build outputs are workspace-sibling and drive-letter agnostic', ()
 
 test('ci.yml passes booleans that force the full native suite outside scoped PRs', () => {
   const caller = job('native', ci);
-  assert.ok(caller.includes('uses: ./.github/workflows/native-ci.yml'));
+  assert.ok(caller.includes('uses: ideaplexa/voicetypr/.github/workflows/native-ci.yml@main'));
 
   const fullSuite = "github.event_name != 'pull_request'";
   const fullCiLabel = "contains(github.event.pull_request.labels.*.name, 'full-ci')";
@@ -243,7 +243,7 @@ test('ci.yml exposes conservative classifier outputs and keeps frontend full-sui
   assert.ok(frontend.includes("github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false'"));
   assert.ok(frontend.includes("contains(github.event.pull_request.labels.*.name, 'full-ci')"));
   assert.ok(frontend.includes("needs.changes.outputs.frontend_required != 'false'"));
-  assert.ok(frontend.includes('runs-on: depot-ubuntu-24.04-8'));
+  assert.ok(frontend.includes('runs-on: ubuntu-latest'));
   for (const control of ['changes', 'workflow', 'runner-capacity']) {
     assert.ok(job(control, ci).includes('runs-on: ubuntu-latest'), control);
   }
