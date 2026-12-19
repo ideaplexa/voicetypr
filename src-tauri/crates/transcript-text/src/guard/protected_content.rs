@@ -301,10 +301,7 @@ fn tokens(text: &str, language: &str) -> Vec<Protected> {
                         && spoken_number(&lower[end + 1], language).is_some()
                         && !(end + 2 < words.len()
                             && near(end + 1, end + 2)
-                            && matches!(
-                                lower[end + 2].as_str(),
-                                "hundred" | "thousand" | "million" | "billion"
-                            )));
+                            && lower[end + 2] == lower[end - 1]));
                 if continues_number {
                     end += 1;
                 } else {
@@ -361,7 +358,9 @@ fn normalize_digits(word: &str, language: &str) -> String {
         Regex::new(r"^[+-]?\p{Nd}{1,3}(?:[,\u{a0}\u{202f}]\p{Nd}{3})+$")
             .expect("valid grouping pattern")
     });
-    if GROUPED.is_match(word) && (!word.contains(',') || matches!(language, "en" | "")) {
+    if GROUPED.is_match(word)
+        && (!word.contains(',') || matches!(language, "en" | "" | "bn" | "hi" | "ur"))
+    {
         return word
             .chars()
             .filter(|c| !matches!(c, ',' | '\u{a0}' | '\u{202f}'))

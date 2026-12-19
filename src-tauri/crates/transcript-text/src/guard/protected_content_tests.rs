@@ -151,6 +151,18 @@ fn polish_guard_allows_indefinite_articles_and_separate_and_numbers() {
         "We need 120 boxes."
     )
     .is_ok());
+    assert!(check("Budget two hundred and fifty thousand.", "Budget 250,000.").is_ok());
+    assert!(check(
+        "Revenue one hundred and twenty million.",
+        "Revenue 120,000,000."
+    )
+    .is_ok());
+    assert!(check("Cost two thousand and five hundred.", "Cost 2,500.").is_ok());
+    assert!(check(
+        "Between one thousand and two thousand.",
+        "Between 1,000 and 2,000."
+    )
+    .is_ok());
 }
 
 #[test]
