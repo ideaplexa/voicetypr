@@ -291,16 +291,17 @@ pub(super) fn parse_fx_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, Mappe
     let payload = extract_json_payload(&text).unwrap_or(text.trim());
     let value: Value = serde_json::from_str(payload)
         .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
-    if value.get("kind").and_then(Value::as_str) != Some("models") {
-        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
-    }
     if let Some(code) = value
         .get("code")
         .and_then(Value::as_str)
-        .or_else(|| value.get("error").and_then(Value::as_str))
-        .filter(|code| !code.trim().is_empty())
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .or_else(|| super::output::fx_error_code(&value))
     {
         return Err(map_fx_error_code(code));
+    }
+    if value.get("kind").and_then(Value::as_str) != Some("models") {
+        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
     }
     let ids = value
         .get("ids")
@@ -543,26 +544,28 @@ pub(super) async fn run_model_list_command(
                 ProcessFailure::Io(_) => AiProviderError::Internal,
             })
         })?;
+    // Truncated model-list output would only yield broken JSON parsers.
+    let stdout = capture.complete_stdout()?;
     if !capture.status.success() {
-        let machine_error = error_payload_is_machine_json
-            && serde_json::from_slice::<Value>(&capture.stdout)
+        let machine_error = error_payload_is_machine_json && {
+            let text = String::from_utf8_lossy(stdout);
+            let payload = extract_json_payload(&text).unwrap_or(text.trim());
+            serde_json::from_str::<Value>(payload)
                 .ok()
-                .and_then(|value| {
-                    value
-                        .get("code")
-                        .and_then(Value::as_str)
-                        .filter(|code| !code.trim().is_empty())
-                        .map(str::to_string)
+                .is_some_and(|value| {
+                    super::output::fx_error_code(&value).is_some()
+                        || value
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .is_some_and(|code| !code.trim().is_empty())
                 })
-                .is_some();
+        };
         if !machine_error {
             return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
                 "The CLI could not list models.".to_string(),
             )));
         }
     }
-    // Truncated model-list output would only yield broken JSON parsers.
-    let stdout = capture.complete_stdout()?;
     if !stdout.is_empty() {
         Ok(stdout.to_vec())
     } else if !capture.stderr.is_empty() {

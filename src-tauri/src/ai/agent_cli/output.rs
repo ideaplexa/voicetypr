@@ -5,11 +5,17 @@ use super::process::sanitize_cli_error;
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use serde_json::Value;
 
-pub(super) fn extract_process_error(output: OutputParser, stdout: &[u8], stderr: &[u8]) -> String {
-    // fx JSON is content-bearing even on failure (`output` may be a partial
-    // polish), and its stderr can describe blocked file actions. Only its
-    // stable machine error code is safe to surface.
+pub(super) fn extract_process_error_mapped(
+    output: OutputParser,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> MappedAiProviderError {
     if output == OutputParser::FxJson {
+        if let Err(error) = parse_fx_json(stdout) {
+            if !matches!(error.error, AiProviderError::BadResponse) {
+                return error;
+            }
+        }
         let stderr_text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
         if [
             "authentication",
@@ -21,22 +27,33 @@ pub(super) fn extract_process_error(output: OutputParser, stdout: &[u8], stderr:
         .iter()
         .any(|needle| stderr_text.contains(needle))
         {
-            return "fx authentication failed. Run `fx login` to refresh the sign-in.".to_string();
+            return MappedAiProviderError::new(AiProviderError::AgentCli(
+                "fx authentication failed. Run `fx login` to refresh the sign-in.".to_string(),
+            ));
         }
-        if let Err(error) = parse_fx_json(stdout) {
-            match error.error {
-                AiProviderError::AgentCli(message) => return message,
-                AiProviderError::InvalidModel => {
-                    return "fx rejected the selected model. Choose another fx model in Polish settings."
-                        .to_string();
-                }
-                AiProviderError::RateLimited => {
-                    return "fx is rate limited. Try again later.".to_string();
-                }
-                _ => {}
+        return MappedAiProviderError::new(AiProviderError::AgentCli(
+            "fx could not complete Polish.".to_string(),
+        ));
+    }
+    MappedAiProviderError::new(AiProviderError::AgentCli(extract_process_error(
+        output, stdout, stderr,
+    )))
+}
+
+pub(super) fn extract_process_error(output: OutputParser, stdout: &[u8], stderr: &[u8]) -> String {
+    // fx JSON is content-bearing even on failure (`output` may be a partial
+    // polish), and its stderr can describe blocked file actions. Only its
+    // stable machine error code is safe to surface.
+    if output == OutputParser::FxJson {
+        return match extract_process_error_mapped(output, stdout, stderr).error {
+            AiProviderError::AgentCli(message) => message,
+            AiProviderError::InvalidModel => {
+                "fx selected model is invalid or unavailable. Choose another fx model in Polish settings."
+                    .to_string()
             }
-        }
-        return "fx could not complete Polish.".to_string();
+            AiProviderError::RateLimited => "fx is rate limited. Try again later.".to_string(),
+            _ => "fx could not complete Polish.".to_string(),
+        };
     }
     if let Ok(stderr_text) = std::str::from_utf8(stderr) {
         if !stderr_text.trim().is_empty() {
@@ -264,6 +281,17 @@ pub(super) fn extract_json_payload(raw: &str) -> Option<&str> {
     (start < end).then(|| &raw[start..=end])
 }
 
+pub(super) fn fx_error_code(value: &Value) -> Option<&str> {
+    value
+        .get("error")
+        .and_then(|err| {
+            err.as_str()
+                .or_else(|| err.get("code").and_then(Value::as_str))
+        })
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+}
+
 /// Parse `fx ask --json`. fx documents `final_output` as the completed final
 /// response and `output` as accumulated assistant Markdown. Prefer the final
 /// response; use accumulated output only when an otherwise successful result
@@ -276,11 +304,7 @@ fn parse_fx_json(stdout: &[u8]) -> Result<String, MappedAiProviderError> {
     let value: Value = serde_json::from_str(payload)
         .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
 
-    if let Some(code) = value
-        .get("error")
-        .and_then(Value::as_str)
-        .filter(|code| !code.trim().is_empty())
-    {
+    if let Some(code) = fx_error_code(&value) {
         return Err(map_fx_error_code(code));
     }
     if value.get("exit_code").and_then(Value::as_i64) != Some(0) {
@@ -327,7 +351,19 @@ pub(super) fn map_fx_error_code(code: &str) -> MappedAiProviderError {
     {
         return MappedAiProviderError::new(AiProviderError::RateLimited);
     }
-    if normalized.contains("model") {
+    if normalized.contains("model")
+        && [
+            "invalid",
+            "notfound",
+            "not_found",
+            "unknown",
+            "unsupported",
+            "retired",
+            "deprecated",
+        ]
+        .iter()
+        .any(|needle| normalized.contains(needle))
+    {
         return MappedAiProviderError::new(AiProviderError::InvalidModel);
     }
     let detail = sanitize_cli_error(code);
@@ -735,6 +771,26 @@ trailing"#;
             extract_process_error(OutputParser::FxJson, b"", b"authentication required"),
             "fx authentication failed. Run `fx login` to refresh the sign-in."
         );
+
+        // Structured stdout JSON error must take precedence over incidental stderr auth text
+        // and preserve typed RateLimited / InvalidModel errors on non-zero exit.
+        let rate_limited = extract_process_error_mapped(
+            OutputParser::FxJson,
+            br#"{"output":"","final_output":"","exit_code":1,"error":"RateLimited"}"#,
+            b"blocked read of credential file",
+        );
+        assert_eq!(rate_limited.error, AiProviderError::RateLimited);
+
+        let invalid_model = extract_process_error_mapped(
+            OutputParser::FxJson,
+            br#"{"output":"","final_output":"","exit_code":1,"error":{"code":"invalid_model_id","message":"bad"}}"#,
+            b"",
+        );
+        assert_eq!(invalid_model.error, AiProviderError::InvalidModel);
+
+        // Transient model capacity/timeout errors must NOT be misclassified as InvalidModel.
+        let overloaded = map_fx_error_code("ModelOverloaded");
+        assert!(matches!(overloaded.error, AiProviderError::AgentCli(_)));
     }
 
     #[test]

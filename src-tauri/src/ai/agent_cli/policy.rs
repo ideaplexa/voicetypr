@@ -546,10 +546,11 @@ pub(super) fn cold_argv_for_model_with_options(
 /// The selector a run uses: the explicit saved selection, else this adapter's
 /// recommended default when it has one. Empty means the CLI's own default.
 pub(super) fn effective_model<'a>(spec: &AgentCliSpec, selected_model: &'a str) -> &'a str {
-    if selected_model.trim().is_empty() {
+    let trimmed = selected_model.trim();
+    if trimmed.is_empty() {
         spec.default_model.unwrap_or_default()
     } else {
-        selected_model
+        trimmed
     }
 }
 

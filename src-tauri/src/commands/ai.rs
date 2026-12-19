@@ -54,6 +54,9 @@ fn default_agent_cli_reasoning(provider: &str) -> &'static str {
 }
 
 fn supported_agent_cli_reasoning(provider: &str, reasoning: &str) -> bool {
+    if provider == "fx" {
+        return false;
+    }
     matches!(reasoning, "off" | "low" | "medium")
         || (matches!(provider, "pi" | "omp" | "opencode") && reasoning == "minimal")
 }
@@ -85,6 +88,10 @@ fn load_agent_cli_reasoning<R: tauri::Runtime>(
         .and_then(|value| serde_json::from_value::<HashMap<String, String>>(value.clone()).ok())
         .unwrap_or_default();
     for provider in AGENT_CLI_PROVIDER_IDS {
+        if *provider == "fx" {
+            levels.remove(*provider);
+            continue;
+        }
         let normalized = levels
             .get(*provider)
             .map(|reasoning| normalize_agent_cli_reasoning(provider, reasoning))
@@ -1810,6 +1817,7 @@ mod tests {
             assert!(validate_agent_cli_reasoning(provider, "low").is_ok());
         }
         assert!(validate_agent_cli_reasoning("opencode", "low").is_ok());
+        assert!(validate_agent_cli_reasoning("fx", "low").is_err());
         assert_eq!(default_agent_cli_reasoning("pi"), "off");
         assert_eq!(default_agent_cli_reasoning("omp"), "off");
         assert_eq!(default_agent_cli_reasoning("codex"), "medium");

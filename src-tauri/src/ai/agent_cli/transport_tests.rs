@@ -331,7 +331,7 @@ print('ok')
 async fn fx_receives_private_input_only_on_stdin_and_model_only_in_process_env() {
     for (selected_model, expect_model) in [
         ("", None),
-        ("openai/gpt-5.3-codex", Some("openai/gpt-5.3-codex")),
+        ("  openai/gpt-5.3-codex  ", Some("openai/gpt-5.3-codex")),
     ] {
         let expected_python = expect_model
             .map(|model| format!("\"{model}\""))
