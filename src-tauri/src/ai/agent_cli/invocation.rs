@@ -6,7 +6,7 @@ use super::policy::{
     model_variant_rejected_before, rejected_model_variants, spec_for, strip_model_variant,
     ReasoningPolicy, SystemPromptPolicy,
 };
-use super::private_input::cold_spawn_and_collect;
+use super::private_input::cold_spawn_and_collect_with_model;
 use super::{
     discover_capabilities_for_polish, invalidate_hot_spare, list_models, model_cache,
     resolve_binary,
@@ -161,8 +161,16 @@ impl AgentCliRuntime {
         let mut result = match hot_result {
             Some(Ok(text)) => Ok(text),
             Some(Err(_)) | None => {
-                cold_spawn_and_collect(spec, &binary_path, &argv, input_mode, &input_text, output)
-                    .await
+                cold_spawn_and_collect_with_model(
+                    spec,
+                    &binary_path,
+                    &argv,
+                    input_mode,
+                    &input_text,
+                    output,
+                    &model_id,
+                )
+                .await
             }
         };
         if variant_suffix && result.as_ref().is_err_and(is_variant_unavailable) {
@@ -171,13 +179,14 @@ impl AgentCliRuntime {
                     "OpenCode has no reasoning variant {selector}; retrying once without it"
                 );
                 rejected_model_variants().insert(selector);
-                result = cold_spawn_and_collect(
+                result = cold_spawn_and_collect_with_model(
                     spec,
                     &binary_path,
                     &argv,
                     input_mode,
                     &input_text,
                     output,
+                    &model_id,
                 )
                 .await;
             }

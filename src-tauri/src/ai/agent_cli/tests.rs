@@ -1,7 +1,7 @@
 use super::policy::CLAUDE_CODE_SPEC;
 use super::*;
 use crate::ai::providers::{
-    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
+    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
 };
 
 #[test]
@@ -12,6 +12,7 @@ fn every_agent_cli_uses_the_full_cold_spawn_budget() {
         PROVIDER_OMP,
         PROVIDER_CODEX,
         PROVIDER_OPENCODE,
+        PROVIDER_FX,
     ] {
         assert_eq!(cold_spawn_timeout_ms(provider), 20_000, "{provider}");
     }
@@ -277,6 +278,14 @@ fn probe_uses_executable_resolution_without_runtime_gates() {
     assert_eq!(ready.state, AgentCliProbeState::Ready);
     assert_eq!(ready.reasoning_levels, ["low", "medium"]);
     assert!(ready.supports_fast_mode);
+
+    let fx_ready = probe_for_resolution(
+        &super::policy::FX_SPEC,
+        &BinaryResolution::Found(PathBuf::from("/safe/fx")),
+    );
+    assert_eq!(fx_ready.state, AgentCliProbeState::Ready);
+    assert!(fx_ready.reasoning_levels.is_empty());
+    assert!(!fx_ready.supports_fast_mode);
 
     let missing = probe_for_resolution(&CLAUDE_CODE_SPEC, &BinaryResolution::Missing);
     assert_eq!(missing.state, AgentCliProbeState::Missing);

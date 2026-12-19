@@ -35,6 +35,7 @@ describe("currentModelFor", () => {
   it("keeps the saved model for CLIs Polish doesn't resolve", () => {
     expect(currentModelFor("codex", "gpt-5.6-luna", cli)).toBe("gpt-5.6-luna");
     expect(currentModelFor("opencode", "openai/gpt-5.6-luna", cli)).toBe("openai/gpt-5.6-luna");
+    expect(currentModelFor("fx", "openai/gpt-5.3-codex", cli)).toBe("openai/gpt-5.3-codex");
   });
 
   it("selects nothing when pi/omp list models but no usable default, so the user picks a latest one", () => {

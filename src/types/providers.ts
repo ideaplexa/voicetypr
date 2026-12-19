@@ -104,6 +104,11 @@ const PROVIDER_UI_METADATA: Record<
     apiKeyUrl: "",
     installHint: "Install oh-my-pi (omp) and sign in.",
   },
+  fx: {
+    color: "text-sky-600",
+    apiKeyUrl: "",
+    installHint: "Install fx and sign in.",
+  },
 };
 
 export function toProviderConfig(provider: AiProvider): AIProviderConfig {

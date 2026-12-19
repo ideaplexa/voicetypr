@@ -92,6 +92,7 @@ fn parse_catalog(json: &str) -> Catalog {
         ("omp", "oh-my-pi"),
         ("codex", "Codex"),
         ("opencode", "OpenCode"),
+        ("fx", "fx"),
     ] {
         catalog.providers.push(CatalogProvider {
             id: id.to_string(),
@@ -519,7 +520,7 @@ mod tests {
 
     #[test]
     fn agent_cli_providers_share_runtime_contract() {
-        for id in ["claude-code", "pi", "omp", "codex", "opencode"] {
+        for id in ["claude-code", "pi", "omp", "codex", "opencode", "fx"] {
             assert_eq!(runtime_kind(id), Some("agent_cli"), "{id} runtime");
             assert!(!is_native_provider(id), "{id} not native");
             assert_eq!(adapter_name(id), None, "{id} no adapter");

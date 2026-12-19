@@ -1,7 +1,7 @@
 use super::models::parse_codex_models;
 use super::policy::{
     cold_argv_for_model, cold_argv_for_model_with_options, ClaudeCapabilities, CLAUDE_CODE_SPEC,
-    CODEX_SPEC, OMP_SPEC, PI_SPEC,
+    CODEX_SPEC, FX_SPEC, OMP_SPEC, PI_SPEC,
 };
 
 fn argv(model: &str, reasoning: Option<&str>, fast: bool) -> Vec<String> {
@@ -107,4 +107,16 @@ fn other_provider_model_and_reasoning_defaults_are_unchanged() {
     );
     assert!(has_pair(&claude, "--model", "sonnet"));
     assert!(has_pair(&claude, "--effort", "low"));
+
+    let fx = cold_argv_for_model(
+        &FX_SPEC,
+        "prompt",
+        "openai/gpt-5.3-codex",
+        ClaudeCapabilities {
+            effort: true,
+            ..Default::default()
+        },
+    );
+    assert!(!fx.iter().any(|arg| arg == "--model" || arg == "--effort"));
+    assert!(!fx.iter().any(|arg| arg.contains("openai/gpt-5.3-codex")));
 }

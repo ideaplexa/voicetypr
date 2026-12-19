@@ -3,7 +3,7 @@
 //! alive until the child exits (including a prepared Claude spare).
 use super::catalog_refresh::apply_claude_effort_env;
 use super::output::{extract_process_error, parse_cli_output};
-use super::policy::{AgentCliSpec, InputMode, OutputParser, SystemPromptPolicy};
+use super::policy::{effective_model, AgentCliSpec, InputMode, OutputParser, SystemPromptPolicy};
 use super::process::{
     apply_no_window, map_process_failure, run_isolated_command_until, MAX_CAPTURE_BYTES,
 };
@@ -170,6 +170,7 @@ fn failure() -> MappedAiProviderError {
 /// Spawn the binary, deliver `input_text` per `input_mode`, wait for exit, and
 /// parse the polish result from stdout. A non-zero exit is always an error,
 /// even when stdout looks like a successful JSON response.
+#[cfg(test)]
 pub(super) async fn cold_spawn_and_collect(
     spec: &AgentCliSpec,
     binary_path: &Path,
@@ -177,6 +178,21 @@ pub(super) async fn cold_spawn_and_collect(
     input_mode: InputMode,
     input_text: &str,
     output: OutputParser,
+) -> Result<String, MappedAiProviderError> {
+    cold_spawn_and_collect_with_model(spec, binary_path, argv, input_mode, input_text, output, "")
+        .await
+}
+
+/// [`cold_spawn_and_collect`] with the saved model selection for providers
+/// whose selector travels in a process-local environment variable.
+pub(super) async fn cold_spawn_and_collect_with_model(
+    spec: &AgentCliSpec,
+    binary_path: &Path,
+    argv: &[String],
+    input_mode: InputMode,
+    input_text: &str,
+    output: OutputParser,
+    selected_model: &str,
 ) -> Result<String, MappedAiProviderError> {
     if input_mode == InputMode::Acp {
         return opencode_acp::run(binary_path, argv, input_text).await;
@@ -190,6 +206,15 @@ pub(super) async fn cold_spawn_and_collect(
     command.env("ZSH_TMUX_AUTOSTART", "false");
     for (name, value) in spec.static_env {
         command.env(name, value);
+    }
+    if let Some(name) = spec.model_env {
+        // An empty selection means the CLI default, not an inherited FX_MODEL
+        // from the app launcher environment.
+        command.env_remove(name);
+        let model = effective_model(spec, selected_model);
+        if !model.is_empty() {
+            command.env(name, model);
+        }
     }
     apply_claude_effort_env(&mut command, spec, argv);
     apply_no_window(&mut command);
@@ -237,7 +262,7 @@ pub(super) fn assert_no_canaries(command: &Command) {
 mod tests {
     use super::super::policy::{
         cold_argv_for_model_with_options, ClaudeCapabilities, CLAUDE_CODE_SPEC, CODEX_SPEC,
-        OMP_SPEC, PI_SPEC,
+        FX_SPEC, OMP_SPEC, PI_SPEC,
     };
     use super::*;
 
@@ -300,6 +325,28 @@ mod tests {
         // Future timestamps and clock rollback also fail safe.
         assert_eq!(sweep_stale_directories(root.path(), now - STALE_AFTER), 0);
         assert!(fresh.exists());
+    }
+
+    #[test]
+    fn fx_never_writes_a_dynamic_prompt_file() {
+        let directory = private_directory().unwrap();
+        let argv = cold_argv_for_model_with_options(
+            &FX_SPEC,
+            "SYSTEM_CANARY_082",
+            "",
+            ClaudeCapabilities::default(),
+            None,
+            false,
+        );
+        let safe = private_argv(&FX_SPEC, &argv, directory.path()).unwrap();
+        assert_eq!(safe, argv);
+        assert!(std::fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .is_none());
+        let mut command = Command::new("fx");
+        command.args(&safe);
+        assert_no_canaries(&command);
     }
 
     #[test]

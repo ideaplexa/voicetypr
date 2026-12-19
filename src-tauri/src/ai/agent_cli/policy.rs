@@ -4,7 +4,7 @@
 
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use crate::ai::providers::{
-    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
+    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
 };
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -27,6 +27,10 @@ pub(super) struct AgentCliSpec {
     required_capability_flags: &'static [&'static str],
     pub(super) default_model: Option<&'static str>,
     model_flag: Option<&'static str>,
+    /// Environment variable that selects an explicit model for CLIs whose
+    /// stable one-shot invocation has no model flag. The value is a public
+    /// model selector, never prompt content.
+    pub(super) model_env: Option<&'static str>,
     pub(super) reasoning: ReasoningPolicy,
     pub(super) system_prompt: SystemPromptPolicy,
     pub(super) input_mode: InputMode,
@@ -45,6 +49,8 @@ pub(super) enum ReasoningPolicy {
         default: &'static str,
     },
     ClaudeEffortLowIfSupported,
+    /// The CLI documents no reasoning control for this one-shot contract.
+    None,
     /// Appended to the selected model as `provider/model#level`; omitted
     /// with no explicit model or at `off`.
     ModelVariantSuffix {
@@ -70,6 +76,7 @@ pub(super) enum OutputParser {
     ClaudeJson,
     CodexJsonl,
     PiJsonl,
+    FxJson,
     PlainText,
 }
 
@@ -97,6 +104,7 @@ pub(super) const CLAUDE_CODE_SPEC: AgentCliSpec = AgentCliSpec {
     // Sonnet 5.5: best measured Polish quality and lowest latency (plan 081 baseline, 2026-10-03).
     default_model: Some("sonnet"),
     model_flag: Some("--model"),
+    model_env: None,
     reasoning: ReasoningPolicy::ClaudeEffortLowIfSupported,
     system_prompt: SystemPromptPolicy::Flag("--system-prompt"),
     input_mode: InputMode::Stdin,
@@ -129,6 +137,7 @@ pub(super) const PI_SPEC: AgentCliSpec = AgentCliSpec {
     ],
     default_model: None,
     model_flag: Some("--model"),
+    model_env: None,
     reasoning: ReasoningPolicy::Flag {
         flag: "--thinking",
         default: "off",
@@ -167,6 +176,7 @@ pub(super) const OMP_SPEC: AgentCliSpec = AgentCliSpec {
     ],
     default_model: None,
     model_flag: Some("--model"),
+    model_env: None,
     reasoning: ReasoningPolicy::Flag {
         flag: "--thinking",
         default: "off",
@@ -224,6 +234,7 @@ pub(super) const CODEX_SPEC: AgentCliSpec = AgentCliSpec {
     ],
     default_model: Some("gpt-6-luna"),
     model_flag: Some("--model"),
+    model_env: None,
     reasoning: ReasoningPolicy::CodexConfig { default: "medium" },
     system_prompt: SystemPromptPolicy::CodexConfig,
     input_mode: InputMode::Stdin,
@@ -241,6 +252,7 @@ pub(super) const OPENCODE_SPEC: AgentCliSpec = AgentCliSpec {
     required_capability_flags: &["--pure", "--format", "--variant"],
     default_model: None,
     model_flag: Some("--model"),
+    model_env: None,
     reasoning: ReasoningPolicy::Flag {
         flag: "--variant",
         default: "low",
@@ -250,6 +262,64 @@ pub(super) const OPENCODE_SPEC: AgentCliSpec = AgentCliSpec {
     input_mode: InputMode::Stdin,
     output: OutputParser::PlainText,
     static_env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_ISOLATION_CONFIG)],
+};
+
+/// Static instructions for fx. They are not user data, so they may occupy
+/// argv; the private enhancement instructions and dictated text stay on stdin.
+/// fx v0.0.7 has no per-run tool-disable or first-call tool-choice override.
+/// This prompt is only a model-level instruction. The measurable boundaries
+/// are `--no-save`, ask-mode permissions, one agent step, no additional saved
+/// workspace directories, an empty temporary cwd, and fail-closed rejection
+/// whenever fx reports tool use.
+pub(super) const FX_SYSTEM_PROMPT: &str = "You are a text transformation engine in a privacy-sensitive dictation pipeline. Never use tools, read files, search or fetch the web, run commands, access MCP servers, or start agents. Do not ask questions. Transform only the user-provided text according to the instructions and return only the transformed text.";
+
+pub(super) const FX_SPEC: AgentCliSpec = AgentCliSpec {
+    provider_id: PROVIDER_FX,
+    binary: "fx",
+    // Probing the subcommand through the same global isolation flags proves
+    // both halves of the invocation contract in one help run: an older fx
+    // that rejects a global flag exits nonzero instead of producing help.
+    help_argv: &[
+        "--no-additional-dirs",
+        "--context-limit",
+        "project_instruction_file_bytes=0",
+        "--context-limit",
+        "project_instructions_total_bytes=0",
+        "--context-limit",
+        "mcp_server_instructions_bytes=0",
+        "--context-limit",
+        "skill_catalog_bytes=0",
+        "ask",
+        "--help",
+    ],
+    cold_argv_prefix: &[
+        "--no-additional-dirs",
+        "--context-limit",
+        "project_instruction_file_bytes=0",
+        "--context-limit",
+        "project_instructions_total_bytes=0",
+        "--context-limit",
+        "mcp_server_instructions_bytes=0",
+        "--context-limit",
+        "skill_catalog_bytes=0",
+        "ask",
+        "--json",
+        "--no-save",
+        "--no-color",
+        "--system",
+        FX_SYSTEM_PROMPT,
+    ],
+    cold_argv_suffix: &[],
+    required_isolation_args: &[],
+    required_capability_flags: &["--system", "--json", "--no-save", "--no-color"],
+    default_model: None,
+    model_flag: None,
+    model_env: Some("FX_MODEL"),
+    reasoning: ReasoningPolicy::None,
+    system_prompt: SystemPromptPolicy::None,
+    input_mode: InputMode::Stdin,
+    output: OutputParser::FxJson,
+    static_env: &[("FX_PERMISSION_MODE", "ask"), ("FX_MAX_AGENT_STEPS", "1")],
 };
 
 /// OpenCode 2.x (`@opencode/cli`). The help probe identifies 2.x; invocation
@@ -264,6 +334,7 @@ pub(super) const OPENCODE_V2_SPEC: AgentCliSpec = AgentCliSpec {
     required_capability_flags: &["--standalone", "--model"],
     default_model: None,
     model_flag: Some("--model"),
+    model_env: None,
     reasoning: ReasoningPolicy::ModelVariantSuffix { default: "low" },
     system_prompt: SystemPromptPolicy::None,
     input_mode: InputMode::Acp,
@@ -299,6 +370,7 @@ pub(super) fn spec_for(provider_id: &str) -> Option<&'static AgentCliSpec> {
         PROVIDER_OMP => Some(&OMP_SPEC),
         PROVIDER_CODEX => Some(&CODEX_SPEC),
         PROVIDER_OPENCODE => Some(&OPENCODE_SPEC),
+        PROVIDER_FX => Some(&FX_SPEC),
         _ => None,
     }
 }
@@ -400,11 +472,7 @@ pub(super) fn cold_argv_for_model_with_options(
         _ => None,
     });
 
-    let model = if selected_model.trim().is_empty() {
-        spec.default_model.unwrap_or_default()
-    } else {
-        selected_model
-    };
+    let model = effective_model(spec, selected_model);
     if let Some(model_flag) = spec.model_flag.filter(|_| !model.is_empty()) {
         let model = match spec.reasoning {
             ReasoningPolicy::ModelVariantSuffix { default } => {
@@ -449,6 +517,7 @@ pub(super) fn cold_argv_for_model_with_options(
             argv.extend(["--effort".to_string(), level.to_string()]);
         }
         ReasoningPolicy::ClaudeEffortLowIfSupported
+        | ReasoningPolicy::None
         | ReasoningPolicy::ModelVariantSuffix { .. } => {}
     }
 
@@ -472,6 +541,16 @@ pub(super) fn cold_argv_for_model_with_options(
     }
     argv.extend(spec.cold_argv_suffix.iter().map(|s| (*s).to_string()));
     argv
+}
+
+/// The selector a run uses: the explicit saved selection, else this adapter's
+/// recommended default when it has one. Empty means the CLI's own default.
+pub(super) fn effective_model<'a>(spec: &AgentCliSpec, selected_model: &'a str) -> &'a str {
+    if selected_model.trim().is_empty() {
+        spec.default_model.unwrap_or_default()
+    } else {
+        selected_model
+    }
 }
 
 pub(super) fn compose_cli_input(prompt: &str, input_text: &str) -> String {
@@ -544,6 +623,9 @@ pub(super) fn claude_capabilities_from_help(help: &[u8]) -> ClaudeCapabilities {
 }
 
 pub(super) fn supported_reasoning_levels(spec: &AgentCliSpec) -> Vec<String> {
+    if spec.reasoning == ReasoningPolicy::None {
+        return Vec::new();
+    }
     // Every CLI exposes its full documented ladder from its floor up to
     // medium; pi, omp, and opencode also document `minimal` between
     // off and low, so it is included wherever the contract has it.

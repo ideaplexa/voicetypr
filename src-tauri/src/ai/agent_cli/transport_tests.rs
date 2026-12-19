@@ -1,10 +1,10 @@
 //! Real pipe/process fixtures; no provider or network requests.
 use super::opencode_acp;
 use super::policy::{
-    cold_argv, compose_cli_input, InputMode, OutputParser, CLAUDE_CODE_SPEC, CODEX_SPEC, OMP_SPEC,
-    OPENCODE_SPEC, OPENCODE_V2_SPEC, PI_SPEC,
+    cold_argv, compose_cli_input, InputMode, OutputParser, CLAUDE_CODE_SPEC, CODEX_SPEC, FX_SPEC,
+    OMP_SPEC, OPENCODE_SPEC, OPENCODE_V2_SPEC, PI_SPEC,
 };
-use super::private_input::cold_spawn_and_collect;
+use super::private_input::{cold_spawn_and_collect, cold_spawn_and_collect_with_model};
 use super::process::{run_isolated_command, ProcessFailure, MAX_CAPTURE_BYTES};
 use crate::ai::contract::AiPolishRequest;
 use crate::ai::providers::PROVIDER_OMP;
@@ -324,6 +324,60 @@ print('ok')
         "ok"
     );
     assert_eq!(OPENCODE_V2_SPEC.input_mode, InputMode::Acp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fx_receives_private_input_only_on_stdin_and_model_only_in_process_env() {
+    for (selected_model, expect_model) in [
+        ("", None),
+        ("openai/gpt-5.3-codex", Some("openai/gpt-5.3-codex")),
+    ] {
+        let expected_python = expect_model
+            .map(|model| format!("\"{model}\""))
+            .unwrap_or_else(|| "None".to_string());
+        let script = format!(
+            r#"
+import sys,os,json
+args=sys.argv[1:]
+assert args[:6] == ['--no-additional-dirs','--context-limit','project_instruction_file_bytes=0','--context-limit','project_instructions_total_bytes=0','--context-limit']
+assert args[6:10] == ['mcp_server_instructions_bytes=0','--context-limit','skill_catalog_bytes=0','ask']
+assert args[10:14] == ['--json','--no-save','--no-color','--system']
+assert len(args) == 15
+assert not any('SYSTEM_CANARY_082' in a or 'TRANSCRIPT_CANARY_082' in a for a in args)
+assert os.environ.get('FX_PERMISSION_MODE') == 'ask'
+assert os.environ.get('FX_MAX_AGENT_STEPS') == '1'
+expected_model = {expected}
+if expected_model is None:
+    assert 'FX_MODEL' not in os.environ
+else:
+    assert os.environ.get('FX_MODEL') == expected_model
+text = sys.stdin.read()
+assert 'SYSTEM_CANARY_082' in text
+assert 'TRANSCRIPT_CANARY_082' in text
+assert text.endswith('</voice-text>\nReturn only the transformed text.')
+print(json.dumps({{'output':'accumulated','final_output':'ok','exit_code':0,'tool_calls':[]}}))
+"#,
+            expected = expected_python
+        );
+        let (_dir, binary) = fixture(&script);
+        let argv = cold_argv(&FX_SPEC, "SYSTEM_CANARY_082");
+        let input = compose_cli_input("SYSTEM_CANARY_082", "TRANSCRIPT_CANARY_082");
+        assert_eq!(
+            cold_spawn_and_collect_with_model(
+                &FX_SPEC,
+                &binary,
+                &argv,
+                InputMode::Stdin,
+                &input,
+                OutputParser::FxJson,
+                selected_model,
+            )
+            .await
+            .unwrap(),
+            "ok"
+        );
+    }
 }
 
 #[cfg(unix)]

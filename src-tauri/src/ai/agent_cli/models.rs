@@ -1,9 +1,9 @@
 //! Non-completion model discovery, including pi's short-lived RPC exchange.
 
 use super::catalog_refresh::curated_claude_models;
-use super::output::extract_json_payload;
+use super::output::{extract_json_payload, map_fx_error_code};
 use super::policy::{
-    is_opencode_v2, spec_for, AgentCliSpec, CODEX_SPEC, OPENCODE_SPEC, OPENCODE_V2_SPEC,
+    is_opencode_v2, spec_for, AgentCliSpec, CODEX_SPEC, FX_SPEC, OPENCODE_SPEC, OPENCODE_V2_SPEC,
 };
 use super::process::{
     apply_no_window, drain_bounded, group_kill_is_settled, map_spawn_error, run_isolated_command,
@@ -12,7 +12,7 @@ use super::process::{
 use super::{discover_capabilities_for_polish, model_cache, resolve_binary, resolved_path};
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use crate::ai::providers::{
-    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
+    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
 };
 use command_group::AsyncCommandGroup;
 use serde_json::Value;
@@ -283,6 +283,72 @@ fn parse_selector_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, MappedAiPr
     }
 }
 
+/// Parse `fx models --json`. fx always exposes `ids`; newer versions may add
+/// a parallel `models` array with display names and supported efforts. The id
+/// is the exact selector `FX_MODEL` accepts for one process.
+pub(super) fn parse_fx_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, MappedAiProviderError> {
+    let text = String::from_utf8_lossy(stdout);
+    let payload = extract_json_payload(&text).unwrap_or(text.trim());
+    let value: Value = serde_json::from_str(payload)
+        .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
+    if value.get("kind").and_then(Value::as_str) != Some("models") {
+        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+    }
+    if let Some(code) = value
+        .get("code")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("error").and_then(Value::as_str))
+        .filter(|code| !code.trim().is_empty())
+    {
+        return Err(map_fx_error_code(code));
+    }
+    let ids = value
+        .get("ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))?;
+    let details = value.get("models").and_then(Value::as_array);
+    let mut result = vec![named_cli_default("fx", None, None)];
+    result.extend(ids.iter().filter_map(|id_value| {
+        let id = id_value.as_str()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let detail = details.and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        });
+        let short_id = id.rsplit('/').next().unwrap_or(id);
+        let name = detail
+            .and_then(|entry| entry.get("name"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| humanize_cli_model_id(short_id));
+        let reasoning = detail
+            .and_then(|entry| entry.get("efforts"))
+            .and_then(Value::as_array)
+            .is_some_and(|efforts| !efforts.is_empty());
+        let source_provider = id
+            .split_once('/')
+            .map(|(provider, _)| provider.to_string())
+            .filter(|provider| !provider.is_empty());
+        Some(AgentCliModel {
+            id: id.to_string(),
+            name,
+            recommended: false,
+            reasoning,
+            context_window: None,
+            source_provider,
+            cli_default: false,
+        })
+    }));
+    if result.len() == 1 && ids.is_empty() {
+        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+    }
+    Ok(result)
+}
+
 /// OpenCode 1.x prints its merged config object; 2.x lists its config
 /// sources in load order, each document under `info`, so the last source
 /// that sets `model` wins.
@@ -371,6 +437,7 @@ const OPENCODE_MODEL_LIST_ARGV: &[&str] = &["models", "--pure"];
 const OPENCODE_CONFIG_ARGV: &[&str] = &["debug", "config", "--pure"];
 const OPENCODE_V2_MODEL_LIST_ARGV: &[&str] = &["models", "--standalone"];
 const OPENCODE_V2_CONFIG_ARGV: &[&str] = &["debug", "config"];
+const FX_MODEL_LIST_ARGV: &[&str] = &["models", "--json"];
 const PI_MODEL_LIST_REQUEST: &[u8] = b"{\"id\":\"voicetypr-state\",\"type\":\"get_state\"}\n{\"id\":\"voicetypr-models\",\"type\":\"get_available_models\"}\n";
 
 async fn model_binary(spec: &AgentCliSpec) -> Result<PathBuf, MappedAiProviderError> {
@@ -402,9 +469,20 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
                 &model_binary(&CODEX_SPEC).await?,
                 CODEX_MODEL_LIST_ARGV,
                 &[],
+                false,
             )
             .await?;
             parse_codex_models(&payload)
+        }
+        PROVIDER_FX => {
+            let payload = run_model_list_command(
+                &model_binary(&FX_SPEC).await?,
+                FX_MODEL_LIST_ARGV,
+                FX_SPEC.static_env,
+                true,
+            )
+            .await?;
+            parse_fx_models(&payload)
         }
         PROVIDER_OPENCODE => {
             let binary = model_binary(&OPENCODE_SPEC).await?;
@@ -421,9 +499,9 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
             } else {
                 (OPENCODE_MODEL_LIST_ARGV, OPENCODE_CONFIG_ARGV, &[][..])
             };
-            let payload = run_model_list_command(&binary, list_argv, env).await?;
+            let payload = run_model_list_command(&binary, list_argv, env, false).await?;
             let models = parse_selector_models(&payload)?;
-            let configured = run_model_list_command(&binary, config_argv, env)
+            let configured = run_model_list_command(&binary, config_argv, env, false)
                 .await
                 .ok()
                 .and_then(|payload| parse_configured_model(&payload));
@@ -448,6 +526,7 @@ pub(super) async fn run_model_list_command(
     binary_path: &Path,
     argv: &[&str],
     env: &[(&str, &str)],
+    error_payload_is_machine_json: bool,
 ) -> Result<Vec<u8>, MappedAiProviderError> {
     let mut command = Command::new(binary_path);
     command.args(argv);
@@ -465,9 +544,22 @@ pub(super) async fn run_model_list_command(
             })
         })?;
     if !capture.status.success() {
-        return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
-            "The CLI could not list models.".to_string(),
-        )));
+        let machine_error = error_payload_is_machine_json
+            && serde_json::from_slice::<Value>(&capture.stdout)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .filter(|code| !code.trim().is_empty())
+                        .map(str::to_string)
+                })
+                .is_some();
+        if !machine_error {
+            return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
+                "The CLI could not list models.".to_string(),
+            )));
+        }
     }
     // Truncated model-list output would only yield broken JSON parsers.
     let stdout = capture.complete_stdout()?;

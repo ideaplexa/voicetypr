@@ -91,10 +91,95 @@ fn model_discovery_uses_only_isolated_non_completion_commands() {
     assert_eq!(CODEX_MODEL_LIST_ARGV, &["debug", "models"][..]);
     assert_eq!(OPENCODE_MODEL_LIST_ARGV, &["models", "--pure"][..]);
     assert_eq!(OPENCODE_V2_MODEL_LIST_ARGV, &["models", "--standalone"][..]);
+    assert_eq!(FX_MODEL_LIST_ARGV, &["models", "--json"][..]);
     assert!(!CODEX_MODEL_LIST_ARGV.contains(&"app-server"));
     assert!(!PI_MODEL_LIST_ARGV.contains(&"-p"));
     assert!(!OMP_MODEL_LIST_ARGV.contains(&"-p"));
     assert!(!String::from_utf8_lossy(PI_MODEL_LIST_REQUEST).contains("transcript"));
+}
+
+#[test]
+fn parse_fx_models_preserves_exact_ids_and_catalog_metadata() {
+    let payload = br#"{"kind":"models","count":2,"shown_count":2,"more_count":0,"private_models_hidden":false,"ids":["openai/gpt-5.3-codex","zai/glm-5"],"models":[{"id":"openai/gpt-5.3-codex","name":"GPT-5.3 Codex","efforts":["low","high"],"fast":true,"ultrafast":false}]}"#;
+    let models = parse_fx_models(payload).unwrap();
+    assert_eq!(models.len(), 3);
+    assert_eq!(models[0].id, "");
+    assert_eq!(models[0].name, "Default");
+    assert!(models[0].cli_default);
+    assert!(models[0].recommended);
+    assert_eq!(models[1].id, "openai/gpt-5.3-codex");
+    assert_eq!(models[1].name, "GPT-5.3 Codex");
+    assert_eq!(models[1].source_provider.as_deref(), Some("openai"));
+    assert!(models[1].reasoning);
+    assert_eq!(models[2].id, "zai/glm-5");
+    assert_eq!(models[2].name, "GLM 5");
+    assert_eq!(models[2].source_provider.as_deref(), Some("zai"));
+    assert!(!models[2].reasoning);
+}
+
+#[test]
+fn parse_fx_models_rejects_missing_empty_and_error_payloads() {
+    for payload in [
+        b"" as &[u8],
+        b"not json",
+        br#"{"kind":"models"}"#,
+        br#"{"kind":"models","ids":[]}"#,
+    ] {
+        assert!(parse_fx_models(payload).is_err());
+    }
+    let auth = parse_fx_models(
+        br#"{"kind":"models","error":"could not list models: AuthenticationRejected","code":"AuthenticationRejected"}"#,
+    )
+    .expect_err("auth failure");
+    match auth.error {
+        AiProviderError::AgentCli(message) => {
+            assert_eq!(
+                message,
+                "fx authentication failed. Run `fx login` to refresh the sign-in."
+            );
+        }
+        other => panic!("expected fx auth guidance, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fx_model_error_json_survives_its_documented_nonzero_exit() {
+    let directory = tempfile::TempDir::new().unwrap();
+    let binary = directory.path().join("fx");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\n[ \"$1\" = models ] && [ \"$2\" = --json ] || exit 9\nprintf '%s\\n' '{\"kind\":\"models\",\"error\":\"could not list models: AuthenticationRejected\",\"code\":\"AuthenticationRejected\"}'\nexit 1\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&binary, permissions).unwrap();
+
+    let payload = run_model_list_command(&binary, FX_MODEL_LIST_ARGV, &[], true)
+        .await
+        .unwrap();
+    let error = parse_fx_models(&payload).expect_err("auth failure");
+    match error.error {
+        AiProviderError::AgentCli(message) => {
+            assert_eq!(
+                message,
+                "fx authentication failed. Run `fx login` to refresh the sign-in."
+            );
+        }
+        other => panic!("expected fx auth guidance, got {other:?}"),
+    }
+
+    let hidden = run_model_list_command(&binary, FX_MODEL_LIST_ARGV, &[], false)
+        .await
+        .expect_err("ordinary CLIs keep nonzero output hidden");
+    match hidden.error {
+        AiProviderError::AgentCli(message) => {
+            assert_eq!(message, "The CLI could not list models.");
+        }
+        other => panic!("expected generic nonzero failure, got {other:?}"),
+    }
 }
 
 #[test]

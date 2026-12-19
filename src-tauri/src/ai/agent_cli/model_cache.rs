@@ -72,9 +72,10 @@ pub(super) async fn list(
             models
         }
         PROVIDER_OMP => {
-            let payload = run_model_list_command(binary, OMP_MODEL_LIST_ARGV, &[]).await?;
+            let payload = run_model_list_command(binary, OMP_MODEL_LIST_ARGV, &[], false).await?;
             let mut models = parse_omp_models(&payload)?;
-            let default = run_model_list_command(binary, OMP_DEFAULT_MODEL_ARGV, &[]).await?;
+            let default =
+                run_model_list_command(binary, OMP_DEFAULT_MODEL_ARGV, &[], false).await?;
             if let Ok(default) = parse_omp_default_model(&default, &models) {
                 models.insert(0, default);
             }

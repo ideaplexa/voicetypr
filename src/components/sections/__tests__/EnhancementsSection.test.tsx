@@ -170,6 +170,15 @@ const providerModels = vi.hoisted(
         reasoning: true,
       },
     ],
+    fx: [
+      { id: "", name: "Default", recommended: true, cliDefault: true },
+      {
+        id: "openai/gpt-5.3-codex",
+        name: "GPT-5.3 Codex",
+        recommended: false,
+        reasoning: true,
+      },
+    ],
   }),
 );
 const modelDiscovery = vi.hoisted(() => ({
@@ -278,6 +287,12 @@ const providerListResponse = [
     status: "production",
     supportsReasoning: false,
   },
+  {
+    id: "fx",
+    name: "fx",
+    status: "production",
+    supportsReasoning: false,
+  },
 ];
 const localAgentProviderIds = new Set([
   "claude-code",
@@ -285,6 +300,7 @@ const localAgentProviderIds = new Set([
   "omp",
   "codex",
   "opencode",
+  "fx",
 ]);
 
 const isAgentCliProviderForTest = (providerId: string) => localAgentProviderIds.has(providerId);
@@ -515,7 +531,7 @@ describe("EnhancementsSection", () => {
       const probeCalls = vi
         .mocked(invoke)
         .mock.calls.filter(([command]) => command === "probe_agent_cli");
-      expect(probeCalls).toHaveLength(5);
+      expect(probeCalls).toHaveLength(6);
       expect(eventListeners.has("ai-ready")).toBe(true);
     });
 
@@ -531,7 +547,7 @@ describe("EnhancementsSection", () => {
       const probeCalls = vi
         .mocked(invoke)
         .mock.calls.filter(([command]) => command === "probe_agent_cli");
-      expect(probeCalls).toHaveLength(5);
+      expect(probeCalls).toHaveLength(6);
     });
   });
 
@@ -2161,6 +2177,45 @@ describe("EnhancementsSection", () => {
       enabled: false,
       provider: "codex",
       model: "gpt-6.1-sol",
+    });
+  });
+
+
+  it("exposes fx as a local agent without unsupported reasoning or fast controls", async () => {
+    agentCliProbeHandler = (args) =>
+      Promise.resolve(
+        args?.provider === "fx"
+          ? { state: "ready", reasoningLevels: [], supportsFastMode: false }
+          : { state: "missing", reasoningLevels: [], supportsFastMode: false },
+      );
+    const user = userEvent.setup();
+    renderWithProviders();
+    const providersPanel = await getProviderSetupPanel();
+    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+
+    const fxModel = await within(providersPanel).findByRole("button", {
+      name: "Model for fx",
+    });
+    expect(fxModel).toHaveTextContent("Default");
+    expect(
+      within(providersPanel).queryByRole("combobox", { name: "Thinking for fx" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(providersPanel).queryByRole("switch", { name: "Fast mode for fx" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(fxModel);
+    const modelDialog = await screen.findByRole("dialog", { name: "Choose a fx model" });
+    await user.click(
+      within(modelDialog).getByRole("button", {
+        name: /^GPT-5\.3 Codex.*openai\/gpt-5\.3-codex.*Reasoning/i,
+      }),
+    );
+
+    expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
+      enabled: false,
+      provider: "fx",
+      model: "openai/gpt-5.3-codex",
     });
   });
 

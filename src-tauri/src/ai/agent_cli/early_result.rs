@@ -12,7 +12,10 @@ pub(super) fn complete_for(output: OutputParser) -> Option<fn(&[u8]) -> bool> {
         OutputParser::ClaudeJson => Some(claude_result_complete),
         // These CLIs exit as soon as they finish, or stream lines whose end
         // only the exit marks.
-        OutputParser::CodexJsonl | OutputParser::PiJsonl | OutputParser::PlainText => None,
+        OutputParser::CodexJsonl
+        | OutputParser::PiJsonl
+        | OutputParser::FxJson
+        | OutputParser::PlainText => None,
     }
 }
 

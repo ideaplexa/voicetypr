@@ -95,6 +95,57 @@ fn omp_cold_argv_is_fixed_except_for_prompt_slot() {
 }
 
 #[test]
+fn fx_cold_argv_carries_only_static_contract_and_never_private_text() {
+    let argv = cold_argv(&FX_SPEC, "SYSTEM_CANARY_082");
+    assert_eq!(
+        argv,
+        vec![
+            "--no-additional-dirs",
+            "--context-limit",
+            "project_instruction_file_bytes=0",
+            "--context-limit",
+            "project_instructions_total_bytes=0",
+            "--context-limit",
+            "mcp_server_instructions_bytes=0",
+            "--context-limit",
+            "skill_catalog_bytes=0",
+            "ask",
+            "--json",
+            "--no-save",
+            "--no-color",
+            "--system",
+            FX_SYSTEM_PROMPT,
+        ]
+    );
+    assert!(!argv.iter().any(|arg| arg.contains("SYSTEM_CANARY_082")));
+    assert!(!argv.iter().any(|arg| arg == "--model" || arg == "--effort"));
+    assert_eq!(FX_SPEC.input_mode, InputMode::Stdin);
+    assert_eq!(FX_SPEC.output, OutputParser::FxJson);
+    assert_eq!(FX_SPEC.model_env, Some("FX_MODEL"));
+    assert!(FX_SPEC.static_env.contains(&("FX_PERMISSION_MODE", "ask")));
+    assert!(FX_SPEC.static_env.contains(&("FX_MAX_AGENT_STEPS", "1")));
+    assert!(supported_reasoning_levels(&FX_SPEC).is_empty());
+}
+
+#[test]
+fn fx_contract_requires_only_flags_documented_by_ask_help() {
+    assert!(required_capabilities_present(
+        &FX_SPEC,
+        b"--system TEXT --json --no-save --no-color"
+    ));
+    assert!(!required_capabilities_present(
+        &FX_SPEC,
+        b"--json --no-color"
+    ));
+    assert!(compatible_spec(&FX_SPEC, b"--system TEXT --json --no-save --no-color").is_some());
+    assert!(FX_SPEC
+        .help_argv
+        .windows(2)
+        .any(|pair| pair == ["--context-limit", "skill_catalog_bytes=0"]));
+    assert!(FX_SPEC.help_argv.ends_with(&["ask", "--help"]));
+}
+
+#[test]
 fn selected_model_argv_uses_discrete_values_for_all_cli_providers() {
     let claude = cold_argv_for_model(
         &CLAUDE_CODE_SPEC,
@@ -396,6 +447,7 @@ fn reported_reasoning_levels_are_static_provider_capabilities() {
             ["off", "minimal", "low", "medium"]
         );
     }
+    assert!(supported_reasoning_levels(&FX_SPEC).is_empty());
 }
 
 #[test]

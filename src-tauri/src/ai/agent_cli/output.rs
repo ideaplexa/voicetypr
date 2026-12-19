@@ -6,6 +6,38 @@ use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use serde_json::Value;
 
 pub(super) fn extract_process_error(output: OutputParser, stdout: &[u8], stderr: &[u8]) -> String {
+    // fx JSON is content-bearing even on failure (`output` may be a partial
+    // polish), and its stderr can describe blocked file actions. Only its
+    // stable machine error code is safe to surface.
+    if output == OutputParser::FxJson {
+        let stderr_text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+        if [
+            "authentication",
+            "unauthorized",
+            "credential",
+            "login",
+            "log in",
+        ]
+        .iter()
+        .any(|needle| stderr_text.contains(needle))
+        {
+            return "fx authentication failed. Run `fx login` to refresh the sign-in.".to_string();
+        }
+        if let Err(error) = parse_fx_json(stdout) {
+            match error.error {
+                AiProviderError::AgentCli(message) => return message,
+                AiProviderError::InvalidModel => {
+                    return "fx rejected the selected model. Choose another fx model in Polish settings."
+                        .to_string();
+                }
+                AiProviderError::RateLimited => {
+                    return "fx is rate limited. Try again later.".to_string();
+                }
+                _ => {}
+            }
+        }
+        return "fx could not complete Polish.".to_string();
+    }
     if let Ok(stderr_text) = std::str::from_utf8(stderr) {
         if !stderr_text.trim().is_empty() {
             let detail = sanitize_cli_error(stderr_text);
@@ -50,6 +82,7 @@ pub(super) fn parse_cli_output(
         OutputParser::ClaudeJson => parse_claude_json(stdout),
         OutputParser::CodexJsonl => parse_codex_jsonl(stdout),
         OutputParser::PiJsonl => parse_pi_jsonl(stdout),
+        OutputParser::FxJson => parse_fx_json(stdout),
         OutputParser::PlainText => parse_plain_text(stdout),
     }
 }
@@ -230,6 +263,86 @@ pub(super) fn extract_json_payload(raw: &str) -> Option<&str> {
     // runs, panicking when `}` precedes `{`. The closure form `.then` is lazy.
     (start < end).then(|| &raw[start..=end])
 }
+
+/// Parse `fx ask --json`. fx documents `final_output` as the completed final
+/// response and `output` as accumulated assistant Markdown. Prefer the final
+/// response; use accumulated output only when an otherwise successful result
+/// left `final_output` empty. A run that used any tool is refused rather than
+/// pasted: fx has no per-run no-tool flag in v0.0.7, so this is the final
+/// fail-closed check on the isolation contract.
+fn parse_fx_json(stdout: &[u8]) -> Result<String, MappedAiProviderError> {
+    let text = String::from_utf8_lossy(stdout);
+    let payload = extract_json_payload(&text).unwrap_or(text.as_ref());
+    let value: Value = serde_json::from_str(payload)
+        .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
+
+    if let Some(code) = value
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|code| !code.trim().is_empty())
+    {
+        return Err(map_fx_error_code(code));
+    }
+    if value.get("exit_code").and_then(Value::as_i64) != Some(0) {
+        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+    }
+    if value.get("tool_calls").is_some_and(|calls| {
+        !calls.is_null() && calls.as_array().is_none_or(|items| !items.is_empty())
+    }) {
+        return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
+            "fx attempted to use a tool during Polish; the result was discarded.".to_string(),
+        )));
+    }
+
+    for field in ["final_output", "output"] {
+        if let Some(output) = value
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|output| !output.trim().is_empty())
+        {
+            return Ok(output.to_string());
+        }
+    }
+    Err(MappedAiProviderError::new(AiProviderError::BadResponse))
+}
+
+/// fx's machine error names are stable, content-free codes. Map broad classes
+/// to actionable fixed guidance; never quote stderr or model text here because
+/// either can echo private input or local paths.
+pub(super) fn map_fx_error_code(code: &str) -> MappedAiProviderError {
+    let normalized = code.to_ascii_lowercase();
+    if normalized.contains("auth")
+        || normalized.contains("oauth")
+        || normalized.contains("credential")
+        || normalized.contains("login")
+        || normalized.contains("unauthorized")
+    {
+        return MappedAiProviderError::new(AiProviderError::AgentCli(
+            "fx authentication failed. Run `fx login` to refresh the sign-in.".to_string(),
+        ));
+    }
+    if normalized.contains("rate")
+        || normalized.contains("quota")
+        || normalized.contains("daily_limit")
+    {
+        return MappedAiProviderError::new(AiProviderError::RateLimited);
+    }
+    if normalized.contains("model") {
+        return MappedAiProviderError::new(AiProviderError::InvalidModel);
+    }
+    let detail = sanitize_cli_error(code);
+    let machine_code = detail.len() <= 80
+        && detail
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    let message = if machine_code {
+        format!("fx could not complete Polish ({detail})")
+    } else {
+        "fx could not complete Polish.".to_string()
+    };
+    MappedAiProviderError::new(AiProviderError::AgentCli(message))
+}
+
 /// Parse pi/omp's `--mode json` result. It emits a JSONL EVENT STREAM — one
 /// JSON object per line — NOT claude's single `{"result":...}` object. Event
 /// types include `session`, `agent_start`, `turn_start`, `message_start`,
@@ -521,6 +634,107 @@ not a json line\n";
         assert!(extract_json_payload("no braces").is_none());
         // `}` before `{` → empty slice rejected.
         assert!(extract_json_payload("} {").is_none());
+    }
+
+    #[test]
+    fn parse_fx_json_prefers_final_output_and_falls_back_to_accumulated_output() {
+        let final_json = br#"{"output":"accumulated","final_output":"final text","exit_code":0,"tool_calls":[]}"#;
+        assert_eq!(parse_fx_json(final_json).unwrap(), "final text");
+
+        let fallback_json =
+            br#"{"output":"accumulated text","final_output":"","exit_code":0,"tool_calls":[]}"#;
+        assert_eq!(parse_fx_json(fallback_json).unwrap(), "accumulated text");
+
+        let noisy = br#"shell banner
+{"output":"","final_output":"noisy final","exit_code":0}
+trailing"#;
+        assert_eq!(parse_fx_json(noisy).unwrap(), "noisy final");
+    }
+
+    #[test]
+    fn parse_fx_json_rejects_tool_use_malformed_and_empty_results() {
+        let tool_json = br#"{"output":"do not paste","final_output":"do not paste","exit_code":0,"tool_calls":[{"name":"web_fetch"}]}"#;
+        let err = parse_fx_json(tool_json).expect_err("tool use must be refused");
+        match err.error {
+            AiProviderError::AgentCli(message) => {
+                assert!(message.contains("tool"));
+                assert!(!message.contains("do not paste"));
+            }
+            other => panic!("expected AgentCli tool error, got {other:?}"),
+        }
+        assert!(parse_fx_json(
+            br#"{"output":"do not paste","final_output":"do not paste","exit_code":0,"tool_calls":{"count":1}}"#
+        )
+        .is_err());
+        for payload in [
+            b"" as &[u8],
+            b"not json",
+            br#"{}"#,
+            br#"{"output":"","final_output":"","exit_code":0}"#,
+            br#"{"output":"bad","final_output":"","exit_code":1}"#,
+        ] {
+            assert!(parse_fx_json(payload).is_err());
+        }
+    }
+
+    #[test]
+    fn parse_fx_json_maps_machine_error_codes_without_quoting_private_content() {
+        let auth = parse_fx_json(
+            br#"{"output":"","final_output":"","exit_code":1,"error":"ChatGptOAuthRequestFailed"}"#,
+        )
+        .expect_err("auth failure");
+        match auth.error {
+            AiProviderError::AgentCli(message) => {
+                assert_eq!(
+                    message,
+                    "fx authentication failed. Run `fx login` to refresh the sign-in."
+                );
+            }
+            other => panic!("expected auth guidance, got {other:?}"),
+        }
+
+        assert_eq!(
+            parse_fx_json(
+                br#"{"output":"","final_output":"","exit_code":1,"error":"ModelNotFound"}"#
+            )
+            .expect_err("model failure")
+            .error,
+            AiProviderError::InvalidModel
+        );
+        assert_eq!(
+            parse_fx_json(
+                br#"{"output":"","final_output":"","exit_code":1,"error":"RateLimited"}"#
+            )
+            .expect_err("rate failure")
+            .error,
+            AiProviderError::RateLimited
+        );
+
+        let unknown = parse_fx_json(
+            br#"{"output":"","final_output":"","exit_code":1,"error":"failed reading /Users/private/TRANSCRIPT_CANARY_082"}"#,
+        )
+        .expect_err("unknown failure");
+        match unknown.error {
+            AiProviderError::AgentCli(message) => {
+                assert_eq!(message, "fx could not complete Polish.");
+                assert!(!message.contains("TRANSCRIPT_CANARY_082"));
+            }
+            other => panic!("expected generic fx error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fx_process_errors_never_quote_stderr_or_partial_output() {
+        let stdout = br#"{"output":"TRANSCRIPT_CANARY_082","final_output":"","exit_code":1}"#;
+        let stderr = b"read /Users/private/secret.txt while handling TRANSCRIPT_CANARY_082";
+        let detail = extract_process_error(OutputParser::FxJson, stdout, stderr);
+        assert!(!detail.contains("TRANSCRIPT_CANARY_082"));
+        assert!(!detail.contains("/Users"));
+        assert!(!detail.contains("secret.txt"));
+        assert_eq!(
+            extract_process_error(OutputParser::FxJson, b"", b"authentication required"),
+            "fx authentication failed. Run `fx login` to refresh the sign-in."
+        );
     }
 
     #[test]

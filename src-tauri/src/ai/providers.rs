@@ -13,6 +13,9 @@ pub const PROVIDER_PI: &str = "pi";
 pub const PROVIDER_OMP: &str = "omp";
 pub const PROVIDER_CODEX: &str = "codex";
 pub const PROVIDER_OPENCODE: &str = "opencode";
+/// Vercel fx — native coding CLI authenticated through the user's own fx
+/// account; no API key. Polished via cold-spawn, stdin input, JSON output.
+pub const PROVIDER_FX: &str = "fx";
 
 pub const AGENT_CLI_PROVIDER_IDS: &[&str] = &[
     PROVIDER_CLAUDE_CODE,
@@ -20,6 +23,7 @@ pub const AGENT_CLI_PROVIDER_IDS: &[&str] = &[
     PROVIDER_OMP,
     PROVIDER_CODEX,
     PROVIDER_OPENCODE,
+    PROVIDER_FX,
 ];
 
 pub fn launch_providers() -> Vec<AiProvider> {
