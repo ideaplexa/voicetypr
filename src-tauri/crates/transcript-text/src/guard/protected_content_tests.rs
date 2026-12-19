@@ -124,6 +124,45 @@ fn polish_guard_preserves_identifiers_and_acronyms() {
 }
 
 #[test]
+fn polish_guard_handles_indic_combining_marks_and_native_digits() {
+    // Combining marks (\p{M}) must stay attached to their consonants, not split into spelled letters.
+    assert!(check("আমি বাংলায় লিখি", "আমি বাংলায় লিখি।").is_ok());
+    assert!(check("मैं कल आऊंगा", "मैं कल आऊंगा।").is_ok());
+    assert!(check("মোট ১০০০ টাকা", "মোট ১,০০০ টাকা।").is_ok());
+}
+
+#[test]
+fn polish_guard_allows_indefinite_articles_and_separate_and_numbers() {
+    // French "un", Portuguese "um", Dutch "u" should not trigger false protected-token rejections.
+    assert!(check("un un chat dort", "Un chat dort.").is_ok());
+    assert!(check("um um dia bom", "Um dia bom.").is_ok());
+    assert!(check("u u heeft het van de lijst", "U heeft het van de lijst.").is_ok());
+
+    // Separate English numbers joined by "and" can be formatted independently,
+    // while genuine compound numbers ("one hundred and twenty") still collapse.
+    assert!(check("Send one and two boxes.", "Send 1 and 2 boxes.").is_ok());
+    assert!(check(
+        "Call room one hundred and two hundred.",
+        "Call room 100 and 200."
+    )
+    .is_ok());
+    assert!(check(
+        "We need one hundred and twenty boxes.",
+        "We need 120 boxes."
+    )
+    .is_ok());
+}
+
+#[test]
+fn polish_guard_protects_ipv6_and_trailing_separator_and_rejects_twenty_zero() {
+    assert!(check("Use 2001:db8::1 now.", "Use 2001:db8:1 now.").is_err());
+    assert!(check("Use 2001:db8::a now.", "Use 2001:db8:: now.").is_err());
+    assert!(check("Use 2001:db8::a now.", "Use 2001:db8::a now.").is_ok());
+    assert!(check("Open a i dot com now.", "Open a dot com now.").is_err());
+    assert!(check("Code twenty zero.", "Code 20.").is_err());
+}
+
+#[test]
 fn polish_guard_protects_the_frozen_real_speech_replay() {
     let Some(path) = std::env::var_os("VOICETYPR_PROTECTED_CONTENT_REPLAY") else {
         return;

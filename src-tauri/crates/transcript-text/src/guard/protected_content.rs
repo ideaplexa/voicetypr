@@ -14,18 +14,47 @@ enum Protected {
 type NumberLexicon = (&'static str, BTreeSet<String>, Vec<String>);
 
 fn digit_word(word: &str, language: &str) -> Option<usize> {
-    let words = match language {
-        "de" => "null eins zwei drei vier fünf sechs sieben acht neun",
-        "es" => "cero uno dos tres cuatro cinco seis siete ocho nueve",
-        "fr" => "zéro un deux trois quatre cinq six sept huit neuf",
-        "it" => "zero uno due tre quattro cinque sei sette otto nove",
-        "nl" => "nul één twee drie vier vijf zes zeven acht negen",
-        "pl" => "zero jeden dwa trzy cztery pięć sześć siedem osiem dziewięć",
-        "pt" => "zero um dois três quatro cinco seis sete oito nove",
-        "" | "en" => "zero one two three four five six seven eight nine",
+    // Indefinite articles ("un" in fr, "um" in pt) and "uno" (es/it, matching
+    // guard.rs NUMBER_WORDS) are omitted so ordinary prose isn't treated as digits.
+    let words: [&str; 10] = match language {
+        "de" => [
+            "null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
+        ],
+        "es" => [
+            "cero", "", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve",
+        ],
+        "fr" => [
+            "zéro", "", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf",
+        ],
+        "it" => [
+            "zero", "", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove",
+        ],
+        "nl" => [
+            "nul", "één", "twee", "drie", "vier", "vijf", "zes", "zeven", "acht", "negen",
+        ],
+        "pl" => [
+            "zero",
+            "jeden",
+            "dwa",
+            "trzy",
+            "cztery",
+            "pięć",
+            "sześć",
+            "siedem",
+            "osiem",
+            "dziewięć",
+        ],
+        "pt" => [
+            "zero", "", "dois", "três", "quatro", "cinco", "seis", "sete", "oito", "nove",
+        ],
+        "" | "en" => [
+            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        ],
         _ => return None,
     };
-    words.split(' ').position(|number| word == number)
+    words
+        .iter()
+        .position(|&number| !number.is_empty() && word == number)
 }
 
 fn spoken_number(word: &str, language: &str) -> Option<usize> {
@@ -95,7 +124,7 @@ fn spelled_number(words: &[&str], language: &str) -> Option<String> {
             }
             _ => {
                 let value = spoken_number(word, language)?;
-                if last.is_some_and(|prior| prior < 20 || value > 9) {
+                if last.is_some_and(|prior| prior < 20 || value == 0 || value > 9) {
                     return None;
                 }
                 part += value;
@@ -136,6 +165,7 @@ fn one_letter_word(c: char, language: &str) -> bool {
         "fr" => "ayà",
         "es" => "aéoyue",
         "it" => "aeiouè",
+        "nl" => "u",
         "pt" => "aeoàé",
         "pl" => "aiouwz",
         _ => "aio",
@@ -144,7 +174,7 @@ fn one_letter_word(c: char, language: &str) -> bool {
 }
 
 fn written_identifier(word: &str) -> bool {
-    word.contains(['@', '_', '/', '\\', '.'])
+    word.contains(['@', '_', '/', '\\', '.', ':'])
         || word.starts_with('-') && word.chars().any(char::is_alphabetic)
         || (word.chars().any(char::is_alphabetic) && word.chars().any(char::is_numeric))
         || (word.chars().skip(1).any(char::is_uppercase) && word.chars().any(char::is_lowercase))
@@ -157,12 +187,15 @@ fn tokens(text: &str, language: &str) -> Vec<Protected> {
         [[:alpha:]][[:alnum:]+.-]*://[^\s<>\x22]+ |
         [\p{L}\p{Nd}_.+%!-]+@[\p{L}\p{Nd}.-]+ |
         (?:[\p{L}]:[\\/]|\.{1,2}[\\/]|[~/\\])[\p{L}\p{Nd}_.+%~:/\\-]+ |
+        (?:[0-9A-Fa-f]{1,4}:)+:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)? |
+        ::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})* |
+        (?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4} |
         (?:^|\s)-{1,2}[\p{L}][\p{L}\p{Nd}_-]* |
         [\p{Lu}]{2,}(?:-[\p{L}\p{Nd}]+)+ |
         [\p{L}]+-(?:\p{Nd}+[\p{L}\p{Nd}]*)(?:-[\p{L}\p{Nd}]+)* |
-        [+-]?[0-9]{1,3}(?:[,\u{a0}\u{202f}][0-9]{3})+\b |
+        [+-]?\p{Nd}{1,3}(?:[,\u{a0}\u{202f}]\p{Nd}{3})+\b |
         [+-]?\p{Nd}+(?:(?:-[\p{Nd}]+)+|(?:[.,:]\p{Nd}+)+)?\b |
-        [\p{L}\p{Nd}]+(?:['’][\p{L}]+|[._/\\][\p{L}\p{Nd}]+)* |
+        [\p{L}\p{M}\p{Nd}]+(?:['’][\p{L}\p{M}]+|[._/\\][\p{L}\p{M}\p{Nd}]+)* |
         -- | [_@/+*\\]",
         )
         .expect("valid protected-token pattern")
@@ -249,16 +282,34 @@ fn tokens(text: &str, language: &str) -> Vec<Protected> {
                 && digit_word(&lower[i + 1], language).is_some()
         {
             let mut end = i + 1;
-            while end < words.len()
-                && near(end - 1, end)
-                && (spoken_number(&lower[end], language).is_some()
-                    || matches!(language, "en" | "")
+            while end < words.len() && near(end - 1, end) {
+                let next = lower[end].as_str();
+                let continues_number = spoken_number(next, language).is_some()
+                    || (matches!(language, "en" | "")
                         && matches!(
-                            lower[end].as_str(),
-                            "hundred" | "thousand" | "million" | "billion" | "and" | "point"
+                            next,
+                            "hundred" | "thousand" | "million" | "billion" | "point"
                         ))
-            {
-                end += 1;
+                    || (matches!(language, "en" | "")
+                        && next == "and"
+                        && matches!(
+                            lower[end - 1].as_str(),
+                            "hundred" | "thousand" | "million" | "billion"
+                        )
+                        && end + 1 < words.len()
+                        && near(end, end + 1)
+                        && spoken_number(&lower[end + 1], language).is_some()
+                        && !(end + 2 < words.len()
+                            && near(end + 1, end + 2)
+                            && matches!(
+                                lower[end + 2].as_str(),
+                                "hundred" | "thousand" | "million" | "billion"
+                            )));
+                if continues_number {
+                    end += 1;
+                } else {
+                    break;
+                }
             }
             while end > i + 1 && matches!(lower[end - 1].as_str(), "and" | "point") {
                 end -= 1;
@@ -284,7 +335,7 @@ fn tokens(text: &str, language: &str) -> Vec<Protected> {
                             lower[i - 1].as_str(),
                             "option" | "letter" | "vitamin" | "grade" | "type"
                         )))
-                || (end < words.len() && near(i, end) && technical_separator(end))
+                || (end < words.len() && near(end - 1, end) && technical_separator(end))
             {
                 out.push(Protected::Letters(words[i..end].concat().to_uppercase()));
             }
@@ -307,7 +358,7 @@ fn tokens(text: &str, language: &str) -> Vec<Protected> {
 
 fn normalize_digits(word: &str, language: &str) -> String {
     static GROUPED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^[+-]?[0-9]{1,3}(?:[,\u{a0}\u{202f}][0-9]{3})+$")
+        Regex::new(r"^[+-]?\p{Nd}{1,3}(?:[,\u{a0}\u{202f}]\p{Nd}{3})+$")
             .expect("valid grouping pattern")
     });
     if GROUPED.is_match(word) && (!word.contains(',') || matches!(language, "en" | "")) {
@@ -320,7 +371,7 @@ fn normalize_digits(word: &str, language: &str) -> String {
 }
 
 fn known_number(word: &str, language: &str) -> bool {
-    if language.is_empty() || word.len() < 3 {
+    if language.is_empty() || word.len() < 3 || word.chars().count() > 48 {
         return false;
     }
     static LEXICON: LazyLock<Vec<NumberLexicon>> = LazyLock::new(|| {
