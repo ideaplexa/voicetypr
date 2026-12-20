@@ -100,7 +100,7 @@ describe('O1 review integration contracts', () => {
     expect(audio).not.toContain('island_notice::notice(');
     expect(rust('outcome/wire')).toContain('Some(generation)');
     expect(audio.match(/writing::process_(?:upload_)?transcription_at\(/g)).toHaveLength(2);
-    const polish = section(rust('commands/ai'), 'pub async fn polish_text_typed(', '#[derive(Debug, Serialize');
+    const polish = section(rust('commands/ai'), 'pub async fn polish_text_typed(', '#[cfg(test)]');
     expect(polish).not.toContain('current_recording_generation');
     expect(polish).toContain('generation: u64');
     expect(rust('writing/pipeline')).toContain('request.generation,');
