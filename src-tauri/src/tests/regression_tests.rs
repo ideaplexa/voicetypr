@@ -116,13 +116,51 @@ mod tests {
     /// panics. Keep that call out of settings.rs.
     #[test]
     fn settings_reads_window_manager_via_app_state_not_tauri_state() {
-        let src = include_str!("../commands/settings.rs");
+        let sources = [
+            ("settings.rs", include_str!("../commands/settings.rs")),
+            (
+                "settings_save.rs",
+                include_str!("../commands/settings_save.rs"),
+            ),
+            (
+                "settings_system.rs",
+                include_str!("../commands/settings_system.rs"),
+            ),
+            (
+                "settings_schema.rs",
+                include_str!("../commands/settings_schema.rs"),
+            ),
+            (
+                "settings_patch.rs",
+                include_str!("../commands/settings_patch.rs"),
+            ),
+            (
+                "settings_store.rs",
+                include_str!("../commands/settings_store.rs"),
+            ),
+            (
+                "settings_quick.rs",
+                include_str!("../commands/settings_quick.rs"),
+            ),
+            (
+                "recording_settings.rs",
+                include_str!("../commands/recording_settings.rs"),
+            ),
+        ];
         assert!(
-            !src.contains("state::<crate::WindowManager>")
-                && !src.contains("state::<WindowManager>"),
-            "settings.rs must read WindowManager via AppState::get_window_manager(), \
-             never app.state::<WindowManager>() (panics: 'state() called before manage()')"
+            sources
+                .iter()
+                .any(|(_, src)| src.contains("get_window_manager()")),
+            "expected settings submodules to read WindowManager via AppState::get_window_manager()"
         );
+        for (name, src) in sources {
+            assert!(
+                !src.contains("state::<crate::WindowManager>")
+                    && !src.contains("state::<WindowManager>"),
+                "{name} must read WindowManager via AppState::get_window_manager(), \
+                 never app.state::<WindowManager>() (panics: 'state() called before manage()')"
+            );
+        }
     }
 
     /// NSIS installs each resource target relative to $INSTDIR, not resources/.

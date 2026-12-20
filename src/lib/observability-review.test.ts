@@ -33,11 +33,11 @@ describe('O1 review integration contracts', () => {
   });
   it('serializes generic migration and persistence with the dedicated consent lock', () => {
     const source = rust('commands/settings');
-    const transaction = section(source, 'pub(crate) async fn persist_generic_settings', '#[derive(Serialize');
+    const transaction = section(source, 'pub(crate) async fn persist_generic_settings', 'pub(crate) fn stage_generic_migrations');
     expect(transaction).toContain('CONSENT_MUTATION_LOCK');
     expect(transaction.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(transaction.indexOf('migrated_consent'));
     expect(transaction).toContain('store.save()');
-    const save = section(source, 'pub async fn save_settings(', 'pub async fn set_global_shortcut(');
+    const save = rust('commands/settings_save');
     expect(save).toContain('CONSENT_MUTATION_LOCK');
     expect(save.indexOf('CONSENT_MUTATION_LOCK')).toBeLessThan(save.indexOf('generic_migration_changes(store)'));
     expect(save.indexOf('generic_migration_changes(store)')).toBeLessThan(save.indexOf('drop(consent_guard)'));

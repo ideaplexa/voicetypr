@@ -53,8 +53,8 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `media/`, `menu/`, `window_manager.rs`, `utils/` | media pause, tray, window/pill placement, logging |
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
-them). Remaining monoliths: `audio/recorder.rs` (~2.8k), `lib.rs` (~2.1k),
-and `commands/settings.rs` (~1.9k). Already split but still large where the
+them). Remaining monoliths: `audio/recorder.rs` (~2.8k) and `lib.rs`
+(~2.1k). Already split but still large where the
 linear pipeline or shell remains concentrated: `commands/audio.rs` (~1.1k
 shell; `audio_stop_exec.rs` ~1.7k, `audio_history.rs` ~1.1k,
 `audio_upload.rs` ~1.0k) and `recognition/router_v2.rs` (~1.3k beside
@@ -64,7 +64,11 @@ beside `remote_servers.rs` 602, `remote_settings_io.rs` 423,
 `remote_firewall.rs` 161, `remote_store.rs` 136, `remote_removal.rs` 124, and
 `remote_pairing.rs` 56), `commands/ai.rs` (484-line shell beside
 `ai_settings.rs` 589, `ai_keys.rs` 569, `ai_tests.rs` 528, `ai_catalog.rs`
-159, and `ai_defaults_tests.rs` 23), `remote/http/` (largest
+159, and `ai_defaults_tests.rs` 23), `commands/settings.rs` (465-line shell
+beside `settings_patch.rs` 1037, `settings_save.rs` 492,
+`settings_store.rs` 459, `settings_schema.rs` 454, `settings_system.rs` 405,
+`settings_save_tests.rs` 386, `settings_quick.rs` 268, `settings_tests.rs`
+169, and `recording_settings.rs` 148), `remote/http/` (largest
 `tests/transcribe_tests.rs` ~0.6k; production `transcribe.rs` ~0.4k),
 `cloud_stt/soniox/` (largest `transcribe.rs` ~0.7k), `ai/agent_cli.rs`
 (~0.2k shell) plus `ai/agent_cli/` (largest `output.rs` ~0.8k), and
@@ -141,7 +145,7 @@ recording generation, invalidated by dropped frames) is authoritative.
 
 ## Settings
 
-`Settings` lives in `src-tauri/src/commands/settings.rs`, stored in the
+`Settings` lives in `src-tauri/src/commands/settings_schema.rs`, stored in the
 `settings` tauri-plugin-store file. To add a field:
 
 1. Add it to `Settings` with `#[serde(default = ..)]` (or `Option<T>`), plus the

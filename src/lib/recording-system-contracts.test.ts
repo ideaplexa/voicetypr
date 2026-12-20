@@ -71,7 +71,7 @@ describe("recording system ownership contracts", () => {
 
   it("switches microphones through cancellation, not a bare recorder stop", () => {
     const source = section(
-      read("commands/settings.rs"),
+      read("commands/settings_system.rs"),
       "pub async fn set_audio_device",
       "pub async fn get_autostart_status",
     );
@@ -126,7 +126,7 @@ describe("recording system ownership contracts", () => {
       .toContain("invalidate_recording_config_cache(&app).await");
     expect(section(remote, "pub async fn set_active_remote_server", "pub async fn get_active_remote_server"))
       .toContain("selection::select(");
-    const tray = section(read("commands/settings.rs"), "pub async fn set_model_from_tray", "pub async fn set_audio_device");
+    const tray = section(read("commands/settings_system.rs"), "pub async fn set_model_from_tray", "pub async fn set_audio_device");
     expect(tray).toContain("Selection::TrayPeer(id)");
     expect(tray).toContain("Selection::TrayModel(&model_name)");
     expect(tray).toContain("select(");
