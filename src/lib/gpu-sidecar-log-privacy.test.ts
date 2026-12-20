@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 // Every value this file puts in a log line or an error string (its callers log
@@ -27,7 +28,8 @@ const AUDITED = new Set([
 /** The values interpolated by each log!/format! call outside the test module. */
 function interpolated(file: string): string[] {
   const text = file.replace(/\r\n/g, '\n');
-  const source = text.slice(0, text.indexOf('#[cfg(test)]\nmod tests'));
+  const testStart = text.indexOf('#[cfg(test)]\nmod tests');
+  const source = testStart === -1 ? text : text.slice(0, testStart);
   const values: string[] = [];
   for (const match of source.matchAll(/(?:log::(?:info|warn|error|debug|trace)!|format!)\(/g)) {
     const parts: string[] = [];
@@ -53,10 +55,34 @@ function interpolated(file: string): string[] {
   return values;
 }
 
+function isTestRustFile(path: string): boolean {
+  const normalized = path.replace(/\\/g, '/');
+  const name = normalized.split('/').pop() ?? '';
+  return normalized.includes('/tests/') || name === 'tests.rs' || name === 'test.rs' || name.endsWith('_tests.rs') || name.endsWith('_test.rs');
+}
+
+function productionRustFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...productionRustFiles(path));
+    } else if (entry.name.endsWith('.rs') && !isTestRustFile(path)) {
+      files.push(path);
+    }
+  }
+  return files.sort();
+}
+
 describe('Whisper Vulkan sidecar log privacy', () => {
   it('logs and returns only audited values, never a file path', () => {
-    const file = readFileSync('src-tauri/src/whisper/gpu_sidecar.rs', 'utf8');
-    const values = interpolated(file);
+    const files = [
+      'src-tauri/src/whisper/gpu_sidecar.rs',
+      ...productionRustFiles('src-tauri/src/whisper/gpu_sidecar'),
+    ];
+    expect(files.length).toBeGreaterThan(1);
+    const values = files.flatMap(file => interpolated(readFileSync(file, 'utf8')));
     expect(values.length).toBeGreaterThan(10);
     expect(values.filter(value => !AUDITED.has(value))).toEqual([]);
   });
@@ -69,5 +95,10 @@ describe('Whisper Vulkan sidecar log privacy', () => {
   it('rejects the raw sidecar line, which carries stderr or reply text', () => {
     const leak = 'fn f(line: &str) { log::warn!("sidecar said {line}"); format!("{}", line); }\n#[cfg(test)]\nmod tests {}';
     expect(interpolated(leak).filter(value => !AUDITED.has(value))).toEqual(['line', 'line']);
+  });
+
+  it('scans the whole file when it has no test module', () => {
+    const leak = 'fn f(line: &str) { format!("{}", line); }';
+    expect(interpolated(leak).filter(value => !AUDITED.has(value))).toEqual(['line']);
   });
 });
