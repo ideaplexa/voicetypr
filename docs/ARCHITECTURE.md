@@ -63,7 +63,11 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `commands/dictation_telemetry.rs` (141-line facade beside
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `commands/shortcuts.rs` (112-line facade beside
+`shortcuts/primary.rs` 324, `primary_replacement_tests.rs` 299,
+`validation.rs` 248, `storage.rs` 228, `model.rs` 193, `action_effects.rs` 150,
+`definitions.rs` 91, `lifecycle.rs` 55, `settings_commands.rs` 54, and
+`dictate_and_send_tests.rs` 33), `commands/dictation_telemetry.rs` (141-line facade beside
 `dictation_telemetry/failure_telemetry_tests.rs` 531, `guard.rs` 381,
 `classification.rs` 259, `dictation_transport_tests.rs` 235, `events.rs` 90,
 and `take_result.rs` 83), `transcription/executor.rs` (52-line facade beside

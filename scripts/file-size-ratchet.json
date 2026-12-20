@@ -39,7 +39,6 @@
   "src-tauri/src/commands/model.rs": 1380,
   "src-tauri/src/commands/remote_servers.rs": 602,
   "src-tauri/src/commands/settings_patch.rs": 1037,
-  "src-tauri/src/commands/shortcuts.rs": 1678,
   "src-tauri/src/commands/text.rs": 667,
   "src-tauri/src/commands/text_clipboard.rs": 671,
   "src-tauri/src/commands/text_clipboard_legacy.rs": 646,
