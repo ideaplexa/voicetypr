@@ -122,7 +122,7 @@ describe('O1 review integration contracts', () => {
     expect(peeks).toContain('Some(epoch)');
   });
   it('writes sanitized panic location and time without PanicHookInfo debug data', () => {
-    const source = rust('lib');
+    const source = rust('app_setup');
     const hook = section(source, '// Try to save panic info', '// Forward to the prior');
     expect(hook).not.toContain('Full info');
     expect(hook).not.toMatch(/format![\s\S]*panic_info/);

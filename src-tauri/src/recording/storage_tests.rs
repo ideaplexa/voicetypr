@@ -512,7 +512,8 @@ fn startup_sweep_applies_configured_retention_including_history_references() {
     assert!(!expired.exists());
     assert!(recent.exists());
     assert!(unrelated.exists());
-    assert!(include_str!("../lib.rs").contains("storage::start_maintenance(app.handle().clone())"));
+    assert!(include_str!("../app_setup.rs")
+        .contains("storage::start_maintenance(app.handle().clone())"));
 }
 
 #[test]

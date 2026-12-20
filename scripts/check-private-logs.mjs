@@ -76,7 +76,7 @@ for (const match of swift.matchAll(/\blog\s*\([^\n]*/g)) {
 // Every sink, the in-memory ring that bug reports attach included, takes its
 // text from the one Builder formatter, so that formatter must scrub. The
 // plugin's timezone_strategy() and clear_format() silently replace it.
-const libPath = 'src-tauri/src/lib.rs';
+const libPath = 'src-tauri/src/app_logging.rs';
 const lib = readFileSync(libPath, 'utf8');
 const setup = lib.search(/fn\s+setup_logging\s*\(/);
 const setupEnd = setup < 0 ? -1 : closing(lib, lib.indexOf('{', setup), '{', '}');

@@ -41,14 +41,14 @@ describe("MicLevelMeter native visibility", () => {
 
   it("wires successful native hide/show to backend emission gating", () => {
     const read = (file: string) => readFileSync(`src-tauri/src/${file}`, "utf8");
-    const lib = read("lib.rs");
-    const hide = lib.slice(
-      lib.indexOf("fn hide_main_window"),
-      lib.indexOf("// Read the Windows taskbar"),
+    const startup = read("app_startup.rs");
+    const hide = startup.slice(
+      startup.indexOf("pub(crate) fn hide_main_window"),
+      startup.indexOf("/// Perform essential startup checks"),
     );
-    const show = lib.slice(
-      lib.indexOf("fn show_main_window"),
-      lib.indexOf("fn cloud_selection_is_kept"),
+    const show = startup.slice(
+      startup.indexOf("pub(crate) fn show_main_window"),
+      startup.indexOf("fn cloud_selection_is_kept"),
     );
     expect(hide).toContain("main_window_visibility_changed(&window, false)");
     expect(show).toContain("main_window_visibility_changed(&window, true)");

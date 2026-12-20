@@ -33,7 +33,12 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 
 | Module | Responsibility |
 |---|---|
-| `lib.rs` | bootstrap, tray/windows, command registry (`invoke_handler`), `RunEvent::Exit` teardown |
+| `lib.rs` | crate root, builder wiring, command registry (`invoke_handler`), `RunEvent::Exit` teardown |
+| `app_setup.rs` | `.setup(...)` bootstrap: state, managers, watchers, startup tasks, window/page event handlers |
+| `app_startup.rs` | main-window visibility, startup checks/model validation, startup pill tasks |
+| `app_tray.rs` | tray construction, recovery, status commands, Windows taskbar icon adaptation |
+| `app_menu.rs` | macOS application menu and menu-event handling |
+| `app_logging.rs` | logging filter, scrubbing formatter, file/stdout/ring targets |
 | `main.rs`, `cli.rs` | the CLI runs before the GUI boots when argv is a CLI subcommand |
 | `state/`, `state_machine.rs` | `AppState`, `RecordingState` and allowed transitions |
 | `recording/`, `trigger/` | hotkeys (toggle, push-to-talk, hold) via the `keytrigger` crate |
@@ -53,16 +58,18 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `media/`, `menu/`, `window_manager.rs`, `utils/` | media pause, tray, window/pill placement, logging |
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
-them). Remaining monoliths: `audio/recorder.rs` (~2.8k) and `lib.rs`
-(~2.1k). Already split but still large where the
-linear pipeline or shell remains concentrated: `commands/audio.rs` (~1.1k
-shell; `audio_stop_exec.rs` ~1.7k, `audio_history.rs` ~1.1k,
-`audio_upload.rs` ~1.0k) and `recognition/router_v2.rs` (~1.3k beside
-`router.rs` ~1.2k). Completed splits: `commands/remote.rs` (490-line shell
-beside `remote_servers.rs` 602, `remote_settings_io.rs` 423,
-`remote_selection.rs` 390, `remote_client_ops.rs` 273, `remote_tests.rs` 239,
-`remote_firewall.rs` 161, `remote_store.rs` 136, `remote_removal.rs` 124, and
-`remote_pairing.rs` 56), `commands/ai.rs` (484-line shell beside
+them). Remaining monolith: `audio/recorder.rs` (~2.8k). Already split but
+still large where the linear pipeline or shell remains concentrated:
+`commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
+`audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed
+splits: `commands/remote.rs` (490-line shell beside `remote_servers.rs` 602,
+`remote_settings_io.rs` 423, `remote_selection.rs` 390,
+`remote_client_ops.rs` 273, `remote_tests.rs` 239, `remote_firewall.rs` 161,
+`remote_store.rs` 136, `remote_removal.rs` 124, and `remote_pairing.rs` 56),
+`lib.rs` (620-line bootstrap shell beside `app_setup.rs` 665,
+`app_startup.rs` 520, `app_tray.rs` 236, `app_menu.rs` 127, and
+`app_logging.rs` 83), `commands/ai.rs` (484-line shell beside
 `ai_settings.rs` 589, `ai_keys.rs` 569, `ai_tests.rs` 528, `ai_catalog.rs`
 159, and `ai_defaults_tests.rs` 23), `commands/settings.rs` (465-line shell
 beside `settings_patch.rs` 1037, `settings_save.rs` 492,

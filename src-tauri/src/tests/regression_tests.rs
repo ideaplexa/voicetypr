@@ -217,7 +217,7 @@ mod tests {
     /// Check the guard's wiring without constructing a native window in tests.
     #[test]
     fn main_window_native_access_follows_main_thread_dispatch_and_guard() {
-        let src = include_str!("../lib.rs").replace("\r\n", "\n");
+        let src = include_str!("../app_startup.rs").replace("\r\n", "\n");
         let show = src.split("fn show_main_window(").nth(1).unwrap();
         let show = show.split("\n}\n").next().unwrap();
         assert!(
@@ -241,17 +241,15 @@ mod tests {
     /// hidden during onboarding, and remote-only sessions must show until startup checks finish.
     #[test]
     fn startup_shows_main_window_without_a_saved_model_or_with_an_active_remote() {
-        let src = include_str!("../lib.rs").replace("\r\n", "\n");
+        let src = include_str!("../app_setup.rs").replace("\r\n", "\n");
         let startup = src.split("let should_hide_main =").nth(1).unwrap();
         let startup = startup.split("// Log setup completion").next().unwrap();
         assert!(startup.contains(".get(\"current_model\")"));
         assert!(startup.contains(".map(|s| !s.is_empty())"));
         assert!(startup.contains(".get(\"onboarding_completed\")"));
-        assert!(
-            startup.contains(".and_then(|v| v.as_bool())\n                    .unwrap_or(false)")
-        );
+        assert!(startup.contains(".and_then(|v| v.as_bool())\n            .unwrap_or(false)"));
         assert!(startup.contains(
-            "should_start_hidden(has_local_or_cloud_model, onboarding_completed, active_id.is_some())"
+            "should_start_hidden(\n            has_local_or_cloud_model,\n            onboarding_completed,\n            active_id.is_some(),\n        )"
         ));
         let show_branch = startup.rsplit_once("} else {").unwrap().1;
         assert!(
@@ -265,7 +263,7 @@ mod tests {
     /// Keep the later remote-only hide conditional on readiness and onboarding.
     #[test]
     fn startup_hides_ready_remote_only_after_onboarding() {
-        let src = include_str!("../lib.rs").replace("\r\n", "\n");
+        let src = include_str!("../app_startup.rs").replace("\r\n", "\n");
         let checks = src
             .split("async fn perform_startup_checks(")
             .nth(1)

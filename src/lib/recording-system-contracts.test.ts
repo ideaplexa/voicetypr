@@ -41,8 +41,11 @@ describe("recording system ownership contracts", () => {
     );
     expect(read("parakeet/manager.rs")).toContain("self.onnx.shutdown().await");
     expect(lib).toContain(".run_return(");
-    expect(section(lib, "tauri::WindowEvent::CloseRequested", ".build(app_context)")).not.toContain("close_dictation_for_exit");
-    expect(section(lib, "tauri::WindowEvent::CloseRequested", ".build(app_context)")).not.toContain("drain_clipboard_for_exit");
+    const windowEvents = read("app_setup.rs");
+    expect(windowEvents).toContain("tauri::WindowEvent::CloseRequested");
+    expect(windowEvents).toContain("// Refresh the tray icon");
+    expect(windowEvents).not.toContain("close_dictation_for_exit");
+    expect(windowEvents).not.toContain("drain_clipboard_for_exit");
     expect(lib.indexOf("audio::vad_shadow::finish_event_loop(exit_code)")).toBeGreaterThan(
       lib.indexOf("tauri::RunEvent::Exit =>"),
     );
