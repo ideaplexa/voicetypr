@@ -39,7 +39,7 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `app_tray.rs` | tray construction, recovery, status commands, Windows taskbar icon adaptation |
 | `app_menu.rs` | macOS application menu and menu-event handling |
 | `app_logging.rs` | logging filter, scrubbing formatter, file/stdout/ring targets |
-| `main.rs`, `cli.rs` | the CLI runs before the GUI boots when argv is a CLI subcommand |
+| `main.rs`, `cli/` | the CLI runs before the GUI boots when argv is a CLI subcommand (`cli/mod.rs` facade + `entry.rs`, `record.rs`, `transcribe.rs`, `status.rs`, `writing.rs`) |
 | `state/`, `state_machine.rs` | `AppState`, `RecordingState` and allowed transitions |
 | `recording/`, `trigger/` | hotkeys (toggle, push-to-talk, hold) via the `keytrigger` crate |
 | `audio/` | CPAL capture (`recorder.rs`), stream tap, speech evidence, pure-Rust decode/resample/normalize (no ffmpeg) |
@@ -63,8 +63,12 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed
-splits: `audio/recorder.rs` (688-line shell beside `recorder_tests.rs` 732,
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `cli/` (`cli/mod.rs` 572-line facade beside `tests.rs` 573,
+`transcribe_tests.rs` 529, `record.rs` 466, `entry.rs` 376, `transcribe.rs` 345,
+`status.rs` 256, and `writing.rs` 97), `recording/kept.rs` (353-line facade beside
+`kept_handoff.rs` 585, `kept_store.rs` 480, `kept_tests_store.rs` 467,
+`kept_tests_capture.rs` 443, `kept_retry.rs` 415, and `kept_salvage.rs` 153),
+`audio/recorder.rs` (688-line shell beside `recorder_tests.rs` 732,
 `recorder_stop_tests.rs` 599, `recorder_control.rs` 568,
 `recorder_writer.rs` 406, `recorder_metrics.rs` 259, and
 `recorder_stream.rs` 141), `commands/remote.rs` (490-line shell beside
