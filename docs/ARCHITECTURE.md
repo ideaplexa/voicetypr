@@ -63,7 +63,14 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `writing/format.rs` (456-line facade beside `format_rules.rs`
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `writing/pipeline.rs` (38-line facade beside `pipeline/config.rs`
+479, `orchestration.rs` 465, `tests_language.rs` 413, `tests_core.rs` 355,
+`tests_effective_config.rs` 329, `polish.rs` 306, `tests_take.rs` 214,
+`tests_shared.rs` 113, and `telemetry.rs` 73), `parakeet/sidecar.rs` (63-line
+facade beside `sidecar_tests.rs` 666, `sidecar_client.rs` 476,
+`sidecar_stream.rs` 394, `sidecar_process.rs` 306, `sidecar_protocol.rs` 255,
+`sidecar_stream_types.rs` 187, and `sidecar_swift_log_tests.rs` 14),
+`writing/format.rs` (456-line facade beside `format_rules.rs`
 572, `format_tests_casing.rs` 393, `format_tests_stutters.rs` 389,
 `format_tests_pipeline.rs` 355, `format_tests_paragraphs.rs` 327, and
 `format_tests_fillers.rs` 279), `commands/text.rs` (667-line facade beside
