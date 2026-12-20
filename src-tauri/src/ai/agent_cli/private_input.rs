@@ -170,7 +170,7 @@ fn failure() -> MappedAiProviderError {
 /// Spawn the binary, deliver `input_text` per `input_mode`, wait for exit, and
 /// parse the polish result from stdout. A non-zero exit is always an error,
 /// even when stdout looks like a successful JSON response.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) async fn cold_spawn_and_collect(
     spec: &AgentCliSpec,
     binary_path: &Path,
@@ -183,8 +183,9 @@ pub(super) async fn cold_spawn_and_collect(
         .await
 }
 
-/// [`cold_spawn_and_collect`] with the saved model selection for providers
-/// whose selector travels in a process-local environment variable.
+/// Spawn the binary like `cold_spawn_and_collect`, with the saved model
+/// selection for providers whose selector travels in a process-local
+/// environment variable.
 pub(super) async fn cold_spawn_and_collect_with_model(
     spec: &AgentCliSpec,
     binary_path: &Path,
