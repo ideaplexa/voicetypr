@@ -63,7 +63,10 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_history.rs` ~1.1k,
 `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `commands/audio_stop_exec.rs` (15-line facade beside
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `writing/vocabulary.rs` (36-line facade beside
+`vocabulary/context_tests.rs` 299, `soniox_tests.rs` 224, `parakeet_tests.rs` 209,
+`prompts.rs` 194, `pack_priority_tests.rs` 162, `terms.rs` 123, `deepgram_tests.rs` 116,
+`deepgram.rs` 104, `parakeet.rs` 87, `soniox.rs` 86, and `test_support.rs` 47), `commands/audio_stop_exec.rs` (15-line facade beside
 `audio_stop_exec/transcription_task.rs` 545, `delivery.rs` 535, `execution.rs` 532,
 `preparation.rs` 362, and `transcription_failure.rs` 233), `trigger/policy.rs` (58-line facade beside
 `policy/store.rs` 403, `write_tests.rs` 281, `migration_tests.rs` 233,

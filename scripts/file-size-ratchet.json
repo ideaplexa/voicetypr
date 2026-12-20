@@ -96,7 +96,6 @@
   "src-tauri/src/writing/library_rules.rs": 1083,
   "src-tauri/src/writing/settings.rs": 1025,
   "src-tauri/src/writing/spoken_punctuation.rs": 1452,
-  "src-tauri/src/writing/vocabulary.rs": 1595,
   "src/components/AppContainer.test.tsx": 763,
   "src/components/RemoteServerCard.test.tsx": 884,
   "src/components/RemoteServerCard.tsx": 622,
