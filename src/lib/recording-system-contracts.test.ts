@@ -80,7 +80,7 @@ describe("recording system ownership contracts", () => {
     const command = section(
       read("commands/audio.rs"),
       "pub async fn cancel_recording",
-      "pub async fn delete_transcription_entry",
+      "mod island_recovery_tests;",
     );
     expect(command).toContain("cancel_cleanup::cancel(app).await");
     const cancel = read("commands/audio_cancel.rs");
@@ -90,7 +90,7 @@ describe("recording system ownership contracts", () => {
     expect(cancel).toContain("cancel_generation(&app, cancel_generation)");
     expect(cancel).not.toContain("discard_generation(&app, cancel_generation)");
     expect(cancel).not.toContain("stop_recording_with_post_roll");
-    expect(read("commands/audio.rs")).toContain(
+    expect(read("commands/audio_stop_exec.rs")).toContain(
       "StopInFlightGuard::try_acquire(app_state.stop_in_flight.clone(), task_generation)",
     );
   });
@@ -100,16 +100,22 @@ describe("recording system ownership contracts", () => {
     const entry = section(audio, "async fn stop_recording_with_mode_at", "pub(crate) async fn stop_take");
     expect(entry).toContain("app_state.pending_start.current_take(&app_state)");
     expect(entry).not.toContain("current_recording_generation()");
-    const stop = section(audio, "pub(crate) async fn stop_take", "let context_finish");
+    const wrapper = section(audio, "pub(crate) async fn stop_take", "enum StopAction");
+    expect(wrapper).not.toContain("current_recording_generation()");
+    const stop = section(
+      read("commands/audio_stop_exec.rs"),
+      "pub(super) async fn stop_take_with_action",
+      "let context_finish",
+    );
     expect(stop).not.toContain("current_recording_generation()");
     expect(stop).toContain("crate::context_capture::stop(task_generation)");
   });
 
   it("ties the saved recording copy to its take until History records it", () => {
-    const audio = read("commands/audio.rs");
-    const save = section(audio, "let mut recording_file =", "Clean up the task-owned temp recording");
+    const stopExec = read("commands/audio_stop_exec.rs");
+    const save = section(stopExec, "let mut recording_file =", "Clean up the task-owned temp recording");
     expect(save).toContain("let mut saved_copy = UnrecordedCopy::new(&app_for_task, recording_file.clone());");
-    const task = section(audio, "let mut recording_file =", "async fn save_transcription");
+    const task = stopExec.slice(stopExec.indexOf("let mut recording_file ="));
     expect(task.match(/&mut saved_copy,/g)).toHaveLength(3);
     expect(task).not.toMatch(/saved_copy\.recorded\(\)/);
   });

@@ -56,8 +56,14 @@ describe('O1 review integration contracts', () => {
     const common = rust('cloud_stt/common');
     expect(common).not.toContain('response body: {snippet}');
     expect(common).toContain('http_failure_log(label, status.as_u16(), &err)');
-    const files = ['cloud_stt', 'ai'].flatMap(dir => readdirSync(`${sourceRoot}/${dir}`)
-      .filter(file => file.endsWith('.rs')).map(file => join(dir, file).replace(/\.rs$/, '')));
+    const collectRustFiles = (dir: string): string[] =>
+      readdirSync(`${sourceRoot}/${dir}`, { withFileTypes: true }).flatMap(entry => {
+        if (entry.isDirectory()) {
+          return entry.name === 'tests' ? [] : collectRustFiles(join(dir, entry.name));
+        }
+        return entry.name.endsWith('.rs') ? [join(dir, entry.name).replace(/\.rs$/, '')] : [];
+      });
+    const files = ['cloud_stt', 'ai'].flatMap(collectRustFiles);
     const leaks = files.flatMap(file => loggingCalls(rust(file)).filter(call =>
       /\b(?:body|snippet|response_text|error_body)\b/.test(call.replace(/"(?:[^"\\]|\\.)*"/g, '""'))
       || /\{(?:body|snippet|response_text|error_body)\}/.test(call)));
@@ -74,9 +80,19 @@ describe('O1 review integration contracts', () => {
     expect(rust('recording/kept')).toContain('_retry_trace_lease = crate::observability::pin(generation)');
   });
   it('threads captured generations through stages and the Polish pipeline', () => {
-    const audio = ['audio', 'audio_stop', 'audio_lan', 'audio_upload']
+    const audio = [
+      'audio',
+      'audio_config',
+      'audio_history',
+      'audio_lan',
+      'audio_lifecycle',
+      'audio_outcomes',
+      'audio_stop',
+      'audio_stop_exec',
+      'audio_upload',
+    ]
       .map(file => rust(`commands/${file}`)).join('\n');
-    const guards = section(audio, 'struct DecodeJourneyGuard', '#[cfg(test)]');
+    const guards = section(rust('commands/audio_lifecycle'), 'struct DecodeJourneyGuard', '#[cfg(test)]');
     expect(guards).not.toMatch(/product_analytics::capture\(/);
     expect(guards.match(/self\.generation/g)).toHaveLength(2);
     expect(audio).toContain('DeliveryJourneyGuard::new(task_generation)');

@@ -2,7 +2,17 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 describe('recording log privacy', () => {
   it('never sends recording paths or filenames to logging calls', () => {
-    const source = ['audio', 'audio_stop', 'audio_lan', 'audio_upload']
+    const source = [
+      'audio',
+      'audio_config',
+      'audio_history',
+      'audio_lan',
+      'audio_lifecycle',
+      'audio_outcomes',
+      'audio_stop',
+      'audio_stop_exec',
+      'audio_upload',
+    ]
       .map(file => readFileSync(`src-tauri/src/commands/${file}.rs`, 'utf8')).join('\n');
     const calls: string[] = [];
     for (const match of source.matchAll(/(?:log::(?:info|warn|error|debug|trace)!|log_with_context|log_file_operation)\(/g)) {
