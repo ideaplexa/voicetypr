@@ -850,13 +850,29 @@ fn overlap_leaves_recorder_callback_and_stop_join_untouched() {
             "recorder_control",
             include_str!("../../../audio/recorder_control.rs"),
         ),
+        (
+            "recorder_metrics",
+            include_str!("../../../audio/recorder_metrics.rs"),
+        ),
+        (
+            "recorder_stream",
+            include_str!("../../../audio/recorder_stream.rs"),
+        ),
+        (
+            "recorder_writer",
+            include_str!("../../../audio/recorder_writer.rs"),
+        ),
     ] {
         let lower = source.to_lowercase();
-        assert!(!lower.contains("overlap"), "{name} references the overlap");
-        assert!(
-            !lower.contains("eager_final"),
-            "{name} references the speculation"
-        );
+        for forbidden in [
+            "tail_shadow",
+            "silero_vad",
+            "vad_shadow",
+            "eager_final",
+            "overlap",
+        ] {
+            assert!(!lower.contains(forbidden), "{name} references {forbidden}");
+        }
     }
     let audio = include_str!("../../../commands/audio_stop_exec.rs");
     let start = audio.find("async fn stop_take_with_action(").unwrap();

@@ -936,9 +936,24 @@ mod tests {
 
     #[test]
     fn recorder_callback_has_no_inference_adapter() {
-        let recorder = include_str!("recorder.rs");
-        assert!(!recorder.contains("silero_vad"));
-        assert!(!recorder.contains("vad_shadow"));
+        for (name, source) in [
+            ("recorder", include_str!("recorder.rs")),
+            ("recorder_control", include_str!("recorder_control.rs")),
+            ("recorder_metrics", include_str!("recorder_metrics.rs")),
+            ("recorder_stream", include_str!("recorder_stream.rs")),
+            ("recorder_writer", include_str!("recorder_writer.rs")),
+        ] {
+            let lower = source.to_lowercase();
+            for forbidden in [
+                "tail_shadow",
+                "silero_vad",
+                "vad_shadow",
+                "eager_final",
+                "overlap",
+            ] {
+                assert!(!lower.contains(forbidden), "{name} references {forbidden}");
+            }
+        }
     }
 
     #[test]

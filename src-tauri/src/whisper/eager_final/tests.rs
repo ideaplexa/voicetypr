@@ -850,7 +850,36 @@ async fn eager_short_take_final_is_byte_identical_to_stock() {
 async fn eager_wait_is_bounded_and_outside_recorder_join() {
     let recorder = include_str!("../../audio/recorder.rs");
     assert!(recorder.contains("join_within(STOP_JOIN_TIMEOUT)"));
-    assert!(!recorder.contains("eager_final"));
+    for (name, source) in [
+        ("recorder", recorder),
+        (
+            "recorder_control",
+            include_str!("../../audio/recorder_control.rs"),
+        ),
+        (
+            "recorder_metrics",
+            include_str!("../../audio/recorder_metrics.rs"),
+        ),
+        (
+            "recorder_stream",
+            include_str!("../../audio/recorder_stream.rs"),
+        ),
+        (
+            "recorder_writer",
+            include_str!("../../audio/recorder_writer.rs"),
+        ),
+    ] {
+        let lower = source.to_lowercase();
+        for forbidden in [
+            "tail_shadow",
+            "silero_vad",
+            "vad_shadow",
+            "eager_final",
+            "overlap",
+        ] {
+            assert!(!lower.contains(forbidden), "{name} references {forbidden}");
+        }
+    }
     assert_eq!(EAGER_WAIT, Duration::from_secs(3));
     let (signals, late, mut pending) = signals_and_pending();
     assert!(matches!(

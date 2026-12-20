@@ -1,6 +1,7 @@
 //! Recorder lifecycle control, separate from the real-time audio callback.
-use super::CaptureMetricsAccumulator;
-use cpal::traits::StreamTrait;
+use super::metrics::{CaptureAudioMetrics, CaptureMetricsAccumulator};
+use crate::audio::silence_detector::SilenceDetectorEvent;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -101,7 +102,7 @@ pub(crate) async fn wait_for_readiness(
             tokio::time::sleep(Duration::from_secs(2)).await;
             tokio::time::timeout(Duration::from_secs(2), interrupt.0.wav_opened.notified()).await
         } => opened.err().map(|_| RecordingReadiness::Failed(
-            format!("{}capture file did not open in time", super::WRITE_FAILED)
+            format!("{}capture file did not open in time", super::writer::WRITE_FAILED)
         )),
     }
 }
@@ -132,10 +133,13 @@ impl ReadinessReporter {
 
     pub(super) fn wav_open_failed(&mut self, error: hound::Error) -> String {
         let reason = match error {
-            hound::Error::IoError(io) if super::disk_full(&io) => {
-                format!("{}could not create the recording", super::DISK_FULL)
+            hound::Error::IoError(io) if super::writer::disk_full(&io) => {
+                format!("{}could not create the recording", super::writer::DISK_FULL)
             }
-            _ => format!("{}could not create the recording", super::WRITE_FAILED),
+            _ => format!(
+                "{}could not create the recording",
+                super::writer::WRITE_FAILED
+            ),
         };
         report_start_failure(&mut self.tx, &reason);
         reason
@@ -317,6 +321,96 @@ pub(super) fn teardown_stream(stream: Option<crate::audio::file_feed::CaptureStr
     {
         drop(stream);
         log::info!("Audio stream stopped and cleaned up");
+    }
+}
+
+impl super::AudioRecorder {
+    pub fn take_last_capture_metrics(&self) -> Option<CaptureAudioMetrics> {
+        self.last_capture_metrics
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    pub fn wait_for_recording_end(&mut self) -> Result<String, String> {
+        let handle = self
+            .recording_handle
+            .lock()
+            .map_err(|e| format!("Failed to acquire lock: {}", e))?
+            .take();
+
+        if let Some(handle) = handle {
+            match handle.thread_handle.join() {
+                Ok(Ok(msg)) => Ok(msg),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("Recording thread panicked".to_string()),
+            }
+        } else {
+            Err("Not recording".to_string())
+        }
+    }
+
+    pub(crate) fn idle_for_update(&self) -> bool {
+        self.recording_handle.try_lock().is_ok_and(|guard| {
+            guard
+                .as_ref()
+                .is_none_or(|handle| handle.thread_handle.is_finished())
+        })
+    }
+
+    /// Whether the capture thread has returned (or never started).
+    pub fn capture_thread_finished(&self) -> bool {
+        self.recording_handle
+            .lock()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .is_none_or(|handle| handle.thread_handle.is_finished())
+            })
+            .unwrap_or(true)
+    }
+
+    pub fn take_silence_event_receiver(&mut self) -> Option<mpsc::Receiver<SilenceDetectorEvent>> {
+        self.silence_event_receiver
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording_handle
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Returns true if a recording worker exists but its thread has already
+    /// finished. Non-consuming: the join handle stays stored so the normal
+    /// stop path can still take and join it.
+    pub fn recording_thread_finished(&self) -> bool {
+        self.recording_handle
+            .lock()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .map(|handle| handle.thread_handle.is_finished())
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn take_audio_level_receiver(&mut self) -> Option<mpsc::Receiver<f64>> {
+        self.audio_level_receiver
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    pub fn get_devices() -> Vec<String> {
+        let host = cpal::default_host();
+        host.input_devices()
+            .map(|devices| devices.filter_map(|device| device.name().ok()).collect())
+            .unwrap_or_else(|_| Vec::new())
     }
 }
 

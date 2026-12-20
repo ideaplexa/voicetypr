@@ -58,12 +58,17 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `media/`, `menu/`, `window_manager.rs`, `utils/` | media pause, tray, window/pill placement, logging |
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
-them). Remaining monolith: `audio/recorder.rs` (~2.8k). Already split but
+them). Every original clean-core monolith in this list is now split;
+`audio/recorder.rs` was the final remaining one. Already split but
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
 `recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed
-splits: `commands/remote.rs` (490-line shell beside `remote_servers.rs` 602,
+splits: `audio/recorder.rs` (688-line shell beside `recorder_tests.rs` 732,
+`recorder_stop_tests.rs` 599, `recorder_control.rs` 568,
+`recorder_writer.rs` 406, `recorder_metrics.rs` 259, and
+`recorder_stream.rs` 141), `commands/remote.rs` (490-line shell beside
+`remote_servers.rs` 602,
 `remote_settings_io.rs` 423, `remote_selection.rs` 390,
 `remote_client_ops.rs` 273, `remote_tests.rs` 239, `remote_firewall.rs` 161,
 `remote_store.rs` 136, `remote_removal.rs` 124, and `remote_pairing.rs` 56),

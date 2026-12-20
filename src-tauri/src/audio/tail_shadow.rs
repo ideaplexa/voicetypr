@@ -1013,10 +1013,26 @@ mod tests {
 
     #[test]
     fn shadow_never_touches_recorder_callback_or_stop_join() {
+        for (name, source) in [
+            ("recorder", include_str!("recorder.rs")),
+            ("recorder_control", include_str!("recorder_control.rs")),
+            ("recorder_metrics", include_str!("recorder_metrics.rs")),
+            ("recorder_stream", include_str!("recorder_stream.rs")),
+            ("recorder_writer", include_str!("recorder_writer.rs")),
+        ] {
+            let lower = source.to_lowercase();
+            for forbidden in [
+                "tail_shadow",
+                "silero_vad",
+                "vad_shadow",
+                "eager_final",
+                "overlap",
+            ] {
+                assert!(!lower.contains(forbidden), "{name} references {forbidden}");
+            }
+        }
         let recorder = include_str!("recorder.rs");
         let control = include_str!("recorder_control.rs");
-        assert!(!recorder.contains("tail_shadow"));
-        assert!(!control.contains("tail_shadow"));
         // The one recorder change is a read-only snapshot taken on the recorder
         // thread when post-roll begins, never in the callback.
         assert_eq!(
