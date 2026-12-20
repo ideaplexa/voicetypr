@@ -63,7 +63,14 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `writing/pipeline.rs` (38-line facade beside `pipeline/config.rs`
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `parakeet/manager.rs` (211-line facade beside `manager/catalog.rs`
+401, `lifecycle.rs` 399, `transcription.rs` 308, `tests.rs` 300,
+`client_ops.rs` 132, `nano.rs` 128, `eou.rs` 98, `light.rs` 81, `commands.rs`
+66, and `cache.rs` 39), `product_analytics.rs` (626-line root beside `events.rs`
+444, `tests/dictation.rs` 338, `tests/failed_consent.rs` 213,
+`tests/event_worker.rs` 157, `tests/event_validation.rs` 152,
+`tests/scrubber.rs` 149, `capture.rs` 106, `tests.rs` 60, `mock_sink.rs` 52,
+and `exceptions.rs` 38), `writing/pipeline.rs` (38-line facade beside `pipeline/config.rs`
 479, `orchestration.rs` 465, `tests_language.rs` 413, `tests_core.rs` 355,
 `tests_effective_config.rs` 329, `polish.rs` 306, `tests_take.rs` 214,
 `tests_shared.rs` 113, and `telemetry.rs` 73), `parakeet/sidecar.rs` (63-line

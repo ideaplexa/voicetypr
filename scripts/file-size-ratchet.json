@@ -63,7 +63,7 @@
   "src-tauri/src/parakeet/onnx/download.rs": 696,
   "src-tauri/src/parakeet/onnx/resident.rs": 706,
   "src-tauri/src/parakeet/onnx/slot.rs": 1254,
-  "src-tauri/src/product_analytics.rs": 2024,
+  "src-tauri/src/product_analytics.rs": 626,
   "src-tauri/src/profile/mod.rs": 709,
   "src-tauri/src/recognition/model_selection.rs": 719,
   "src-tauri/src/recognition/router.rs": 1237,
