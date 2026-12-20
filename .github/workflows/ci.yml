@@ -113,6 +113,9 @@ jobs:
       - name: Check logs stay private
         run: node scripts/check-private-logs.mjs
 
+      - name: Check file-size ratchet
+        run: node scripts/check-file-sizes.mjs
+
       - name: Validate GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
