@@ -1,5 +1,7 @@
-use super::{CommandEvent, ParakeetError, ParakeetSidecar};
+use super::process::ParakeetSidecar;
+use crate::parakeet::error::ParakeetError;
 use std::{future::poll_fn, pin::Pin, task::Poll};
+use tauri_plugin_shell::process::CommandEvent;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::mpsc;
 

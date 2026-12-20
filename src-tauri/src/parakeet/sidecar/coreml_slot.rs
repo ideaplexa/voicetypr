@@ -5,10 +5,11 @@ use std::time::Instant;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use tauri::AppHandle;
 
-use super::{
-    is_cancelled, validate_load_response, ParakeetClient, ParakeetCommand, ParakeetError,
-    ParakeetResponse, ParakeetSidecar,
-};
+use super::client::{is_cancelled, ParakeetClient};
+use super::process::ParakeetSidecar;
+use super::protocol::validate_load_response;
+use crate::parakeet::error::ParakeetError;
+use crate::parakeet::messages::{ParakeetCommand, ParakeetResponse};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoremlLoadPhase {

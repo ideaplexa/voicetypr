@@ -1,6 +1,12 @@
-use super::*;
+use super::{transport, ParakeetClient, ParakeetSidecar, SlotRun, StreamActive};
+use crate::parakeet::error::ParakeetError;
+use crate::parakeet::messages::{ParakeetCommand, ParakeetResponse, ParakeetStreamEngine};
 use crate::transcription::engine_clock::EngineClock;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 fn child(script: &str) -> Result<ParakeetSidecar, ParakeetError> {
     let mut command = Command::new("/bin/sh");
