@@ -91,6 +91,11 @@ describe('O1 review integration contracts', () => {
       'audio_outcomes',
       'audio_stop',
       'audio_stop_exec',
+      'audio_stop_exec/execution',
+      'audio_stop_exec/preparation',
+      'audio_stop_exec/transcription_task',
+      'audio_stop_exec/delivery',
+      'audio_stop_exec/transcription_failure',
       'audio_upload',
     ]
       .map(file => rust(`commands/${file}`)).join('\n');

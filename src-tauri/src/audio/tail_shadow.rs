@@ -1046,7 +1046,7 @@ mod tests {
             1
         );
         // On the dictation path every hook runs after the recorder's stop returned.
-        let audio = include_str!("../commands/audio_stop_exec.rs");
+        let audio = include_str!("../commands/audio_stop_exec/execution.rs");
         let stop = audio
             .find("recorder.stop_recording_with_post_roll(")
             .expect("stop call");

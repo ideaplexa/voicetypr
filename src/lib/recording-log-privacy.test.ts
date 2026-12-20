@@ -11,6 +11,11 @@ describe('recording log privacy', () => {
       'audio_outcomes',
       'audio_stop',
       'audio_stop_exec',
+      'audio_stop_exec/execution',
+      'audio_stop_exec/preparation',
+      'audio_stop_exec/transcription_task',
+      'audio_stop_exec/delivery',
+      'audio_stop_exec/transcription_failure',
       'audio_upload',
     ]
       .map(file => readFileSync(`src-tauri/src/commands/${file}.rs`, 'utf8')).join('\n');

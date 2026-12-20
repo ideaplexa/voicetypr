@@ -876,7 +876,7 @@ fn overlap_leaves_recorder_callback_and_stop_join_untouched() {
             assert!(!lower.contains(forbidden), "{name} references {forbidden}");
         }
     }
-    let audio = include_str!("../../../commands/audio_stop_exec.rs");
+    let audio = include_str!("../../../commands/audio_stop_exec/execution.rs");
     let start = audio.find("async fn stop_take_with_action(").unwrap();
     let stop = &audio[start..];
     let stop = &stop[..stop.find("\n}\n").unwrap()];

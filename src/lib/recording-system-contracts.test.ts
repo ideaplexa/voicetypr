@@ -1,7 +1,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const read = (file: string) => readFileSync(`src-tauri/src/${file}`, "utf8");
+const read = (file: string) => {
+  const source = readFileSync(`src-tauri/src/${file}`, "utf8");
+  if (file !== "commands/audio_stop_exec.rs") return source;
+  return [
+    source,
+    ...["execution", "preparation", "transcription_task", "delivery", "transcription_failure"].map(
+      (part) => readFileSync(`src-tauri/src/commands/audio_stop_exec/${part}.rs`, "utf8"),
+    ),
+  ].join("\n");
+};
 const section = (source: string, start: string, end: string) =>
   source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 
@@ -107,7 +116,7 @@ describe("recording system ownership contracts", () => {
     expect(wrapper).not.toContain("current_recording_generation()");
     const stop = section(
       read("commands/audio_stop_exec.rs"),
-      "pub(super) async fn stop_take_with_action",
+      "async fn stop_take_with_action",
       "let context_finish",
     );
     expect(stop).not.toContain("current_recording_generation()");
