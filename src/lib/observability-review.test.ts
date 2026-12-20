@@ -74,10 +74,12 @@ describe('O1 review integration contracts', () => {
   });
   it('pins outstanding aliases and resolves from the saved kept trace', () => {
     const source = rust('observability');
+    const keptRetry = rust('recording/kept_retry');
+    const resolveClip = keptRetry.slice(keptRetry.indexOf('fn resolve_clip('));
     expect(source).toContain('outstanding: HashMap');
     expect(section(source, 'fn inherit_trace(', 'pub const BLOCKED')).not.toContain('t.id != trace.id');
-    expect(section(rust('recording/kept'), 'fn resolve_clip(', '#[cfg(test)]')).toContain('clip.trace.as_ref()');
-    expect(rust('recording/kept')).toContain('_retry_trace_lease = crate::observability::pin(generation)');
+    expect(resolveClip).toContain('clip.trace.as_ref()');
+    expect(keptRetry).toContain('_retry_trace_lease = crate::observability::pin(generation)');
   });
   it('threads captured generations through stages and the Polish pipeline', () => {
     const audio = [
@@ -106,12 +108,13 @@ describe('O1 review integration contracts', () => {
     expect(rust('writing/pipeline')).toContain('request.generation,');
   });
   it('claims one retry terminal and distinguishes cancellation from failure', () => {
-    const source = rust('recording/kept');
+    const source = rust('recording/kept_retry');
     const retry = section(source, 'async fn retry<', 'fn retry_setup');
+    const resolveClip = source.slice(source.indexOf('fn resolve_clip('));
     expect(retry).toContain('Err(RetryError::Cancelled)');
     expect(retry).toContain('if claim_terminal(&lease.terminal)');
     expect(retry).toContain('if resolution == "retried_failed"');
-    expect(section(source, 'fn resolve_clip(', '#[cfg(test)]')).toContain('claim_terminal(&clip.terminal)');
+    expect(resolveClip).toContain('claim_terminal(&clip.terminal)');
   });
   it('stamps peek counts and checks their epoch at capture', () => {
     const source = rust('observability');
