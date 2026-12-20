@@ -47,6 +47,7 @@ pub use resolve::transcribe_with_app;
 pub(crate) use cloud::ensure_cloud_task_supported;
 pub(crate) use cloud::execute_cloud_attempt;
 pub(crate) use policy::watchdog_budget_for;
-pub(crate) use route::{
-    effective_parakeet_audio_duration_ms, parakeet_options, parakeet_transcription,
-};
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+pub(crate) use route::effective_parakeet_audio_duration_ms;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use route::{parakeet_options, parakeet_transcription};
