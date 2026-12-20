@@ -753,6 +753,7 @@ fn overlap_long_take_is_delivered_from_the_speculation_past_three_seconds() {
 
 #[test]
 fn overlap_opens_no_take_while_native_logging_is_on() {
+    let _guard = lifecycle();
     let dir = scratch();
     let path = dir.path().join("founder.wav");
     write_wav(&path, &[0; 1600]);
@@ -787,6 +788,7 @@ fn overlap_publishes_nothing_to_the_pill() {
 
 #[test]
 fn overlap_rejects_when_silent_post_roll_changes_normalizer_gain() {
+    let _guard = lifecycle();
     let dir = scratch();
     let raw = dir.path().join("quiet_gain_flip.wav");
     // 20 windows (400 ms) of steady quiet voiced-level signal (flat envelope -> 10x gain cap),
