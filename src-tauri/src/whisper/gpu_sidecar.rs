@@ -8,8 +8,11 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use client::{should_attempt_vulkan_warm_on_preload, SIDECAR_ABORT_ERROR};
+pub(crate) use client::SIDECAR_ABORT_ERROR;
 pub use client::{AccelerationRuntimeStatus, GpuSidecarClient, GpuTranscribeRequest};
+
+#[cfg(test)]
+use client::should_attempt_vulkan_warm_on_preload;
 
 #[cfg(test)]
 use diagnostics::classify_gpu_error;
