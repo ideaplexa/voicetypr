@@ -63,7 +63,12 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `cli/` (`cli/mod.rs` 572-line facade beside `tests.rs` 573,
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `writing/format.rs` (456-line facade beside `format_rules.rs`
+572, `format_tests_casing.rs` 393, `format_tests_stutters.rs` 389,
+`format_tests_pipeline.rs` 355, `format_tests_paragraphs.rs` 327, and
+`format_tests_fillers.rs` 279), `commands/text.rs` (667-line facade beside
+`text_clipboard.rs` 671, `text_clipboard_tests.rs` 400, `text_platform.rs` 358,
+and `text_tests.rs` 253), `cli/` (`cli/mod.rs` 572-line facade beside `tests.rs` 573,
 `transcribe_tests.rs` 529, `record.rs` 466, `entry.rs` 376, `transcribe.rs` 345,
 `status.rs` 256, and `writing.rs` 97), `recording/kept.rs` (353-line facade beside
 `kept_handoff.rs` 585, `kept_store.rs` 480, `kept_tests_store.rs` 467,
