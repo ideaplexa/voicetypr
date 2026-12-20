@@ -869,6 +869,7 @@ mod tests {
                 spoken: &[language],
                 downloaded: &downloaded,
                 cloud_keys: &[],
+                cloud_models: &[],
                 cloud_allowed: false,
             });
             let decision = decide_language(&settings, language, true, false, false, &route);

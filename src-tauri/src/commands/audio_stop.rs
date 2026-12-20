@@ -509,10 +509,18 @@ pub(super) fn finish_decode(
     generation: u64,
     telemetry: &mut DictationCompletionGuard,
 ) {
-    if matches!(result, Err(TranscriptionFailure::Local { message, .. })
-        if message.contains("cancelled") || message.contains("Cancelled"))
-    {
+    if matches!(result, Err(failure) if failure.is_cancelled()) {
         return;
+    }
+    if let Ok(result) = result {
+        // Router v2 can deliver a bounded retry on another engine. The decode
+        // journey and aggregate dictation facts belong to the engine that
+        // actually produced the accepted transcript, not to the primary try.
+        if let Some(kind) = dictation_engine_kind_from_id(&result.engine) {
+            journey.set_engine(kind);
+            telemetry.facts.engine = kind;
+            telemetry.facts.model = result.model.clone();
+        }
     }
     journey.set_outcome(result.is_ok());
     if let Err(failure) = result {

@@ -1021,10 +1021,57 @@ pub(crate) async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<
     Ok(())
 }
 
+fn router_plan_cloud_scope(active_engine: &str, cloud_ids: &[String]) -> Vec<String> {
+    crate::cloud_stt::CloudProvider::from_id(active_engine)
+        .map(|provider| provider.id().to_owned())
+        .filter(|active| cloud_ids.iter().any(|provider| provider == active))
+        .into_iter()
+        .collect()
+}
+
+fn fail_closed_remote_plan(
+    spoken: Vec<String>,
+    model: String,
+) -> crate::recognition::router_v2::MultiLanguagePlan {
+    use crate::recognition::router_v2::{MultiLanguagePlan, PlannedEngine};
+    if spoken.len() <= 1 {
+        return MultiLanguagePlan::SingleEngine { spoken };
+    }
+    MultiLanguagePlan::PrimaryWithAlternates {
+        primary: PlannedEngine::runtime("remote", model),
+        alternates: Vec::new(),
+        spoken,
+    }
+}
+
+fn filter_plan_for_bound(
+    plan: crate::recognition::router_v2::MultiLanguagePlan,
+    bound: crate::recognition::router_v2::ComputeTarget,
+    cloud_allowed: bool,
+) -> crate::recognition::router_v2::MultiLanguagePlan {
+    use crate::recognition::router_v2::{automatic_target_allowed, MultiLanguagePlan};
+    match plan {
+        MultiLanguagePlan::PrimaryWithAlternates {
+            primary,
+            alternates,
+            spoken,
+        } => MultiLanguagePlan::PrimaryWithAlternates {
+            primary,
+            alternates: alternates
+                .into_iter()
+                .filter(|target| automatic_target_allowed(bound, target, cloud_allowed))
+                .collect(),
+            spoken,
+        },
+        other => other,
+    }
+}
+
 async fn run_router_plan(app: &tauri::AppHandle, args: OutputArgs) -> Result<(), Box<dyn Error>> {
     use crate::recognition::router::Facts;
     use crate::recognition::router_v2::{
-        plan_multilingual, plan_multilingual_for_primary, MultiLanguagePlan, PlannedEngine,
+        compute_target, plan_multilingual, plan_multilingual_for_primary, MultiLanguagePlan,
+        PlannedEngine,
     };
 
     let settings = get_settings(app.clone()).await?;
@@ -1037,7 +1084,26 @@ async fn run_router_plan(app: &tauri::AppHandle, args: OutputArgs) -> Result<(),
         })
         .map(|provider| provider.id().to_owned())
         .collect::<Vec<_>>();
-    let cloud_keys = cloud_ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let scoped_cloud_ids = router_plan_cloud_scope(&settings.current_model_engine, &cloud_ids);
+    let cloud_keys = scoped_cloud_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let cloud_model_entries = scoped_cloud_ids
+        .iter()
+        .filter_map(|provider_id| {
+            crate::cloud_stt::CloudProvider::from_id(provider_id).map(|provider| {
+                (
+                    provider.id().to_owned(),
+                    provider.selected_model(app).id.to_owned(),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let cloud_model_refs = cloud_model_entries
+        .iter()
+        .map(|(provider, model)| (provider.as_str(), model.as_str()))
+        .collect::<Vec<_>>();
     let spoken = crate::commands::settings::normalize_spoken_languages(
         settings.spoken_languages.clone(),
         &settings.speech_language,
@@ -1050,10 +1116,18 @@ async fn run_router_plan(app: &tauri::AppHandle, args: OutputArgs) -> Result<(),
         spoken: &spoken_refs,
         downloaded: &downloaded,
         cloud_keys: &cloud_keys,
+        cloud_models: &cloud_model_refs,
         cloud_allowed,
     };
     let plan = if settings.current_model_engine == "remote" {
-        plan_multilingual(&facts)
+        fail_closed_remote_plan(
+            spoken.clone(),
+            if settings.current_model.is_empty() {
+                "remote".to_owned()
+            } else {
+                settings.current_model.clone()
+            },
+        )
     } else if !settings.current_model_engine.is_empty()
         && (!settings.current_model.is_empty()
             || crate::cloud_stt::CloudProvider::from_id(&settings.current_model_engine).is_some())
@@ -1063,9 +1137,12 @@ async fn run_router_plan(app: &tauri::AppHandle, args: OutputArgs) -> Result<(),
         } else {
             settings.current_model.clone()
         };
-        plan_multilingual_for_primary(
-            &facts,
-            PlannedEngine::runtime(settings.current_model_engine.clone(), model),
+        let primary = PlannedEngine::runtime(settings.current_model_engine.clone(), model);
+        let bound = compute_target(&settings.current_model_engine);
+        filter_plan_for_bound(
+            plan_multilingual_for_primary(&facts, primary),
+            bound,
+            cloud_allowed,
         )
     } else {
         plan_multilingual(&facts)
@@ -2964,5 +3041,65 @@ mod tests {
                 key_name
             );
         }
+    }
+
+    #[test]
+    fn router_plan_cloud_scope_follows_only_the_active_cloud_engine() {
+        let keys = vec!["soniox".to_string(), "deepgram".to_string()];
+        assert_eq!(router_plan_cloud_scope("deepgram", &keys), vec!["deepgram"]);
+        assert!(router_plan_cloud_scope("whisper", &keys).is_empty());
+        assert!(router_plan_cloud_scope("remote", &keys).is_empty());
+        assert!(router_plan_cloud_scope("openai", &keys).is_empty());
+    }
+
+    #[test]
+    fn router_plan_alternates_obey_the_active_compute_bound() {
+        use crate::recognition::router_v2::{ComputeTarget, MultiLanguagePlan, PlannedEngine};
+        let local = PlannedEngine::runtime("whisper", "large-v3-turbo");
+        let cloud = PlannedEngine::runtime("soniox", "stt-async-v6");
+        let plan = || MultiLanguagePlan::PrimaryWithAlternates {
+            primary: PlannedEngine::runtime("whisper", "large-v3-turbo"),
+            alternates: vec![local.clone(), cloud.clone()],
+            spoken: vec!["en".into(), "de".into()],
+        };
+
+        let MultiLanguagePlan::PrimaryWithAlternates { alternates, .. } =
+            filter_plan_for_bound(plan(), ComputeTarget::Local, false)
+        else {
+            panic!("plan shape changed")
+        };
+        assert_eq!(alternates, vec![local.clone()]);
+
+        let MultiLanguagePlan::PrimaryWithAlternates { alternates, .. } =
+            filter_plan_for_bound(plan(), ComputeTarget::Cloud, true)
+        else {
+            panic!("plan shape changed")
+        };
+        assert_eq!(alternates, vec![cloud.clone()]);
+
+        let MultiLanguagePlan::PrimaryWithAlternates { alternates, .. } =
+            filter_plan_for_bound(plan(), ComputeTarget::Cloud, false)
+        else {
+            panic!("plan shape changed")
+        };
+        assert!(alternates.is_empty());
+    }
+
+    #[test]
+    fn router_plan_remote_is_fail_closed_with_no_reroute() {
+        let plan = fail_closed_remote_plan(vec!["en".into(), "de".into()], "remote".into());
+        let crate::recognition::router_v2::MultiLanguagePlan::PrimaryWithAlternates {
+            primary,
+            alternates,
+            ..
+        } = plan
+        else {
+            panic!("remote multilingual plan must remain explicit: {plan:?}")
+        };
+        assert_eq!(
+            primary.compute,
+            crate::recognition::router_v2::ComputeTarget::Remote
+        );
+        assert!(alternates.is_empty());
     }
 }

@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Notify;
+
 use crate::parakeet::messages::ParakeetVocabularyTerm;
 use crate::provider_capabilities::ProviderEngine;
 use crate::transcription::{TranscriptionSource, TranscriptionTask};
@@ -141,14 +143,27 @@ pub enum CancelCause {
 /// Typed cancellation (replaces today's string-matched "Transcription cancelled").
 /// Backed by Arc<AtomicBool> to match the existing `cancel_flag` closures, with
 /// the cause beside it.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CancellationToken {
     flag: Arc<AtomicBool>,
     cause: Arc<AtomicU8>,
+    notify: Arc<Notify>,
+    notify_capable: bool,
 }
 
 const USER_DISCARD: u8 = 1;
 const ENGINE_TIMEOUT: u8 = 2;
+
+impl Default for CancellationToken {
+    fn default() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            cause: Arc::new(AtomicU8::new(0)),
+            notify: Arc::new(Notify::new()),
+            notify_capable: true,
+        }
+    }
+}
 
 impl CancellationToken {
     pub fn new() -> Self {
@@ -158,6 +173,8 @@ impl CancellationToken {
         Self {
             flag,
             cause: Arc::default(),
+            notify: Arc::new(Notify::new()),
+            notify_capable: false,
         }
     }
 
@@ -165,6 +182,7 @@ impl CancellationToken {
     pub fn cancel(&self) {
         self.cause.store(USER_DISCARD, Ordering::SeqCst);
         self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
     }
 
     /// An engine deadline: aborts the engine, but a user discard that came
@@ -174,6 +192,7 @@ impl CancellationToken {
             .cause
             .compare_exchange(0, ENGINE_TIMEOUT, Ordering::SeqCst, Ordering::SeqCst);
         self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -181,11 +200,27 @@ impl CancellationToken {
     }
 
     /// Completes once the token is cancelled, for racing work that is safe to
-    /// drop (network IO).
+    /// drop (network IO). Uses a notify edge rather than polling so parent
+    /// cancellation reaches cooperative abort hooks immediately.
     pub async fn cancelled(&self) {
-        while !self.is_cancelled() {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if !self.notify_capable {
+            // Compatibility shim for tokens bridged onto an externally owned
+            // atomic: that writer cannot edge this token's Notify.
+            while !self.is_cancelled() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            return;
         }
+        if self.is_cancelled() {
+            return;
+        }
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
     }
 
     pub fn cause(&self) -> Option<CancelCause> {

@@ -17,6 +17,35 @@ pub use indic::{check_indic, check_transliterated};
 /// particular order. This is a content-analysis primitive only; callers must
 /// never log the input or resulting text.
 pub fn distinct_function_word_scores(text: &str) -> Vec<(&'static str, usize)> {
+    distinct_scores(text)
+}
+
+/// Distinct function-word hits with URLs, addresses, paths, and technical
+/// identifiers removed. Router evidence must describe prose, not the tokens
+/// of a URL such as `/do/to/i` or an identifier such as `foo_to_do_i`.
+pub fn distinct_function_word_scores_for_routing(text: &str) -> Vec<(&'static str, usize)> {
+    let prose = text
+        .split_whitespace()
+        .filter(|token| !is_technical_token(token))
+        .collect::<Vec<_>>()
+        .join(" ");
+    distinct_scores(&prose)
+}
+
+fn is_technical_token(token: &str) -> bool {
+    let lower = token.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        return true;
+    }
+    if lower.contains('@') || lower.contains('_') || lower.contains('/') || lower.contains('\\') {
+        return true;
+    }
+    let core = lower.trim_matches(|c: char| !(c.is_alphanumeric() || c == '.'));
+    core.chars().any(char::is_alphanumeric)
+        && core.split('.').filter(|part| !part.is_empty()).count() >= 2
+}
+
+fn distinct_scores(text: &str) -> Vec<(&'static str, usize)> {
     static SETS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
         FUNCTION_WORDS
             .iter()

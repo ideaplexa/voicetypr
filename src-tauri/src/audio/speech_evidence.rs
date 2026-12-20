@@ -31,6 +31,7 @@ impl SpeechEvidenceClass {
 pub enum SpeechEvidenceOutcome {
     AbortedBeforeResult,
     CancelledBeforeEngine,
+    CancelledDuringEngine,
     PreparationFailure,
     SkippedNoInput,
     SkippedNoSpeech,
@@ -44,6 +45,7 @@ impl SpeechEvidenceOutcome {
         match self {
             Self::AbortedBeforeResult => "aborted_before_result",
             Self::CancelledBeforeEngine => "cancelled_before_engine",
+            Self::CancelledDuringEngine => "cancelled_during_engine",
             Self::PreparationFailure => "preparation_failure",
             Self::SkippedNoInput => "skipped_no_input",
             Self::SkippedNoSpeech => "skipped_no_speech",
@@ -620,6 +622,7 @@ mod tests {
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let outcomes = [
             SpeechEvidenceOutcome::CancelledBeforeEngine,
+            SpeechEvidenceOutcome::CancelledDuringEngine,
             SpeechEvidenceOutcome::PreparationFailure,
             SpeechEvidenceOutcome::RecordingTooShort,
             SpeechEvidenceOutcome::EngineSuccess,

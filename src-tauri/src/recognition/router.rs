@@ -40,6 +40,9 @@ pub struct Facts<'a> {
     pub downloaded: &'a BTreeSet<String>,
     /// Cloud providers with a saved key, by id ("soniox", "deepgram", ...).
     pub cloud_keys: &'a [&'a str],
+    /// Concrete cloud model ids keyed by provider id, for coverage checks that
+    /// differ by model (for example Deepgram Nova 2 versus Nova 3).
+    pub cloud_models: &'a [(&'a str, &'a str)],
     /// The user allows audio to leave the machine.
     pub cloud_allowed: bool,
 }
@@ -576,6 +579,7 @@ mod tests {
             spoken,
             downloaded: &downloaded,
             cloud_keys: cloud,
+            cloud_models: &[],
             cloud_allowed: !cloud.is_empty(),
         })
     }
@@ -829,6 +833,7 @@ mod tests {
             spoken: &["de"],
             downloaded: &downloaded,
             cloud_keys: &["soniox"],
+            cloud_models: &[],
             cloud_allowed: false,
         });
         assert!(not_allowed.others.iter().all(|c| c.engine != "soniox"));
@@ -909,6 +914,7 @@ mod tests {
                 spoken: &[language, "ja"],
                 downloaded: &BTreeSet::new(),
                 cloud_keys: &[],
+                cloud_models: &[],
                 cloud_allowed: false,
             })
             .is_none());
@@ -976,6 +982,7 @@ mod tests {
             spoken: &["tr", "no"],
             downloaded: &BTreeSet::new(),
             cloud_keys: &[],
+            cloud_models: &[],
             cloud_allowed: false,
         })
         .is_none());
@@ -1034,6 +1041,7 @@ mod tests {
                 spoken: &[language],
                 downloaded: &downloaded,
                 cloud_keys: &[],
+                cloud_models: &[],
                 cloud_allowed: false,
             };
             assert!(recommendation(&facts).is_none(), "{language}");

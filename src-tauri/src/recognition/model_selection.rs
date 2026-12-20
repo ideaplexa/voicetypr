@@ -473,6 +473,7 @@ pub(crate) async fn recommend_for_settings(
         spoken: &spoken,
         downloaded: &Default::default(),
         cloud_keys: &[],
+        cloud_models: &[],
         cloud_allowed: false,
     })
 }
@@ -490,6 +491,7 @@ async fn route_with(
         spoken: &spoken,
         downloaded,
         cloud_keys: &[],
+        cloud_models: &[],
         cloud_allowed: false,
     })
 }

@@ -488,15 +488,22 @@ impl Drop for DictationCompletionGuard {
     }
 }
 
-pub(crate) fn dictation_engine_from_id(engine: &str) -> crate::product_analytics::EngineKind {
+pub(crate) fn dictation_engine_kind_from_id(
+    engine: &str,
+) -> Option<crate::product_analytics::EngineKind> {
     match engine {
-        "parakeet" => crate::product_analytics::EngineKind::Parakeet,
-        "whisper" => crate::product_analytics::EngineKind::Whisper,
+        "parakeet" => Some(crate::product_analytics::EngineKind::Parakeet),
+        "whisper" | "whisper.cpp" => Some(crate::product_analytics::EngineKind::Whisper),
+        "remote" => Some(crate::product_analytics::EngineKind::Remote),
         id if crate::cloud_stt::CloudProvider::from_id(id).is_some() => {
-            crate::product_analytics::EngineKind::Cloud
+            Some(crate::product_analytics::EngineKind::Cloud)
         }
-        _ => crate::product_analytics::EngineKind::Whisper,
+        _ => None,
     }
+}
+
+pub(crate) fn dictation_engine_from_id(engine: &str) -> crate::product_analytics::EngineKind {
+    dictation_engine_kind_from_id(engine).unwrap_or(crate::product_analytics::EngineKind::Whisper)
 }
 
 pub(crate) fn dictation_transport(

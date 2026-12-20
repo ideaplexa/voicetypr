@@ -17,7 +17,8 @@ use crate::audio::speech_evidence::{
 };
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
 use crate::commands::dictation_telemetry::{
-    dictation_engine_from_id, dictation_transport, DictationCompletionGuard,
+    dictation_engine_from_id, dictation_engine_kind_from_id, dictation_transport,
+    DictationCompletionGuard,
 };
 use crate::commands::settings::{
     get_settings, normalize_final_text_language, normalize_transcription_task,
@@ -445,6 +446,10 @@ impl DecodeJourneyGuard {
 
     fn set_outcome(&mut self, succeeded: bool) {
         self.succeeded = Some(succeeded);
+    }
+
+    fn set_engine(&mut self, engine: crate::product_analytics::EngineKind) {
+        self.analytics_engine = engine;
     }
 }
 
@@ -992,6 +997,17 @@ impl TranscriptionFailure {
         }
     }
 
+    fn is_cancelled(&self) -> bool {
+        match self {
+            Self::Local { message, code } => {
+                matches!(code, Some(TranscriptionErrorCode::Cancelled))
+                    || message.contains("cancelled")
+                    || message.contains("Cancelled")
+            }
+            Self::Remote(_) => false,
+        }
+    }
+
     fn message(&self) -> String {
         match self {
             Self::Local { message, .. } => message.clone(),
@@ -1018,11 +1034,7 @@ impl TranscriptionFailure {
     pub(crate) fn is_retryable_failure(&self) -> bool {
         match self {
             Self::Remote(_) => true,
-            Self::Local { message, .. } => {
-                !message.contains("cancelled")
-                    && !message.contains("Cancelled")
-                    && !message.contains("too short")
-            }
+            Self::Local { message, .. } => !self.is_cancelled() && !message.contains("too short"),
         }
     }
 }
@@ -3697,10 +3709,10 @@ async fn stop_take_with_action(
         crate::audio::tail_shadow::decoded(task_generation, decode_started);
         crate::recording::headless::since(task_generation, "inference_ms", decode_started);
 
-        speech_evidence_attempt.set_outcome(if transcription_result.is_ok() {
-            SpeechEvidenceOutcome::EngineSuccess
-        } else {
-            SpeechEvidenceOutcome::EngineFailure
+        speech_evidence_attempt.set_outcome(match &transcription_result {
+            Ok(_) => SpeechEvidenceOutcome::EngineSuccess,
+            Err(failure) if failure.is_cancelled() => SpeechEvidenceOutcome::CancelledDuringEngine,
+            Err(_) => SpeechEvidenceOutcome::EngineFailure,
         });
         let Some(voice_utterance) = crate::command_mode::dictation_only(command_take, || {
             match &transcription_result {
@@ -4325,15 +4337,13 @@ async fn stop_take_with_action(
                 .await;
             }
             Err(failure) => {
-                dictation_telemetry.facts.outcome = if matches!(&failure, TranscriptionFailure::Local { message, .. } if message.contains("cancelled") || message.contains("Cancelled")) {
+                dictation_telemetry.facts.outcome = if failure.is_cancelled() {
                     crate::product_analytics::DictationOutcome::Cancelled
                 } else {
                     crate::product_analytics::DictationOutcome::Failed
                 };
                 match &failure {
-                    TranscriptionFailure::Local { message: e, .. }
-                        if e.contains("cancelled") || e.contains("Cancelled") =>
-                    {
+                    failure if failure.is_cancelled() => {
                         log::info!("Handling transcription cancellation");
                         // For cancellation, hide pill (only if show_pill_indicator is false) and go to Idle
                         if !crate::recording::headless::is(task_generation) && should_hide_pill(&app_for_task).await {
@@ -5330,6 +5340,16 @@ mod failure_class_tests {
             assert_eq!(failure.is_retryable_failure(), retryable);
             assert_eq!(failure.error_kind(), "local");
         }
+    }
+
+    #[test]
+    fn typed_cancellation_does_not_depend_on_message_matching() {
+        let failure = TranscriptionFailure::Local {
+            message: "engine stopped".into(),
+            code: Some(TranscriptionErrorCode::Cancelled),
+        };
+        assert!(failure.is_cancelled());
+        assert!(!failure.is_retryable_failure());
     }
 
     #[test]

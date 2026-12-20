@@ -5,6 +5,7 @@
 //! the user explicitly declared, and reroute candidates must already be ready.
 
 use super::router::{route, Choice, Evidence, Facts, Reason};
+use crate::cloud_stt::CloudProvider;
 
 /// Takes longer than this are never redecoded automatically. The bound also
 /// keeps an opted-in reroute small beside the recorder stop budget.
@@ -121,7 +122,7 @@ impl RerouteDecision {
     }
 }
 
-fn compute_target(engine: &str) -> ComputeTarget {
+pub(crate) fn compute_target(engine: &str) -> ComputeTarget {
     match engine {
         "whisper" | "whisper.cpp" | "parakeet" => ComputeTarget::Local,
         "remote" => ComputeTarget::Remote,
@@ -148,9 +149,13 @@ fn normalized_spoken(facts: &Facts<'_>) -> Vec<String> {
     spoken
 }
 
-fn covers(engine: &str, model: &str, language: &str) -> bool {
+fn coverage_cloud_model(engine: &PlannedEngine) -> Option<&str> {
+    (engine.compute == ComputeTarget::Cloud).then_some(engine.model.as_str())
+}
+
+fn covers_planned(engine: &PlannedEngine, language: &str) -> bool {
     let language = language_base(language);
-    crate::menu::languages::supported(model, engine, None)
+    crate::menu::languages::supported(&engine.model, &engine.engine, coverage_cloud_model(engine))
         .iter()
         .any(|(code, _)| code == &language)
 }
@@ -158,16 +163,76 @@ fn covers(engine: &str, model: &str, language: &str) -> bool {
 fn covers_all(engine: &PlannedEngine, spoken: &[String]) -> bool {
     spoken
         .iter()
-        .all(|language| covers(&engine.engine, &engine.model, language))
+        .all(|language| covers_planned(engine, language))
+}
+
+fn effective_cloud_model(facts: &Facts<'_>, engine: &str, model: &str) -> Option<String> {
+    let provider = CloudProvider::from_id(engine)?;
+    let requested = model.trim();
+    if let Some(catalog) = provider.model_by_id(requested) {
+        return Some(catalog.id.to_owned());
+    }
+    if !requested.is_empty() && !requested.eq_ignore_ascii_case(provider.id()) {
+        // Runtime-selected engines can carry a concrete provider API id rather
+        // than the provider alias. Use it as given for model-specific coverage.
+        return Some(requested.to_owned());
+    }
+    facts
+        .cloud_models
+        .iter()
+        .find(|(provider_id, _)| provider_id.eq_ignore_ascii_case(provider.id()))
+        .map(|(_, model)| (*model).to_owned())
+        .or_else(|| Some(provider.default_model().id.to_owned()))
+}
+
+fn with_effective_model(facts: &Facts<'_>, mut planned: PlannedEngine) -> PlannedEngine {
+    if planned.compute == ComputeTarget::Cloud {
+        if let Some(model) = effective_cloud_model(facts, &planned.engine, &planned.model) {
+            planned.model = model;
+        }
+    }
+    planned
+}
+
+fn cloud_choice_configured(facts: &Facts<'_>, choice: &Choice) -> bool {
+    compute_target(choice.engine) == ComputeTarget::Cloud
+        && automatic_choice(choice)
+        && facts.cloud_allowed
+        && facts
+            .cloud_keys
+            .iter()
+            .any(|provider| provider == &choice.engine)
+}
+
+fn ready_now(facts: &Facts<'_>, choice: &Choice) -> bool {
+    if compute_target(choice.engine) == ComputeTarget::Cloud {
+        cloud_choice_configured(facts, choice)
+    } else {
+        facts.downloaded.contains(choice.model)
+    }
+}
+
+fn ready_and_covers_language(facts: &Facts<'_>, choice: &Choice, language: &str) -> bool {
+    ready_now(facts, choice) && {
+        let planned = with_effective_model(facts, PlannedEngine::from_choice(*choice));
+        covers_planned(&planned, language)
+    }
 }
 
 /// Cheap pre-check used by the stop path: when the primary already covers
-/// every declared language the plan can only be `SingleMultilingualEngine`,
-/// so no model-inventory I/O is needed to discover that there is no reroute.
-pub(crate) fn engine_covers_all(engine: &str, model: &str, spoken: &[String]) -> bool {
-    spoken
-        .iter()
-        .all(|language| covers(engine, model, language))
+/// every declared language the plan can only be `SingleMultilingualEngine`.
+/// Cloud callers pass the concrete selected API model when one is known.
+pub(crate) fn engine_covers_all(
+    engine: &str,
+    model: &str,
+    cloud_model: Option<&str>,
+    spoken: &[String],
+) -> bool {
+    let mut planned = PlannedEngine::runtime(engine, model);
+    if let Some(cloud_model) = cloud_model.filter(|_| planned.compute == ComputeTarget::Cloud) {
+        planned.model = cloud_model.to_owned();
+    }
+    covers_all(&planned, spoken)
 }
 
 fn automatic_choice(choice: &Choice) -> bool {
@@ -177,8 +242,18 @@ fn automatic_choice(choice: &Choice) -> bool {
     )
 }
 
+fn normalized_model_identity(engine: &str, model: &str) -> String {
+    let model = model.trim();
+    CloudProvider::from_id(engine).map_or_else(
+        || model.to_owned(),
+        |provider| provider.canonical_model_id(model).to_owned(),
+    )
+}
+
 fn same_engine(a: &PlannedEngine, b: &PlannedEngine) -> bool {
-    a.engine == b.engine && a.model == b.model
+    a.engine == b.engine
+        && normalized_model_identity(&a.engine, &a.model)
+            == normalized_model_identity(&b.engine, &b.model)
 }
 
 fn fast_multilingual_cover(facts: &Facts<'_>, spoken: &[String]) -> Option<Choice> {
@@ -193,6 +268,7 @@ fn fast_multilingual_cover(facts: &Facts<'_>, spoken: &[String]) -> Option<Choic
             spoken: facts.spoken,
             downloaded: facts.downloaded,
             cloud_keys: facts.cloud_keys,
+            cloud_models: facts.cloud_models,
             cloud_allowed: facts.cloud_allowed,
         });
         for choice in ranked
@@ -223,20 +299,42 @@ pub fn plan_multilingual(facts: &Facts<'_>) -> MultiLanguagePlan {
     if spoken.len() <= 1 {
         return MultiLanguagePlan::SingleEngine { spoken };
     }
-    let primary_spoken = [facts.language];
+    let primary_language = language_base(facts.language);
+    if primary_language.is_empty() {
+        return MultiLanguagePlan::SingleEngine { spoken };
+    }
+    let primary_spoken = [primary_language.as_str()];
     let primary_facts = Facts {
         machine: facts.machine,
-        language: facts.language,
+        language: primary_language.as_str(),
         spoken: &primary_spoken,
         downloaded: facts.downloaded,
         cloud_keys: facts.cloud_keys,
+        cloud_models: facts.cloud_models,
         cloud_allowed: facts.cloud_allowed,
     };
     let ranked = route(&primary_facts);
-    let Some(primary) = ranked.ready.or(ranked.best) else {
+    // A catalog best is only a real primary when it can run now. In
+    // particular, never silently make an undownloaded local model active just
+    // because it is the best theoretical choice.
+    let primary_choice = ranked
+        .ready
+        .filter(|choice| ready_and_covers_language(facts, choice, &primary_language))
+        .or_else(|| {
+            ranked
+                .best
+                .filter(|choice| ready_and_covers_language(facts, choice, &primary_language))
+        })
+        .or_else(|| {
+            ranked.others.iter().copied().find(|choice| {
+                cloud_choice_configured(facts, choice)
+                    && ready_and_covers_language(facts, choice, &primary_language)
+            })
+        });
+    let Some(primary_choice) = primary_choice else {
         return MultiLanguagePlan::SingleEngine { spoken };
     };
-    let primary = PlannedEngine::from_choice(primary);
+    let primary = with_effective_model(facts, PlannedEngine::from_choice(primary_choice));
     if !covers_all(&primary, &spoken) {
         if let Some(choice) = fast_multilingual_cover(facts, &spoken) {
             return MultiLanguagePlan::SingleMultilingualEngine {
@@ -259,6 +357,7 @@ pub(crate) fn plan_multilingual_for_primary(
     if spoken.len() <= 1 {
         return MultiLanguagePlan::SingleEngine { spoken };
     }
+    let primary = with_effective_model(facts, primary);
     if covers_all(&primary, &spoken) {
         return MultiLanguagePlan::SingleMultilingualEngine {
             choice: primary,
@@ -269,7 +368,7 @@ pub(crate) fn plan_multilingual_for_primary(
     let mut alternates: Vec<PlannedEngine> = Vec::new();
     for language in spoken
         .iter()
-        .filter(|language| !covers(&primary.engine, &primary.model, language))
+        .filter(|language| !covers_planned(&primary, language))
     {
         let language_facts = Facts {
             machine: facts.machine,
@@ -277,12 +376,14 @@ pub(crate) fn plan_multilingual_for_primary(
             spoken: facts.spoken,
             downloaded: facts.downloaded,
             cloud_keys: facts.cloud_keys,
+            cloud_models: facts.cloud_models,
             cloud_allowed: facts.cloud_allowed,
         };
         let ranked = route(&language_facts);
         if let Some(choice) = ranked.ready.filter(automatic_choice) {
-            let planned = PlannedEngine::from_choice(choice);
-            if facts.downloaded.contains(&planned.model)
+            let planned = with_effective_model(facts, PlannedEngine::from_choice(choice));
+            if ready_now(facts, &choice)
+                && covers_planned(&planned, language)
                 && !same_engine(&planned, &primary)
                 && !alternates.iter().any(|alt| same_engine(alt, &planned))
             {
@@ -292,11 +393,11 @@ pub(crate) fn plan_multilingual_for_primary(
         for choice in ranked
             .others
             .iter()
-            .filter(|choice| compute_target(choice.engine) == ComputeTarget::Cloud)
-            .filter(|choice| automatic_choice(choice))
+            .filter(|choice| cloud_choice_configured(facts, choice))
         {
-            let planned = PlannedEngine::from_choice(*choice);
-            if !same_engine(&planned, &primary)
+            let planned = with_effective_model(facts, PlannedEngine::from_choice(*choice));
+            if covers_planned(&planned, language)
+                && !same_engine(&planned, &primary)
                 && !alternates.iter().any(|alt| same_engine(alt, &planned))
             {
                 alternates.push(planned);
@@ -315,7 +416,24 @@ pub(crate) fn plan_multilingual_for_primary(
 enum ScriptFamily {
     Bengali,
     Devanagari,
+    Gujarati,
+    Gurmukhi,
+    Odia,
+    Tamil,
+    Telugu,
+    Kannada,
+    Malayalam,
+    Sinhala,
     Arabic,
+    Hebrew,
+    Armenian,
+    Georgian,
+    Thai,
+    Lao,
+    Myanmar,
+    Khmer,
+    Ethiopic,
+    Tibetan,
     Kana,
     Han,
     Hangul,
@@ -330,11 +448,31 @@ fn script_family(c: char) -> Option<ScriptFamily> {
     match c {
         '\u{0980}'..='\u{09ff}' => Some(ScriptFamily::Bengali),
         '\u{0900}'..='\u{097f}' => Some(ScriptFamily::Devanagari),
+        '\u{0a80}'..='\u{0aff}' => Some(ScriptFamily::Gujarati),
+        '\u{0a00}'..='\u{0a7f}' => Some(ScriptFamily::Gurmukhi),
+        '\u{0b00}'..='\u{0b7f}' => Some(ScriptFamily::Odia),
+        '\u{0b80}'..='\u{0bff}' => Some(ScriptFamily::Tamil),
+        '\u{0c00}'..='\u{0c7f}' => Some(ScriptFamily::Telugu),
+        '\u{0c80}'..='\u{0cff}' => Some(ScriptFamily::Kannada),
+        '\u{0d00}'..='\u{0d7f}' => Some(ScriptFamily::Malayalam),
+        '\u{0d80}'..='\u{0dff}' => Some(ScriptFamily::Sinhala),
         '\u{0600}'..='\u{06ff}'
         | '\u{0750}'..='\u{077f}'
         | '\u{0870}'..='\u{08ff}'
         | '\u{fb50}'..='\u{fdff}'
         | '\u{fe70}'..='\u{feff}' => Some(ScriptFamily::Arabic),
+        '\u{0590}'..='\u{05ff}' | '\u{fb1d}'..='\u{fb4f}' => Some(ScriptFamily::Hebrew),
+        '\u{0530}'..='\u{058f}' => Some(ScriptFamily::Armenian),
+        '\u{10a0}'..='\u{10ff}' | '\u{2d00}'..='\u{2d2f}' => Some(ScriptFamily::Georgian),
+        '\u{0e00}'..='\u{0e7f}' => Some(ScriptFamily::Thai),
+        '\u{0e80}'..='\u{0eff}' => Some(ScriptFamily::Lao),
+        '\u{1000}'..='\u{109f}' | '\u{aa60}'..='\u{aa7f}' => Some(ScriptFamily::Myanmar),
+        '\u{1780}'..='\u{17ff}' | '\u{19e0}'..='\u{19ff}' => Some(ScriptFamily::Khmer),
+        '\u{1200}'..='\u{137f}'
+        | '\u{1380}'..='\u{139f}'
+        | '\u{2d80}'..='\u{2ddf}'
+        | '\u{ab00}'..='\u{ab2f}' => Some(ScriptFamily::Ethiopic),
+        '\u{0f00}'..='\u{0fff}' => Some(ScriptFamily::Tibetan),
         '\u{3040}'..='\u{30ff}' => Some(ScriptFamily::Kana),
         '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => {
             Some(ScriptFamily::Han)
@@ -354,6 +492,25 @@ fn sole_spoken(spoken: &[String], candidates: &[&str]) -> Option<String> {
     (matches.len() == 1).then(|| (*matches[0]).to_owned())
 }
 
+fn latin_chars(text: &str) -> usize {
+    text.chars()
+        .filter(|c| {
+            let c = *c;
+            c.is_ascii_alphabetic()
+                || matches!(
+                    c,
+                    '\u{00c0}'..='\u{024f}' | '\u{1e00}'..='\u{1eff}'
+                )
+        })
+        .count()
+}
+
+fn script_is_dominant(count: usize, text: &str) -> bool {
+    let alphabetic = text.chars().filter(|c| c.is_alphabetic()).count();
+    count >= 2
+        && (count.saturating_mul(10) >= alphabetic.saturating_mul(3) || count >= latin_chars(text))
+}
+
 /// Script evidence constrained to the user's declared languages. Families that
 /// can represent several declared languages (for example Han for Chinese and
 /// Japanese) are treated as ambiguous unless only one is declared.
@@ -364,27 +521,40 @@ fn script_languages(text: &str, spoken: &[String]) -> Vec<(String, usize)> {
     }
     let mut out = Vec::new();
     for (family, count) in counts {
-        if count < 2 {
+        if !script_is_dominant(count, text) {
             continue;
         }
         let language = match family {
-            ScriptFamily::Bengali => sole_spoken(spoken, &["bn"]),
+            ScriptFamily::Bengali => sole_spoken(spoken, &["bn", "as"]),
             ScriptFamily::Devanagari => sole_spoken(spoken, &["hi", "mr", "ne", "sa"]),
-            ScriptFamily::Arabic => sole_spoken(spoken, &["ur", "ar", "fa", "ps"]),
+            ScriptFamily::Gujarati => sole_spoken(spoken, &["gu"]),
+            ScriptFamily::Gurmukhi => sole_spoken(spoken, &["pa"]),
+            ScriptFamily::Odia => sole_spoken(spoken, &["or"]),
+            ScriptFamily::Tamil => sole_spoken(spoken, &["ta"]),
+            ScriptFamily::Telugu => sole_spoken(spoken, &["te"]),
+            ScriptFamily::Kannada => sole_spoken(spoken, &["kn"]),
+            ScriptFamily::Malayalam => sole_spoken(spoken, &["ml"]),
+            ScriptFamily::Sinhala => sole_spoken(spoken, &["si"]),
+            ScriptFamily::Arabic => sole_spoken(spoken, &["ur", "ar", "fa", "ps", "sd"]),
+            ScriptFamily::Hebrew => sole_spoken(spoken, &["he", "yi"]),
+            ScriptFamily::Armenian => sole_spoken(spoken, &["hy"]),
+            ScriptFamily::Georgian => sole_spoken(spoken, &["ka"]),
+            ScriptFamily::Thai => sole_spoken(spoken, &["th"]),
+            ScriptFamily::Lao => sole_spoken(spoken, &["lo"]),
+            ScriptFamily::Myanmar => sole_spoken(spoken, &["my"]),
+            ScriptFamily::Khmer => sole_spoken(spoken, &["km"]),
+            ScriptFamily::Ethiopic => sole_spoken(spoken, &["am"]),
+            ScriptFamily::Tibetan => sole_spoken(spoken, &["bo"]),
             ScriptFamily::Kana => sole_spoken(spoken, &["ja"]),
-            ScriptFamily::Han => {
-                let zh = spoken.iter().any(|code| code == "zh");
-                let ja = spoken.iter().any(|code| code == "ja");
-                match (zh, ja) {
-                    (true, false) => Some("zh".to_owned()),
-                    (false, true) => Some("ja".to_owned()),
-                    _ => None,
-                }
-            }
+            ScriptFamily::Han => sole_spoken(spoken, &["zh", "yue", "ja"]),
             ScriptFamily::Hangul => sole_spoken(spoken, &["ko"]),
-            ScriptFamily::Cyrillic => {
-                sole_spoken(spoken, &["ru", "uk", "bg", "sr", "mk", "kk", "mn", "be"])
-            }
+            ScriptFamily::Cyrillic => sole_spoken(
+                spoken,
+                &[
+                    "ru", "uk", "bg", "sr", "mk", "kk", "mn", "be", "tg", "tt", "ba", "uz", "tk",
+                    "bs",
+                ],
+            ),
             ScriptFamily::Greek => sole_spoken(spoken, &["el"]),
         };
         if let Some(language) = language {
@@ -415,7 +585,7 @@ fn latin_function_word_language(language: &str) -> bool {
 fn target_for<'a>(alternates: &'a [PlannedEngine], language: &str) -> Option<&'a PlannedEngine> {
     alternates
         .iter()
-        .find(|alternate| covers(&alternate.engine, &alternate.model, language))
+        .find(|alternate| covers_planned(alternate, language))
 }
 
 fn reroute_to<'a>(
@@ -429,6 +599,42 @@ fn reroute_to<'a>(
         RerouteReason::ScriptMismatch
     };
     Some((target, reason))
+}
+
+fn function_word_language(
+    text: &str,
+    spoken: &[String],
+    primary: &PlannedEngine,
+) -> Option<String> {
+    let scores = transcript_text::guard::distinct_function_word_scores_for_routing(text);
+    let mut best_uncovered = 0usize;
+    let mut uncovered_leaders: Vec<&str> = Vec::new();
+    let mut best_covered = 0usize;
+
+    for (language, score) in scores {
+        if !spoken.iter().any(|declared| declared == language) {
+            continue;
+        }
+        if covers_planned(primary, language) {
+            best_covered = best_covered.max(score);
+            continue;
+        }
+        if score < MIN_FUNCTION_WORD_HITS {
+            continue;
+        }
+        if score > best_uncovered {
+            best_uncovered = score;
+            uncovered_leaders.clear();
+            uncovered_leaders.push(language);
+        } else if score == best_uncovered {
+            uncovered_leaders.push(language);
+        }
+    }
+
+    if uncovered_leaders.len() != 1 || best_uncovered < best_covered.saturating_add(2) {
+        return None;
+    }
+    Some(uncovered_leaders[0].to_owned())
 }
 
 /// Conservative mismatch evaluation. It is intentionally allowed to miss a
@@ -456,7 +662,7 @@ pub fn evaluate_reroute(
         return RerouteDecision::Keep;
     }
 
-    let uncovered = |language: &str| !covers(&primary.engine, &primary.model, language);
+    let uncovered = |language: &str| !covers_planned(primary, language);
     let reported = language_base(primary_language);
     if !reported.is_empty()
         && spoken.iter().any(|language| language == &reported)
@@ -484,29 +690,15 @@ pub fn evaluate_reroute(
         }
     }
 
-    let scores = transcript_text::guard::distinct_function_word_scores(primary_transcript);
-    let mut best: Option<(String, usize)> = None;
-    for (language, score) in scores {
-        if score < MIN_FUNCTION_WORD_HITS
-            || !spoken.iter().any(|declared| declared == language)
-            || !uncovered(language)
-        {
-            continue;
-        }
-        if best
-            .as_ref()
-            .is_none_or(|(_, best_score)| score > *best_score)
-        {
-            best = Some((language.to_owned(), score));
-        }
-    }
-    if let Some((language, _)) = best {
-        if let Some((target, reason)) = reroute_to(alternates, &language) {
-            return RerouteDecision::Reroute {
-                target: target.clone(),
-                reason,
-                language,
-            };
+    if let Some(language) = function_word_language(primary_transcript, spoken, primary) {
+        if uncovered(&language) {
+            if let Some((target, reason)) = reroute_to(alternates, &language) {
+                return RerouteDecision::Reroute {
+                    target: target.clone(),
+                    reason,
+                    language,
+                };
+            }
         }
     }
     RerouteDecision::Keep
@@ -550,12 +742,24 @@ mod tests {
         cloud_keys: &'a [&'a str],
         cloud_allowed: bool,
     ) -> Facts<'a> {
+        facts_with_cloud_models(language, spoken, downloaded, cloud_keys, &[], cloud_allowed)
+    }
+
+    fn facts_with_cloud_models<'a>(
+        language: &'a str,
+        spoken: &'a [&'a str],
+        downloaded: &'a BTreeSet<String>,
+        cloud_keys: &'a [&'a str],
+        cloud_models: &'a [(&'a str, &'a str)],
+        cloud_allowed: bool,
+    ) -> Facts<'a> {
         Facts {
             machine: Machine::MacAppleSilicon,
             language,
             spoken,
             downloaded,
             cloud_keys,
+            cloud_models,
             cloud_allowed,
         }
     }
@@ -801,6 +1005,278 @@ mod tests {
             ComputeTarget::Remote,
             &whisper,
             true
+        ));
+    }
+
+    #[test]
+    fn facts_language_is_normalized_before_v1_routing() {
+        let base_downloaded = downloaded(&[V2, TURBO]);
+        let canonical =
+            plan_multilingual(&facts("en", &["en", "de"], &base_downloaded, &[], false));
+        for language in ["en-US", "EN", " en "] {
+            assert_eq!(
+                plan_multilingual(&facts(
+                    language,
+                    &["en", "de"],
+                    &base_downloaded,
+                    &[],
+                    false
+                )),
+                canonical,
+                "{language:?} must route exactly like en"
+            );
+        }
+
+        for (language, canonical_language, spoken) in
+            [("bn-BD", "bn", ["bn", "en"]), ("zh-CN", "zh", ["zh", "en"])]
+        {
+            let turbo_downloaded = downloaded(&[TURBO]);
+            assert_eq!(
+                plan_multilingual(&facts(language, &spoken, &turbo_downloaded, &[], false)),
+                plan_multilingual(&facts(
+                    canonical_language,
+                    &spoken,
+                    &turbo_downloaded,
+                    &[],
+                    false
+                )),
+                "{language:?} must route exactly like {canonical_language}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_english_urls_and_identifiers_do_not_reroute_to_eu_alternates() {
+        let samples = [
+            "I want to do the deployment tomorrow",
+            "https://example.com/do/to/i",
+            "foo_to_do_i",
+            "I have a plan as good as no alternative",
+            "if Dan is in the van",
+            "please open https://example.com/do/to/i now",
+            "please update foo_to_do_i now",
+        ];
+        for secondary in ["pl", "pt", "nl"] {
+            let spoken = ["en", secondary];
+            let plan = v2_turbo_plan(&spoken, "en");
+            for text in samples {
+                assert_eq!(
+                    rerouted(&plan, text),
+                    RerouteDecision::Keep,
+                    "{text:?} must not reroute en/{secondary}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn genuine_polish_portuguese_and_dutch_sentences_still_reroute() {
+        for (secondary, text) in [
+            ("pl", "i to nie jest dobra decyzja dla nas"),
+            ("pt", "eu não vou para a escola com eles amanhã"),
+            ("nl", "dat is niet goed voor ons in het huis"),
+        ] {
+            let spoken = ["en", secondary];
+            let plan = v2_turbo_plan(&spoken, "en");
+            let decision = rerouted(&plan, text);
+            assert!(
+                matches!(
+                    decision.reroute(),
+                    Some((_, RerouteReason::LanguageMismatch, language)) if language == secondary
+                ),
+                "expected a {secondary} reroute, got {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn uncovered_function_word_ties_keep_the_primary() {
+        let spoken = ["en", "de", "nl"];
+        let plan = v2_turbo_plan(&spoken, "en");
+        let tied = "der das ist die dat het in";
+        assert_eq!(rerouted(&plan, tied), RerouteDecision::Keep);
+    }
+
+    #[test]
+    fn a_small_foreign_script_island_in_english_keeps_the_primary() {
+        let plan = v2_turbo_plan(&["en", "bn"], "en");
+        assert_eq!(
+            rerouted(&plan, "add বাংলা support to the header"),
+            RerouteDecision::Keep
+        );
+    }
+
+    #[test]
+    fn hebrew_thai_and_tamil_scripts_reroute_when_they_dominate() {
+        for (language, text) in [
+            ("he", "אני מדבר עברית עכשיו"),
+            ("th", "ฉันกำลังพูดภาษาไทย"),
+            ("ta", "நான் தமிழ் பேசுகிறேன்"),
+        ] {
+            let spoken = ["en", language];
+            let plan = v2_turbo_plan(&spoken, "en");
+            let decision = rerouted(&plan, text);
+            assert!(
+                matches!(
+                    decision.reroute(),
+                    Some((_, RerouteReason::ScriptMismatch, found)) if found == language
+                ),
+                "expected a {language} script reroute, got {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn undownloaded_best_local_model_is_not_an_active_primary() {
+        let downloaded = downloaded(&[]);
+        assert_eq!(
+            plan_multilingual(&facts("en", &["en", "de"], &downloaded, &[], false)),
+            MultiLanguagePlan::SingleEngine {
+                spoken: vec!["en".into(), "de".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn configured_cloud_can_be_primary_when_nothing_local_is_ready() {
+        let downloaded = downloaded(&[]);
+        let keys = ["soniox"];
+        let plan = plan_multilingual(&facts("en", &["en", "de"], &downloaded, &keys, true));
+        let MultiLanguagePlan::SingleMultilingualEngine { choice, .. } = plan else {
+            panic!("configured Soniox should be a ready multilingual primary: {plan:?}");
+        };
+        assert_eq!(choice.engine, "soniox");
+        assert_eq!(choice.compute, ComputeTarget::Cloud);
+    }
+
+    #[test]
+    fn deepgram_coverage_uses_the_selected_cloud_model() {
+        let downloaded = downloaded(&[]);
+        let keys = ["deepgram"];
+        let nova2 = [("deepgram", "nova-2")];
+        let plan = plan_multilingual(&facts_with_cloud_models(
+            "en",
+            &["en", "bn"],
+            &downloaded,
+            &keys,
+            &nova2,
+            true,
+        ));
+        let MultiLanguagePlan::PrimaryWithAlternates {
+            primary,
+            alternates,
+            ..
+        } = plan
+        else {
+            panic!("Nova 2 must not claim Bengali coverage: {plan:?}");
+        };
+        assert_eq!(primary.model, "nova-2");
+        assert!(alternates.is_empty());
+
+        let nova3 = [("deepgram", "nova-3")];
+        let plan = plan_multilingual(&facts_with_cloud_models(
+            "en",
+            &["en", "bn"],
+            &downloaded,
+            &keys,
+            &nova3,
+            true,
+        ));
+        assert!(
+            matches!(plan, MultiLanguagePlan::SingleMultilingualEngine { ref choice, .. }
+                if choice.engine == "deepgram" && choice.model == "nova-3"),
+            "Nova 3 should cover English and Bengali: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn deepgram_nova2_is_not_a_primary_for_a_nova3_only_language() {
+        let downloaded = downloaded(&[]);
+        let keys = ["deepgram"];
+        let nova2 = [("deepgram", "nova-2")];
+        assert_eq!(
+            plan_multilingual(&facts_with_cloud_models(
+                "bn",
+                &["bn", "en"],
+                &downloaded,
+                &keys,
+                &nova2,
+                true,
+            )),
+            MultiLanguagePlan::SingleEngine {
+                spoken: vec!["bn".into(), "en".into()]
+            },
+            "Nova 2 must not inherit Nova 3's Bengali coverage"
+        );
+    }
+
+    #[test]
+    fn deepgram_nova2_is_not_an_alternate_for_a_nova3_only_language() {
+        let v2_downloaded = downloaded(&[V2]);
+        let keys = ["deepgram"];
+        let nova2 = [("deepgram", "nova-2")];
+        let plan = plan_multilingual(&facts_with_cloud_models(
+            "en",
+            &["en", "bn"],
+            &v2_downloaded,
+            &keys,
+            &nova2,
+            true,
+        ));
+        let MultiLanguagePlan::PrimaryWithAlternates { alternates, .. } = plan else {
+            panic!("English-only V2 should remain the primary: {plan:?}");
+        };
+        assert!(
+            alternates.iter().all(|engine| engine.engine != "deepgram"),
+            "Nova 2 must not be offered for Bengali: {alternates:?}"
+        );
+
+        let nova3 = [("deepgram", "nova-3")];
+        let plan = plan_multilingual(&facts_with_cloud_models(
+            "en",
+            &["en", "bn"],
+            &v2_downloaded,
+            &keys,
+            &nova3,
+            true,
+        ));
+        let MultiLanguagePlan::PrimaryWithAlternates { alternates, .. } = plan else {
+            panic!("English-only V2 should remain the primary: {plan:?}");
+        };
+        assert!(
+            alternates
+                .iter()
+                .any(|engine| engine.engine == "deepgram" && engine.model == "nova-3"),
+            "Nova 3 should be a Bengali alternate: {alternates:?}"
+        );
+    }
+
+    #[test]
+    fn engine_covers_all_uses_the_concrete_cloud_model() {
+        let spoken = vec!["en".to_owned(), "bn".to_owned()];
+        assert!(!engine_covers_all(
+            "deepgram",
+            "deepgram",
+            Some("nova-2"),
+            &spoken
+        ));
+        assert!(engine_covers_all(
+            "deepgram",
+            "deepgram",
+            Some("nova-3"),
+            &spoken
+        ));
+    }
+
+    #[test]
+    fn same_engine_normalizes_cloud_successor_models() {
+        assert!(same_engine(
+            &PlannedEngine::runtime("soniox", "stt-async-v5"),
+            &PlannedEngine::runtime("soniox", "stt-async-v6")
+        ));
+        assert!(!same_engine(
+            &PlannedEngine::runtime("deepgram", "nova-2"),
+            &PlannedEngine::runtime("deepgram", "nova-3")
         ));
     }
 }

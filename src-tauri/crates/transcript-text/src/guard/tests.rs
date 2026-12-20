@@ -609,3 +609,25 @@ fn long_text_without_a_sentence_end_is_not_polished() {
     )));
     assert!(!long_unpunctuated(&"don't ".repeat(31)));
 }
+
+#[test]
+fn routing_function_words_skip_urls_paths_and_identifiers() {
+    let score = |text: &str, language: &str| {
+        distinct_function_word_scores_for_routing(text)
+            .into_iter()
+            .find(|(code, _)| *code == language)
+            .map_or(0, |(_, score)| score)
+    };
+
+    for technical in [
+        "https://example.com/do/to/i",
+        "www.example.com/do/to/i",
+        "foo_to_do_i",
+        "/do/to/i",
+        "do.to.i",
+        "someone@example.com",
+    ] {
+        assert_eq!(score(technical, "pl"), 0, "{technical}");
+    }
+    assert_eq!(score("please use do to i in prose", "pl"), 3);
+}
