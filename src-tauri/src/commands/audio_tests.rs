@@ -1,5 +1,7 @@
+use super::lifecycle::{should_hide_pill_when_idle, start_continuation_is_stale};
+use super::outcomes::ai_failure_payload;
 use super::{
-    ai_failure_category, ai_failure_notice, ai_failure_payload, begin_recording_generation,
+    ai_failure_category, ai_failure_notice, begin_recording_generation,
     build_failed_transcription_row, build_remote_transcription_result, build_transcription_job,
     build_translation_failed_history_metadata, build_writing_history_metadata,
     classify_polish_outcome, consume_pending_stop_after_start, decide_start_readiness,
@@ -7,8 +9,8 @@ use super::{
     is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_model,
     persist_if_current, plan_desktop_writing_success, queue_stop_during_start,
     recording_generation_is_stale, recording_license_state, recording_started_cue_eligible,
-    set_in_flight_transcription_audio, should_hide_pill_when_idle, silence_event_runs_in_state,
-    silence_timeout_disposition, stop_should_reset_to_idle, sync_retranscription_failure_metadata,
+    set_in_flight_transcription_audio, silence_event_runs_in_state, silence_timeout_disposition,
+    stop_should_reset_to_idle, sync_retranscription_failure_metadata,
     take_in_flight_transcription_audio, transcript_ready_cue_eligible, RecordingConfig,
     RecordingLicenseState, SilenceDetectorEvent, SilenceTimeoutDisposition, StartReadinessDecision,
     StopInFlightGuard, TranscriptionFailure, TranscriptionStatus,
@@ -198,8 +200,8 @@ fn recording_started_cue_requires_current_recording_without_pending_stop() {
 
 #[test]
 fn stale_generation_after_pill_await_aborts_start_continuation() {
-    assert!(!super::start_continuation_is_stale(7, 7));
-    assert!(super::start_continuation_is_stale(7, 8));
+    assert!(!start_continuation_is_stale(7, 7));
+    assert!(start_continuation_is_stale(7, 8));
 }
 
 #[test]
@@ -1801,7 +1803,7 @@ async fn local_preparation_keeps_whisper_pcm_and_the_half_second_boundary() {
 
 #[test]
 fn audio_clip_branch_precedes_every_speech_gate_engine_and_upload_in_the_stop_path() {
-    let source = include_str!("audio.rs").replace("\r\n", "\n");
+    let source = include_str!("audio_stop_exec.rs").replace("\r\n", "\n");
     let stop = source
         .split("async fn stop_take_with_action")
         .nth(1)

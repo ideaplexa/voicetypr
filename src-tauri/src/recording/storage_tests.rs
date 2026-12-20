@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn saving_never_yields_between_copy_and_late_cancel_revocation() {
-    let audio = include_str!("../commands/audio.rs");
+    let audio = include_str!("../commands/audio_history.rs");
     let save = audio
         .split_once("async fn save_recording_internal(")
         .unwrap()

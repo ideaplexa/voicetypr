@@ -470,7 +470,12 @@ mod tests {
     fn dictation_paths_never_focus_the_dashboard() {
         for source in [
             include_str!("../commands/audio.rs"),
+            include_str!("../commands/audio_config.rs"),
+            include_str!("../commands/audio_history.rs"),
+            include_str!("../commands/audio_lifecycle.rs"),
+            include_str!("../commands/audio_outcomes.rs"),
             include_str!("../commands/audio_stop.rs"),
+            include_str!("../commands/audio_stop_exec.rs"),
             include_str!("../commands/audio_lan.rs"),
             include_str!("../commands/audio_upload.rs"),
             include_str!("delivery.rs"),

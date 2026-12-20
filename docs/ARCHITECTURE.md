@@ -1,7 +1,7 @@
 # Voicetypr architecture
 
-Reference for how the code fits together (verified 2026-09-27). The short
-rules agents must follow live in [`AGENTS.md`](../AGENTS.md).
+Reference for how the code fits together (module map verified 2026-12-20).
+The short rules agents must follow live in [`AGENTS.md`](../AGENTS.md).
 
 ## Repository map
 
@@ -38,23 +38,32 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `state/`, `state_machine.rs` | `AppState`, `RecordingState` and allowed transitions |
 | `recording/`, `trigger/` | hotkeys (toggle, push-to-talk, hold) via the `keytrigger` crate |
 | `audio/` | CPAL capture (`recorder.rs`), stream tap, speech evidence, pure-Rust decode/resample/normalize (no ffmpeg) |
-| `commands/` | Tauri commands by area (`audio.rs` owns the recording/transcription flow) |
+| `commands/` | Tauri commands by area; `commands/audio.rs` is the recording command shell, with sibling `audio_*.rs` modules for start/stop preparation, linear stop execution, lifecycle guards, outcomes, history, configuration, upload, routing, preview, LAN, cancellation, and silence handling |
 | `transcription/` | engine-agnostic layer: `executor.rs` (`transcribe_with_app`), `engines.rs`, `stream.rs` (live preview contract), `capabilities.rs` |
+| `recognition/` | pure engine/model routing and availability: `router.rs`, multilingual `router_v2.rs`, model selection |
 | `whisper/` | in-process Whisper, model cache, decode-ahead preview, Windows GPU sidecar client |
 | `parakeet/` | Parakeet sidecar process client, protocol messages, model catalog |
-| `cloud_stt/` | Soniox and Deepgram (REST + realtime WebSocket), OpenAI, Groq, Cohere, Gemini, Meta Muse |
+| `cloud_stt/` | Soniox (split under `cloud_stt/soniox/`: async transcription, ownership, storage, cleanup) and Deepgram (REST + realtime WebSocket), OpenAI, Groq, Cohere, Gemini, Meta Muse |
 | `remote/` | LAN network sharing (warp HTTP server/client, UDP discovery) |
 | `writing/` | post-recognition text: vocabulary, library rules, app category, Polish pipeline |
-| `ai/` | Polish providers: HTTP APIs, agent CLIs (Claude Code, pi, omp), prompts, catalog |
+| `local_polish/` | bundled local cleanup helper worker, verified model delivery, Labs and Light implementations |
+| `ai/` | Polish providers: HTTP APIs, agent CLIs (Claude Code, pi, omp; `agent_cli.rs` shell plus `agent_cli/` runtime modules), prompts, catalog |
 | `license/`, `secure_store.rs` | licensing; AES-256-GCM encrypted `secure.dat` for secrets |
 | `telemetry.rs`, `product_analytics.rs` | PostHog errors and product events |
 | `media/`, `menu/`, `window_manager.rs`, `utils/` | media pause, tray, window/pill placement, logging |
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
-them): `commands/audio.rs` (~8.7k lines), `cloud_stt/soniox.rs` (~4.6k),
-`ai/agent_cli.rs` (~4.4k), `remote/http.rs` (~3k), `lib.rs`,
-`commands/remote.rs`, `commands/ai.rs`, `audio/recorder.rs`,
-`commands/settings.rs`.
+them). Remaining monoliths: `remote/http.rs` (~3.0k lines),
+`audio/recorder.rs` (~2.8k), `commands/ai.rs` (~2.3k),
+`commands/remote.rs` (~2.1k), `lib.rs` (~2.1k), and
+`commands/settings.rs` (~1.9k). Already split but still large where the
+linear pipeline or shell remains concentrated: `commands/audio.rs` (~1.1k
+shell; `audio_stop_exec.rs` ~1.7k, `audio_history.rs` ~1.1k,
+`audio_upload.rs` ~1.0k) and `recognition/router_v2.rs` (~1.3k beside
+`router.rs` ~1.2k). Completed splits: `cloud_stt/soniox/` (largest
+`transcribe.rs` ~0.7k), `ai/agent_cli.rs` (~0.2k shell) plus
+`ai/agent_cli/` (largest `output.rs` ~0.8k), and `local_polish/` (largest
+`labs.rs` ~0.6k).
 
 ## Dictation pipeline
 
@@ -81,8 +90,8 @@ them): `commands/audio.rs` (~8.7k lines), `cloud_stt/soniox.rs` (~4.6k),
    restored); history saved.
 
 `RecordingState`: `Idle → Starting → Recording → Stopping → Transcribing →
-Idle`; any → `Error`; `Error → Idle`. Transitions happen in
-`commands/audio.rs`, not in the hotkey layer.
+Idle`; any → `Error`; `Error → Idle`. Transitions happen in the
+`commands/audio.rs` module tree, not in the hotkey layer.
 
 Headless takes (`voicetypr dictate take`, `dictate_cli/take.rs`): the CLI sends
 decoded samples to the running app, `audio/file_feed.rs` plays them into the
