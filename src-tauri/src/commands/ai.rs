@@ -960,10 +960,11 @@ pub async fn get_enhancement_options_for_ai_enabled(
     let store = app.store("settings").map_err(|e| e.to_string())?;
     let has_model_and_key = has_ai_model_and_key(&app)?;
     let builtin_polish = crate::ai::builtin::active(&app, has_model_and_key);
+    let local_light_ready = crate::local_polish::light::standalone_ready(&app, has_model_and_key);
     let stored_options = store.get("enhancement_options");
     let options = crate::ai::prompts::enhancement_options_for_ai_enabled(
         stored_options.as_ref(),
-        ai_enabled || builtin_polish,
+        ai_enabled || builtin_polish || local_light_ready,
     )?;
 
     let settings = load_writing_settings(&app)?;
@@ -976,6 +977,7 @@ pub async fn get_enhancement_options_for_ai_enabled(
             stored_ai_enabled: ai_enabled,
             has_model_and_key,
             builtin_polish,
+            local_light_ready,
         },
     );
 

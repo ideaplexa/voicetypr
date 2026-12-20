@@ -16,19 +16,17 @@ const CLEAN: &str = "Hello there.";
 
 fn selection(
     flag: bool,
-    beta: bool,
     desktop: bool,
     byok: bool,
-    builtin: bool,
+    installed: bool,
     preset: crate::ai::prompts::EnhancementPreset,
     translate: bool,
 ) -> bool {
     local_selected(Selection {
         flag,
-        beta,
         desktop,
         byok,
-        builtin,
+        installed,
         preset,
         translate,
         keep_words: false,
@@ -36,50 +34,19 @@ fn selection(
 }
 
 #[test]
-fn local_polish_labs_off_leaves_provider_selection_unchanged() {
-    assert!(!selection(
-        false,
-        true,
-        true,
-        false,
-        true,
-        CleanDictation,
-        false
-    ));
-    assert!(!selection(
-        true,
-        false,
-        true,
-        false,
-        true,
-        CleanDictation,
-        false
-    ));
-    assert!(!selection(true, true, true, false, true, Message, false));
-    assert!(!selection(
-        true,
-        true,
-        true,
-        false,
-        true,
-        CleanDictation,
-        true
-    ));
-    assert!(selection(
-        true,
-        true,
-        true,
-        false,
-        true,
-        CleanDictation,
-        false
-    ));
+fn local_light_selection_is_standalone_and_flag_is_legacy_compatible() {
+    assert!(!selection(false, true, false, true, CleanDictation, false));
+    assert!(selection(true, true, false, true, CleanDictation, false));
+    assert!(!selection(true, true, false, false, CleanDictation, false));
+    assert!(!selection(true, true, false, true, Message, false));
+    assert!(!selection(true, true, false, true, CleanDictation, true));
+    assert!(!selection(true, true, true, true, CleanDictation, false));
+    assert!(!selection(true, false, false, true, CleanDictation, false));
     assert!(!local_selected(Selection {
         flag: true,
-        beta: true,
         desktop: true,
         byok: false,
-        builtin: true,
+        installed: true,
         preset: CleanDictation,
         translate: false,
         keep_words: true,
@@ -104,8 +71,8 @@ fn local_polish_labs_off_leaves_provider_selection_unchanged() {
     assert_eq!(store.get(super::labs::FLAG), Some(serde_json::json!(true)));
 }
 
-#[tokio::test]
-async fn local_polish_cannot_replace_an_unavailable_hosted_provider() {
+#[test]
+fn hosted_server_polish_stays_disabled_and_does_not_gate_local_light() {
     for status in [
         LicenseState::None,
         LicenseState::Expired,
@@ -120,49 +87,15 @@ async fn local_polish_cannot_replace_an_unavailable_hosted_provider() {
             verification_state: None,
             verification_expires_at: None,
         }));
-        let builtin = crate::ai::builtin::eligible(true, false, &cached);
-        assert!(!selection(
-            true,
-            true,
-            true,
-            false,
-            builtin,
-            CleanDictation,
-            false
-        ));
+        assert!(!crate::ai::builtin::eligible(true, false, &cached));
+        assert!(!crate::ai::builtin::eligible(true, true, &cached));
     }
-    super::labs::worker_test::missing_or_invalid_weights().await;
+    assert!(selection(true, true, false, true, CleanDictation, false));
 }
 
-#[test]
-fn local_polish_never_replaces_byok_or_onboarding_try() {
-    assert!(selection(
-        true,
-        true,
-        true,
-        false,
-        true,
-        CleanDictation,
-        false
-    ));
-    assert!(!selection(
-        true,
-        true,
-        true,
-        true,
-        true,
-        CleanDictation,
-        false
-    ));
-    assert!(!selection(
-        true,
-        true,
-        false,
-        false,
-        true,
-        CleanDictation,
-        false
-    ));
+#[tokio::test]
+async fn local_polish_labs_worker_still_rejects_missing_or_invalid_weights() {
+    super::labs::worker_test::missing_or_invalid_weights().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -285,7 +218,7 @@ async fn g2_labs_delivery_uses_projection_only_when_flag_on() {
     const RAW: &str = "We met Nina Maria Weber at the station";
     const REPLY: &str = "We met Nina, Maria, Weber at the station.";
     for flag in [true, false] {
-        let selected = selection(flag, true, true, false, true, CleanDictation, false);
+        let selected = selection(flag, true, false, true, CleanDictation, false);
         let text = dispatch(
             selected,
             RAW,

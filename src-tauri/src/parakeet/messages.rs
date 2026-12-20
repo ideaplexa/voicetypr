@@ -121,6 +121,8 @@ pub enum ParakeetCommand {
         input_ids: Vec<u32>,
         idle_seconds: u64,
     },
+    /// Drop the resident Local Light tagger without touching the transcription model.
+    LightUnload {},
 }
 
 pub const SHORT_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -151,6 +153,7 @@ impl ParakeetCommand {
             Self::DeleteModel { .. } => "delete_model",
             Self::Shutdown { .. } => "shutdown",
             Self::LightTag { .. } => "light_tag",
+            Self::LightUnload {} => "light_unload",
         }
     }
 
@@ -177,7 +180,8 @@ impl ParakeetCommand {
             | Self::StreamWarm { .. }
             | Self::DeleteModel { .. }
             | Self::UnloadModel { .. }
-            | Self::LightTag { .. } => SHORT_REQUEST_TIMEOUT_SECS,
+            | Self::LightTag { .. }
+            | Self::LightUnload {} => SHORT_REQUEST_TIMEOUT_SECS,
         }
     }
 }
@@ -539,6 +543,10 @@ mod tests {
         let warming: ParakeetResponse =
             serde_json::from_value(serde_json::json!({ "type": "light_warming" })).unwrap();
         assert!(matches!(warming, ParakeetResponse::LightWarming {}));
+        assert_eq!(
+            serde_json::to_value(ParakeetCommand::LightUnload {}).unwrap(),
+            serde_json::json!({ "type": "light_unload" })
+        );
     }
 
     #[test]

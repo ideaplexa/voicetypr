@@ -1,0 +1,133 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { LocalLightSetting } from "@/components/polish/LocalLightSetting";
+import type { LocalLightStatus } from "@/types";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
+
+const baseStatus: LocalLightStatus = {
+  supported: true,
+  platform: "windows_x64",
+  enabled: false,
+  published: false,
+  state: { state: "unavailable" },
+  download_size: 201_000_000,
+  model_size: 184_283_780,
+  installed_size: 0,
+};
+
+function mockInvoke(status: LocalLightStatus) {
+  vi.mocked(invoke).mockImplementation(async (command: string) => {
+    if (command === "get_local_light_status") return status;
+    if (command === "set_local_light_enabled") return { ...status, enabled: true };
+    if (command === "download_local_light_model")
+      return { ...status, state: { state: "ready" }, installed_size: status.download_size };
+    if (command === "delete_local_light_model")
+      return { ...status, state: { state: "not_installed" }, installed_size: 0 };
+    return undefined;
+  });
+}
+
+describe("LocalLightSetting", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("is honest and nonfunctional when the download is not published", async () => {
+    mockInvoke(baseStatus);
+    render(<LocalLightSetting />);
+
+    expect(await screen.findByText("Not published")).toBeInTheDocument();
+    expect(screen.getByText(/184 MB/)).toBeInTheDocument();
+    expect(
+      screen.getByText("Download not published yet — weights will be hosted on Hugging Face."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Download/ })).toBeDisabled();
+    expect(screen.getByText(/never sent to the cloud/)).toBeInTheDocument();
+  });
+
+  it("explains platform support and disables the toggle", async () => {
+    mockInvoke({
+      ...baseStatus,
+      supported: false,
+      platform: null,
+      state: { state: "unsupported" },
+    });
+    render(<LocalLightSetting />);
+
+    expect(await screen.findByText("Unsupported")).toBeInTheDocument();
+    expect(
+      screen.getByText("Local Light requires Apple Silicon macOS or Windows x64."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Use Local Light" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(screen.queryByRole("button", { name: /Download/ })).not.toBeInTheDocument();
+  });
+
+  it("toggles the backend-owned setting", async () => {
+    mockInvoke({
+      ...baseStatus,
+      state: { state: "ready" },
+      published: true,
+      installed_size: baseStatus.download_size,
+    });
+    const user = userEvent.setup();
+    render(<LocalLightSetting />);
+
+    await user.click(await screen.findByRole("switch", { name: "Use Local Light" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("set_local_light_enabled", { enabled: true }),
+    );
+  });
+
+  it("downloads, repairs, and deletes through the dedicated commands", async () => {
+    mockInvoke({ ...baseStatus, published: true, state: { state: "not_installed" } });
+    const user = userEvent.setup();
+    render(<LocalLightSetting />);
+
+    await user.click(await screen.findByRole("button", { name: /Download/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("download_local_light_model"));
+    expect(await screen.findByText("Ready")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Delete/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("delete_local_light_model"));
+    expect(await screen.findByText("Not installed")).toBeInTheDocument();
+  });
+
+
+  it("does not call a repair-needed install verified", async () => {
+    mockInvoke({
+      ...baseStatus,
+      published: true,
+      state: { state: "needs_repair" },
+      installed_size: baseStatus.download_size,
+    });
+    render(<LocalLightSetting />);
+
+    expect(await screen.findByText("Needs repair")).toBeInTheDocument();
+    expect(
+      screen.getByText("Some pinned files are missing or corrupted. Repair or delete them before use."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Verified files are stored on this device.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Repair/ })).toBeEnabled();
+  });
+
+  it("shows download progress with a cancel action", async () => {
+    mockInvoke({
+      ...baseStatus,
+      published: true,
+      state: { state: "downloading", received: 92_141_890, total: 201_000_000 },
+    });
+    render(<LocalLightSetting />);
+
+    expect(await screen.findByText("Downloading")).toBeInTheDocument();
+    expect(screen.getByText(/46% of 201 MB/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Cancel/ })).toBeInTheDocument();
+  });
+});

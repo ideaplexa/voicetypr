@@ -30,6 +30,7 @@ enum LightTagger {
     }
 
     private static var state = State.idle
+    private static var loadGeneration = 0
     private static var idleSeconds = 120
     private static var idleUnload: Task<Void, Never>?
 
@@ -96,6 +97,8 @@ enum LightTagger {
     /// until it ends. It writes nothing to the protocol; the next request
     /// sees its result.
     private static func startLoad(_ path: String) {
+        loadGeneration += 1
+        let generation = loadGeneration
         state = .loading(path: path)
         LibraryStdout.begin()
         let started = Date()
@@ -111,12 +114,13 @@ enum LightTagger {
             let entry = sweepCompiledCopies(in: compiledCacheRoots(), current: path)
             let created = (try? entry?.resourceValues(forKeys: [.creationDateKey]))?.creationDate
             let source = entry == nil ? "no cache entry" : (created ?? .distantPast) >= started ? "compiled" : "cache hit"
-            await finishLoad(path, loaded, started: started, source: source)
+            await finishLoad(path, loaded, started: started, source: source, generation: generation)
         }
     }
 
-    private static func finishLoad(_ path: String, _ loaded: Loaded?, started: Date, source: String) {
+    private static func finishLoad(_ path: String, _ loaded: Loaded?, started: Date, source: String, generation: Int) {
         LibraryStdout.end()
+        guard generation == loadGeneration else { return }
         let elapsed = Int(Date().timeIntervalSince(started) * 1000)
         if let loaded {
             state = .loaded(path: path, model: loaded.model)
@@ -126,6 +130,15 @@ enum LightTagger {
             log("light: model did not load (\(elapsed) ms, \(source))")
         }
         scheduleUnload()
+    }
+
+    /// Delivery may replace the pinned files. Drop the resident model and
+    /// invalidate any load still crossing back from its background thread.
+    static func unload() {
+        loadGeneration += 1
+        idleUnload?.cancel()
+        idleUnload = nil
+        state = .idle
     }
 
     private static func predict(_ model: MLModel, ids: [Int]) throws -> ([Float], [Float]) {

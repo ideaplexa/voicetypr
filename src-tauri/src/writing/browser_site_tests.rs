@@ -26,6 +26,7 @@ fn inputs(global_preset: EnhancementPreset) -> PipelineConfigInputs {
             stored_ai_enabled: true,
             has_model_and_key: true,
             builtin_polish: false,
+            local_light_ready: false,
         },
     }
 }

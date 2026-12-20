@@ -19,6 +19,7 @@ const RELEASE: &str = include_str!("../../models/local-polish/artifact.json");
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DeliveryState {
+    Unsupported,
     Unavailable,
     Unchecked,
     NotInstalled,

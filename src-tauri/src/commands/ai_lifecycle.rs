@@ -468,6 +468,7 @@ mod tests {
             final_text_language: "same_as_transcript".into(),
             ai_effective: true,
             builtin_polish: false,
+            local_light_ready: false,
             category_hint: Some(crate::writing::AppCategory::Browser),
             polish_destination: None,
             physical_category_hint: Some(crate::writing::AppCategory::Browser),

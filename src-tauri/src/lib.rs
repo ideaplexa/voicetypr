@@ -976,12 +976,26 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // Initialize unified application state
             app.manage(AppState::new());
-            if release_channel::IS_PRERELEASE_BUILD {
-                if let Ok(dir) = app.path().app_local_data_dir() {
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                if release_channel::IS_PRERELEASE_BUILD {
                     if let Ok(labs) = local_polish::labs::Labs::new(&dir) {
                         app.manage(labs);
                     }
-                    app.manage(local_polish::light::Light::for_app(&dir, app.handle()));
+                }
+                match local_polish::light::delivery::LocalLightDelivery::new(&dir) {
+                    Ok(delivery) => {
+                        let install_lock = delivery.install_lock();
+                        let light = local_polish::light::Light::for_app_with_install_lock(
+                            &dir,
+                            app.handle(),
+                            install_lock,
+                        );
+                        let delivery = Arc::new(delivery.with_light(light.clone()));
+                        app.manage(light);
+                        app.manage(delivery.clone());
+                        commands::local_light::start_delivery_events(app.handle().clone(), delivery);
+                    }
+                    Err(error) => log::warn!("Local Light delivery did not start: {error}"),
                 }
             }
             app.manage(crate::pill::hit_test::PointerState::default());
@@ -1474,6 +1488,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             update_enhancement_options,
             get_writing_settings,
             update_writing_settings,
+            commands::local_light::get_local_light_status,
+            commands::local_light::download_local_light_model,
+            commands::local_light::cancel_local_light_download,
+            commands::local_light::delete_local_light_model,
+            commands::local_light::set_local_light_enabled,
             commands::profile::export_profile_json,
             commands::profile::inspect_profile_json,
             commands::profile::import_profile_json,
@@ -1658,6 +1677,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
                     if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
                         parakeet.shutdown().await;
+                    }
+                    if let Some(delivery) = app_handle
+                        .try_state::<Arc<local_polish::light::delivery::LocalLightDelivery>>()
+                    {
+                        delivery.shutdown().await;
                     }
                     if let Some(light) = app_handle.try_state::<local_polish::light::Light>() {
                         light.shutdown().await;

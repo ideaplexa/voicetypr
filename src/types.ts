@@ -84,6 +84,25 @@ export const isCloudModel = (model: ModelInfo): model is CloudModelInfo => model
 
 export const isLocalModel = (model: ModelInfo): model is LocalModelInfo => model.kind === "local";
 
+/** Local Light delivery state mirrored from the backend `DeliveryState` enum. */
+export type LocalLightDeliveryState =
+  | { state: "unchecked" | "unsupported" | "unavailable" | "not_installed" | "ready" | "needs_repair" | "cancelled" | "failed" }
+  | { state: "downloading"; received: number; total: number };
+
+/** Local Light install and opt-in snapshot returned by `get_local_light_status`. */
+export interface LocalLightStatus {
+  supported: boolean;
+  platform: "macos" | "windows_x64" | null;
+  enabled: boolean;
+  published: boolean;
+  state: LocalLightDeliveryState;
+  /** Full pinned download including tokenizer and licence files. */
+  download_size: number;
+  /** Primary model payload used for the headline size. */
+  model_size: number;
+  installed_size: number;
+}
+
 export type RecordingMode = "toggle" | "push_to_talk";
 export interface RecordingStatePayload {
   state: 'idle' | 'starting' | 'recording' | 'stopping' | 'transcribing' | 'error';

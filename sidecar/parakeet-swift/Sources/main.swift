@@ -2103,6 +2103,10 @@ struct ParakeetSidecar {
                 case "light_tag":
                     await LightTagger.handle(json, encoder: encoder)
 
+                case "light_unload":
+                    LightTagger.unload()
+                    sendResponse(OkResponse(command: "light_unload"), encoder: encoder)
+
                 case "shutdown":
                     if activeStreamSession != nil {
                         await cancelStream(encoder: encoder, emitResponse: false)

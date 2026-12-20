@@ -83,9 +83,13 @@ pub fn is_downloaded(directory: &Path, revision: &str, files: &[ModelFile]) -> b
     })
 }
 
-pub(crate) async fn verify_installed(
+/// Full SHA-256 verification of one pinned file set. Unlike
+/// [`verify_installed`], this does not require a committed revision marker,
+/// which lets delivery promote a manually copied install only after every
+/// byte verifies.
+pub(crate) async fn verify_files(
     directory: &Path,
-    manifest: &Manifest<'_>,
+    files: &[ModelFile],
     cancel: Option<&AtomicBool>,
 ) -> bool {
     use tokio::io::AsyncReadExt;
@@ -93,15 +97,11 @@ pub(crate) async fn verify_installed(
     if !fs::symlink_metadata(directory)
         .await
         .is_ok_and(|meta| meta.is_dir())
-        || !fs::symlink_metadata(directory.join(MARKER))
-            .await
-            .is_ok_and(|meta| meta.is_file())
-        || !is_downloaded(directory, manifest.revision, manifest.files)
     {
         return false;
     }
     let mut buffer = vec![0; 128 * 1024];
-    for file in manifest.files {
+    for file in files {
         let path = directory.join(file.name);
         if !fs::symlink_metadata(&path)
             .await
@@ -133,6 +133,21 @@ pub(crate) async fn verify_installed(
         }
     }
     true
+}
+
+pub(crate) async fn verify_installed(
+    directory: &Path,
+    manifest: &Manifest<'_>,
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    if !fs::symlink_metadata(directory.join(MARKER))
+        .await
+        .is_ok_and(|meta| meta.is_file())
+        || !is_downloaded(directory, manifest.revision, manifest.files)
+    {
+        return false;
+    }
+    verify_files(directory, manifest.files, cancel).await
 }
 
 // A backup's marker was written only after its files were verified. An older
@@ -448,15 +463,18 @@ pub(crate) async fn download_verified(
     url_for: impl Fn(&str) -> String,
     progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
-    download_inner(
-        request,
-        url_for,
-        std::future::ready(()),
-        progress,
-        |_| {},
-        true,
-    )
-    .await
+    download_verified_with_unload(request, url_for, std::future::ready(()), progress).await
+}
+
+/// Fully hash-verifying download whose caller may drop a resident runtime
+/// inside the publication gate, immediately before the pinned tree is replaced.
+pub(crate) async fn download_verified_with_unload(
+    request: DownloadRequest<'_>,
+    url_for: impl Fn(&str) -> String,
+    unload: impl std::future::Future<Output = ()>,
+    progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    download_inner(request, url_for, unload, progress, |_| {}, true).await
 }
 
 async fn download_inner(
@@ -537,11 +555,15 @@ async fn download_inner(
                 ));
             }
             let mut response = response;
-            let mut output = fs::File::create(staging.join(file.name))
-                .await
-                .map_err(|_| {
+            let target = staging.join(file.name);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).await.map_err(|_| {
                     format!("Cannot write the {label} download. Check free disk space.")
                 })?;
+            }
+            let mut output = fs::File::create(&target).await.map_err(|_| {
+                format!("Cannot write the {label} download. Check free disk space.")
+            })?;
             let mut size = 0u64;
             let mut hash = Sha256::new();
             while let Some(chunk) = with_cancel(&cancel, response.chunk(), stall, label).await? {

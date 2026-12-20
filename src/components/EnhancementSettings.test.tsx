@@ -19,6 +19,17 @@ function renderStyles(disabled = false) {
   return change;
 }
 
+it("allows only Clean for on-device cleanup when no AI provider is ready", () => {
+  render(<EnhancementSettings preset="PersonalDictation" finalTextLanguage="same_as_transcript"
+    writingSettings={defaultWritingSettings}
+    aiFormattingEnabled={false} cleanDictationEnabled onPresetChange={vi.fn()}
+    onFinalTextLanguageChange={vi.fn()} onWritingSettingsChange={vi.fn()} />);
+  const styles = screen.getByRole("group", { name: "Default style" });
+  expect(within(styles).getByRole("button", { name: "Clean" })).not.toBeDisabled();
+  expect(within(styles).getByRole("button", { name: "Writing" })).toBeDisabled();
+  expect(within(styles).getByRole("button", { name: "Notes" })).toBeDisabled();
+});
+
 it("renders each app's name, visible style, switch and delete button together in one compact row", () => {
   renderStyles();
   rules.forEach((rule, index) => {

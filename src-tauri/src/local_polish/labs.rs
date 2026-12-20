@@ -108,10 +108,9 @@ impl Reason {
 
 pub(crate) struct Selection {
     pub flag: bool,
-    pub beta: bool,
     pub desktop: bool,
     pub byok: bool,
-    pub builtin: bool,
+    pub installed: bool,
     pub preset: EnhancementPreset,
     pub translate: bool,
     pub keep_words: bool,
@@ -119,10 +118,9 @@ pub(crate) struct Selection {
 
 pub(crate) fn local_selected(s: Selection) -> bool {
     s.flag
-        && s.beta
         && s.desktop
         && !s.byok
-        && s.builtin
+        && s.installed
         && s.preset == EnhancementPreset::CleanDictation
         && !s.translate
         && !s.keep_words

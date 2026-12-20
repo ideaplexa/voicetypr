@@ -5,6 +5,10 @@
 use super::labs::{Reason, BUDGET};
 use crate::ai::output_guard::OutputGuardReason;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tauri::Manager;
+use tauri_plugin_store::StoreExt;
+use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(target_os = "macos")]
@@ -24,120 +28,40 @@ mod tokens;
 
 pub(crate) const MODEL: &str = "mmbert-small-tagger-f21df249";
 
-#[cfg_attr(
-    not(any(
-        target_os = "macos",
-        all(target_os = "windows", target_arch = "x86_64")
-    )),
-    allow(dead_code)
-)]
-mod artifact {
-    use crate::parakeet::download::ModelFile;
-    use sha2::{Digest, Sha256};
-    use std::sync::LazyLock;
+pub(crate) mod artifact;
+pub(crate) mod delivery;
 
-    pub(super) const DIRECTORY: &str = "local-light";
-    pub(super) const TOKENIZER: &str = "tokenizer.json";
-
-    /// The ONNX export: int8 token embedding, fp16 other weights.
-    #[cfg(not(target_os = "macos"))]
-    pub(super) const WEIGHTS: &str = "tagger.onnx";
-    #[cfg(not(target_os = "macos"))]
-    pub(super) const REVISION: &str = "206432a29f8d5d806e3bf8d59a9249632adb3ef4";
-    #[cfg(not(target_os = "macos"))]
-    pub(super) const MODEL_FILES: [ModelFile; 1] = [ModelFile {
-        name: WEIGHTS,
-        size: 184_283_780,
-        sha256: "206432a29f8d5d806e3bf8d59a9249632adb3ef4f90e0df7ad1ce142c5d8e17e",
-    }];
-
-    /// The compiled Core ML model the sidecar loads: an ML Program, fp32
-    /// weights and compute, compiled by coremlcompiler so users never compile.
-    #[cfg(target_os = "macos")]
-    pub(super) const WEIGHTS: &str = "tagger.mlmodelc";
-    #[cfg(target_os = "macos")]
-    pub(super) const REVISION: &str = "38fcffc804d09a7d59837ee5f448800a921e8c90";
-    #[cfg(target_os = "macos")]
-    pub(super) const MODEL_FILES: [ModelFile; 5] = [
-        ModelFile {
-            name: "tagger.mlmodelc/weights/weight.bin",
-            size: 562_016_192,
-            sha256: "38fcffc804d09a7d59837ee5f448800a921e8c9078172429ebde54c0ed0a0812",
-        },
-        ModelFile {
-            name: "tagger.mlmodelc/model.mil",
-            size: 355_574,
-            sha256: "6a87fd4038623d4d4241a1ee5e0a2a13324cfa00783055a46f3251ee15f74855",
-        },
-        ModelFile {
-            name: "tagger.mlmodelc/coremldata.bin",
-            size: 467,
-            sha256: "6651550aac8401aafe731e31474361c11994ab5943bc25cc9a073334ba00fb1a",
-        },
-        ModelFile {
-            name: "tagger.mlmodelc/metadata.json",
-            size: 2_619,
-            sha256: "0629ae81db187087d4bd5d483127b98988cd1eb5b055a525a5dcdcd9f83aa1bd",
-        },
-        ModelFile {
-            name: "tagger.mlmodelc/analytics/coremldata.bin",
-            size: 243,
-            sha256: "8b4507a14e43499a6de31dd0e3e6f29aa1e0ee02792a2cc664f400c338d1cde8",
-        },
-    ];
-
-    /// Travel with every platform's weights; all but the tokenizer are in
-    /// models/local-light.
-    pub(super) const SHARED_FILES: [ModelFile; 5] = [
-        ModelFile {
-            name: TOKENIZER,
-            size: 17_525_329,
-            sha256: "197d4cc5406ee12cc50c8b5511f2393cc32d9db321545979ce041c1199178356",
-        },
-        ModelFile {
-            name: "LICENSE",
-            size: 1_065,
-            sha256: "6ece9b1d32c0963e36ac7ce8615285d3130f8ace2e596d4ee6fa3e74257103a6",
-        },
-        ModelFile {
-            name: "MODIFIED-WEIGHTS.txt",
-            size: 1_400,
-            sha256: "29c404f7e4f0393753858e6226bb38e6be8d78177774099088bdb4d97beed405",
-        },
-        ModelFile {
-            name: "NOTICE",
-            size: 96,
-            sha256: "32ac2e21bc397cf44a98d569dde8229f436f6789ffe91135c0fb8ff664eb0534",
-        },
-        ModelFile {
-            name: "GEMMA-TERMS-OF-USE.txt",
-            size: 10_461,
-            sha256: "6107e406c32fc6d16c15ec8c443d26b11e7b24b0c4c217be2463ef5b5f10d140",
-        },
-    ];
-
-    static FILES: LazyLock<Vec<ModelFile>> =
-        LazyLock::new(|| [&MODEL_FILES[..], &SHARED_FILES[..]].concat());
-    pub(super) const THRESHOLDS: &str = include_str!("../../models/local-light/thresholds.json");
-    pub(super) const THRESHOLDS_SHA256: &str =
-        "d3465b0f8661377f3a6eb376fac6fd9e43dc93212ba1fd157f8acef9653ede78";
-
-    /// Installed as pinned: the marker names this revision and every file has
-    /// its pinned size. The full hash ran when the marker was written, so a
-    /// process checks only this, as Parakeet's models do.
-    pub(super) fn installed(directory: &std::path::Path) -> bool {
-        crate::parakeet::download::is_downloaded(directory, REVISION, &FILES)
-    }
-
-    static PARSED: LazyLock<Option<super::text::Thresholds>> = LazyLock::new(|| {
-        (format!("{:x}", Sha256::digest(THRESHOLDS)) == THRESHOLDS_SHA256)
-            .then(|| super::text::Thresholds::parse(THRESHOLDS))
-            .flatten()
+/// Whether the user can use Local Light as the standalone Clean Dictation
+/// cleanup on this take: explicitly opted in, no ready own provider, Keep my
+/// words off, and a marker-committed install on a supported platform. Delivery
+/// owns full-hash verification before that marker exists.
+pub(crate) fn standalone_ready(app: &tauri::AppHandle, own_provider_ready: bool) -> bool {
+    let same_language = app.store("settings").ok().is_some_and(|store| {
+        let legacy_translate = store
+            .get("translate_to_english")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let task = crate::commands::settings::normalize_transcription_task(
+            store
+                .get("transcription_task")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .as_deref(),
+            legacy_translate,
+        );
+        crate::commands::settings::normalize_final_text_language(
+            store
+                .get("final_text_language")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .as_deref(),
+            &task,
+        ) == crate::commands::settings::FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT
     });
-
-    pub(super) fn thresholds() -> Option<&'static super::text::Thresholds> {
-        PARSED.as_ref()
-    }
+    super::labs::flag_on(app)
+        && !own_provider_ready
+        && !crate::ai::keep_words::read(app)
+        && same_language
+        && artifact::platform_supported()
+        && Light::installed_for_app(app)
 }
 
 /// Keeps `tagged` only when its words, in order and on the same lines, are
@@ -150,15 +74,36 @@ pub(crate) fn accept(formatted: &str, tagged: String) -> Result<String, Reason> 
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Light {
     directory: PathBuf,
     engine: engine::Engine,
+    installed: Arc<RwLock<()>>,
 }
 
 impl Light {
-    /// The app's Light; on macOS it reaches the tagger through the app's sidecar.
-    pub(crate) fn for_app(app_local_data: &Path, app: &tauri::AppHandle) -> Self {
-        let light = Self::new(app_local_data);
+    #[cfg(test)]
+    pub(crate) fn new(app_local_data: &Path) -> Self {
+        Self::with_install_lock(app_local_data, Arc::new(RwLock::new(())))
+    }
+
+    pub(crate) fn with_install_lock(app_local_data: &Path, installed: Arc<RwLock<()>>) -> Self {
+        Self {
+            directory: crate::parakeet::download::model_directory(
+                &app_local_data.join(artifact::DIRECTORY),
+                MODEL,
+            ),
+            engine: engine::Engine::new(),
+            installed,
+        }
+    }
+
+    pub(crate) fn for_app_with_install_lock(
+        app_local_data: &Path,
+        app: &tauri::AppHandle,
+        installed: Arc<RwLock<()>>,
+    ) -> Self {
+        let light = Self::with_install_lock(app_local_data, installed);
         #[cfg(target_os = "macos")]
         light.engine.connect(app.clone());
         #[cfg(not(target_os = "macos"))]
@@ -166,14 +111,26 @@ impl Light {
         light
     }
 
-    pub(crate) fn new(app_local_data: &Path) -> Self {
-        Self {
-            directory: crate::parakeet::download::model_directory(
+    pub(crate) fn share_install_lock(&mut self, installed: Arc<RwLock<()>>) {
+        self.installed = installed;
+    }
+
+    /// Whether the pinned, marker-committed artifact is present for this app.
+    /// This is the cheap admission check; delivery's status path performs the
+    /// full hash verification before it reports Ready.
+    pub(crate) fn installed_in(app_local_data: &Path) -> bool {
+        artifact::platform_supported()
+            && artifact::installed(&crate::parakeet::download::model_directory(
                 &app_local_data.join(artifact::DIRECTORY),
                 MODEL,
-            ),
-            engine: engine::Engine::new(),
-        }
+            ))
+    }
+
+    pub(crate) fn installed_for_app(app: &tauri::AppHandle) -> bool {
+        app.path()
+            .app_local_data_dir()
+            .ok()
+            .is_some_and(|directory| Self::installed_in(&directory))
     }
 
     /// The tagged text, or why the take keeps `formatted`.
@@ -187,6 +144,11 @@ impl Light {
         if cancel.is_cancelled() {
             return Err(Reason::Denied);
         }
+        let install_lease = self
+            .installed
+            .clone()
+            .try_read_owned()
+            .map_err(|_| Reason::Repairing)?;
         let deadline = tokio::time::Instant::now() + BUDGET;
         let group = text::group(language);
         let tagged = tokio::select! {
@@ -194,10 +156,22 @@ impl Light {
             _ = cancel.cancelled() => Err(Reason::Denied),
             result = tokio::time::timeout_at(
                 deadline,
-                self.engine.tag(&self.directory, formatted, &group, protected),
+                self.engine.tag(
+                    &self.directory,
+                    formatted,
+                    &group,
+                    protected,
+                    install_lease,
+                ),
             ) => result.unwrap_or(Err(Reason::Timeout)),
         }?;
         accept(formatted, tagged)
+    }
+
+    /// Drop a resident engine session so delivery can replace its files; unlike
+    /// shutdown, later takes may load the replacement.
+    pub(crate) async fn unload(&self) {
+        self.engine.unload().await;
     }
 
     /// Exit teardown: no new session loads, and a loaded one is dropped.
@@ -213,7 +187,9 @@ impl Light {
 mod engine {
     use super::Reason;
     use std::path::Path;
+    use tokio::sync::OwnedRwLockReadGuard;
 
+    #[derive(Clone)]
     pub(super) struct Engine;
 
     impl Engine {
@@ -227,9 +203,12 @@ mod engine {
             _: &str,
             _: &str,
             _: &[String],
+            _install_lease: OwnedRwLockReadGuard<()>,
         ) -> Result<String, Reason> {
             Err(Reason::Unsupported)
         }
+
+        pub(super) async fn unload(&self) {}
 
         pub(super) async fn shutdown(&self) {}
     }
@@ -242,6 +221,7 @@ mod engine {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
     use std::time::{Duration, Instant};
+    use tokio::sync::OwnedRwLockReadGuard;
 
     const THREADS: usize = 4;
     const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
@@ -255,7 +235,7 @@ mod engine {
         uses: AtomicU64,
     }
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub(super) struct Engine(Arc<Shared>);
 
     impl Shared {
@@ -339,6 +319,7 @@ mod engine {
             input: &str,
             group: &str,
             protected: &[String],
+            install_lease: OwnedRwLockReadGuard<()>,
         ) -> Result<String, Reason> {
             if self.0.closed.load(Ordering::SeqCst) {
                 return Err(Reason::Denied);
@@ -352,6 +333,7 @@ mod engine {
             let group = group.to_owned();
             let protected = protected.to_vec();
             let task = tokio::spawn(async move {
+                let _install_lease = install_lease;
                 if !shared.ready.load(Ordering::SeqCst) {
                     let runtime =
                         tokio::task::spawn_blocking(crate::parakeet::onnx::runtime::initialize)
@@ -378,8 +360,7 @@ mod engine {
             task.await.unwrap_or(Err(Reason::Crash))
         }
 
-        pub(super) async fn shutdown(&self) {
-            self.0.closed.store(true, Ordering::SeqCst);
+        pub(super) async fn unload(&self) {
             let shared = self.0.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let until = Instant::now() + SHUTDOWN_WAIT;
@@ -388,6 +369,11 @@ mod engine {
                 }
             })
             .await;
+        }
+
+        pub(super) async fn shutdown(&self) {
+            self.0.closed.store(true, Ordering::SeqCst);
+            self.unload().await;
         }
     }
 

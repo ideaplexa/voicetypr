@@ -38,6 +38,10 @@ pub struct PipelineAiState {
     pub has_model_and_key: bool,
     /// Legacy input. It cannot authorize Polish.
     pub builtin_polish: bool,
+    /// Standalone Local Light availability for same-language Clean Dictation.
+    /// It never authorizes a configured provider, another rewrite preset, or a
+    /// language transform.
+    pub local_light_ready: bool,
 }
 
 impl PipelineAiState {
@@ -47,6 +51,7 @@ impl PipelineAiState {
             stored_ai_enabled: ai_enabled,
             has_model_and_key: true,
             builtin_polish: false,
+            local_light_ready: false,
         }
     }
 }
@@ -65,6 +70,7 @@ fn apply_pipeline_overrides(
         inputs.ai_state.stored_ai_enabled = false;
         inputs.ai_state.has_model_and_key = false;
         inputs.ai_state.builtin_polish = false;
+        inputs.ai_state.local_light_ready = false;
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +80,9 @@ pub struct EffectiveConfig {
     pub ai_effective: bool,
     /// Always false while hosted Polish is unavailable.
     pub builtin_polish: bool,
+    /// Local Light can satisfy this config's Clean Dictation take without a
+    /// provider. It is never evidence that cloud or CLI Polish can run.
+    pub local_light_ready: bool,
     pub category_hint: Option<AppCategory>,
     pub polish_destination: Option<super::PolishDestination>,
     pub(crate) physical_category_hint: Option<AppCategory>,
@@ -230,6 +239,14 @@ fn resolve_pipeline_config_with_destination(
     ai_state: PipelineAiState,
 ) -> EffectiveConfig {
     let ai_effective = ai_state.stored_ai_enabled && ai_state.has_model_and_key;
+    let final_text_language = final_text_language.into();
+    let local_light_ready =
+        ai_state.local_light_ready && final_text_language == FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT;
+    let preset_available = |preset: EnhancementPreset| {
+        ai_effective
+            || !preset.requires_ai_formatting()
+            || (local_light_ready && preset == EnhancementPreset::CleanDictation)
+    };
     let matched_rule = matching_app_formatting_preset(settings, active_app);
     // Explicit per-app rule wins: suppress the auto category nudge based on
     // the raw rule match, not the AI-filtered preset, so a matching rule still
@@ -243,23 +260,24 @@ fn resolve_pipeline_config_with_destination(
     let category_hint =
         super::browser_site::resolve_polish_category(has_matching_rule, active_app, browser);
     let site_pending = !has_matching_rule && browser.site_pending;
-    let app_preset = matched_rule.filter(|preset| ai_effective || !preset.requires_ai_formatting());
+    let app_preset = matched_rule.filter(|preset| preset_available(*preset));
     let mut preset = app_preset.unwrap_or(global_preset);
 
-    if !ai_effective && preset.requires_ai_formatting() {
+    if preset.requires_ai_formatting() && !preset_available(preset) {
         preset = EnhancementPreset::PersonalDictation;
     }
 
     let final_text_language = if preset == EnhancementPreset::PersonalDictation {
         FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT.to_string()
     } else {
-        final_text_language.into()
+        final_text_language
     };
     EffectiveConfig {
         preset,
         final_text_language,
         ai_effective,
         builtin_polish: false,
+        local_light_ready: local_light_ready && preset == EnhancementPreset::CleanDictation,
         category_hint,
         polish_destination: active_app
             .filter(|_| category_hint == Some(AppCategory::Terminal))
@@ -283,10 +301,11 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
         .unwrap_or(false);
     let has_model_and_key = crate::commands::ai::has_ai_model_and_key(app)?;
     let builtin_polish = crate::ai::builtin::active(app, has_model_and_key);
+    let local_light_ready = crate::local_polish::light::standalone_ready(app, has_model_and_key);
     let stored_options = store.get("enhancement_options");
     let options = crate::ai::prompts::enhancement_options_for_ai_enabled(
         stored_options.as_ref(),
-        ai_enabled || builtin_polish,
+        ai_enabled || builtin_polish || local_light_ready,
     )?;
     let global_preset = options.preset;
     let legacy_translate_to_english = store
@@ -309,6 +328,7 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
         stored_ai_enabled: ai_enabled,
         has_model_and_key,
         builtin_polish,
+        local_light_ready,
     };
 
     Ok(PipelineConfigInputs {
@@ -429,7 +449,7 @@ impl EffectiveConfig {
 
     /// Whether Polish will run, which the pill shows as "enhancing".
     pub fn polishes(&self) -> bool {
-        self.preset.requires_ai_formatting() && self.ai_effective
+        self.preset.requires_ai_formatting() && (self.ai_effective || self.local_light_ready)
     }
 }
 
@@ -907,6 +927,10 @@ async fn process_transcription_with_options(
     };
     let mut inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     apply_pipeline_overrides(&mut inputs, overrides);
+    let desktop_local_route = desktop_dictation
+        && take.is_some()
+        && transcription.source == crate::transcription::TranscriptionSource::DesktopRecording;
+    inputs.ai_state.local_light_ready = inputs.ai_state.local_light_ready && desktop_local_route;
     let ai_enabled = inputs.ai_state.stored_ai_enabled;
     let task_translates = transcription.task == TranscriptionTask::TranslateToEnglish;
     let (mut active_app, pipeline_config) =
@@ -986,8 +1010,19 @@ async fn process_transcription_with_options(
     }
     let needs_output_language_transform = needs_output_language_transform && !preserve_speakers;
 
+    let local_polish = !preserve_speakers
+        && !library_result.literal_locked
+        && crate::local_polish::labs::local_selected(crate::local_polish::labs::Selection {
+            flag: crate::local_polish::labs::flag_on(&app),
+            desktop: desktop_local_route,
+            byok: pipeline_config.ai_effective,
+            installed: pipeline_config.local_light_ready,
+            preset: pipeline_config.preset,
+            translate: task_translates || needs_output_language_transform,
+            keep_words: crate::ai::keep_words::read(&app),
+        });
     let can_run_ai_formatting = !preserve_speakers
-        && pipeline_config.ai_effective
+        && (pipeline_config.ai_effective || local_polish)
         && pipeline_config.preset != EnhancementPreset::PersonalDictation;
 
     if needs_output_language_transform && !can_run_ai_formatting && !library_result.literal_locked {
@@ -1010,6 +1045,7 @@ async fn process_transcription_with_options(
     if pipeline_config.preset.requires_ai_formatting()
         && !preserve_speakers
         && !pipeline_config.ai_effective
+        && !local_polish
         && !library_result.literal_locked
     {
         log_ai_formatting_decision(
@@ -1032,20 +1068,6 @@ async fn process_transcription_with_options(
     }
 
     let should_run_ai = can_run_ai_formatting && !library_result.literal_locked;
-    let local_polish = should_run_ai
-        && crate::local_polish::labs::local_selected(crate::local_polish::labs::Selection {
-            flag: crate::local_polish::labs::flag_on(&app),
-            beta: crate::release_channel::IS_PRERELEASE_BUILD,
-            desktop: desktop_dictation
-                && take.is_some()
-                && transcription.source
-                    == crate::transcription::TranscriptionSource::DesktopRecording,
-            byok: ai_enabled && !pipeline_config.builtin_polish,
-            builtin: pipeline_config.builtin_polish,
-            preset: pipeline_config.preset,
-            translate: task_translates || needs_output_language_transform,
-            keep_words: crate::ai::keep_words::read(&app),
-        });
     let own = super::indic::own_provider(
         should_run_ai,
         pipeline_config.builtin_polish,
@@ -1736,6 +1758,7 @@ mod tests {
                 stored_ai_enabled: false,
                 has_model_and_key: false,
                 builtin_polish: true,
+                local_light_ready: false,
             },
         );
         assert!(!effective.ai_effective);
@@ -1759,6 +1782,7 @@ mod tests {
                 stored_ai_enabled: true,
                 has_model_and_key: true,
                 builtin_polish: true,
+                local_light_ready: false,
             },
         );
         assert!(effective.ai_effective);
@@ -1775,6 +1799,7 @@ mod tests {
                 stored_ai_enabled: true,
                 has_model_and_key: true,
                 builtin_polish: true,
+                local_light_ready: false,
             },
         };
         let overrides = WritingPipelineOverrides {
@@ -1813,10 +1838,58 @@ mod tests {
                 stored_ai_enabled: false,
                 has_model_and_key: false,
                 builtin_polish: false,
+                local_light_ready: false,
             },
         );
         assert!(!effective.ai_effective);
         assert_eq!(effective.preset, EnhancementPreset::PersonalDictation);
+    }
+
+    #[test]
+    fn local_light_preserves_only_same_language_clean_dictation() {
+        let state = PipelineAiState {
+            stored_ai_enabled: false,
+            has_model_and_key: false,
+            builtin_polish: false,
+            local_light_ready: true,
+        };
+        let effective = resolve_pipeline_config(
+            &WritingSettings::default(),
+            EnhancementPreset::CleanDictation,
+            FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
+            None,
+            state,
+        );
+        assert!(!effective.ai_effective);
+        assert!(!effective.builtin_polish);
+        assert!(effective.local_light_ready);
+        assert!(effective.polishes());
+        assert_eq!(effective.preset, EnhancementPreset::CleanDictation);
+        assert!(crate::local_polish::labs::local_selected(
+            crate::local_polish::labs::Selection {
+                flag: true,
+                desktop: true,
+                byok: effective.ai_effective,
+                installed: effective.local_light_ready,
+                preset: effective.preset,
+                translate: false,
+                keep_words: false,
+            }
+        ));
+
+        for (preset, language) in [
+            (
+                EnhancementPreset::Writing,
+                FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
+            ),
+            (EnhancementPreset::CleanDictation, "de"),
+        ] {
+            let effective =
+                resolve_pipeline_config(&WritingSettings::default(), preset, language, None, state);
+            assert_eq!(effective.preset, EnhancementPreset::PersonalDictation);
+            assert!(!effective.local_light_ready);
+            assert!(!effective.polishes());
+        }
     }
 
     #[test]

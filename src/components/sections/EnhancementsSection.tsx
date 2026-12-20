@@ -25,12 +25,15 @@ import { SectionIntro } from "@/components/discovery/SectionIntro";
 import { IndicOutputField } from "@/components/sections/IndicOutputField";
 import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
 import { VoiceCommandsField } from "@/components/polish/VoiceCommandsField";
+import { LocalLightSetting } from "@/components/polish/LocalLightSetting";
+import type { LocalLightStatus } from "@/types";
 export function EnhancementsSection() {
   const readiness = useReadinessState();
   const { settings, updateSettings } = useSettings();
   const [providerSearch, setProviderSearch] = useState("");
   const [providerSetupOpen, setProviderSetupOpen] = useState(false);
   const [providerTab, setProviderTab] = useState<ProviderTab>("cloud");
+  const [localLightStatus, setLocalLightStatus] = useState<LocalLightStatus | null>(null);
 
   const {
     enhancementOptions,
@@ -107,16 +110,30 @@ export function EnhancementsSection() {
   const hasSelectedModel = Boolean(
     aiSettings.provider &&
     (aiSettings.model || isAgentCliProvider(aiSettings.provider)) &&
-    (isUsingCustomProvider || providerApiKeys[aiSettings.provider]),
+    (isAgentCliProvider(aiSettings.provider) || providerApiKeys[aiSettings.provider]),
   );
   const polishOn = aiSettings.enabled && hasSelectedModel;
-  const polishOutcome: PolishOutcome | null = settingsLoaded ? (polishOn ? "on" : "off") : null;
+  const normalizedFinalTextLanguage =
+    settings?.transcription_task === "translate_to_english"
+      ? "en"
+      : (settings?.final_text_language ?? "same_as_transcript");
+  const localLightCleanReady = Boolean(
+    settingsLoaded &&
+      !hasSelectedModel &&
+      settings?.polish_keep_words !== true &&
+      normalizedFinalTextLanguage === "same_as_transcript" &&
+      localLightStatus?.supported &&
+      localLightStatus.enabled &&
+      localLightStatus.state.state === "ready",
+  );
+  const localCleanActive = localLightCleanReady && enhancementOptions.preset === "CleanDictation";
+  const polishOutcome: PolishOutcome | null = settingsLoaded ? (polishOn || localCleanActive ? "on" : "off") : null;
   const showAiModelReselectionNotice =
     aiModelNeedsReselection && aiSettings.enabled && !aiSettings.model;
   const effectiveFinalTextLanguage =
     enhancementOptions.preset === "PersonalDictation"
       ? "same_as_transcript"
-      : (settings?.final_text_language ?? "same_as_transcript");
+      : normalizedFinalTextLanguage;
   const selectedDisplayModel = getDisplayModels(aiSettings.provider).find(
     (model) => model.id === aiSettings.model,
   );
@@ -176,6 +193,7 @@ export function EnhancementsSection() {
           finalTextLanguage={effectiveFinalTextLanguage}
           writingSettings={writingSettings}
           aiFormattingEnabled={polishOn}
+          cleanDictationEnabled={localLightCleanReady}
           writingSettingsDisabled={!settingsLoaded}
           onPresetChange={(preset) => void persistEnhancementOptions({ preset })}
           onFinalTextLanguageChange={handleFinalTextLanguageChange}
@@ -208,6 +226,7 @@ export function EnhancementsSection() {
             disabled={!settingsLoaded}
             onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
           />
+          <LocalLightSetting onStatusChange={setLocalLightStatus} />
         </section>
       </SettingsPage>
 

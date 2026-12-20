@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokenizers::Tokenizer;
+#[cfg(test)]
+use tokio::sync::oneshot;
+use tokio::sync::OwnedRwLockReadGuard;
 use tokio::time::Instant;
 
 /// Pauses between requests while the sidecar loads: short, so a load that
@@ -43,8 +46,12 @@ struct Shared {
     failed: OnceLock<Reason>,
     closed: AtomicBool,
     uses: AtomicU64,
+    tagger_used: AtomicBool,
+    unload_needed: AtomicBool,
     /// A take ran out of budget while the model was still loading.
     overdue: AtomicBool,
+    #[cfg(test)]
+    pause_next_run: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 }
 
 impl Shared {
@@ -55,7 +62,7 @@ impl Shared {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Engine(Arc<Shared>);
 
 /// Set when the take stops waiting: its future was dropped on a timeout or
@@ -79,6 +86,37 @@ impl Engine {
         let _ = self.0.app.set(app);
     }
 
+    /// Test-only one-shot brake inside the detached engine task. It proves the
+    /// task, not just the take's future, owns the install lease.
+    #[cfg(test)]
+    pub(super) fn pause_next_run_for_test(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (started, started_rx) = oneshot::channel();
+        let (release_tx, release) = oneshot::channel();
+        *self
+            .0
+            .pause_next_run
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((started, release));
+        (started_rx, release_tx)
+    }
+
+    async fn clear_resident(&self) -> bool {
+        if !self.0.tagger_used.load(Ordering::SeqCst) {
+            self.0.unload_needed.store(false, Ordering::SeqCst);
+            return true;
+        }
+        let Some(app) = self.0.app.get() else {
+            return false;
+        };
+        let parakeet = app.state::<ParakeetManager>();
+        let unloaded = parakeet.unload_light().await;
+        if unloaded {
+            self.0.tagger_used.store(false, Ordering::SeqCst);
+            self.0.unload_needed.store(false, Ordering::SeqCst);
+        }
+        unloaded
+    }
+
     /// Runs detached, so a cold load outlives the take that started it and a
     /// late reply never retires the sidecar; a request still waiting for the
     /// sidecar when the take gives up is dropped there. The install is checked
@@ -89,16 +127,17 @@ impl Engine {
         input: &str,
         group: &str,
         protected: &[String],
+        install_lease: OwnedRwLockReadGuard<()>,
     ) -> Result<String, Reason> {
         if self.0.closed.load(Ordering::SeqCst) {
             return Err(Reason::Denied);
         }
+        if self.0.unload_needed.load(Ordering::SeqCst) && !self.clear_resident().await {
+            return Err(Reason::Repairing);
+        }
         if let Some(reason) = self.0.failed.get() {
             return Err(*reason);
         }
-        let Some(app) = self.0.app.get().cloned() else {
-            return Err(Reason::Unsupported);
-        };
         let deadline = Instant::now() + super::BUDGET;
         let shared = self.0.clone();
         let directory = directory.to_owned();
@@ -108,6 +147,22 @@ impl Engine {
         let gave_up = GaveUp::default();
         let abandoned = gave_up.0.clone();
         let task = tokio::spawn(async move {
+            let _install_lease = install_lease;
+            #[cfg(test)]
+            {
+                let pause = shared
+                    .pause_next_run
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                if let Some((started, release)) = pause {
+                    let _ = started.send(());
+                    let _ = release.await;
+                }
+            }
+            let Some(app) = shared.app.get().cloned() else {
+                return Err(Reason::Unsupported);
+            };
             let wait = Wait {
                 abandoned: &abandoned,
                 deadline,
@@ -119,6 +174,12 @@ impl Engine {
         let result = task.await.unwrap_or(Err(Reason::Crash));
         drop(gave_up);
         result
+    }
+
+    pub(super) async fn unload(&self) {
+        self.0.slot().take();
+        self.0.unload_needed.store(true, Ordering::SeqCst);
+        let _ = self.clear_resident().await;
     }
 
     pub(super) async fn shutdown(&self) {
@@ -164,6 +225,7 @@ async fn run(
         .ok_or(Reason::Unsupported)?
         .inner();
     let (model, ids) = (&directory.join(artifact::WEIGHTS), &encoded.ids);
+    shared.tagger_used.store(true, Ordering::SeqCst);
     let (punct, case) = probs_when_ready(&shared.overdue, wait, move || async move {
         match manager
             .light_probs(

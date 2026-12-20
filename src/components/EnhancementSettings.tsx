@@ -13,6 +13,8 @@ interface EnhancementSettingsProps {
   finalTextLanguage: string;
   writingSettings: WritingSettings;
   aiFormattingEnabled: boolean;
+  /** Clean Dictation can run on-device even when no AI provider is ready. */
+  cleanDictationEnabled?: boolean;
   behaviorControls?: ReactNode;
   onPresetChange: (value: EnhancementPreset) => void;
   onFinalTextLanguageChange: (value: string) => void;
@@ -32,6 +34,7 @@ const modes: { value: EnhancementPreset; label: string; example: string }[] = [
 
 export function EnhancementSettings({
   preset, finalTextLanguage, writingSettings, aiFormattingEnabled,
+  cleanDictationEnabled = false,
   behaviorControls, onPresetChange, onFinalTextLanguageChange, onWritingSettingsChange,
   disabled = false, writingSettingsDisabled = disabled,
 }: EnhancementSettingsProps) {
@@ -45,6 +48,10 @@ export function EnhancementSettings({
   };
   const languageEnabled = preset !== "PersonalDictation";
   const usingSpecificLanguage = languageEnabled && finalTextLanguage !== "same_as_transcript";
+  const modeAvailable = (mode: EnhancementPreset) =>
+    aiFormattingEnabled || (cleanDictationEnabled && mode === "CleanDictation");
+  const unavailableAiRule = (mode: EnhancementPreset) =>
+    presetRequiresAiFormatting(mode) && !(cleanDictationEnabled && mode === "CleanDictation");
 
   return <div className="flex flex-col gap-[18px]">
     <section aria-label="Modes">
@@ -52,7 +59,7 @@ export function EnhancementSettings({
         <div className="mt-3 max-w-full overflow-x-auto">
           <Segmented label="Default style" value={preset} onValueChange={(value) => onPresetChange(value as EnhancementPreset)}
             options={modes.map((mode) => ({ value: mode.value, label: mode.label,
-              disabled: disabled || (!aiFormattingEnabled && presetRequiresAiFormatting(mode.value) && preset !== mode.value) }))} />
+              disabled: disabled || (!modeAvailable(mode.value) && presetRequiresAiFormatting(mode.value) && preset !== mode.value) }))} />
         </div>
         <div className="mt-[14px] grid items-stretch gap-3 sm:grid-cols-[1fr_auto_1fr]">
           <div className="rounded-[10px] bg-muted p-3.5">
@@ -111,7 +118,7 @@ export function EnhancementSettings({
             {rule.delivery_mode === "text" ? <Select value={rule.preset} disabled={writingSettingsDisabled} onValueChange={(value) => updateRule(index, { preset: value as EnhancementPreset })}>
               <SelectTrigger size="sm" aria-label={`Style for ${rule.app_name || `app ${index + 1}`}`} className="h-7 w-auto shrink-0 rounded-md border-0 bg-transparent px-1 text-xs font-semibold text-sage shadow-none"><SelectValue>{modes.find((mode) => mode.value === rule.preset)?.label ?? rule.preset}</SelectValue></SelectTrigger>
               <SelectContent>{modes.map((mode) => <SelectItem key={mode.value} value={mode.value}
-                disabled={!aiFormattingEnabled && presetRequiresAiFormatting(mode.value) && rule.preset !== mode.value}>{mode.label}</SelectItem>)}</SelectContent>
+                disabled={!modeAvailable(mode.value) && presetRequiresAiFormatting(mode.value) && rule.preset !== mode.value}>{mode.label}</SelectItem>)}</SelectContent>
             </Select> : null}
             <Switch aria-label={`Enable ${rule.app_name || `app ${index + 1}`} style`} checked={rule.enabled}
               disabled={writingSettingsDisabled} onCheckedChange={(enabled) => updateRule(index, { enabled })} />
@@ -137,7 +144,7 @@ export function EnhancementSettings({
           </div>
         </div>)}
       </div>
-      {!aiFormattingEnabled && rules.some((rule) => presetRequiresAiFormatting(rule.preset)) ?
+      {!aiFormattingEnabled && rules.some((rule) => unavailableAiRule(rule.preset)) ?
         <p className="mt-3 text-xs text-muted-foreground">Turn on Polish to activate app styles that use AI.</p> : null}
     </SettingsCard>
   </div>;

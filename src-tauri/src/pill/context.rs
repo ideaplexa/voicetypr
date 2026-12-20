@@ -65,6 +65,10 @@ pub struct Snapshot {
     cloud_model: Option<String>,
     details: String,
 }
+fn local_light_ready(app: &AppHandle, own_key_ok: bool) -> bool {
+    crate::local_polish::light::standalone_ready(app, own_key_ok)
+}
+
 /// Called once audio flows. `hint` is the app the writing pipeline pinned at
 /// start, so foreground changes cannot make the card disagree with the take.
 pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Option<Snapshot> {
@@ -88,11 +92,14 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
             .get("ai_enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-    let key_ok = own_key_ok || builtin;
+    let local_light = local_light_ready(app, own_key_ok);
     let options = store.get("enhancement_options");
-    let global = crate::ai::prompts::enhancement_options_for_ai_enabled(options.as_ref(), enabled)
-        .ok()?
-        .preset;
+    let global = crate::ai::prompts::enhancement_options_for_ai_enabled(
+        options.as_ref(),
+        enabled || local_light,
+    )
+    .ok()?
+    .preset;
     let writing = crate::writing::load_writing_settings(app).unwrap_or_default();
     // Resolve the requested per-app style with availability enabled, then report
     // real availability separately (an amber badge must retain the selected style).
@@ -105,9 +112,12 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
             stored_ai_enabled: true,
             has_model_and_key: true,
             builtin_polish: false,
+            local_light_ready: false,
         },
     )
     .preset;
+    let key_ok =
+        own_key_ok || builtin || (local_light && requested == EnhancementPreset::CleanDictation);
     let style = style(requested);
     let selected = store
         .get("selected_microphone")
@@ -139,7 +149,9 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
             generation: 0,
             app: App { name, icon_key },
             polish: Polish {
-                will_run: enabled && key_ok && style.is_some(),
+                will_run: ((enabled && (own_key_ok || builtin))
+                    || (local_light && requested == EnhancementPreset::CleanDictation))
+                    && style.is_some(),
                 style,
                 key_ok,
                 keep_words: requested == EnhancementPreset::PersonalDictation,
@@ -294,15 +306,19 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
     let store = app.store("settings").ok()?;
     let own_key_ok = crate::commands::ai::has_ai_model_and_key(app).unwrap_or(false);
     let builtin = crate::ai::builtin::active(app, own_key_ok);
+    let local_light = local_light_ready(app, own_key_ok);
     let enabled = builtin
         || store
             .get("ai_enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
     let options = store.get("enhancement_options");
-    let global = crate::ai::prompts::enhancement_options_for_ai_enabled(options.as_ref(), enabled)
-        .ok()?
-        .preset;
+    let global = crate::ai::prompts::enhancement_options_for_ai_enabled(
+        options.as_ref(),
+        enabled || local_light,
+    )
+    .ok()?
+    .preset;
     let writing = crate::writing::load_writing_settings(app).ok()?;
     let requested = crate::writing::resolve_pipeline_config(
         &writing,
@@ -313,6 +329,7 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
             stored_ai_enabled: true,
             has_model_and_key: true,
             builtin_polish: false,
+            local_light_ready: false,
         },
     )
     .preset;
@@ -328,7 +345,9 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
         generation: crate::commands::audio::current_recording_generation(),
         app_name: name,
         style,
-        will_run: enabled && (own_key_ok || builtin) && style.is_some(),
+        will_run: ((enabled && (own_key_ok || builtin))
+            || (local_light && requested == EnhancementPreset::CleanDictation))
+            && style.is_some(),
         overridden,
     })
 }

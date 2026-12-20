@@ -205,11 +205,15 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
     if let Some(style) = id.strip_prefix("style_").and_then(style_preset) {
         let enabled = style.requires_ai_formatting();
         let ai = crate::commands::ai::get_ai_settings(app.clone()).await?;
-        if enabled && !crate::commands::ai::has_ai_model_and_key(&app)? {
+        let own_provider_ready = crate::commands::ai::has_ai_model_and_key(&app)?;
+        let local_clean = style == EnhancementPreset::CleanDictation
+            && crate::local_polish::light::standalone_ready(&app, own_provider_ready);
+        if enabled && !own_provider_ready && !local_clean {
             return Err("Configure Polish first".into());
         }
-        if ai.enabled != enabled {
-            crate::commands::ai::update_ai_settings(enabled, ai.provider, ai.model, app.clone())
+        let ai_enabled = enabled && own_provider_ready;
+        if ai.enabled != ai_enabled {
+            crate::commands::ai::update_ai_settings(ai_enabled, ai.provider, ai.model, app.clone())
                 .await?;
         }
         crate::commands::ai::update_enhancement_options(
@@ -217,7 +221,7 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
             app.clone(),
         )
         .await?;
-        let _ = app.emit("ai-enabled-changed", style.requires_ai_formatting());
+        let _ = app.emit("ai-enabled-changed", ai_enabled);
         return Ok(());
     }
     if id == "copy_last_transcription" {

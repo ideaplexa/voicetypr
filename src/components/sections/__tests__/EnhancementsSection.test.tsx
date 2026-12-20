@@ -404,6 +404,18 @@ describe("EnhancementsSection", () => {
         if (cmd === "save_settings") {
           return Promise.resolve(undefined);
         }
+        if (cmd === "get_local_light_status") {
+          return Promise.resolve({
+            supported: true,
+            platform: "macos",
+            enabled: false,
+            published: false,
+            state: { state: "unavailable" },
+            download_size: 580_000_000,
+            model_size: 562_016_192,
+            installed_size: 0,
+          });
+        }
         if (cmd === "get_enhancement_options") {
           return Promise.resolve(enhancementOptionsResponse);
         }
@@ -653,7 +665,7 @@ describe("EnhancementsSection", () => {
     const polishSwitch = within(provider).getByRole("switch", { name: "Enable AI Polish" });
     await waitFor(() => expect(polishSwitch).toBeEnabled());
     expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
-      "Polish", "AI Polish", "Default style", "Polish behavior", "Per-app styles", "Offline dictation tools",
+      "Polish", "AI Polish", "Default style", "Polish behavior", "Per-app styles", "Offline dictation tools", "Local Light",
     ]);
     const behavior = screen.getByRole("heading", { name: "Polish behavior" }).closest("section")!;
     expect(within(behavior).getAllByRole("switch")).toEqual(
@@ -665,6 +677,65 @@ describe("EnhancementsSection", () => {
     await userEvent.setup().click(polishSwitch);
     expect(await screen.findByRole("tab", { name: "Cloud API" })).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+  });
+
+  it("enables only Clean for a verified Local Light install when no provider is selected", async () => {
+    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
+      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+      | undefined;
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "get_local_light_status"
+        ? Promise.resolve({
+            supported: true,
+            platform: "macos",
+            enabled: true,
+            published: true,
+            state: { state: "ready" },
+            download_size: 580_000_000,
+            model_size: 562_016_192,
+            installed_size: 580_000_000,
+          })
+        : original?.(cmd, args),
+    );
+    renderWithProviders();
+
+    expect(await screen.findByText("Verified files are stored on this device.")).toBeInTheDocument();
+    const styles = screen.getByRole("group", { name: "Default style" });
+    await waitFor(() => expect(within(styles).getByRole("button", { name: "Clean" })).toBeEnabled());
+    expect(within(styles).getByRole("button", { name: "Writing" })).toBeDisabled();
+    expect(within(styles).getByRole("button", { name: "Notes" })).toBeDisabled();
+  });
+
+  it("does not treat Local Light as available when a local agent is selected", async () => {
+    aiSettingsResponse = {
+      ...baseAISettings,
+      provider: "claude-code",
+      modelsByProvider: { "claude-code": "" },
+    };
+    agentCliProbeResponse = { state: "missing" };
+    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
+      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+      | undefined;
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "get_local_light_status"
+        ? Promise.resolve({
+            supported: true,
+            platform: "macos",
+            enabled: true,
+            published: true,
+            state: { state: "ready" },
+            download_size: 580_000_000,
+            model_size: 562_016_192,
+            installed_size: 580_000_000,
+          })
+        : original?.(cmd, args),
+    );
+    renderWithProviders();
+
+    expect(await screen.findByText("Verified files are stored on this device.")).toBeInTheDocument();
+    const styles = screen.getByRole("group", { name: "Default style" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Choose provider and model" })).toHaveTextContent("Claude Code"));
+    expect(within(styles).getByRole("button", { name: "Clean" })).toBeDisabled();
   });
 
   it("keeps both offline command references collapsed and saves their switches independently", async () => {

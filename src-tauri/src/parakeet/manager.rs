@@ -1424,6 +1424,31 @@ impl ParakeetManager {
         .await
     }
 
+    /// Best-effort Local Light unload for delivery. It never spawns the
+    /// sidecar and never unloads the transcription model; a busy sidecar is
+    /// left to its ordinary idle unload rather than blocking transcription.
+    #[cfg(target_os = "macos")]
+    pub async fn unload_light(&self) -> bool {
+        match self
+            .client
+            .send_when_free(
+                &ParakeetCommand::LightUnload {},
+                std::time::Duration::from_secs(2),
+                || true,
+            )
+            .await
+        {
+            super::sidecar::SlotRun::NoChild => true,
+            super::sidecar::SlotRun::Ran(Ok(ParakeetResponse::Ok { .. })) => true,
+            super::sidecar::SlotRun::Ran(Err(error)) => {
+                !matches!(error, ParakeetError::SidecarError { .. })
+            }
+            super::sidecar::SlotRun::Ran(Ok(_))
+            | super::sidecar::SlotRun::Busy
+            | super::sidecar::SlotRun::Closed => false,
+        }
+    }
+
     /// Local Light's tagger probabilities as `(punct, case)`, row-major per
     /// token, or `None` while the sidecar loads the model in the background.
     /// Starts the sidecar whatever the selected engine, never raises the

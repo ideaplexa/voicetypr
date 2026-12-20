@@ -131,7 +131,18 @@ fn local_light_renders_as_the_frozen_tagger() {
 #[test]
 fn local_light_artifact_pins_its_licence_and_thresholds() {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/local-light");
-    for file in &artifact::SHARED_FILES[1..] {
+    let current = artifact::current().expect("this test platform has a tagger artifact");
+    for name in [
+        "LICENSE",
+        "MODIFIED-WEIGHTS.txt",
+        "NOTICE",
+        "GEMMA-TERMS-OF-USE.txt",
+    ] {
+        let file = current
+            .files
+            .iter()
+            .find(|file| file.name == name)
+            .expect("shared licence file is pinned");
         let bytes = std::fs::read(base.join(file.name)).unwrap();
         assert_eq!(bytes.len() as u64, file.size, "{}", file.name);
         assert_eq!(
@@ -141,17 +152,52 @@ fn local_light_artifact_pins_its_licence_and_thresholds() {
             file.name
         );
     }
+    assert!(current.files.iter().any(|file| {
+        file.name == artifact::TOKENIZER && file.size > 0 && file.sha256.len() == 64
+    }));
     assert_eq!(
         format!("{:x}", Sha256::digest(artifact::THRESHOLDS)),
         artifact::THRESHOLDS_SHA256
     );
     assert!(artifact::thresholds().is_some());
+    assert!(current.revision.len() == 40 && current.files[0].sha256.starts_with(current.revision));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_detached_engine_run_keeps_the_install_lease_after_the_take_gives_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let light = Light::new(dir.path());
+    let (started, release) = light.engine.pause_next_run_for_test();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let attempt = tokio::spawn({
+        let light = light.clone();
+        let cancel = cancel.clone();
+        async move {
+            light
+                .attempt("send it to anna", Some("en"), &[], &cancel)
+                .await
+        }
+    });
+    started.await.unwrap();
+    cancel.cancel();
+    assert_eq!(attempt.await.unwrap(), Err(Reason::Denied));
     assert!(
-        artifact::REVISION.len() == 40
-            && artifact::MODEL_FILES[0]
-                .sha256
-                .starts_with(artifact::REVISION)
+        light.installed.clone().try_write().is_err(),
+        "the detached engine run must keep delivery from replacing the install"
     );
+    release.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Ok(write) = light.installed.clone().try_write() {
+                drop(write);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

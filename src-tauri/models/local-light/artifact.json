@@ -1,0 +1,72 @@
+{
+  "source": null,
+  "shared_files": [
+    {
+      "name": "tokenizer.json",
+      "size": 17525329,
+      "sha256": "197d4cc5406ee12cc50c8b5511f2393cc32d9db321545979ce041c1199178356"
+    },
+    {
+      "name": "LICENSE",
+      "size": 1065,
+      "sha256": "6ece9b1d32c0963e36ac7ce8615285d3130f8ace2e596d4ee6fa3e74257103a6"
+    },
+    {
+      "name": "MODIFIED-WEIGHTS.txt",
+      "size": 1400,
+      "sha256": "29c404f7e4f0393753858e6226bb38e6be8d78177774099088bdb4d97beed405"
+    },
+    {
+      "name": "NOTICE",
+      "size": 96,
+      "sha256": "32ac2e21bc397cf44a98d569dde8229f436f6789ffe91135c0fb8ff664eb0534"
+    },
+    {
+      "name": "GEMMA-TERMS-OF-USE.txt",
+      "size": 10461,
+      "sha256": "6107e406c32fc6d16c15ec8c443d26b11e7b24b0c4c217be2463ef5b5f10d140"
+    }
+  ],
+  "platforms": {
+    "macos": {
+      "artifact_revision": "38fcffc804d09a7d59837ee5f448800a921e8c90",
+      "files": [
+        {
+          "name": "tagger.mlmodelc/weights/weight.bin",
+          "size": 562016192,
+          "sha256": "38fcffc804d09a7d59837ee5f448800a921e8c9078172429ebde54c0ed0a0812"
+        },
+        {
+          "name": "tagger.mlmodelc/model.mil",
+          "size": 355574,
+          "sha256": "6a87fd4038623d4d4241a1ee5e0a2a13324cfa00783055a46f3251ee15f74855"
+        },
+        {
+          "name": "tagger.mlmodelc/coremldata.bin",
+          "size": 467,
+          "sha256": "6651550aac8401aafe731e31474361c11994ab5943bc25cc9a073334ba00fb1a"
+        },
+        {
+          "name": "tagger.mlmodelc/metadata.json",
+          "size": 2619,
+          "sha256": "0629ae81db187087d4bd5d483127b98988cd1eb5b055a525a5dcdcd9f83aa1bd"
+        },
+        {
+          "name": "tagger.mlmodelc/analytics/coremldata.bin",
+          "size": 243,
+          "sha256": "8b4507a14e43499a6de31dd0e3e6f29aa1e0ee02792a2cc664f400c338d1cde8"
+        }
+      ]
+    },
+    "windows_x64": {
+      "artifact_revision": "206432a29f8d5d806e3bf8d59a9249632adb3ef4",
+      "files": [
+        {
+          "name": "tagger.onnx",
+          "size": 184283780,
+          "sha256": "206432a29f8d5d806e3bf8d59a9249632adb3ef4f90e0df7ad1ce142c5d8e17e"
+        }
+      ]
+    }
+  }
+}

@@ -14,6 +14,7 @@ pub mod history_index;
 pub mod key_normalizer;
 pub mod keyring;
 pub mod license;
+pub(crate) mod local_light;
 pub mod logs;
 pub mod model;
 mod normalized_audio;
