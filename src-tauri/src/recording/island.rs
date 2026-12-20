@@ -474,7 +474,11 @@ mod tests {
             include_str!("../commands/audio_lan.rs"),
             include_str!("../commands/audio_upload.rs"),
             include_str!("delivery.rs"),
-            include_str!("../cloud_stt/soniox.rs"),
+            include_str!("../cloud_stt/soniox/mod.rs"),
+            include_str!("../cloud_stt/soniox/ownership.rs"),
+            include_str!("../cloud_stt/soniox/storage.rs"),
+            include_str!("../cloud_stt/soniox/cleanup.rs"),
+            include_str!("../cloud_stt/soniox/transcribe.rs"),
         ] {
             assert!(!source.contains("focus_main_window"));
         }
