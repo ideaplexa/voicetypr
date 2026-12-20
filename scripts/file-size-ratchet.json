@@ -35,7 +35,6 @@
   "src-tauri/src/commands/audio_upload.rs": 1037,
   "src-tauri/src/commands/cli_tool.rs": 771,
   "src-tauri/src/commands/engine_switch.rs": 957,
-  "src-tauri/src/commands/license.rs": 1642,
   "src-tauri/src/commands/model.rs": 1380,
   "src-tauri/src/commands/remote_servers.rs": 602,
   "src-tauri/src/commands/settings_patch.rs": 1037,
