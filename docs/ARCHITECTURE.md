@@ -63,7 +63,9 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `parakeet/manager.rs` (211-line facade beside `manager/catalog.rs`
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `whisper/gpu_sidecar.rs` (28-line facade beside
+`gpu_sidecar/tests.rs` 594, `client.rs` 534, `process.rs` 294, `protocol.rs`
+236, `diagnostics.rs` 106, and `paths.rs` 82), `parakeet/manager.rs` (211-line facade beside `manager/catalog.rs`
 401, `lifecycle.rs` 399, `transcription.rs` 308, `tests.rs` 300,
 `client_ops.rs` 132, `nano.rs` 128, `eou.rs` 98, `light.rs` 81, `commands.rs`
 66, and `cache.rs` 39), `product_analytics.rs` (626-line root beside `events.rs`
