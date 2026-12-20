@@ -130,4 +130,56 @@ describe("LocalLightSetting", () => {
     expect(screen.getByText(/46% of 201 MB/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Cancel/ })).toBeInTheDocument();
   });
+  it("shows a recoverable error instead of checking forever when the initial status load fails", async () => {
+    vi.mocked(invoke).mockRejectedValue(new Error("backend unavailable"));
+    render(<LocalLightSetting />);
+
+    expect(await screen.findByText("Local Light status could not be loaded.")).toBeInTheDocument();
+    expect(screen.queryByText(/Checking Local Light/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("is honest when repair is needed but no download is published", async () => {
+    mockInvoke({
+      ...baseStatus,
+      state: { state: "needs_repair" },
+      installed_size: baseStatus.download_size,
+    });
+    render(<LocalLightSetting />);
+
+    expect(await screen.findByText("Needs repair")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Some pinned files are missing or corrupted. Delete them and reinstall Local Light when the download is published.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Repair/ })).toBeDisabled();
+  });
+
+  it("refreshes backend status after a failed model command", async () => {
+    let status: LocalLightStatus = {
+      ...baseStatus,
+      published: true,
+      state: { state: "needs_repair" },
+      installed_size: baseStatus.download_size,
+    };
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "get_local_light_status") return status;
+      if (command === "download_local_light_model") {
+        status = { ...status, state: { state: "failed" } };
+        throw new Error("install failed");
+      }
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<LocalLightSetting />);
+
+    await user.click(await screen.findByRole("button", { name: /Repair/ }));
+
+    expect(await screen.findByText("Failed")).toBeInTheDocument();
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([command]) => command === "get_local_light_status"),
+    ).toHaveLength(2);
+  });
+
 });

@@ -124,7 +124,7 @@ fn accepted_redirect(url: &Url) -> bool {
             "huggingface.co" | "cdn-lfs.huggingface.co" | "cas-bridge.xethub.hf.co"
         ) || host
             .strip_suffix(".hf.co")
-            .is_some_and(|sub| sub.starts_with("cdn-lfs-"))
+            .is_some_and(|sub| sub.starts_with("cdn-lfs-") && !sub.contains('.'))
     })
 }
 
@@ -352,6 +352,9 @@ impl LocalPolishDelivery {
             return Err(Error::Unavailable);
         }
         let _runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Install)?;
+        if self.installed.try_write().is_err() {
+            return Err(Error::Busy);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let total = download::total_size(&self.manifest.files());
         {
@@ -382,13 +385,6 @@ impl LocalPolishDelivery {
             return Err(Error::Cancelled);
         }
         let source = self.manifest.source.as_ref().ok_or(Error::Unavailable)?;
-        let _owned = match self.installed.try_write() {
-            Ok(owned) => owned,
-            Err(_) => {
-                self.publish_state(DeliveryState::Unchecked);
-                return Err(Error::Busy);
-            }
-        };
         let files = self.manifest.files();
         let manifest = self.manifest.transaction(&files);
         let result = download::download_verified(
@@ -408,6 +404,7 @@ impl LocalPolishDelivery {
                 )
             },
             |received, total| self.publish_state(DeliveryState::Downloading { received, total }),
+            Some(&self.installed),
         )
         .await;
         match result {
@@ -477,6 +474,7 @@ impl LocalPolishDelivery {
     }
 
     async fn recover_inner(&self) -> Result<(), Error> {
+        let _operation = self.operations.try_lock().map_err(|_| Error::Busy)?;
         let _owned = self.installed.try_write().map_err(|_| Error::Busy)?;
         if tokio::fs::try_exists(&self.root)
             .await
@@ -505,6 +503,7 @@ impl LocalPolishDelivery {
     }
 
     async fn remove_inner(&self) -> Result<(), Error> {
+        let _operation = self.operations.try_lock().map_err(|_| Error::Busy)?;
         let _owned = self.installed.try_write().map_err(|_| Error::Busy)?;
         let files = self.manifest.files();
         let manifest = self.manifest.transaction(&files);
@@ -512,8 +511,7 @@ impl LocalPolishDelivery {
             .await
             .map_err(|_| Error::Delete)?
         {
-            download::delete(
-                &self.operations,
+            download::delete_locked(
                 &self.publication,
                 &self.root,
                 &manifest,

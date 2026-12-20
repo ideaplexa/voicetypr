@@ -48,7 +48,7 @@ fn accepted_redirect(url: &Url) -> bool {
             "huggingface.co" | "cdn-lfs.huggingface.co" | "cas-bridge.xethub.hf.co"
         ) || host
             .strip_suffix(".hf.co")
-            .is_some_and(|sub| sub.starts_with("cdn-lfs-"))
+            .is_some_and(|sub| sub.starts_with("cdn-lfs-") && !sub.contains('.'))
     })
 }
 
@@ -85,6 +85,7 @@ pub struct LocalLightDelivery {
     pending: Mutex<Option<Arc<AtomicBool>>>,
     operations: AsyncMutex<()>,
     publication: AsyncMutex<()>,
+    promotion: AsyncMutex<()>,
     installed: Arc<RwLock<()>>,
     light: Option<Light>,
 }
@@ -125,6 +126,7 @@ impl LocalLightDelivery {
             pending: Mutex::new(None),
             operations: AsyncMutex::new(()),
             publication: AsyncMutex::new(()),
+            promotion: AsyncMutex::new(()),
             installed: Arc::new(RwLock::new(())),
             light: None,
         })
@@ -248,6 +250,9 @@ impl LocalLightDelivery {
         let Some(artifact) = self.artifact() else {
             return Err(Error::Unsupported);
         };
+        if self.installed.try_write().is_err() {
+            return Err(Error::Busy);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut pending = self.pending.lock().unwrap();
@@ -282,16 +287,6 @@ impl LocalLightDelivery {
             self.publish_state(DeliveryState::Unavailable);
             return Err(Error::Unavailable);
         };
-        let _owned = match self.installed.try_write() {
-            Ok(owned) => owned,
-            Err(_) => {
-                self.publish_state(DeliveryState::Unchecked);
-                return Err(Error::Busy);
-            }
-        };
-        if let Some(light) = &self.light {
-            light.unload().await;
-        }
         let manifest = Manifest {
             model: MODEL,
             label: LABEL,
@@ -315,6 +310,7 @@ impl LocalLightDelivery {
                 }
             },
             |received, total| self.publish_state(DeliveryState::Downloading { received, total }),
+            Some(&self.installed),
         )
         .await;
         match result {
@@ -346,13 +342,20 @@ impl LocalLightDelivery {
             revision: artifact.revision,
             files: &artifact.files,
         };
-        if download::verify_installed(&directory, &manifest, None).await {
-            return true;
+        let marker_matches = tokio::fs::read_to_string(directory.join(download::MARKER))
+            .await
+            .ok()
+            .as_deref()
+            == Some(artifact.revision);
+        if marker_matches {
+            return download::verify_installed(&directory, &manifest, None).await;
         }
         if !download::verify_files(&directory, &artifact.files, None).await {
             return false;
         }
-        let temporary = directory.join(format!("{}.tmp-local-light", download::MARKER));
+        let _promotion = self.promotion.lock().await;
+        let nonce = uuid::Uuid::new_v4();
+        let temporary = directory.join(format!("{}.tmp-local-light-{nonce}", download::MARKER));
         let written = async {
             let mut marker = tokio::fs::File::create(&temporary).await.ok()?;
             use tokio::io::AsyncWriteExt;
@@ -429,6 +432,7 @@ impl LocalLightDelivery {
     }
 
     pub(crate) async fn recover(&self) -> Result<(), Error> {
+        let _operation = self.operations.try_lock().map_err(|_| Error::Busy)?;
         let _owned = self.installed.try_write().map_err(|_| Error::Busy)?;
         if tokio::fs::try_exists(&self.root)
             .await
@@ -454,10 +458,8 @@ impl LocalLightDelivery {
         if !self.supported() {
             return Err(Error::Unsupported);
         }
+        let _operation = self.operations.try_lock().map_err(|_| Error::Busy)?;
         let _owned = self.installed.try_write().map_err(|_| Error::Busy)?;
-        if let Some(light) = &self.light {
-            light.unload().await;
-        }
         let Some(artifact) = self.artifact() else {
             return Err(Error::Unsupported);
         };
@@ -471,17 +473,11 @@ impl LocalLightDelivery {
             .await
             .map_err(|_| Error::Delete)?
         {
-            download::delete(
-                &self.operations,
-                &self.publication,
-                &self.root,
-                &manifest,
-                async {
-                    if let Some(light) = &self.light {
-                        light.unload().await;
-                    }
-                },
-            )
+            download::delete_locked(&self.publication, &self.root, &manifest, async {
+                if let Some(light) = &self.light {
+                    light.unload().await;
+                }
+            })
             .await
             .map_err(|_| Error::Delete)?;
         }

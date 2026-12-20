@@ -303,9 +303,10 @@ fn read_pipeline_config_inputs(app: &AppHandle) -> Result<PipelineConfigInputs, 
     let builtin_polish = crate::ai::builtin::active(app, has_model_and_key);
     let local_light_ready = crate::local_polish::light::standalone_ready(app, has_model_and_key);
     let stored_options = store.get("enhancement_options");
-    let options = crate::ai::prompts::enhancement_options_for_ai_enabled(
+    let options = crate::ai::prompts::enhancement_options_for_availability(
         stored_options.as_ref(),
-        ai_enabled || builtin_polish || local_light_ready,
+        ai_enabled || builtin_polish,
+        local_light_ready,
     )?;
     let global_preset = options.preset;
     let legacy_translate_to_english = store
@@ -911,6 +912,18 @@ pub(crate) async fn process_diarized_transcription_at(
         .await
 }
 
+fn desktop_local_route(
+    desktop_dictation: bool,
+    take: Option<TakeId>,
+    source: crate::transcription::TranscriptionSource,
+    generation: u64,
+) -> bool {
+    desktop_dictation
+        && take.is_some()
+        && source == crate::transcription::TranscriptionSource::DesktopRecording
+        && !crate::recording::headless::is(generation)
+}
+
 async fn process_transcription_with_options(
     app: AppHandle,
     transcription: TranscriptionResult,
@@ -927,9 +940,8 @@ async fn process_transcription_with_options(
     };
     let mut inputs = read_pipeline_config_inputs(&app).map_err(WritingError::Config)?;
     apply_pipeline_overrides(&mut inputs, overrides);
-    let desktop_local_route = desktop_dictation
-        && take.is_some()
-        && transcription.source == crate::transcription::TranscriptionSource::DesktopRecording;
+    let desktop_local_route =
+        desktop_local_route(desktop_dictation, take, transcription.source, generation);
     inputs.ai_state.local_light_ready = inputs.ai_state.local_light_ready && desktop_local_route;
     let ai_enabled = inputs.ai_state.stored_ai_enabled;
     let task_translates = transcription.task == TranscriptionTask::TranslateToEnglish;
@@ -1890,6 +1902,79 @@ mod tests {
             assert!(!effective.local_light_ready);
             assert!(!effective.polishes());
         }
+    }
+
+    #[test]
+    fn standalone_local_light_never_dispatches_for_explicit_personal_dictation() {
+        let effective = resolve_pipeline_config(
+            &WritingSettings::default(),
+            EnhancementPreset::PersonalDictation,
+            FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
+            None,
+            PipelineAiState {
+                stored_ai_enabled: false,
+                has_model_and_key: false,
+                builtin_polish: false,
+                local_light_ready: true,
+            },
+        );
+        assert_eq!(effective.preset, EnhancementPreset::PersonalDictation);
+        assert!(!effective.local_light_ready);
+        assert!(!effective.polishes());
+        assert!(!crate::local_polish::labs::local_selected(
+            crate::local_polish::labs::Selection {
+                flag: true,
+                desktop: true,
+                byok: effective.ai_effective,
+                installed: true,
+                preset: effective.preset,
+                translate: false,
+                keep_words: false,
+            }
+        ));
+    }
+
+    #[test]
+    #[serial_test::serial(headless_arm)]
+    fn desktop_local_route_excludes_headless_dictation_takes() {
+        let armed = crate::recording::headless::arm(crate::recording::headless::Spec {
+            feed: crate::audio::file_feed::FileFeed::new(Vec::new()),
+            engine: None,
+            model: None,
+            stall_ms: None,
+            faults: crate::recording::headless::Faults::default(),
+            persist: false,
+        })
+        .unwrap();
+        let generation = u64::MAX - 41;
+        crate::recording::headless::bind(generation);
+        assert!(crate::recording::headless::is(generation));
+        assert!(!desktop_local_route(
+            true,
+            Some(TakeId::new(generation)),
+            TranscriptionSource::DesktopRecording,
+            generation,
+        ));
+        assert!(desktop_local_route(
+            true,
+            Some(TakeId::new(generation + 1)),
+            TranscriptionSource::DesktopRecording,
+            generation + 1,
+        ));
+        assert!(!desktop_local_route(
+            true,
+            None,
+            TranscriptionSource::DesktopRecording,
+            generation + 1,
+        ));
+        assert!(!desktop_local_route(
+            true,
+            Some(TakeId::new(generation + 1)),
+            TranscriptionSource::AudioFile,
+            generation + 1,
+        ));
+        crate::recording::headless::finish(generation);
+        drop(armed);
     }
 
     #[test]

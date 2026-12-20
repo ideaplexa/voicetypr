@@ -110,7 +110,11 @@ export function EnhancementsSection() {
   const hasSelectedModel = Boolean(
     aiSettings.provider &&
     (aiSettings.model || isAgentCliProvider(aiSettings.provider)) &&
-    (isAgentCliProvider(aiSettings.provider) || providerApiKeys[aiSettings.provider]),
+    (
+      isAgentCliProvider(aiSettings.provider) ||
+      isUsingCustomProvider ||
+      providerApiKeys[aiSettings.provider]
+    ),
   );
   const polishOn = aiSettings.enabled && hasSelectedModel;
   const normalizedFinalTextLanguage =

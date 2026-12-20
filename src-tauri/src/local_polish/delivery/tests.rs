@@ -145,6 +145,12 @@ async fn local_polish_manifest_revision_and_hash_required() {
     assert!(accepted_redirect(
         &Url::parse("https://cas-bridge.xethub.hf.co/x").unwrap()
     ));
+    assert!(accepted_redirect(
+        &Url::parse("https://cdn-lfs-us-1.hf.co/x").unwrap()
+    ));
+    assert!(!accepted_redirect(
+        &Url::parse("https://cdn-lfs-us-1.evil.hf.co/x").unwrap()
+    ));
     assert!(!accepted_redirect(
         &Url::parse("http://huggingface.co/x").unwrap()
     ));
@@ -192,10 +198,16 @@ async fn disabling_labs_clears_pending_install_without_uninstalling_asr() {
     assert!(install.await.unwrap_err().is_cancelled());
     delivery.set_admitted(false);
     assert_eq!(state(&delivery), DeliveryState::Unavailable);
-    let finished = tokio::time::timeout(Duration::from_secs(5), delivery.installed.write())
-        .await
-        .unwrap();
-    drop(finished);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if delivery.admission.lock().unwrap().pending.is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
     delivery.set_admitted(true);
     assert_eq!(state(&delivery), DeliveryState::Unchecked);
     verify_error(&delivery, Error::NotInstalled).await;
@@ -307,4 +319,74 @@ async fn recovery_keeps_previous_model_after_interrupted_revision_upgrade() {
     updater.recover().await.unwrap();
     assert!(original.verify_for_use().await.is_ok());
     assert!(!backup.exists());
+}
+
+#[tokio::test]
+async fn install_write_conflict_is_busy_without_changing_the_ready_state() {
+    let root = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    serve(&server).await;
+    let delivery = setup(&root, &server.uri());
+    delivery.install_or_repair().await.unwrap();
+    assert_eq!(state(&delivery), DeliveryState::Ready);
+
+    let write = delivery.installed.clone().try_write_owned().unwrap();
+    let requests = server.received_requests().await.unwrap().len();
+    assert_eq!(delivery.install_or_repair().await, Err(Error::Busy));
+    assert_eq!(state(&delivery), DeliveryState::Ready);
+    assert_eq!(server.received_requests().await.unwrap().len(), requests);
+    drop(write);
+}
+
+#[tokio::test]
+async fn readers_are_not_blocked_for_the_whole_download() {
+    let root = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let (arrived, wait_for_request) = tokio::sync::oneshot::channel();
+    let arrived = Mutex::new(Some(arrived));
+    Mock::given(method("GET"))
+        .and(path(route(WEIGHTS)))
+        .respond_with(move |_: &Request| {
+            if let Some(tx) = arrived.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            ResponseTemplate::new(200)
+                .set_body_bytes(FILES[0].1.to_vec())
+                .set_delay(Duration::from_millis(300))
+        })
+        .mount(&server)
+        .await;
+    for (name, body) in FILES.iter().copied().skip(1) {
+        Mock::given(method("GET"))
+            .and(path(route(name)))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+            .mount(&server)
+            .await;
+    }
+    let delivery = setup(&root, &server.uri());
+    let install = tokio::spawn({
+        let delivery = delivery.clone();
+        async move { delivery.install_or_repair().await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), wait_for_request)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let reader = tokio::time::timeout(
+        Duration::from_millis(100),
+        delivery.installed.clone().read_owned(),
+    )
+    .await
+    .expect("a reader can start while model bytes are still downloading");
+    drop(reader);
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), install)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(())
+    );
+    assert!(delivery.verify_for_use().await.is_ok());
 }

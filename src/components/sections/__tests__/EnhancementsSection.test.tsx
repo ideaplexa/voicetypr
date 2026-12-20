@@ -706,6 +706,45 @@ describe("EnhancementsSection", () => {
     expect(within(styles).getByRole("button", { name: "Notes" })).toBeDisabled();
   });
 
+  it("treats a keyless custom provider as the selected provider instead of Local Light", async () => {
+    aiSettingsResponse = {
+      ...baseAISettings,
+      enabled: true,
+      provider: "custom",
+      model: "local-model",
+      modelsByProvider: { custom: "local-model" },
+    };
+    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
+      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+      | undefined;
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation(
+      (cmd: string, args?: Record<string, unknown>) =>
+        cmd === "get_local_light_status"
+          ? Promise.resolve({
+              supported: true,
+              platform: "macos",
+              enabled: true,
+              published: true,
+              state: { state: "ready" },
+              download_size: 580_000_000,
+              model_size: 562_016_192,
+              installed_size: 580_000_000,
+            })
+          : original?.(cmd, args),
+    );
+    renderWithProviders();
+
+    expect(await screen.findByText("Verified files are stored on this device.")).toBeInTheDocument();
+    const styles = screen.getByRole("group", { name: "Default style" });
+    await waitFor(() =>
+      expect(within(styles).getByRole("button", { name: "Writing" })).toBeEnabled(),
+    );
+    expect(within(styles).getByRole("button", { name: "Notes" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Choose provider and model" })).toHaveTextContent(
+      "Custom",
+    );
+  });
+
   it("does not treat Local Light as available when a local agent is selected", async () => {
     aiSettingsResponse = {
       ...baseAISettings,

@@ -43,7 +43,7 @@ struct Wait<'a> {
 struct Shared {
     app: OnceLock<AppHandle>,
     tokenizer: Mutex<Option<Arc<Tokenizer>>>,
-    failed: OnceLock<Reason>,
+    failed: Mutex<Option<Reason>>,
     closed: AtomicBool,
     uses: AtomicU64,
     tagger_used: AtomicBool,
@@ -59,6 +59,28 @@ impl Shared {
         self.tokenizer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn failed(&self) -> Option<Reason> {
+        *self
+            .failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn latch_failed(&self, reason: Reason) -> Reason {
+        *self
+            .failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(reason)
+    }
+
+    fn clear_failed(&self) {
+        *self
+            .failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -108,11 +130,16 @@ impl Engine {
         let Some(app) = self.0.app.get() else {
             return false;
         };
-        let parakeet = app.state::<ParakeetManager>();
+        let Some(parakeet) = app.try_state::<ParakeetManager>() else {
+            log::warn!("Local Light unload could not reach the Parakeet manager");
+            return false;
+        };
         let unloaded = parakeet.unload_light().await;
         if unloaded {
             self.0.tagger_used.store(false, Ordering::SeqCst);
             self.0.unload_needed.store(false, Ordering::SeqCst);
+        } else {
+            log::warn!("Local Light sidecar did not unload its resident tagger");
         }
         unloaded
     }
@@ -120,7 +147,7 @@ impl Engine {
     /// Runs detached, so a cold load outlives the take that started it and a
     /// late reply never retires the sidecar; a request still waiting for the
     /// sidecar when the take gives up is dropped there. The install is checked
-    /// before a cold load; a load failure stays for the process.
+    /// before a cold load; a load failure stays until the engine is unloaded.
     pub(super) async fn tag(
         &self,
         directory: &Path,
@@ -135,8 +162,8 @@ impl Engine {
         if self.0.unload_needed.load(Ordering::SeqCst) && !self.clear_resident().await {
             return Err(Reason::Repairing);
         }
-        if let Some(reason) = self.0.failed.get() {
-            return Err(*reason);
+        if let Some(reason) = self.0.failed() {
+            return Err(reason);
         }
         let deadline = Instant::now() + super::BUDGET;
         let shared = self.0.clone();
@@ -178,6 +205,8 @@ impl Engine {
 
     pub(super) async fn unload(&self) {
         self.0.slot().take();
+        self.0.clear_failed();
+        self.0.overdue.store(false, Ordering::SeqCst);
         self.0.unload_needed.store(true, Ordering::SeqCst);
         let _ = self.clear_resident().await;
     }
@@ -241,7 +270,7 @@ async fn run(
             Err(crate::parakeet::error::ParakeetError::SidecarError { code, .. })
                 if code == "light_load_failed" =>
             {
-                Err(*shared.failed.get_or_init(|| Reason::Corrupt))
+                Err(shared.latch_failed(Reason::Corrupt))
             }
             Err(crate::parakeet::error::ParakeetError::Timeout { .. }) => Err(Reason::Timeout),
             Err(_) => Err(Reason::Crash),
@@ -309,7 +338,7 @@ async fn tokenizer(shared: &Shared, directory: &Path) -> Result<Arc<Tokenizer>, 
     .map_err(|_| Reason::Crash)?;
     let loaded = match loaded {
         None => return Err(Reason::Corrupt),
-        Some(None) => return Err(*shared.failed.get_or_init(|| Reason::Corrupt)),
+        Some(None) => return Err(shared.latch_failed(Reason::Corrupt)),
         Some(Some(tokenizer)) => Arc::new(tokenizer),
     };
     Ok(shared.slot().get_or_insert(loaded).clone())
@@ -427,6 +456,56 @@ mod tests {
         assert!(
             !overdue.load(Ordering::SeqCst),
             "the next load gets the whole budget again"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_resident_without_an_app_preserves_the_unload_request() {
+        let engine = Engine::default();
+        engine.0.tagger_used.store(true, Ordering::SeqCst);
+        engine.0.unload_needed.store(true, Ordering::SeqCst);
+
+        assert!(!engine.clear_resident().await);
+        assert!(engine.0.unload_needed.load(Ordering::SeqCst));
+        assert!(engine.0.tagger_used.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn unload_clears_the_failure_latch_and_overdue_load_state() {
+        let engine = Engine::default();
+        engine.0.latch_failed(Reason::Corrupt);
+        engine.0.overdue.store(true, Ordering::SeqCst);
+        let install = Arc::new(tokio::sync::RwLock::new(()));
+        let directory = std::path::Path::new("/definitely/missing/local-light");
+
+        let first = engine
+            .tag(
+                directory,
+                "hello",
+                "general",
+                &[],
+                install.clone().read_owned().await,
+            )
+            .await;
+        assert_eq!(first, Err(Reason::Corrupt));
+
+        engine.unload().await;
+        assert_eq!(engine.0.failed(), None);
+        assert!(!engine.0.overdue.load(Ordering::SeqCst));
+
+        let retry = engine
+            .tag(
+                directory,
+                "hello",
+                "general",
+                &[],
+                install.read_owned().await,
+            )
+            .await;
+        assert_eq!(
+            retry,
+            Err(Reason::Unsupported),
+            "the retry reaches the normal engine checks instead of the stale latch"
         );
     }
 }

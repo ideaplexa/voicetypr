@@ -243,6 +243,25 @@ pub fn enhancement_options_for_ai_enabled(
     })
 }
 
+pub fn enhancement_options_for_availability(
+    options_value: Option<&serde_json::Value>,
+    ai_enabled: bool,
+    local_light_ready: bool,
+) -> Result<EnhancementOptions, String> {
+    if ai_enabled || !local_light_ready {
+        return enhancement_options_for_ai_enabled(options_value, ai_enabled);
+    }
+    let stored = if let Some(value) = options_value {
+        parse_enhancement_options_from_value(value, true)?
+    } else {
+        EnhancementOptions::default_for_ai_enabled(true)
+    };
+    Ok(match stored.preset {
+        EnhancementPreset::PersonalDictation | EnhancementPreset::CleanDictation => stored,
+        _ => EnhancementOptions::default_for_ai_enabled(true),
+    })
+}
+
 impl Default for EnhancementOptions {
     fn default() -> Self {
         Self::default_for_ai_enabled(false)

@@ -152,6 +152,12 @@ fn release_manifest_rejects_unpinned_or_untrusted_source_fields() {
     assert!(accepted_redirect(
         &Url::parse("https://cas-bridge.xethub.hf.co/x").unwrap()
     ));
+    assert!(accepted_redirect(
+        &Url::parse("https://cdn-lfs-us-1.hf.co/x").unwrap()
+    ));
+    assert!(!accepted_redirect(
+        &Url::parse("https://cdn-lfs-us-1.evil.hf.co/x").unwrap()
+    ));
     assert!(!accepted_redirect(
         &Url::parse("http://huggingface.co/x").unwrap()
     ));
@@ -188,6 +194,39 @@ async fn unpublished_source_is_ready_after_a_manual_install_verifies() {
         MAC_REVISION
     );
     assert_eq!(delivery.installed_size().await, total_size("macos"));
+}
+
+#[tokio::test]
+async fn concurrent_refreshes_can_promote_the_same_manual_install() {
+    let root = TempDir::new().unwrap();
+    let delivery = setup(&root, None, Some("macos"));
+    write_files(&delivery, "macos").await;
+    assert!(!delivery
+        .destination()
+        .join(crate::parakeet::download::MARKER)
+        .exists());
+
+    let mut tasks = Vec::new();
+    for _ in 0..16 {
+        tasks.push(tokio::spawn({
+            let delivery = delivery.clone();
+            async move { delivery.refresh().await }
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap(), DeliveryState::Ready);
+    }
+    assert_eq!(delivery.refresh().await, DeliveryState::Ready);
+    assert_eq!(
+        fs::read_to_string(
+            delivery
+                .destination()
+                .join(crate::parakeet::download::MARKER)
+        )
+        .await
+        .unwrap(),
+        MAC_REVISION
+    );
 }
 
 #[tokio::test]
@@ -347,9 +386,64 @@ async fn a_second_install_or_install_write_conflict_is_busy() {
     assert_eq!(delivery.install_or_repair().await, Err(Error::Busy));
     first.await.unwrap();
 
+    assert_eq!(state(&delivery), DeliveryState::Ready);
     let write = delivery.installed.clone().try_write_owned().unwrap();
     let requests = server.received_requests().await.unwrap().len();
     assert_eq!(delivery.install_or_repair().await, Err(Error::Busy));
+    assert_eq!(state(&delivery), DeliveryState::Ready);
     assert_eq!(server.received_requests().await.unwrap().len(), requests);
     drop(write);
+}
+
+#[tokio::test]
+async fn engine_readers_are_not_blocked_for_the_whole_download() {
+    let root = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let (arrived, wait_for_request) = tokio::sync::oneshot::channel();
+    let arrived = Mutex::new(Some(arrived));
+    Mock::given(method("GET"))
+        .and(path(route("tagger.onnx")))
+        .respond_with(move |_: &Request| {
+            if let Some(tx) = arrived.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            ResponseTemplate::new(200)
+                .set_body_bytes(WINDOWS[0].1.to_vec())
+                .set_delay(Duration::from_millis(300))
+        })
+        .mount(&server)
+        .await;
+    for (name, body) in SHARED {
+        Mock::given(method("GET"))
+            .and(path(route(name)))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+            .mount(&server)
+            .await;
+    }
+    let delivery = setup(&root, Some(&server.uri()), Some("windows_x64"));
+    let install = tokio::spawn({
+        let delivery = delivery.clone();
+        async move { delivery.install_or_repair().await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), wait_for_request)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let reader = tokio::time::timeout(
+        Duration::from_millis(100),
+        delivery.installed.clone().read_owned(),
+    )
+    .await
+    .expect("an engine reader can start while model bytes are still downloading");
+    drop(reader);
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), install)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(())
+    );
+    assert_eq!(delivery.refresh().await, DeliveryState::Ready);
 }

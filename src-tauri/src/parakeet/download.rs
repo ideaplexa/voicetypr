@@ -455,15 +455,23 @@ pub(crate) async fn download_with_hook(
     progress: impl FnMut(u64, u64),
     hook: impl Fn(PublishPoint),
 ) -> Result<(), String> {
-    download_inner(request, url_for, unload, progress, hook, false).await
+    download_inner(request, url_for, unload, progress, hook, false, None).await
 }
 
 pub(crate) async fn download_verified(
     request: DownloadRequest<'_>,
     url_for: impl Fn(&str) -> String,
     progress: impl FnMut(u64, u64),
+    install_lock: Option<&tokio::sync::RwLock<()>>,
 ) -> Result<(), String> {
-    download_verified_with_unload(request, url_for, std::future::ready(()), progress).await
+    download_verified_with_unload(
+        request,
+        url_for,
+        std::future::ready(()),
+        progress,
+        install_lock,
+    )
+    .await
 }
 
 /// Fully hash-verifying download whose caller may drop a resident runtime
@@ -473,8 +481,34 @@ pub(crate) async fn download_verified_with_unload(
     url_for: impl Fn(&str) -> String,
     unload: impl std::future::Future<Output = ()>,
     progress: impl FnMut(u64, u64),
+    install_lock: Option<&tokio::sync::RwLock<()>>,
 ) -> Result<(), String> {
-    download_inner(request, url_for, unload, progress, |_| {}, true).await
+    download_inner(
+        request,
+        url_for,
+        unload,
+        progress,
+        |_| {},
+        true,
+        install_lock,
+    )
+    .await
+}
+
+async fn write_lock_with_cancel<'a>(
+    lock: &'a tokio::sync::RwLock<()>,
+    cancel: &AtomicBool,
+) -> Result<tokio::sync::RwLockWriteGuard<'a, ()>, String> {
+    loop {
+        cancelled(cancel)?;
+        tokio::select! {
+            guard = lock.write() => {
+                cancelled(cancel)?;
+                return Ok(guard);
+            }
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
 }
 
 async fn download_inner(
@@ -484,6 +518,7 @@ async fn download_inner(
     mut progress: impl FnMut(u64, u64),
     hook: impl Fn(PublishPoint),
     verify_existing: bool,
+    install_lock: Option<&tokio::sync::RwLock<()>>,
 ) -> Result<(), String> {
     let DownloadRequest {
         client,
@@ -608,6 +643,11 @@ async fn download_inner(
         }
         cancelled(&cancel)?;
         let _gate = lock_gate_with_cancel(gate, &cancel).await?;
+        let install_guard = if let Some(lock) = install_lock {
+            Some(write_lock_with_cancel(lock, &cancel).await?)
+        } else {
+            None
+        };
         unload.await;
         // Another operation or process may have installed a complete revision
         // while bytes were in flight. Recheck while publication is protected.
@@ -660,6 +700,7 @@ async fn download_inner(
             }
             return Err(error);
         }
+        drop(install_guard);
         drop(_gate);
         hook(PublishPoint::AfterCommit);
         // The marker rename committed the install. Cleanup cannot turn success
@@ -697,6 +738,15 @@ pub async fn delete(
     unload: impl std::future::Future<Output = ()>,
 ) -> Result<(), String> {
     let _operation = operation_lock.lock().await;
+    delete_locked(gate, root, manifest, unload).await
+}
+
+pub(crate) async fn delete_locked(
+    gate: &tokio::sync::Mutex<()>,
+    root: &Path,
+    manifest: &Manifest<'_>,
+    unload: impl std::future::Future<Output = ()>,
+) -> Result<(), String> {
     reclaim_transactions(root, manifest).await?;
     {
         let _guard = gate.lock().await;

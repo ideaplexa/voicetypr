@@ -344,14 +344,21 @@ pub(super) async fn snapshot(
                 .filter_map(|id| store.get(&id))
                 .any(|entry| is_copyable_transcription_entry(&entry))
         });
-    let preset = settings_store
-        .get("enhancement_options")
-        .and_then(|v| serde_json::from_value::<crate::ai::prompts::EnhancementOptions>(v).ok())
-        .map(|o| o.preset);
     let own_provider_ready = crate::commands::ai::has_ai_model_and_key(app).unwrap_or(false);
+    let builtin_polish = crate::ai::builtin::active(app, own_provider_ready);
+    let local_light_ready = crate::local_polish::light::standalone_ready(app, own_provider_ready);
+    let provider_polish = polish_enabled || builtin_polish;
+    let preset = crate::ai::prompts::enhancement_options_for_availability(
+        settings_store.get("enhancement_options").as_ref(),
+        provider_polish,
+        local_light_ready,
+    )
+    .ok()
+    .map(|options| options.preset);
     let local_clean = preset == Some(crate::ai::prompts::EnhancementPreset::CleanDictation)
-        && crate::local_polish::light::standalone_ready(app, own_provider_ready);
-    let polish = if polish_enabled || local_clean {
+        && local_light_ready
+        && !provider_polish;
+    let polish = if provider_polish || local_clean {
         preset.map(super::actions::style_label).unwrap_or("Clean")
     } else {
         "Off"

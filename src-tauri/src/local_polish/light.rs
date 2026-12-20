@@ -219,7 +219,7 @@ mod engine {
     use super::{artifact, model::Tagger, text, Reason};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+    use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
     use std::time::{Duration, Instant};
     use tokio::sync::OwnedRwLockReadGuard;
 
@@ -230,7 +230,7 @@ mod engine {
     struct Shared {
         slot: Mutex<Option<Tagger>>,
         ready: AtomicBool,
-        failed: OnceLock<Reason>,
+        failed: Mutex<Option<Reason>>,
         closed: AtomicBool,
         uses: AtomicU64,
     }
@@ -251,6 +251,28 @@ mod engine {
                 }
                 Err(TryLockError::WouldBlock) => None,
             }
+        }
+
+        fn failed(&self) -> Option<Reason> {
+            *self
+                .failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        fn latch_failed(&self, reason: Reason) -> Reason {
+            *self
+                .failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert(reason)
+        }
+
+        fn clear_failed(&self) {
+            *self
+                .failed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
 
         fn unload(&self) -> bool {
@@ -277,8 +299,7 @@ mod engine {
                 return Err(Reason::Denied);
             }
             if slot.is_none() {
-                let loaded =
-                    load(directory).map_err(|reason| *self.failed.get_or_init(|| reason))?;
+                let loaded = load(directory).map_err(|reason| self.latch_failed(reason))?;
                 *slot = Some(loaded);
                 self.ready.store(true, Ordering::SeqCst);
             }
@@ -312,7 +333,7 @@ mod engine {
 
         /// Runs detached, so a cold load outlives the take that started it.
         /// The runtime is checked before the model, and the install before a
-        /// cold load; a runtime or load failure stays for the process.
+        /// cold load; a runtime or load failure stays until the engine is unloaded.
         pub(super) async fn tag(
             &self,
             directory: &Path,
@@ -324,8 +345,8 @@ mod engine {
             if self.0.closed.load(Ordering::SeqCst) {
                 return Err(Reason::Denied);
             }
-            if let Some(reason) = self.0.failed.get() {
-                return Err(*reason);
+            if let Some(reason) = self.0.failed() {
+                return Err(reason);
             }
             let shared = self.0.clone();
             let directory = directory.to_owned();
@@ -339,7 +360,7 @@ mod engine {
                         tokio::task::spawn_blocking(crate::parakeet::onnx::runtime::initialize)
                             .await;
                     if !matches!(runtime, Ok(Ok(()))) {
-                        return Err(*shared.failed.get_or_init(|| Reason::Unsupported));
+                        return Err(shared.latch_failed(Reason::Unsupported));
                     }
                     if !tokio::fs::try_exists(&directory).await.unwrap_or(false) {
                         return Err(Reason::Missing);
@@ -362,6 +383,7 @@ mod engine {
 
         pub(super) async fn unload(&self) {
             let shared = self.0.clone();
+            shared.clear_failed();
             let _ = tokio::task::spawn_blocking(move || {
                 let until = Instant::now() + SHUTDOWN_WAIT;
                 while !shared.unload() && Instant::now() < until {

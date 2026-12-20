@@ -65,18 +65,36 @@ export function LocalLightSetting({
 }) {
   const [status, setStatus] = useState<LocalLightStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     if (status) onStatusChange?.(status);
   }, [onStatusChange, status]);
 
+  const loadStatus = useCallback(async () => {
+    try {
+      const next = await invoke<LocalLightStatus>("get_local_light_status");
+      setStatus(next);
+      setLoadFailed(false);
+    } catch (error) {
+      log.error("Failed to load Local Light status:", error);
+      setLoadFailed(true);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     invoke<LocalLightStatus>("get_local_light_status")
       .then((next) => {
-        if (!cancelled) setStatus(next);
+        if (cancelled) return;
+        setStatus(next);
+        setLoadFailed(false);
       })
-      .catch((error) => log.error("Failed to load Local Light status:", error));
+      .catch((error) => {
+        if (cancelled) return;
+        log.error("Failed to load Local Light status:", error);
+        setLoadFailed(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -94,10 +112,11 @@ export function LocalLightSetting({
     } catch (error) {
       log.error(`${failure}:`, error);
       toast.error(failure);
+      await loadStatus();
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [loadStatus]);
 
   const cancel = useCallback(async () => {
     try {
@@ -109,6 +128,20 @@ export function LocalLightSetting({
   }, []);
 
   if (!status) {
+    if (loadFailed) {
+      return (
+        <SettingsCard title="Local Light" description="On-device cleanup could not be checked.">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
+            <p className="text-xs text-muted-foreground">
+              Local Light status could not be loaded.
+            </p>
+            <Button size="sm" variant="ghost" onClick={() => void loadStatus()}>
+              Try again
+            </Button>
+          </div>
+        </SettingsCard>
+      );
+    }
     return (
       <SettingsCard title="Local Light" description="On-device cleanup is being checked.">
         <div className="flex items-center gap-2 border-t border-border py-3 text-xs text-muted-foreground">
@@ -154,6 +187,7 @@ export function LocalLightSetting({
                 .catch((error) => {
                   log.error("Couldn’t save the Local Light setting:", error);
                   toast.error("Couldn’t save the Local Light setting.");
+                  void loadStatus();
                 })
                 .finally(() => setBusy(false));
             }}
@@ -182,7 +216,9 @@ export function LocalLightSetting({
                     : status.state.state === "ready"
                       ? "Verified files are stored on this device."
                       : status.state.state === "needs_repair"
-                        ? "Some pinned files are missing or corrupted. Repair or delete them before use."
+                        ? status.published
+                          ? "Some pinned files are missing or corrupted. Repair or delete them before use."
+                          : "Some pinned files are missing or corrupted. Delete them and reinstall Local Light when the download is published."
                         : "Downloaded once, verified by pinned SHA-256 hashes before use."}
             </p>
           </div>

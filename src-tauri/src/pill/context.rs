@@ -94,9 +94,10 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
             .unwrap_or(false);
     let local_light = local_light_ready(app, own_key_ok);
     let options = store.get("enhancement_options");
-    let global = crate::ai::prompts::enhancement_options_for_ai_enabled(
+    let global = crate::ai::prompts::enhancement_options_for_availability(
         options.as_ref(),
-        enabled || local_light,
+        enabled,
+        local_light,
     )
     .ok()?
     .preset;
@@ -313,9 +314,10 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
     let options = store.get("enhancement_options");
-    let global = crate::ai::prompts::enhancement_options_for_ai_enabled(
+    let global = crate::ai::prompts::enhancement_options_for_availability(
         options.as_ref(),
-        enabled || local_light,
+        enabled,
+        local_light,
     )
     .ok()?
     .preset;

@@ -962,9 +962,10 @@ pub async fn get_enhancement_options_for_ai_enabled(
     let builtin_polish = crate::ai::builtin::active(&app, has_model_and_key);
     let local_light_ready = crate::local_polish::light::standalone_ready(&app, has_model_and_key);
     let stored_options = store.get("enhancement_options");
-    let options = crate::ai::prompts::enhancement_options_for_ai_enabled(
+    let options = crate::ai::prompts::enhancement_options_for_availability(
         stored_options.as_ref(),
-        ai_enabled || builtin_polish || local_light_ready,
+        ai_enabled || builtin_polish,
+        local_light_ready,
     )?;
 
     let settings = load_writing_settings(&app)?;
@@ -2090,6 +2091,36 @@ mod tests {
         let clean = serde_json::json!({ "preset": "CleanDictation" });
         let enabled_clean = enhancement_options_for_ai_enabled(Some(&clean), true).unwrap();
         assert_eq!(enabled_clean.preset, EnhancementPreset::CleanDictation);
+    }
+
+    #[test]
+    fn standalone_local_light_preserves_explicit_off_and_rejects_rewrite_styles() {
+        use crate::ai::prompts::{enhancement_options_for_availability, EnhancementPreset};
+
+        let personal = serde_json::json!({ "preset": "PersonalDictation" });
+        let validated = enhancement_options_for_availability(Some(&personal), false, true).unwrap();
+        assert_eq!(validated.preset, EnhancementPreset::PersonalDictation);
+
+        let clean = serde_json::json!({ "preset": "CleanDictation" });
+        let validated = enhancement_options_for_availability(Some(&clean), false, true).unwrap();
+        assert_eq!(validated.preset, EnhancementPreset::CleanDictation);
+
+        let writing = serde_json::json!({ "preset": "Writing" });
+        let validated = enhancement_options_for_availability(Some(&writing), false, true).unwrap();
+        assert_eq!(validated.preset, EnhancementPreset::CleanDictation);
+
+        let personal_with_provider =
+            enhancement_options_for_availability(Some(&personal), true, true).unwrap();
+        assert_eq!(
+            personal_with_provider.preset,
+            EnhancementPreset::CleanDictation
+        );
+        let personal_without_local =
+            enhancement_options_for_availability(Some(&personal), false, false).unwrap();
+        assert_eq!(
+            personal_without_local.preset,
+            EnhancementPreset::PersonalDictation
+        );
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub(crate) fn start_delivery_events(app: AppHandle, delivery: Arc<LocalLightDeli
     tauri::async_runtime::spawn(async move {
         let _ = delivery.recover().await;
         delivery.refresh().await;
+        let _ = app.emit("polish-options-changed", ());
+        crate::menu::runtime::refresh(&app);
     });
 }
 
@@ -81,6 +83,7 @@ pub async fn download_local_light_model(app: AppHandle) -> Result<LocalLightStat
         Err(error) => return Err(error.to_string()),
     }
     let _ = app.emit("polish-options-changed", ());
+    crate::menu::runtime::refresh(&app);
     snapshot(&app, &delivery, false).await
 }
 
@@ -95,6 +98,7 @@ pub async fn delete_local_light_model(app: AppHandle) -> Result<LocalLightStatus
     let delivery = delivery(&app)?;
     delivery.remove().await.map_err(|error| error.to_string())?;
     let _ = app.emit("polish-options-changed", ());
+    crate::menu::runtime::refresh(&app);
     snapshot(&app, &delivery, false).await
 }
 
@@ -114,6 +118,7 @@ pub async fn set_local_light_enabled(
     .await?;
     crate::local_polish::labs::sync_admission(&app);
     let _ = app.emit("polish-options-changed", ());
+    crate::menu::runtime::refresh(&app);
     let delivery = delivery(&app)?;
     snapshot(&app, &delivery, false).await
 }
