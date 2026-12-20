@@ -629,5 +629,6 @@ fn routing_function_words_skip_urls_paths_and_identifiers() {
     ] {
         assert_eq!(score(technical, "pl"), 0, "{technical}");
     }
-    assert_eq!(score("please use do to i in prose", "pl"), 3);
+    assert_eq!(score("please use do to i in prose", "pl"), 0);
+    assert!(score("nie jest dla nas bardzo proste", "pl") >= 3);
 }

@@ -1049,6 +1049,13 @@ mod tests {
     fn ordinary_english_urls_and_identifiers_do_not_reroute_to_eu_alternates() {
         let samples = [
             "I want to do the deployment tomorrow",
+            "I want to do refactoring",
+            "I need to do benchmarks",
+            "What do I need to do?",
+            "I used to do yoga every morning",
+            "No, do a quick fix",
+            "Do a demo, no problem",
+            "I said no to a quick demo, do something else",
             "https://example.com/do/to/i",
             "foo_to_do_i",
             "I have a plan as good as no alternative",

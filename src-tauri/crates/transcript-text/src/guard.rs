@@ -21,15 +21,45 @@ pub fn distinct_function_word_scores(text: &str) -> Vec<(&'static str, usize)> {
 }
 
 /// Distinct function-word hits with URLs, addresses, paths, and technical
-/// identifiers removed. Router evidence must describe prose, not the tokens
-/// of a URL such as `/do/to/i` or an identifier such as `foo_to_do_i`.
+/// identifiers removed, and common English-overlapping words excluded from
+/// non-English routing scores so ordinary English prose ("I want to do
+/// refactoring", "No, do a quick fix") never falsely triggers a Polish,
+/// Portuguese, or Dutch reroute.
 pub fn distinct_function_word_scores_for_routing(text: &str) -> Vec<(&'static str, usize)> {
+    const ENGLISH_OVERLAP_STOPWORDS: &[&str] = &["a", "as", "do", "i", "no", "to"];
     let prose = text
         .split_whitespace()
         .filter(|token| !is_technical_token(token))
         .collect::<Vec<_>>()
         .join(" ");
-    distinct_scores(&prose)
+    static SETS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
+        FUNCTION_WORDS
+            .iter()
+            .map(|(code, list)| {
+                let mut set: BTreeSet<String> = plain_words(list).into_iter().collect();
+                if *code != "en" {
+                    for overlap in ENGLISH_OVERLAP_STOPWORDS {
+                        set.remove(*overlap);
+                    }
+                }
+                set
+            })
+            .collect()
+    });
+    let words: BTreeSet<String> = plain_words(&prose).into_iter().collect();
+    FUNCTION_WORDS
+        .iter()
+        .zip(SETS.iter())
+        .map(|((code, _), function_words)| {
+            (
+                *code,
+                words
+                    .iter()
+                    .filter(|word| function_words.contains(*word))
+                    .count(),
+            )
+        })
+        .collect()
 }
 
 fn is_technical_token(token: &str) -> bool {
