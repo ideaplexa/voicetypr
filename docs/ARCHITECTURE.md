@@ -63,7 +63,10 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_stop_exec.rs` ~1.7k,
 `audio_history.rs` ~1.1k, `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `commands/license.rs` (38-line facade beside
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `trigger/policy.rs` (58-line facade beside
+`policy/store.rs` 403, `write_tests.rs` 281, `migration_tests.rs` 233,
+`rule_tests.rs` 230, `verdict.rs` 188, `keys.rs` 133, `test_support.rs` 100,
+and `validation.rs` 77), `commands/license.rs` (38-line facade beside
 `license/status.rs` 493, `lifecycle.rs` 388, `license_tests.rs` 382,
 `state.rs` 227, and `store.rs` 202), `recording/queue.rs` (84-line facade beside
 `queue/core.rs` 443, `lifecycle.rs` 358, `recovery.rs` 289, `delivery.rs` 275,
