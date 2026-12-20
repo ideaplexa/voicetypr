@@ -189,7 +189,7 @@ mod tests {
     #[tokio::test]
     async fn test_transcription_task_management() {
         use crate::recording::queue;
-        let take = queue::test_take().generation();
+        let take = queue::detached_test_take().generation();
 
         let (finish, finished) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async {
@@ -213,7 +213,7 @@ mod tests {
     #[tokio::test]
     async fn test_task_cancellation() {
         use crate::recording::queue;
-        let take = queue::test_take().generation();
+        let take = queue::detached_test_take().generation();
 
         let task = tokio::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;

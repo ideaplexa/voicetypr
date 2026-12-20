@@ -56,6 +56,12 @@ async fn settles_within<F: std::future::Future>(future: F) -> Option<F::Output> 
         .ok()
 }
 
+fn lifecycle() -> std::sync::MutexGuard<'static, ()> {
+    crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 fn record(phase: Phase, owner: u64) -> Record {
     Record {
         owner,
@@ -65,7 +71,9 @@ fn record(phase: Phase, owner: u64) -> Record {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn a_newer_take_that_transcribes_first_still_lands_after_the_older_one() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let (older, older_ticket) = stopped_take(&app);
     let (newer, _newer_ticket) = stopped_take(&app);
@@ -87,7 +95,9 @@ async fn a_newer_take_that_transcribes_first_still_lands_after_the_older_one() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn takes_transcribe_one_at_a_time_in_start_order() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let (older, _older_ticket) = stopped_take(&app);
     let (newer, _newer_ticket) = stopped_take(&app);
@@ -238,7 +248,9 @@ fn escape_cancels_the_take_on_the_mic_first_then_the_newest_waiting_take() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn every_way_a_take_ends_takes_it_out_of_the_queue() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let state = app.state::<AppState>();
     // An error: the task returns early, dropping its ticket.
@@ -361,7 +373,9 @@ async fn row_cancel_does_not_consume_an_unrelated_start_in_validation() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn an_older_takes_cancellation_is_never_a_newer_takes() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let state = app.state::<AppState>();
     let (older, _older_ticket) = stopped_take(&app);
@@ -461,7 +475,9 @@ fn a_held_take_keeps_its_text_until_it_is_pasted_or_closed() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn a_newer_take_that_begins_never_retires_an_older_take_still_finishing() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let (older, _ticket) = stopped_take(&app);
     let state = app.state::<AppState>();
@@ -508,6 +524,7 @@ fn a_take_that_began_delivering_can_still_be_cancelled() {
 
 #[test]
 fn update_waits_for_older_delivery_even_when_the_newest_take_left_the_mic_idle() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let state = app.state::<AppState>();
     let (older, ticket) = stopped_take(&app);
@@ -530,6 +547,7 @@ fn update_waits_for_older_delivery_even_when_the_newest_take_left_the_mic_idle()
 /// Review #18: a kept retry never lands ahead of an older take still finishing.
 #[test]
 fn a_kept_retry_waits_while_an_older_take_still_finishes() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let state = app.state::<AppState>();
     let (_older, _ticket) = stopped_take(&app);
@@ -544,7 +562,9 @@ fn a_kept_retry_waits_while_an_older_take_still_finishes() {
 /// Design note (a): a take waiting behind an older one has its audio in the
 /// kept index, so a quit or crash leaves it recoverable; a cancel removes it.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn a_waiting_takes_audio_is_in_the_kept_index_until_it_is_cancelled() {
+    let _lifecycle = lifecycle();
     // Other tests' waiting takes index into the shared folder at the same time.
     let root = tempfile::tempdir().unwrap();
     let app = app_in(MAX_LIMIT, root.path());
@@ -690,7 +710,9 @@ fn an_older_take_still_finishing_keeps_esc_and_the_pill_after_the_newest_is_canc
 /// Review #12: a take that ends at its stop reports after the older takes, as
 /// its result would, and keeps its place until then.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn a_take_that_ends_at_its_stop_reports_after_the_older_takes() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let (_older, older_ticket) = stopped_take(&app);
     let (newer, newer_ticket) = stopped_take(&app);
@@ -723,7 +745,9 @@ async fn a_take_that_ends_at_its_stop_reports_after_the_older_takes() {
 /// report waits for the older takes, and its audio outlives the stop until
 /// then, in the kept index so a quit or a crash leaves it recoverable.
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn a_take_that_ends_at_its_stop_keeps_its_audio_until_it_reports_in_order() {
+    let _lifecycle = lifecycle();
     let app = app(MAX_LIMIT);
     let data = app.path().app_data_dir().unwrap();
     let files = crate::recording::storage::CaptureFiles::create(&data).unwrap();

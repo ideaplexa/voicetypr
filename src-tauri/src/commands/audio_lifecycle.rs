@@ -534,6 +534,9 @@ mod delivery_journey_tests {
     #[test]
     fn late_cancelled_stages_keep_the_captured_take_after_next_start() {
         use super::{begin_recording_generation, DecodeJourneyGuard};
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let a = begin_recording_generation();
         crate::observability::begin(a);
         let _lease = crate::observability::pin(a);

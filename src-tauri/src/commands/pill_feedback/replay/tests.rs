@@ -333,8 +333,8 @@ fn a_paste_behind_a_newer_take_only_retires_the_copied_card() {
 
 #[test]
 fn every_held_take_replays_its_own_card_until_its_text_is_pasted_or_closed() {
-    let first = crate::recording::queue::test_take().generation();
-    let second = crate::recording::queue::test_take().generation();
+    let first = crate::recording::queue::detached_test_take().generation();
+    let second = crate::recording::queue::detached_test_take().generation();
     crate::recording::queue::test_hold(first);
     crate::recording::queue::test_hold(second);
     let held = |generation: u64| {
@@ -368,8 +368,8 @@ fn every_held_take_replays_its_own_card_until_its_text_is_pasted_or_closed() {
 /// MOI-1309 (review #10): two queued takes' notes of one kind are two cards.
 #[test]
 fn older_takes_notes_of_one_kind_each_keep_their_own_card() {
-    let older = crate::recording::queue::test_take().generation();
-    let newer = crate::recording::queue::test_take().generation();
+    let older = crate::recording::queue::detached_test_take().generation();
+    let newer = crate::recording::queue::detached_test_take().generation();
     let replay = revalidate(
         vec![note(older, "polish_skipped"), note(newer, "polish_skipped")],
         newer + 1,
@@ -397,7 +397,7 @@ fn queued((event, mut payload): Event) -> Event {
 /// held, or the current one, is not tagged.
 #[test]
 fn an_older_queued_takes_cards_replay_tagged_as_its_own() {
-    let older = crate::recording::queue::test_take().generation();
+    let older = crate::recording::queue::detached_test_take().generation();
     let current = older + 1;
     let kept = recovery(older, "older", "no_speech");
     let replay = revalidate(

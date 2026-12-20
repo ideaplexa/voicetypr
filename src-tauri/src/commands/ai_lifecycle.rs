@@ -396,6 +396,30 @@ mod tests {
             .block_on(future);
     }
 
+    fn child(name: &str) -> bool {
+        const CHILD: &str = "VOICETYPR_AI_LIFECYCLE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "--exact",
+                &format!("commands::ai_lifecycle::tests::{name}"),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
     #[test]
     #[serial_test::serial]
     fn clipboard_success_replenishes_once_but_failures_and_stale_takes_do_not() {
@@ -463,6 +487,9 @@ mod tests {
 
     #[test]
     fn warm_up_skips_when_site_capture_is_pending_and_wakes_on_completion() {
+        if !child("warm_up_skips_when_site_capture_is_pending_and_wakes_on_completion") {
+            return;
+        }
         let pending_cfg = crate::writing::EffectiveConfig {
             preset: crate::ai::prompts::EnhancementPreset::CleanDictation,
             final_text_language: "same_as_transcript".into(),

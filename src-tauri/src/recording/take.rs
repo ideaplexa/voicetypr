@@ -44,8 +44,8 @@ mod tests {
     #[test]
     fn a_take_reads_only_its_own_language_resolution() {
         // Each take's resolution lives on its own record in the queue.
-        let older = super::super::queue::test_take();
-        let newer = super::super::queue::test_take();
+        let older = super::super::queue::detached_test_take();
+        let newer = super::super::queue::detached_test_take();
         set_language(
             newer,
             LanguageResolution::Unsupported {

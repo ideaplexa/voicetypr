@@ -48,6 +48,9 @@ mod tests {
     use super::*;
     #[test]
     fn late_notice_keeps_its_original_generation() {
+        let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let app = tauri::test::mock_app();
         let a = crate::commands::audio::begin_recording_generation();
         crate::observability::begin(a);
