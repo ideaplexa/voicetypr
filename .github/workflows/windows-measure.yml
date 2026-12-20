@@ -111,7 +111,7 @@ jobs:
             plugins = @{ updater = @{ endpoints = @("https://127.0.0.1:9/voicetypr-measure-never-updates.json") } }
           } | ConvertTo-Json -Depth 6 -Compress
           Set-Content -Path measure.conf.json -Value $overlay -Encoding utf8NoBOM
-          pnpm tauri build --no-bundle --ci --config src-tauri/tauri.windows.conf.json --config measure.conf.json
+          pnpm tauri build --no-bundle --ci --features measure-build --config src-tauri/tauri.windows.conf.json --config measure.conf.json
           if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
       - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
@@ -139,7 +139,10 @@ jobs:
         run: |
           $exe = "D:\voicetypr-measure\voicetypr.exe"
           $measure = Join-Path $env:APPDATA $env:MEASURE_ID
-          $real = Join-Path $env:APPDATA "com.ideaplexa.voicetypr"
+          $realId = "com.ideaplexa.voicetypr"
+          $real = Join-Path $env:APPDATA $realId
+          if ($env:MEASURE_ID -eq $realId) { throw "The measure build must never use the real identifier" }
+          if (Test-Path $real) { throw "$real exists before the check" }
           if (Test-Path $measure) { throw "$measure exists before the check" }
           & $exe models --json | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "voicetypr.exe models failed: $LASTEXITCODE" }

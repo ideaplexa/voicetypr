@@ -192,6 +192,24 @@ async fn transcribe_one(
     })
 }
 
+#[cfg(feature = "measure-build")]
+pub(super) const MEASURE_BUNDLE_IDENTIFIER: &str = "com.ideaplexa.voicetypr.measure";
+
+#[cfg(feature = "measure-build")]
+pub(super) fn measure_build_allows_cli(command: &CliCommand, identifier: &str) -> bool {
+    identifier == MEASURE_BUNDLE_IDENTIFIER
+        && match command {
+            CliCommand::Transcribe(args) => args.server.is_none(),
+            CliCommand::StreamBench(_) | CliCommand::StopBench(_) => true,
+            _ => false,
+        }
+}
+
+#[cfg(not(feature = "measure-build"))]
+pub(super) fn measure_build_allows_cli(_command: &CliCommand, _identifier: &str) -> bool {
+    false
+}
+
 /// Every command that turns audio into text needs this device's license or
 /// trial, whether it transcribes here or on another computer (`--server`).
 pub(super) fn cli_transcription_gate(

@@ -15,7 +15,9 @@ use crate::whisper::cache::TranscriberCache;
 use super::attach_parent_console;
 use super::record::{run_record, run_stream_bench};
 use super::status::{run_models, run_router_plan, run_status};
-use super::transcribe::{cli_transcription_gate, run_transcribe, run_transcribe_muse};
+use super::transcribe::{
+    cli_transcription_gate, measure_build_allows_cli, run_transcribe, run_transcribe_muse,
+};
 use super::{
     build_cli_app_with_remote, emit_cli_error, format_cli_error, gemini_probe, is_cli_entry_arg,
     return_probe, stop_bench, stop_probe, vocabulary, warm_ai_key_cache, Cli, CliCommand,
@@ -289,7 +291,9 @@ pub fn maybe_run_from_env_with_context(
             crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
             warm_ai_key_cache(&app_handle).await?;
         }
-        let license_check = if skip_license_check {
+        let measure_cli_allowed =
+            measure_build_allows_cli(&command, app.config().identifier.as_str());
+        let license_check = if skip_license_check || measure_cli_allowed {
             None
         } else {
             crate::license::trial_clock::observe(&app_handle);
@@ -297,8 +301,10 @@ pub fn maybe_run_from_env_with_context(
         };
 
         let outcome: Result<(), Box<dyn Error>> = async {
-            if let Some(check) = &license_check {
-                cli_transcription_gate(&command, check)?;
+            if !measure_cli_allowed {
+                if let Some(check) = &license_check {
+                    cli_transcription_gate(&command, check)?;
+                }
             }
             match command {
                 CliCommand::Vocabulary(_) | CliCommand::Agent(_) => unreachable!(),

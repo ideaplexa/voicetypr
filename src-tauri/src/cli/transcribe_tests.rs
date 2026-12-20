@@ -7,7 +7,7 @@ use crate::transcription::{
 };
 
 use super::record::{resolve_cli_model_selection, wait_for_capture_end, CaptureEnd};
-use super::transcribe::{cli_license_decision, cli_transcription_gate};
+use super::transcribe::{cli_license_decision, cli_transcription_gate, measure_build_allows_cli};
 use super::writing::{
     add_cli_writing_payload_fields, merge_cli_writing_settings, CliWritingContext,
 };
@@ -436,6 +436,79 @@ fn a_model_flag_does_not_inherit_the_selected_models_engine() {
         resolve_cli_model_selection(Some("base.en"), Some("whisper"), &settings).unwrap(),
         ("base.en".to_string(), Some("whisper".to_string()))
     );
+}
+
+fn command_from(argv: &[&str]) -> CliCommand {
+    Cli::try_parse_from(argv).unwrap().command.unwrap()
+}
+
+fn measure_transcription_commands() -> Vec<CliCommand> {
+    [
+        &["voicetypr", "transcribe", "--file", "a.wav"][..],
+        &["voicetypr", "stream-bench", "--file", "a.wav"],
+        &[
+            "voicetypr",
+            "stop-bench",
+            "--list",
+            "clips.txt",
+            "--engine",
+            "whisper",
+            "--model",
+            "base",
+            "--out",
+            "rows.jsonl",
+            "--scratch",
+            "scratch",
+        ],
+    ]
+    .into_iter()
+    .map(command_from)
+    .collect()
+}
+
+#[cfg(not(feature = "measure-build"))]
+#[test]
+fn measure_cli_bypass_is_compiled_out_of_shipping_builds() {
+    for command in measure_transcription_commands() {
+        assert!(!measure_build_allows_cli(
+            &command,
+            "com.ideaplexa.voicetypr.measure"
+        ));
+    }
+}
+
+#[cfg(feature = "measure-build")]
+#[test]
+fn measure_cli_bypass_requires_the_measure_identifier_and_a_file_or_bench_command() {
+    for command in measure_transcription_commands() {
+        assert!(measure_build_allows_cli(
+            &command,
+            "com.ideaplexa.voicetypr.measure"
+        ));
+        assert!(!measure_build_allows_cli(
+            &command,
+            "com.ideaplexa.voicetypr"
+        ));
+    }
+
+    let record = command_from(&["voicetypr", "record", "--until-silence"]);
+    assert!(!measure_build_allows_cli(
+        &record,
+        "com.ideaplexa.voicetypr.measure"
+    ));
+
+    let remote = command_from(&[
+        "voicetypr",
+        "transcribe",
+        "--file",
+        "a.wav",
+        "--server",
+        "127.0.0.1:47842",
+    ]);
+    assert!(!measure_build_allows_cli(
+        &remote,
+        "com.ideaplexa.voicetypr.measure"
+    ));
 }
 
 fn license(status: crate::license::LicenseState) -> crate::license::LicenseStatus {
