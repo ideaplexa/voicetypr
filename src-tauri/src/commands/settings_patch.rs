@@ -110,6 +110,7 @@ settings_patch_fields! {
     pause_media_during_recording: bool,
     allow_cli_dictation: bool,
     allow_agent_audio_access: bool,
+    auto_router_v2_reroute_enabled: bool,
     auto_paste_transcription: bool,
     sharing_port: Option<u16>,
     save_recordings: bool,
@@ -426,6 +427,13 @@ impl SettingsPatch {
                 settings.allow_cli_dictation,
             );
         }
+        if self.auto_router_v2_reroute_enabled.is_some() {
+            set(
+                &mut changes,
+                "auto_router_v2_reroute_enabled",
+                settings.auto_router_v2_reroute_enabled,
+            );
+        }
         if self.auto_paste_transcription.is_some() {
             set(
                 &mut changes,
@@ -727,6 +735,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn auto_router_v2_reroute_defaults_off_and_persists() {
+        let (app, root) = mock_app();
+        let store = app.store("settings").unwrap();
+        assert!(!Settings::default().auto_router_v2_reroute_enabled);
+        assert!(
+            !crate::settings_store::snapshot(app.handle(), &store).auto_router_v2_reroute_enabled
+        );
+
+        let enabled = Settings {
+            auto_router_v2_reroute_enabled: true,
+            ..Settings::default()
+        };
+        let keys = vec!["auto_router_v2_reroute_enabled".to_string()];
+        let patch = SettingsPatch::from_settings(&enabled, Some(&keys));
+        let mut effective = Settings::default();
+        patch.apply_to(&mut effective);
+        let changes = patch.store_changes(&store, &effective, &PatchWriteContext::quick());
+        assert_eq!(
+            operation(&changes, "auto_router_v2_reroute_enabled"),
+            Some(&Some(json!(true)))
+        );
+        super::apply_store_changes(&store, changes);
+        store.save().unwrap();
+        assert!(
+            crate::settings_store::snapshot(app.handle(), &store).auto_router_v2_reroute_enabled
+        );
+        let disk: Value =
+            serde_json::from_slice(&std::fs::read(root.path().join("settings")).unwrap()).unwrap();
+        assert_eq!(disk["auto_router_v2_reroute_enabled"], json!(true));
     }
 
     #[test]

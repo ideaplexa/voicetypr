@@ -379,7 +379,7 @@ async fn gpu_proven(app: &tauri::AppHandle) -> bool {
     }
 }
 
-async fn current_machine(app: &tauri::AppHandle) -> super::router::Machine {
+pub(crate) async fn current_machine(app: &tauri::AppHandle) -> super::router::Machine {
     use super::router::{Gpu, Machine};
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Machine::MacAppleSilicon,
@@ -412,7 +412,7 @@ pub(crate) async fn filter_whisper_dictation_candidates(
 }
 
 /// Local models whose files are verified, by id.
-async fn downloaded_local_models(
+pub(crate) async fn downloaded_local_models(
     app: &tauri::AppHandle,
     parakeet_available: bool,
     whisper_available: bool,

@@ -425,6 +425,7 @@ pub(crate) fn build_desktop_transcription_request(
 
 /// A usable WS final is authoritative only for plain transcription. Missing
 /// finals and translations take the same executor path as other direct jobs.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn recognize(
     app: &AppHandle,
     engine: &ActiveEngineSelection,
@@ -432,28 +433,34 @@ pub(super) async fn recognize(
     path: &Path,
     whisper_pcm: Option<voicetypr_speech::SealedCapture>,
     generation: u64,
+    stop_requested: Instant,
+    config: &RecordingConfig,
     telemetry: &mut DictationCompletionGuard,
 ) -> Result<TranscriptionResult, TranscriptionFailure> {
     use crate::cloud_stt::CloudProvider::{Deepgram, Soniox};
 
-    match engine {
-        ActiveEngineSelection::Remote {
-            server_id,
-            host,
-            port,
-            fingerprint,
-            plaintext_allowed,
-            password,
-            ..
-        } => {
-            let server = RemoteServerConnection::new(host.clone(), *port, password.clone())
-                .with_trust(fingerprint.clone(), *plaintext_allowed);
-            return lan::transcribe_live(app, server_id, server, job, path, generation).await;
-        }
-        ActiveEngineSelection::Cloud {
-            provider: provider @ (Soniox | Deepgram),
-            ..
-        } if job.task == crate::transcription::TranscriptionTask::Transcribe => {
+    if let ActiveEngineSelection::Remote {
+        server_id,
+        host,
+        port,
+        fingerprint,
+        plaintext_allowed,
+        password,
+        ..
+    } = engine
+    {
+        let server = RemoteServerConnection::new(host.clone(), *port, password.clone())
+            .with_trust(fingerprint.clone(), *plaintext_allowed);
+        return lan::transcribe_live(app, server_id, server, job, path, generation).await;
+    }
+
+    let mut ws_text = None;
+    if let ActiveEngineSelection::Cloud {
+        provider: provider @ (Soniox | Deepgram),
+        ..
+    } = engine
+    {
+        if job.task == crate::transcription::TranscriptionTask::Transcribe {
             let ws_final = take_cloud_ws_final(generation, *provider).await;
             telemetry.facts.transport = dictation_transport(
                 engine,
@@ -463,23 +470,34 @@ pub(super) async fn recognize(
                     ws_final.is_some(),
                 ),
             );
-            if let Some(text) = ws_final {
-                log::info!(
-                    "Cloud WS-final authoritative ({} chars); REST skipped",
-                    text.chars().count()
-                );
-                return Ok(TranscriptionResult::new(job, text));
-            }
+            ws_text = ws_final;
         }
-        ActiveEngineSelection::Whisper { .. }
-        | ActiveEngineSelection::Parakeet { .. }
-        | ActiveEngineSelection::Cloud { .. } => {}
     }
-    let audio = TranscriptionAudio::desktop(path.to_owned(), whisper_pcm);
-    let request = build_desktop_transcription_request(app, engine, job, audio, generation)?;
-    transcribe_with_app(app, request)
-        .await
-        .map_err(desktop_failure_from_transcription_error)
+    let primary = if let Some(text) = ws_text {
+        log::info!(
+            "Cloud WS-final authoritative ({} chars); REST skipped",
+            text.chars().count()
+        );
+        Ok(TranscriptionResult::new(job, text))
+    } else {
+        let audio = TranscriptionAudio::desktop(path.to_owned(), whisper_pcm.clone());
+        let request = build_desktop_transcription_request(app, engine, job, audio, generation)?;
+        transcribe_with_app(app, request)
+            .await
+            .map_err(desktop_failure_from_transcription_error)
+    };
+    super::router_v2::apply(
+        app,
+        engine,
+        job,
+        path,
+        whisper_pcm,
+        generation,
+        stop_requested,
+        config,
+        primary,
+    )
+    .await
 }
 
 /// Cancelled dictations leave the journey cancelled and never report a failure.

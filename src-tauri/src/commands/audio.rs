@@ -87,6 +87,8 @@ static RECORDING_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[path = "audio_cloud_ws.rs"]
 mod cloud_ws;
+#[path = "audio_router_v2.rs"]
+mod router_v2;
 pub(crate) use cloud_ws::discard_cloud_final;
 use cloud_ws::take_cloud_ws_final;
 #[cfg(test)]
@@ -1367,6 +1369,10 @@ pub struct RecordingConfig {
     pub ai_model: String,
     pub current_model: String,
     pub current_engine: String,
+    /// Every language the user declared, speech_language first.
+    pub spoken_languages: Vec<String>,
+    /// Active Auto-Router v2 retry is opt-in; false evaluates shadow-only.
+    pub auto_router_v2_reroute_enabled: bool,
     /// The language the source is asked for (see `language` for why).
     pub speech_language: String,
     /// The user's language against the active source.
@@ -1461,6 +1467,18 @@ impl RecordingConfig {
             language: crate::menu::languages::LanguageResolution::Honoured {
                 language: speech_language.clone(),
             },
+            spoken_languages: store
+                .get("spoken_languages")
+                .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+                .filter(|spoken| !spoken.is_empty())
+                .map(|spoken| {
+                    crate::commands::settings::normalize_spoken_languages(spoken, &speech_language)
+                })
+                .unwrap_or_else(|| vec![speech_language.clone()]),
+            auto_router_v2_reroute_enabled: store
+                .get("auto_router_v2_reroute_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             speech_language,
             transcription_task,
             final_text_language,
@@ -3581,6 +3599,7 @@ async fn stop_take_with_action(
         return Ok(String::new());
     }
     let engine_selection_for_task = engine_selection;
+    let router_v2_config = config.clone();
     let selected_model_name_for_task = engine_selection_for_task.failed_history_model().to_string();
     let speech_evidence_attempt_for_task = speech_evidence_attempt;
     // Spawn and track the transcription task
@@ -3657,6 +3676,8 @@ async fn stop_take_with_action(
             &audio_path_clone,
             whisper_pcm,
             task_generation,
+            stop_requested,
+            &router_v2_config,
             &mut dictation_telemetry,
         ).await;
         let transcription_result = if crate::recording::headless::faults(task_generation).engine_fail {

@@ -197,6 +197,7 @@ mod tests {
             first_week: Default::default(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
+            auto_router_v2_reroute_enabled: false,
         };
 
         // Test serialization
@@ -306,6 +307,7 @@ mod tests {
             first_week: Default::default(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
+            auto_router_v2_reroute_enabled: false,
         };
 
         let cloned = settings.clone();
@@ -1191,6 +1193,7 @@ mod tests {
             first_week: Default::default(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
+            auto_router_v2_reroute_enabled: false,
         };
 
         let json = serde_json::to_string(&original).unwrap();

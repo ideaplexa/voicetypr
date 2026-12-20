@@ -1599,6 +1599,8 @@ fn parakeet_recording_config() -> RecordingConfig {
         ai_model: String::new(),
         current_model: "parakeet-rtc-1.6b".to_string(),
         current_engine: "parakeet".to_string(),
+        spoken_languages: vec!["en".to_string()],
+        auto_router_v2_reroute_enabled: false,
         speech_language: "en".to_string(),
         language: crate::menu::languages::LanguageResolution::Honoured {
             language: "en".to_string(),

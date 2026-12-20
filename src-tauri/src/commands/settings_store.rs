@@ -215,6 +215,10 @@ pub(crate) fn snapshot<R: tauri::Runtime>(
             .get("allow_cli_dictation")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| Settings::default().allow_cli_dictation),
+        auto_router_v2_reroute_enabled: store
+            .get("auto_router_v2_reroute_enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| Settings::default().auto_router_v2_reroute_enabled),
         auto_paste_transcription: store
             .get("auto_paste_transcription")
             .and_then(|v| v.as_bool())

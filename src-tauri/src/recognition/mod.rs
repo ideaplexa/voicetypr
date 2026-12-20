@@ -1,5 +1,6 @@
 mod model_selection;
 pub mod router;
+pub mod router_v2;
 mod whisper_small_wer;
 
 pub use model_selection::{
@@ -8,5 +9,6 @@ pub use model_selection::{
     validate_selected_model, RecognitionAvailabilitySnapshot,
 };
 pub(crate) use model_selection::{
-    filter_whisper_dictation_candidates, is_downloaded, recommend_for_settings, route_now,
+    current_machine, downloaded_local_models, filter_whisper_dictation_candidates, is_downloaded,
+    recommend_for_settings, route_now,
 };

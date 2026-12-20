@@ -13,6 +13,32 @@ mod protected_content;
 pub use clean_contract::Projection as CleanProjection;
 pub use indic::{check_indic, check_transliterated};
 
+/// Distinct function-word hits per supported European language, in no
+/// particular order. This is a content-analysis primitive only; callers must
+/// never log the input or resulting text.
+pub fn distinct_function_word_scores(text: &str) -> Vec<(&'static str, usize)> {
+    static SETS: std::sync::LazyLock<Vec<BTreeSet<String>>> = std::sync::LazyLock::new(|| {
+        FUNCTION_WORDS
+            .iter()
+            .map(|(_, list)| plain_words(list).into_iter().collect())
+            .collect()
+    });
+    let words: BTreeSet<String> = plain_words(text).into_iter().collect();
+    FUNCTION_WORDS
+        .iter()
+        .zip(SETS.iter())
+        .map(|((code, _), function_words)| {
+            (
+                *code,
+                words
+                    .iter()
+                    .filter(|word| function_words.contains(*word))
+                    .count(),
+            )
+        })
+        .collect()
+}
+
 pub fn project_clean_dictation(
     input: &str,
     reply: &str,

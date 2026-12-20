@@ -96,6 +96,8 @@ enum CliCommand {
     Status(StatusArgs),
     /// List speech models and whether each one is downloaded.
     Models(OutputArgs),
+    /// Inspect the multilingual Auto-Router v2 plan without transcribing.
+    RouterPlan(OutputArgs),
     /// Transcribe an audio file locally, or via a remote Voicetypr server with --server.
     Transcribe(TranscribeArgs),
     /// Evaluate Gemini file transcription using GEMINI_API_KEY.
@@ -156,6 +158,7 @@ impl CliCommand {
             CliCommand::Mcp => false,
             CliCommand::Status(a) => a.json,
             CliCommand::Models(a) => a.json,
+            CliCommand::RouterPlan(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
             CliCommand::TranscribeGemini(a) => a.json,
             CliCommand::TranscribeMuse(a) => a.json,
@@ -485,6 +488,7 @@ fn is_cli_entry_arg(first_arg: &str) -> bool {
             | "dictate"
             | "hotkey"
             | "models"
+            | "router-plan"
             | "transcribe"
             | "transcribe-gemini"
             | "transcribe-muse"
@@ -732,6 +736,7 @@ pub fn maybe_run_from_env_with_context(
             | CliCommand::LastTake(_)
             | CliCommand::Diagnose(_)
             | CliCommand::Profile(_)
+            | CliCommand::RouterPlan(_)
     );
     let wants_json = command.wants_json();
     if let CliCommand::Transcribe(args) = &command {
@@ -748,6 +753,7 @@ pub fn maybe_run_from_env_with_context(
             CliCommand::LastTake(_)
                 | CliCommand::Diagnose(_)
                 | CliCommand::Profile(_)
+                | CliCommand::RouterPlan(_)
                 | CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_))
         );
         let app = build_cli_app_with_remote(context, local_agent).await?;
@@ -765,7 +771,10 @@ pub fn maybe_run_from_env_with_context(
         // Last-take checks consent before licensing or audio I/O.
         if !matches!(
             command,
-            CliCommand::LastTake(_) | CliCommand::Diagnose(_) | CliCommand::Profile(_)
+            CliCommand::LastTake(_)
+                | CliCommand::Diagnose(_)
+                | CliCommand::Profile(_)
+                | CliCommand::RouterPlan(_)
         ) {
             crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
             warm_ai_key_cache(&app_handle).await?;
@@ -808,6 +817,7 @@ pub fn maybe_run_from_env_with_context(
                 }
                 CliCommand::Status(args) => run_status(&app_handle, args).await?,
                 CliCommand::Models(args) => run_models(&app_handle, args).await?,
+                CliCommand::RouterPlan(args) => run_router_plan(&app_handle, args).await?,
                 CliCommand::Transcribe(args) => run_transcribe(&app_handle, args).await?,
                 CliCommand::TranscribeGemini(_) => {
                     unreachable!("Gemini probe runs before desktop initialization")
@@ -1006,6 +1016,104 @@ pub(crate) async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<
                 .map(str::to_string)
                 .unwrap_or(key_name.clone());
             cache_ai_api_key(app.clone(), CacheApiKeyArgs { provider, api_key }).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_router_plan(app: &tauri::AppHandle, args: OutputArgs) -> Result<(), Box<dyn Error>> {
+    use crate::recognition::router::Facts;
+    use crate::recognition::router_v2::{
+        plan_multilingual, plan_multilingual_for_primary, MultiLanguagePlan, PlannedEngine,
+    };
+
+    let settings = get_settings(app.clone()).await?;
+    let downloaded = crate::recognition::downloaded_local_models(app, true, true).await;
+    let machine = crate::recognition::current_machine(app).await;
+    let cloud_ids = crate::cloud_stt::CloudProvider::ALL
+        .iter()
+        .filter(|provider| {
+            crate::secure_store::secure_has(app, provider.key_name()).unwrap_or(false)
+        })
+        .map(|provider| provider.id().to_owned())
+        .collect::<Vec<_>>();
+    let cloud_keys = cloud_ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let spoken = crate::commands::settings::normalize_spoken_languages(
+        settings.spoken_languages.clone(),
+        &settings.speech_language,
+    );
+    let spoken_refs = spoken.iter().map(String::as_str).collect::<Vec<_>>();
+    let cloud_allowed = !cloud_keys.is_empty();
+    let facts = Facts {
+        machine,
+        language: &settings.speech_language,
+        spoken: &spoken_refs,
+        downloaded: &downloaded,
+        cloud_keys: &cloud_keys,
+        cloud_allowed,
+    };
+    let plan = if settings.current_model_engine == "remote" {
+        plan_multilingual(&facts)
+    } else if !settings.current_model_engine.is_empty()
+        && (!settings.current_model.is_empty()
+            || crate::cloud_stt::CloudProvider::from_id(&settings.current_model_engine).is_some())
+    {
+        let model = if settings.current_model.is_empty() {
+            settings.current_model_engine.clone()
+        } else {
+            settings.current_model.clone()
+        };
+        plan_multilingual_for_primary(
+            &facts,
+            PlannedEngine::runtime(settings.current_model_engine.clone(), model),
+        )
+    } else {
+        plan_multilingual(&facts)
+    };
+
+    if args.json {
+        let payload = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "read_only": true,
+            "facts": {
+                "language": settings.speech_language,
+                "spoken_languages": spoken,
+                "downloaded_models": downloaded,
+                "cloud_providers_with_keys": cloud_ids,
+                "cloud_allowed": cloud_allowed,
+                "auto_router_v2_reroute_enabled": settings.auto_router_v2_reroute_enabled,
+            },
+            "plan": plan,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        match &plan {
+            MultiLanguagePlan::SingleEngine { .. } => println!("strategy: single_engine"),
+            MultiLanguagePlan::SingleMultilingualEngine { choice, .. } => println!(
+                "strategy: single_multilingual_engine\nprimary: {} ({}, {:?})",
+                choice.model, choice.engine, choice.compute
+            ),
+            MultiLanguagePlan::PrimaryWithAlternates {
+                primary,
+                alternates,
+                ..
+            } => {
+                println!("strategy: primary_with_alternates");
+                println!(
+                    "primary: {} ({}, {:?})",
+                    primary.model, primary.engine, primary.compute
+                );
+                if alternates.is_empty() {
+                    println!("alternates: none ready");
+                } else {
+                    for alternate in alternates {
+                        println!(
+                            "alternate: {} ({}, {:?})",
+                            alternate.model, alternate.engine, alternate.compute
+                        );
+                    }
+                }
+            }
         }
     }
     Ok(())

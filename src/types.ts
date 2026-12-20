@@ -195,6 +195,8 @@ export interface AppSettings {
   /** Lets `voicetypr dictate` start and stop a dictation. Off by default. */
   allow_cli_dictation?: boolean;
   allow_agent_audio_access?: boolean;
+  /** Opt-in active Auto-Router v2 mismatch retry. Off means shadow-only. */
+  auto_router_v2_reroute_enabled?: boolean;
   // Network sharing settings
   sharing_port?: number;
   sharing_password?: string;

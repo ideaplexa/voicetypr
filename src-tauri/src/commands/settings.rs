@@ -313,6 +313,9 @@ pub struct Settings {
     /// Lets local agents retranscribe a saved recording. Desktop opt-in only.
     #[serde(default)]
     pub allow_agent_audio_access: bool,
+    /// Opt-in active Auto-Router v2 mismatch retry. Off means shadow-only.
+    #[serde(default)]
+    pub auto_router_v2_reroute_enabled: bool,
     // Automatically paste transcription text into the active window
     pub auto_paste_transcription: bool,
     // Network sharing settings
@@ -389,6 +392,7 @@ impl Default for Settings {
             pause_media_during_recording: false, // Default to off; user opts in
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
+            auto_router_v2_reroute_enabled: false,
             auto_paste_transcription: true, // Default to auto-pasting transcription
             sharing_port: Some(47842),      // Default network sharing port
             sharing_password: None,         // No password by default

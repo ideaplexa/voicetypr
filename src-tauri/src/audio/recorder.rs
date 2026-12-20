@@ -74,7 +74,7 @@ const STREAM_TAP_JOIN_TIMEOUT: Duration = Duration::from_millis(100);
 /// worker while it is still finalizing the WAV; the old independent 5s poll
 /// raced the (then-unbounded) writer join and timed out mid-finalize, leaving
 /// an unfinalized WAV that the command layer then deleted.
-const STOP_JOIN_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const STOP_JOIN_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Keep capturing the end of a word after a user stops recording.
 pub const STOP_POST_ROLL: Duration = Duration::from_millis(250);
