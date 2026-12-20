@@ -436,7 +436,7 @@ async fn cancelled_history_retry_releases_its_original_saved_source() {
 
 #[test]
 fn remote_history_retry_registers_source_before_waiting_for_settings() {
-    let entry = include_str!("../commands/remote.rs")
+    let entry = include_str!("../commands/remote_client_ops.rs")
         .split_once("pub async fn transcribe_remote(")
         .unwrap()
         .1;

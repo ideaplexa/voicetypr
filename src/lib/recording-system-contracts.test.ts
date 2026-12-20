@@ -121,7 +121,7 @@ describe("recording system ownership contracts", () => {
   });
 
   it("invalidates normalized config on command select/deselect/removal and tray source changes", () => {
-    const remote = read("commands/remote.rs");
+    const remote = read("commands/remote_servers.rs");
     expect(section(remote, "pub async fn remove_remote_server", "fn apply_server_update"))
       .toContain("invalidate_recording_config_cache(&app).await");
     expect(section(remote, "pub async fn set_active_remote_server", "pub async fn get_active_remote_server"))
