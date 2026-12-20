@@ -1,6 +1,6 @@
 //! Only an active trial or a license turns speech into text. The desktop
 //! recording gate lives in `recording/island.rs`, the CLI's in `cli.rs` and
-//! the network host's in `remote/http.rs`. This file holds onboarding's
+//! the network host's in `remote/http/`. This file holds onboarding's
 //! First try allowance, the one exception.
 #[cfg(test)]
 use crate::commands::audio::recording_license_state;

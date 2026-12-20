@@ -53,17 +53,17 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `media/`, `menu/`, `window_manager.rs`, `utils/` | media pause, tray, window/pill placement, logging |
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
-them). Remaining monoliths: `remote/http.rs` (~3.0k lines),
-`audio/recorder.rs` (~2.8k), `commands/ai.rs` (~2.3k),
-`commands/remote.rs` (~2.1k), `lib.rs` (~2.1k), and
-`commands/settings.rs` (~1.9k). Already split but still large where the
+them). Remaining monoliths: `audio/recorder.rs` (~2.8k),
+`commands/ai.rs` (~2.3k), `commands/remote.rs` (~2.1k), `lib.rs` (~2.1k),
+and `commands/settings.rs` (~1.9k). Already split but still large where the
 linear pipeline or shell remains concentrated: `commands/audio.rs` (~1.1k
 shell; `audio_stop_exec.rs` ~1.7k, `audio_history.rs` ~1.1k,
 `audio_upload.rs` ~1.0k) and `recognition/router_v2.rs` (~1.3k beside
-`router.rs` ~1.2k). Completed splits: `cloud_stt/soniox/` (largest
-`transcribe.rs` ~0.7k), `ai/agent_cli.rs` (~0.2k shell) plus
-`ai/agent_cli/` (largest `output.rs` ~0.8k), and `local_polish/` (largest
-`labs.rs` ~0.6k).
+`router.rs` ~1.2k). Completed splits: `remote/http/` (largest
+`tests/transcribe_tests.rs` ~0.6k; production `transcribe.rs` ~0.4k),
+`cloud_stt/soniox/` (largest `transcribe.rs` ~0.7k), `ai/agent_cli.rs`
+(~0.2k shell) plus `ai/agent_cli/` (largest `output.rs` ~0.8k), and
+`local_polish/` (largest `labs.rs` ~0.6k).
 
 ## Dictation pipeline
 

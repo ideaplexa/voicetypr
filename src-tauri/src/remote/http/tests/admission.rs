@@ -1,4 +1,4 @@
-use super::*;
+use super::support::*;
 #[tokio::test]
 async fn parked_engine_allows_control_status_and_auth() {
     let (mut context, started, release) = GatedMockContext::new();
