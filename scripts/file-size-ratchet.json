@@ -57,7 +57,6 @@
   "src-tauri/src/observability.rs": 1066,
   "src-tauri/src/outcome/wire.rs": 762,
   "src-tauri/src/parakeet/download.rs": 1457,
-  "src-tauri/src/parakeet/manager.rs": 2030,
   "src-tauri/src/parakeet/messages.rs": 672,
   "src-tauri/src/parakeet/nano_metal.rs": 661,
   "src-tauri/src/parakeet/nano_metal/tests.rs": 841,
