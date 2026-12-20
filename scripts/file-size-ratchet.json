@@ -71,7 +71,6 @@
   "src-tauri/src/recording/kept_persistent.rs": 627,
   "src-tauri/src/recording/kept_persistent_tests.rs": 1154,
   "src-tauri/src/recording/onboarding_try.rs": 734,
-  "src-tauri/src/recording/queue.rs": 1648,
   "src-tauri/src/recording/queue/tests.rs": 819,
   "src-tauri/src/recording/storage.rs": 672,
   "src-tauri/src/recording/storage_tests.rs": 874,
