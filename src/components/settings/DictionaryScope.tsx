@@ -45,22 +45,39 @@ export function ScopeFilter({ words, value, onChange, reset }: {
   reset: () => Promise<void>;
 }) {
   const apps = new Map<string, string>();
+  const projects = new Map<string, string>();
   for (const { scope } of words) {
     if (scope?.kind === "app") apps.set(scopeKey(scope), scope.app_name);
+    if (scope?.kind === "project") projects.set(scopeKey(scope), scope.project_name);
   }
   return <>
     <select aria-label="Filter by scope" className={selectClass} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="all">All scopes</option>
       <option value="global">Global</option>
-      {[...apps].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      {apps.size > 0 && (
+        <optgroup label="Apps">
+          {[...apps].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+        </optgroup>
+      )}
+      {projects.size > 0 && (
+        <optgroup label="Projects">
+          {[...projects].map(([key, name]) => <option key={key} value={key}>Project: {name}</option>)}
+        </optgroup>
+      )}
     </select>
     <Button variant="ghost" disabled={!words.length} onClick={() => void reset()}>Reset usage</Button>
   </>;
 }
 
 export function WordBadges({ word, count }: { word: CustomWord; count?: number }) {
+  const scopeLabel =
+    word.scope?.kind === "app"
+      ? word.scope.app_name
+      : word.scope?.kind === "project"
+        ? `Project: ${word.scope.project_name}`
+        : "Global";
   return <span className="mt-1 flex flex-wrap gap-1 whitespace-normal text-[11px] font-normal text-muted-foreground">
-    <span className="rounded bg-muted px-1.5 break-all">{word.scope?.kind === "app" ? word.scope.app_name : "Global"}</span>
+    <span className="rounded bg-muted px-1.5 break-all">{scopeLabel}</span>
     <span className="rounded bg-muted px-1.5 capitalize">{word.source ?? "manual"}</span>
     <span>{count === 1 ? "1 hit" : `${count ?? 0} hits`}</span>
   </span>;
@@ -69,14 +86,26 @@ export function WordBadges({ word, count }: { word: CustomWord; count?: number }
 export function ScopeFields({ word, onChange }: { word: CustomWord; onChange: (scope: TermScope) => void }) {
   return <>
     <label className="grid gap-1 text-xs">Scope
-      <select className={selectClass} value={word.scope?.kind ?? "global"} onChange={(e) =>
-        onChange(e.target.value === "app" ? { kind: "app", app_name: "" } : { kind: "global" })}>
+      <select className={selectClass} value={word.scope?.kind ?? "global"} onChange={(e) => {
+        const kind = e.target.value;
+        onChange(
+          kind === "app"
+            ? { kind: "app", app_name: "" }
+            : kind === "project"
+              ? { kind: "project", project_name: "" }
+              : { kind: "global" },
+        );
+      }}>
         <option value="global">Global</option>
         <option value="app">Specific app</option>
+        <option value="project">Specific project</option>
       </select>
     </label>
     {word.scope?.kind === "app" && <label className="grid gap-1 text-xs">App name
       <Input value={word.scope.app_name} placeholder="Slack" onChange={(e) => onChange({ kind: "app", app_name: e.target.value })} />
+    </label>}
+    {word.scope?.kind === "project" && <label className="grid gap-1 text-xs">Project name
+      <Input value={word.scope.project_name} placeholder="voicetypr" onChange={(e) => onChange({ kind: "project", project_name: e.target.value })} />
     </label>}
   </>;
 }

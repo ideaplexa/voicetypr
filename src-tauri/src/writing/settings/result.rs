@@ -84,6 +84,10 @@ pub struct ContextHint {
     // it never reaches history metadata or any JSON output.
     #[serde(skip)]
     pub window_title: Option<String>,
+    // Matched configured project scope names derived from window_title before
+    // window_title is dropped. Never serialized to history or shown in Debug.
+    #[serde(skip)]
+    pub matched_projects: Vec<String>,
     #[serde(default)]
     pub process_path: Option<String>,
     #[serde(default)]

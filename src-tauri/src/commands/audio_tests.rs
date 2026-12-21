@@ -602,10 +602,10 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
         warnings: vec![],
         context_hint: Some(crate::writing::ContextHint {
             app_name: Some("Slack".to_string()),
-            polish_destination: None,
             window_title: Some("Secret DM subject line".to_string()),
             process_path: Some("/Applications/Slack.app".to_string()),
             category: Some(crate::writing::AppCategory::Chat),
+            ..Default::default()
         }),
         stage_timings: crate::writing::WritingStageTimings {
             deterministic_ms: 12,

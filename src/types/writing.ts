@@ -28,7 +28,10 @@ export interface TextReplacementRule {
   enabled: boolean;
 }
 
-export type TermScope = { kind: "global" } | { kind: "app"; app_name: string };
+export type TermScope =
+  | { kind: "global" }
+  | { kind: "app"; app_name: string }
+  | { kind: "project"; project_name: string };
 export type TermSource = "manual" | "learned" | "imported";
 export interface VocabularyUsageEntry {
   hit_count: number;

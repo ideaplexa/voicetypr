@@ -145,17 +145,17 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
             };
             (pid, hint, false, None::<super::browser_site::SiteTarget>)
         };
-        let should_extract_site = site_target.is_some()
+        let need_site = site_target.is_some()
             && !crate::recording::headless::is(generation)
-            && crate::writing::polish_enabled(&app).unwrap_or(false)
-            && crate::writing::load_writing_settings(&app)
-                .map(|settings| {
-                    !crate::writing::has_matching_app_formatting_rule(&settings, Some(&hint))
-                })
-                .unwrap_or(false);
-        // Any wait for a return is over before the publication lock is taken;
-        // Secure Input is checked again under it.
+            && crate::writing::polish_enabled(&app).unwrap_or(false);
+        let s = (need_site || hint.window_title.is_some())
+            .then(|| crate::writing::load_writing_settings(&app).ok())
+            .flatten();
+        let should_extract_site = need_site
+            && s.as_ref()
+                .is_some_and(|s| !crate::writing::has_matching_app_formatting_rule(s, Some(&hint)));
         let terminal = crate::writing::classify(&hint) == crate::writing::AppCategory::Terminal;
+        crate::writing::vocabulary_scope::populate_matched_projects(&mut hint, s.as_ref());
         let title = hint.window_title.take();
         let state = app.state::<crate::state::AppState>();
         let published = publish(

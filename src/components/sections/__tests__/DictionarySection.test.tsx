@@ -408,3 +408,39 @@ it("saves a named scope, filters by it and resets usage separately", async () =>
   await user.click(screen.getByRole("button", { name: "Reset usage" }));
   expect(invoke).toHaveBeenCalledWith("reset_vocabulary_usage");
 });
+
+it("creates, displays, filters, edits and resets stale project-scoped words", async () => {
+  const user = userEvent.setup();
+  await ready();
+  await user.click(screen.getByRole("button", { name: "Add word" }));
+  await user.type(screen.getByLabelText("Canonical"), "HyperFrames");
+  await user.selectOptions(screen.getByLabelText("Scope"), "project");
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a project name.");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.type(screen.getByLabelText("Project name"), " voicetypr ");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(useWritingSettings.getState().settings.custom_words[0]?.scope).toEqual({
+    kind: "project",
+    project_name: "voicetypr",
+  });
+  const table = within(screen.getByRole("region", { name: "Dictionary" }));
+  expect(table.getByText("Project: voicetypr")).toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Filter by scope"), "global");
+  expect(table.queryByText("HyperFrames")).not.toBeInTheDocument();
+  await user.selectOptions(screen.getByLabelText("Filter by scope"), "project:voicetypr");
+  expect(table.getByText("HyperFrames")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Edit row 1" }));
+  await user.clear(screen.getByLabelText("Project name"));
+  await user.type(screen.getByLabelText("Project name"), "my-repo");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(useWritingSettings.getState().settings.custom_words[0]?.scope).toEqual({
+    kind: "project",
+    project_name: "my-repo",
+  });
+  expect(table.getByText("Project: my-repo")).toBeInTheDocument();
+
+  await user.selectOptions(screen.getByLabelText("Filter by scope"), "project:my-repo");
+  await user.click(screen.getByRole("button", { name: "Delete row 1" }));
+  expect(screen.getByLabelText("Filter by scope")).toHaveValue("all");
+});

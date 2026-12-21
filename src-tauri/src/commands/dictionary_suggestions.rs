@@ -54,11 +54,7 @@ fn already_in_dictionary(
 }
 
 fn same_scope(a: &crate::writing::TermScope, b: &crate::writing::TermScope) -> bool {
-    use crate::writing::TermScope::*;
-    match (a, b) {
-        (App { app_name: a }, App { app_name: b }) => same(a, b),
-        _ => a == b,
-    }
+    a.normalized_key() == b.normalized_key()
 }
 
 /// Adds the corrections from one edit to the stored suggestions and returns the

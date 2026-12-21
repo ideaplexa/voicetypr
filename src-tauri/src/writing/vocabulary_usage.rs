@@ -1,5 +1,5 @@
 //! Only opaque identities and counters live here. Settings saves never write this store.
-use super::{CustomWord, TermScope};
+use super::CustomWord;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,10 +19,7 @@ pub struct VocabularyUsageEntry {
 pub(super) type Usage = HashMap<String, VocabularyUsageEntry>;
 
 pub(super) fn key(word: &CustomWord) -> String {
-    let scope = match &word.scope {
-        TermScope::Global => String::new(),
-        TermScope::App { app_name } => format!("app:{}", app_name.trim().to_lowercase()),
-    };
+    let scope = word.scope.normalized_key();
     format!(
         "{:x}",
         Sha256::digest(format!("{scope}\0{}", word.phrase.trim().to_lowercase()))

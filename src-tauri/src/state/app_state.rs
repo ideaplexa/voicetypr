@@ -537,10 +537,7 @@ mod app_context_tests {
             take,
             ContextHint {
                 app_name: Some("Previous".into()),
-                polish_destination: None,
-                window_title: None,
-                process_path: None,
-                category: None,
+                ..Default::default()
             },
         );
         state.capture_recording_app_context_for(take, || {

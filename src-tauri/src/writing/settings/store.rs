@@ -16,6 +16,10 @@ impl WritingSettings {
 }
 
 pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
+    let sanitize_scope_name = |raw: &str| {
+        let name = raw.trim();
+        (!name.is_empty() && !name.chars().any(char::is_control)).then(|| name.to_owned())
+    };
     WritingSettings {
         vocabulary: settings.vocabulary,
         replacements: settings
@@ -57,15 +61,12 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                 });
                 let scope = match word.scope {
                     TermScope::Global => TermScope::Global,
-                    TermScope::App { app_name } => {
-                        let name = app_name.trim();
-                        if name.is_empty() || name.chars().any(char::is_control) {
-                            return None;
-                        }
-                        TermScope::App {
-                            app_name: name.to_owned(),
-                        }
-                    }
+                    TermScope::App { app_name } => TermScope::App {
+                        app_name: sanitize_scope_name(&app_name)?,
+                    },
+                    TermScope::Project { project_name } => TermScope::Project {
+                        project_name: sanitize_scope_name(&project_name)?,
+                    },
                 };
                 Some(CustomWord {
                     scope,

@@ -27,8 +27,11 @@ export function dictionaryLanguageError(value: string | null | undefined): strin
 }
 const scopesOverlap = (a: string | null, b: string | null) => a === null || b === null || a === b;
 
-export const scopeKey = (scope: CustomWord["scope"]) =>
-  scope?.kind === "app" ? "app:" + scope.app_name.trim().toLowerCase() : "global";
+export const scopeKey = (scope: CustomWord["scope"]) => {
+  if (scope?.kind === "app") return "app:" + scope.app_name.trim().toLowerCase();
+  if (scope?.kind === "project") return "project:" + scope.project_name.trim().toLowerCase();
+  return "global";
+};
 
 export function dictionaryEntryError(kind: DictionaryKind, entry: DictionaryEntry, settings: WritingSettings, original: DictionaryEntry | null): string | null {
   const languageError = dictionaryLanguageError(entry.language);
@@ -41,6 +44,7 @@ export function dictionaryEntryError(kind: DictionaryKind, entry: DictionaryEntr
   if (kind === "words") {
     const word = entry as CustomWord;
     if (word.scope?.kind === "app" && !word.scope.app_name.trim()) return "Enter an app name.";
+    if (word.scope?.kind === "project" && !word.scope.project_name.trim()) return "Enter a project name.";
     if (!word.phrase.trim()) return "Enter a word or phrase.";
     if (settings.custom_words.some((candidate) => candidate !== original &&
       scopeKey(candidate.scope) === scopeKey(word.scope) &&

@@ -58,7 +58,7 @@ export function DictionarySection() {
   const update = useWritingSettings((state) => state.update);
   const [tab, setTab] = useState<DictionaryTab>("words");
   const [selectedScope, setScope] = useState("all");
-  const scope = selectedScope.startsWith("app:") &&
+  const scope = (selectedScope.startsWith("app:") || selectedScope.startsWith("project:")) &&
     !settings.custom_words.some((word) => scopeKey(word.scope) === selectedScope)
     ? "all" : selectedScope;
   const { usage, reset } = useVocabularyUsage(settings.custom_words);
@@ -129,6 +129,8 @@ export function DictionarySection() {
     const draft = { ...activeEditor.draft, language: normalizeDictionaryLanguage(activeEditor.draft.language) };
     if ("phrase" in draft && draft.scope?.kind === "app") {
       draft.scope = { kind: "app", app_name: draft.scope.app_name.trim() };
+    } else if ("phrase" in draft && draft.scope?.kind === "project") {
+      draft.scope = { kind: "project", project_name: draft.scope.project_name.trim() };
     }
     if ("phrase" in draft && scope !== "all" && scopeKey(draft.scope) !== scope) setScope("all");
     updateList(

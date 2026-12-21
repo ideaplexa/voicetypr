@@ -26,6 +26,8 @@ mod spoken_punctuation_controls_tests;
 pub(crate) mod tone;
 mod vocabulary;
 pub(crate) mod vocabulary_scope;
+#[cfg(test)]
+mod vocabulary_scope_tests;
 pub(crate) mod vocabulary_usage;
 pub(crate) use vocabulary::SPOKEN_FORM;
 mod voice_commands;

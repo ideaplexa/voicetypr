@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct VocabularyScopeContext {
     pub app_name: Option<String>,
     pub process_stem: Option<String>,
+    pub matched_projects: Vec<String>,
     pub language: Option<String>,
 }
 
@@ -40,6 +41,7 @@ pub(crate) fn load<R: tauri::Runtime>(
         context: VocabularyScopeContext {
             app_name: hint.app_name,
             process_stem: hint.process_path.as_deref().and_then(process_stem_lower),
+            matched_projects: hint.matched_projects,
             language: None,
         },
         usage: vocabulary_usage::read(app).unwrap_or_default(),
@@ -61,6 +63,75 @@ fn normalized_app_id(s: &str) -> String {
         .to_owned()
 }
 
+/// Return deduplicated normalized names of configured enabled `Project` scopes
+/// that appear in `title` on strict token/path-segment boundaries. Never returns
+/// raw window titles or substrings outside the user's configured project names.
+pub(crate) fn match_projects_in_title(title: &str, settings: &WritingSettings) -> Vec<String> {
+    let has_project = settings.custom_words.iter().any(|w| {
+        w.enabled
+            && matches!(&w.scope, TermScope::Project { project_name } if !project_name.trim().is_empty())
+    });
+    if !has_project {
+        return Vec::new();
+    }
+    let lower_title = title.to_lowercase();
+    let boundary = |c: char| !c.is_alphanumeric() && c != '_';
+    let mut seen = HashSet::new();
+    let mut matched = Vec::new();
+    for word in &settings.custom_words {
+        let TermScope::Project { project_name } = &word.scope else {
+            continue;
+        };
+        if !word.enabled {
+            continue;
+        }
+        let needle = normalized(project_name);
+        if needle.is_empty() || !seen.insert(needle.clone()) {
+            continue;
+        }
+        if lower_title.match_indices(&needle).any(|(i, _)| {
+            lower_title[..i].chars().next_back().is_none_or(boundary)
+                && lower_title[i + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(boundary)
+        }) {
+            matched.push(needle);
+        }
+    }
+    matched
+}
+
+pub(crate) fn populate_matched_projects(
+    hint: &mut super::ContextHint,
+    settings: Option<&WritingSettings>,
+) {
+    if let (Some(title), Some(settings)) = (hint.window_title.as_deref(), settings) {
+        hint.matched_projects = match_projects_in_title(title, settings);
+    }
+}
+
+fn scope_tier(scope: &TermScope) -> u8 {
+    match scope {
+        TermScope::Project { .. } => 2,
+        TermScope::App { .. } => 1,
+        TermScope::Global => 0,
+    }
+}
+
+fn insert_claims(set: &mut HashSet<String>, word: &super::CustomWord) {
+    let phrase = normalized(&word.phrase);
+    if !phrase.is_empty() {
+        set.insert(phrase);
+    }
+    if let Some(alias) = word.spoken_form.as_deref() {
+        let alias = normalized(alias);
+        if !alias.is_empty() {
+            set.insert(alias);
+        }
+    }
+}
+
 /// Preserve settings order for the deterministic regex cache. Only provider lists are ranked.
 pub(crate) fn resolve(settings: &WritingSettings, language: Option<&str>) -> WritingSettings {
     let mut result = settings.clone();
@@ -72,39 +143,67 @@ pub(crate) fn resolve(settings: &WritingSettings, language: Option<&str>) -> Wri
         .map(|s| normalized_app_id(s))
         .filter(|s| !s.is_empty())
         .collect();
+    let projects: HashSet<_> = context
+        .matched_projects
+        .iter()
+        .map(|s| normalized(s))
+        .filter(|s| !s.is_empty())
+        .collect();
     result.custom_words.retain(|w| {
         w.enabled && language_scope_matches(w.language.as_deref(), context.language.as_deref())
     });
-    let mut claimed = HashSet::new();
+
+    // Tier 1: Matched Project terms claim over App, Global, and replacements.
+    let mut project_claimed = HashSet::new();
     result.custom_words.retain(|word| match &word.scope {
-        TermScope::Global => true,
-        TermScope::App { app_name } => {
-            let scope = normalized_app_id(app_name);
-            let matched = !scope.is_empty() && names.contains(&scope);
+        TermScope::Project { project_name } => {
+            let scope = normalized(project_name);
+            let matched = !scope.is_empty() && projects.contains(&scope);
             if matched {
-                claimed.insert(normalized(&word.phrase));
-                if let Some(alias) = &word.spoken_form {
-                    claimed.insert(normalized(alias));
-                }
+                insert_claims(&mut project_claimed, word);
             }
             matched
         }
+        _ => true,
     });
-    let overlaps = |s: &str| claimed.contains(&normalized(s));
+
+    // Tier 2: Matched App terms (unclaimed by Project) claim over Global and replacements.
+    let by_project = |s: &str| project_claimed.contains(&normalized(s));
+    let mut app_claimed = HashSet::new();
+    result.custom_words.retain(|word| match &word.scope {
+        TermScope::App { app_name } => {
+            let scope = normalized_app_id(app_name);
+            let matched = !scope.is_empty()
+                && names.contains(&scope)
+                && !by_project(&word.phrase)
+                && !word.spoken_form.as_deref().is_some_and(by_project);
+            if matched {
+                insert_claims(&mut app_claimed, word);
+            }
+            matched
+        }
+        _ => true,
+    });
+
+    // Tier 3: Global terms keep anything unclaimed by Project or App.
+    let claimed = |s: &str| {
+        let key = normalized(s);
+        project_claimed.contains(&key) || app_claimed.contains(&key)
+    };
     result.custom_words.retain(|w| {
         w.scope != TermScope::Global
-            || !(overlaps(&w.phrase) || w.spoken_form.as_deref().is_some_and(overlaps))
+            || !(claimed(&w.phrase) || w.spoken_form.as_deref().is_some_and(claimed))
     });
     result
         .replacements
-        .retain(|r| !overlaps(&r.from) && !overlaps(&r.to));
+        .retain(|r| !claimed(&r.from) && !claimed(&r.to));
     result
 }
 
 pub(super) fn rank(settings: &WritingSettings, terms: &mut [String]) {
     let snapshot = &settings.vocabulary;
-    // Value: ((is_app, recency + frequency, is_learned), is_fresh_unused)
-    let mut scores: HashMap<String, ((bool, u32, bool), bool)> = HashMap::new();
+    // Value: ((scope_tier, recency + frequency, is_learned), is_fresh_unused)
+    let mut scores: HashMap<String, ((u8, u32, bool), bool)> = HashMap::new();
     for word in &settings.custom_words {
         let usage = snapshot
             .usage
@@ -125,7 +224,7 @@ pub(super) fn rank(settings: &WritingSettings, terms: &mut [String]) {
         let frequency = usage.hit_count.saturating_add(1).ilog2().min(3);
         let candidate = (
             (
-                word.scope != TermScope::Global,
+                scope_tier(&word.scope),
                 recency + frequency,
                 word.source == TermSource::Learned,
             ),
@@ -133,7 +232,7 @@ pub(super) fn rank(settings: &WritingSettings, terms: &mut [String]) {
         );
         let entry = scores
             .entry(normalized(&word.phrase))
-            .or_insert(((false, 0, false), false));
+            .or_insert(((0, 0, false), false));
         if candidate.0 > entry.0 {
             *entry = candidate;
         } else if candidate.0 == entry.0 {
@@ -146,17 +245,17 @@ pub(super) fn rank(settings: &WritingSettings, terms: &mut [String]) {
         scores
             .get(&normalized(phrase))
             .copied()
-            .unwrap_or(((false, 2, false), true))
+            .unwrap_or(((0, 2, false), true))
     };
     terms.sort_by_cached_key(|phrase| (std::cmp::Reverse(score_of(phrase).0), phrase.clone()));
 
-    // Anti-starvation: after app-scoped terms, weave fresh unused global terms
+    // Anti-starvation: after project/app-scoped terms, weave fresh unused global terms
     // deterministically into actively-used ("hot", score > 2) global terms
     // (1 fresh slot after the top 2 hottest terms, then 1 every 5th slot) so
     // newly added words are never permanently excluded by a full budget of
     // established words, while still beating stale/cool words outright.
-    let app_end = terms.iter().take_while(|p| score_of(p).0 .0).count();
-    let global = &mut terms[app_end..];
+    let scoped_end = terms.iter().take_while(|p| score_of(p).0 .0 > 0).count();
+    let global = &mut terms[scoped_end..];
     let mut hot = Vec::new();
     let mut fresh = Vec::new();
     let mut cool = Vec::new();

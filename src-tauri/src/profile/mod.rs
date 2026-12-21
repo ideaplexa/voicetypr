@@ -470,11 +470,8 @@ fn normalized_key(value: &str) -> String {
 }
 
 fn upsert_custom_word(words: &mut Vec<writing::CustomWord>, incoming: writing::CustomWord) {
-    let key = normalized_key(&incoming.phrase);
-    if let Some(existing) = words
-        .iter_mut()
-        .find(|word| normalized_key(&word.phrase) == key)
-    {
+    let key = incoming.dedup_key();
+    if let Some(existing) = words.iter_mut().find(|w| w.dedup_key() == key) {
         if existing.spoken_form.is_none() && incoming.spoken_form.is_some() {
             existing.spoken_form = incoming.spoken_form;
         }

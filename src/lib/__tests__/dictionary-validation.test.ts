@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { languages } from "@/components/languages";
-import { dictionaryEntryError, dictionaryLanguageError, normalizeDictionaryLanguage } from "@/lib/dictionary-validation";
+import { dictionaryEntryError, dictionaryLanguageError, normalizeDictionaryLanguage, scopeKey } from "@/lib/dictionary-validation";
 import { defaultWritingSettings } from "@/types/writing";
 
 describe("dictionary language validation", () => {
@@ -58,4 +58,20 @@ it("checks duplicate phrases only inside the same app and overlapping language",
   expect(dictionaryEntryError("words", { ...candidate, language: "fr" }, settings, null)).toBeNull();
   expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "global" } }, settings, null)).toBeNull();
   expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "app", app_name: " " } }, settings, null)).toContain("app name");
+});
+
+it("handles project scope keys, empty project errors and per-scope uniqueness", () => {
+  expect(scopeKey({ kind: "global" })).toBe("global");
+  expect(scopeKey({ kind: "app", app_name: " Slack " })).toBe("app:slack");
+  expect(scopeKey({ kind: "project", project_name: " VoiceTypr " })).toBe("project:voicetypr");
+
+  const word = { phrase: "HyperFrames", enabled: true, language: "en", scope: { kind: "project" as const, project_name: "voicetypr" } };
+  const settings = { ...defaultWritingSettings, custom_words: [word] };
+  const candidate = { ...word, phrase: " hyperframes ", scope: { kind: "project" as const, project_name: " VOICETYPR " } };
+  expect(dictionaryEntryError("words", candidate, settings, null)).toContain("already exists");
+  expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "global" } }, settings, null)).toBeNull();
+  expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "app", app_name: "Cursor" } }, settings, null)).toBeNull();
+  expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "project", project_name: "other" } }, settings, null)).toBeNull();
+  expect(dictionaryEntryError("words", { ...candidate, language: "de" }, settings, null)).toBeNull();
+  expect(dictionaryEntryError("words", { ...candidate, scope: { kind: "project", project_name: "  " } }, settings, null)).toBe("Enter a project name.");
 });
