@@ -1,0 +1,171 @@
+use serde::{Deserialize, Serialize};
+
+use crate::ai::prompts::EnhancementPreset;
+
+use super::indic::IndicOutputSettings;
+
+fn default_enabled() -> bool {
+    true
+}
+
+fn default_preserve_literal() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TextReplacementRule {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TermScope {
+    #[default]
+    Global,
+    App {
+        app_name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TermSource {
+    #[default]
+    Manual,
+    Learned,
+    Imported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CustomWord {
+    #[serde(default)]
+    pub scope: TermScope,
+    #[serde(default)]
+    pub source: TermSource,
+    pub phrase: String,
+    #[serde(default)]
+    pub spoken_form: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Snippet {
+    pub trigger: String,
+    pub body: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_preserve_literal")]
+    pub preserve_literal: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppDeliveryMode {
+    /// Transcribe, polish and insert text, as Voicetypr always has.
+    #[default]
+    Text,
+    /// Skip transcription and paste the voice clip itself as a file.
+    AudioClip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppFormattingRule {
+    pub app_name: String,
+    pub preset: EnhancementPreset,
+    /// Whether `preset` applies. Enter after pasting does not depend on it.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    /// Press Enter once after a dictation pasted into this app, see
+    /// `insertion::send`. Off unless the user turned it on.
+    #[serde(default)]
+    pub press_enter: bool,
+    /// What a dictation into this app delivers. Missing in settings written
+    /// before audio clips existed, so legacy rules deserialize as text.
+    #[serde(default)]
+    pub delivery_mode: AppDeliveryMode,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WritingSettings {
+    /// Local runtime inputs only. Never accepted from IPC or persisted.
+    #[serde(skip)]
+    pub(crate) vocabulary: super::super::vocabulary_scope::Snapshot,
+    #[serde(default)]
+    pub indic_output: IndicOutputSettings,
+    #[serde(default)]
+    pub replacements: Vec<TextReplacementRule>,
+    #[serde(default)]
+    pub custom_words: Vec<CustomWord>,
+    #[serde(default)]
+    pub enabled_dictionary_packs: Vec<String>,
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
+    #[serde(default)]
+    pub app_formatting_rules: Vec<AppFormattingRule>,
+    /// Opt-in: spoken punctuation commands ("semicolon" → ";"), see `spoken_punctuation`.
+    #[serde(default)]
+    pub spoken_punctuation: bool,
+    /// Opt-in voice commands: a dictation that is only a command ("new line",
+    /// "send") presses its keys instead of being typed, see `voice_commands`.
+    /// Not named `voice_commands`: that key held a removed feature's list.
+    #[serde(default)]
+    pub editing_commands: bool,
+    /// Opt-in line for AI apps, see `insertion::agent_note`.
+    #[serde(default)]
+    pub agent_note: AgentNote,
+}
+
+/// The note that may open a dictation into an AI app. Off by default.
+pub const DEFAULT_AGENT_NOTE: &str =
+    "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me.";
+pub(super) const AGENT_NOTE_MAX_CHARS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentNote {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_agent_note_line")]
+    pub line: String,
+}
+
+fn default_agent_note_line() -> String {
+    DEFAULT_AGENT_NOTE.to_string()
+}
+
+impl Default for AgentNote {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            line: default_agent_note_line(),
+        }
+    }
+}
+
+impl AgentNote {
+    /// The user's line, or the default when they cleared it.
+    pub fn line_or_default(&self) -> &str {
+        match self.line.trim() {
+            "" => DEFAULT_AGENT_NOTE,
+            line => line,
+        }
+    }
+
+    /// One line, trimmed and capped, so a note can never grow into a prompt.
+    pub(super) fn sanitized(self) -> Self {
+        let line = self.line.split_whitespace().collect::<Vec<_>>().join(" ");
+        Self {
+            enabled: self.enabled,
+            line: line.chars().take(AGENT_NOTE_MAX_CHARS).collect(),
+        }
+    }
+}
