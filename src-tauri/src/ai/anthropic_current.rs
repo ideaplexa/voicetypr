@@ -76,11 +76,25 @@ impl AnthropicCurrentRuntime {
         let system = if request.prompt.trim().is_empty() {
             json!(request.prompt)
         } else {
-            json!([{
-                "type": "text",
-                "text": request.prompt,
-                "cache_control": {"type": "ephemeral"},
-            }])
+            let (static_prefix, dynamic_suffix) = request.prompt_cache_parts();
+            match dynamic_suffix {
+                Some(suffix) => json!([
+                    {
+                        "type": "text",
+                        "text": static_prefix,
+                        "cache_control": {"type": "ephemeral"},
+                    },
+                    {
+                        "type": "text",
+                        "text": suffix,
+                    }
+                ]),
+                None => json!([{
+                    "type": "text",
+                    "text": static_prefix,
+                    "cache_control": {"type": "ephemeral"},
+                }]),
+            }
         };
         let mut payload = json!({
             "model": request.model_id,

@@ -150,6 +150,7 @@ pub(crate) fn remember_request(request: &AiPolishRequest) {
                         indic: None,
                         needs_output_language_transform: request.needs_output_language_transform,
                         prompt: request.prompt.clone(),
+                        prompt_cache_prefix_len: request.prompt_cache_prefix_len,
                         timeout_ms: request.timeout_ms,
                     },
                 ));
@@ -324,19 +325,17 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
         };
     let context = crate::writing::smart_formatting_ai_context(&writing, transcript_language);
     let category = config.prompt_guidance();
-    let prompt = crate::ai::prompts::apply_spoken_punctuation_rule(
-        crate::ai::polish::assemble_prompt(
-            &crate::ai::EnhancementOptions {
-                preset: config.preset,
-            },
-            Some(output_language),
-            transcript_language,
-            context.as_deref(),
-            category.as_deref(),
-            crate::ai::keep_words::read(&app),
-        ),
-        writing.spoken_punctuation,
-    );
+    let assembled = crate::ai::polish::assemble_prompt_parts(
+        &crate::ai::EnhancementOptions {
+            preset: config.preset,
+        },
+        Some(output_language),
+        transcript_language,
+        context.as_deref(),
+        category.as_deref(),
+        crate::ai::keep_words::read(&app),
+    )
+    .with_spoken_punctuation(writing.spoken_punctuation);
     let Ok(runtime) = super::ai::prepare_polish_runtime(&app, &ai.provider, &ai.model) else {
         return;
     };
@@ -351,7 +350,8 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
         reference: None,
         indic: None,
         needs_output_language_transform: false,
-        prompt,
+        prompt: assembled.prompt,
+        prompt_cache_prefix_len: Some(assembled.cache_prefix_len),
         timeout_ms: runtime.timeout_ms,
     };
     if super::audio::recording_generation_is_stale(generation) {
@@ -381,6 +381,7 @@ mod tests {
             indic: None,
             needs_output_language_transform: false,
             prompt: "polish".to_string(),
+            prompt_cache_prefix_len: None,
             timeout_ms: 1000,
         }
     }

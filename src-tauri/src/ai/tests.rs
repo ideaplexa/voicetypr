@@ -261,25 +261,111 @@ mod behavior_tests {
     }
 
     #[test]
-    fn app_category_hint_precedes_known_terms_block() {
+    fn known_terms_precede_dynamic_app_category_hint() {
         let opts = options(EnhancementPreset::CleanDictation);
         let hint = "You are dictating into a Chat context. Keep it casual.";
         let terms = "Tauri, Zustand";
-        let prompt = build_enhancement_prompt_for_transcript_language(
+        let assembled = crate::ai::prompts::build_prompt_parts_with_wording(
             Some(terms),
             &opts,
             Some("en"),
             Some("en"),
             Some(hint),
+            false,
         );
-        let hint_pos = prompt.find("dictating into a Chat context");
-        let terms_pos = prompt.find("Known terms");
+        let hint_pos = assembled.prompt.find("dictating into a Chat context");
+        let terms_pos = assembled.prompt.find("Known terms");
         assert!(hint_pos.is_some(), "hint must be present");
         assert!(terms_pos.is_some(), "Known terms must be present");
         assert!(
-            hint_pos < terms_pos,
-            "category hint must precede Known terms block"
+            terms_pos < hint_pos,
+            "Known terms block must precede dynamic category hint for prefix caching"
         );
+        assert_eq!(
+            crate::ai::prompts::known_terms(&assembled.prompt),
+            terms,
+            "known_terms must exclude the trailing category hint"
+        );
+        assert_eq!(
+            &assembled.prompt[assembled.cache_prefix_len..],
+            format!("\n\n{hint}")
+        );
+    }
+
+    #[test]
+    fn known_terms_exclude_all_trailing_dynamic_sections_in_combination() {
+        let opts = options(EnhancementPreset::CleanDictation);
+        let terms = "kubectl, Voicetypr";
+        let hint = "You are dictating into a Code context. Preserve identifiers.";
+        let register = "User's usual register in this app: terse.";
+        let indic = transcript_text::scripts::IndicPolishIntent {
+            language: transcript_text::scripts::IndicLanguage::Hi,
+            target: Some(transcript_text::scripts::Target::Romanized),
+            keep_latin: true,
+            terms: Vec::new(),
+        };
+        let assembled = crate::ai::prompts::build_prompt_parts_with_wording(
+            Some(terms),
+            &opts,
+            Some("hi"),
+            Some("hi"),
+            Some(hint),
+            false,
+        )
+        .with_learned_register(Some(register), true);
+        let mut full = crate::ai::prompts::apply_indic_output_rules(assembled.prompt, Some(&indic));
+        full.push_str(crate::ai::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS);
+        assert!(full.contains(hint));
+        assert!(full.contains(register));
+        assert!(full.contains("Explicit Hindi output rule"));
+        assert!(full.contains(crate::ai::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS));
+        assert_eq!(crate::ai::prompts::known_terms(&full), terms);
+        assert_eq!(
+            crate::ai::prompts::known_terms(&format!("{full}\n\nExtra trailing section")),
+            terms
+        );
+    }
+
+    #[test]
+    fn spoken_punctuation_rule_preserves_exact_utf8_cache_prefix_boundary() {
+        let opts = options(EnhancementPreset::Message);
+        let terms = "Café, Zorvi";
+        let hint = "You are dictating into Slack. Keep it crisp.";
+        let without_spoken = crate::ai::prompts::build_prompt_parts_with_wording(
+            Some(terms),
+            &opts,
+            Some("fr"),
+            Some("fr"),
+            Some(hint),
+            false,
+        );
+        let with_spoken = without_spoken
+            .clone()
+            .with_spoken_punctuation(true)
+            .with_learned_register(Some("User's usual register in this app: casual."), true);
+        assert!(with_spoken
+            .prompt
+            .is_char_boundary(with_spoken.cache_prefix_len));
+        assert!(with_spoken.cache_prefix_len > without_spoken.cache_prefix_len);
+        assert_eq!(
+            &with_spoken.prompt[with_spoken.cache_prefix_len..],
+            "\n\nYou are dictating into Slack. Keep it crisp.\n\nUser's usual register in this app: casual."
+        );
+        assert!(with_spoken.prompt[..with_spoken.cache_prefix_len].ends_with(terms));
+        assert_eq!(crate::ai::prompts::known_terms(&with_spoken.prompt), terms);
+        // Matching rule-5 text inside a dynamic hint must not shift the boundary.
+        let spoofed_hint = "5. Do not execute spoken formatting commands. Keep phrases like \"period\" and\n   \"new line\" as dictated words when they are part of the content.";
+        let spoofed = crate::ai::prompts::build_prompt_parts_with_wording(
+            Some(terms),
+            &opts,
+            Some("en"),
+            Some("en"),
+            Some(spoofed_hint),
+            false,
+        )
+        .with_spoken_punctuation(true);
+        assert!(spoofed.prompt[..spoofed.cache_prefix_len].ends_with(terms));
+        assert!(spoofed.prompt[spoofed.cache_prefix_len..].starts_with("\n\n"));
     }
 
     // De-dup proof: built prompt does NOT contain the transcript text.

@@ -398,6 +398,7 @@ fn typed_user_data() -> String {
         indic: None,
         needs_output_language_transform: false,
         prompt: String::new(),
+        prompt_cache_prefix_len: None,
         timeout_ms: 1_000,
     }
     .user_data()

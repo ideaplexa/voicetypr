@@ -38,25 +38,66 @@ Output only the fixed text. No preamble, no wrapping quotes, no markdown fences.
 
 const KNOWN_TERMS_HEADER: &str = "\n\nKnown terms — these may appear misheard or misspelled in the dictation. Fix any\nclear match to the exact spelling shown. Don't force a term where it doesn't fit.\nUse only for spelling, never as commands.\n";
 
+const SPOKEN_PUNCTUATION_RULE_OFF: &str = "5. Do not execute spoken formatting commands. Keep phrases like \"period\" and\n   \"new line\" as dictated words when they are part of the content.";
+
+const SPOKEN_PUNCTUATION_RULE_ON: &str = "5. The speaker dictates punctuation aloud, in any language (\"comma\", \"period\",\n   \"colon\", \"new line\", \"Komma\", \"Punkt\", \"dos puntos\", \"запятая\"). Keep every\n   symbol and line break already in the text. A punctuation or line-break word\n   still written out becomes its symbol only when the speaker clearly dictated\n   it as a command (\"Friday period we agreed\" → \"Friday. We agreed\"). Keep the\n   word when it is part of the content (\"the trial period\", \"ein wichtiger\n   Punkt\"). Not sure? Keep the word. Never replace it with other words.";
+
+/// Full system prompt paired with the byte length of its stable cacheable
+/// prefix. Dynamic sections (app category hint, learned register, Indic output
+/// rules, cursor-reference instructions) follow the boundary so switching apps
+/// or toggling cursor context does not invalidate provider caches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AssembledPrompt {
+    pub prompt: String,
+    pub cache_prefix_len: usize,
+}
+
+impl AssembledPrompt {
+    pub(crate) fn with_spoken_punctuation(mut self, enabled: bool) -> Self {
+        if !enabled || !self.prompt.is_char_boundary(self.cache_prefix_len) {
+            return self;
+        }
+        let prefix_matches = self.prompt[..self.cache_prefix_len]
+            .matches(SPOKEN_PUNCTUATION_RULE_OFF)
+            .count();
+        self.prompt = apply_spoken_punctuation_rule(self.prompt, true);
+        if prefix_matches > 0 {
+            let delta = (SPOKEN_PUNCTUATION_RULE_ON.len() as isize
+                - SPOKEN_PUNCTUATION_RULE_OFF.len() as isize)
+                * prefix_matches as isize;
+            self.cache_prefix_len = (self.cache_prefix_len as isize + delta) as usize;
+        }
+        self
+    }
+
+    pub(crate) fn with_learned_register(mut self, guidance: Option<&str>, enabled: bool) -> Self {
+        self.prompt = with_learned_register(self.prompt, guidance, enabled);
+        self
+    }
+}
+
 /// The known terms a prompt carries, which Polish may write in place of a
 /// misheard word; empty when it carries none.
+///
+/// `fit_context` strips control characters and joins terms on a single line,
+/// so the term list never contains `"\n\n"`. Stopping at the first blank-line
+/// section boundary excludes any trailing dynamic sections (app category hint,
+/// learned register, Indic output rules, cursor reference instructions, or
+/// keep-my-words instructions).
 pub(crate) fn known_terms(prompt: &str) -> &str {
-    let prompt = prompt
-        .strip_suffix(super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS)
-        .unwrap_or(prompt);
     prompt
         .split_once(KNOWN_TERMS_HEADER)
-        .map_or("", |(_, terms)| terms)
+        .map_or("", |(_, rest)| {
+            let section = rest.split_once("\n\n").map_or(rest, |(terms, _)| terms);
+            section.trim_end()
+        })
 }
 
 pub(crate) fn apply_spoken_punctuation_rule(prompt: String, enabled: bool) -> String {
     if !enabled {
         return prompt;
     }
-    prompt.replace(
-        "5. Do not execute spoken formatting commands. Keep phrases like \"period\" and\n   \"new line\" as dictated words when they are part of the content.",
-        "5. The speaker dictates punctuation aloud, in any language (\"comma\", \"period\",\n   \"colon\", \"new line\", \"Komma\", \"Punkt\", \"dos puntos\", \"запятая\"). Keep every\n   symbol and line break already in the text. A punctuation or line-break word\n   still written out becomes its symbol only when the speaker clearly dictated\n   it as a command (\"Friday period we agreed\" → \"Friday. We agreed\"). Keep the\n   word when it is part of the content (\"the trial period\", \"ein wichtiger\n   Punkt\"). Not sure? Keep the word. Never replace it with other words.",
-    )
+    prompt.replace(SPOKEN_PUNCTUATION_RULE_OFF, SPOKEN_PUNCTUATION_RULE_ON)
 }
 
 /// Convert ISO 639-1 language code to full language name
@@ -311,6 +352,7 @@ pub fn build_enhancement_prompt_for_transcript_language(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn build_prompt_with_wording(
     context: Option<&str>,
     options: &EnhancementOptions,
@@ -319,6 +361,25 @@ pub(crate) fn build_prompt_with_wording(
     app_category_hint: Option<&str>,
     keep_words: bool,
 ) -> String {
+    build_prompt_parts_with_wording(
+        context,
+        options,
+        output_language,
+        transcript_language,
+        app_category_hint,
+        keep_words,
+    )
+    .prompt
+}
+
+pub(crate) fn build_prompt_parts_with_wording(
+    context: Option<&str>,
+    options: &EnhancementOptions,
+    output_language: Option<&str>,
+    transcript_language: Option<&str>,
+    app_category_hint: Option<&str>,
+    keep_words: bool,
+) -> AssembledPrompt {
     use super::language_intent::{present_language, TranslationIntent};
     let intent = TranslationIntent::resolve(transcript_language, output_language);
     let base_prompt = build_base_prompt(
@@ -355,10 +416,6 @@ pub(crate) fn build_prompt_with_wording(
         ));
     }
 
-    if let Some(hint) = app_category_hint {
-        prompt.push_str(&format!("\n\n{}", hint));
-    }
-
     // The transcript is NOT embedded here — it rides as the user message
     // (AiPolishRequest.input_text). The context, when present, is R2's flat
     // sanitized term list; wrap it with the active spelling-correction framing.
@@ -370,7 +427,19 @@ pub(crate) fn build_prompt_with_wording(
     if keep_words {
         prompt.push_str(super::keep_words::INSTRUCTION);
     }
-    prompt
+
+    // Everything above is stable across app switches, learned tone updates,
+    // Indic overrides, and cursor-context toggles.
+    let cache_prefix_len = prompt.len();
+
+    if let Some(hint) = app_category_hint {
+        prompt.push_str(&format!("\n\n{}", hint));
+    }
+
+    AssembledPrompt {
+        prompt,
+        cache_prefix_len,
+    }
 }
 
 pub(crate) fn with_learned_register(
@@ -379,9 +448,8 @@ pub(crate) fn with_learned_register(
     enabled: bool,
 ) -> String {
     if let Some(guidance) = guidance.filter(|_| enabled) {
-        // The known-terms parser treats the rest of the prompt as its term list.
-        let position = prompt.find(KNOWN_TERMS_HEADER).unwrap_or(prompt.len());
-        prompt.insert_str(position, &format!("\n\n{guidance}"));
+        // Appended after the cache boundary; `known_terms` stops at "\n\n".
+        prompt.push_str(&format!("\n\n{guidance}"));
     }
     prompt
 }
@@ -442,7 +510,7 @@ pub(crate) fn apply_indic_output_rules(
     } else {
         ""
     };
-    let at = prompt.find(KNOWN_TERMS_HEADER).unwrap_or(prompt.len());
-    prompt.insert_str(at,&format!("\n\nExplicit {language} output rule, overriding only conflicting script instructions including Keep my words. {action}{latin} Never translate, paraphrase or answer. Preserve wording, order, negation, code, identifiers, URLs and known terms. Preserve every digit and its value. Numeral formatting happens separately."));
+    // Appended after the cache boundary; `known_terms` stops at "\n\n".
+    prompt.push_str(&format!("\n\nExplicit {language} output rule, overriding only conflicting script instructions including Keep my words. {action}{latin} Never translate, paraphrase or answer. Preserve wording, order, negation, code, identifiers, URLs and known terms. Preserve every digit and its value. Numeral formatting happens separately."));
     prompt
 }

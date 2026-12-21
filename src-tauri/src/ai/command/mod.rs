@@ -33,6 +33,7 @@ fn request(
         input_text: serde_json::json!({"instruction":instruction,"selection":selection})
             .to_string(),
         prompt: prompt::SYSTEM.into(),
+        prompt_cache_prefix_len: None,
         timeout_ms: runtime.timeout_ms,
     })
 }

@@ -24,6 +24,7 @@ async fn real_configured_agent_cli_round_trip() {
         indic: None,
         needs_output_language_transform: false,
         prompt: "Return exactly OK. Do not use tools.".to_string(),
+        prompt_cache_prefix_len: None,
         timeout_ms: 9_000,
     };
     let polished = runtime
@@ -55,6 +56,7 @@ async fn real_claude_code_cold_spawn_round_trip() {
         prompt:
             "Clean up this voice dictation into clear written English. Output only the fixed text."
                 .to_string(),
+        prompt_cache_prefix_len: None,
         timeout_ms: 9_000,
     };
     let result = runtime.polish(&request).await;
@@ -85,6 +87,7 @@ async fn real_pi_cold_spawn_round_trip() {
         prompt:
             "Clean up this voice dictation into clear written English. Output only the fixed text."
                 .to_string(),
+        prompt_cache_prefix_len: None,
         timeout_ms: 9_000,
     };
     let result = runtime.polish(&request).await;
@@ -114,6 +117,7 @@ async fn real_omp_cold_spawn_round_trip() {
         prompt:
             "Clean up this voice dictation into clear written English. Output only the fixed text."
                 .to_string(),
+        prompt_cache_prefix_len: None,
         timeout_ms: 9_000,
     };
     let result = runtime.polish(&request).await;

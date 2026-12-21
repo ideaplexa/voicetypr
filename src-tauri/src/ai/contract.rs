@@ -38,10 +38,46 @@ pub struct AiPolishRequest {
     pub indic: Option<transcript_text::scripts::IndicPolishIntent>,
     pub needs_output_language_transform: bool,
     pub prompt: String,
+    /// Byte length of the stable cacheable prefix in `prompt` (before dynamic
+    /// per-app hints, learned register, Indic overrides, and cursor-context
+    /// instructions). When `None`, `prompt_cache_parts()` only splits off a
+    /// trailing `CONTEXT_REFERENCE_INSTRUCTIONS` block.
+    pub prompt_cache_prefix_len: Option<usize>,
     pub timeout_ms: u64,
 }
 
 impl AiPolishRequest {
+    /// Splits `prompt` into `(static_prefix, optional_dynamic_suffix)` along a
+    /// valid UTF-8 boundary so providers with explicit cache breakpoints
+    /// (Anthropic) or cache keys (OpenAI) only key on the stable prefix.
+    ///
+    /// Both slices losslessly partition `self.prompt` (`prefix + suffix == self.prompt`):
+    /// dynamic sections start with `"\n\n"`, keeping blank-line section
+    /// separators intact when a provider concatenates system text blocks.
+    pub(crate) fn prompt_cache_parts(&self) -> (&str, Option<&str>) {
+        if let Some(len) = self.prompt_cache_prefix_len {
+            if len > 0
+                && len < self.prompt.len()
+                && self.prompt.is_char_boundary(len)
+                && !self.prompt[..len].trim().is_empty()
+            {
+                let suffix = &self.prompt[len..];
+                if !suffix.trim().is_empty() {
+                    return (&self.prompt[..len], Some(suffix));
+                }
+            }
+            return (self.prompt.as_str(), None);
+        }
+        let marker = super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS;
+        if self.prompt.ends_with(marker) {
+            let prefix_len = self.prompt.len() - marker.len();
+            if prefix_len > 0 && !self.prompt[..prefix_len].trim().is_empty() {
+                return (&self.prompt[..prefix_len], Some(marker));
+            }
+        }
+        (self.prompt.as_str(), None)
+    }
+
     /// Provider payload only. This projection is not request metadata.
     pub(crate) fn user_data(&self) -> String {
         let Some(reference) = self.reference.as_ref() else {

@@ -371,21 +371,16 @@ pub async fn polish_text_typed(
             fast_mode_fallback: false,
         });
     }
-    let prompt = crate::ai::prompts::apply_spoken_punctuation_rule(
-        crate::ai::prompts::with_learned_register(
-            crate::ai::polish::assemble_prompt(
-                options,
-                output_language,
-                transcript_language,
-                context,
-                app_category_hint,
-                keep_words,
-            ),
-            tone_guidance.as_deref(),
-            !keep_words,
-        ),
-        spoken_punctuation,
-    );
+    let prompt = crate::ai::polish::assemble_prompt_parts(
+        options,
+        output_language,
+        transcript_language,
+        context,
+        app_category_hint,
+        keep_words,
+    )
+    .with_spoken_punctuation(spoken_punctuation)
+    .with_learned_register(tone_guidance.as_deref(), !keep_words);
     let runtime = prepare_polish_runtime(app, &provider, &model).inspect_err(|error| {
         let provider = crate::telemetry::PROVIDERS
             .iter()

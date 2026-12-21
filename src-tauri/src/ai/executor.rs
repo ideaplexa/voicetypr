@@ -328,9 +328,6 @@ fn known_words(request: &AiPolishRequest) -> String {
     });
     let keep_words = request.prompt.contains(super::keep_words::INSTRUCTION);
     let terms = super::prompts::known_terms(&request.prompt);
-    let terms = terms
-        .strip_suffix(super::keep_words::INSTRUCTION)
-        .unwrap_or(terms);
     let mut words = SPOKEN.replace_all(terms, "$1").into_owned();
     if let Some(reference) = request.reference.as_ref().filter(|_| !keep_words) {
         for text in [&reference.before_cursor, &reference.selection] {
@@ -626,6 +623,7 @@ mod tests {
             indic: None,
             needs_output_language_transform: false,
             prompt,
+            prompt_cache_prefix_len: None,
             timeout_ms: 0,
         };
         let words = known_words(&request);

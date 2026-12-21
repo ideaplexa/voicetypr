@@ -21,6 +21,7 @@ fn polish_request(provider_id: &str, model_id: &str, prompt: &str) -> AiPolishRe
         indic: None,
         needs_output_language_transform: false,
         prompt: prompt.to_string(),
+        prompt_cache_prefix_len: None,
         timeout_ms: 1_000,
     }
 }
@@ -386,4 +387,243 @@ async fn openai_fast_mode_preserves_service_tier_and_prompt_cache_key() {
         "voicetypr-polish-v1-af55a1ee41c5d432"
     );
     assert!(!contains_key(&payloads[0], "prompt_cache_retention"));
+}
+
+fn assembled_request(
+    provider_id: &str,
+    model_id: &str,
+    preset: super::prompts::EnhancementPreset,
+    terms: Option<&str>,
+    app_hint: Option<&str>,
+    register: Option<&str>,
+    with_reference: bool,
+) -> AiPolishRequest {
+    let assembled = super::prompts::build_prompt_parts_with_wording(
+        terms,
+        &super::prompts::EnhancementOptions { preset },
+        Some("en"),
+        Some("en"),
+        app_hint,
+        false,
+    )
+    .with_learned_register(register, register.is_some());
+    let mut prompt = assembled.prompt;
+    let reference = with_reference.then(|| {
+        prompt.push_str(super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS);
+        super::context_reference::ContextReference::bounded("Dear Alex", "", false)
+    });
+    let mut request = polish_request(provider_id, model_id, &prompt);
+    request.prompt_cache_prefix_len = Some(assembled.cache_prefix_len);
+    request.reference = reference;
+    request
+}
+
+#[tokio::test]
+async fn dynamic_suffix_changes_preserve_anthropic_cached_block_and_openai_cache_key() {
+    use super::prompts::EnhancementPreset;
+
+    let server = MockServer::start().await;
+    mount_json(
+        &server,
+        r"^/messages$",
+        anthropic_response("claude-haiku-5-5"),
+    )
+    .await;
+    mount_json(
+        &server,
+        r"^/responses$",
+        openai_responses_response("gpt-6-luna"),
+    )
+    .await;
+    mount_json(&server, r"^/chat/completions$", openai_response("gpt-4o")).await;
+    let runtime = genai_runtime(&server, &["anthropic", "openai"]);
+
+    let variants: &[(Option<&str>, Option<&str>, bool)] = &[
+        (Some("App: Slack. Keep it casual."), None, false),
+        (
+            Some("App: Code. Preserve identifiers."),
+            Some("User's usual register in this app: terse."),
+            true,
+        ),
+        (None, None, false),
+    ];
+
+    // Raw Anthropic Messages API (claude-haiku-5-5) and genai Anthropic adapter (claude-haiku-4-5).
+    for model in ["claude-haiku-5-5", "claude-haiku-4-5"] {
+        let mut cached_blocks = Vec::new();
+        for &(hint, register, with_ref) in variants {
+            let req = assembled_request(
+                "anthropic",
+                model,
+                EnhancementPreset::CleanDictation,
+                Some("Voicetypr, Tauri"),
+                hint,
+                register,
+                with_ref,
+            );
+            let output = runtime.polish(&req, false).await.unwrap();
+            assert_eq!(output, "polished");
+            let payloads = received_payloads(&server).await;
+            let payload = payloads.last().unwrap();
+            let blocks = payload["system"].as_array().unwrap();
+            let has_suffix = hint.is_some() || register.is_some() || with_ref;
+            assert_eq!(blocks.len(), if has_suffix { 2 } else { 1 });
+            assert_eq!(blocks[0]["cache_control"], json!({"type": "ephemeral"}));
+            cached_blocks.push(blocks[0]["text"].as_str().unwrap().to_string());
+            if has_suffix {
+                assert!(blocks[1].get("cache_control").is_none());
+                let suffix = blocks[1]["text"].as_str().unwrap();
+                if let Some(hint) = hint {
+                    assert!(suffix.contains(hint));
+                }
+                if let Some(register) = register {
+                    assert!(suffix.contains(register));
+                }
+                if with_ref {
+                    assert!(
+                        suffix.contains(super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS)
+                    );
+                }
+            }
+        }
+        assert_eq!(cached_blocks[0], cached_blocks[1]);
+        assert_eq!(cached_blocks[0], cached_blocks[2]);
+
+        // Changing vocabulary terms or preset must change the cached block.
+        let changed_vocab = assembled_request(
+            "anthropic",
+            model,
+            EnhancementPreset::CleanDictation,
+            Some("Voicetypr, Rust"),
+            Some("App: Slack. Keep it casual."),
+            None,
+            false,
+        );
+        let changed_preset = assembled_request(
+            "anthropic",
+            model,
+            EnhancementPreset::Notes,
+            Some("Voicetypr, Tauri"),
+            Some("App: Slack. Keep it casual."),
+            None,
+            false,
+        );
+        for req in [changed_vocab, changed_preset] {
+            runtime.polish(&req, false).await.unwrap();
+            let payloads = received_payloads(&server).await;
+            let block0 = payloads.last().unwrap()["system"][0]["text"]
+                .as_str()
+                .unwrap();
+            assert_ne!(block0, cached_blocks[0]);
+        }
+    }
+
+    // OpenAI Responses API and Chat Completions API.
+    for (model, adapter) in [
+        ("gpt-6-luna", AdapterKind::OpenAIResp),
+        ("gpt-4o", AdapterKind::OpenAI),
+    ] {
+        let mut keys = Vec::new();
+        for &(hint, register, with_ref) in variants {
+            let req = assembled_request(
+                "openai",
+                model,
+                EnhancementPreset::CleanDictation,
+                Some("Voicetypr, Tauri"),
+                hint,
+                register,
+                with_ref,
+            );
+            runtime
+                .polish_with_adapter_for_test(&req, adapter)
+                .await
+                .unwrap();
+            let payloads = received_payloads(&server).await;
+            let payload = payloads.last().unwrap();
+            assert!(!contains_key(payload, "prompt_cache_retention"));
+            keys.push(payload["prompt_cache_key"].as_str().unwrap().to_string());
+        }
+        assert_eq!(keys[0], keys[1]);
+        assert_eq!(keys[0], keys[2]);
+
+        for (terms, preset) in [
+            (Some("Voicetypr, Rust"), EnhancementPreset::CleanDictation),
+            (Some("Voicetypr, Tauri"), EnhancementPreset::Notes),
+        ] {
+            let req = assembled_request(
+                "openai",
+                model,
+                preset,
+                terms,
+                Some("App: Slack. Keep it casual."),
+                None,
+                false,
+            );
+            runtime
+                .polish_with_adapter_for_test(&req, adapter)
+                .await
+                .unwrap();
+            let payloads = received_payloads(&server).await;
+            let key = payloads.last().unwrap()["prompt_cache_key"]
+                .as_str()
+                .unwrap();
+            assert_ne!(key, keys[0]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn gemini_and_custom_receive_full_concatenated_prompt_without_cache_fields() {
+    use super::prompts::EnhancementPreset;
+
+    let server = MockServer::start().await;
+    mount_json(&server, r"^/models/.+:generateContent$", gemini_response()).await;
+    mount_json(
+        &server,
+        r"^/chat/completions$",
+        openai_response("custom-model"),
+    )
+    .await;
+    let gemini = genai_runtime(&server, &["gemini"]);
+    let custom = OpenAiCompatibleRuntime::new(
+        reqwest::Client::new(),
+        key_resolver(),
+        server.uri(),
+        true,
+        "custom".to_string(),
+        Vec::new(),
+    );
+
+    let gemini_req = assembled_request(
+        "gemini",
+        "gemini-3.8-flash",
+        EnhancementPreset::CleanDictation,
+        Some("Voicetypr, Tauri"),
+        Some("App: Slack. Keep it casual."),
+        Some("User's usual register in this app: casual."),
+        true,
+    );
+    let custom_req = assembled_request(
+        "custom",
+        "custom-model",
+        EnhancementPreset::CleanDictation,
+        Some("Voicetypr, Tauri"),
+        Some("App: Slack. Keep it casual."),
+        Some("User's usual register in this app: casual."),
+        true,
+    );
+
+    assert_eq!(gemini.polish(&gemini_req, false).await.unwrap(), "polished");
+    assert_eq!(custom.polish(&custom_req).await.unwrap(), "polished");
+
+    let payloads = received_payloads(&server).await;
+    assert_eq!(payloads.len(), 2);
+    assert_cache_fields_absent(&payloads[0]);
+    assert_cache_fields_absent(&payloads[1]);
+    let gemini_sys = payloads[0]["systemInstruction"]["parts"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert_eq!(gemini_sys, gemini_req.prompt);
+    let custom_sys = payloads[1]["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(custom_sys, custom_req.prompt);
 }

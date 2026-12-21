@@ -215,6 +215,7 @@ pub(super) async fn run_validation_probe(
         reasoning_level,
         fast_mode: false,
         prompt: "Reply with exactly: ok".to_string(),
+        prompt_cache_prefix_len: None,
         timeout_ms: 10_000,
     };
 

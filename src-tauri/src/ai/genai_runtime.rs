@@ -134,10 +134,15 @@ fn chat_request(request: &AiPolishRequest, adapter_kind: AdapterKind) -> ChatReq
         && adapter_kind == AdapterKind::Anthropic
         && !request.prompt.trim().is_empty()
     {
-        return ChatRequest::new(vec![
-            ChatMessage::system(request.prompt.clone()).with_options(CacheControl::Ephemeral),
-            ChatMessage::user(request.user_data()),
-        ]);
+        let (static_prefix, dynamic_suffix) = request.prompt_cache_parts();
+        let mut messages =
+            vec![ChatMessage::system(static_prefix.to_string())
+                .with_options(CacheControl::Ephemeral)];
+        if let Some(suffix) = dynamic_suffix {
+            messages.push(ChatMessage::system(suffix.to_string()));
+        }
+        messages.push(ChatMessage::user(request.user_data()));
+        return ChatRequest::new(messages);
     }
     ChatRequest::from_user(request.user_data()).with_system(request.prompt.clone())
 }
@@ -224,7 +229,8 @@ fn chat_options(
         && matches!(adapter_kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
         && !request.prompt.trim().is_empty()
     {
-        options = options.with_prompt_cache_key(prompt_cache_key(&request.prompt));
+        let (static_prefix, _) = request.prompt_cache_parts();
+        options = options.with_prompt_cache_key(prompt_cache_key(static_prefix));
     }
     let reasoning_model = model.is_some_and(|model| model.reasoning);
     if !reasoning_model && model.is_none_or(|model| model.temperature) {

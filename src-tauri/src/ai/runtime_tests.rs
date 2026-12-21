@@ -95,6 +95,7 @@ mod tests {
                         indic: None,
                         needs_output_language_transform: false,
                         prompt: "polish".to_string(),
+                        prompt_cache_prefix_len: None,
                         timeout_ms: 1_000,
                     };
                     executor
@@ -469,13 +470,25 @@ mod tests {
         parts[0]["text"].as_str().unwrap()
     }
 
-    fn http_user_and_system(body: &serde_json::Value) -> (&str, &str) {
+    fn http_system_text(value: &serde_json::Value) -> String {
+        if let Some(text) = value.as_str() {
+            return text.to_string();
+        }
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| part["text"].as_str().unwrap())
+            .collect()
+    }
+
+    fn http_user_and_system(body: &serde_json::Value) -> (&str, String) {
         if body.get("input").is_some() {
             assert_eq!(body["input"].as_array().unwrap().len(), 1);
             assert_eq!(body["input"][0]["role"], "user");
             return (
                 http_text(&body["input"][0]["content"]),
-                http_text(&body["instructions"]),
+                http_system_text(&body["instructions"]),
             );
         }
         if body.get("contents").is_some() {
@@ -487,7 +500,7 @@ mod tests {
                 .unwrap();
             return (
                 http_text(&body["contents"][0]["parts"]),
-                http_text(&system["parts"]),
+                http_system_text(&system["parts"]),
             );
         }
         let messages = body["messages"].as_array().unwrap();
@@ -497,7 +510,7 @@ mod tests {
         let system = body.get("system").unwrap_or_else(|| {
             &messages.iter().find(|m| m["role"] == "system").unwrap()["content"]
         });
-        (http_text(&user["content"]), http_text(system))
+        (http_text(&user["content"]), http_system_text(system))
     }
 
     #[tokio::test]
@@ -1167,6 +1180,7 @@ mod tests {
                     indic: None,
                     needs_output_language_transform: false,
                     prompt: "polish the transcript".to_string(),
+                    prompt_cache_prefix_len: None,
                     timeout_ms: 1_000,
                 },
                 CancellationToken::new(),
@@ -1599,6 +1613,7 @@ mod tests {
             indic: None,
             needs_output_language_transform: false,
             prompt: "polish the transcript".to_string(),
+            prompt_cache_prefix_len: None,
             timeout_ms,
         }
     }
@@ -1689,42 +1704,26 @@ mod tests {
         }
     }
 
-    // Ignored: on a machine where `claude` is installed this actually spawns the
-    // real CLI (and the first `resolve_binary` triggers the ~8s login-shell PATH
-    // probe), so it is neither hermetic nor free. Routing (claude-code ->
-    // AgentCliRuntime, not the HTTP paths) is proven hermetically by the catalog
-    // `claude_code_provider_is_agent_cli_runtime_and_not_native` test. Run this
-    // end-to-end variant manually with `--ignored` on a machine with the CLI.
+    // Ignored: spawns the real `claude` CLI + login-shell probe when installed.
+    // Routing is covered hermetically by the catalog `runtime_kind` test; run
+    // this manually with `--ignored` when `claude` is installed.
     #[tokio::test]
     #[ignore = "spawns the real claude CLI + login-shell probe when installed; routing covered hermetically by the catalog runtime_kind test"]
     async fn execute_once_routes_agent_cli_provider_and_fails_gracefully_when_binary_missing() {
-        // claude-code is an agent_cli provider. execute_once must route it to
-        // AgentCliRuntime (NOT the HTTP/openai-compatible path, NOT the
-        // UnsupportedProvider dispatch fallback). In CI the `claude` binary is
-        // absent, so the cold spawn fails — but gracefully (Err, not panic),
-        // proving the graceful spawn-failure path that backs the raw-transcript
-        // fallback. The short budget bounds the test so a slow login-shell PATH
-        // probe surfaces Timeout rather than hanging.
         let executor = AiExecutor::with_native_endpoint_overrides(
             reqwest::Client::new(),
             Arc::new(|_| None),
             OpenAiCompatibleConfig::custom(String::new(), true),
             HashMap::new(),
         );
-        let request = AiPolishRequest {
-            kind: Default::default(),
-            max_output_tokens: None,
-            provider_id: PROVIDER_CLAUDE_CODE.to_string(),
-            model_id: String::new(),
-            reasoning_level: Some("low".to_string()),
-            fast_mode: false,
-            input_text: "um polished".to_string(),
-            reference: None,
-            indic: None,
-            needs_output_language_transform: false,
-            prompt: "polish the transcript".to_string(),
-            timeout_ms: 2_000,
-        };
+        let mut request = request(
+            ProviderCase {
+                id: PROVIDER_CLAUDE_CODE,
+                model: "",
+            },
+            2_000,
+        );
+        request.reasoning_level = Some("low".to_string());
         let result = executor.polish(request, CancellationToken::new()).await;
         // claude-code must route to AgentCliRuntime (NOT the HTTP/openai-
         // compatible path, NOT the UnsupportedProvider dispatch fallback).

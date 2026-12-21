@@ -60,7 +60,26 @@ pub(crate) fn assemble_prompt(
     app_category_hint: Option<&str>,
     keep_words: bool,
 ) -> String {
-    super::prompts::build_prompt_with_wording(
+    assemble_prompt_parts(
+        options,
+        output_language,
+        transcript_language,
+        context,
+        app_category_hint,
+        keep_words,
+    )
+    .prompt
+}
+
+pub(crate) fn assemble_prompt_parts(
+    options: &EnhancementOptions,
+    output_language: Option<&str>,
+    transcript_language: Option<&str>,
+    context: Option<&str>,
+    app_category_hint: Option<&str>,
+    keep_words: bool,
+) -> super::prompts::AssembledPrompt {
+    super::prompts::build_prompt_parts_with_wording(
         context,
         options,
         output_language,
@@ -78,10 +97,14 @@ pub(crate) async fn execute_prompt(
     timings: &mut PolishTimings,
     needs_output_language_transform: bool,
 ) -> Result<AiPolishResult, AiPolishError> {
+    let cache_prefix_len = prompt.len();
     execute_with_rules(
         runtime,
         text,
-        prompt,
+        super::prompts::AssembledPrompt {
+            prompt,
+            cache_prefix_len,
+        },
         reference,
         timings,
         needs_output_language_transform,
@@ -93,13 +116,14 @@ pub(crate) async fn execute_prompt(
 pub(crate) async fn execute_with_rules(
     runtime: &PolishRuntime,
     text: &str,
-    prompt: String,
+    assembled: super::prompts::AssembledPrompt,
     reference: Option<ContextReference>,
     timings: &mut PolishTimings,
     needs_output_language_transform: bool,
     indic: Option<transcript_text::scripts::IndicPolishIntent>,
 ) -> Result<AiPolishResult, AiPolishError> {
-    let mut prompt = super::prompts::apply_indic_output_rules(prompt, indic.as_ref());
+    let prompt_cache_prefix_len = Some(assembled.cache_prefix_len);
+    let mut prompt = super::prompts::apply_indic_output_rules(assembled.prompt, indic.as_ref());
     if reference.is_some() {
         prompt.push_str(super::context_reference::CONTEXT_REFERENCE_INSTRUCTIONS);
     }
@@ -115,6 +139,7 @@ pub(crate) async fn execute_with_rules(
         indic: None,
         needs_output_language_transform,
         prompt: prompt.clone(),
+        prompt_cache_prefix_len,
         timeout_ms: runtime.timeout_ms,
     };
     let result = runtime
@@ -132,6 +157,7 @@ pub(crate) async fn execute_with_rules(
                 indic,
                 needs_output_language_transform,
                 prompt,
+                prompt_cache_prefix_len,
                 timeout_ms: runtime.timeout_ms,
             },
             crate::commands::ai_lifecycle::polish_cancellation(),
@@ -188,7 +214,7 @@ pub(crate) async fn measure(
         (text.to_string(), PolishOutcome::Skipped, None)
     } else {
         let prompt_start = Instant::now();
-        let prompt = assemble_prompt(
+        let prompt = assemble_prompt_parts(
             options,
             language,
             language,
@@ -197,7 +223,8 @@ pub(crate) async fn measure(
             keep_words,
         );
         timings.prompt = elapsed_ms(prompt_start);
-        match execute_prompt(runtime, text, prompt, reference, &mut timings, false).await {
+        match execute_with_rules(runtime, text, prompt, reference, &mut timings, false, None).await
+        {
             Ok(result) => (result.output_text, PolishOutcome::Polished, None),
             Err(error) => (
                 raw_fallback(text),
