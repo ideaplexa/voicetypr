@@ -56,7 +56,6 @@
   "src-tauri/src/product_analytics.rs": 626,
   "src-tauri/src/profile/mod.rs": 709,
   "src-tauri/src/recognition/model_selection.rs": 719,
-  "src-tauri/src/recognition/router.rs": 1237,
   "src-tauri/src/recording/kept_lifecycle_tests.rs": 1145,
   "src-tauri/src/recording/kept_persistent.rs": 627,
   "src-tauri/src/recording/kept_persistent_tests.rs": 1154,

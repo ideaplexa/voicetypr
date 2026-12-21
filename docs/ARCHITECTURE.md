@@ -62,8 +62,9 @@ them). Every original clean-core monolith in this list is now split;
 `audio/recorder.rs` was the final remaining one. Already split but
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_history.rs` ~1.1k,
-`audio_upload.rs` ~1.0k) and
-`recognition/router.rs` (~1.2k). Completed splits: `parakeet/onnx/slot.rs` (21-line facade beside
+`audio_upload.rs` ~1.0k). Completed splits: `recognition/router.rs` (27-line facade beside
+`router/tests.rs` 370, `windows_tests.rs` 325, `routing.rs` 206,
+`measurements.rs` 127, `types.rs` 94, `catalog.rs` 91, and `test_support.rs` 44), `parakeet/onnx/slot.rs` (21-line facade beside
 `slot/tests.rs` 676, `lifecycle.rs` 275, `transcription.rs` 232, `state.rs` 51,
 and `types.rs` 30), `media/controller.rs` (158-line facade beside
 `controller/darwin.rs` 467, `windows.rs` 335, `tests.rs` 185, and `now_playing.rs` 137), `recognition/router_v2.rs` (24-line facade beside
