@@ -471,7 +471,7 @@ mod tests {
         for source in [
             include_str!("../commands/audio.rs"),
             include_str!("../commands/audio_config.rs"),
-            include_str!("../commands/audio_history.rs"),
+            crate::recording::audio_history_source_tests::AUDIO_HISTORY_SOURCE,
             include_str!("../commands/audio_lifecycle.rs"),
             include_str!("../commands/audio_outcomes.rs"),
             include_str!("../commands/audio_stop.rs"),

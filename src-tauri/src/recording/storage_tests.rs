@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn saving_never_yields_between_copy_and_late_cancel_revocation() {
-    let audio = include_str!("../commands/audio_history.rs");
+    let audio = crate::recording::audio_history_source_tests::AUDIO_HISTORY_SOURCE;
     let save = audio
         .split_once("async fn save_recording_internal(")
         .unwrap()
