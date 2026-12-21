@@ -63,7 +63,9 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_history.rs` ~1.1k,
 `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `commands/model.rs` (26-line facade beside
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `audio/tail_shadow.rs` (178-line facade beside
+`tail_shadow_tests.rs` 561, `tail_shadow/measure.rs` 247, `route.rs` 154,
+`timings.rs` 89, `load.rs` 71, and `observe.rs` 69), `commands/model.rs` (26-line facade beside
 `model/downloads.rs` 576, `lifecycle.rs` 275, `catalog.rs` 241, `stream.rs` 206,
 and `vocabulary.rs` 113), `writing/spoken_punctuation.rs` (88-line facade beside
 `spoken_punctuation/rules.rs` 189, `french.rs` 139, `render.rs` 125, `apply.rs` 121,

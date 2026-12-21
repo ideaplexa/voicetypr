@@ -15,7 +15,6 @@
   "src-tauri/src/audio/silero_vad.rs": 672,
   "src-tauri/src/audio/speech_evidence.rs": 649,
   "src-tauri/src/audio/stream_tap.rs": 885,
-  "src-tauri/src/audio/tail_shadow.rs": 1325,
   "src-tauri/src/audio/vad_shadow.rs": 981,
   "src-tauri/src/cli/stop_bench.rs": 861,
   "src-tauri/src/cli/stop_probe.rs": 1039,
