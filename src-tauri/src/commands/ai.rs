@@ -403,14 +403,20 @@ pub async fn polish_text_typed(
         );
     })?;
     let mut timings = crate::ai::polish::PolishTimings::default();
-    let result = crate::ai::polish::execute_with_rules(
-        &runtime,
+    let result = crate::ai::sentence_polish::execute_stop_polish(
+        app,
+        generation,
         text,
+        &runtime,
+        options.preset,
+        output_language,
+        transcript_language,
+        spoken_punctuation,
+        keep_words,
         prompt,
-        crate::ai::polish::desktop_reference(app).await,
-        &mut timings,
         needs_output_language_transform,
         indic,
+        &mut timings,
     )
     .await
     .map_err(|failure| {

@@ -65,6 +65,14 @@ pub(super) fn emit_stream_event(
     if crate::recording::headless::preview_event(&event) {
         return;
     }
+    if let TranscriptionStreamEvent::Partial {
+        session_id,
+        committed,
+        ..
+    } = &event
+    {
+        crate::ai::sentence_polish::on_committed_preview(app, *session_id, committed);
+    }
     if let Err(error) = emit_to_window(app, "pill", TRANSCRIPTION_STREAM_EVENT, event) {
         log::warn!("Failed to emit Parakeet stream event: {}", error);
     }

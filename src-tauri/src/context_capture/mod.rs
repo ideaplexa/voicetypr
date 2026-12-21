@@ -14,7 +14,8 @@ pub(crate) mod windows;
 mod windows_policy;
 
 pub(crate) use session::{
-    begin, cancel, discard, reference_for_polish, reset, scope, stop, Session,
+    begin, cancel, discard, peek_reference_for_speculative, reference_for_polish, reset, scope,
+    stop, Session,
 };
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]

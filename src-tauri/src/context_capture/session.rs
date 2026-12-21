@@ -102,6 +102,31 @@ pub(super) fn cancellation(generation: u64) -> Option<Arc<AtomicBool>> {
     with_session(generation, |session| session.cancellation.clone())
 }
 
+/// Read-only peek at an already captured reference for speculative work. This
+/// never consumes the snapshot, validates the target or performs native IPC.
+pub(crate) fn peek_reference_for_speculative(generation: u64) -> Option<ContextReference> {
+    if generation == 0 || crate::recording::take::abandoned(generation) {
+        return None;
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        with_session(generation, |session| {
+            session.captured.as_ref().and_then(|captured| {
+                captured
+                    .reference
+                    .selection
+                    .is_empty()
+                    .then(|| captured.reference.clone())
+            })
+        })
+        .flatten()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
 pub(crate) fn begin(app: &AppHandle, generation: u64) {
     if crate::commands::audio::recording_generation_is_stale(generation) {
         return;

@@ -122,6 +122,30 @@ pub(crate) async fn execute_with_rules(
     needs_output_language_transform: bool,
     indic: Option<transcript_text::scripts::IndicPolishIntent>,
 ) -> Result<AiPolishResult, AiPolishError> {
+    execute_with_rules_cancellation(
+        runtime,
+        text,
+        assembled,
+        reference,
+        timings,
+        needs_output_language_transform,
+        indic,
+        crate::commands::ai_lifecycle::polish_cancellation(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_with_rules_cancellation(
+    runtime: &PolishRuntime,
+    text: &str,
+    assembled: super::prompts::AssembledPrompt,
+    reference: Option<ContextReference>,
+    timings: &mut PolishTimings,
+    needs_output_language_transform: bool,
+    indic: Option<transcript_text::scripts::IndicPolishIntent>,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> Result<AiPolishResult, AiPolishError> {
     let prompt_cache_prefix_len = Some(assembled.cache_prefix_len);
     let mut prompt = super::prompts::apply_indic_output_rules(assembled.prompt, indic.as_ref());
     if reference.is_some() {
@@ -160,7 +184,7 @@ pub(crate) async fn execute_with_rules(
                 prompt_cache_prefix_len,
                 timeout_ms: runtime.timeout_ms,
             },
-            crate::commands::ai_lifecycle::polish_cancellation(),
+            cancellation,
             timings,
         )
         .await;

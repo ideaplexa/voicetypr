@@ -8535,6 +8535,7 @@ dependencies = [
  "tokio-util",
  "transcript-text",
  "unicode-normalization",
+ "unicode-segmentation",
  "uuid",
  "voicetypr-speech",
  "warp",

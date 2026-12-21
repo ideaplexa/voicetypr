@@ -16,6 +16,13 @@ pub(crate) struct PolishLifecycle {
     cancellation: CancellationToken,
     prefetch_cancellation: CancellationToken,
     last_request: Option<(u64, AiPolishRequest)>,
+    pub(crate) sentence_cache: crate::ai::sentence_polish::TakeSentenceCache,
+}
+
+impl PolishLifecycle {
+    pub(crate) fn prefetch_cancellation(&self) -> CancellationToken {
+        self.prefetch_cancellation.clone()
+    }
 }
 
 impl Drop for PolishLifecycle {
@@ -28,7 +35,10 @@ impl Drop for PolishLifecycle {
 /// The most recently begun lifecycle, which settings changes invalidate.
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
-fn with_lifecycle<T>(generation: u64, work: impl FnOnce(&mut PolishLifecycle) -> T) -> Option<T> {
+pub(crate) fn with_lifecycle<T>(
+    generation: u64,
+    work: impl FnOnce(&mut PolishLifecycle) -> T,
+) -> Option<T> {
     crate::recording::queue::with_record(generation, |record| record.polish.as_mut().map(work))
         .flatten()
 }
@@ -46,6 +56,7 @@ pub(crate) fn begin_recording(generation: u64) {
             cancellation: CancellationToken::new(),
             prefetch_cancellation: CancellationToken::new(),
             last_request: None,
+            sentence_cache: Default::default(),
         });
     });
     LATEST.store(generation, Ordering::SeqCst);

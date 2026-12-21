@@ -27,6 +27,7 @@ mod tests;
 pub mod polish;
 pub mod polish_cli;
 pub mod polish_eval;
+pub(crate) mod sentence_polish;
 
 pub mod polish_score;
 
