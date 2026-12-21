@@ -91,7 +91,6 @@
   "src-tauri/src/whisper/eager_final/overlap/tests.rs": 1043,
   "src-tauri/src/whisper/eager_final/tests.rs": 1247,
   "src-tauri/src/whisper/manager.rs": 894,
-  "src-tauri/src/whisper/transcriber.rs": 1591,
   "src-tauri/src/window_manager.rs": 900,
   "src-tauri/src/writing/library_rules.rs": 1083,
   "src-tauri/src/writing/settings.rs": 1025,
