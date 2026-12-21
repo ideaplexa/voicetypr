@@ -155,7 +155,7 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
             && s.as_ref()
                 .is_some_and(|s| !crate::writing::has_matching_app_formatting_rule(s, Some(&hint)));
         let terminal = crate::writing::classify(&hint) == crate::writing::AppCategory::Terminal;
-        crate::writing::vocabulary_scope::populate_matched_projects(&mut hint, s.as_ref());
+        super::project_match::populate_hint_projects(&app, generation, pid, &mut hint, s.as_ref());
         let title = hint.window_title.take();
         let state = app.state::<crate::state::AppState>();
         let published = publish(

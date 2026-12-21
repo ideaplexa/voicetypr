@@ -5,6 +5,7 @@ mod destination;
 mod hint;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+mod project_match;
 mod session;
 
 pub(crate) use session::{

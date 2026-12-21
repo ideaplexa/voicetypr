@@ -302,11 +302,12 @@ impl Budget<'_> {
 
 /// Reuse the checked AX/CF ownership and timeout handling. Only the closed
 /// match leaves this function. Never inspect a terminal's focused text field.
-pub(super) fn terminal_label(
+pub(super) fn focused_window_title(
     pid: i32,
+    max_chars: isize,
     deadline: Instant,
     cancelled: &AtomicBool,
-) -> Option<crate::writing::PolishDestination> {
+) -> Option<String> {
     let per_call = || Budget {
         deadline: deadline.min(Instant::now() + std::time::Duration::from_millis(25)),
         cancelled,
@@ -314,22 +315,19 @@ pub(super) fn terminal_label(
     let budget = per_call();
     budget.security().ok()?;
     // SAFETY: Create transfers ownership for the pinned application's PID.
-    // Wrap in Owned inside the closure so a post-call timeout still releases it.
     let app = budget
         .call(|| Owned::new(unsafe { AXUIElementCreateApplication(pid) }))
         .ok()?
         .ok()?;
     let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
-    // SAFETY: Copy returned a retained CF object. Validate its type before
-    // using it as an AX element with its own messaging timeout.
+    // SAFETY: Copy returned a retained CF object; validate before AX attribute read.
     if unsafe { CFGetTypeID(window.0) != AXUIElementGetTypeID() } {
         return None;
     }
     let budget = per_call();
     budget.security().ok()?;
     let title = budget.attribute(&window, c"AXTitle").ok()?;
-    let label = budget.bounded_string(title, 128).ok()?;
-    crate::writing::terminal_agents::detect_terminal_agent(Some(&label), None)
+    budget.bounded_string(title, max_chars).ok()
 }
 
 fn ax_result(code: i32) -> Result<(), Status> {

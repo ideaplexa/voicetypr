@@ -63,15 +63,18 @@ fn normalized_app_id(s: &str) -> String {
         .to_owned()
 }
 
+pub(crate) fn has_enabled_project_terms(settings: &WritingSettings) -> bool {
+    settings.custom_words.iter().any(|w| {
+        w.enabled
+            && matches!(&w.scope, TermScope::Project { project_name } if !project_name.trim().is_empty())
+    })
+}
+
 /// Return deduplicated normalized names of configured enabled `Project` scopes
 /// that appear in `title` on strict token/path-segment boundaries. Never returns
 /// raw window titles or substrings outside the user's configured project names.
 pub(crate) fn match_projects_in_title(title: &str, settings: &WritingSettings) -> Vec<String> {
-    let has_project = settings.custom_words.iter().any(|w| {
-        w.enabled
-            && matches!(&w.scope, TermScope::Project { project_name } if !project_name.trim().is_empty())
-    });
-    if !has_project {
+    if !has_enabled_project_terms(settings) {
         return Vec::new();
     }
     let lower_title = title.to_lowercase();
