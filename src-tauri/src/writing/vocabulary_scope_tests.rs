@@ -298,14 +298,19 @@ fn context_hint_never_serializes_or_debug_prints_matched_projects_or_title() {
 
 #[test]
 fn usage_keys_are_opaque_and_distinct_per_scope() {
-    use sha2::{Digest, Sha256};
     let g = vocabulary_usage::key(&global_word("Voicetypr", None));
     let a = vocabulary_usage::key(&app_word("Voicetypr", None, "Slack"));
     let p = vocabulary_usage::key(&project_word("Voicetypr", None, "my-secret-repo"));
     let p_norm = vocabulary_usage::key(&project_word(" voicetypr ", None, " MY-SECRET-REPO "));
-    // Pin legacy Global and App SHA-256 preimages so existing usage history never drifts.
-    assert_eq!(g, format!("{:x}", Sha256::digest("\0voicetypr")));
-    assert_eq!(a, format!("{:x}", Sha256::digest("app:slack\0voicetypr")));
+    // Pin literal SHA-256 hex vectors for legacy Global and App keys so hash format never drifts.
+    assert_eq!(
+        g,
+        "98c45978ae5abe59213a2758cec834fcbd08be86dae48d7bebd12d8a59f2c484"
+    );
+    assert_eq!(
+        a,
+        "aa0f6b0144ae413b99158d286eb4a3e610faae0be611d68610ee520f9a810e3a"
+    );
     assert_ne!(g, a);
     assert_ne!(g, p);
     assert_ne!(a, p);

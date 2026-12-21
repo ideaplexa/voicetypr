@@ -158,6 +158,36 @@ pub(crate) fn wait_for_hint(generation: u64, timeout: Duration) {
     let _ = cvar.wait_timeout_while(settled, timeout, |done| !*done);
 }
 
+/// Register an in-flight post-publish project lookup so streaming consumers
+/// with enabled project vocabulary can wait briefly without holding `hint::BUSY`.
+pub(crate) fn begin_project_lookup(generation: u64) -> Option<HintSettler> {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let installed = with_record(generation, |r| {
+        if r.hint.is_some() && !r.cancelled && r.phase != Phase::Settled {
+            r.project_gate = Some(gate.clone());
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    installed.then_some(HintSettler { gate })
+}
+
+/// Wait up to `timeout` for a pending post-publish project lookup on `generation`.
+/// Returns immediately if no lookup was started or it already settled.
+pub(crate) fn wait_for_projects(generation: u64, timeout: Duration) {
+    let Some(gate) = with_record(generation, |r| r.project_gate.clone()).flatten() else {
+        return;
+    };
+    let (lock, cvar) = &*gate;
+    let settled = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *settled {
+        return;
+    }
+    let _ = cvar.wait_timeout_while(settled, timeout, |done| !*done);
+}
+
 pub(crate) fn hint(generation: u64) -> Option<ContextHint> {
     with_record(generation, |r| r.hint.clone()).flatten()
 }

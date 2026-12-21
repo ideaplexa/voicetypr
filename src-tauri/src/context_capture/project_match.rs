@@ -39,8 +39,13 @@ pub(super) fn spawn(
     let Some(worker) = ProjectWorker::claim() else {
         return;
     };
+    // Install the project completion gate synchronously before `hint::spawn` drops
+    // its `HintSettler`, so streaming STT consumers waiting on `wait_for_hint`
+    // deterministically wait for `matched_projects` when project terms exist.
+    let settler = crate::recording::queue::begin_project_lookup(generation);
     tauri::async_runtime::spawn_blocking(move || {
         let _worker = worker;
+        let _settler = settler;
         let state = app.state::<crate::state::AppState>();
         if super::hint::secure_input_since(
             input_at_press,

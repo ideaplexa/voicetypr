@@ -107,6 +107,7 @@ pub(crate) struct Record {
     pub(crate) eager_final: Option<crate::whisper::eager_final::Take>,
     pub(super) hint: Option<ContextHint>,
     pub(super) hint_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+    pub(super) project_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     pub(super) language: Option<LanguageResolution>,
     pub(super) destination: Destination,
     pub(super) task: Option<tokio::task::JoinHandle<()>>,

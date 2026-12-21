@@ -43,6 +43,9 @@ pub(crate) fn load<R: tauri::Runtime>(
         })
         .and_then(|g| {
             crate::recording::queue::wait_for_hint(g, std::time::Duration::from_millis(50));
+            if has_enabled_project_terms(&settings) {
+                crate::recording::queue::wait_for_projects(g, std::time::Duration::from_millis(50));
+            }
             crate::recording::queue::hint(g)
         })
         .filter(|_| !keytrigger::backend::secure_input_enabled())
