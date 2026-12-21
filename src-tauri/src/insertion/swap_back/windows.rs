@@ -12,10 +12,7 @@ impl Element {
         expected: Option<&str>,
         mode: MeasureMode,
     ) -> Option<Snapshot> {
-        let (allow_selection, context_end) = match mode {
-            MeasureMode::Collapsed => (false, None),
-            MeasureMode::Replace { context_end } => (true, context_end),
-        };
+        let allow_selection = matches!(mode, MeasureMode::Replace { .. });
         let _apartment = Apartment::enter()?;
         // SAFETY: all UIA interfaces and BSTRs stay inside this MTA scope.
         // Reject truncated documents.
@@ -45,7 +42,7 @@ impl Element {
             let doc = pattern.DocumentRange().ok()?;
             let doc_text = doc.GetText(65537).ok()?;
             let length = doc_text.len();
-            if length > 65536 || context_end.is_some_and(|end| end > length) {
+            if length > 65536 {
                 return None;
             }
             doc.MoveEndpointByRange(END, &selection, START).ok()?;

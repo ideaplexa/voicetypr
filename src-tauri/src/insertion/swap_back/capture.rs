@@ -116,6 +116,7 @@ pub(crate) fn capture_command(
     if crate::commands::audio::recording_generation_is_stale(generation)
         || secure()
         || crate::recording::headless::is(generation)
+        || !crate::recording::queue::is_command(generation)
         || (!original.is_empty() && inserted == original)
     {
         return None;

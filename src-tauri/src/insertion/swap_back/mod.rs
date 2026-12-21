@@ -72,7 +72,10 @@ pub(super) fn hash_utf16(units: &[u16]) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MeasureMode {
     Collapsed,
-    Replace { context_end: Option<usize> },
+    Replace {
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        context_end: Option<usize>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

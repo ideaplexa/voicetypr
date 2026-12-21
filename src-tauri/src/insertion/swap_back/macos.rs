@@ -115,10 +115,12 @@ impl Element {
         }
         let context_hash = if expected.is_none() {
             let anchor = match context_end {
-                Some(end) => isize::try_from(end).ok()?,
-                None => caret.checked_add(selected)?,
+                Some(end) => isize::try_from(end).ok(),
+                None => caret.checked_add(selected),
             };
-            self.context_hash_at(anchor)
+            anchor
+                .filter(|&a| a <= length)
+                .and_then(|a| self.context_hash_at(a))
         } else {
             None
         };
