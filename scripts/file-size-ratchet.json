@@ -46,7 +46,6 @@
   "src-tauri/src/license/api_client.rs": 665,
   "src-tauri/src/mcp/project_vocab.rs": 665,
   "src-tauri/src/mcp/tools.rs": 951,
-  "src-tauri/src/media/controller.rs": 1267,
   "src-tauri/src/observability.rs": 1066,
   "src-tauri/src/outcome/wire.rs": 762,
   "src-tauri/src/parakeet/messages.rs": 672,
