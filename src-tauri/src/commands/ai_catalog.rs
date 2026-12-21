@@ -3,14 +3,20 @@ use super::*;
 static AGENT_CLI_PROBE_CACHE: Lazy<Mutex<HashMap<String, AgentCliProbe>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
+pub(crate) fn invalidate_agent_cli_probe_cache(provider: &str) {
+    if let Ok(mut cache) = AGENT_CLI_PROBE_CACHE.lock() {
+        cache.remove(provider);
+    }
+}
+
 /// Re-export the probe result type so the Tauri command signature uses the
 /// canonical definition in `ai::agent_cli` (avoids a duplicate struct that the
 /// compiler sees as a distinct type).
 pub use crate::ai::agent_cli::AgentCliProbe;
 
 /// Detect an installed agent CLI from the hydrated login-shell PATH. Detection
-/// is cached for the app session; explicit Refresh rehydrates PATH and reruns
-/// executable resolution without invoking the CLI.
+/// is cached for the app session; explicit Refresh rehydrates PATH, reruns
+/// executable resolution, and performs the bounded version/compatibility probe.
 #[tauri::command]
 pub async fn probe_agent_cli(
     provider: String,

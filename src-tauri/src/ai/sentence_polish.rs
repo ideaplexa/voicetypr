@@ -34,6 +34,7 @@ pub(crate) struct TakeSentenceCache {
     chunks: Vec<CachedChunk>,
     covered_bytes: usize,
     in_flight: bool,
+    attempted: bool,
     disabled: bool,
 }
 
@@ -43,6 +44,7 @@ impl TakeSentenceCache {
             return false;
         }
         self.in_flight = true;
+        self.attempted = true;
         true
     }
 
@@ -167,6 +169,35 @@ impl CachedPrefixMatch<'_> {
                 fast_mode_fallback: false,
             })
     }
+}
+
+/// Content-free reason a stop-time cache lookup could not reuse a prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheMissReason {
+    NoSession,
+    Ineligible,
+    EmptyCache,
+    FingerprintMismatch,
+    PrefixMismatch,
+    BackrefBailout,
+}
+
+impl CacheMissReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::NoSession => "no_session",
+            Self::Ineligible => "ineligible",
+            Self::EmptyCache => "empty_cache",
+            Self::FingerprintMismatch => "fingerprint_mismatch",
+            Self::PrefixMismatch => "prefix_mismatch",
+            Self::BackrefBailout => "backref_bailout",
+        }
+    }
+}
+
+pub(crate) enum CacheLookupOutcome<'a> {
+    Hit(CachedPrefixMatch<'a>),
+    Miss(CacheMissReason),
 }
 
 fn closing_boundary_end(text: &str, terminator_end: usize) -> usize {
@@ -319,25 +350,34 @@ fn source_end_boundary(text: &str, end: usize) -> bool {
     text[end..].chars().next().is_none_or(|ch| !word_char(ch))
 }
 
-/// Match consecutive cached chunks at the start of the authoritative input.
+/// Classify consecutive cached chunks at the start of the authoritative input.
 /// A later mismatch stops the walk; already-matched chunks remain usable.
-pub(crate) fn match_cached_prefix<'a>(
+pub(crate) fn classify_cached_prefix<'a>(
     final_polish_input: &'a str,
     chunks: &[CachedChunk],
     expected_fingerprint: &ConfigFingerprint,
-) -> Option<CachedPrefixMatch<'a>> {
+) -> CacheLookupOutcome<'a> {
+    if chunks.is_empty() {
+        return CacheLookupOutcome::Miss(CacheMissReason::EmptyCache);
+    }
+
     let mut remaining = final_polish_input;
     let mut polished_prefix = String::new();
     let mut separator = "";
     let mut chunks_hit = 0;
     let mut cached_source_chars = 0;
+    let mut first_miss = CacheMissReason::PrefixMismatch;
 
     for chunk in chunks {
+        if chunk.fingerprint != *expected_fingerprint {
+            first_miss = CacheMissReason::FingerprintMismatch;
+            break;
+        }
         if chunk.source.is_empty()
-            || chunk.fingerprint != *expected_fingerprint
             || !remaining.starts_with(&chunk.source)
             || !source_end_boundary(remaining, chunk.source.len())
         {
+            first_miss = CacheMissReason::PrefixMismatch;
             break;
         }
         if chunks_hit != 0 {
@@ -361,16 +401,33 @@ pub(crate) fn match_cached_prefix<'a>(
         }
     }
 
-    if chunks_hit == 0 || has_back_reference_cue(remaining) {
-        return None;
+    if chunks_hit == 0 {
+        return CacheLookupOutcome::Miss(first_miss);
     }
-    Some(CachedPrefixMatch {
+    if has_back_reference_cue(remaining) {
+        return CacheLookupOutcome::Miss(CacheMissReason::BackrefBailout);
+    }
+    CacheLookupOutcome::Hit(CachedPrefixMatch {
         polished_prefix,
         tail: remaining,
         separator_before_tail: separator,
         chunks_hit,
         cached_source_chars,
     })
+}
+
+/// Match consecutive cached chunks at the start of the authoritative input.
+/// A later mismatch stops the walk; already-matched chunks remain usable.
+#[cfg(test)]
+pub(crate) fn match_cached_prefix<'a>(
+    final_polish_input: &'a str,
+    chunks: &[CachedChunk],
+    expected_fingerprint: &ConfigFingerprint,
+) -> Option<CachedPrefixMatch<'a>> {
+    match classify_cached_prefix(final_polish_input, chunks, expected_fingerprint) {
+        CacheLookupOutcome::Hit(hit) => Some(hit),
+        CacheLookupOutcome::Miss(_) => None,
+    }
 }
 
 fn stop_cache_eligible(
@@ -395,6 +452,36 @@ fn stop_cache_eligible(
 /// still in flight. The caller must already have built the exact stop-time
 /// fingerprint from its final provider, prompt, language and cursor reference.
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn take_cached_prefix_outcome<'a>(
+    generation: u64,
+    final_polish_input: &'a str,
+    expected_fingerprint: &ConfigFingerprint,
+    provider: &str,
+    preset: EnhancementPreset,
+    needs_output_language_transform: bool,
+    indic: Option<&transcript_text::scripts::IndicPolishIntent>,
+    reference: Option<&ContextReference>,
+) -> CacheLookupOutcome<'a> {
+    if !stop_cache_eligible(
+        generation,
+        provider,
+        preset,
+        needs_output_language_transform,
+        indic,
+        reference,
+    ) {
+        return CacheLookupOutcome::Miss(CacheMissReason::Ineligible);
+    }
+    let Some(chunks) = crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
+        std::mem::take(&mut lifecycle.sentence_cache.chunks)
+    }) else {
+        return CacheLookupOutcome::Miss(CacheMissReason::NoSession);
+    };
+    classify_cached_prefix(final_polish_input, &chunks, expected_fingerprint)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn take_cached_prefix<'a>(
     generation: u64,
     final_polish_input: &'a str,
@@ -405,20 +492,19 @@ pub(crate) fn take_cached_prefix<'a>(
     indic: Option<&transcript_text::scripts::IndicPolishIntent>,
     reference: Option<&ContextReference>,
 ) -> Option<CachedPrefixMatch<'a>> {
-    if !stop_cache_eligible(
+    match take_cached_prefix_outcome(
         generation,
+        final_polish_input,
+        expected_fingerprint,
         provider,
         preset,
         needs_output_language_transform,
         indic,
         reference,
     ) {
-        return None;
+        CacheLookupOutcome::Hit(hit) => Some(hit),
+        CacheLookupOutcome::Miss(_) => None,
     }
-    let chunks = crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
-        std::mem::take(&mut lifecycle.sentence_cache.chunks)
-    })?;
-    match_cached_prefix(final_polish_input, &chunks, expected_fingerprint)
 }
 
 mod stop;

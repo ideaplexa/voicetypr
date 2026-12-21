@@ -2,7 +2,7 @@
 //! Never add dynamic input to the environment. The owning directory must stay
 //! alive until the child exits (including a prepared Claude spare).
 use super::catalog_refresh::apply_claude_effort_env;
-use super::output::{extract_process_error_mapped, parse_cli_output};
+use super::output::{extract_process_error_mapped, parse_cli_output, with_cli_login_hint};
 use super::policy::{effective_model, AgentCliSpec, InputMode, OutputParser, SystemPromptPolicy};
 use super::process::{
     apply_no_window, map_process_failure, run_isolated_command_until, MAX_CAPTURE_BYTES,
@@ -254,10 +254,17 @@ pub(super) async fn cold_spawn_and_collect_with_model(
             "agent-cli polish exited non-zero ({}); returning bounded CLI error",
             capture.status
         );
-        return Err(error);
+        return Err(with_cli_login_hint(
+            error,
+            spec,
+            &capture.stdout,
+            &capture.stderr,
+        ));
     }
 
-    parse_cli_output(output, capture.complete_stdout()?)
+    let stdout = capture.complete_stdout()?;
+    parse_cli_output(output, stdout)
+        .map_err(|error| with_cli_login_hint(error, spec, &capture.stdout, &capture.stderr))
 }
 
 #[cfg(test)]

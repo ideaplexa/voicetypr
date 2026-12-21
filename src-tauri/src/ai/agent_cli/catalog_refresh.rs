@@ -1,10 +1,10 @@
 //! Catalog-refresh selection guards and Claude aliases.
 use super::models::{
     find_pi_response, humanize_cli_model_id, named_cli_default, parse_pi_models,
-    strip_reasoning_suffix, AgentCliModel, PI_STATE_RESPONSE_ID,
+    pi_response_has_auth_required, strip_reasoning_suffix, AgentCliModel, PI_STATE_RESPONSE_ID,
 };
 use super::output::extract_json_payload;
-use super::policy::AgentCliSpec;
+use super::policy::{AgentCliSpec, PI_SPEC};
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use crate::ai::providers::PROVIDER_CLAUDE_CODE;
 use serde_json::Value;
@@ -69,6 +69,11 @@ pub(super) fn parse_pi_default_model(
 ) -> Result<AgentCliModel, MappedAiProviderError> {
     let value = find_pi_response(stdout, PI_STATE_RESPONSE_ID)
         .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))?;
+    if pi_response_has_auth_required(&value) {
+        return Err(MappedAiProviderError::new(
+            AiProviderError::CliAuthRequired(PI_SPEC.login_command),
+        ));
+    }
     let model = value
         .get("data")
         .and_then(|data| data.get("model"))

@@ -113,15 +113,16 @@ async fn public_probe_refresh_invalidates_cached_polish_capabilities() {
         "non-refresh detection must keep cached capabilities"
     );
 
-    // The public Refresh path must drop them so polish re-probes --help.
+    // The public Refresh path must drop the stale probe. A successfully
+    // resolved CLI is immediately re-probed for health, so the cache may be
+    // repopulated — just never with the pre-refresh fake help.
     let _ = probe(PROVIDER_CLAUDE_CODE, true).await;
-    assert!(
-        !cache
-            .lock()
-            .await
-            .contains_key(CLAUDE_CODE_SPEC.provider_id),
-        "public refresh must invalidate cached polish capabilities"
-    );
+    if let Some(entry) = cache.lock().await.get(CLAUDE_CODE_SPEC.provider_id) {
+        assert_ne!(
+            entry.help, b"stale-help\n",
+            "public refresh must not retain cached polish capabilities"
+        );
+    }
 
     cache.lock().await.remove(CLAUDE_CODE_SPEC.provider_id);
 }
@@ -280,6 +281,9 @@ fn probe_uses_executable_resolution_without_runtime_gates() {
     assert_eq!(ready.state, AgentCliProbeState::Ready);
     assert_eq!(ready.reasoning_levels, ["low", "medium"]);
     assert!(ready.supports_fast_mode);
+    assert_eq!(ready.update_command, Some("claude update"));
+    assert_eq!(ready.login_command, Some("claude auth login"));
+    assert_eq!(ready.version, None);
 
     let fx_ready = probe_for_resolution(
         &super::policy::FX_SPEC,
@@ -296,4 +300,169 @@ fn probe_uses_executable_resolution_without_runtime_gates() {
     let unsafe_launcher =
         probe_for_resolution(&CLAUDE_CODE_SPEC, &BinaryResolution::UnsafeLauncher);
     assert_eq!(unsafe_launcher.state, AgentCliProbeState::UnsafeLauncher);
+
+    let unknown_help = CachedCliHealth {
+        binary_path: PathBuf::from("/safe/claude"),
+        version: Some("2.1.354".to_string()),
+        compatible: None,
+    };
+    let unknown = apply_health(ready, &unknown_help);
+    assert_eq!(unknown.state, AgentCliProbeState::Ready);
+    assert_eq!(unknown.version.as_deref(), Some("2.1.354"));
+}
+
+#[test]
+fn every_agent_cli_spec_carries_curated_health_commands() {
+    use super::policy::{AGY_SPEC, CODEX_SPEC, FX_SPEC, OMP_SPEC, OPENCODE_SPEC, PI_SPEC};
+
+    let expected = [
+        (&CLAUDE_CODE_SPEC, "claude auth login", "claude update"),
+        (&PI_SPEC, "pi auth login <provider>", "pi update"),
+        (&OMP_SPEC, "omp login", "omp update"),
+        (&CODEX_SPEC, "codex login", "codex update"),
+        (&OPENCODE_SPEC, "opencode auth login", "opencode upgrade"),
+        (&FX_SPEC, "fx login", "fx upgrade"),
+        (&AGY_SPEC, "agy login", "agy update"),
+    ];
+    for (spec, login, update) in expected {
+        assert_eq!(spec.version_argv, &["--version"], "{}", spec.provider_id);
+        assert_eq!(spec.login_command, login, "{}", spec.provider_id);
+        assert_eq!(spec.update_command, update, "{}", spec.provider_id);
+    }
+}
+
+#[test]
+fn version_probe_retains_only_a_bounded_semver_like_token() {
+    assert_eq!(
+        sanitized_version_token(b"fx v0.0.21\n"),
+        Some("0.0.21".to_string())
+    );
+    let noisy =
+        sanitized_version_token(b"prefix /Users/probe-user/bin tool version 2.6.6-beta.1 suffix\n")
+            .unwrap();
+    assert_eq!(noisy, "2.6.6-beta.1");
+    assert!(!noisy.contains("/Users"));
+    assert!(!noisy.contains("probe-user"));
+
+    let long = format!("2.{}", "1".repeat(64));
+    let token = sanitized_version_token(long.as_bytes()).unwrap();
+    assert_eq!(token.len(), 32);
+    assert!(token.chars().all(|ch| ch.is_ascii_digit() || ch == '.'));
+    assert_eq!(sanitized_version_token(b"no version here"), None);
+}
+
+#[cfg(unix)]
+#[serial_test::serial]
+#[tokio::test]
+async fn explicit_health_probe_reads_version_and_marks_incompatible_help_outdated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let binary = dir.path().join("claude");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf 'claude 2.6.6 (/Users/probe-user/bin)\n'\n  exit 0\nfi\nprintf 'usage: claude --no-session-persistence\n'\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&binary, permissions).unwrap();
+
+    invalidate_polish_capabilities(CLAUDE_CODE_SPEC.provider_id).await;
+    let health = probe_cli_health(&binary, &CLAUDE_CODE_SPEC).await;
+    assert_eq!(health.version.as_deref(), Some("2.6.6"));
+    assert_eq!(health.compatible, Some(true));
+    let ready = apply_health(
+        probe_for_resolution(&CLAUDE_CODE_SPEC, &BinaryResolution::Found(binary.clone())),
+        &health,
+    );
+    assert_eq!(ready.state, AgentCliProbeState::Ready);
+    assert_eq!(ready.version.as_deref(), Some("2.6.6"));
+
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf 'claude 1.0.0\n'\n  exit 0\nfi\nprintf 'usage: claude\n'\n",
+    )
+    .unwrap();
+    let health = probe_cli_health(&binary, &CLAUDE_CODE_SPEC).await;
+    assert_eq!(health.version.as_deref(), Some("1.0.0"));
+    assert_eq!(health.compatible, Some(false));
+    let outdated = apply_health(
+        probe_for_resolution(&CLAUDE_CODE_SPEC, &BinaryResolution::Found(binary.clone())),
+        &health,
+    );
+    assert_eq!(outdated.state, AgentCliProbeState::Outdated);
+    assert_eq!(outdated.version.as_deref(), Some("1.0.0"));
+    assert_eq!(outdated.update_command, Some("claude update"));
+    assert_eq!(outdated.login_command, Some("claude auth login"));
+
+    let cached = cached_health_for(&CLAUDE_CODE_SPEC, &binary).await.unwrap();
+    assert_eq!(cached.compatible, Some(false));
+    invalidate_polish_capabilities(CLAUDE_CODE_SPEC.provider_id).await;
+}
+
+#[test]
+fn auth_failures_map_to_each_cli_specs_curated_login_command() {
+    use super::output::with_cli_login_hint;
+    use super::policy::{AGY_SPEC, CODEX_SPEC, FX_SPEC, OMP_SPEC, OPENCODE_SPEC, PI_SPEC};
+
+    for spec in [
+        &CLAUDE_CODE_SPEC,
+        &PI_SPEC,
+        &OMP_SPEC,
+        &CODEX_SPEC,
+        &OPENCODE_SPEC,
+        &FX_SPEC,
+        &AGY_SPEC,
+    ] {
+        for message in [
+            "Not logged in · Please run /login",
+            "not authenticated: missing api key",
+        ] {
+            let generic = crate::ai::error::MappedAiProviderError::new(
+                crate::ai::error::AiProviderError::AgentCli(message.to_string()),
+            );
+            let typed = with_cli_login_hint(generic, spec, b"", b"");
+            assert_eq!(
+                typed.error,
+                crate::ai::error::AiProviderError::CliAuthRequired(spec.login_command),
+                "{}",
+                spec.provider_id
+            );
+        }
+    }
+
+    let generic = crate::ai::error::MappedAiProviderError::new(
+        crate::ai::error::AiProviderError::AgentCli("The CLI failed".to_string()),
+    );
+    let typed = with_cli_login_hint(generic, &PI_SPEC, b"not authenticated", b"");
+    assert_eq!(
+        typed.error,
+        crate::ai::error::AiProviderError::CliAuthRequired(PI_SPEC.login_command),
+        "auth visible only in stdout must still use the curated sign-in command"
+    );
+}
+
+#[serial_test::serial]
+#[tokio::test]
+async fn runtime_compatibility_observation_updates_cached_health() {
+    let binary = PathBuf::from("/runtime-probe/claude");
+    invalidate_polish_capabilities(CLAUDE_CODE_SPEC.provider_id).await;
+    let epoch = POLISH_CAPABILITY_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+    record_cli_compatibility(&CLAUDE_CODE_SPEC, &binary, false, epoch).await;
+    assert_eq!(
+        cached_health_for(&CLAUDE_CODE_SPEC, &binary)
+            .await
+            .and_then(|health| health.compatible),
+        Some(false)
+    );
+
+    record_cli_compatibility(&CLAUDE_CODE_SPEC, &binary, true, epoch).await;
+    assert_eq!(
+        cached_health_for(&CLAUDE_CODE_SPEC, &binary)
+            .await
+            .and_then(|health| health.compatible),
+        Some(true)
+    );
+    invalidate_polish_capabilities(CLAUDE_CODE_SPEC.provider_id).await;
 }

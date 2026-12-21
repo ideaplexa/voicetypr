@@ -70,4 +70,33 @@ describe("Polish provider defaults", () => {
       expect(view.reasoning).toBe(provider === "pi" || provider === "omp" ? "off" : "low");
     },
   );
+  it("shows a sanitized installed version without changing readiness", () => {
+    const input = props("claude-code");
+    input.agentCliStatus["claude-code"] = {
+      state: "ready",
+      reasoningLevels: ["low", "medium"],
+      supportsFastMode: true,
+      version: "2.6.6",
+    };
+    const view = buildProviderRowViewModel(input);
+    expect(view.statusCopy).toBe("Installed · v2.6.6");
+    expect(view.agentCliReady).toBe(true);
+  });
+
+  it("marks an outdated CLI not ready and shows the update-required version", () => {
+    const input = props("pi");
+    input.agentCliStatus.pi = {
+      state: "outdated",
+      reasoningLevels: ["off", "low"],
+      supportsFastMode: false,
+      version: "1.0.0",
+      updateCommand: "pi update",
+      loginCommand: "pi auth login <provider>",
+    };
+    const view = buildProviderRowViewModel(input);
+    expect(view.statusCopy).toBe("Update required · v1.0.0");
+    expect(view.agentCliReady).toBe(false);
+    expect(view.hasKey).toBe(false);
+  });
+
 });

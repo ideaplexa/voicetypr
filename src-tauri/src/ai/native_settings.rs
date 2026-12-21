@@ -55,6 +55,50 @@ pub fn load_native_reasoning<R: tauri::Runtime>(
     levels
 }
 
+/// Effective effort for one native provider/model pair. An explicit valid
+/// saved level always wins verbatim; an unset small/fast reasoning model uses
+/// its cheapest supported level; everything else keeps the historical medium.
+pub fn effective_native_reasoning<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    provider: &str,
+    model: &str,
+) -> String {
+    if let Some(level) = load_raw_native_reasoning(store)
+        .get(provider)
+        .filter(|level| NATIVE_REASONING_LEVELS.contains(&level.as_str()))
+    {
+        return level.clone();
+    }
+    if catalog::is_small_fast_model(model) {
+        if let Some(lowest) = catalog::lowest_reasoning_level(provider, model) {
+            return lowest;
+        }
+    }
+    catalog::DEFAULT_REASONING_LEVEL.to_string()
+}
+
+/// Hydrate every native provider with the same provider/model resolution the
+/// Polish runtime uses. `models_by_provider` carries each row's remembered
+/// model so Settings cannot drift from execution.
+pub fn effective_native_reasoning_by_provider<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    models_by_provider: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    load_native_reasoning(store)
+        .keys()
+        .map(|provider| {
+            let model = models_by_provider
+                .get(provider)
+                .map(String::as_str)
+                .unwrap_or_default();
+            (
+                provider.clone(),
+                effective_native_reasoning(store, provider, model),
+            )
+        })
+        .collect()
+}
+
 pub fn load_native_fast_mode<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
 ) -> HashMap<String, bool> {
@@ -331,6 +375,82 @@ mod tests {
                 .get("openai")
                 .map(String::as_str),
             Some("none")
+        );
+    }
+    #[test]
+    fn effective_reasoning_migrates_only_unset_small_fast_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let store = tauri_plugin_store::StoreBuilder::new(
+            app.handle(),
+            dir.path().join("settings-effective-reasoning"),
+        )
+        .build()
+        .unwrap();
+
+        assert_eq!(
+            effective_native_reasoning(&store, "openai", "gpt-6-luna"),
+            "none"
+        );
+        assert_eq!(
+            effective_native_reasoning(&store, "gemini", "gemini-3.5-flash-lite"),
+            "minimal"
+        );
+        assert_eq!(
+            effective_native_reasoning(&store, "openai", "gpt-4o"),
+            catalog::DEFAULT_REASONING_LEVEL
+        );
+        assert_eq!(
+            effective_native_reasoning(&store, "openai", "gpt-6.1-sol"),
+            catalog::DEFAULT_REASONING_LEVEL
+        );
+
+        for saved in ["high", "medium"] {
+            store.set(NATIVE_REASONING_KEY, json!({ "openai": saved }));
+            assert_eq!(
+                effective_native_reasoning(&store, "openai", "gpt-6-luna"),
+                saved,
+                "an explicit saved level must never be overwritten"
+            );
+        }
+
+        store.set(NATIVE_REASONING_KEY, json!({ "openai": "xhigh" }));
+        assert_eq!(
+            effective_native_reasoning(&store, "openai", "gpt-6-luna"),
+            "none",
+            "an out-of-contract legacy value is not an explicit valid choice"
+        );
+    }
+
+    #[test]
+    fn effective_reasoning_hydration_uses_each_remembered_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let store = tauri_plugin_store::StoreBuilder::new(
+            app.handle(),
+            dir.path().join("settings-effective-reasoning-map"),
+        )
+        .build()
+        .unwrap();
+        store.set(NATIVE_REASONING_KEY, json!({ "anthropic": "high" }));
+        let models = HashMap::from([
+            ("openai".to_string(), "gpt-6-luna".to_string()),
+            ("anthropic".to_string(), "claude-haiku-5-5".to_string()),
+            ("gemini".to_string(), "gemini-3.5-pro".to_string()),
+        ]);
+
+        let hydrated = effective_native_reasoning_by_provider(&store, &models);
+        assert_eq!(hydrated.get("openai").map(String::as_str), Some("none"));
+        assert_eq!(hydrated.get("anthropic").map(String::as_str), Some("high"));
+        assert_eq!(
+            hydrated.get("gemini").map(String::as_str),
+            Some(catalog::DEFAULT_REASONING_LEVEL)
         );
     }
 }

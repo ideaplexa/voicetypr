@@ -34,7 +34,15 @@ pub(crate) async fn execute_stop_polish(
         indic: indic.as_ref(),
         reference: reference.as_ref(),
     });
-    let cached = super::take_cached_prefix(
+    let prewarm_exists = crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
+        !lifecycle.sentence_cache.chunks.is_empty()
+            || lifecycle.sentence_cache.in_flight
+            || lifecycle.sentence_cache.attempted
+            || lifecycle.sentence_cache.disabled
+            || lifecycle.sentence_cache.covered_bytes > 0
+    })
+    .unwrap_or(false);
+    let cached = super::take_cached_prefix_outcome(
         generation,
         text,
         &fingerprint,
@@ -44,21 +52,38 @@ pub(crate) async fn execute_stop_polish(
         indic.as_ref(),
         reference.as_ref(),
     );
-    if let Some(hit) = &cached {
-        log::info!(
-            "sentence_polish_cache outcome=hit chunks={} cached_chars={} tail_chars={}",
-            hit.chunks_hit,
-            hit.cached_source_chars,
-            hit.tail.chars().count()
-        );
+    match &cached {
+        super::CacheLookupOutcome::Hit(hit) => {
+            log::info!(
+                "sentence_polish_cache outcome=hit chunks={} cached_chars={} tail_chars={}",
+                hit.chunks_hit,
+                hit.cached_source_chars,
+                hit.tail.chars().count()
+            );
+        }
+        super::CacheLookupOutcome::Miss(super::CacheMissReason::NoSession) => {
+            log::debug!("sentence_polish_cache outcome=miss reason=no_session");
+        }
+        super::CacheLookupOutcome::Miss(reason) if prewarm_exists => {
+            log::info!(
+                "sentence_polish_cache outcome=miss reason={}",
+                reason.as_str()
+            );
+        }
+        super::CacheLookupOutcome::Miss(reason) => {
+            log::debug!(
+                "sentence_polish_cache outcome=miss reason={}",
+                reason.as_str()
+            );
+        }
     }
     let (polish_input, polish_reference, polished_prefix, separator) = match cached {
-        Some(hit) if hit.tail.is_empty() => {
+        super::CacheLookupOutcome::Hit(hit) if hit.tail.is_empty() => {
             return Ok(hit
                 .empty_tail_result(runtime.provider.clone(), runtime.model.clone())
                 .expect("empty-tail cache hit"));
         }
-        Some(hit) => (
+        super::CacheLookupOutcome::Hit(hit) => (
             hit.tail,
             reference.as_ref().map(|_| {
                 crate::ai::context_reference::ContextReference::bounded(
@@ -70,7 +95,7 @@ pub(crate) async fn execute_stop_polish(
             Some(hit.polished_prefix),
             hit.separator_before_tail,
         ),
-        None => (text, reference, None, ""),
+        super::CacheLookupOutcome::Miss(_) => (text, reference, None, ""),
     };
     let mut result = crate::ai::polish::execute_with_rules(
         runtime,

@@ -4,11 +4,11 @@ use super::catalog_refresh::curated_claude_models;
 use super::output::{extract_json_payload, output_has_auth_required};
 use super::policy::{
     is_opencode_v2, spec_for, AgentCliSpec, AGY_SPEC, CODEX_SPEC, FX_SPEC, OPENCODE_SPEC,
-    OPENCODE_V2_SPEC,
+    OPENCODE_V2_SPEC, PI_SPEC,
 };
 use super::process::{
-    apply_no_window, drain_bounded, group_kill_is_settled, map_spawn_error, run_isolated_command,
-    ProcessFailure, ProcessGroupGuard, MAX_CAPTURE_BYTES,
+    apply_no_window, drain_bounded, group_kill_is_settled, map_spawn_error, ProcessGroupGuard,
+    MAX_CAPTURE_BYTES,
 };
 use super::{discover_capabilities_for_polish, model_cache, resolve_binary, resolved_path};
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
@@ -27,8 +27,12 @@ use tokio::sync::Semaphore;
 
 mod agy;
 mod fx;
+mod list_command;
 pub(super) use agy::parse_agy_models;
 pub(super) use fx::parse_fx_models;
+#[cfg(test)]
+pub(super) use list_command::run_model_list_command;
+pub(super) use list_command::run_model_list_command_with_auth_hint;
 
 /// A model exposed by an agent CLI.
 ///
@@ -87,6 +91,24 @@ pub(super) fn find_pi_response(stdout: &[u8], response_id: &str) -> Option<Value
     (value.get("id").and_then(Value::as_str) == Some(response_id)).then_some(value)
 }
 
+/// Classify pi RPC auth failure text without copying any of it into an error.
+pub(super) fn pi_response_has_auth_required(value: &Value) -> bool {
+    fn diagnostic_has_auth(value: &Value, depth: usize) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        match value {
+            Value::String(text) => output_has_auth_required(text),
+            Value::Object(map) => ["error", "message", "result", "data"].iter().any(|field| {
+                map.get(*field)
+                    .is_some_and(|nested| diagnostic_has_auth(nested, depth + 1))
+            }),
+            _ => false,
+        }
+    }
+    diagnostic_has_auth(value, 0)
+}
+
 /// Parse the matching pi RPC response.
 ///
 /// pi speaks JSONL. A response with another id is deliberately ignored rather
@@ -100,6 +122,11 @@ pub(super) fn parse_pi_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, Mappe
 }
 
 fn parse_pi_models_response(value: &Value) -> Result<Vec<AgentCliModel>, MappedAiProviderError> {
+    if pi_response_has_auth_required(value) {
+        return Err(MappedAiProviderError::new(
+            AiProviderError::CliAuthRequired(PI_SPEC.login_command),
+        ));
+    }
     let models = value
         .get("data")
         .and_then(|data| data.get("models"))
@@ -409,11 +436,12 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
             model_cache::list(spec, &model_binary(spec).await?).await
         }
         PROVIDER_CODEX => {
-            let payload = run_model_list_command(
+            let payload = run_model_list_command_with_auth_hint(
                 &model_binary(&CODEX_SPEC).await?,
                 CODEX_MODEL_LIST_ARGV,
                 &[],
                 false,
+                Some(CODEX_SPEC.login_command),
             )
             .await?;
             parse_codex_models(&payload)
@@ -424,7 +452,7 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
                 FX_MODEL_LIST_ARGV,
                 FX_SPEC.static_env,
                 true,
-                Some("fx login"),
+                Some(FX_SPEC.login_command),
             )
             .await?;
             parse_fx_models(&payload)
@@ -435,7 +463,7 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
                 AGY_MODEL_LIST_ARGV,
                 AGY_SPEC.static_env,
                 true,
-                Some("agy login"),
+                Some(AGY_SPEC.login_command),
             )
             .await?;
             parse_agy_models(&payload)
@@ -455,12 +483,25 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
             } else {
                 (OPENCODE_MODEL_LIST_ARGV, OPENCODE_CONFIG_ARGV, &[][..])
             };
-            let payload = run_model_list_command(&binary, list_argv, env, false).await?;
+            let payload = run_model_list_command_with_auth_hint(
+                &binary,
+                list_argv,
+                env,
+                false,
+                Some(OPENCODE_SPEC.login_command),
+            )
+            .await?;
             let models = parse_selector_models(&payload)?;
-            let configured = run_model_list_command(&binary, config_argv, env, false)
-                .await
-                .ok()
-                .and_then(|payload| parse_configured_model(&payload));
+            let configured = run_model_list_command_with_auth_hint(
+                &binary,
+                config_argv,
+                env,
+                false,
+                Some(OPENCODE_SPEC.login_command),
+            )
+            .await
+            .ok()
+            .and_then(|payload| parse_configured_model(&payload));
             let default_name = configured.as_deref().map(humanize_cli_model_id);
             let mut result = vec![named_cli_default(
                 "OpenCode",
@@ -478,84 +519,6 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
         )),
     }
 }
-pub(super) async fn run_model_list_command(
-    binary_path: &Path,
-    argv: &[&str],
-    env: &[(&str, &str)],
-    error_payload_is_machine_json: bool,
-) -> Result<Vec<u8>, MappedAiProviderError> {
-    run_model_list_command_with_auth_hint(
-        binary_path,
-        argv,
-        env,
-        error_payload_is_machine_json,
-        None,
-    )
-    .await
-}
-
-async fn run_model_list_command_with_auth_hint(
-    binary_path: &Path,
-    argv: &[&str],
-    env: &[(&str, &str)],
-    error_payload_is_machine_json: bool,
-    auth_hint: Option<&'static str>,
-) -> Result<Vec<u8>, MappedAiProviderError> {
-    let mut command = Command::new(binary_path);
-    command.args(argv);
-    command.envs(env.iter().copied());
-    command.env("PATH", resolved_path(false).await);
-    command.env("ZSH_TMUX_AUTOSTART", "false");
-    apply_no_window(&mut command);
-    let capture = run_isolated_command(command, None, MODEL_LIST_TIMEOUT, MODEL_LIST_MAX_OUTPUT)
-        .await
-        .map_err(|failure| {
-            MappedAiProviderError::new(match failure {
-                ProcessFailure::Spawn(error) => map_spawn_error(&error),
-                ProcessFailure::Timeout => AiProviderError::Timeout,
-                ProcessFailure::Io(_) => AiProviderError::Internal,
-            })
-        })?;
-    // Truncated model-list output would only yield broken JSON parsers.
-    let stdout = capture.complete_stdout()?;
-    if !capture.status.success() {
-        let machine_error = error_payload_is_machine_json && {
-            let text = String::from_utf8_lossy(stdout);
-            let payload = extract_json_payload(&text).unwrap_or(text.trim());
-            serde_json::from_str::<Value>(payload)
-                .ok()
-                .is_some_and(|value| {
-                    super::output::fx_error_code(&value).is_some()
-                        || value
-                            .get("code")
-                            .and_then(Value::as_str)
-                            .is_some_and(|code| !code.trim().is_empty())
-                })
-        };
-        if !machine_error {
-            if let Some(login_command) = auth_hint {
-                let stderr = String::from_utf8_lossy(&capture.stderr);
-                let stdout_text = String::from_utf8_lossy(stdout);
-                if output_has_auth_required(&stderr) || output_has_auth_required(&stdout_text) {
-                    return Err(MappedAiProviderError::new(
-                        AiProviderError::CliAuthRequired(login_command),
-                    ));
-                }
-            }
-            return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
-                "The CLI could not list models.".to_string(),
-            )));
-        }
-    }
-    if !stdout.is_empty() {
-        Ok(stdout.to_vec())
-    } else if !capture.stderr.is_empty() {
-        Ok(capture.stderr.clone())
-    } else {
-        Err(MappedAiProviderError::new(AiProviderError::BadResponse))
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelListCleanupStatus {
     Complete,

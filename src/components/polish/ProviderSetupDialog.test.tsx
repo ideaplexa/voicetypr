@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -178,6 +178,42 @@ describe("ProviderSetupDialog speed guidance and latency chips", () => {
     expect(await screen.findByText("Installed")).toBeInTheDocument();
     expect(screen.getByText(AGENT_CLI_TYPICAL_LATENCY)).toBeInTheDocument();
     expect(await screen.findByText("≈6.4s · your last 1 run")).toBeInTheDocument();
+  });
+
+  it("shows outdated CLI guidance, disables controls, and copies the update command", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(
+      <ProviderSetupDialog
+        {...makeProps({
+          providerTab: "local",
+          agentCliStatus: {
+            pi: {
+              state: "outdated",
+              reasoningLevels: ["off", "low"],
+              supportsFastMode: false,
+              version: "1.0.0",
+              updateCommand: "pi update",
+              loginCommand: "pi auth login <provider>",
+            },
+          },
+        })}
+      />,
+    );
+
+    expect(await screen.findByText("Update required · v1.0.0")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Model for pi" })).toBeDisabled();
+    expect(screen.getByRole("combobox", { name: "Thinking for pi" })).toBeDisabled();
+    expect(screen.getByText("pi update")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy pi update command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("pi update"));
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
   });
 
   it("fails soft to 'not used yet' when get_ai_polish_stats rejects", async () => {

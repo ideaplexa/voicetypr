@@ -47,6 +47,7 @@ use ai_catalog::*;
 use ai_keys::*;
 use ai_settings::*;
 
+pub(crate) use ai_catalog::invalidate_agent_cli_probe_cache;
 #[allow(unused_imports)]
 pub use ai_catalog::{
     list_ai_providers, list_provider_models, probe_agent_cli, AgentCliProbe, ProviderInfo,
@@ -293,9 +294,11 @@ pub(crate) fn prepare_polish_runtime<R: tauri::Runtime>(
         } else {
             // Native providers send the stored level; the runtime resolves it
             // against the model's catalog reasoning_levels.
-            let stored = crate::ai::native_settings::load_native_reasoning(&store)
-                .remove(&runtime_provider)
-                .unwrap_or_else(|| crate::ai::catalog::DEFAULT_REASONING_LEVEL.to_string());
+            let stored = crate::ai::native_settings::effective_native_reasoning(
+                &store,
+                &runtime_provider,
+                model,
+            );
             // Fast applies only to models whose catalog entry opts into the
             // provider's fast tier.
             let fast = crate::ai::native_settings::load_native_fast_mode(&store)

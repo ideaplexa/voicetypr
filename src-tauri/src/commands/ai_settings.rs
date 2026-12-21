@@ -208,7 +208,12 @@ pub(super) fn read_ai_settings(
             })
             .collect();
     let mut reasoning_by_provider = load_agent_cli_reasoning(&store);
-    reasoning_by_provider.extend(crate::ai::native_settings::load_native_reasoning(&store));
+    reasoning_by_provider.extend(
+        crate::ai::native_settings::effective_native_reasoning_by_provider(
+            &store,
+            &models_by_provider,
+        ),
+    );
     let mut fast_mode_by_provider = load_agent_cli_fast_mode(&store);
     fast_mode_by_provider.extend(crate::ai::native_settings::load_native_fast_mode(&store));
 

@@ -1,5 +1,6 @@
 //! fx machine-error classification.
 
+use super::super::policy::FX_SPEC;
 use super::super::process::sanitize_cli_error;
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 
@@ -14,7 +15,7 @@ pub(in crate::ai::agent_cli) fn map_fx_error_code(code: &str) -> MappedAiProvide
         || normalized.contains("login")
         || normalized.contains("unauthorized")
     {
-        return MappedAiProviderError::new(AiProviderError::CliAuthRequired("fx login"));
+        return MappedAiProviderError::new(AiProviderError::CliAuthRequired(FX_SPEC.login_command));
     }
     if normalized.contains("rate")
         || normalized.contains("quota")

@@ -199,18 +199,26 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
     ? (resolveNativeEffort(aiSettings.reasoningByProvider[provider.id], cloudReasoningLevels) ??
       DEFAULT_NATIVE_EFFORT)
     : (aiSettings.reasoningByProvider[provider.id] ?? DEFAULT_NATIVE_EFFORT);
+  const versionedCopy = (copy: string) =>
+    agentProbe?.version ? `${copy} · v${agentProbe.version}` : copy;
+  const installedCopy = versionedCopy("Installed");
+  const updateRequiredCopy = versionedCopy("Update required");
   const statusCopy = agentCli
     ? agentCliChecking
       ? "Checking installation…"
       : agentCliRefreshing
         ? agentCliReady
-          ? "Installed · Refreshing…"
-          : "Refreshing installation…"
+          ? `${installedCopy} · Refreshing…`
+          : agentCliState === "outdated"
+            ? `${updateRequiredCopy} · Refreshing…`
+            : "Refreshing installation…"
         : agentCliReady
-          ? "Installed"
-          : agentCliState === "missing"
-            ? "Not installed in PATH"
-            : "Installation status unavailable"
+          ? installedCopy
+          : agentCliState === "outdated"
+            ? updateRequiredCopy
+            : agentCliState === "missing"
+              ? "Not installed in PATH"
+              : "Installation status unavailable"
     : hasKey
       ? isSelected
         ? null

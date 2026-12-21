@@ -284,6 +284,7 @@ pub(crate) fn error_category(error: &AiProviderError) -> &'static str {
         AiProviderError::Internal => "internal",
         AiProviderError::OutputGuard(reason) => reason.code(),
         AiProviderError::CliAuthRequired(_) => "cli_auth_required",
+        AiProviderError::CliOutdated(_) => "cli_outdated",
         AiProviderError::AgentCli(_) => "agent_cli",
     }
 }

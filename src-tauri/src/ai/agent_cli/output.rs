@@ -1,6 +1,6 @@
 //! Decode provider responses and extract bounded errors from failed commands.
 
-use super::policy::OutputParser;
+use super::policy::{AgentCliSpec, OutputParser, FX_SPEC};
 use super::process::sanitize_cli_error;
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use serde_json::Value;
@@ -17,15 +17,43 @@ pub(super) fn output_has_auth_required(text: &str) -> bool {
     [
         "authentication",
         "unauthorized",
+        "unauthenticated",
+        "not authenticated",
+        "not authorized",
         "credential",
+        "api key",
+        "api_key",
         "login",
         "log in",
+        "logged in",
         "please sign in",
         "not signed in",
         "sign-in required",
+        "auth required",
     ]
     .iter()
     .any(|needle| text.contains(needle))
+}
+
+/// Rewrite a CLI-owned auth failure to the typed, curated sign-in guidance for
+/// this spec. The subprocess text is inspected only as a classifier and is
+/// never copied into the error.
+pub(super) fn with_cli_login_hint(
+    mut error: MappedAiProviderError,
+    spec: &AgentCliSpec,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> MappedAiProviderError {
+    let AiProviderError::AgentCli(message) = &error.error else {
+        return error;
+    };
+    if output_has_auth_required(message)
+        || output_has_auth_required(&String::from_utf8_lossy(stdout))
+        || output_has_auth_required(&String::from_utf8_lossy(stderr))
+    {
+        error.error = AiProviderError::CliAuthRequired(spec.login_command);
+    }
+    error
 }
 
 pub(super) fn extract_process_error_mapped(
@@ -41,7 +69,9 @@ pub(super) fn extract_process_error_mapped(
         }
         let stderr_text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
         if output_has_auth_required(&stderr_text) {
-            return MappedAiProviderError::new(AiProviderError::CliAuthRequired("fx login"));
+            return MappedAiProviderError::new(AiProviderError::CliAuthRequired(
+                FX_SPEC.login_command,
+            ));
         }
         return MappedAiProviderError::new(AiProviderError::AgentCli(
             "fx could not complete Polish.".to_string(),
@@ -694,7 +724,7 @@ trailing"#;
         .expect_err("auth failure");
         assert_eq!(
             auth.error,
-            AiProviderError::CliAuthRequired("fx login"),
+            AiProviderError::CliAuthRequired(FX_SPEC.login_command),
             "fx auth failures must stay typed"
         );
 

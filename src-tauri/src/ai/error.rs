@@ -33,6 +33,11 @@ pub enum AiProviderError {
     /// never subprocess output, so it is safe to persist and surface.
     #[error("sign in required")]
     CliAuthRequired(&'static str),
+    /// A local agent-CLI is installed but too old for Voicetypr's isolation
+    /// contract. The string is a static curated update command owned by
+    /// Voicetypr, never subprocess output, so it is safe to persist and surface.
+    #[error("update required")]
+    CliOutdated(&'static str),
     /// A local agent-CLI (e.g. Claude Code, pi, omp) reported a fatal outcome
     /// carrying its OWN message (e.g. "Not logged in · Please run /login").
     /// Surfaced verbatim to the user so the exact fix comes from the CLI itself,
@@ -106,6 +111,9 @@ pub fn user_facing_message(error: &AiProviderError) -> Cow<'static, str> {
         AiProviderError::OutputGuard(reason) => Cow::Borrowed(reason.code()),
         AiProviderError::CliAuthRequired(login_command) => {
             Cow::Owned(format!("Sign in required — run {login_command}"))
+        }
+        AiProviderError::CliOutdated(update_command) => {
+            Cow::Owned(format!("Update required — run {update_command}"))
         }
         // Surface the CLI's OWN message verbatim so the user learns the exact
         // fix from the CLI itself (claude/pi/omp each print their own guidance).

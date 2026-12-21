@@ -8,7 +8,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/settings/SettingsSwitch";
-import { Brain, RefreshCw } from "lucide-react";
+import { Brain, Check, Copy, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
 import { formatReasoningLevel } from "./agentCli";
 import { AgentModelPickerDialog } from "./AgentModelPickerDialog";
 import {
@@ -17,6 +18,50 @@ import {
   type ProviderRowProps,
   type ProviderRowViewModel,
 } from "./providerRowShared";
+
+function AgentCliUpdateCommand({
+  command,
+  providerName,
+}: {
+  command: string;
+  providerName: string;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(() => setCopied(false), 1_500);
+    return () => window.clearTimeout(timeout);
+  }, [copied]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs">
+      <span className="font-medium text-amber-800 dark:text-amber-200">Update required. Run:</span>
+      <code className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+        {command}
+      </code>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        aria-label={`Copy ${providerName} update command`}
+        onClick={() => void copy()}
+      >
+        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+        {copied ? "Copied" : "Copy"}
+      </Button>
+    </div>
+  );
+}
 
 export function AgentProviderRow({
   props,
@@ -95,7 +140,17 @@ export function AgentProviderRow({
               </Badge>
             )}
             {provider.status === "experimental" && <Badge variant="outline">Experimental</Badge>}
-            {statusCopy && <span className="text-xs text-muted-foreground">{statusCopy}</span>}
+            {statusCopy &&
+              (agentProbe?.state === "outdated" ? (
+                <Badge
+                  variant="outline"
+                  className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                >
+                  {statusCopy}
+                </Badge>
+              ) : (
+                <span className="text-xs text-muted-foreground">{statusCopy}</span>
+              ))}
           </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
             <span>{AGENT_CLI_TYPICAL_LATENCY}</span>
@@ -181,6 +236,10 @@ export function AgentProviderRow({
           </Button>
         </div>
       </div>
+
+      {agentProbe?.state === "outdated" && agentProbe.updateCommand && (
+        <AgentCliUpdateCommand command={agentProbe.updateCommand} providerName={provider.name} />
+      )}
 
       {getError(provider.id) && (
         <p className="mt-2 text-xs text-destructive">{getError(provider.id)}</p>

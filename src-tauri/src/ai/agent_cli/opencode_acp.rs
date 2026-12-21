@@ -1,6 +1,6 @@
 //! OpenCode 2.x single-use ACP stdio transport. No prompt-bearing argv,
 //! filesystem/terminal client capabilities, or permission approvals.
-use super::output::parse_plain_text;
+use super::output::{output_has_auth_required, parse_plain_text};
 use super::policy::{OPENCODE_V2_ISOLATION_CONFIG, OPENCODE_V2_SPEC};
 #[cfg(test)]
 use super::private_input;
@@ -111,12 +111,16 @@ impl Client {
             }
             if let Some(error) = message.get("error") {
                 // Never surface provider errors: they may echo private input.
+                // Auth is only classified, then replaced with static guidance.
+                let message = error["message"].as_str().unwrap_or_default();
+                if output_has_auth_required(message) {
+                    return Err(MappedAiProviderError::new(
+                        AiProviderError::CliAuthRequired(OPENCODE_V2_SPEC.login_command),
+                    ));
+                }
                 // Preserve the existing one-time variant fallback using only
                 // a fixed, content-free diagnostic.
-                if error["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("Variant unavailable"))
-                {
+                if message.contains("Variant unavailable") {
                     return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
                         "Variant unavailable for selected model".to_string(),
                     )));

@@ -3,6 +3,7 @@
 use super::super::output::{
     agy_output_has_auth_required, extract_json_payload, map_agy_error_message,
 };
+use super::super::policy::AGY_SPEC;
 use super::{humanize_cli_model_id, named_cli_default, AgentCliModel};
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use serde_json::Value;
@@ -147,7 +148,7 @@ pub(in crate::ai::agent_cli) fn parse_agy_models(
     let text = String::from_utf8_lossy(stdout);
     if agy_output_has_auth_required(&text) {
         return Err(MappedAiProviderError::new(
-            AiProviderError::CliAuthRequired("agy login"),
+            AiProviderError::CliAuthRequired(AGY_SPEC.login_command),
         ));
     }
     let mut models = None;

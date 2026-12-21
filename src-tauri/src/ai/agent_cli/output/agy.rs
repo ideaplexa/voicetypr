@@ -1,5 +1,6 @@
 //! Antigravity stream-json decoding and content-free failure classification.
 
+use super::super::policy::AGY_SPEC;
 use super::extract_json_payload;
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use serde_json::Value;
@@ -24,7 +25,9 @@ pub(in crate::ai::agent_cli) fn agy_output_has_auth_required(text: &str) -> bool
 /// clean bad response.
 pub(in crate::ai::agent_cli) fn map_agy_error_message(message: &str) -> MappedAiProviderError {
     if agy_output_has_auth_required(message) {
-        return MappedAiProviderError::new(AiProviderError::CliAuthRequired("agy login"));
+        return MappedAiProviderError::new(AiProviderError::CliAuthRequired(
+            AGY_SPEC.login_command,
+        ));
     }
     let normalized = message.to_ascii_lowercase();
     if normalized.contains("rate limit")
@@ -58,7 +61,9 @@ pub(super) fn extract_process_error_mapped(stdout: &[u8], stderr: &[u8]) -> Mapp
     let stderr_text = String::from_utf8_lossy(stderr);
     let stdout_text = String::from_utf8_lossy(stdout);
     if agy_output_has_auth_required(&stderr_text) || agy_output_has_auth_required(&stdout_text) {
-        return MappedAiProviderError::new(AiProviderError::CliAuthRequired("agy login"));
+        return MappedAiProviderError::new(AiProviderError::CliAuthRequired(
+            AGY_SPEC.login_command,
+        ));
     }
     if let Err(error) = parse_agy_stream_json(stdout) {
         if !matches!(error.error, AiProviderError::BadResponse) {
@@ -229,7 +234,10 @@ mod tests {
             br#"{"event":"result","result":{"status":"ERROR","response":"","error":"authentication required: run agy login"}}"#,
         )
         .expect_err("auth failure");
-        assert_eq!(auth.error, AiProviderError::CliAuthRequired("agy login"));
+        assert_eq!(
+            auth.error,
+            AiProviderError::CliAuthRequired(AGY_SPEC.login_command)
+        );
 
         let invalid = parse_agy_stream_json(
             br#"{"event":"result","result":{"status":"ERROR","response":"","error":"invalid model selection (--model \"private\"): model private is not recognized as a known model"}}"#,
@@ -247,7 +255,10 @@ mod tests {
             b"",
             b"authentication required with TRANSCRIPT_CANARY_082",
         );
-        assert_eq!(process.error, AiProviderError::CliAuthRequired("agy login"));
+        assert_eq!(
+            process.error,
+            AiProviderError::CliAuthRequired(AGY_SPEC.login_command)
+        );
         let invalid_stderr = extract_process_error_mapped(
             b"",
             br#"invalid model selection (--model "private" --effort "low"): model private is not recognized as a known model"#,

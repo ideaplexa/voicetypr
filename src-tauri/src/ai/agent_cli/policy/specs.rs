@@ -21,6 +21,9 @@ pub(in crate::ai::agent_cli) const CLAUDE_CODE_SPEC: AgentCliSpec = AgentCliSpec
     provider_id: PROVIDER_CLAUDE_CODE,
     binary: "claude",
     help_argv: &["--help"],
+    version_argv: &["--version"],
+    login_command: "claude auth login",
+    update_command: "claude update",
     cold_argv_prefix: &["-p"],
     cold_argv_suffix: &["--output-format", "json"],
     required_isolation_args: &[
@@ -46,6 +49,9 @@ pub(in crate::ai::agent_cli) const PI_SPEC: AgentCliSpec = AgentCliSpec {
     provider_id: PROVIDER_PI,
     binary: "pi",
     help_argv: &["--help"],
+    version_argv: &["--version"],
+    login_command: "pi auth login <provider>",
+    update_command: "pi update",
     cold_argv_prefix: &["-p"],
     cold_argv_suffix: &[],
     required_isolation_args: &[
@@ -83,6 +89,9 @@ pub(in crate::ai::agent_cli) const OMP_SPEC: AgentCliSpec = AgentCliSpec {
     provider_id: PROVIDER_OMP,
     binary: "omp",
     help_argv: &["--help"],
+    version_argv: &["--version"],
+    login_command: "omp login",
+    update_command: "omp update",
     cold_argv_prefix: &["-p"],
     cold_argv_suffix: &[],
     required_isolation_args: &[
@@ -122,6 +131,9 @@ pub(in crate::ai::agent_cli) const CODEX_SPEC: AgentCliSpec = AgentCliSpec {
     provider_id: PROVIDER_CODEX,
     binary: "codex",
     help_argv: &["exec", "--help"],
+    version_argv: &["--version"],
+    login_command: "codex login",
+    update_command: "codex update",
     cold_argv_prefix: &["exec"],
     cold_argv_suffix: &[],
     required_isolation_args: &[
@@ -176,6 +188,9 @@ pub(in crate::ai::agent_cli) const OPENCODE_SPEC: AgentCliSpec = AgentCliSpec {
     provider_id: PROVIDER_OPENCODE,
     binary: "opencode",
     help_argv: &["run", "--help"],
+    version_argv: &["--version"],
+    login_command: "opencode auth login",
+    update_command: "opencode upgrade",
     cold_argv_prefix: &["run", "--pure"],
     cold_argv_suffix: &[],
     required_isolation_args: &[],
@@ -222,6 +237,9 @@ pub(in crate::ai::agent_cli) const FX_SPEC: AgentCliSpec = AgentCliSpec {
         "ask",
         "--help",
     ],
+    version_argv: &["--version"],
+    login_command: "fx login",
+    update_command: "fx upgrade",
     cold_argv_prefix: &[
         "--no-additional-dirs",
         "--context-limit",
@@ -258,6 +276,9 @@ pub(in crate::ai::agent_cli) const OPENCODE_V2_SPEC: AgentCliSpec = AgentCliSpec
     provider_id: PROVIDER_OPENCODE,
     binary: "opencode",
     help_argv: &["run", "--help"],
+    version_argv: &["--version"],
+    login_command: "opencode auth login",
+    update_command: "opencode upgrade",
     cold_argv_prefix: &["run", "--standalone"],
     cold_argv_suffix: &[],
     required_isolation_args: &[],
@@ -280,6 +301,9 @@ pub(in crate::ai::agent_cli) const AGY_SPEC: AgentCliSpec = AgentCliSpec {
     provider_id: PROVIDER_AGY,
     binary: "agy",
     help_argv: &["--help"],
+    version_argv: &["--version"],
+    login_command: "agy login",
+    update_command: "agy update",
     // `--print` takes the following argv token as prompt text, so it must
     // never be used for private input. The empty `--print=` form selects
     // print mode without a command-line prompt; stream-json then carries the

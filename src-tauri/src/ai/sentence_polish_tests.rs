@@ -341,6 +341,103 @@ fn prefix_matcher_uses_consecutive_hits_and_rejects_unsafe_tails() {
 }
 
 #[test]
+fn cache_miss_classification_distinguishes_guard_branches() {
+    let fp = fingerprint("prompt", None);
+    let chunks = vec![
+        chunk("First raw sentence.", "First polished sentence.", fp),
+        chunk("Second raw sentence.", "Second polished sentence.", fp),
+    ];
+
+    assert!(matches!(
+        classify_cached_prefix("First raw sentence. Tail", &[], &fp),
+        CacheLookupOutcome::Miss(CacheMissReason::EmptyCache)
+    ));
+
+    let wrong_fp = fingerprint("different", None);
+    assert!(matches!(
+        classify_cached_prefix("First raw sentence. Tail", &chunks, &wrong_fp),
+        CacheLookupOutcome::Miss(CacheMissReason::FingerprintMismatch)
+    ));
+
+    for input in [
+        "First raw sentenceX. Tail",
+        "Zero raw sentence. First raw sentence.",
+    ] {
+        assert!(matches!(
+            classify_cached_prefix(input, &chunks, &fp),
+            CacheLookupOutcome::Miss(CacheMissReason::PrefixMismatch)
+        ));
+    }
+
+    let correction = "First raw sentence. Actually, use a different opening";
+    assert!(matches!(
+        classify_cached_prefix(correction, &chunks, &fp),
+        CacheLookupOutcome::Miss(CacheMissReason::BackrefBailout)
+    ));
+
+    assert_eq!(CacheMissReason::NoSession.as_str(), "no_session");
+    assert_eq!(CacheMissReason::Ineligible.as_str(), "ineligible");
+    assert_eq!(CacheMissReason::EmptyCache.as_str(), "empty_cache");
+    assert_eq!(
+        CacheMissReason::FingerprintMismatch.as_str(),
+        "fingerprint_mismatch"
+    );
+    assert_eq!(CacheMissReason::PrefixMismatch.as_str(), "prefix_mismatch");
+    assert_eq!(CacheMissReason::BackrefBailout.as_str(), "backref_bailout");
+}
+
+#[test]
+#[serial_test::serial]
+fn take_cached_prefix_outcome_distinguishes_ineligible_no_session_and_empty_cache() {
+    let fp = fingerprint("prompt", None);
+    assert!(matches!(
+        take_cached_prefix_outcome(
+            0,
+            "First raw sentence. Tail",
+            &fp,
+            "openai",
+            EnhancementPreset::CleanDictation,
+            false,
+            None,
+            None,
+        ),
+        CacheLookupOutcome::Miss(CacheMissReason::Ineligible)
+    ));
+    assert!(matches!(
+        take_cached_prefix_outcome(
+            987_654_321,
+            "First raw sentence. Tail",
+            &fp,
+            "openai",
+            EnhancementPreset::CleanDictation,
+            false,
+            None,
+            None,
+        ),
+        CacheLookupOutcome::Miss(CacheMissReason::NoSession)
+    ));
+
+    let _lifecycle = crate::tests::RECORDING_LIFECYCLE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let generation = crate::commands::audio::begin_recording_generation();
+    assert!(matches!(
+        take_cached_prefix_outcome(
+            generation,
+            "First raw sentence. Tail",
+            &fp,
+            "openai",
+            EnhancementPreset::CleanDictation,
+            false,
+            None,
+            None,
+        ),
+        CacheLookupOutcome::Miss(CacheMissReason::EmptyCache)
+    ));
+    crate::commands::ai_lifecycle::cancel_take(generation);
+}
+
+#[test]
 fn empty_tail_hit_and_word_boundary_rules_are_exact() {
     let fp = fingerprint("prompt", None);
     let chunks = vec![chunk("First raw sentence.", "First polished sentence.", fp)];
@@ -364,7 +461,9 @@ fn empty_tail_hit_and_word_boundary_rules_are_exact() {
 fn cache_claim_bounds_in_flight_chunks_and_errors() {
     let fp = fingerprint("prompt", None);
     let mut cache = TakeSentenceCache::default();
+    assert!(!cache.attempted);
     assert!(cache.claim());
+    assert!(cache.attempted);
     assert!(!cache.claim());
     cache.finish_in_flight();
     assert!(cache.claim());

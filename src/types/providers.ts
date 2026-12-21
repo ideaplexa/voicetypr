@@ -23,7 +23,7 @@ export interface AIProviderModel {
   costOutput?: number | null;
 }
 
-export type AgentCliProbeState = "ready" | "missing" | "unsafe_launcher";
+export type AgentCliProbeState = "ready" | "missing" | "unsafe_launcher" | "outdated";
 
 export interface AgentCliProbe {
   state: AgentCliProbeState;
@@ -31,6 +31,12 @@ export interface AgentCliProbe {
   reasoningLevels: string[];
   /** Whether Voicetypr can invoke this CLI's native fast service mode. */
   supportsFastMode: boolean;
+  /** Strictly sanitized CLI version token, when an explicit health probe read it. */
+  version?: string;
+  /** Static curated update command; copied only, never executed by the app. */
+  updateCommand?: string;
+  /** Static curated sign-in command hint. */
+  loginCommand?: string;
 }
 
 // Mirrors Rust `crate::ai::contract::AiProvider`.

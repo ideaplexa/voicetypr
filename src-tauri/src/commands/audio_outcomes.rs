@@ -344,6 +344,7 @@ pub(super) fn ai_failure_notice(error: &AiProviderError) -> &'static str {
         AiProviderError::Internal => "AI formatting failed",
         AiProviderError::OutputGuard(_) => "Polish skipped — raw text pasted",
         AiProviderError::CliAuthRequired(_) => "Polish sign-in required",
+        AiProviderError::CliOutdated(_) => "CLI update required",
         AiProviderError::AgentCli(_) => "Polish failed",
     }
 }

@@ -499,3 +499,14 @@ exit 1
     let error = parse_agy_models(&payload).expect_err("auth failure");
     assert_eq!(error.error, AiProviderError::CliAuthRequired("agy login"));
 }
+
+#[test]
+fn pi_model_list_auth_failure_uses_curated_login_command() {
+    let error =
+        parse_pi_models(br#"{"id":"voicetypr-models","type":"error","error":{"message":"authentication required"}}"#)
+            .unwrap_err();
+    assert_eq!(
+        error.error,
+        AiProviderError::CliAuthRequired("pi auth login <provider>")
+    );
+}

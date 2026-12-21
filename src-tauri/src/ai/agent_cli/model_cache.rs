@@ -2,8 +2,8 @@
 //! failures are the only invalidations. The caller holds MODEL_DISCOVERY_PERMIT.
 use super::catalog_refresh::{parse_omp_default_model, parse_pi_default_model};
 use super::models::{
-    parse_omp_models, parse_pi_models, run_model_list_command, run_pi_model_listing, AgentCliModel,
-    OMP_DEFAULT_MODEL_ARGV, OMP_MODEL_LIST_ARGV,
+    parse_omp_models, parse_pi_models, run_model_list_command_with_auth_hint, run_pi_model_listing,
+    AgentCliModel, OMP_DEFAULT_MODEL_ARGV, OMP_MODEL_LIST_ARGV,
 };
 use super::policy::AgentCliSpec;
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
@@ -72,10 +72,23 @@ pub(super) async fn list(
             models
         }
         PROVIDER_OMP => {
-            let payload = run_model_list_command(binary, OMP_MODEL_LIST_ARGV, &[], false).await?;
+            let payload = run_model_list_command_with_auth_hint(
+                binary,
+                OMP_MODEL_LIST_ARGV,
+                &[],
+                false,
+                Some(spec.login_command),
+            )
+            .await?;
             let mut models = parse_omp_models(&payload)?;
-            let default =
-                run_model_list_command(binary, OMP_DEFAULT_MODEL_ARGV, &[], false).await?;
+            let default = run_model_list_command_with_auth_hint(
+                binary,
+                OMP_DEFAULT_MODEL_ARGV,
+                &[],
+                false,
+                Some(spec.login_command),
+            )
+            .await?;
             if let Ok(default) = parse_omp_default_model(&default, &models) {
                 models.insert(0, default);
             }
@@ -108,7 +121,8 @@ pub(super) fn is_model_or_auth_failure(error: &MappedAiProviderError) -> bool {
         AiProviderError::InvalidModel
         | AiProviderError::InvalidApiKey
         | AiProviderError::MissingApiKey
-        | AiProviderError::CliAuthRequired(_) => true,
+        | AiProviderError::CliAuthRequired(_)
+        | AiProviderError::CliOutdated(_) => true,
         AiProviderError::AgentCli(message) => {
             let message = message.to_ascii_lowercase();
             [

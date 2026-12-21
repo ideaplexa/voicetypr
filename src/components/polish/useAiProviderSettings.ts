@@ -256,14 +256,12 @@ export function useAiProviderSettings({
         // probed installation instead of trusting the pre-refresh cache.
         await fetchModels(provider.id, undefined, { force: true });
         toast.success(`${provider.name}: installed`);
+      } else if (state === "outdated") {
+        toast.info(`${provider.name}: update required. Copy the update command from the provider row.`);
       } else if (state === "missing") {
-        toast.info(
-          `${provider.name}: install it in an existing PATH directory, then Refresh. Restart only if PATH itself changed.`,
-        );
+        toast.info(`${provider.name}: install it in an existing PATH directory, then Refresh. Restart only if PATH itself changed.`);
       } else if (state === "unsafe_launcher") {
-        toast.info(
-          `${provider.name}: install a compatible launcher in an existing PATH directory, then Refresh.`,
-        );
+        toast.info(`${provider.name}: install a compatible launcher in an existing PATH directory, then Refresh.`);
       } else {
         toast.info(`${provider.name}: status unavailable. Try Refresh again.`);
       }

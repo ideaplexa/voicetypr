@@ -9,7 +9,7 @@ use super::policy::{
 use super::private_input::cold_spawn_and_collect_with_model;
 use super::{
     discover_capabilities_for_polish, invalidate_hot_spare, list_models, model_cache,
-    resolve_binary,
+    record_cli_compatibility, resolve_binary, POLISH_CAPABILITY_EPOCH,
 };
 use crate::ai::contract::{AiPolishRequest, RequestKind};
 
@@ -47,6 +47,7 @@ fn commands_always_use_isolated_cold_invocations() {
 }
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use crate::ai::providers::{PROVIDER_CLAUDE_CODE, PROVIDER_OMP, PROVIDER_PI};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Each invocation consumes a fresh child; a Claude spare is never reused.
@@ -103,6 +104,7 @@ impl AgentCliRuntime {
             .await
             .ok_or_else(|| MappedAiProviderError::new(AiProviderError::UnsupportedProvider))?;
         let capability_started = Instant::now();
+        let capability_epoch = POLISH_CAPABILITY_EPOCH.load(Ordering::SeqCst);
         let (claude_capabilities, help, cached_capabilities) =
             discover_capabilities_for_polish(&binary_path, spec, false).await;
         log::info!(
@@ -111,11 +113,13 @@ impl AgentCliRuntime {
             capability_started.elapsed().as_millis(),
             cached_capabilities
         );
-        let Some(spec) = compatible_spec(spec, &help) else {
-            return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
-                "The installed CLI does not support the required isolation flags.".to_string(),
+        let Some(invocation_spec) = compatible_spec(spec, &help) else {
+            record_cli_compatibility(spec, &binary_path, false, capability_epoch).await;
+            return Err(MappedAiProviderError::new(AiProviderError::CliOutdated(
+                spec.update_command,
             )));
         };
+        let spec = invocation_spec;
 
         let prompt = request.prompt.clone();
         let user_data = request.user_data();
