@@ -53,9 +53,6 @@ describe('O1 review integration contracts', () => {
     expect(source).toContain('.max_capture_attempts(1)');
   });
   it('keeps HTTP and websocket response bodies out of provider logging', () => {
-    const common = rust('cloud_stt/common');
-    expect(common).not.toContain('response body: {snippet}');
-    expect(common).toContain('http_failure_log(label, status.as_u16(), &err)');
     const collectRustFiles = (dir: string): string[] =>
       readdirSync(`${sourceRoot}/${dir}`, { withFileTypes: true }).flatMap(entry => {
         if (entry.isDirectory()) {
@@ -63,6 +60,14 @@ describe('O1 review integration contracts', () => {
         }
         return entry.name.endsWith('.rs') ? [join(dir, entry.name).replace(/\.rs$/, '')] : [];
       });
+    const commonFiles = [
+      'cloud_stt/common',
+      ...collectRustFiles('cloud_stt/common').filter(file => !/(?:^|\/)[^/]*test[^/]*$/.test(file)),
+    ];
+    const common = commonFiles.map(rust).join('\n');
+    expect(commonFiles.length).toBeGreaterThan(1);
+    expect(common).not.toContain('response body: {snippet}');
+    expect(common).toContain('http_failure_log(label, status.as_u16(), &err)');
     const files = ['cloud_stt', 'ai'].flatMap(collectRustFiles);
     const leaks = files.flatMap(file => loggingCalls(rust(file)).filter(call =>
       /\b(?:body|snippet|response_text|error_body)\b/.test(call.replace(/"(?:[^"\\]|\\.)*"/g, '""'))
