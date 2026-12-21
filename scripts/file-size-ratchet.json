@@ -59,7 +59,6 @@
   "src-tauri/src/recording/queue/tests.rs": 819,
   "src-tauri/src/recording/storage.rs": 672,
   "src-tauri/src/recording/storage_tests.rs": 874,
-  "src-tauri/src/remote/client.rs": 1063,
   "src-tauri/src/remote/integration_tests.rs": 970,
   "src-tauri/src/remote/lifecycle.rs": 1001,
   "src-tauri/src/remote/transcription.rs": 892,
