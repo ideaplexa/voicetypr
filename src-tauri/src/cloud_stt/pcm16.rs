@@ -1,13 +1,16 @@
-//! Device-rate interleaved PCM to Muse's fixed 16 kHz mono PCM format.
-//! This runs only on the provider's async worker, never on the audio callback.
+//! Device-rate interleaved PCM to cloud providers' fixed 16 kHz mono PCM format.
+//! This runs only on provider async workers, never on the audio callback.
 
 use std::borrow::Cow;
 
 use crate::audio::resampler::StreamingResampler;
 
-use super::types::{MuseError, SAMPLE_RATE};
+pub(crate) const SAMPLE_RATE: usize = 16_000;
 
-pub(super) struct Mono16Input {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pcm16Error;
+
+pub(crate) struct Mono16Input {
     channels: usize,
     resampler: Option<StreamingResampler>,
     /// Interleaved samples left over when a chunk ends mid-frame. Real capture
@@ -16,14 +19,14 @@ pub(super) struct Mono16Input {
 }
 
 impl Mono16Input {
-    pub(super) fn new(sample_rate: u32, channels: u16) -> Result<Self, MuseError> {
+    pub(crate) fn new(sample_rate: u32, channels: u16) -> Result<Self, Pcm16Error> {
         if sample_rate == 0 || channels == 0 {
-            return Err(MuseError::BadRequest);
+            return Err(Pcm16Error);
         }
         let resampler = if sample_rate == SAMPLE_RATE as u32 {
             None
         } else {
-            Some(StreamingResampler::new(sample_rate as usize).map_err(|_| MuseError::BadRequest)?)
+            Some(StreamingResampler::new(sample_rate as usize).map_err(|_| Pcm16Error)?)
         };
         Ok(Self {
             channels: channels as usize,
@@ -34,7 +37,7 @@ impl Mono16Input {
 
     /// Convert one device chunk. At 16 kHz mono this is a borrowed pass-through;
     /// every other shape owns its downmixed/resampled output.
-    pub(super) fn push<'a>(&mut self, samples: &'a [i16]) -> Result<Cow<'a, [i16]>, MuseError> {
+    pub(crate) fn push<'a>(&mut self, samples: &'a [i16]) -> Result<Cow<'a, [i16]>, Pcm16Error> {
         if self.channels == 1 && self.resampler.is_none() {
             return Ok(Cow::Borrowed(samples));
         }
@@ -47,18 +50,18 @@ impl Mono16Input {
             .as_mut()
             .expect("checked above")
             .push(&mono)
-            .map_err(|_| MuseError::BadRequest)?;
+            .map_err(|_| Pcm16Error)?;
         Ok(Cow::Owned(f32_samples_to_i16(&output)))
     }
 
     /// Flush the resampler delay line at end-of-stream. A sub-frame interleaved
     /// remainder has no complete mono sample and is discarded.
-    pub(super) fn finish(mut self) -> Result<Vec<i16>, MuseError> {
+    pub(crate) fn finish(mut self) -> Result<Vec<i16>, Pcm16Error> {
         self.partial_frame.clear();
         let Some(resampler) = self.resampler.take() else {
             return Ok(Vec::new());
         };
-        let output = resampler.finish().map_err(|_| MuseError::BadRequest)?;
+        let output = resampler.finish().map_err(|_| Pcm16Error)?;
         Ok(f32_samples_to_i16(&output))
     }
 

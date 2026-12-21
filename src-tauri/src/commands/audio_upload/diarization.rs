@@ -8,7 +8,9 @@ use crate::transcription::request::CancellationToken;
 fn cloud_provider_supports_diarized_words(provider: crate::cloud_stt::CloudProvider) -> bool {
     matches!(
         provider,
-        crate::cloud_stt::CloudProvider::Deepgram | crate::cloud_stt::CloudProvider::Soniox
+        crate::cloud_stt::CloudProvider::Deepgram
+            | crate::cloud_stt::CloudProvider::Soniox
+            | crate::cloud_stt::CloudProvider::AssemblyAi
     )
 }
 

@@ -175,7 +175,10 @@ pub(super) fn construct(
                     .at_capture(&config.current_engine, &config.current_model),
             );
             let realtime = !setup.preview.audio_clip
-                && matches!(config.current_engine.as_str(), "soniox" | "muse")
+                && matches!(
+                    config.current_engine.as_str(),
+                    "soniox" | "muse" | "assemblyai"
+                )
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
                 && direct;
             let supported = !direct
@@ -211,7 +214,7 @@ pub(super) fn construct(
                         setup.preview.live,
                         setup.generation,
                     ),
-                    "soniox" | "deepgram" | "muse" => cloud_ws::factory(
+                    "soniox" | "deepgram" | "muse" | "assemblyai" => cloud_ws::factory(
                         app,
                         config,
                         tap,

@@ -45,6 +45,18 @@ describe("ApiKeyModal", () => {
     );
   });
 
+  it("shows provider-specific link for AssemblyAI", () => {
+    render(<ApiKeyModal {...defaultProps} providerName="assemblyai" />);
+
+    expect(screen.getByText("Add AssemblyAI API Key")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Enter your AssemblyAI API key")).toBeInTheDocument();
+    const link = screen.getByText("Get your AssemblyAI API key");
+    expect(link.closest("a")).toHaveAttribute(
+      "href",
+      "https://www.assemblyai.com/docs/speech-to-text",
+    );
+  });
+
   it("shows provider-specific link for Anthropic", () => {
     render(<ApiKeyModal {...defaultProps} providerName="anthropic" />);
 

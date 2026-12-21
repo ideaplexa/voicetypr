@@ -15,6 +15,7 @@ pub enum ProviderEngine {
     Cohere,
     Gemini,
     Muse,
+    AssemblyAi,
     Remote,
 }
 
@@ -39,6 +40,7 @@ impl ProviderEngine {
             "cohere" => Some(Self::Cohere),
             "gemini" => Some(Self::Gemini),
             "muse" => Some(Self::Muse),
+            "assemblyai" => Some(Self::AssemblyAi),
             "remote" => Some(Self::Remote),
             _ => None,
         }
@@ -55,6 +57,7 @@ impl ProviderEngine {
             Self::Cohere => "cohere",
             Self::Gemini => "gemini",
             Self::Muse => "muse",
+            Self::AssemblyAi => "assemblyai",
             Self::Remote => "remote",
         }
     }
@@ -118,6 +121,13 @@ impl ProviderEngine {
                 supports_translate_task: false,
             },
             Self::Muse => ProviderCapabilities {
+                shareable_remote: false,
+                supports_initial_prompt: false,
+                supports_structured_terms: false,
+                supports_vocabulary_terms: true,
+                supports_translate_task: false,
+            },
+            Self::AssemblyAi => ProviderCapabilities {
                 shareable_remote: false,
                 supports_initial_prompt: false,
                 supports_structured_terms: false,
@@ -232,6 +242,7 @@ mod tests {
             ProviderEngine::Cohere,
             ProviderEngine::Gemini,
             ProviderEngine::Muse,
+            ProviderEngine::AssemblyAi,
             ProviderEngine::Remote,
         ];
 
@@ -401,7 +412,11 @@ mod tests {
                 supports_translate_task: false,
             }
         );
-        for engine in [ProviderEngine::Gemini, ProviderEngine::Muse] {
+        for engine in [
+            ProviderEngine::Gemini,
+            ProviderEngine::Muse,
+            ProviderEngine::AssemblyAi,
+        ] {
             assert_eq!(
                 engine.capabilities(),
                 ProviderCapabilities {
@@ -437,6 +452,7 @@ mod tests {
             ProviderEngine::Cohere,
             ProviderEngine::Gemini,
             ProviderEngine::Muse,
+            ProviderEngine::AssemblyAi,
             ProviderEngine::Remote,
         ];
 
@@ -481,7 +497,8 @@ mod tests {
             vec![
                 ProviderEngine::Deepgram,
                 ProviderEngine::Gemini,
-                ProviderEngine::Muse
+                ProviderEngine::Muse,
+                ProviderEngine::AssemblyAi,
             ]
         );
 

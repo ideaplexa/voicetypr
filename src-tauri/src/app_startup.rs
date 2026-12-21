@@ -509,7 +509,14 @@ mod startup_selection_tests {
     #[test]
     fn cloud_engine_selection_is_kept_at_startup() {
         for engine in [
-            "soniox", "deepgram", "openai", "groq", "cohere", "gemini", "muse",
+            "soniox",
+            "deepgram",
+            "openai",
+            "groq",
+            "cohere",
+            "gemini",
+            "muse",
+            "assemblyai",
         ] {
             assert!(cloud_selection_is_kept(engine), "{engine}");
         }

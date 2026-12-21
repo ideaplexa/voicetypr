@@ -248,3 +248,23 @@ fn muse_stream_sink_eligibility_mirrors_soniox() {
         assert!(!muse_stream_sink_eligible(true, true, &config, true));
     }
 }
+
+#[test]
+fn assemblyai_stream_sink_eligibility_mirrors_soniox_and_muse() {
+    let mut config = muse_recording_config();
+    config.current_model = "universal-3-pro".to_string();
+    config.current_engine = "assemblyai".to_string();
+    assert!(assemblyai_stream_sink_eligible(true, true, &config, true));
+    assert!(!assemblyai_stream_sink_eligible(true, true, &config, false));
+    assert!(!assemblyai_stream_sink_eligible(false, true, &config, true));
+    assert!(!assemblyai_stream_sink_eligible(true, false, &config, true));
+
+    config.transcription_task = "translate_to_english".to_string();
+    assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
+
+    config.transcription_task = "transcribe".to_string();
+    for engine in ["soniox", "deepgram", "muse", "whisper"] {
+        config.current_engine = engine.to_string();
+        assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
+    }
+}

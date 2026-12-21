@@ -412,7 +412,7 @@ async fn cancel_and_drop_abort_the_socket_task() {
 
 #[test]
 fn mono_input_conversion_passes_through_and_downmixes_expected_shapes() {
-    use super::audio::Mono16Input;
+    use crate::cloud_stt::pcm16::Mono16Input;
     use std::borrow::Cow;
 
     let samples = [1_i16, -2, 3, -4];
@@ -435,7 +435,7 @@ fn mono_input_conversion_passes_through_and_downmixes_expected_shapes() {
 
 #[test]
 fn mono_input_resamples_44100_across_tiny_chunks_without_tail_loss() {
-    use super::audio::Mono16Input;
+    use crate::cloud_stt::pcm16::Mono16Input;
 
     let source = vec![1_000_i16; 4_410];
     let mut input = Mono16Input::new(44_100, 1).unwrap();

@@ -105,6 +105,10 @@ pub(super) fn set_validate_timeout_override(ms: Option<u64>) {
     VALIDATE_TIMEOUT_OVERRIDE.with(|c| c.set(ms));
 }
 
+pub(in crate::cloud_stt) fn validation_client() -> reqwest::Client {
+    build_client(validate_request_timeout())
+}
+
 pub(in crate::cloud_stt) async fn with_retry<T, F, Fut>(mut op: F) -> Result<T, SttError>
 where
     F: FnMut() -> Fut,
@@ -127,7 +131,7 @@ pub(in crate::cloud_stt) async fn get_validate(
     key: &str,
     provider_name: &str,
 ) -> Result<(), SttError> {
-    let client = build_client(validate_request_timeout());
+    let client = validation_client();
     with_retry(|| {
         let client = client.clone();
         async move {

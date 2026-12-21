@@ -5,6 +5,13 @@ use serde::Serialize;
 
 pub(super) const DEFAULT_ENDPOINT: &str = "wss://api.meta.ai/v1/asr/realtime";
 pub(crate) const MODEL: &str = "muse-voice-transcribe-1.0";
+
+impl From<crate::cloud_stt::pcm16::Pcm16Error> for MuseError {
+    fn from(_: crate::cloud_stt::pcm16::Pcm16Error) -> Self {
+        Self::BadRequest
+    }
+}
+
 pub(super) const SAMPLE_RATE: usize = 16_000;
 pub(super) const CHUNK_MS: u64 = 80;
 pub(super) const CHUNK_BYTES: usize = SAMPLE_RATE * 2 * CHUNK_MS as usize / 1000;

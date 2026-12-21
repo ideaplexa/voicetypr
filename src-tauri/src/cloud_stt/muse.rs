@@ -1,7 +1,6 @@
 //! Muse Voice Transcribe batch and live transcription over its realtime WebSocket API.
 //! Wire reference: https://dev.meta.ai/docs/api-reference/voice/realtime
 
-mod audio;
 mod input;
 mod protocol;
 mod transcribe;

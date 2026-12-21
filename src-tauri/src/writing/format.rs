@@ -217,7 +217,7 @@ pub fn audio_duration_ms(transcription: &TranscriptionResult) -> Option<u64> {
 pub fn engine_has_native_casing(engine: &str) -> bool {
     matches!(
         engine.trim().to_ascii_lowercase().as_str(),
-        "parakeet" | "soniox" | "deepgram"
+        "parakeet" | "soniox" | "deepgram" | "assemblyai"
     )
 }
 

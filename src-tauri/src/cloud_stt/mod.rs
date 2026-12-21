@@ -8,12 +8,14 @@
 //!
 //! API keys live in the encrypted secure store under `stt_api_key_<id>`.
 
+pub(crate) mod assemblyai;
 mod cohere;
 pub(crate) mod common;
 mod deepgram;
 pub(crate) mod gemini;
 mod groq;
 mod openai;
+pub(crate) mod pcm16;
 mod soniox;
 mod soniox_tokens;
 mod ws_audio;
@@ -42,6 +44,7 @@ pub enum CloudProvider {
     Cohere,
     Gemini,
     Muse,
+    AssemblyAi,
 }
 
 /// Transcript returned by a cloud provider, optionally with per-word speaker data.
@@ -126,6 +129,17 @@ const MUSE_MODELS: &[CloudSttModel] = &[CloudSttModel {
     display_name: "Muse Voice Transcribe 1.0",
 }];
 
+const ASSEMBLYAI_MODELS: &[CloudSttModel] = &[
+    CloudSttModel {
+        id: "universal-3-pro",
+        display_name: "Universal-3 Pro",
+    },
+    CloudSttModel {
+        id: "universal-2",
+        display_name: "Universal-2",
+    },
+];
+
 /// Saved API model ids that now run as their successor. Soniox retired v5;
 /// Cohere recommends Transcribe 2 over its first-generation model, which was
 /// the only Cohere entry this app offered (docs.cohere.com/docs/transcribe);
@@ -154,6 +168,7 @@ impl CloudProvider {
         Self::Cohere,
         Self::Gemini,
         Self::Muse,
+        Self::AssemblyAi,
     ];
 
     /// Canonical engine/model id used across settings, catalog, and the wire.
@@ -166,6 +181,7 @@ impl CloudProvider {
             Self::Cohere => "cohere",
             Self::Gemini => "gemini",
             Self::Muse => "muse",
+            Self::AssemblyAi => "assemblyai",
         }
     }
 
@@ -179,6 +195,7 @@ impl CloudProvider {
             "cohere" => Some(Self::Cohere),
             "gemini" => Some(Self::Gemini),
             "muse" => Some(Self::Muse),
+            "assemblyai" => Some(Self::AssemblyAi),
             _ => None,
         }
     }
@@ -193,6 +210,7 @@ impl CloudProvider {
             Self::Cohere => "Cohere",
             Self::Gemini => "Gemini",
             Self::Muse => "Meta Muse",
+            Self::AssemblyAi => "AssemblyAI",
         }
     }
 
@@ -206,6 +224,7 @@ impl CloudProvider {
             Self::Cohere => COHERE_MODELS,
             Self::Gemini => GEMINI_MODELS,
             Self::Muse => MUSE_MODELS,
+            Self::AssemblyAi => ASSEMBLYAI_MODELS,
         }
     }
 
@@ -285,6 +304,7 @@ impl CloudProvider {
             Self::Cohere => "stt_api_key_cohere",
             Self::Gemini => "stt_api_key_gemini",
             Self::Muse => "stt_api_key_muse",
+            Self::AssemblyAi => "stt_api_key_assemblyai",
         }
     }
 
@@ -298,6 +318,7 @@ impl CloudProvider {
             Self::Cohere => "https://api.cohere.com",
             Self::Gemini => "https://generativelanguage.googleapis.com",
             Self::Muse => "https://api.meta.ai",
+            Self::AssemblyAi => assemblyai::DEFAULT_BASE_URL,
         }
     }
 
@@ -316,6 +337,7 @@ impl CloudProvider {
             Self::Cohere => 6,
             Self::Gemini => 7,
             Self::Muse => 5,
+            Self::AssemblyAi => 7,
         }
     }
 
@@ -329,6 +351,7 @@ impl CloudProvider {
             Self::Cohere => 8,
             Self::Gemini => 9,
             Self::Muse => 8,
+            Self::AssemblyAi => 8,
         }
     }
 
@@ -346,6 +369,7 @@ impl CloudProvider {
             Self::Cohere => Box::pin(cohere::validate_key(key)).await,
             Self::Gemini => Box::pin(gemini::validate_key(key)).await,
             Self::Muse => Box::pin(muse::validate_key(key)).await,
+            Self::AssemblyAi => Box::pin(assemblyai::validate_key(key)).await,
         }
     }
 
@@ -411,6 +435,16 @@ impl CloudProvider {
                 ))
                 .await
             }
+            Self::AssemblyAi => {
+                Box::pin(assemblyai::transcribe_typed(
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    Some(vocabulary),
+                ))
+                .await
+            }
         }
     }
 
@@ -451,6 +485,17 @@ impl CloudProvider {
             Self::Soniox => {
                 Box::pin(soniox::transcribe_typed_diarized(
                     app, api_key, model, audio_path, language,
+                ))
+                .await
+            }
+            Self::AssemblyAi => {
+                let vocab = crate::writing::vocabulary_scope::load(app, None).unwrap_or_default();
+                Box::pin(assemblyai::transcribe_diarized_typed(
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    Some(&vocab),
                 ))
                 .await
             }
@@ -507,381 +552,4 @@ pub(crate) fn superseded_model_changes<R: tauri::Runtime>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn soniox_v5_selection_resolves_to_v6() {
-        let soniox = CloudProvider::Soniox;
-        assert_eq!(
-            soniox.resolve_model_id(Some("stt-async-v5")),
-            "stt-async-v6"
-        );
-        assert_eq!(
-            soniox.resolve_model_id(Some(" stt-async-v5 ")),
-            "stt-async-v6"
-        );
-        assert_eq!(
-            soniox.model_by_id("stt-async-v5"),
-            soniox.model_by_id("stt-async-v6")
-        );
-        assert!(CloudProvider::Openai.model_by_id("stt-async-v5").is_none());
-    }
-
-    #[test]
-    fn a_saved_first_generation_cohere_model_runs_as_transcribe_2() {
-        let cohere = CloudProvider::Cohere;
-        assert_eq!(cohere.resolve_model_id(None), "cohere-transcribe-2.0");
-        for saved in ["cohere-transcribe-03-2026", " cohere-transcribe-03-2026 "] {
-            assert_eq!(
-                cohere.resolve_model_id(Some(saved)),
-                "cohere-transcribe-2.0"
-            );
-        }
-        assert_eq!(
-            cohere.resolve_model_id(Some("cohere-transcribe-2.0-nano")),
-            "cohere-transcribe-2.0-nano",
-            "Nano is a choice of its own, not an alias"
-        );
-        assert_eq!(
-            cohere.execution_model_id("cohere-transcribe-03-2026", || "cohere-transcribe-2.0-nano"),
-            "cohere-transcribe-2.0",
-            "a request pinned to the old id runs Transcribe 2"
-        );
-        assert_eq!(
-            cohere.execution_model_id(" cohere-transcribe-2.0-nano ", || "cohere-transcribe-2.0"),
-            "cohere-transcribe-2.0-nano",
-            "a pinned Nano runs Nano, not the saved model"
-        );
-        assert_eq!(
-            cohere.execution_model_id("cohere", || "cohere-transcribe-2.0-nano"),
-            "cohere-transcribe-2.0-nano"
-        );
-        assert_eq!(
-            cohere.canonical_model_id("cohere-transcribe-03-2026"),
-            "cohere-transcribe-2.0",
-            "a pinned old id is reported as the model that ran"
-        );
-        assert_eq!(cohere.canonical_model_id("cohere"), "cohere");
-        assert!(CloudProvider::Deepgram
-            .model_by_id("cohere-transcribe-03-2026")
-            .is_none());
-    }
-
-    #[test]
-    fn legacy_gemini_selection_resolves_to_transcribe_1() {
-        let gemini = CloudProvider::Gemini;
-        assert_eq!(gemini.resolve_model_id(None), "gemini-transcribe-1");
-        assert_eq!(
-            gemini.resolve_model_id(Some(" gemini-3.5-transcribe ")),
-            "gemini-transcribe-1"
-        );
-        assert_eq!(
-            gemini.canonical_model_id("gemini-3.5-transcribe"),
-            "gemini-transcribe-1"
-        );
-        assert!(CloudProvider::Muse
-            .model_by_id("gemini-3.5-transcribe")
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_store::Builder::default().build())
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
-        for (saved, expected) in [
-            ("cohere-transcribe-03-2026", "cohere-transcribe-2.0"),
-            ("cohere-transcribe-2.0-nano", "cohere-transcribe-2.0-nano"),
-        ] {
-            let path = dir.path().join(format!("settings-{expected}"));
-            let store = tauri_plugin_store::StoreBuilder::new(app.handle(), &path)
-                .build()
-                .unwrap();
-            store.set(
-                CLOUD_STT_MODELS_BY_PROVIDER_KEY,
-                serde_json::json!({
-                    "cohere": saved,
-                    "soniox": "stt-async-v5",
-                    "gemini": "gemini-3.5-transcribe"
-                }),
-            );
-            crate::commands::settings::persist_generic_settings(&store)
-                .await
-                .unwrap();
-            let written: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(
-                written[CLOUD_STT_MODELS_BY_PROVIDER_KEY],
-                serde_json::json!({
-                    "cohere": expected,
-                    "soniox": "stt-async-v6",
-                    "gemini": "gemini-transcribe-1"
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn requested_cloud_model_wins_over_the_saved_one() {
-        let deepgram = CloudProvider::Deepgram;
-        assert_eq!(deepgram.execution_model_id("nova-2", || "nova-3"), "nova-2");
-        assert_eq!(
-            deepgram.execution_model_id("deepgram", || "nova-2"),
-            "nova-2"
-        );
-    }
-
-    #[tokio::test]
-    async fn settings_save_migrates_soniox_even_when_another_provider_is_active() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings");
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_store::Builder::default().build())
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
-        let store = tauri_plugin_store::StoreBuilder::new(app.handle(), &path)
-            .build()
-            .unwrap();
-        store.set("current_model", serde_json::json!("openai"));
-        store.set("current_model_engine", serde_json::json!("openai"));
-        store.set(
-            CLOUD_STT_MODELS_BY_PROVIDER_KEY,
-            serde_json::json!({
-                "soniox": "stt-async-v5", "openai": "gpt-4o-mini-transcribe", "future": "custom"
-            }),
-        );
-        let history_path = dir.path().join("history.json");
-        let history = br#"[{"model":"stt-async-v5","text":"historical"}]"#;
-        std::fs::write(&history_path, history).unwrap();
-        assert_eq!(
-            CloudProvider::Soniox.resolve_model_id(
-                stored_models_by_provider(&store)
-                    .get("soniox")
-                    .map(String::as_str)
-            ),
-            "stt-async-v6"
-        );
-        // Reading the old selection does not mutate the store.
-        assert_eq!(
-            store.get(CLOUD_STT_MODELS_BY_PROVIDER_KEY).unwrap()["soniox"],
-            "stt-async-v5"
-        );
-        crate::commands::settings::persist_generic_settings(&store)
-            .await
-            .unwrap();
-        crate::commands::settings::persist_generic_settings(&store)
-            .await
-            .unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(
-            saved[CLOUD_STT_MODELS_BY_PROVIDER_KEY],
-            serde_json::json!({
-                "soniox": "stt-async-v6", "openai": "gpt-4o-mini-transcribe", "future": "custom"
-            })
-        );
-        assert_eq!(saved["current_model"], "openai");
-        assert_eq!(saved["current_model_engine"], "openai");
-        assert_eq!(std::fs::read(history_path).unwrap(), history);
-    }
-
-    #[test]
-    fn from_id_round_trips_all_providers() {
-        for provider in CloudProvider::ALL {
-            assert_eq!(CloudProvider::from_id(provider.id()), Some(*provider));
-        }
-    }
-
-    #[test]
-    fn from_id_is_case_insensitive_and_trims() {
-        assert_eq!(
-            CloudProvider::from_id("  Deepgram "),
-            Some(CloudProvider::Deepgram)
-        );
-        assert_eq!(
-            CloudProvider::from_id("COHERE"),
-            Some(CloudProvider::Cohere)
-        );
-        assert_eq!(CloudProvider::from_id("whisper"), None);
-        assert_eq!(CloudProvider::from_id(""), None);
-    }
-
-    #[test]
-    fn key_names_are_namespaced_and_unique() {
-        let mut seen = std::collections::HashSet::new();
-        for provider in CloudProvider::ALL {
-            assert_eq!(
-                provider.key_name(),
-                format!("stt_api_key_{}", provider.id())
-            );
-            assert!(seen.insert(provider.key_name()), "duplicate key name");
-        }
-    }
-
-    #[test]
-    fn base_origin_covers_each_provider() {
-        assert_eq!(
-            CloudProvider::Soniox.base_origin(),
-            "https://api.soniox.com"
-        );
-        assert_eq!(
-            CloudProvider::Openai.base_origin(),
-            "https://api.openai.com"
-        );
-        assert_eq!(CloudProvider::Groq.base_origin(), "https://api.groq.com");
-        assert_eq!(
-            CloudProvider::Deepgram.base_origin(),
-            "https://api.deepgram.com"
-        );
-        assert_eq!(
-            CloudProvider::Cohere.base_origin(),
-            "https://api.cohere.com"
-        );
-        assert_eq!(
-            CloudProvider::Gemini.base_origin(),
-            "https://generativelanguage.googleapis.com"
-        );
-        assert_eq!(CloudProvider::Muse.base_origin(), "https://api.meta.ai");
-    }
-
-    #[test]
-    fn catalog_first_entry_is_default_for_every_provider() {
-        for provider in CloudProvider::ALL {
-            let models = provider.available_models();
-            assert!(!models.is_empty(), "{} catalog is empty", provider.id());
-            assert_eq!(provider.default_model().id, models[0].id);
-        }
-    }
-
-    #[test]
-    fn catalog_contains_only_the_curated_models() {
-        assert_eq!(
-            CloudProvider::Soniox
-                .available_models()
-                .iter()
-                .map(|m| (m.id, m.display_name))
-                .collect::<Vec<_>>(),
-            vec![("stt-async-v6", "Soniox v6")]
-        );
-        assert_eq!(
-            CloudProvider::Openai
-                .available_models()
-                .iter()
-                .map(|m| (m.id, m.display_name))
-                .collect::<Vec<_>>(),
-            vec![("gpt-transcribe", "GPT Transcribe")]
-        );
-        assert_eq!(
-            CloudProvider::Groq
-                .available_models()
-                .iter()
-                .map(|m| (m.id, m.display_name))
-                .collect::<Vec<_>>(),
-            vec![
-                ("whisper-large-v3-turbo", "Whisper Large v3 Turbo"),
-                ("whisper-large-v3", "Whisper Large v3"),
-            ]
-        );
-        assert_eq!(
-            CloudProvider::Deepgram
-                .available_models()
-                .iter()
-                .map(|m| (m.id, m.display_name))
-                .collect::<Vec<_>>(),
-            vec![("nova-3", "Nova 3"), ("nova-2", "Nova 2")]
-        );
-        assert_eq!(
-            CloudProvider::Cohere
-                .available_models()
-                .iter()
-                .map(|m| (m.id, m.display_name))
-                .collect::<Vec<_>>(),
-            vec![
-                ("cohere-transcribe-2.0", "Cohere Transcribe 2"),
-                ("cohere-transcribe-2.0-nano", "Cohere Transcribe 2 Nano"),
-            ]
-        );
-        assert_eq!(
-            CloudProvider::Gemini
-                .available_models()
-                .iter()
-                .map(|m| (m.id, m.display_name))
-                .collect::<Vec<_>>(),
-            vec![("gemini-transcribe-1", "Gemini Transcribe 1")]
-        );
-        assert_eq!(
-            CloudProvider::Muse
-                .available_models()
-                .iter()
-                .map(|m| (m.id, m.display_name))
-                .collect::<Vec<_>>(),
-            vec![("muse-voice-transcribe-1.0", "Muse Voice Transcribe 1.0")]
-        );
-    }
-
-    #[test]
-    fn lookup_accepts_only_exact_catalog_ids() {
-        assert_eq!(
-            CloudProvider::Openai
-                .model_by_id("gpt-transcribe")
-                .map(|m| m.id),
-            Some("gpt-transcribe")
-        );
-        assert_eq!(
-            CloudProvider::Openai.model_by_id("gpt-4o-mini-transcribe"),
-            None
-        );
-        assert_eq!(CloudProvider::Openai.model_by_id("GPT-transcribe"), None);
-        assert_eq!(CloudProvider::Openai.model_by_id("gpt-4o-transcribe"), None);
-        assert_eq!(
-            CloudProvider::Groq.model_by_id("whisper-large-v3"),
-            Some(&GROQ_MODELS[1])
-        );
-        assert_eq!(
-            CloudProvider::Deepgram.model_by_id("nova-2").map(|m| m.id),
-            Some("nova-2")
-        );
-        assert_eq!(CloudProvider::Deepgram.model_by_id("nova-3-general"), None);
-        assert_eq!(
-            CloudProvider::Gemini.model_by_id("gemini-3.5-transcribe"),
-            Some(&GEMINI_MODELS[0])
-        );
-        assert_eq!(
-            CloudProvider::Muse
-                .model_by_id("muse-voice-transcribe-1.0")
-                .map(|m| m.id),
-            Some("muse-voice-transcribe-1.0")
-        );
-    }
-
-    #[test]
-    fn resolve_falls_back_to_first_entry_for_missing_or_invalid() {
-        let openai = CloudProvider::Openai;
-        assert_eq!(openai.resolve_model_id(None), "gpt-transcribe");
-        assert_eq!(openai.resolve_model_id(Some("")), "gpt-transcribe");
-        assert_eq!(openai.resolve_model_id(Some("   ")), "gpt-transcribe");
-        assert_eq!(
-            openai.resolve_model_id(Some("gpt-4o-transcribe")),
-            "gpt-transcribe"
-        );
-        assert_eq!(
-            openai.resolve_model_id(Some("gpt-4o-mini-transcribe")),
-            "gpt-transcribe"
-        );
-        assert_eq!(
-            openai.resolve_model_id(Some("  gpt-4o-mini-transcribe  ")),
-            "gpt-transcribe"
-        );
-        assert_eq!(
-            CloudProvider::Groq.resolve_model_id(Some("whisper-large-v3")),
-            "whisper-large-v3"
-        );
-        assert_eq!(
-            CloudProvider::Deepgram.resolve_model_id(Some("nova-1")),
-            "nova-3"
-        );
-    }
-}
+mod tests;

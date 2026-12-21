@@ -24,6 +24,7 @@ fn beta5_4c_cloud_hint_provenance_reaches_sanitizer_for_every_source() {
             ("cohere", false),
             ("gemini", false),
             ("muse", false),
+            ("assemblyai", false),
         ] {
             let job = TranscriptionJob {
                 source,

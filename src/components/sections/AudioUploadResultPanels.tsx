@@ -66,7 +66,7 @@ export function AudioUploadResultPanels({
               </div>
               {diarized && (
                 <p className="text-xs text-muted-foreground/70">
-                  Speaker labels via Deepgram / Soniox
+                  Speaker labels via Deepgram / Soniox / AssemblyAI
                 </p>
               )}
             </div>

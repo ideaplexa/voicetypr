@@ -116,7 +116,14 @@ pub(super) const WHISPER: &[(&str, bool, u8, u8, u64)] = &[
 /// Cloud providers in the order they are offered; Deepgram is measured below
 /// every local Whisper (VOIC-25 FLEURS), so it comes last.
 pub(super) const CLOUD: &[&str] = &[
-    "soniox", "openai", "groq", "cohere", "gemini", "muse", "deepgram",
+    "soniox",
+    "openai",
+    "groq",
+    "cohere",
+    "gemini",
+    "muse",
+    "assemblyai",
+    "deepgram",
 ];
 
 /// Engines known to drop whole stretches of dictations over 30 s (VOIC-25,

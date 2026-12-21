@@ -216,7 +216,16 @@ fn beta5_residual_fenced_code_is_verbatim_between_formatted_prose() {
 fn beta5_residual_hint_sentence_without_prompt_provenance_is_speech() {
     let text = format!("{} Send it now.", super::super::WHISPER_STYLE_HINT);
     for engine in [
-        "parakeet", "soniox", "deepgram", "openai", "groq", "cohere", "gemini", "muse", "remote",
+        "parakeet",
+        "soniox",
+        "deepgram",
+        "openai",
+        "groq",
+        "cohere",
+        "gemini",
+        "muse",
+        "assemblyai",
+        "remote",
         "whisper",
     ] {
         let mut transcription = english_result(&text);

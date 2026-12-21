@@ -3,7 +3,8 @@
 use super::{emit_stream_event, route, RecordingConfig, TRANSCRIPTION_TASK_TRANSCRIBE};
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
 use crate::cloud_stt::{
-    common::SttError, deepgram_ws, muse::ws as muse_ws, soniox_ws, ws_session, CloudProvider,
+    assemblyai::ws as assemblyai_ws, common::SttError, deepgram_ws, muse::ws as muse_ws, soniox_ws,
+    ws_session, CloudProvider,
 };
 use crate::transcription::stream::{StreamSessionGate, TranscriptionStreamEvent};
 use once_cell::sync::Lazy;
@@ -246,6 +247,21 @@ pub(super) fn muse_stream_sink_eligible(
         && has_key
 }
 
+/// Pure eligibility gate for AssemblyAI realtime WS, mirroring Soniox and Muse:
+/// regular dictation and live preview both stream when the tap/engine gates are on.
+pub(super) fn assemblyai_stream_sink_eligible(
+    streaming_tap_enabled: bool,
+    streaming_engine_enabled: bool,
+    config: &RecordingConfig,
+    has_key: bool,
+) -> bool {
+    streaming_tap_enabled
+        && streaming_engine_enabled
+        && config.current_engine == "assemblyai"
+        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
+        && has_key
+}
+
 pub(super) fn factory(
     app: &AppHandle,
     config: &RecordingConfig,
@@ -258,6 +274,7 @@ pub(super) fn factory(
         "soniox" => CloudProvider::Soniox,
         "deepgram" if tap && engine && preview => CloudProvider::Deepgram,
         "muse" => CloudProvider::Muse,
+        "assemblyai" => CloudProvider::AssemblyAi,
         _ => return None,
     };
     let api_key = crate::secure_store::secure_get(app, provider.key_name())
@@ -270,6 +287,11 @@ pub(super) fn factory(
     }
     if provider == CloudProvider::Muse
         && !muse_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
+    {
+        return None;
+    }
+    if provider == CloudProvider::AssemblyAi
+        && !assemblyai_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
     {
         return None;
     }
@@ -365,6 +387,21 @@ pub(super) fn factory(
                         channels,
                         language,
                         keywords,
+                    },
+                    partial,
+                )
+            }
+            CloudProvider::AssemblyAi => {
+                if !may_open() {
+                    return None;
+                }
+                assemblyai_ws::open(
+                    assemblyai_ws::AssemblyAiStreamConfig {
+                        api_key,
+                        endpoint: None,
+                        model: provider.selected_model(&app).id.to_string(),
+                        sample_rate,
+                        channels,
                     },
                     partial,
                 )

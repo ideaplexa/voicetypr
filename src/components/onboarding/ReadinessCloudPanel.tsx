@@ -21,9 +21,10 @@ export interface ReadinessCloudPanelProps {
 const ABOUT: Record<string, string> = {
   Soniox: "Supports real-time words",
   Deepgram: "Supports real-time words",
+  AssemblyAI: "Supports real-time words",
 };
 
-const ORDER = ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere", "Gemini", "Meta Muse"];
+const ORDER = ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere", "Gemini", "Meta Muse", "AssemblyAI"];
 
 const rowButton = "flex items-center gap-1.5 rounded-lg border border-border px-3 py-[7px] text-[13.5px] font-medium text-foreground hover:bg-accent";
 

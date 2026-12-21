@@ -49,6 +49,7 @@ export const demoModels: ModelInfo[] = [
     ["cohere", "Cohere"],
     ["gemini", "Gemini"],
     ["muse", "Meta Muse"],
+    ["assemblyai", "AssemblyAI"],
   ] as const).map(([engine, display_name]): ModelInfo => ({
     name: engine,
     display_name,

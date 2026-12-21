@@ -65,6 +65,13 @@ const cloudProviderDefinitions = [
     description: "Cloud speech transcription via Meta Muse Voice",
     docsUrl: "https://dev.meta.ai/docs/api-reference/voice/realtime",
   },
+  {
+    id: "assemblyai",
+    displayName: "AssemblyAI",
+    providerName: "AssemblyAI",
+    description: "Cloud speech transcription via AssemblyAI Universal",
+    docsUrl: "https://www.assemblyai.com/docs/speech-to-text",
+  },
 ] as const satisfies ReadonlyArray<
   Pick<CloudProviderDefinition, "id" | "displayName" | "providerName" | "description" | "docsUrl">
 >;

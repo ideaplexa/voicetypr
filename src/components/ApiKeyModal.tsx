@@ -67,6 +67,8 @@ export function ApiKeyModal({
       case "meta muse":
       case "muse":
         return "Meta Muse";
+      case "assemblyai":
+        return "AssemblyAI";
       default:
         return providerName;
     }
@@ -85,6 +87,8 @@ export function ApiKeyModal({
       case "meta muse":
       case "muse":
         return "https://dev.meta.ai/docs/api-reference/voice/realtime";
+      case "assemblyai":
+        return "https://www.assemblyai.com/docs/speech-to-text";
       default:
         return "";
     }

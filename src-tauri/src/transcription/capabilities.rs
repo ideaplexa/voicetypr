@@ -34,6 +34,7 @@ mod tests {
             (ProviderEngine::Cohere, false, false, false),
             (ProviderEngine::Gemini, false, true, false),
             (ProviderEngine::Muse, false, true, false),
+            (ProviderEngine::AssemblyAi, false, true, false),
             (ProviderEngine::Remote, true, false, false),
         ];
 

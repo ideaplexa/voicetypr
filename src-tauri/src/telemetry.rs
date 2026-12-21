@@ -84,6 +84,7 @@ pub const PROVIDERS: &[&str] = &[
     "groq",
     "cohere",
     "muse",
+    "assemblyai",
     "pi",
     "claude",
     "omp",

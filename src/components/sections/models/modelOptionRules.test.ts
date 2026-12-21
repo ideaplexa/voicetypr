@@ -9,7 +9,7 @@ describe("model option rules", () => {
     expect(supportsParagraphs("parakeet", "parakeet-unified-640ms")).toBe(false);
     expect(supportsParagraphs("parakeet", "parakeet-nemotron-multilingual-1120ms")).toBe(false);
     expect(supportsParagraphs("deepgram", "deepgram")).toBe(true);
-    for (const engine of ["soniox", "openai", "groq", "cohere", "gemini", "muse"] as const) {
+    for (const engine of ["soniox", "openai", "groq", "cohere", "gemini", "muse", "assemblyai"] as const) {
       expect(supportsParagraphs(engine, engine)).toBe(false);
     }
   });

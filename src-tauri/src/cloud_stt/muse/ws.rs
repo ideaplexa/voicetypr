@@ -19,7 +19,6 @@ use tokio_tungstenite::tungstenite::{
 use crate::cloud_stt::common::samples_to_le_bytes;
 use crate::cloud_stt::ws_session::{self, AudioQueue, StreamHandle};
 
-use super::audio::Mono16Input;
 use super::input::{configured_keywords, language_name};
 use super::protocol::{Authorization, ClientEvent, Handshake, ServerEvent};
 use super::transcribe::stt_error;
@@ -28,6 +27,7 @@ use super::transport::{
     upgrade_request, FinalTurns,
 };
 use super::types::{MuseConfig, MuseError, CHUNK_BYTES, MODEL, WRITE_TIMEOUT};
+use crate::cloud_stt::pcm16::Mono16Input;
 
 /// Connection parameters. The API key is used only in the upgrade header and
 /// Muse handshake frame; it is never logged.

@@ -18,6 +18,9 @@ const KNOWN_MODEL_DISPLAY_NAMES: Record<string, string> = {
   "gemini-transcribe-1": "Gemini Transcribe 1",
   muse: "Meta Muse (Cloud)",
   "muse-voice-transcribe-1.0": "Muse Voice Transcribe 1.0",
+  assemblyai: "AssemblyAI (Cloud)",
+  "universal-3-pro": "Universal-3 Pro",
+  "universal-2": "Universal-2",
 };
 
 function titleCaseToken(token: string) {

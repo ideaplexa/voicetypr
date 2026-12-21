@@ -9,7 +9,9 @@ mod submission;
 use super::CloudTranscript;
 
 pub(super) use self::audio::samples_to_le_bytes;
-pub(super) use self::client::{get_validate, http_client, warm_origin, with_retry, AuthScheme};
+pub(super) use self::client::{
+    get_validate, http_client, validation_client, warm_origin, with_retry, AuthScheme,
+};
 #[allow(unused_imports)]
 pub(super) use self::error::classify_status;
 pub(super) use self::error::{

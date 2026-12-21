@@ -17,7 +17,8 @@ export type SpeechModelEngine =
   | "deepgram"
   | "cohere"
   | "gemini"
-  | "muse";
+  | "muse"
+  | "assemblyai";
 export type ModelKind = "local" | "cloud";
 
 /** A downloaded shareable model exposed by a remote Voicetypr host. */

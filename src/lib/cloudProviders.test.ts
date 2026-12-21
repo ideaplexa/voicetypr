@@ -9,7 +9,7 @@ describe("resolveCloudModelLabel", () => {
   ];
 
 
-  it("exposes Gemini and Meta Muse as first-class cloud providers", () => {
+  it("exposes Gemini, Meta Muse, and AssemblyAI as first-class cloud providers", () => {
     expect(CLOUD_PROVIDERS.gemini).toMatchObject({
       id: "gemini",
       engine: "gemini",
@@ -28,8 +28,18 @@ describe("resolveCloudModelLabel", () => {
     });
     expect(getModelDisplayName("gemini")).toBe("Gemini (Cloud)");
     expect(getModelDisplayName("gemini-transcribe-1")).toBe("Gemini Transcribe 1");
+    expect(CLOUD_PROVIDERS.assemblyai).toMatchObject({
+      id: "assemblyai",
+      engine: "assemblyai",
+      displayName: "AssemblyAI",
+      providerName: "AssemblyAI",
+      docsUrl: "https://www.assemblyai.com/docs/speech-to-text",
+    });
     expect(getModelDisplayName("muse")).toBe("Meta Muse (Cloud)");
     expect(getModelDisplayName("muse-voice-transcribe-1.0")).toBe("Muse Voice Transcribe 1.0");
+    expect(getModelDisplayName("assemblyai")).toBe("AssemblyAI (Cloud)");
+    expect(getModelDisplayName("universal-3-pro")).toBe("Universal-3 Pro");
+    expect(getModelDisplayName("universal-2")).toBe("Universal-2");
   });
 
   it("returns the friendly label for the selected API model", () => {

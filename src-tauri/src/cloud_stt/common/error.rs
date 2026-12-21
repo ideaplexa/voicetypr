@@ -162,6 +162,7 @@ pub(super) fn http_failure_log(label: &str, status: u16, error: &SttError) -> St
         "Cohere",
         "Gemini",
         "Meta Muse",
+        "AssemblyAI",
     ]
     .into_iter()
     .find(|provider| label.starts_with(*provider))

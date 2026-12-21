@@ -1193,7 +1193,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       );
 
       // diarization hint visible
-      expect(screen.getByText(/Speaker labels via Deepgram \/ Soniox/i)).toBeInTheDocument();
+      expect(screen.getByText(/Speaker labels via Deepgram \/ Soniox \/ AssemblyAI/i)).toBeInTheDocument();
     });
 
     it("sets diarized=false and shows no hint when words is null", async () => {
@@ -1223,7 +1223,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       expect(useUploadStore.getState().diarized).toBe(false);
 
       // no hint rendered
-      expect(screen.queryByText(/Speaker labels via Deepgram \/ Soniox/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Speaker labels via Deepgram \/ Soniox \/ AssemblyAI/i)).not.toBeInTheDocument();
     });
   });
 });

@@ -322,6 +322,7 @@ fn native_casing_engines_are_named() {
     assert!(engine_has_native_casing("parakeet"));
     assert!(engine_has_native_casing("Soniox"));
     assert!(engine_has_native_casing("deepgram"));
+    assert!(engine_has_native_casing("assemblyai"));
     assert!(!engine_has_native_casing("whisper"));
     assert!(!engine_has_native_casing("groq"));
 }
