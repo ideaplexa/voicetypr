@@ -771,10 +771,10 @@ fn overlap_opens_no_take_while_native_logging_is_on() {
 
 #[test]
 fn overlap_publishes_nothing_to_the_pill() {
-    for (name, source) in [
-        ("overlap", include_str!("../overlap.rs")),
-        ("eager_final", include_str!("../../eager_final.rs")),
-    ] {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src/whisper/eager_final");
+    let names = "overlap ../eager_final native types capture worker pcm finish telemetry";
+    for name in names.split(' ') {
+        let source = std::fs::read_to_string(format!("{root}/{name}.rs")).unwrap();
         for call in ["emit", "pill", "publish", "transcription::stream"] {
             assert!(!source.contains(call), "{name} has {call}");
         }
