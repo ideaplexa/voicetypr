@@ -395,6 +395,21 @@ enum PinnedModelFiles {
         "vocab.json": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
     ]
 
+    static let cohere2Revision = "3f6bb6d6f043ce1b3f642a1e879f3aea01ece01c"
+    static let cohere2Full: [String: String] = [
+        "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": "ceee88110bdce7450ccb21e0f7286af986c5acb8f6e7721488776845c14e947f",
+        "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": "d9a0aa9779e24b34c2ea1b26b6dd64aad71794c0f5ae46ddc7e7f212e601555d",
+        "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": "b6129b912736a3bdfe623f6250a867bdf6f195b462bbcbdd73dcc5ca61738fc5",
+        "cohere_decoder_cache_external_v3.mlmodelc/model.mil": "55ba0e3730db1446d0fe64ec5bebc6e747acb13643ef199c10b97399cd9b588e",
+        "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": "d71006f19f7e9cd97f866df295583a691e7613a2de032f30d108628291e433b0",
+        "cohere_encoder.mlmodelc/analytics/coremldata.bin": "36d7fd4ffdf65c7ce919526544c90c3f3676b511b2bc64fd28105de67568f1d2",
+        "cohere_encoder.mlmodelc/coremldata.bin": "fa871747683994d31cb6458a4a0a3628a33cf24ce6d8dedc61475d2d63d2f1e3",
+        "cohere_encoder.mlmodelc/metadata.json": "f51096fb5eac61672ab66a69614ec5eef7f1b31ce706b42f40f61d44e1df08c9",
+        "cohere_encoder.mlmodelc/model.mil": "2d40435845772c5c5295200276528a98d0e86517376208648fd9e43792c91953",
+        "cohere_encoder.mlmodelc/weights/weight.bin": "60d281eac35b82692881902d0bdb6cb2eeadd0ccd9d56268f69a350f764fac25",
+        "vocab.json": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
+    ]
+
     struct Pin {
         let repo: Repo
         let revision: String
@@ -434,6 +449,9 @@ enum PinnedModelFiles {
     static let cohereNanoFullPin = Pin(
         repo: .cohereTranscribe2NanoCoreml, revision: cohereNanoRevision, files: cohereNanoFull,
         folder: "cohere-transcribe-2.0-nano/f16", subdirectory: "f16", looseFile: nil)
+    static let cohere2FullPin = Pin(
+        repo: .cohereTranscribe2Coreml, revision: cohere2Revision, files: cohere2Full,
+        folder: "cohere-transcribe-2.0/f16", subdirectory: "f16", looseFile: nil)
 
     static func pin(for version: SupportedModelVersion) -> Pin? {
         switch version {
@@ -443,8 +461,18 @@ enum PinnedModelFiles {
     }
 
     static func pinRevisions() {
-        for pin in [ultraPin, cohereNano8bitPin, cohereNanoFullPin] {
+        for pin in [ultraPin, cohereNano8bitPin, cohereNanoFullPin, cohere2FullPin] {
             ModelRegistry.revisionOverrides[pin.repo.remotePath] = pin.revision
+        }
+    }
+
+    private static func includesRemotePath(_ remotePath: String, in pin: Pin) -> Bool {
+        guard let subdirectory = pin.subdirectory else { return true }
+        let prefix = subdirectory + "/"
+        guard remotePath.hasPrefix(prefix) else { return false }
+        let relativePath = String(remotePath.dropFirst(prefix.count))
+        return pin.files.keys.contains { pinnedPath in
+            pinnedPath == relativePath || pinnedPath.hasPrefix(relativePath + "/")
         }
     }
 
@@ -458,7 +486,7 @@ enum PinnedModelFiles {
                 subdirectory: subdirectory,
                 to: pin.directory.deletingLastPathComponent(),
                 progressHandler: progressHandler,
-                shouldSkip: { $0.hasSuffix(".mlpackage") }
+                shouldSkip: { !includesRemotePath($0, in: pin) }
             )
             return
         }
@@ -541,11 +569,13 @@ enum PinnedModelFiles {
 enum CohereLocalModel: String, CaseIterable {
     case nano8bit = "cohere_2_nano_8bit"
     case nanoFull = "cohere_2_nano_full"
+    case full = "cohere_2_full"
 
     var modelIdentifier: String {
         switch self {
         case .nano8bit: return "cohere-transcribe-2-nano-8bit"
         case .nanoFull: return "cohere-transcribe-2-nano-full"
+        case .full: return "cohere-transcribe-2-full"
         }
     }
 
@@ -553,15 +583,22 @@ enum CohereLocalModel: String, CaseIterable {
         switch self {
         case .nano8bit: return "Cohere Transcribe 2 Nano (8-bit)"
         case .nanoFull: return "Cohere Transcribe 2 Nano (full)"
+        case .full: return "Cohere Transcribe 2 (full)"
         }
     }
 
-    var fluidModel: CohereAsrConfig.Model { .transcribe2Nano }
+    var fluidModel: CohereAsrConfig.Model {
+        switch self {
+        case .nano8bit, .nanoFull: return .transcribe2Nano
+        case .full: return .transcribe2
+        }
+    }
 
     var pin: PinnedModelFiles.Pin {
         switch self {
         case .nano8bit: return PinnedModelFiles.cohereNano8bitPin
         case .nanoFull: return PinnedModelFiles.cohereNanoFullPin
+        case .full: return PinnedModelFiles.cohere2FullPin
         }
     }
 }

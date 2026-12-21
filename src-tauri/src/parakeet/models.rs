@@ -11,15 +11,23 @@ pub enum ParakeetModelKind {
     NemotronMultilingual1120,
     CohereTranscribe2Nano8bit,
     CohereTranscribe2NanoFull,
+    CohereTranscribe2Full,
 }
 
 impl ParakeetModelKind {
+    /// Whether this is a Cohere Transcribe Core ML export.
+    pub fn is_cohere(self) -> bool {
+        matches!(
+            self,
+            Self::CohereTranscribe2Nano8bit
+                | Self::CohereTranscribe2NanoFull
+                | Self::CohereTranscribe2Full
+        )
+    }
+
     /// Whether the sidecar can decode this model while the user speaks.
     pub fn has_streaming_decode(self) -> bool {
-        !matches!(
-            self,
-            Self::CohereTranscribe2Nano8bit | Self::CohereTranscribe2NanoFull
-        )
+        !self.is_cohere()
     }
 }
 
@@ -395,6 +403,22 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             kind: ParakeetModelKind::CohereTranscribe2NanoFull,
             apple_silicon_only: false,
         },
+        ParakeetModelDefinition {
+            id: "cohere-transcribe-2-full",
+            display_name: "Cohere Transcribe 2 (full)",
+            repo_id: "FluidInference/cohere-transcribe-2.0-coreml",
+            cache_subdir: "voicetypr/cohere-transcribe-2.0/f16",
+            description:
+                "Cohere's full 2B multilingual model, full precision (FP16), no live preview",
+            languages: COHERE_TRANSCRIBE_2_LANGUAGES,
+            recommended: false,
+            speed_score: 5,
+            accuracy_score: 10,
+            files: COHERE_TRANSCRIBE_2_FILES,
+            estimated_size: 4_255_175_806,
+            kind: ParakeetModelKind::CohereTranscribe2Full,
+            apple_silicon_only: false,
+        },
     ]
 });
 
@@ -474,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn cohere_nano_rows_match_the_sidecar_folders_and_are_not_recommended() {
+    fn cohere_rows_match_the_sidecar_folders_and_are_not_recommended() {
         for (id, folder) in [
             (
                 "cohere-transcribe-2-nano-8bit",
@@ -484,6 +508,10 @@ mod tests {
                 "cohere-transcribe-2-nano-full",
                 "voicetypr/cohere-transcribe-2.0-nano/f16",
             ),
+            (
+                "cohere-transcribe-2-full",
+                "voicetypr/cohere-transcribe-2.0/f16",
+            ),
         ] {
             let model = AVAILABLE_MODELS
                 .iter()
@@ -491,9 +519,25 @@ mod tests {
                 .expect(id);
             assert_eq!(model.cache_subdir, folder);
             assert!(!model.recommended);
+            assert!(model.kind.is_cohere());
             assert!(!model.kind.has_streaming_decode());
+            assert!(!super::model_streams(model.id));
             assert_eq!(model.languages.len(), 14);
         }
+
+        let full = AVAILABLE_MODELS
+            .iter()
+            .find(|model| model.id == "cohere-transcribe-2-full")
+            .expect("Cohere full model");
+        assert_eq!(full.repo_id, "FluidInference/cohere-transcribe-2.0-coreml");
+        assert_eq!(
+            full.description,
+            "Cohere's full 2B multilingual model, full precision (FP16), no live preview"
+        );
+        assert_eq!(full.speed_score, 5);
+        assert_eq!(full.accuracy_score, 10);
+        assert_eq!(full.estimated_size, 4_255_175_806);
+        assert!(!full.apple_silicon_only);
     }
 
     #[test]

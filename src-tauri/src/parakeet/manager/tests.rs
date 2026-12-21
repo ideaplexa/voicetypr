@@ -203,6 +203,7 @@ fn pinned_coreml_cache_waits_for_the_last_bundle_file() {
     for (id, encoder) in [
         ("cohere-transcribe-2-nano-8bit", "cohere_encoder.mlmodelc"),
         ("cohere-transcribe-2-nano-full", "cohere_encoder.mlmodelc"),
+        ("cohere-transcribe-2-full", "cohere_encoder.mlmodelc"),
         ("parakeet-ultra", "Encoder.mlmodelc"),
     ] {
         let definition = AVAILABLE_MODELS.iter().find(|m| m.id == id).unwrap();
@@ -297,4 +298,10 @@ fn native_models_use_distinct_sidecar_versions() {
         ParakeetManager::model_version_for(multilingual),
         "nemotron_multilingual_1120"
     );
+
+    let cohere = AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == "cohere-transcribe-2-full")
+        .expect("Cohere full model");
+    assert_eq!(ParakeetManager::model_version_for(cohere), "cohere_2_full");
 }

@@ -407,6 +407,9 @@ pub fn engine_short_name(model: &str, engine: &str) -> String {
     if model.starts_with("cohere-transcribe-2-nano") {
         return "Cohere Nano".into();
     }
+    if model == "cohere-transcribe-2-full" {
+        return "Cohere Full".into();
+    }
     if engine == "parakeet" || model.starts_with("parakeet") {
         return "Parakeet".into();
     }
@@ -549,6 +552,10 @@ mod tests {
         assert_eq!(
             engine_short_name("parakeet-tdt-0.6b-v3", "parakeet"),
             "Parakeet"
+        );
+        assert_eq!(
+            engine_short_name("cohere-transcribe-2-full", "parakeet"),
+            "Cohere Full"
         );
     }
 }

@@ -1712,15 +1712,13 @@ fn parakeet_models_route_to_their_streaming_engines() {
         parakeet_stream_engine_for_model("nemotron-multilingual-1120ms"),
         Some(ParakeetStreamEngine::NemotronMultilingual)
     );
-    assert_eq!(
-        parakeet_stream_engine_for_model("cohere-transcribe-2-nano-8bit"),
-        None,
-        "Cohere has no streaming decode, so it dictates without live preview"
-    );
-    assert_eq!(
-        parakeet_stream_engine_for_model("cohere-transcribe-2-nano-full"),
-        None
-    );
+    for model in [
+        "cohere-transcribe-2-nano-8bit",
+        "cohere-transcribe-2-nano-full",
+        "cohere-transcribe-2-full",
+    ] {
+        assert_eq!(parakeet_stream_engine_for_model(model), None);
+    }
 }
 
 /// RecordingConfig with an empty model — exercises the `!model.is_empty()`

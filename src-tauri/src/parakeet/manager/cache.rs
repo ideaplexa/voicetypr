@@ -13,8 +13,7 @@ pub(super) fn model_files_complete(model_dir: &Path, definition: &ParakeetModelD
     let complete = |name: &str| {
         let path = model_dir.join(name);
         let needs_metadata = match definition.kind {
-            ParakeetModelKind::CohereTranscribe2Nano8bit
-            | ParakeetModelKind::CohereTranscribe2NanoFull => true,
+            kind if kind.is_cohere() => true,
             ParakeetModelKind::TdtUltra => name == "Preprocessor.mlmodelc",
             _ => return path.exists(),
         };
