@@ -4,6 +4,20 @@ import { describe, expect, it } from 'vitest';
 
 const sourceRoot = process.env.O1_REVIEW_SOURCE_ROOT ?? 'src-tauri/src';
 const rust = (file: string) => readFileSync(`${sourceRoot}/${file}.rs`, 'utf8');
+const collectRustFiles = (dir: string): string[] =>
+  readdirSync(`${sourceRoot}/${dir}`, { withFileTypes: true }).flatMap(entry => {
+    if (entry.isDirectory()) return collectRustFiles(join(dir, entry.name));
+    return entry.name.endsWith('.rs')
+      ? [join(dir, entry.name).replace(/\.rs$/, '').replace(/\\/g, '/')]
+      : [];
+  });
+const observabilitySource = () => [
+  'observability',
+  'observability/trace',
+  ...collectRustFiles('observability')
+    .filter(file => file !== 'observability/trace')
+    .sort(),
+].map(rust).join('\n');
 // Source integration gates supplement Rust runtime tests, which run outside this sandbox.
 const section = (source: string, start: string, end: string) =>
   source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
@@ -78,7 +92,7 @@ describe('O1 review integration contracts', () => {
     }
   });
   it('pins outstanding aliases and resolves from the saved kept trace', () => {
-    const source = rust('observability');
+    const source = observabilitySource();
     const keptRetry = rust('recording/kept_retry');
     const resolveClip = keptRetry.slice(keptRetry.indexOf('fn resolve_clip('));
     expect(source).toContain('outstanding: HashMap');
@@ -134,7 +148,7 @@ describe('O1 review integration contracts', () => {
     expect(resolveClip).toContain('claim_terminal(&clip.terminal)');
   });
   it('stamps peek counts and checks their epoch at capture', () => {
-    const source = rust('observability');
+    const source = observabilitySource();
     const peeks = section(source, 'struct PeekCounter', '#[cfg(test)]');
     expect(peeks).toContain('current != Some(accepted)');
     expect(peeks).toContain('self.epoch != current');
