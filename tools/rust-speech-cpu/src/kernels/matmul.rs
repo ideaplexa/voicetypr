@@ -23,6 +23,7 @@ pub enum Backend {
     Auto,
     Avx2,
     AvxVnni,
+    Avx512VnniVl,
     NeonDotprod,
     Neon,
     NeonI8mm,
@@ -150,6 +151,13 @@ impl Backend {
             Self::AvxVnni => {
                 std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("avxvnni")
             }
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx512VnniVl => {
+                std::is_x86_feature_detected!("avx2")
+                    && std::is_x86_feature_detected!("avx512f")
+                    && std::is_x86_feature_detected!("avx512vl")
+                    && std::is_x86_feature_detected!("avx512vnni")
+            }
             #[cfg(target_arch = "aarch64")]
             Self::NeonDotprod => {
                 std::arch::is_aarch64_feature_detected!("neon")
@@ -167,10 +175,16 @@ impl Backend {
 
     pub(crate) fn resolve(self) -> Result<Self, Error> {
         if self == Self::Auto {
-            return Ok([Self::AvxVnni, Self::Avx2, Self::NeonDotprod, Self::Neon]
-                .into_iter()
-                .find(|b| b.is_supported())
-                .unwrap_or(Self::Scalar));
+            return Ok([
+                Self::Avx512VnniVl,
+                Self::AvxVnni,
+                Self::Avx2,
+                Self::NeonDotprod,
+                Self::Neon,
+            ]
+            .into_iter()
+            .find(|b| b.is_supported())
+            .unwrap_or(Self::Scalar));
         }
         if self.is_supported() {
             Ok(self)
@@ -217,19 +231,43 @@ fn validate_q8(x: &Q8Rows) -> Result<(), Error> {
 }
 
 pub fn quantize_rows(input: &[f32], rows: usize, cols: usize) -> Result<Q8Rows, Error> {
+    let mut out = Q8Rows {
+        rows,
+        cols,
+        values: Vec::new(),
+        scales: Vec::new(),
+    };
+    quantize_rows_into(input, rows, cols, &mut out)?;
+    Ok(out)
+}
+
+pub(crate) fn quantize_rows_into(
+    input: &[f32],
+    rows: usize,
+    cols: usize,
+    out: &mut Q8Rows,
+) -> Result<(), Error> {
     if input.len() != area(rows, cols)? {
         return Err(Error::Shape);
     }
     q8_cols(cols)?;
     finite(input)?;
-    let mut values = Vec::new();
-    let mut scales = Vec::new();
-    values
-        .try_reserve_exact(input.len())
-        .map_err(|_| Error::Allocation)?;
-    scales
-        .try_reserve_exact(rows)
-        .map_err(|_| Error::Allocation)?;
+    if out.values.len() != input.len() {
+        out.values.clear();
+        out.values
+            .try_reserve_exact(input.len())
+            .map_err(|_| Error::Allocation)?;
+        out.values.resize(input.len(), 0);
+    }
+    if out.scales.len() != rows {
+        out.scales.clear();
+        out.scales
+            .try_reserve_exact(rows)
+            .map_err(|_| Error::Allocation)?;
+        out.scales.resize(rows, 0.0);
+    }
+    out.rows = rows;
+    out.cols = cols;
     for r in 0..rows {
         let row = &input[r * cols..(r + 1) * cols];
         let max = row.iter().fold(0.0_f32, |a, b| a.max(b.abs()));
@@ -243,26 +281,20 @@ pub fn quantize_rows(input: &[f32], rows: usize, cols: usize) -> Result<Q8Rows, 
                 nearest
             }
         };
-        scales.push(scale);
-        let start = values.len();
-        values.resize(start + cols, 0);
+        out.scales[r] = scale;
+        let start = r * cols;
         #[cfg(target_arch = "x86_64")]
         if Backend::Avx2.is_supported() {
-            unsafe { x86::quantize(row, scale, &mut values[start..]) };
+            unsafe { x86::quantize(row, scale, &mut out.values[start..start + cols]) };
             continue;
         }
-        for (&x, value) in row.iter().zip(&mut values[start..]) {
+        for (&x, value) in row.iter().zip(&mut out.values[start..start + cols]) {
             *value = (f64::from(x) / f64::from(scale))
                 .round_ties_even()
                 .clamp(-127.0, 127.0) as i8;
         }
     }
-    Ok(Q8Rows {
-        rows,
-        cols,
-        values,
-        scales,
-    })
+    Ok(())
 }
 
 fn validate_output(
@@ -289,6 +321,8 @@ fn q8_kernel(backend: Backend) -> Q8Tile {
         Backend::Avx2 => x86::q8_avx2,
         #[cfg(target_arch = "x86_64")]
         Backend::AvxVnni => x86::q8_vnni,
+        #[cfg(target_arch = "x86_64")]
+        Backend::Avx512VnniVl => x86::q8_avx512_vnni_vl,
         #[cfg(target_arch = "aarch64")]
         Backend::NeonDotprod | Backend::NeonI8mm => arm::q8,
         _ => scalar::q8,
@@ -298,7 +332,7 @@ fn q8_kernel(backend: Backend) -> Q8Tile {
 fn f32_kernel(backend: Backend) -> F32Tile {
     match backend {
         #[cfg(target_arch = "x86_64")]
-        Backend::Avx2 | Backend::AvxVnni => x86::f32_avx2,
+        Backend::Avx2 | Backend::AvxVnni | Backend::Avx512VnniVl => x86::f32_avx2,
         #[cfg(target_arch = "aarch64")]
         Backend::NeonDotprod | Backend::Neon | Backend::NeonI8mm => arm::f32_neon,
         _ => scalar::f32,

@@ -142,6 +142,29 @@ fn quantization_matches_f64_reference_including_subnormals_and_ties() {
 }
 
 #[test]
+fn quantize_rows_into_reuses_storage_and_matches_fresh_bits() {
+    let mut input = data(3 * 1025, 991);
+    let fresh = quantize_rows(&input, 3, 1025).unwrap();
+    let mut reused = Q8Rows {
+        rows: 0,
+        cols: 0,
+        values: Vec::new(),
+        scales: Vec::new(),
+    };
+    quantize_rows_into(&input, 3, 1025, &mut reused).unwrap();
+    assert_eq!(reused, fresh);
+    let values = reused.values.as_ptr();
+    let scales = reused.scales.as_ptr();
+    input[0] += 0.125;
+    input[1025] -= 0.25;
+    let fresh = quantize_rows(&input, 3, 1025).unwrap();
+    quantize_rows_into(&input, 3, 1025, &mut reused).unwrap();
+    assert_eq!(reused, fresh);
+    assert_eq!(reused.values.as_ptr(), values);
+    assert_eq!(reused.scales.as_ptr(), scales);
+}
+
+#[test]
 fn immutable_validated_weights_preserve_public_results_and_reject_nonfinite() {
     assert!(matches!(
         F32Weights::new(vec![f32::NAN]),
@@ -165,11 +188,12 @@ fn immutable_validated_weights_preserve_public_results_and_reject_nonfinite() {
     }
 }
 
-const BACKENDS: [Backend; 7] = [
+const BACKENDS: [Backend; 8] = [
     Backend::Scalar,
     Backend::Auto,
     Backend::Avx2,
     Backend::AvxVnni,
+    Backend::Avx512VnniVl,
     Backend::NeonDotprod,
     Backend::Neon,
     Backend::NeonI8mm,
@@ -222,6 +246,64 @@ fn dispatch_and_unsupported_are_explicit() {
         }
     }
     eprintln!("Auto resolved to {:?}", Backend::Auto.resolve().unwrap());
+}
+
+#[test]
+fn auto_resolution_prefers_avx512_vnni_vl_before_older_x86_tiers() {
+    let resolved = Backend::Auto.resolve().unwrap();
+    #[cfg(target_arch = "x86_64")]
+    {
+        let expected = [Backend::Avx512VnniVl, Backend::AvxVnni, Backend::Avx2]
+            .into_iter()
+            .find(|backend| backend.is_supported())
+            .unwrap_or(Backend::Scalar);
+        assert_eq!(resolved, expected);
+        if Backend::Avx512VnniVl.is_supported() {
+            assert_eq!(resolved, Backend::Avx512VnniVl);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        assert!(!Backend::Avx512VnniVl.is_supported());
+        assert_ne!(resolved, Backend::Avx512VnniVl);
+    }
+}
+
+#[test]
+fn avx512_vnni_vl_q8_matches_scalar_and_avx2_bit_for_bit() {
+    if !Backend::Avx512VnniVl.is_supported() {
+        assert_eq!(
+            Backend::Avx512VnniVl.resolve(),
+            Err(Error::UnsupportedBackend)
+        );
+        return;
+    }
+    for rows in [1, 2, 3] {
+        for features in [1, 3, 4, 5] {
+            for cols in [0, 1, 15, 16, 17, 31, 32, 33, 640, 1024, 1025] {
+                let a = bytes(rows, cols, 91 + cols as u32);
+                let w = bytes(features, cols, 17 + cols as u32);
+                let bias = data(features, 7);
+                let mut reference = vec![0.0; rows * features];
+                linear_q8(&a, &w, Some(&bias), &mut reference, Backend::Scalar).unwrap();
+                for baseline in [Backend::Scalar, Backend::Avx2] {
+                    if !baseline.is_supported() {
+                        continue;
+                    }
+                    if baseline != Backend::Scalar {
+                        linear_q8(&a, &w, Some(&bias), &mut reference, baseline).unwrap();
+                    }
+                    let mut actual = vec![f32::NAN; rows * features];
+                    linear_q8(&a, &w, Some(&bias), &mut actual, Backend::Avx512VnniVl).unwrap();
+                    assert_eq!(
+                        actual.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        reference.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        "{baseline:?}: {rows}x{features}x{cols}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

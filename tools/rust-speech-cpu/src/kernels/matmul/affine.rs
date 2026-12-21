@@ -786,7 +786,10 @@ fn extrema(input: &[f32]) -> (f32, f32) {
 pub(crate) fn uses_avx2(backend: Backend) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        matches!(backend, Backend::Avx2 | Backend::AvxVnni) && std::is_x86_feature_detected!("avx2")
+        matches!(
+            backend,
+            Backend::Avx2 | Backend::AvxVnni | Backend::Avx512VnniVl
+        ) && std::is_x86_feature_detected!("avx2")
     }
     #[cfg(not(target_arch = "x86_64"))]
     {

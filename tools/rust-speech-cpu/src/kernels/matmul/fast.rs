@@ -24,8 +24,10 @@ impl PackedWeights {
 pub(crate) fn available(backend: Backend) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        matches!(backend, Backend::Auto | Backend::Avx2 | Backend::AvxVnni)
-            && std::is_x86_feature_detected!("avx2")
+        matches!(
+            backend,
+            Backend::Auto | Backend::Avx2 | Backend::AvxVnni | Backend::Avx512VnniVl
+        ) && std::is_x86_feature_detected!("avx2")
             && std::is_x86_feature_detected!("fma")
     }
     #[cfg(target_arch = "aarch64")]

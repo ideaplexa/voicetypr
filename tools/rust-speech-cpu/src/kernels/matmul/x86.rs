@@ -77,6 +77,97 @@ pub(super) unsafe fn q8_vnni(
     out
 }
 
+#[inline(never)]
+fn q8_tails(
+    a: [&[i8]; 2],
+    w: [&[i8]; 4],
+    rows: usize,
+    cols: usize,
+    start: usize,
+    out: &mut [[i32; 4]; 2],
+) {
+    for m in 0..rows {
+        for n in 0..cols {
+            for k in start..a[m].len() {
+                out[m][n] += i32::from(a[m][k]) * i32::from(w[n][k]);
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,avx512f,avx512vl,avx512vnni")]
+unsafe fn q8_avx512_vnni_vl_tile<const ROWS: usize, const COLS: usize>(
+    a: [&[i8]; 2],
+    w: [&[i8]; 4],
+) -> [[i32; 4]; 2] {
+    let mut out = [[0; 4]; 2];
+    let end = a[0].len() / 32 * 32;
+    if end == 0 {
+        q8_tails(a, w, ROWS, COLS, 0, &mut out);
+        return out;
+    }
+    let zero = _mm256_setzero_si256();
+    let offset = _mm256_set1_epi8(-128);
+    let mut acc = [[zero; COLS]; ROWS];
+    let mut correction = [zero; COLS];
+    let mut av = [zero; ROWS];
+    for m in 0..ROWS {
+        av[m] = _mm256_xor_si256(_mm256_loadu_si256(a[m].as_ptr().cast()), offset);
+    }
+    for n in 0..COLS {
+        let weight = _mm256_loadu_si256(w[n].as_ptr().cast());
+        correction[n] = _mm256_dpbusd_epi32(zero, offset, weight);
+        for m in 0..ROWS {
+            acc[m][n] = _mm256_dpbusd_epi32(zero, av[m], weight);
+        }
+    }
+    for k in (32..end).step_by(32) {
+        for m in 0..ROWS {
+            av[m] = _mm256_xor_si256(_mm256_loadu_si256(a[m].as_ptr().add(k).cast()), offset);
+        }
+        for n in 0..COLS {
+            let weight = _mm256_loadu_si256(w[n].as_ptr().add(k).cast());
+            correction[n] = _mm256_dpbusd_epi32(correction[n], offset, weight);
+            for m in 0..ROWS {
+                acc[m][n] = _mm256_dpbusd_epi32(acc[m][n], av[m], weight);
+            }
+        }
+    }
+    for m in 0..ROWS {
+        for n in 0..COLS {
+            let sum = _mm256_sub_epi32(acc[m][n], correction[n]);
+            let sum = _mm256_add_epi32(sum, _mm256_permute2x128_si256(sum, sum, 1));
+            let sum = _mm256_add_epi32(sum, _mm256_srli_si256(sum, 8));
+            let sum = _mm256_add_epi32(sum, _mm256_srli_si256(sum, 4));
+            out[m][n] = _mm256_extract_epi32::<0>(sum);
+        }
+    }
+    if end < a[0].len() {
+        q8_tails(a, w, ROWS, COLS, end, &mut out);
+    }
+    out
+}
+
+#[target_feature(enable = "avx2,avx512f,avx512vl,avx512vnni")]
+pub(super) unsafe fn q8_avx512_vnni_vl(
+    a: [&[i8]; 2],
+    w: [&[i8]; 4],
+    rows: usize,
+    cols: usize,
+) -> [[i32; 4]; 2] {
+    match (rows, cols) {
+        (1, 1) => q8_avx512_vnni_vl_tile::<1, 1>(a, w),
+        (1, 2) => q8_avx512_vnni_vl_tile::<1, 2>(a, w),
+        (1, 3) => q8_avx512_vnni_vl_tile::<1, 3>(a, w),
+        (1, 4) => q8_avx512_vnni_vl_tile::<1, 4>(a, w),
+        (2, 1) => q8_avx512_vnni_vl_tile::<2, 1>(a, w),
+        (2, 2) => q8_avx512_vnni_vl_tile::<2, 2>(a, w),
+        (2, 3) => q8_avx512_vnni_vl_tile::<2, 3>(a, w),
+        (2, 4) => q8_avx512_vnni_vl_tile::<2, 4>(a, w),
+        _ => unreachable!("q8 tiles are at most two rows by four columns"),
+    }
+}
+
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn f32_avx2(
     a: [&[f32]; 2],

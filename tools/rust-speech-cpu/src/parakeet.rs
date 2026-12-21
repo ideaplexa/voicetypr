@@ -1,9 +1,11 @@
 use crate::frontend::{Config as FrontendConfig, Frontend, ReferenceMode};
 use crate::kernels::{matmul, ops};
-use crate::weights::{TensorData, Weights};
+use crate::weights::{Tensor, TensorData, Weights};
 
 #[path = "parakeet/biased.rs"]
 mod biased;
+#[path = "parakeet/decoder_scratch.rs"]
+mod decoder_scratch;
 #[path = "parakeet/fast_attention.rs"]
 mod fast_attention;
 #[path = "parakeet/gate_memo.rs"]
@@ -65,6 +67,7 @@ impl From<matmul::Error> for Error {
 
 #[path = "parakeet/worker_pool.rs"]
 mod worker_pool;
+pub(crate) use decoder_scratch::{DecoderScratch, JointScratch, PredictionScratch};
 use worker_pool::Pool;
 pub use worker_pool::WorkerPoolInfo;
 pub(crate) use worker_pool::MAX_WORKERS;
@@ -287,6 +290,23 @@ impl Model {
         self.weights.f32(name).map_err(|_| Error::Weights)
     }
 
+    fn linear_widths(
+        tensor: &Tensor,
+        input_len: usize,
+        rows: usize,
+    ) -> Result<(usize, usize, usize), Error> {
+        let output_width = tensor.shape[0];
+        let input_width = tensor.shape[1..]
+            .iter()
+            .try_fold(1usize, |a, &b| a.checked_mul(b))
+            .ok_or(Error::Shape)?;
+        let output_len = rows.checked_mul(output_width).ok_or(Error::Shape)?;
+        if input_len != rows.checked_mul(input_width).ok_or(Error::Shape)? {
+            return Err(Error::Shape);
+        }
+        Ok((output_width, input_width, output_len))
+    }
+
     fn linear(
         &self,
         name: &str,
@@ -298,15 +318,8 @@ impl Model {
             .weights
             .tensor(&format!("{name}.weight"))
             .map_err(|_| Error::Weights)?;
-        let output_width = tensor.shape[0];
-        let input_width = tensor.shape[1..]
-            .iter()
-            .try_fold(1usize, |a, &b| a.checked_mul(b))
-            .ok_or(Error::Shape)?;
-        let output_len = rows.checked_mul(output_width).ok_or(Error::Shape)?;
-        if input.len() != rows.checked_mul(input_width).ok_or(Error::Shape)? {
-            return Err(Error::Shape);
-        }
+        let (output_width, input_width, output_len) =
+            Self::linear_widths(tensor, input.len(), rows)?;
         let bias = if bias {
             Some(self.f32(&format!("{name}.bias"))?)
         } else {
@@ -349,6 +362,26 @@ impl Model {
             }
         }
         let mut output = vec![0.0; output_len];
+        self.linear_tensor_into(name, tensor, input, rows, bias, &mut output, None)?;
+        Ok(output)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn linear_tensor_into(
+        &self,
+        name: &str,
+        tensor: &Tensor,
+        input: &[f32],
+        rows: usize,
+        bias: Option<&[f32]>,
+        output: &mut [f32],
+        quantized: Option<&mut matmul::Q8Rows>,
+    ) -> Result<(), Error> {
+        let (output_width, input_width, output_len) =
+            Self::linear_widths(tensor, input.len(), rows)?;
+        if output.len() != output_len {
+            return Err(Error::Shape);
+        }
         match &tensor.data {
             TensorData::F32(weights)
                 if name != "encoder.pre_encode.out" && !self.pinned_non_affine() =>
@@ -360,7 +393,7 @@ impl Model {
                     output_width,
                     input_width,
                     bias,
-                    &mut output,
+                    output,
                     self.backend(),
                     self.f32_tier(),
                 )?
@@ -372,16 +405,23 @@ impl Model {
                 output_width,
                 input_width,
                 bias,
-                &mut output,
+                output,
                 self.backend(),
             )?,
-            TensorData::RowQ8(weights) => matmul::linear_q8_weights(
-                &matmul::quantize_rows(input, rows, input_width)?,
-                weights,
-                bias,
-                &mut output,
-                self.backend(),
-            )?,
+            TensorData::RowQ8(weights) => {
+                if let Some(activations) = quantized {
+                    matmul::quantize_rows_into(input, rows, input_width, activations)?;
+                    matmul::linear_q8_weights(activations, weights, bias, output, self.backend())?
+                } else {
+                    matmul::linear_q8_weights(
+                        &matmul::quantize_rows(input, rows, input_width)?,
+                        weights,
+                        bias,
+                        output,
+                        self.backend(),
+                    )?
+                }
+            }
             TensorData::PackedAffine(weight) => {
                 #[cfg(feature = "arm-bench")]
                 if let Some(backend) = self.w8_backend {
@@ -398,13 +438,8 @@ impl Model {
                             backend,
                             255,
                         )?;
-                        matmul::affine::linear_affine_sme_chunks(
-                            &chunks,
-                            weight,
-                            bias,
-                            &mut output,
-                        )?;
-                        return Ok(output);
+                        matmul::affine::linear_affine_sme_chunks(&chunks, weight, bias, output)?;
+                        return Ok(());
                     }
                     let chunks = quantize_shared_chunks(
                         input,
@@ -428,7 +463,7 @@ impl Model {
                                 backend,
                             )
                         })?;
-                    return Ok(output);
+                    return Ok(());
                 }
                 let activations = matmul::affine::AffineActivations::quantize_range(
                     input,
@@ -444,13 +479,13 @@ impl Model {
                     weight,
                     0..rows,
                     bias,
-                    &mut output,
+                    output,
                     self.backend(),
                 )?;
             }
             _ => return Err(Error::Weights),
         }
-        Ok(output)
+        Ok(())
     }
 
     fn norm(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
@@ -880,211 +915,6 @@ impl Model {
         self.linear(&format!("{name}.linear_out"), &context, frames, false)
     }
 
-    pub fn predict(
-        &self,
-        token: usize,
-        state: &PredictorState,
-    ) -> Result<(Vec<f32>, PredictorState), Error> {
-        if token > BLANK
-            || state
-                .hidden
-                .iter()
-                .chain(&state.cell)
-                .any(|x| x.len() != HIDDEN)
-        {
-            return Err(Error::Shape);
-        }
-        if state
-            .hidden
-            .iter()
-            .chain(&state.cell)
-            .flatten()
-            .any(|x| !x.is_finite())
-        {
-            return Err(Error::Numerical);
-        }
-        let embedding = self.f32("decoder.prediction.embed.weight")?;
-        let mut x = embedding[token * HIDDEN..(token + 1) * HIDDEN].to_vec();
-        let mut next = state.clone();
-        if self.in_layer_team() {
-            let prefix = "decoder.prediction.dec_rnn.lstm";
-            let mut gates = vec![0.0; 4 * HIDDEN];
-            let mut recurrent = [vec![0.0; 4 * HIDDEN], vec![0.0; 4 * HIDDEN]];
-            let [r0, r1] = &mut recurrent;
-            let (input, (first, second)) =
-                crate::handoff_trace::region(crate::handoff_trace::Site::DecoderJoin, || {
-                    rayon::join(
-                        || {
-                            crate::handoff_trace::task(|| {
-                                self.layer0_input_gates(token, &x, &mut gates)
-                            })
-                        },
-                        || {
-                            rayon::join(
-                                || {
-                                    crate::handoff_trace::task(|| {
-                                        self.lstm_linear(
-                                            &format!("{prefix}.weight_hh_l0"),
-                                            &format!("{prefix}.bias_hh_l0"),
-                                            &state.hidden[0],
-                                            r0,
-                                        )
-                                    })
-                                },
-                                || {
-                                    crate::handoff_trace::task(|| {
-                                        self.lstm_linear(
-                                            &format!("{prefix}.weight_hh_l1"),
-                                            &format!("{prefix}.bias_hh_l1"),
-                                            &state.hidden[1],
-                                            r1,
-                                        )
-                                    })
-                                },
-                            )
-                        },
-                    )
-                });
-            input?;
-            first?;
-            second?;
-            let [cell, hidden] = [&mut next.cell[0], &mut next.hidden[0]];
-            layer_team::lstm_cells(&gates, r0, &state.cell[0], cell, hidden);
-            x.clone_from(&next.hidden[0]);
-            self.lstm_linear(
-                &format!("{prefix}.weight_ih_l1"),
-                &format!("{prefix}.bias_ih_l1"),
-                &x,
-                &mut gates,
-            )?;
-            let [cell, hidden] = [&mut next.cell[1], &mut next.hidden[1]];
-            layer_team::lstm_cells(&gates, r1, &state.cell[1], cell, hidden);
-            x.clone_from(&next.hidden[1]);
-            return Ok((x, next));
-        }
-        for layer in 0..2 {
-            let prefix = "decoder.prediction.dec_rnn.lstm";
-            let mut gates = vec![0.0; 4 * HIDDEN];
-            let mut recurrent = vec![0.0; 4 * HIDDEN];
-            self.lstm_linear(
-                &format!("{prefix}.weight_ih_l{layer}"),
-                &format!("{prefix}.bias_ih_l{layer}"),
-                &x,
-                &mut gates,
-            )?;
-            self.lstm_linear(
-                &format!("{prefix}.weight_hh_l{layer}"),
-                &format!("{prefix}.bias_hh_l{layer}"),
-                &state.hidden[layer],
-                &mut recurrent,
-            )?;
-            lstm_cell(
-                &gates,
-                &recurrent,
-                &state.cell[layer],
-                0,
-                &mut next.cell[layer],
-                &mut next.hidden[layer],
-            );
-            x.clone_from(&next.hidden[layer]);
-        }
-        Ok((x, next))
-    }
-
-    fn layer0_input_gates(
-        &self,
-        token: usize,
-        embedding: &[f32],
-        gates: &mut [f32],
-    ) -> Result<(), Error> {
-        if self.gate_memo.get(token, gates) {
-            return Ok(());
-        }
-        self.lstm_linear(
-            "decoder.prediction.dec_rnn.lstm.weight_ih_l0",
-            "decoder.prediction.dec_rnn.lstm.bias_ih_l0",
-            embedding,
-            gates,
-        )?;
-        self.gate_memo.insert(token, gates);
-        Ok(())
-    }
-
-    fn lstm_linear(
-        &self,
-        weight: &str,
-        bias: &str,
-        input: &[f32],
-        output: &mut [f32],
-    ) -> Result<(), Error> {
-        let tensor = self.weights.tensor(weight).map_err(|_| Error::Weights)?;
-        let bias = Some(self.f32(bias)?);
-        match &tensor.data {
-            TensorData::F32(w) if self.in_layer_team() => layer_team::matvec_f32_reference(
-                input,
-                w,
-                4 * HIDDEN,
-                HIDDEN,
-                bias,
-                output,
-                self.backend(),
-            )?,
-            TensorData::F32(w) => matmul::linear_f32_weights(
-                input,
-                1,
-                w,
-                4 * HIDDEN,
-                HIDDEN,
-                bias,
-                output,
-                self.backend(),
-            )?,
-            TensorData::RowQ8(w) => matmul::linear_q8_weights(
-                &matmul::quantize_rows(input, 1, HIDDEN)?,
-                w,
-                bias,
-                output,
-                self.backend(),
-            )?,
-            _ => return Err(Error::Weights),
-        }
-        Ok(())
-    }
-
-    fn joint_projected(&self, encoder: &[f32], predictor: &[f32]) -> Result<Vec<f32>, Error> {
-        let input: Vec<f32> = encoder
-            .iter()
-            .zip(predictor)
-            .map(|(a, b)| (a + b).max(0.0))
-            .collect();
-        self.joint_row("joint.joint_net.2", &input)
-    }
-
-    fn joint_row(&self, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
-        if self.in_layer_team() {
-            let tensor = self
-                .weights
-                .tensor(&format!("{name}.weight"))
-                .map_err(|_| Error::Weights)?;
-            let bias = self.f32(&format!("{name}.bias"))?;
-            if let (TensorData::RowQ8(weights), &[n, k]) = (&tensor.data, tensor.shape.as_slice()) {
-                if k != input.len() {
-                    return Err(Error::Shape);
-                }
-                let mut output = vec![0.0; n];
-                layer_team::matvec_q8(
-                    &matmul::quantize_rows(input, 1, input.len())?,
-                    weights,
-                    bias,
-                    &mut output,
-                    self.backend(),
-                )?;
-                return Ok(output);
-            }
-        }
-        self.linear(name, input, 1, true)
-    }
-
     pub fn decode(
         &self,
         encoded: &Encoded,
@@ -1099,26 +929,35 @@ impl Model {
             return Err(Error::Cancelled);
         }
         let encoder = self.linear("joint.enc", &encoded.data, encoded.frames, true)?;
-        let (prediction, mut state) = self.predict(BLANK, &PredictorState::default())?;
-        let mut prediction = self.joint_row("joint.pred", &prediction)?;
+        let mut scratch = DecoderScratch::new();
+        let mut state = PredictorState::default();
+        let mut prediction = vec![0.0; HIDDEN];
+        self.predict_step_into(BLANK, &mut state, &mut prediction, &mut scratch.prediction)?;
         let mut walk = GreedyWalk::default();
         let mut result = DecodeResult::default();
         while walk.frame < encoded.valid_frames {
             if cancelled() {
                 return Err(Error::Cancelled);
             }
-            let logits = self.joint_projected(
+            self.joint_projected_into(
                 &encoder[walk.frame * HIDDEN..(walk.frame + 1) * HIDDEN],
                 &prediction,
+                &mut scratch.joint,
             )?;
-            let step = walk.step(&logits[..=BLANK], &logits[BLANK + 1..])?;
+            let step = walk.step(
+                &scratch.joint.logits[..=BLANK],
+                &scratch.joint.logits[BLANK + 1..],
+            )?;
             let token = step.token;
             result.steps.push(step);
             if token != BLANK {
                 result.tokens.push(token as u32);
-                let (next_prediction, next_state) = self.predict(token, &state)?;
-                state = next_state;
-                prediction = self.joint_row("joint.pred", &next_prediction)?;
+                self.predict_step_into(
+                    token,
+                    &mut state,
+                    &mut prediction,
+                    &mut scratch.prediction,
+                )?;
             }
         }
         Ok(result)
@@ -1314,7 +1153,7 @@ mod tests {
             max_samples: 0,
             pool: Pool::new(4).unwrap(),
             #[cfg(feature = "arm-bench")]
-            w8_backend: None,
+            w8_backend: Some(matmul::Backend::Auto),
             #[cfg(feature = "arm-bench")]
             int8_sme: false,
             f32_tier: matmul::F32Tier::Neon,
@@ -1323,8 +1162,7 @@ mod tests {
         }
     }
 
-    fn decode_bits(model: &Model, encoded: &Encoded) -> (Vec<u32>, Vec<[u64; 9]>) {
-        let result = model.run(|| model.decode(encoded, &|| false)).unwrap();
+    fn result_bits(result: DecodeResult) -> (Vec<u32>, Vec<[u64; 9]>) {
         let steps = result
             .steps
             .iter()
@@ -1345,12 +1183,108 @@ mod tests {
         (result.tokens, steps)
     }
 
+    fn decode_bits(model: &Model, encoded: &Encoded) -> (Vec<u32>, Vec<[u64; 9]>) {
+        result_bits(model.run(|| model.decode(encoded, &|| false)).unwrap())
+    }
+
+    fn allocating_joint_row(model: &Model, name: &str, input: &[f32]) -> Result<Vec<f32>, Error> {
+        if model.in_layer_team() {
+            let tensor = model
+                .weights
+                .tensor(&format!("{name}.weight"))
+                .map_err(|_| Error::Weights)?;
+            let bias = model.f32(&format!("{name}.bias"))?;
+            if let (TensorData::RowQ8(weights), &[n, k]) = (&tensor.data, tensor.shape.as_slice()) {
+                if k != input.len() {
+                    return Err(Error::Shape);
+                }
+                let mut output = vec![0.0; n];
+                layer_team::matvec_q8(
+                    &matmul::quantize_rows(input, 1, input.len())?,
+                    weights,
+                    bias,
+                    &mut output,
+                    model.backend(),
+                )?;
+                return Ok(output);
+            }
+        }
+        model.linear(name, input, 1, true)
+    }
+
+    fn allocating_decode(model: &Model, encoded: &Encoded) -> Result<DecodeResult, Error> {
+        let encoder = model.linear("joint.enc", &encoded.data, encoded.frames, true)?;
+        let (prediction, mut state) = model.predict(BLANK, &PredictorState::default())?;
+        let mut prediction = allocating_joint_row(model, "joint.pred", &prediction)?;
+        let mut walk = GreedyWalk::default();
+        let mut result = DecodeResult::default();
+        while walk.frame < encoded.valid_frames {
+            let input: Vec<f32> = encoder[walk.frame * HIDDEN..(walk.frame + 1) * HIDDEN]
+                .iter()
+                .zip(&prediction)
+                .map(|(a, b)| (a + b).max(0.0))
+                .collect();
+            let logits = allocating_joint_row(model, "joint.joint_net.2", &input)?;
+            let step = walk.step(&logits[..=BLANK], &logits[BLANK + 1..])?;
+            let token = step.token;
+            result.steps.push(step);
+            if token != BLANK {
+                result.tokens.push(token as u32);
+                let (next_prediction, next_state) = model.predict(token, &state)?;
+                state = next_state;
+                prediction = allocating_joint_row(model, "joint.pred", &next_prediction)?;
+            }
+        }
+        Ok(result)
+    }
+
+    fn allocating_decode_bits(model: &Model, encoded: &Encoded) -> (Vec<u32>, Vec<[u64; 9]>) {
+        result_bits(model.run(|| allocating_decode(model, encoded)).unwrap())
+    }
+
     fn encoded(frames: usize) -> Encoded {
         Encoded {
             data: data(frames * WIDTH, 7).iter().map(|x| x * 8.0).collect(),
             frames,
             valid_frames: frames,
         }
+    }
+
+    #[test]
+    fn decoder_scratch_matches_allocating_reference_bits() {
+        if !matmul::fast::available(decoder_model(1).backend()) {
+            return;
+        }
+        let input = encoded(4);
+        for workers in [1, 4] {
+            let mut model = decoder_model(0);
+            model.pool = Pool::new(workers).unwrap();
+            let expected = allocating_decode_bits(&model, &input);
+            assert!(expected.0.len() >= 2, "{} tokens", expected.0.len());
+            assert_eq!(decode_bits(&model, &input), expected, "{workers} workers");
+        }
+    }
+
+    #[test]
+    fn biased_empty_vocabulary_matches_greedy_bits() {
+        if !matmul::fast::available(decoder_model(1).backend()) {
+            return;
+        }
+        let input = encoded(16);
+        let model = decoder_model(2);
+        let vocabulary = crate::bias::Vocabulary::default();
+        let biased = model
+            .run(|| {
+                model.decode_biased(
+                    &input,
+                    &vocabulary,
+                    crate::bias::BiasOptions::default(),
+                    &|| false,
+                )
+            })
+            .unwrap()
+            .0;
+        assert_eq!(result_bits(biased), decode_bits(&model, &input));
     }
 
     #[test]

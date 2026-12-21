@@ -9,8 +9,8 @@
 //! the branch covered, so the comparison never favours the branch.
 
 use super::{
-    winning_margin, DecodeResult, Encoded, Error, GreedyWalk, Model, PredictorState, StepMargin,
-    BLANK, HIDDEN, WIDTH,
+    winning_margin, DecodeResult, DecoderScratch, Encoded, Error, GreedyWalk, JointScratch, Model,
+    PredictionScratch, PredictorState, StepMargin, BLANK, HIDDEN, WIDTH,
 };
 use crate::bias::{BiasOptions, BiasStats, Vocabulary, ROOT};
 
@@ -69,20 +69,29 @@ impl Scores {
 }
 
 impl Model {
-    fn joint_at(&self, encoder: &[f32], path: &Path) -> Result<Vec<f32>, Error> {
+    fn joint_at<'a>(
+        &self,
+        encoder: &[f32],
+        path: &Path,
+        scratch: &'a mut JointScratch,
+    ) -> Result<&'a [f32], Error> {
         let frame = path.walk.frame;
-        self.joint_projected(
+        self.joint_projected_into(
             &encoder[frame * HIDDEN..(frame + 1) * HIDDEN],
             &path.prediction,
-        )
+            scratch,
+        )?;
+        Ok(&scratch.logits)
     }
 
-    fn emit(&self, path: &mut Path, token: usize) -> Result<(), Error> {
+    fn emit(
+        &self,
+        path: &mut Path,
+        token: usize,
+        scratch: &mut PredictionScratch,
+    ) -> Result<(), Error> {
         path.result.tokens.push(token as u32);
-        let (next_prediction, next_state) = self.predict(token, &path.state)?;
-        path.state = next_state;
-        path.prediction = self.joint_row("joint.pred", &next_prediction)?;
-        Ok(())
+        self.predict_step_into(token, &mut path.state, &mut path.prediction, scratch)
     }
 
     pub fn decode_biased(
@@ -103,11 +112,14 @@ impl Model {
         let bonus = f64::from(options.token_bonus);
         let floor = options.acoustic_floor;
         let encoder = self.linear("joint.enc", &encoded.data, encoded.frames, true)?;
-        let (prediction, state) = self.predict(BLANK, &PredictorState::default())?;
+        let mut scratch = DecoderScratch::new();
+        let mut state = PredictorState::default();
+        let mut prediction = vec![0.0; HIDDEN];
+        self.predict_step_into(BLANK, &mut state, &mut prediction, &mut scratch.prediction)?;
         let mut plain = Path {
             walk: GreedyWalk::default(),
             state,
-            prediction: self.joint_row("joint.pred", &prediction)?,
+            prediction,
             result: DecodeResult::default(),
             score: 0.0,
             node: None,
@@ -134,6 +146,7 @@ impl Model {
                     vocabulary,
                     bonus,
                     floor,
+                    &mut scratch,
                 )? {
                     branches.swap_remove(index);
                 }
@@ -151,7 +164,7 @@ impl Model {
                 resolve(&mut plain, &mut branches, &history, &mut stats, true);
                 continue;
             }
-            let logits = self.joint_at(&encoder, &plain)?;
+            let logits = self.joint_at(&encoder, &plain, &mut scratch.joint)?;
             let before = plain.walk.clone();
             let step = plain.walk.step(&logits[..=BLANK], &logits[BLANK + 1..])?;
             let mut scores = None;
@@ -162,12 +175,13 @@ impl Model {
                 if let Some(branch) = self.start_branch(
                     &plain,
                     before,
-                    &logits,
+                    logits,
                     &step,
                     &mut scores,
                     vocabulary,
                     bonus,
                     floor,
+                    &mut scratch.prediction,
                 )? {
                     stats.branches_started += 1;
                     branches.push(Branch {
@@ -177,14 +191,14 @@ impl Model {
                 }
             }
             if !branches.is_empty() {
-                let scores = scores.get_or_insert_with(|| Scores::of(&logits));
-                plain.score += scores.step(&logits, step.token, step.duration);
+                let scores = scores.get_or_insert_with(|| Scores::of(logits));
+                plain.score += scores.step(logits, step.token, step.duration);
                 history.push((plain.walk.frame, plain.score));
             }
             let token = step.token;
             plain.result.steps.push(step);
             if token != BLANK {
-                self.emit(&mut plain, token)?;
+                self.emit(&mut plain, token, &mut scratch.prediction)?;
                 plain.node = plain
                     .node
                     .and_then(|n| vocabulary.child(n, token as u32))
@@ -206,6 +220,7 @@ impl Model {
         vocabulary: &Vocabulary,
         bonus: f64,
         floor: f32,
+        prediction_scratch: &mut PredictionScratch,
     ) -> Result<Option<Branch>, Error> {
         let chosen = logits[step.token];
         let mut best: Option<(u32, u32)> = None;
@@ -248,7 +263,7 @@ impl Model {
             advanced_frames,
             forced_symbol_limit,
         });
-        self.emit(&mut path, token as usize)?;
+        self.emit(&mut path, token as usize, prediction_scratch)?;
         path.score = scores.step(logits, token as usize, duration);
         Ok(Some(Branch {
             path,
@@ -262,6 +277,7 @@ impl Model {
     }
 
     /// One step of a branch. Returns false when the branch is abandoned.
+    #[allow(clippy::too_many_arguments)]
     fn step_branch(
         &self,
         encoder: &[f32],
@@ -270,14 +286,15 @@ impl Model {
         vocabulary: &Vocabulary,
         bonus: f64,
         floor: f32,
+        scratch: &mut DecoderScratch,
     ) -> Result<bool, Error> {
         if branch.path.walk.frame >= valid_frames {
             branch.complete = vocabulary.terminal(branch.node);
             return Ok(branch.complete);
         }
-        let logits = self.joint_at(encoder, &branch.path)?;
+        let logits = self.joint_at(encoder, &branch.path, &mut scratch.joint)?;
         let (best, runner_up, _) = winning_margin(&logits[..=BLANK])?;
-        let scores = Scores::of(&logits);
+        let scores = Scores::of(logits);
         let child = vocabulary
             .children(branch.node)
             .iter()
@@ -321,9 +338,9 @@ impl Model {
             advanced_frames,
             forced_symbol_limit,
         });
-        branch.path.score += scores.step(&logits, token, duration);
+        branch.path.score += scores.step(logits, token, duration);
         if token != BLANK {
-            self.emit(&mut branch.path, token)?;
+            self.emit(&mut branch.path, token, &mut scratch.prediction)?;
             branch.node = vocabulary
                 .child(branch.node, token as u32)
                 .ok_or(Error::Shape)?;
