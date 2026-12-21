@@ -89,6 +89,8 @@ describe('O1 review integration contracts', () => {
   it('threads captured generations through stages and the Polish pipeline', () => {
     const audio = [
       'audio',
+      'audio_start_command',
+      'audio_stop_command',
       'audio_config',
       'audio_history',
       'audio_history/audio',

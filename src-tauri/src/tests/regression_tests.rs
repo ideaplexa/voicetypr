@@ -288,7 +288,13 @@ mod tests {
     #[test]
     fn island_context_is_resolved_after_first_audio() {
         // Windows checkouts use CRLF line endings.
-        let src = include_str!("../commands/audio.rs").replace("\r\n", "\n");
+        let src = [
+            include_str!("../commands/audio.rs"),
+            include_str!("../commands/audio_start_command.rs"),
+            include_str!("../commands/audio_stop_command.rs"),
+        ]
+        .join("\n")
+        .replace("\r\n", "\n");
         let wrapper = src
             .split("pub async fn start_recording")
             .nth(1)

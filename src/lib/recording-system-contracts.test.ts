@@ -3,6 +3,13 @@ import { describe, expect, it } from "vitest";
 
 const read = (file: string) => {
   const source = readFileSync(`src-tauri/src/${file}`, "utf8");
+  if (file === "commands/audio.rs") {
+    return [
+      source,
+      readFileSync("src-tauri/src/commands/audio_start_command.rs", "utf8"),
+      readFileSync("src-tauri/src/commands/audio_stop_command.rs", "utf8"),
+    ].join("\n");
+  }
   if (file !== "commands/audio_stop_exec.rs") return source;
   return [
     source,

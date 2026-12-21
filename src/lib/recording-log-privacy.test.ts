@@ -4,6 +4,8 @@ describe('recording log privacy', () => {
   it('never sends recording paths or filenames to logging calls', () => {
     const source = [
       'audio',
+      'audio_start_command',
+      'audio_stop_command',
       'audio_config',
       'audio_history',
       'audio_history/audio',

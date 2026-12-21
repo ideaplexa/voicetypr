@@ -470,6 +470,8 @@ mod tests {
     fn dictation_paths_never_focus_the_dashboard() {
         for source in [
             include_str!("../commands/audio.rs"),
+            include_str!("../commands/audio_start_command.rs"),
+            include_str!("../commands/audio_stop_command.rs"),
             include_str!("../commands/audio_config.rs"),
             crate::recording::audio_history_source_tests::AUDIO_HISTORY_SOURCE,
             include_str!("../commands/audio_lifecycle.rs"),
