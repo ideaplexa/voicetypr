@@ -65,7 +65,6 @@
   "src-tauri/src/tests/remote_lifecycle_tests.rs": 1064,
   "src-tauri/src/tests/settings_commands.rs": 1408,
   "src-tauri/src/transcription/engines.rs": 764,
-  "src-tauri/src/trigger/engine_host.rs": 1034,
   "src-tauri/src/trigger/engine_host/upgrade_tests.rs": 1031,
   "src-tauri/src/trigger/mapping.rs": 647,
   "src-tauri/src/whisper/eager_final/overlap/sidecar_tests.rs": 911,

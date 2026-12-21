@@ -2,7 +2,7 @@ use crate::commands::shortcuts::{ShortcutAction, ShortcutBinding, ShortcutTrigge
 use crate::trigger::mapping;
 use crate::RecordingMode;
 
-/// Pure decision core for [`rebuild_engine_bindings`]. Given the persisted
+/// Pure decision core for [`super::rebuild_engine_bindings`]. Given the persisted
 /// bindings and runtime state, returns:
 ///   * the final engine binding list to install, and
 ///   * the index in `persisted` of the onboarding-owned stale bare-modifier
