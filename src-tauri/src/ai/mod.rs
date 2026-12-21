@@ -16,6 +16,8 @@ pub mod providers;
 pub use prompts::EnhancementOptions;
 
 #[cfg(test)]
+mod prompt_cache_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod tests;

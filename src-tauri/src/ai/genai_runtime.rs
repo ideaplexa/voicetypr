@@ -3,9 +3,12 @@ use super::contract::{output_token_cap_for_input, thinking_token_allowance, AiPo
 use super::error::{map_genai_error, AiProviderError, MappedAiProviderError};
 use crate::ai::catalog;
 use genai::adapter::AdapterKind;
-use genai::chat::{ChatOptions, ChatRequest, ReasoningEffort, StopReason};
+use genai::chat::{
+    CacheControl, ChatMessage, ChatOptions, ChatRequest, ReasoningEffort, StopReason,
+};
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ClientBuilder, ModelIden, ServiceTarget};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -70,17 +73,9 @@ impl GenaiRuntime {
 
         let adapter_kind = adapter_kind_for_provider(&request.provider_id)
             .ok_or_else(|| MappedAiProviderError::new(AiProviderError::UnsupportedProvider))?;
-        let model_str = namespaced_model(&request.provider_id, &request.model_id);
-        let model = ModelIden::new(adapter_kind, model_str);
-        let chat_request =
-            ChatRequest::from_user(request.user_data()).with_system(request.prompt.clone());
-        let chat_options = Some(chat_options(request, standard_after_fast_refusal));
-
         let response = self
-            .client
-            .exec_chat(model, chat_request, chat_options.as_ref())
-            .await
-            .map_err(|error| map_genai_error(&error))?;
+            .exec_genai_chat(request, adapter_kind, standard_after_fast_refusal)
+            .await?;
 
         // Reject truncated, filtered, tool-call, or refusal stops so partial or
         // refused responses are never pasted into the user's document.
@@ -96,6 +91,55 @@ impl GenaiRuntime {
             .into_first_text()
             .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))
     }
+
+    async fn exec_genai_chat(
+        &self,
+        request: &AiPolishRequest,
+        adapter_kind: AdapterKind,
+        standard_after_fast_refusal: bool,
+    ) -> Result<genai::chat::ChatResponse, MappedAiProviderError> {
+        let model_str = namespaced_model(&request.provider_id, &request.model_id);
+        let model = ModelIden::new(adapter_kind, model_str);
+        let chat_request = chat_request(request, adapter_kind);
+        let chat_options = Some(chat_options(
+            request,
+            standard_after_fast_refusal,
+            adapter_kind,
+        ));
+
+        let response = self
+            .client
+            .exec_chat(model, chat_request, chat_options.as_ref())
+            .await
+            .map_err(|error| map_genai_error(&error))?;
+        log_cache_usage(&request.provider_id, &response.usage);
+        Ok(response)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn polish_with_adapter_for_test(
+        &self,
+        request: &AiPolishRequest,
+        adapter_kind: AdapterKind,
+    ) -> Result<String, MappedAiProviderError> {
+        let response = self.exec_genai_chat(request, adapter_kind, false).await?;
+        response
+            .into_first_text()
+            .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))
+    }
+}
+
+fn chat_request(request: &AiPolishRequest, adapter_kind: AdapterKind) -> ChatRequest {
+    if request.provider_id == "anthropic"
+        && adapter_kind == AdapterKind::Anthropic
+        && !request.prompt.trim().is_empty()
+    {
+        return ChatRequest::new(vec![
+            ChatMessage::system(request.prompt.clone()).with_options(CacheControl::Ephemeral),
+            ChatMessage::user(request.user_data()),
+        ]);
+    }
+    ChatRequest::from_user(request.user_data()).with_system(request.prompt.clone())
 }
 
 fn adapter_kind_for_provider(provider_id: &str) -> Option<AdapterKind> {
@@ -116,6 +160,10 @@ fn provider_id_for_adapter(adapter_kind: AdapterKind) -> Option<&'static str> {
         AdapterKind::Gemini => "Gemini",
         _ => return None,
     };
+    #[cfg(test)]
+    if adapter_kind == AdapterKind::OpenAI {
+        return catalog::provider_for_adapter(adapter_name).or(Some("openai"));
+    }
     catalog::provider_for_adapter(adapter_name)
 }
 
@@ -148,7 +196,11 @@ fn genai_effort(provider_id: &str, model_id: &str, level: &str) -> ReasoningEffo
 /// the resolved effort and no temperature (reasoning APIs reject or ignore
 /// one); non-reasoning and unknown models keep the low temperature and never
 /// receive a reasoning parameter a provider would reject.
-fn chat_options(request: &AiPolishRequest, standard_after_fast_refusal: bool) -> ChatOptions {
+fn chat_options(
+    request: &AiPolishRequest,
+    standard_after_fast_refusal: bool,
+    adapter_kind: AdapterKind,
+) -> ChatOptions {
     let model = catalog::find_model(&request.provider_id, &request.model_id);
     let effort = catalog::resolve_reasoning_level(
         &request.provider_id,
@@ -164,6 +216,16 @@ fn chat_options(request: &AiPolishRequest, standard_after_fast_refusal: bool) ->
     });
 
     let mut options = ChatOptions::default().with_max_tokens(max_tokens);
+    // OpenAI caches eligible prefixes automatically and uses `prompt_cache_key`
+    // for replica routing across both Responses and Chat Completions. Do not
+    // force `prompt_cache_retention: "in_memory"` (which newer models reject
+    // with HTTP 400); let each model use its native retention tier.
+    if request.provider_id == "openai"
+        && matches!(adapter_kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+        && !request.prompt.trim().is_empty()
+    {
+        options = options.with_prompt_cache_key(prompt_cache_key(&request.prompt));
+    }
     let reasoning_model = model.is_some_and(|model| model.reasoning);
     if !reasoning_model && model.is_none_or(|model| model.temperature) {
         options = options.with_temperature(0.2);
@@ -189,6 +251,28 @@ fn chat_options(request: &AiPolishRequest, standard_after_fast_refusal: bool) ->
         }
     }
     options
+}
+
+fn prompt_cache_key(prompt: &str) -> String {
+    let digest = hex::encode(Sha256::digest(prompt.as_bytes()));
+    let suffix: String = digest.chars().take(16).collect();
+    format!("voicetypr-polish-v1-{suffix}")
+}
+
+fn log_cache_usage(provider_id: &str, usage: &genai::chat::Usage) {
+    let Some(details) = usage.prompt_tokens_details.as_ref() else {
+        return;
+    };
+    let cached = details.cached_tokens.unwrap_or(0);
+    let cache_creation = details.cache_creation_tokens.unwrap_or(0);
+    if cached > 0 || cache_creation > 0 {
+        log::debug!(
+            "AI prompt cache provider={} cached_tokens={} cache_creation_tokens={}",
+            provider_id,
+            cached,
+            cache_creation
+        );
+    }
 }
 
 fn ensure_trailing_slash(base_url: &str) -> String {

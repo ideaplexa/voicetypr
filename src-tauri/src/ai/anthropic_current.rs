@@ -73,9 +73,18 @@ impl AnthropicCurrentRuntime {
                     .and_then(|model| model.output),
             )
         });
+        let system = if request.prompt.trim().is_empty() {
+            json!(request.prompt)
+        } else {
+            json!([{
+                "type": "text",
+                "text": request.prompt,
+                "cache_control": {"type": "ephemeral"},
+            }])
+        };
         let mut payload = json!({
             "model": request.model_id,
-            "system": request.prompt,
+            "system": system,
             "messages": [{"role": "user", "content": request.user_data()}],
             "max_tokens": max_tokens,
             "thinking": thinking,
@@ -113,6 +122,7 @@ impl AnthropicCurrentRuntime {
         }
         let value: Value = serde_json::from_str(&body)
             .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
+        log_cache_usage(&value);
         // A truncated or refused response is partial: pasting it would
         // silently inject an incomplete rewrite (or a refusal notice) at the
         // cursor, so every non-natural stop reason becomes a retryable
@@ -137,6 +147,25 @@ impl AnthropicCurrentRuntime {
             .filter(|text| !text.is_empty())
             .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))?;
         Ok(text)
+    }
+}
+
+fn log_cache_usage(value: &Value) {
+    let usage = value.get("usage");
+    let counter = |key: &str| {
+        usage
+            .and_then(|usage| usage.get(key))
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    };
+    let cache_read = counter("cache_read_input_tokens");
+    let cache_creation = counter("cache_creation_input_tokens");
+    if cache_read > 0 || cache_creation > 0 {
+        log::debug!(
+            "AI prompt cache provider=anthropic cached_tokens={} cache_creation_tokens={}",
+            cache_read,
+            cache_creation
+        );
     }
 }
 
