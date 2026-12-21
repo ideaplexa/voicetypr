@@ -251,6 +251,21 @@ export interface TranscriptionWritingMeta {
   context_hint?: { app_name?: string; process_path?: string; category?: string };
   ai_provider?: string;
   ai_model?: string;
+  /** Per-stage pipeline timings in milliseconds. */
+  stage_timings?: {
+    deterministic_ms: number;
+    ai_polish_ms?: number;
+    insertion_ms?: number;
+  };
+}
+
+/** Cached recent average polish duration per (provider, model) from local history. */
+export interface AiPolishModelStats {
+  provider: string;
+  model: string;
+  avg_ms: number;
+  runs: number;
+  last_used_ms: number;
 }
 
 export interface TranscriptionHistory {

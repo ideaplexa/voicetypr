@@ -158,11 +158,20 @@ export const cliDefaultUnavailable = (providerId: string, offered: AIProviderMod
   offered.some((model) => !isDefaultAgentCliModel(model)) &&
   !offered.some(isDefaultAgentCliModel);
 
+/** Prefer recommended && smallFast → smallFast → recommended → first model. */
+export const selectFastDefaultModel = (offered: AIProviderModel[]): AIProviderModel | null =>
+  offered.find((model) => model.recommended && model.smallFast) ??
+  offered.find((model) => model.smallFast) ??
+  offered.find((model) => model.recommended) ??
+  offered[0] ??
+  null;
+
 /**
  * The model the picker shows, matching what Polish runs: the saved one while the provider still
- * lists it, else the provider's current default (a catalog's recommended model, or pi/omp's own
- * default when they report a usable one). Null means pi/omp have no model to run, so the user
- * chooses one of the latest. Anything else keeps the saved model.
+ * lists it, else the provider's current default (for cloud providers: recommended && smallFast →
+ * smallFast → recommended → first when unset; for stale saved models, keeps saved when no default
+ * exists; for pi/omp, their own default when they report a usable one). Null means pi/omp have no
+ * model to run, so the user chooses one of the latest. Anything else keeps the saved model.
  */
 export const currentModelFor = (providerId: string, saved: string, offered: AIProviderModel[]): string | null => {
   const agentCli = isAgentCliProvider(providerId);
@@ -170,8 +179,14 @@ export const currentModelFor = (providerId: string, saved: string, offered: AIPr
   const listed = offered.filter((model) => !isDefaultAgentCliModel(model));
   if (listed.length === 0 || (saved && listed.some((model) => model.id === saved))) return saved;
   if (cliDefaultUnavailable(providerId, offered)) return null;
-  if (!saved) return saved;
-  const latest = agentCli ? offered.find(isDefaultAgentCliModel) : offered.find((model) => model.recommended);
+  if (!saved) {
+    return agentCli ? saved : (selectFastDefaultModel(listed)?.id ?? saved);
+  }
+  const latest = agentCli
+    ? offered.find(isDefaultAgentCliModel)
+    : (listed.find((model) => model.recommended && model.smallFast) ??
+      listed.find((model) => model.smallFast) ??
+      listed.find((model) => model.recommended));
   return latest ? latest.id : saved;
 };
 

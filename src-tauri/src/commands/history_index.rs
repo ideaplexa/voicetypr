@@ -3,7 +3,13 @@
 //!
 //! Built lazily, updated on add/delete, and self-healing: if its length or key
 //! set ever disagrees with the store (a writer that did not notify it), it rebuilds.
-use std::{cmp::Ordering, sync::Mutex};
+use std::{
+    cmp::Ordering,
+    sync::{
+        atomic::{AtomicU64, Ordering as AtomicOrdering},
+        Mutex,
+    },
+};
 use tauri::{AppHandle, Manager};
 
 fn parse_history_key(key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -27,9 +33,17 @@ pub(crate) fn compare_history_keys(a: &str, b: &str) -> Ordering {
 #[derive(Default)]
 pub struct HistoryIndex {
     sorted: Mutex<Option<Vec<String>>>,
+    generation: AtomicU64,
 }
 
 impl HistoryIndex {
+    pub fn generation(&self) -> u64 {
+        self.generation.load(AtomicOrdering::Acquire)
+    }
+
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, AtomicOrdering::AcqRel);
+    }
     /// First `limit` keys, newest first. `store_len` is the store's current
     /// length; `has_key` checks membership in the store; `all_keys` is only called
     /// when the index must be (re)built. Equal length alone is not enough (an add
@@ -57,24 +71,33 @@ impl HistoryIndex {
 
     pub fn insert(&self, key: &str) {
         let mut guard = self.sorted.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(keys) = guard.as_mut() {
-            if let Err(at) = keys.binary_search_by(|probe| compare_history_keys(probe, key)) {
-                keys.insert(at, key.to_string());
+        match guard.as_mut() {
+            Some(keys) => {
+                if let Err(at) = keys.binary_search_by(|probe| compare_history_keys(probe, key)) {
+                    keys.insert(at, key.to_string());
+                    self.bump_generation();
+                }
             }
+            None => self.bump_generation(),
         }
     }
 
     pub fn remove(&self, key: &str) {
         let mut guard = self.sorted.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(keys) = guard.as_mut() {
-            if let Ok(at) = keys.binary_search_by(|probe| compare_history_keys(probe, key)) {
-                keys.remove(at);
+        match guard.as_mut() {
+            Some(keys) => {
+                if let Ok(at) = keys.binary_search_by(|probe| compare_history_keys(probe, key)) {
+                    keys.remove(at);
+                    self.bump_generation();
+                }
             }
+            None => self.bump_generation(),
         }
     }
 
     pub fn invalidate(&self) {
         *self.sorted.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.bump_generation();
     }
 }
 

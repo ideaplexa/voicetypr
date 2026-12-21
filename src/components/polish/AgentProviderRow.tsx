@@ -12,6 +12,7 @@ import { Brain, RefreshCw } from "lucide-react";
 import { formatReasoningLevel } from "./agentCli";
 import { AgentModelPickerDialog } from "./AgentModelPickerDialog";
 import {
+  AGENT_CLI_TYPICAL_LATENCY,
   providerRowShellClass,
   type ProviderRowProps,
   type ProviderRowViewModel,
@@ -49,6 +50,7 @@ export function AgentProviderRow({
     fastModeEnabled,
     agentCliReady,
     agentProbe,
+    latencyChipCopy,
   } = model;
 
   return (
@@ -94,6 +96,11 @@ export function AgentProviderRow({
             {provider.status === "experimental" && <Badge variant="outline">Experimental</Badge>}
             {statusCopy && <span className="text-xs text-muted-foreground">{statusCopy}</span>}
           </div>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <span>{AGENT_CLI_TYPICAL_LATENCY}</span>
+            <span aria-hidden="true">·</span>
+            <span>{latencyChipCopy}</span>
+          </p>
         </div>
 
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-end">

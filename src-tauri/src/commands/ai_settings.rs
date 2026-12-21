@@ -290,6 +290,9 @@ pub async fn update_ai_settings(
             let mut models_by_provider = load_models_by_provider(store, &provider, &model);
             remember_provider_model(&mut models_by_provider, &provider, &model);
 
+            crate::ai::native_settings::maybe_set_fast_default_reasoning(
+                store, enabled, &provider, &model,
+            );
             store.set("ai_enabled", json!(enabled));
             store.set("ai_provider", json!(provider));
             store.set("ai_model", json!(model));

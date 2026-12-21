@@ -1,5 +1,6 @@
 pub mod ai;
 pub(crate) mod ai_lifecycle;
+pub mod ai_polish_stats;
 pub mod audio;
 pub mod audio_feedback;
 pub mod cli_tool;

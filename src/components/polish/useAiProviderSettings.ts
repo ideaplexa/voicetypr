@@ -25,6 +25,10 @@ import {
   type AISettingsResponse,
 } from "./agentCli";
 import { isNativeProvider } from "./nativeProvider";
+import {
+  fetchPersistedNativeReasoning,
+  resolveFastRecommendedModel,
+} from "./fastPathDefaults";
 import { useNativeFastModeUnavailable } from "./useNativeFastModeUnavailable";
 
 const log = createLogger("enhancements");
@@ -392,21 +396,6 @@ export function useAiProviderSettings({
     [agentCliStatus, getModels],
   );
 
-  const resolveRecommendedModel = async (providerId: string) => {
-    const cachedModels = getDisplayModels(providerId);
-    let models = cachedModels;
-
-    if (!cachedModels.some((model) => model.recommended)) {
-      const fetchedModels = await fetchModels(providerId);
-      models = fetchedModels?.length > 0 ? fetchedModels : getDisplayModels(providerId);
-    }
-    if (isAgentCliProvider(providerId)) {
-      return models.find((model) => model.cliDefault) ?? fallbackAgentCliDefault(providerId);
-    }
-
-    return models.find((model) => model.recommended) ?? null;
-  };
-
   const enablePolishForProviderModel = async (
     providerId: string,
     modelId: string,
@@ -417,17 +406,18 @@ export function useAiProviderSettings({
       provider: providerId,
       model: modelId,
     });
+    const persistedReasoning = await fetchPersistedNativeReasoning(providerId);
 
     setAISettings((prev) => {
-      const nextModelsByProvider = {
-        ...prev.modelsByProvider,
-        ...modelsByProvider,
-      };
+      const nextModelsByProvider = { ...prev.modelsByProvider, ...modelsByProvider };
       if (modelId) {
         nextModelsByProvider[providerId] = modelId;
       } else {
         delete nextModelsByProvider[providerId];
       }
+      const nextReasoningByProvider = persistedReasoning
+        ? { ...prev.reasoningByProvider, [providerId]: persistedReasoning }
+        : prev.reasoningByProvider;
 
       return {
         ...prev,
@@ -436,11 +426,11 @@ export function useAiProviderSettings({
         model: modelId,
         hasApiKey: true,
         modelsByProvider: nextModelsByProvider,
+        reasoningByProvider: nextReasoningByProvider,
       };
     });
     setProviderApiKeys((prev) => ({ ...prev, [providerId]: true }));
     setAiModelNeedsReselection(false);
-
     await onPolishEnabled();
   };
 
@@ -448,12 +438,15 @@ export function useAiProviderSettings({
     providerId: string,
     modelsByProvider: Record<string, string>,
   ) => {
-    const recommendedModel = await resolveRecommendedModel(providerId);
+    const recommendedModel = await resolveFastRecommendedModel(
+      providerId,
+      getDisplayModels,
+      fetchModels,
+    );
     if (!recommendedModel) {
       toast.error("No recommended model was available. Choose a model below.");
       return false;
     }
-
     await enablePolishForProviderModel(providerId, recommendedModel.id, modelsByProvider);
     toast.success("Polish on");
     return true;

@@ -1,4 +1,3 @@
-use ai::native_settings::{update_native_ai_fast_mode, update_native_ai_reasoning};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::async_runtime::Mutex as AsyncMutex;
@@ -344,6 +343,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             show_in_folder,
             get_transcription_history,
             get_usage_stats,
+            commands::ai_polish_stats::get_ai_polish_stats,
             commands::release_notes::get_release_notes,
             get_transcription_count,
             delete_transcription_entry,
@@ -413,8 +413,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             update_ai_settings,
             update_agent_cli_reasoning,
             update_agent_cli_fast_mode,
-            update_native_ai_reasoning,
-            update_native_ai_fast_mode,
+            ai::native_settings::update_native_ai_reasoning,
+            ai::native_settings::update_native_ai_fast_mode,
             disable_ai_enhancement,
             get_enhancement_options,
             update_enhancement_options,

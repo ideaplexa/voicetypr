@@ -8,14 +8,21 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
 import { isMacOS } from "@/lib/platform";
+import type { AiPolishModelStats } from "@/types";
 import type { AISettings } from "@/types/ai";
 import type { AIProviderConfig, AIProviderModel, AgentCliProbe } from "@/types/providers";
 import { Search } from "lucide-react";
 import { isAgentCliProvider, modelMatchesQuery } from "./agentCli";
 import { AgentProviderRow } from "./AgentProviderRow";
 import { CloudProviderRow } from "./CloudProviderRow";
-import { buildProviderRowViewModel, type ProviderRowProps } from "./providerRowShared";
+import {
+  buildProviderRowViewModel,
+  polishStatsKey,
+  type ProviderRowProps,
+} from "./providerRowShared";
 import type { ProviderTab } from "./useAiProviderSettings";
 
 export interface ProviderSetupDialogProps {
@@ -86,6 +93,33 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
     onSetupApiKey,
     onRemoveApiKey,
   } = props;
+
+  const [polishStatsMap, setPolishStatsMap] = useState<Map<string, AiPolishModelStats>>(
+    () => new Map(),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => invoke<AiPolishModelStats[]>("get_ai_polish_stats"))
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const next = new Map<string, AiPolishModelStats>();
+        for (const row of rows) {
+          if (row && typeof row.provider === "string" && typeof row.model === "string") {
+            next.set(polishStatsKey(row.provider, row.model), row);
+          }
+        }
+        setPolishStatsMap(next);
+      })
+      .catch(() => {
+        if (!cancelled) setPolishStatsMap(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   const providerQuery = providerSearch.trim().toLowerCase();
   const filteredProviders = providers.filter((provider) => {
@@ -181,6 +215,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
                     getDisplayModels,
                     providerQuery,
                     showGuidedSetup,
+                    polishStatsMap,
                     onSelectModel,
                     onSelectReasoning,
                     onToggleFastMode,

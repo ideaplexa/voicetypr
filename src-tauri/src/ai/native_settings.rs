@@ -64,6 +64,60 @@ pub fn persist_native_fast_mode_disabled<R: tauri::Runtime>(
     store.save().map_err(|error| error.to_string())
 }
 
+/// On fresh enable of a native direct-API provider (was disabled, or switching
+/// from a different provider), persist the lowest supported reasoning level for
+/// a small/fast reasoning model when no level is saved yet. Never overwrites an
+/// existing saved level.
+pub fn maybe_set_fast_default_reasoning<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    enabled: bool,
+    provider: &str,
+    model: &str,
+) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    let prev_enabled = store
+        .get("ai_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let prev_provider = store
+        .get("ai_provider")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if prev_enabled && prev_provider == provider {
+        return None;
+    }
+    persist_lowest_reasoning_if_unset(store, provider, model)
+}
+
+/// Persist `catalog::lowest_reasoning_level(provider, model)` when `provider` is
+/// a native provider, `model` is small/fast with reasoning support, and the raw
+/// store map has no valid saved level for `provider`.
+pub fn persist_lowest_reasoning_if_unset<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    provider: &str,
+    model: &str,
+) -> Option<String> {
+    if !catalog::is_native_provider(provider) || !catalog::is_small_fast_model(model) {
+        return None;
+    }
+    let mut levels = store
+        .get(NATIVE_REASONING_KEY)
+        .and_then(|value| serde_json::from_value::<HashMap<String, String>>(value.clone()).ok())
+        .unwrap_or_default();
+    if levels
+        .get(provider)
+        .is_some_and(|level| !level.is_empty() && NATIVE_REASONING_LEVELS.contains(&level.as_str()))
+    {
+        return None;
+    }
+    let lowest = catalog::lowest_reasoning_level(provider, model)?;
+    levels.insert(provider.to_string(), lowest.clone());
+    store.set(NATIVE_REASONING_KEY, json!(levels));
+    Some(lowest)
+}
+
 #[tauri::command]
 pub async fn update_native_ai_reasoning(
     provider: String,
@@ -151,5 +205,86 @@ mod tests {
         assert!(catalog::provider_has_fast_models("openai"));
         assert!(catalog::provider_has_fast_models("anthropic"));
         assert!(!catalog::provider_has_fast_models("gemini"));
+    }
+
+    #[test]
+    fn fresh_enable_sets_lowest_reasoning_only_when_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings"))
+                .build()
+                .unwrap();
+
+        // Unset reasoning on fresh enable of small/fast native models lands on lowest level.
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&store, true, "openai", "gpt-6-luna").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            load_native_reasoning(&store)
+                .get("openai")
+                .map(String::as_str),
+            Some("none")
+        );
+
+        // Gemini 3.5 Flash Lite has "minimal" as its lowest supported effort.
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&store, true, "gemini", "gemini-3.5-flash-lite")
+                .as_deref(),
+            Some("minimal")
+        );
+        assert_eq!(
+            load_native_reasoning(&store)
+                .get("gemini")
+                .map(String::as_str),
+            Some("minimal")
+        );
+
+        // Existing saved reasoning is never overwritten.
+        store.set(NATIVE_REASONING_KEY, json!({ "anthropic": "medium" }));
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&store, true, "anthropic", "claude-haiku-5-5"),
+            None
+        );
+        assert_eq!(
+            load_native_reasoning(&store)
+                .get("anthropic")
+                .map(String::as_str),
+            Some("medium")
+        );
+
+        // Non-small-fast model, non-native provider, disabled toggle, and same-provider switch do nothing.
+        let fresh_store =
+            tauri_plugin_store::StoreBuilder::new(app.handle(), dir.path().join("settings-2"))
+                .build()
+                .unwrap();
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&fresh_store, false, "openai", "gpt-6-luna"),
+            None
+        );
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&fresh_store, true, "openai", "gpt-4o"),
+            None
+        );
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&fresh_store, true, "openrouter", "openai/gpt-6-luna"),
+            None
+        );
+        fresh_store.set("ai_enabled", json!(true));
+        fresh_store.set("ai_provider", json!("openai"));
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&fresh_store, true, "openai", "gpt-6-luna"),
+            None
+        );
+        assert_eq!(
+            load_native_reasoning(&fresh_store)
+                .get("openai")
+                .map(String::as_str),
+            Some(catalog::DEFAULT_REASONING_LEVEL)
+        );
     }
 }

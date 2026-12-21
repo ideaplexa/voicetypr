@@ -34,7 +34,7 @@ pub(crate) fn setup_app(
     if let Ok(store) = app.store("settings") {
         ai::builtin::default_on_for_fresh_install(&store);
     }
-    app.manage(commands::usage_stats::UsageStatsCache::default());
+    commands::usage_stats::manage_caches(app);
     let setup_start = Instant::now();
     log::info!("🚀 App setup START - version: {}", app_version);
     transcription::upload_windows::log_window_in_effect();

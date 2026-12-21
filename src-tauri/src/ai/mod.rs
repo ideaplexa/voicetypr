@@ -2,6 +2,8 @@ pub mod agent_cli;
 mod anthropic_current;
 pub(crate) mod builtin;
 pub mod catalog;
+#[cfg(test)]
+mod catalog_fast_tests;
 pub(crate) mod command;
 pub mod context_reference;
 pub mod contract;

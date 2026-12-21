@@ -48,4 +48,35 @@ describe("currentModelFor", () => {
   it("keeps the saved model when a cloud provider names no default", () => {
     expect(currentModelFor("openai", "gpt-5-sol", [model("gpt-6-luna")])).toBe("gpt-5-sol");
   });
+
+  it("prefers recommended && smallFast -> smallFast -> recommended -> first when cloud model is unset", () => {
+    expect(
+      currentModelFor("openai", "", [
+        model("gpt-6.1-sol", { recommended: true, smallFast: false }),
+        model("gpt-5-mini", { recommended: false, smallFast: true }),
+        model("gpt-6-luna", { recommended: true, smallFast: true }),
+      ]),
+    ).toBe("gpt-6-luna");
+    expect(
+      currentModelFor("openai", "", [
+        model("gpt-6.1-sol", { recommended: true, smallFast: false }),
+        model("gpt-5-mini", { recommended: false, smallFast: true }),
+      ]),
+    ).toBe("gpt-5-mini");
+    expect(
+      currentModelFor("openai", "", [
+        model("gpt-4o"),
+        model("gpt-6.1-sol", { recommended: true }),
+      ]),
+    ).toBe("gpt-6.1-sol");
+    expect(currentModelFor("openai", "", [model("gpt-4o"), model("gpt-5")])).toBe("gpt-4o");
+  });
+
+  it("never overrides an explicitly pinned cloud model", () => {
+    const models = [
+      model("gpt-6-luna", { recommended: true, smallFast: true }),
+      model("gpt-6.1-sol", { recommended: false, smallFast: false }),
+    ];
+    expect(currentModelFor("openai", "gpt-6.1-sol", models)).toBe("gpt-6.1-sol");
+  });
 });

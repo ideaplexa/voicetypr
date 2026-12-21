@@ -79,6 +79,11 @@ impl CacheState {
     }
 }
 
+pub(crate) fn manage_caches(app: &tauri::App) {
+    app.manage(UsageStatsCache::default());
+    app.manage(crate::commands::ai_polish_stats::AiPolishStatsCache::default());
+}
+
 pub(crate) fn invalidate_on_event(app: &AppHandle, event: &str) {
     if matches!(
         event,
@@ -87,6 +92,7 @@ pub(crate) fn invalidate_on_event(app: &AppHandle, event: &str) {
         if let Some(cache) = app.try_state::<UsageStatsCache>() {
             cache.0.lock().invalidate();
         }
+        crate::commands::ai_polish_stats::invalidate(app);
     }
 }
 

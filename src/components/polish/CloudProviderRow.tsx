@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { Brain, ExternalLink, Key, RefreshCw, Settings2, Trash2 } from "lucide-react";
+import { Brain, ExternalLink, Key, RefreshCw, Settings2, Trash2, Zap } from "lucide-react";
 import {
   formatModelCost,
   fromModelSelectValue,
@@ -30,6 +30,9 @@ import {
 } from "./agentCli";
 import { formatNativeEffort, isNativeProvider } from "./nativeProvider";
 import {
+  SMALL_FAST_DICTATION_HINT,
+  formatPolishLatencyChip,
+  polishStatsKey,
   providerRowShellClass,
   type ProviderRowProps,
   type ProviderRowViewModel,
@@ -65,6 +68,7 @@ export function CloudProviderRow({
     reasoningLevels,
     fastModeEnabled,
     supportsFastMode,
+    latencyChipCopy,
   } = model;
 
   return (
@@ -83,6 +87,9 @@ export function CloudProviderRow({
             {provider.status === "experimental" && <Badge variant="outline">Experimental</Badge>}
             {statusCopy && <span className="text-xs text-muted-foreground">{statusCopy}</span>}
           </div>
+          {!provider.isCustom && hasKey && (
+            <p className="mt-1 text-xs text-muted-foreground">{latencyChipCopy}</p>
+          )}
         </div>
 
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-end">
@@ -128,16 +135,34 @@ export function CloudProviderRow({
                           ]
                             .filter(Boolean)
                             .join(" · ");
+                          const itemStats = props.polishStatsMap?.get(
+                            polishStatsKey(provider.id, item.model.id),
+                          );
                           return (
                             <ComboboxItem key={item.value} value={item}>
-                              <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                                <span className="min-w-0 truncate">
-                                  {item.label}
-                                  {detail ? ` · ${detail}` : ""}
+                              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <span className="flex min-w-0 items-center justify-between gap-3">
+                                  <span className="min-w-0 truncate">
+                                    {item.label}
+                                    {detail ? ` · ${detail}` : ""}
+                                  </span>
+                                  <span className="max-w-40 shrink-0 truncate font-mono text-[11px] text-muted-foreground">
+                                    {item.qualifiedId}
+                                  </span>
                                 </span>
-                                <span className="max-w-40 shrink-0 truncate font-mono text-[11px] text-muted-foreground">
-                                  {item.qualifiedId}
-                                </span>
+                                {(item.model.smallFast || itemStats) && (
+                                  <span className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                                    {item.model.smallFast && (
+                                      <span className="inline-flex items-center gap-1 text-sage">
+                                        <Zap className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                        {SMALL_FAST_DICTATION_HINT}
+                                      </span>
+                                    )}
+                                    {itemStats && (
+                                      <span>{formatPolishLatencyChip(itemStats)}</span>
+                                    )}
+                                  </span>
+                                )}
                               </span>
                             </ComboboxItem>
                           );

@@ -57,6 +57,8 @@ pub struct ProviderModel {
     pub reasoning_levels: Vec<String>,
     #[serde(rename = "supportsFastMode")]
     pub supports_fast_mode: bool,
+    #[serde(rename = "smallFast")]
+    pub small_fast: bool,
 }
 
 pub(super) fn provider_models(provider: &str) -> Vec<ProviderModel> {
@@ -74,6 +76,7 @@ pub(super) fn provider_models(provider: &str) -> Vec<ProviderModel> {
             cost_output: model.cost_output,
             reasoning_levels: model.reasoning_levels.clone(),
             supports_fast_mode: model.fast_mode,
+            small_fast: catalog::is_small_fast_model(&model.model_id),
         })
         .collect()
 }
@@ -97,6 +100,7 @@ pub(super) fn provider_model_from_agent_cli(
         // model discovery metadata; they come from the agent probe.
         reasoning_levels: Vec::new(),
         supports_fast_mode: false,
+        small_fast: false,
     }
 }
 

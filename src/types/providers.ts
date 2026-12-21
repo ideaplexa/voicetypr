@@ -14,6 +14,8 @@ export interface AIProviderModel {
   reasoningLevels?: string[];
   /** Whether this model accepts the provider's fast service tier. */
   supportsFastMode?: boolean;
+  /** Whether this model belongs to the small/fast dictation tier. */
+  smallFast?: boolean;
   contextWindow?: number | null;
   sourceProvider?: string | null;
   cliDefault?: boolean;

@@ -1,4 +1,5 @@
 import { humanizeModelId } from "@/lib/model-display";
+import type { AiPolishModelStats } from "@/types";
 import type { AISettings } from "@/types/ai";
 import type { AIProviderConfig, AIProviderModel, AgentCliProbe } from "@/types/providers";
 import {
@@ -31,6 +32,22 @@ export const EMPTY_OTHER_ITEMS: ModelPickerItem[] = [];
 const RECOMMENDED_GROUP_LABEL = "Recommended";
 const ALL_MODELS_GROUP_LABEL = "All models";
 
+export const SMALL_FAST_DICTATION_HINT = "Small & fast — recommended for dictation";
+export const AGENT_CLI_TYPICAL_LATENCY = "~5s typical";
+
+export function polishStatsKey(provider: string, model: string): string {
+  return `${provider}\0${model}`;
+}
+
+export function formatPolishLatencyChip(stats?: AiPolishModelStats): string {
+  if (!stats || stats.runs <= 0) {
+    return "not used yet";
+  }
+  const seconds = (stats.avg_ms / 1000).toFixed(1);
+  const unit = stats.runs === 1 ? "run" : "runs";
+  return `≈${seconds}s · your last ${stats.runs} ${unit}`;
+}
+
 export interface ProviderRowProps {
   provider: AIProviderConfig;
   aiSettings: AISettings;
@@ -47,6 +64,7 @@ export interface ProviderRowProps {
   getDisplayModels: (providerId: string) => AIProviderModel[];
   providerQuery: string;
   showGuidedSetup: boolean;
+  polishStatsMap?: ReadonlyMap<string, AiPolishModelStats>;
   onSelectModel: (providerId: string, modelId: string) => Promise<void>;
   onSelectReasoning: (providerId: string, reasoning: string) => Promise<void>;
   onToggleFastMode: (providerId: string, enabled: boolean) => Promise<void>;
@@ -75,6 +93,8 @@ export interface ProviderRowViewModel {
   fastModeEnabled: boolean;
   /** Cloud rows: whether the selected model accepts a fast service tier. */
   supportsFastMode: boolean;
+  polishStats: AiPolishModelStats | undefined;
+  latencyChipCopy: string;
 }
 
 export function toPickerItem(providerId: string, model: AIProviderModel): ModelPickerItem {
@@ -221,6 +241,10 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
     supportsFastMode: agentCli
       ? Boolean(agentProbe?.supportsFastMode)
       : Boolean(selectedModelCapabilities?.supportsFastMode),
+    polishStats: props.polishStatsMap?.get(polishStatsKey(provider.id, selectedModel)),
+    latencyChipCopy: formatPolishLatencyChip(
+      props.polishStatsMap?.get(polishStatsKey(provider.id, selectedModel)),
+    ),
   };
 }
 
