@@ -92,6 +92,7 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
     setBusy(true);
     try {
       await invoke("reset_tone_profiles", { key });
+      setRecentSuggestionIds([]);
       setRevision((value) => value + 1);
     } catch {
       toast.error("Couldn’t reset local tone profiles.");

@@ -280,8 +280,8 @@ async fn paste(
         let prefix = text_to_paste.strip_suffix(text).unwrap_or_default();
         format!("{prefix}{original}")
     });
-    let tone_key = (text_to_paste == text)
-        .then(|| crate::writing::tone::active_key(app))
+    let tone_app = (text_to_paste == text)
+        .then(|| crate::writing::tone::active_app(app))
         .flatten();
     let Some(insert) = persist_if_current(state, generation, || {
         crate::commands::text::insert_dictation_text(
@@ -305,10 +305,17 @@ async fn paste(
         }
         Ok(Inserted::Posted) => {
             telemetry.native_posted();
-            if let Some(key) =
-                tone_key.filter(|key| crate::writing::tone::active_key(app).as_ref() == Some(key))
-            {
-                crate::writing::tone::remember_insertion(app, generation, key, text, pre_polish);
+            if let Some(active) = tone_app.filter(|active| {
+                crate::writing::tone::active_key(app).as_deref() == Some(active.key.as_str())
+            }) {
+                crate::writing::tone::remember_insertion(
+                    app,
+                    generation,
+                    active.key,
+                    Some(active.app_name.as_str()),
+                    text,
+                    pre_polish,
+                );
             }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             crate::whisper::eager_final::pasted(generation);

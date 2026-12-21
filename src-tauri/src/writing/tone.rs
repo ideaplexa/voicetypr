@@ -55,7 +55,13 @@ fn app_key(app_name: &str) -> Option<String> {
     .then(|| key.to_owned())
 }
 
-pub(crate) fn active_key(app: &AppHandle) -> Option<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveApp {
+    pub key: String,
+    pub app_name: String,
+}
+
+pub(crate) fn active_app(app: &AppHandle) -> Option<ActiveApp> {
     if !enabled(app) || keytrigger::backend::secure_input_enabled() {
         return None;
     }
@@ -63,7 +69,15 @@ pub(crate) fn active_key(app: &AppHandle) -> Option<String> {
     if keytrigger::backend::secure_input_enabled() {
         return None;
     }
-    app_key(&window.app_name)
+    let key = app_key(&window.app_name)?;
+    Some(ActiveApp {
+        key,
+        app_name: window.app_name,
+    })
+}
+
+pub(crate) fn active_key(app: &AppHandle) -> Option<String> {
+    active_app(app).map(|active| active.key)
 }
 
 fn load(dir: &Path) -> io::Result<Profiles> {
@@ -178,6 +192,7 @@ fn summaries(dir: &Path) -> io::Result<Vec<Summary>> {
 struct Pending {
     generation: u64,
     app_key: String,
+    app_name: Option<String>,
     delivered: String,
     raw: Option<String>,
     expires_at: Instant,
@@ -185,21 +200,32 @@ struct Pending {
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
-fn scope_from_app_key(app_key: &str) -> crate::writing::TermScope {
-    let trimmed = app_key.trim();
-    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("other") {
-        crate::writing::TermScope::App {
-            app_name: trimmed.to_owned(),
-        }
-    } else {
-        crate::writing::TermScope::Global
-    }
+fn scope_from_app_name(app_name: Option<&str>) -> crate::writing::TermScope {
+    app_name
+        .map(str::trim)
+        .filter(|name| {
+            !name.is_empty()
+                && !name.eq_ignore_ascii_case("other")
+                && !name.chars().any(char::is_control)
+        })
+        .map(|name| crate::writing::TermScope::App {
+            app_name: name.to_owned(),
+        })
+        .unwrap_or(crate::writing::TermScope::Global)
+}
+
+fn bounded_raw(text: &str, raw: Option<&str>) -> Option<String> {
+    raw.filter(|original| {
+        !original.trim().is_empty() && *original != text && original.len() <= MAX_SAMPLE_BYTES
+    })
+    .map(str::to_owned)
 }
 
 pub(crate) fn remember_insertion(
     app: &AppHandle,
     generation: u64,
     key: String,
+    app_name: Option<&str>,
     text: &str,
     raw: Option<&str>,
 ) {
@@ -219,10 +245,9 @@ pub(crate) fn remember_insertion(
     *pending = Some(Pending {
         generation,
         app_key: key,
+        app_name: app_name.map(str::to_owned),
         delivered: text.to_owned(),
-        raw: raw
-            .filter(|original| !original.trim().is_empty() && *original != text)
-            .map(str::to_owned),
+        raw: bounded_raw(text, raw),
         expires_at: Instant::now() + SAMPLE_LIFETIME,
     });
     drop(pending);
@@ -322,7 +347,7 @@ fn record_tone_feedback_at<R: tauri::Runtime>(
     let _ = app.emit("tone-feedback-changed", ());
     let offered = match edited.as_deref().map(str::trim) {
         Some(edited_text) if edited_text != sample.delivered.trim() => {
-            let scope = scope_from_app_key(&sample.app_key);
+            let scope = scope_from_app_name(sample.app_name.as_deref());
             offer_fn(&sample, edited_text, scope)
         }
         _ => Vec::new(),
@@ -336,12 +361,6 @@ pub(crate) fn record_tone_feedback(
     id: String,
     edited: Option<String>,
 ) -> Result<Vec<DictionarySuggestion>, &'static str> {
-    if edited
-        .as_ref()
-        .is_some_and(|text| text.trim().is_empty() || text.len() > MAX_SAMPLE_BYTES)
-    {
-        return Err("Enter the edited dictation text (up to 16 KiB)");
-    }
     let dir = app.path().app_data_dir().map_err(|_| STORE_ERROR)?;
     record_tone_feedback_at(&app, &dir, id, edited, |sample, edited_text, scope| {
         crate::commands::dictionary_suggestions::offer_from_text_edit(
