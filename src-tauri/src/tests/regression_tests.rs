@@ -135,6 +135,22 @@ mod tests {
                 include_str!("../commands/settings_patch.rs"),
             ),
             (
+                "settings_patch/apply.rs",
+                include_str!("../commands/settings_patch/apply.rs"),
+            ),
+            (
+                "settings_patch/patch.rs",
+                include_str!("../commands/settings_patch/patch.rs"),
+            ),
+            (
+                "settings_patch/store_changes.rs",
+                include_str!("../commands/settings_patch/store_changes.rs"),
+            ),
+            (
+                "settings_patch/store_ops.rs",
+                include_str!("../commands/settings_patch/store_ops.rs"),
+            ),
+            (
                 "settings_store.rs",
                 include_str!("../commands/settings_store.rs"),
             ),
