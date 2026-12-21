@@ -59,7 +59,10 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list — and every follow-up
-concentrated shell listed here — is now split. Completed splits:
+concentrated shell listed here — is now split (0 production files > 1,000 lines
+remain). Completed splits: `remote/lifecycle.rs` (30-line facade beside
+`lifecycle/manager.rs` 392, `tests.rs` 268, `tls_stream.rs` 166, `handle.rs` 94,
+`status.rs` 65, and `whisper_cache.rs` 31),
 `writing/settings.rs` (31-line facade beside `settings/tests.rs` 417,
 `store.rs` 203, `types.rs` 171, `result.rs` 144, and `indic.rs` 95),
 `trigger/engine_host.rs` (32-line facade beside `engine_host/tests.rs` 451,
