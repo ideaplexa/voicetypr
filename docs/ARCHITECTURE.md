@@ -61,7 +61,9 @@ Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list is now split;
 `audio/recorder.rs` was the final remaining one. Already split but
 still large where the linear pipeline or shell remains concentrated:
-`commands/audio_upload.rs` (~1.0k). Completed splits: `writing/library_rules.rs` (29-line facade beside
+`commands/audio_upload.rs` (~1.0k). Completed splits: `observability.rs` (25-line facade beside
+`observability/completion.rs` 288, `schema.rs` 250, `trace.rs` 233, `peeks.rs` 96,
+`vocabulary.rs` 95, `startup.rs` 58, `emit.rs` 42, and `version.rs` 42), `writing/library_rules.rs` (29-line facade beside
 `library_rules/tests.rs` 561, `replacements.rs` 287, `final_guard.rs` 124,
 `rules.rs` 80, and `matching.rs` 35), `whisper/eager_final.rs` (64-line facade beside
 `eager_final/capture.rs` 236, `worker.rs` 229, `types.rs` 201, `finish.rs` 195,
