@@ -49,6 +49,17 @@ fn accepted_redirect(url: &Url) -> bool {
         ) || host
             .strip_suffix(".hf.co")
             .is_some_and(|sub| sub.starts_with("cdn-lfs-") && !sub.contains('.'))
+            || host.strip_suffix(".cdn.hf.co").is_some_and(|sub| {
+                !sub.is_empty()
+                    && sub.split('.').all(|label| {
+                        !label.is_empty()
+                            && label
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                    })
+            })
     })
 }
 

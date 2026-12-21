@@ -247,8 +247,10 @@ pub(super) fn muse_stream_sink_eligible(
         && has_key
 }
 
-/// Pure eligibility gate for AssemblyAI realtime WS, mirroring Soniox and Muse:
-/// regular dictation and live preview both stream when the tap/engine gates are on.
+/// Pure eligibility gate for AssemblyAI realtime WS.
+/// AssemblyAI's v3 realtime models (`u3-rt-pro` and `universal-streaming-multilingual`)
+/// only cover six languages; all other languages (and `"auto"` / unspecified)
+/// route through AssemblyAI REST, which supports 99 languages + language detection.
 pub(super) fn assemblyai_stream_sink_eligible(
     streaming_tap_enabled: bool,
     streaming_engine_enabled: bool,
@@ -260,6 +262,10 @@ pub(super) fn assemblyai_stream_sink_eligible(
         && config.current_engine == "assemblyai"
         && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
         && has_key
+        && matches!(
+            config.speech_language.trim().to_ascii_lowercase().as_str(),
+            "en" | "es" | "de" | "fr" | "pt" | "it"
+        )
 }
 
 pub(super) fn factory(

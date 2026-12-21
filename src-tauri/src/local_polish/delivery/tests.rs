@@ -148,8 +148,14 @@ async fn local_polish_manifest_revision_and_hash_required() {
     assert!(accepted_redirect(
         &Url::parse("https://cdn-lfs-us-1.hf.co/x").unwrap()
     ));
+    assert!(accepted_redirect(
+        &Url::parse("https://us.aws.cdn.hf.co/x").unwrap()
+    ));
     assert!(!accepted_redirect(
         &Url::parse("https://cdn-lfs-us-1.evil.hf.co/x").unwrap()
+    ));
+    assert!(!accepted_redirect(
+        &Url::parse("https://us.aws.cdn.hf.co.evil.net/x").unwrap()
     ));
     assert!(!accepted_redirect(
         &Url::parse("http://huggingface.co/x").unwrap()

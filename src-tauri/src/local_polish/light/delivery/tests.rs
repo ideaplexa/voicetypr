@@ -155,8 +155,14 @@ fn release_manifest_rejects_unpinned_or_untrusted_source_fields() {
     assert!(accepted_redirect(
         &Url::parse("https://cdn-lfs-us-1.hf.co/x").unwrap()
     ));
+    assert!(accepted_redirect(
+        &Url::parse("https://us.aws.cdn.hf.co/x").unwrap()
+    ));
     assert!(!accepted_redirect(
         &Url::parse("https://cdn-lfs-us-1.evil.hf.co/x").unwrap()
+    ));
+    assert!(!accepted_redirect(
+        &Url::parse("https://us.aws.cdn.hf.co.evil.net/x").unwrap()
     ));
     assert!(!accepted_redirect(
         &Url::parse("http://huggingface.co/x").unwrap()

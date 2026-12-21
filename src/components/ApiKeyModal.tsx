@@ -88,7 +88,7 @@ export function ApiKeyModal({
       case "muse":
         return "https://dev.meta.ai/docs/api-reference/voice/realtime";
       case "assemblyai":
-        return "https://www.assemblyai.com/docs/speech-to-text";
+        return "https://app.assemblyai.com";
       default:
         return "";
     }

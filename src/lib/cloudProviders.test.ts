@@ -33,7 +33,7 @@ describe("resolveCloudModelLabel", () => {
       engine: "assemblyai",
       displayName: "AssemblyAI",
       providerName: "AssemblyAI",
-      docsUrl: "https://www.assemblyai.com/docs/speech-to-text",
+      docsUrl: "https://app.assemblyai.com",
     });
     expect(getModelDisplayName("muse")).toBe("Meta Muse (Cloud)");
     expect(getModelDisplayName("muse-voice-transcribe-1.0")).toBe("Muse Voice Transcribe 1.0");

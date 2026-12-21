@@ -21,6 +21,7 @@ export interface ReadinessCloudPanelProps {
 const ABOUT: Record<string, string> = {
   Soniox: "Supports real-time words",
   Deepgram: "Supports real-time words",
+  "Meta Muse": "Supports real-time words",
   AssemblyAI: "Supports real-time words",
 };
 

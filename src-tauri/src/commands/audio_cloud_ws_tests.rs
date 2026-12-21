@@ -263,6 +263,22 @@ fn assemblyai_stream_sink_eligibility_mirrors_soniox_and_muse() {
     assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
 
     config.transcription_task = "transcribe".to_string();
+    for lang in ["en", "es", "de", "fr", "pt", "it", " EN "] {
+        config.speech_language = lang.to_string();
+        assert!(
+            assemblyai_stream_sink_eligible(true, true, &config, true),
+            "expected AssemblyAI streaming for supported language {lang:?}"
+        );
+    }
+    for lang in ["bn", "ja", "hi", "auto", ""] {
+        config.speech_language = lang.to_string();
+        assert!(
+            !assemblyai_stream_sink_eligible(true, true, &config, true),
+            "expected AssemblyAI REST fallback for unsupported/auto language {lang:?}"
+        );
+    }
+
+    config.speech_language = "en".to_string();
     for engine in ["soniox", "deepgram", "muse", "whisper"] {
         config.current_engine = engine.to_string();
         assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
