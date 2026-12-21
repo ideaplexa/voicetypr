@@ -63,7 +63,9 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_history.rs` ~1.1k,
 `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `writing/spoken_punctuation.rs` (88-line facade beside
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `commands/model.rs` (26-line facade beside
+`model/downloads.rs` 576, `lifecycle.rs` 275, `catalog.rs` 241, `stream.rs` 206,
+and `vocabulary.rs` 113), `writing/spoken_punctuation.rs` (88-line facade beside
 `spoken_punctuation/rules.rs` 189, `french.rs` 139, `render.rs` 125, `apply.rs` 121,
 `spanish.rs` 121, `matcher.rs` 118, `portuguese.rs` 100, `german.rs` 95,
 `italian.rs` 92, `types.rs` 90, `dutch.rs` 83, `english.rs` 71, `polish.rs` 41,
