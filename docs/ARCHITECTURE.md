@@ -61,7 +61,9 @@ Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list is now split;
 `audio/recorder.rs` was the final remaining one. Already split but
 still large where the linear pipeline or shell remains concentrated:
-`commands/audio.rs` (~1.1k shell; `audio_upload.rs` ~1.0k). Completed splits: `commands/audio_history.rs` (28-line facade beside
+`commands/audio.rs` (~1.1k shell; `audio_upload.rs` ~1.0k). Completed splits: `secure_store.rs` (35-line facade beside
+`secure_store/tests.rs` 678, `windows_identity.rs` 474, `operations.rs` 190,
+`crypto.rs` 123, and `store.rs` 119), `commands/audio_history.rs` (28-line facade beside
 `audio_history/rows.rs` 447, `entries.rs` 237, `audio.rs` 182, `files.rs` 153,
 and `retranscription.rs` 131), `cloud_stt/common.rs` (36-line facade beside
 `common/openai_tests.rs` 435, `error.rs` 198, `client_tests.rs` 172, `client.rs` 149,

@@ -65,7 +65,6 @@
   "src-tauri/src/remote/integration_tests.rs": 970,
   "src-tauri/src/remote/lifecycle.rs": 1001,
   "src-tauri/src/remote/transcription.rs": 892,
-  "src-tauri/src/secure_store.rs": 1110,
   "src-tauri/src/telemetry.rs": 765,
   "src-tauri/src/tests/remote_commands_tests.rs": 891,
   "src-tauri/src/tests/remote_http_tests.rs": 857,
