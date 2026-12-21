@@ -63,7 +63,9 @@ them). Every original clean-core monolith in this list is now split;
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_history.rs` ~1.1k,
 `audio_upload.rs` ~1.0k) and
-`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `recording/hotkeys.rs` (50-line facade beside
+`recognition/router_v2.rs` (~1.3k beside `router.rs` ~1.2k). Completed splits: `parakeet/download.rs` (25-line facade beside
+`download/tests.rs` 617, `transaction.rs` 424, `recovery.rs` 211,
+`test_support.rs` 80, `verify.rs` 74, and `types.rs` 68), `recording/hotkeys.rs` (50-line facade beside
 `hotkeys/hold_release_tests.rs` 467, `tests.rs` 426, `hold.rs` 388,
 `dispatch.rs` 270, `shared.rs` 266, and `toggle.rs` 148), `whisper/transcriber.rs` (66-line facade beside
 `transcriber/payload.rs` 417, `tests.rs` 394, `init.rs` 260, `gaps.rs` 170,
