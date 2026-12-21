@@ -62,7 +62,9 @@ them). Every original clean-core monolith in this list is now split;
 `audio/recorder.rs` was the final remaining one. Already split but
 still large where the linear pipeline or shell remains concentrated:
 `commands/audio.rs` (~1.1k shell; `audio_history.rs` ~1.1k,
-`audio_upload.rs` ~1.0k). Completed splits: `recognition/router.rs` (27-line facade beside
+`audio_upload.rs` ~1.0k). Completed splits: `cloud_stt/common.rs` (36-line facade beside
+`common/openai_tests.rs` 435, `error.rs` 198, `client_tests.rs` 172, `client.rs` 149,
+`error_tests.rs` 128, `openai.rs` 127, `submission.rs` 19, and `audio.rs` 9), `recognition/router.rs` (27-line facade beside
 `router/tests.rs` 370, `windows_tests.rs` 325, `routing.rs` 206,
 `measurements.rs` 127, `types.rs` 94, `catalog.rs` 91, and `test_support.rs` 44), `parakeet/onnx/slot.rs` (21-line facade beside
 `slot/tests.rs` 676, `lifecycle.rs` 275, `transcription.rs` 232, `state.rs` 51,

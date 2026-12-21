@@ -62,7 +62,7 @@ describe('O1 review integration contracts', () => {
       });
     const commonFiles = [
       'cloud_stt/common',
-      ...collectRustFiles('cloud_stt/common').filter(file => !/(?:^|\/)[^/]*test[^/]*$/.test(file)),
+      ...collectRustFiles('cloud_stt/common').filter(file => !/(?:^|[\\/])(?:tests|.*_tests)$/.test(file)),
     ];
     const common = commonFiles.map(rust).join('\n');
     expect(commonFiles.length).toBeGreaterThan(1);
