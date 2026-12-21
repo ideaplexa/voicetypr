@@ -61,7 +61,9 @@ Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list is now split;
 `audio/recorder.rs` was the final remaining one. Already split but
 still large where the linear pipeline or shell remains concentrated:
-`commands/audio_upload.rs` (~1.0k). Completed splits: `commands/audio.rs` (431-line root beside
+`commands/audio_upload.rs` (~1.0k). Completed splits: `whisper/eager_final.rs` (64-line facade beside
+`eager_final/capture.rs` 236, `worker.rs` 229, `types.rs` 201, `finish.rs` 195,
+`pcm.rs` 154, and `telemetry.rs` 75), `commands/audio.rs` (431-line root beside
 `audio_start_command.rs` 570 and `audio_stop_command.rs` 117), `secure_store.rs` (35-line facade beside
 `secure_store/tests.rs` 678, `windows_identity.rs` 474, `operations.rs` 190,
 `crypto.rs` 123, and `store.rs` 119), `commands/audio_history.rs` (28-line facade beside
