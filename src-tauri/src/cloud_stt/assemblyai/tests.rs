@@ -491,3 +491,39 @@ async fn server_error_invalidates_the_stream_without_echoing_private_detail() {
     assert!(!rendered.contains("private detail"));
     server.await.unwrap();
 }
+
+#[test]
+fn transcript_id_validation_rejects_traversal_and_query_injection() {
+    assert!(super::rest::is_valid_transcript_id("tr_1234-abcd"));
+    for bad in [
+        "",
+        "../other",
+        "abc/def",
+        "abc?foo=1",
+        "abc#frag",
+        "abc def",
+        &"a".repeat(129),
+    ] {
+        assert!(!super::rest::is_valid_transcript_id(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn ws_helpers_handle_null_error_bracketed_ipv6_and_out_of_order_turns() {
+    assert!(!super::ws::is_error_message(
+        &json!({"type":"Turn","error":null})
+    ));
+    assert!(super::ws::is_error_message(
+        &json!({"type":"Turn","error":"failed"})
+    ));
+    assert!(super::ws::is_error_message(&json!({"type":"Error"})));
+    assert!(super::is_loopback_host("[::1]"));
+    assert!(super::is_loopback_host("127.0.0.1"));
+    assert!(!super::is_loopback_host("api.assemblyai.com"));
+
+    let mut preview = super::ws::PreviewState::default();
+    preview.turn(2, "newer", true, false);
+    preview.turn(1, "stale", true, false);
+    preview.turn(1, "stale interim", false, false);
+    assert_eq!(preview.tentative(), "newer");
+}

@@ -39,8 +39,8 @@ fn register(generation: u64, provider: CloudProvider) -> oneshot::Sender<Result<
 /// await it, bounded by 4s (covers the sink's 3s WS drain + scheduling slack). Returns
 /// the authoritative text only when the WS path produced non-empty text; every other
 /// outcome (no entry, WS error, empty text, timeout) returns `None` so the caller
-/// falls back to REST-on-WAV. Engine-agnostic: Soniox, Deepgram, and Muse register
-/// their WS-final here (at most ONE cloud WS factory registers per recording).
+/// falls back to REST-on-WAV. Engine-agnostic: Soniox, Deepgram, Muse, and AssemblyAI
+/// register their WS-final here (at most ONE cloud WS factory registers per recording).
 ///
 /// Removes ONLY this generation's entry — a delayed older task can never
 /// consume-and-discard a newer recording's receiver (Codex 043b finding); pruning of

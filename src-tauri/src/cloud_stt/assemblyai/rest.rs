@@ -292,6 +292,14 @@ async fn upload_audio(
     Ok(parsed.upload_url)
 }
 
+pub(super) fn is_valid_transcript_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 async fn create_transcript(
     client: &reqwest::Client,
     base_url: &str,
@@ -315,11 +323,14 @@ async fn create_transcript(
         .map_err(|_| common::SttError::BadResponse)?;
     parsed
         .id
-        .filter(|id| !id.is_empty())
+        .filter(|id| is_valid_transcript_id(id))
         .ok_or(common::SttError::BadResponse)
 }
 
 async fn delete_transcript(client: &reqwest::Client, base_url: &str, key: &str, id: &str) {
+    if !is_valid_transcript_id(id) {
+        return;
+    }
     let Ok(auth) = authorization(key) else {
         return;
     };
@@ -367,7 +378,11 @@ async fn poll_transcript(
             Some("queued" | "processing") => {}
             _ => return Err(common::SttError::BadResponse),
         }
-        tokio::time::sleep(delay).await;
+        let sleep_for = POLL_TIMEOUT
+            .checked_sub(started.elapsed())
+            .ok_or(common::SttError::Timeout)?
+            .min(delay);
+        tokio::time::sleep(sleep_for).await;
         delay = (delay * 2).min(Duration::from_secs(1));
     }
 }

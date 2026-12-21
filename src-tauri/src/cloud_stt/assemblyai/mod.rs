@@ -13,6 +13,7 @@ pub(crate) const UNIVERSAL_3_RT_MODEL: &str = "u3-rt-pro";
 pub(crate) const UNIVERSAL_2_RT_MODEL: &str = "universal-streaming-multilingual";
 
 fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     host == "localhost"
         || host == "::1"
         || host

@@ -741,11 +741,7 @@ mod payload_tests {
         let serialized = serde_json::to_value(clean).unwrap();
         assert_eq!(serialized["distinct_id"], install);
     }
-}
 
-#[cfg(test)]
-mod local_panic_tests {
-    use super::*;
     #[test]
     fn crash_file_has_only_relative_location_and_time() {
         let record = local_panic_record(

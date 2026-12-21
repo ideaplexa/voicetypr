@@ -213,8 +213,9 @@ where
     .map_err(|_| SttError::Timeout)?
 }
 
-fn is_error_message(value: &serde_json::Value) -> bool {
-    value.get("type").and_then(|v| v.as_str()) == Some("Error") || value.get("error").is_some()
+pub(super) fn is_error_message(value: &serde_json::Value) -> bool {
+    value.get("type").and_then(|v| v.as_str()) == Some("Error")
+        || value.get("error").is_some_and(|v| !v.is_null())
 }
 
 fn server_error(value: &serde_json::Value) -> SttError {
@@ -240,7 +241,7 @@ fn close_error(code: CloseCode) -> SttError {
 }
 
 #[derive(Default)]
-struct PreviewState {
+pub(super) struct PreviewState {
     committed: String,
     last_committed_order: Option<u64>,
     held_unformatted: Option<(u64, String)>,
@@ -283,7 +284,7 @@ impl PreviewState {
         }
     }
 
-    fn turn(&mut self, order: u64, transcript: &str, end: bool, formatted: bool) {
+    pub(super) fn turn(&mut self, order: u64, transcript: &str, end: bool, formatted: bool) {
         self.release_held_before(order);
         if end {
             if formatted {
@@ -295,20 +296,31 @@ impl PreviewState {
                 {
                     self.held_unformatted = None;
                 }
-            } else if !self.already_committed(order) {
+            } else if !self.already_committed(order)
+                && self
+                    .held_unformatted
+                    .as_ref()
+                    .is_none_or(|(held, _)| order >= *held)
+            {
                 self.held_unformatted = Some((order, transcript.trim().to_owned()));
             }
             if self.current_order == Some(order) {
                 self.current_order = None;
                 self.current_text.clear();
             }
-        } else if !self.already_committed(order) {
+        } else if !self.already_committed(order)
+            && self
+                .held_unformatted
+                .as_ref()
+                .is_none_or(|(held, _)| order >= *held)
+            && self.current_order.is_none_or(|current| order >= current)
+        {
             self.current_order = Some(order);
             self.current_text = transcript.to_owned();
         }
     }
 
-    fn tentative(&self) -> String {
+    pub(super) fn tentative(&self) -> String {
         let mut tentative = String::new();
         if let Some((_, text)) = &self.held_unformatted {
             Self::append(&mut tentative, text);
