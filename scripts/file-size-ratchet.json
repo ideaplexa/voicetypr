@@ -64,7 +64,6 @@
   "src-tauri/src/recognition/model_selection.rs": 719,
   "src-tauri/src/recognition/router.rs": 1237,
   "src-tauri/src/recognition/router_v2.rs": 1289,
-  "src-tauri/src/recording/hotkeys.rs": 1461,
   "src-tauri/src/recording/kept_lifecycle_tests.rs": 1145,
   "src-tauri/src/recording/kept_persistent.rs": 627,
   "src-tauri/src/recording/kept_persistent_tests.rs": 1154,
