@@ -58,10 +58,11 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `media/`, `menu/`, `window_manager.rs`, `utils/` | media pause, tray, window/pill placement, logging |
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
-them). Every original clean-core monolith in this list is now split;
-`audio/recorder.rs` was the final remaining one. Already split but
-still large where the linear pipeline or shell remains concentrated:
-`commands/audio_upload.rs` (~1.0k). Completed splits: `cli/stop_probe.rs` (37-line facade beside
+them). Every original clean-core monolith in this list — and every follow-up
+concentrated shell listed here — is now split. Completed splits:
+`commands/audio_upload.rs` (21-line facade beside `audio_upload/pipeline.rs` 361,
+`commands.rs` 217, `tests.rs` 188, `diarization.rs` 165, and `types.rs` 118),
+`cli/stop_probe.rs` (37-line facade beside
 `stop_probe/runner.rs` 248, `tests.rs` 199, `timeline.rs` 178, `hold.rs` 151,
 `clip.rs` 102, `engine.rs` 54, `capture_tests.rs` 52, `paste.rs` 34, `args.rs` 31,
 and `files.rs` 24), `remote/client.rs` (42-line facade beside
