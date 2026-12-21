@@ -45,14 +45,19 @@ struct Metadata {
 pub(crate) async fn run(args: &ContextArgs) -> Result<(), &'static str> {
     let Command::Capture(args) = &args.command;
     let started = std::time::Instant::now();
-    let mut status = if cfg!(target_os = "macos") {
+    let mut status = if cfg!(any(target_os = "macos", target_os = "windows")) {
         Status::Timeout
     } else {
         Status::Unsupported
     };
     let mut reference: Option<crate::ai::context_reference::ContextReference> = None;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
+        #[cfg(target_os = "macos")]
+        use super::macos as platform;
+        #[cfg(target_os = "windows")]
+        use super::windows as platform;
+
         if let Some(worker) = super::Worker::claim() {
             let deadline = started + BUDGET;
             let local = args.local;
@@ -60,11 +65,7 @@ pub(crate) async fn run(args: &ContextArgs) -> Result<(), &'static str> {
                 tokio::time::Instant::from_std(deadline),
                 tauri::async_runtime::spawn_blocking(move || {
                     let _worker = worker;
-                    super::macos::capture(
-                        local,
-                        deadline,
-                        &std::sync::atomic::AtomicBool::new(false),
-                    )
+                    platform::capture(local, deadline, &std::sync::atomic::AtomicBool::new(false))
                 }),
             )
             .await;
@@ -77,7 +78,7 @@ pub(crate) async fn run(args: &ContextArgs) -> Result<(), &'static str> {
                             tokio::time::Instant::from_std(deadline),
                             tauri::async_runtime::spawn_blocking(move || {
                                 let _worker = worker;
-                                super::macos::validate(&captured.target, deadline)?;
+                                platform::validate(&captured.target, deadline)?;
                                 Ok((captured.partial, captured.reference))
                             }),
                         )
@@ -103,7 +104,7 @@ pub(crate) async fn run(args: &ContextArgs) -> Result<(), &'static str> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (BUDGET, &mut status, &mut reference);
     let metadata = Metadata {
         status,

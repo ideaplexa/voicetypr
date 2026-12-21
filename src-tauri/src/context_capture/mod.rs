@@ -9,12 +9,15 @@ pub(crate) mod macos;
 mod macos_policy;
 mod project_match;
 mod session;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;
+mod windows_policy;
 
 pub(crate) use session::{
     begin, cancel, discard, reference_for_polish, reset, scope, stop, Session,
 };
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Status {
@@ -41,11 +44,11 @@ pub(crate) const BUDGET: std::time::Duration = std::time::Duration::from_millis(
 
 // Only one native operation may be outstanding, including one whose deadline
 // expired. A stalled OS provider cannot cause an accumulation of detached work.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 static WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct Worker;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Worker {
     fn claim() -> Option<Self> {
         WORKER
@@ -59,7 +62,7 @@ impl Worker {
             .map(|_| Self)
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for Worker {
     fn drop(&mut self) {
         WORKER.store(false, std::sync::atomic::Ordering::Release);

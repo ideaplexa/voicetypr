@@ -1,4 +1,8 @@
 #[cfg(target_os = "macos")]
+use super::macos as platform;
+#[cfg(target_os = "windows")]
+use super::windows as platform;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use super::Worker;
 use super::{Status, BUDGET};
 use crate::ai::context_reference::ContextReference;
@@ -19,8 +23,8 @@ pub(crate) struct Session {
     generation: u64,
     cancellation: Arc<AtomicBool>,
     status: Status,
-    #[cfg(target_os = "macos")]
-    captured: Option<super::macos::Captured>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    captured: Option<platform::Captured>,
 }
 impl Session {
     fn admit(&mut self, generation: u64, enabled: bool) -> Option<Arc<AtomicBool>> {
@@ -60,7 +64,7 @@ pub(crate) fn reset(generation: u64) {
             generation,
             cancellation: Arc::new(AtomicBool::new(false)),
             status: Status::Disabled,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             captured: None,
         })
     });
@@ -132,7 +136,7 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
     tauri::async_runtime::spawn(async move {
         if enabled {
             let deadline = started + BUDGET;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             let result = if let Some(worker) = Worker::claim() {
                 let cancelled = cancellation.clone();
                 tokio::time::timeout_at(
@@ -145,7 +149,7 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
                         if !clear() {
                             return Err(Status::TargetChanged);
                         }
-                        let read = super::macos::capture(local, deadline, &cancelled);
+                        let read = platform::capture(local, deadline, &cancelled);
                         if clear() {
                             read
                         } else {
@@ -160,7 +164,7 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
             } else {
                 Err(Status::Timeout)
             };
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let result: Result<(), Status> = {
                 let _ = (local, deadline);
                 Err(Status::Unsupported)
@@ -168,7 +172,7 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
             with_session(generation, |session| {
                 if !cancellation.load(Ordering::Acquire) && Instant::now() <= deadline {
                     match result {
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "windows"))]
                         Ok(captured) => {
                             session.status = if captured.partial {
                                 Status::Partial
@@ -177,7 +181,7 @@ pub(crate) fn begin(app: &AppHandle, generation: u64) {
                             };
                             session.captured = Some(captured);
                         }
-                        #[cfg(not(target_os = "macos"))]
+                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                         Ok(()) => {}
                         Err(status) => session.status = status,
                     }
@@ -199,9 +203,9 @@ pub(crate) async fn reference_for_polish(app: &AppHandle) -> Option<ContextRefer
     if crate::recording::take::abandoned(generation) {
         return None;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        // Move the snapshot to a bounded worker, never hold a session lock during AX IPC.
+        // Move the snapshot to a bounded worker, never hold a session lock during native IPC.
         let captured = with_session(generation, |s| s.captured.take()).flatten()?;
         let worker = Worker::claim()?;
         let deadline = Instant::now() + BUDGET;
@@ -209,7 +213,7 @@ pub(crate) async fn reference_for_polish(app: &AppHandle) -> Option<ContextRefer
             tokio::time::Instant::from_std(deadline),
             tauri::async_runtime::spawn_blocking(move || {
                 let _worker = worker;
-                super::macos::validate(&captured.target, deadline)?;
+                platform::validate(&captured.target, deadline)?;
                 Ok(captured.reference)
             }),
         )
@@ -233,7 +237,7 @@ pub(crate) async fn reference_for_polish(app: &AppHandle) -> Option<ContextRefer
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
         None
@@ -249,7 +253,7 @@ mod tests {
             generation,
             cancellation: Arc::new(AtomicBool::new(false)),
             status: Status::Disabled,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             captured: None,
         }
     }
