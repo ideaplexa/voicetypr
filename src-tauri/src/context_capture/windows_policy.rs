@@ -14,7 +14,10 @@ pub(crate) fn windows_app_policy(process_path: &str) -> Result<(), Status> {
         return Err(Status::Denied);
     }
     let lower = file_name.to_ascii_lowercase();
-    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let (stem, has_exe) = match lower.strip_suffix(".exe") {
+        Some(stem) => (stem, true),
+        None => (lower.as_str(), false),
+    };
     match stem {
         "1password" | "bitwarden" | "keepass" | "keepassxc" | "dashlane" | "lastpass"
         | "enpass" | "roboform" => Err(Status::Secure),
@@ -24,7 +27,9 @@ pub(crate) fn windows_app_policy(process_path: &str) -> Result<(), Status> {
         | "brave" | "vivaldi" | "opera" | "zen" | "arc" | "slack" | "discord" | "teams"
         | "ms-teams" | "whatsapp" | "telegram" | "code" | "code - insiders" | "cursor"
         | "windsurf" | "zed" | "sublime_text" | "idea64" | "rustrover64" | "webstorm64"
-        | "pycharm64" | "clion64" | "obsidian" | "notion" | "claude" | "chatgpt" | "codex" => {
+        | "pycharm64" | "clion64" | "obsidian" | "notion" | "claude" | "chatgpt" | "codex"
+            if has_exe =>
+        {
             Ok(())
         }
         _ => Err(Status::Denied),
@@ -146,6 +151,8 @@ mod tests {
         for path in [
             "",
             r"C:\Program Files\Chrome\",
+            r"C:\evil\chrome",
+            "notepad",
             "evil-chrome.exe",
             "notepad2.exe",
             r"C:\evil\chrome.exe.bak",

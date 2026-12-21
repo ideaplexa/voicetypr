@@ -11,8 +11,8 @@ use crate::command_mode::selection::policy::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use windows::core::{Interface, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, E_NOINTERFACE, HANDLE, S_FALSE, S_OK};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
     SAFEARRAY,
@@ -26,15 +26,15 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationTextPattern2, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPattern2Id, UIA_TextPatternId,
-    UIA_WindowControlTypeId, UIA_E_NOTSUPPORTED,
+    IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Character, UIA_TextPatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 const UIA_TIMEOUT_MS: u32 = 100;
 const MAX_RUNTIME_ID_LEN: i32 = 64;
-const MAX_ANCESTOR_DEPTH: usize = 12;
+const MAX_ANCESTOR_DEPTH: usize = 32;
+const MAX_UIA_READ_UTF16: usize = 4_096;
 
 /// Validated target identity stored across capture and pre-Polish validation.
 /// Contains only plain data (`Send + Sync`), never raw COM pointers.
@@ -56,7 +56,6 @@ impl ComApartment {
     fn enter() -> Result<Self, Status> {
         // SAFETY: initialize COM on this blocking worker thread; only pair with
         // CoUninitialize when CoInitializeEx returned S_OK or S_FALSE.
-        // Only pair with CoUninitialize when CoInitializeEx returned S_OK or S_FALSE.
         // RPC_E_CHANGED_MODE means the thread is already in another apartment (e.g. STA);
         // fail closed without calling CoUninitialize.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -204,7 +203,9 @@ fn reject_embedded_terminal(
         let walker = automation
             .ControlViewWalker()
             .map_err(|_| Status::Unsupported)?;
+        let root = automation.GetRootElement().ok();
         let mut node = focused.clone();
+        let mut reached_boundary = false;
         for depth in 0..=MAX_ANCESTOR_DEPTH {
             check(deadline, cancelled)?;
             if depth > 0
@@ -212,6 +213,7 @@ fn reject_embedded_terminal(
                     .CurrentControlType()
                     .is_ok_and(|ct| ct == UIA_WindowControlTypeId)
             {
+                reached_boundary = true;
                 break;
             }
             for bstr in [
@@ -238,32 +240,36 @@ fn reject_embedded_terminal(
                     if automation
                         .CompareElements(&node, &parent)
                         .is_ok_and(|same| same.as_bool())
+                        || root.as_ref().is_some_and(|r| {
+                            automation
+                                .CompareElements(&parent, r)
+                                .is_ok_and(|same| same.as_bool())
+                        })
                     {
+                        reached_boundary = true;
                         break;
                     }
                     node = parent;
                 }
-                Err(_) => break,
+                Err(_) => {
+                    check(deadline, cancelled)?;
+                    return Err(Status::Unsupported);
+                }
             }
+        }
+        if !reached_boundary {
+            return Err(Status::Unsupported);
         }
         Ok(())
     }
 }
 
 fn text_pattern(element: &IUIAutomationElement) -> Result<IUIAutomationTextPattern, Status> {
-    // SAFETY: TextPattern2 inherits GetSelection; fall back to TextPattern when unsupported.
+    // SAFETY: GetSelection only needs IUIAutomationTextPattern.
     unsafe {
-        match element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id) {
-            Ok(pattern2) => pattern2.cast().map_err(|_| Status::Unsupported),
-            Err(error)
-                if error.code() == E_NOINTERFACE || error.code().0 as u32 == UIA_E_NOTSUPPORTED =>
-            {
-                element
-                    .GetCurrentPatternAs(UIA_TextPatternId)
-                    .map_err(|_| Status::Unsupported)
-            }
-            Err(_) => Err(Status::Unsupported),
-        }
+        element
+            .GetCurrentPatternAs(UIA_TextPatternId)
+            .map_err(|_| Status::Unsupported)
     }
 }
 
@@ -302,20 +308,27 @@ fn runtime_id(element: &IUIAutomationElement) -> Result<Vec<i32>, Status> {
 
 fn read_range_text(
     range: &IUIAutomationTextRange,
-    max_chars: usize,
+    read_utf16_limit: usize,
     deadline: Instant,
     cancelled: &AtomicBool,
-) -> Result<String, Status> {
+) -> Result<(String, bool), Status> {
     check(deadline, cancelled)?;
-    // SAFETY: UIA range read bounded by `max_chars` inside the active MTA apartment.
-    let bstr = unsafe { range.GetText(max_chars as i32) }.map_err(|_| Status::Unsupported)?;
+    // SAFETY: UIA range read bounded by `read_utf16_limit` inside the active MTA apartment.
+    let bstr =
+        unsafe { range.GetText(read_utf16_limit as i32) }.map_err(|_| Status::Unsupported)?;
     check(deadline, cancelled)?;
-    decode_utf16_bounded(&bstr).ok_or(Status::Unsupported)
+    if bstr.len() > read_utf16_limit.saturating_mul(2) {
+        return Err(Status::Unsupported);
+    }
+    let hit_cap = bstr.len() >= read_utf16_limit;
+    let text = decode_utf16_bounded(&bstr).ok_or(Status::Unsupported)?;
+    Ok((text, hit_cap))
 }
 
 fn read_before_text(
     selected: &IUIAutomationTextRange,
     max_chars: usize,
+    read_utf16_limit: usize,
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Result<String, Status> {
@@ -345,7 +358,13 @@ fn read_before_text(
     if moved > 0 {
         return Err(Status::Unsupported);
     }
-    read_range_text(&preceding, max_chars, deadline, cancelled)
+    let (text, hit_cap) = read_range_text(&preceding, read_utf16_limit, deadline, cancelled)?;
+    if hit_cap {
+        // GetText(read_utf16_limit) truncates from the start of the range, which would
+        // drop the suffix immediately preceding the cursor; fail closed on this channel.
+        return Err(Status::Unsupported);
+    }
+    Ok(text)
 }
 
 pub(super) fn capture(
@@ -376,6 +395,12 @@ pub(super) fn capture(
     }
     let selected = unsafe { ranges.GetElement(0) }.map_err(|_| Status::Unsupported)?;
     let max_chars = if local { 256usize } else { 1_000usize };
+    // Read up to 2*max_chars + 1 UTF-16 units (capped at 4096) so surrogate pairs/CRLF
+    // never truncate nearest-to-cursor text and over-limit selections trigger `Partial`.
+    let read_utf16_limit = max_chars
+        .saturating_mul(2)
+        .saturating_add(1)
+        .min(MAX_UIA_READ_UTF16);
 
     check(deadline, cancelled)?;
     let cmp = unsafe {
@@ -387,11 +412,11 @@ pub(super) fn capture(
     }
     .map_err(|_| Status::Unsupported)?;
     let selection = if cmp != 0 {
-        read_range_text(&selected, max_chars, deadline, cancelled)
+        read_range_text(&selected, read_utf16_limit, deadline, cancelled)
     } else {
-        Ok(String::new())
+        Ok((String::new(), false))
     };
-    let before = read_before_text(&selected, max_chars, deadline, cancelled);
+    let before = read_before_text(&selected, max_chars, read_utf16_limit, deadline, cancelled);
 
     let (before_text, before_partial) = match before {
         Ok(text) => (text, false),
@@ -399,18 +424,18 @@ pub(super) fn capture(
         Err(error) => return Err(error),
     };
     let (selection_text, selection_partial) = match selection {
-        Ok(text) => (text, false),
+        Ok((text, hit_cap)) => (text, hit_cap),
         Err(Status::Unsupported) => (String::new(), true),
         Err(error) => return Err(error),
     };
-    if before_partial && selection_partial {
+    if before_text.is_empty() && selection_text.is_empty() {
         return Err(Status::Unsupported);
     }
 
-    // Re-verify foreground window, focused element identity, and password state
-    // before accepting any captured text.
+    // Re-verify foreground window, focused element identity, selection range,
+    // and password state before accepting any captured text.
     check(deadline, cancelled)?;
-    if foreground_window_and_pid()? != (hwnd, pid) {
+    if foreground_window_and_pid().map_err(|_| Status::TargetChanged)? != (hwnd, pid) {
         return Err(Status::TargetChanged);
     }
     let focused_after =
@@ -421,6 +446,15 @@ pub(super) fn capture(
         return Err(Status::TargetChanged);
     }
     verify_focused_element(&focused_after, pid)?;
+    let ranges_after = unsafe { pattern.GetSelection() }.map_err(|_| Status::TargetChanged)?;
+    if unsafe { ranges_after.Length() }.map_err(|_| Status::TargetChanged)? != 1 {
+        return Err(Status::TargetChanged);
+    }
+    let selected_after =
+        unsafe { ranges_after.GetElement(0) }.map_err(|_| Status::TargetChanged)?;
+    if !unsafe { selected_after.Compare(&selected) }.is_ok_and(|same| same.as_bool()) {
+        return Err(Status::TargetChanged);
+    }
     let runtime_id = runtime_id(&focused_after)?;
 
     let (reference, bounded_partial) =
