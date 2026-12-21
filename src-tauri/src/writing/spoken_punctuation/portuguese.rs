@@ -1,0 +1,100 @@
+use super::types::Placement::{AfterWord, Break, Closing, Joining, Opening, Spaced, Suffix};
+use super::types::{always, comma, phrase_end, prefixed, Language};
+
+pub(super) const PORTUGUESE: Language = Language {
+    code: "pt",
+    prefix: "comando",
+    escape: "literal",
+    articles: &[
+        "um", "uma", "uns", "umas", "o", "a", "os", "as", "este", "esta", "esse", "essa", "aquele",
+        "aquela", "meu", "minha", "seu", "sua", "nosso", "nossa", "cada", "certo", "certa",
+    ],
+    fixed_phrases: &["em ponto"],
+    commands: &[
+        comma(&["vírgula", "virgula"]),
+        phrase_end(&["ponto", "ponto final"]),
+        always(&["ponto e vírgula", "ponto e virgula"], ";", AfterWord),
+        prefixed(&["dois pontos"], ":", AfterWord),
+        always(
+            &["ponto de interrogação", "ponto de interrogacao"],
+            "?",
+            AfterWord,
+        ),
+        always(
+            &["ponto de exclamação", "ponto de exclamacao"],
+            "!",
+            AfterWord,
+        ),
+        always(&["reticências"], "…", AfterWord),
+        always(&["nova linha", "mudar de linha"], "\n", Break),
+        always(&["novo parágrafo", "novo paragrafo"], "\n\n", Break),
+        always(&["abre aspas", "abrir aspas"], "“", Opening),
+        always(&["fecha aspas", "fechar aspas"], "”", Closing),
+        always(
+            &[
+                "abre parênteses",
+                "abrir parênteses",
+                "abre parêntese",
+                "abrir parêntese",
+                "parêntese de abertura",
+                "parêntese esquerdo",
+            ],
+            "(",
+            Opening,
+        ),
+        always(
+            &[
+                "fecha parênteses",
+                "fechar parênteses",
+                "fecha parêntese",
+                "fechar parêntese",
+                "parêntese direito",
+            ],
+            ")",
+            Closing,
+        ),
+        always(
+            &[
+                "abre colchete",
+                "abre colchetes",
+                "abrir colchetes",
+                "abrir colchete",
+                "colchete de abertura",
+                "colchete esquerdo",
+            ],
+            "[",
+            Opening,
+        ),
+        always(
+            &[
+                "fecha colchete",
+                "fecha colchetes",
+                "fechar colchetes",
+                "fechar colchete",
+                "colchete de fechamento",
+                "colchete direito",
+            ],
+            "]",
+            Closing,
+        ),
+        always(&["travessão"], "—", Spaced),
+        always(&["hífen"], "-", Joining),
+        always(&["barra invertida", "contrabarra"], "\\", Joining),
+        prefixed(&["barra"], "/", Joining),
+        prefixed(&["asterisco"], "*", Suffix),
+        always(&["e comercial", "sinal e"], "&", Spaced),
+        always(
+            &[
+                "sinal de porcentagem",
+                "sinal de percentagem",
+                "símbolo de porcentagem",
+            ],
+            "%",
+            Suffix,
+        ),
+        prefixed(&["cerquilha"], "#", Opening),
+        always(&["sinal de mais", "sinal de adição"], "+", Spaced),
+        always(&["sinal de menos"], "-", Spaced),
+        always(&["sinal de igual"], "=", Spaced),
+    ],
+};

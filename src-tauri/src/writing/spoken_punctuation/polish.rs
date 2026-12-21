@@ -1,0 +1,41 @@
+use super::types::Placement::{AfterWord, Break, Closing, Joining, Opening, Spaced, Suffix};
+use super::types::{always, comma, phrase_end, prefixed, Language};
+
+pub(super) const POLISH: Language = Language {
+    code: "pl",
+    prefix: "polecenie",
+    escape: "dosłownie",
+    articles: &[
+        "ten", "ta", "te", "tamten", "tamta", "mój", "moja", "twój", "twoja", "nasz", "nasza",
+        "każdy", "każda",
+    ],
+    fixed_phrases: &[],
+    commands: &[
+        comma(&["przecinek"]),
+        phrase_end(&["kropka"]),
+        always(&["średnik"], ";", AfterWord),
+        always(&["dwukropek"], ":", AfterWord),
+        always(&["znak zapytania"], "?", AfterWord),
+        always(&["wykrzyknik"], "!", AfterWord),
+        always(&["wielokropek"], "…", AfterWord),
+        always(&["nowa linia", "nowy wiersz"], "\n", Break),
+        always(&["nowy akapit"], "\n\n", Break),
+        always(&["otwórz cudzysłów"], "„", Opening),
+        always(&["zamknij cudzysłów"], "”", Closing),
+        always(&["otwórz nawias kwadratowy"], "[", Opening),
+        always(&["zamknij nawias kwadratowy"], "]", Closing),
+        always(&["otwórz nawias"], "(", Opening),
+        always(&["zamknij nawias"], ")", Closing),
+        prefixed(&["myślnik"], "–", Spaced),
+        prefixed(&["łącznik", "kreska"], "-", Joining),
+        always(&["ukośnik odwrotny", "ukośnik wsteczny"], "\\", Joining),
+        prefixed(&["ukośnik"], "/", Joining),
+        prefixed(&["gwiazdka"], "*", Suffix),
+        always(&["ampersand"], "&", Spaced),
+        always(&["znak procentu"], "\u{A0}%", Suffix),
+        prefixed(&["procent"], "\u{A0}%", Suffix),
+        always(&["znak plus"], "+", Spaced),
+        always(&["znak minus"], "-", Spaced),
+        always(&["znak równości"], "=", Spaced),
+    ],
+};
