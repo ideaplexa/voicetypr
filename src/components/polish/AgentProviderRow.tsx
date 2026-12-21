@@ -50,6 +50,7 @@ export function AgentProviderRow({
     fastModeEnabled,
     agentCliReady,
     agentProbe,
+    polishStats,
     latencyChipCopy,
   } = model;
 
@@ -98,8 +99,12 @@ export function AgentProviderRow({
           </div>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
             <span>{AGENT_CLI_TYPICAL_LATENCY}</span>
-            <span aria-hidden="true">·</span>
-            <span>{latencyChipCopy}</span>
+            {(agentCliReady || polishStats) && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{latencyChipCopy}</span>
+              </>
+            )}
           </p>
         </div>
 

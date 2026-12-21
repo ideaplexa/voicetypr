@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Dispatch, SetStateAction } from "react";
+import type { AISettings } from "@/types/ai";
 import type { AIProviderModel } from "@/types/providers";
 import {
   fallbackAgentCliDefault,
@@ -49,4 +51,25 @@ export async function fetchPersistedNativeReasoning(
   } catch {
     return undefined;
   }
+}
+
+export function mergePersistedReasoning(
+  current: Record<string, string>,
+  providerId: string,
+  level: string | undefined,
+): Record<string, string> {
+  return level ? { ...current, [providerId]: level } : current;
+}
+
+export async function syncPersistedNativeReasoning(
+  providerId: string,
+  setAISettings: Dispatch<SetStateAction<AISettings>>,
+): Promise<void> {
+  if (!providerId) return;
+  const level = await fetchPersistedNativeReasoning(providerId);
+  if (!level) return;
+  setAISettings((prev) => ({
+    ...prev,
+    reasoningByProvider: mergePersistedReasoning(prev.reasoningByProvider, providerId, level),
+  }));
 }

@@ -101,8 +101,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    void Promise.resolve()
-      .then(() => invoke<AiPolishModelStats[]>("get_ai_polish_stats"))
+    void invoke<AiPolishModelStats[]>("get_ai_polish_stats")
       .then((rows) => {
         if (cancelled || !Array.isArray(rows)) return;
         const next = new Map<string, AiPolishModelStats>();

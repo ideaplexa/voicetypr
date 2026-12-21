@@ -188,4 +188,49 @@ describe("ProviderSetupDialog speed guidance and latency chips", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_ai_polish_stats"));
     expect(await screen.findByText("not used yet")).toBeInTheDocument();
   });
+
+  it("does not alias CLI default stats when needsLatestModel is true and hides 'not used yet' on uninstalled CLIs", async () => {
+    vi.mocked(invoke).mockResolvedValue([
+      {
+        provider: "pi",
+        model: "",
+        avg_ms: 6400,
+        runs: 2,
+        last_used_ms: 100,
+      },
+    ]);
+
+    const { rerender } = render(
+      <ProviderSetupDialog
+        {...makeProps({
+          providerTab: "local",
+          getDisplayModels: (id) =>
+            id === "pi" ? [{ id: "openai/gpt-6-luna", name: "GPT-6 Luna", recommended: true }] : [],
+        })}
+      />,
+    );
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_ai_polish_stats"));
+    expect(screen.queryByText(/≈6\.4s/)).not.toBeInTheDocument();
+    expect(screen.getByText("not used yet")).toBeInTheDocument();
+
+    rerender(
+      <ProviderSetupDialog
+        {...makeProps({
+          providerTab: "local",
+          agentCliStatus: {
+            pi: {
+              state: "missing",
+              reasoningLevels: [],
+              supportsFastMode: false,
+            },
+          },
+          getDisplayModels: () => [],
+        })}
+      />,
+    );
+    expect(screen.getByText("Not installed in PATH")).toBeInTheDocument();
+    expect(screen.getByText(AGENT_CLI_TYPICAL_LATENCY)).toBeInTheDocument();
+    expect(screen.queryByText("not used yet")).not.toBeInTheDocument();
+  });
 });

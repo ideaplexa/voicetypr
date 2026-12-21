@@ -27,7 +27,9 @@ import {
 import { isNativeProvider } from "./nativeProvider";
 import {
   fetchPersistedNativeReasoning,
+  mergePersistedReasoning,
   resolveFastRecommendedModel,
+  syncPersistedNativeReasoning,
 } from "./fastPathDefaults";
 import { useNativeFastModeUnavailable } from "./useNativeFastModeUnavailable";
 
@@ -364,6 +366,7 @@ export function useAiProviderSettings({
 
     const unlistenAiEnabledChanged = listen<boolean>("ai-enabled-changed", (event) => {
       setAISettings((prev) => ({ ...prev, enabled: event.payload }));
+      if (event.payload) void syncPersistedNativeReasoning(aiSettings.provider, setAISettings);
     });
 
     return () => {
@@ -415,10 +418,6 @@ export function useAiProviderSettings({
       } else {
         delete nextModelsByProvider[providerId];
       }
-      const nextReasoningByProvider = persistedReasoning
-        ? { ...prev.reasoningByProvider, [providerId]: persistedReasoning }
-        : prev.reasoningByProvider;
-
       return {
         ...prev,
         enabled: true,
@@ -426,7 +425,7 @@ export function useAiProviderSettings({
         model: modelId,
         hasApiKey: true,
         modelsByProvider: nextModelsByProvider,
-        reasoningByProvider: nextReasoningByProvider,
+        reasoningByProvider: mergePersistedReasoning(prev.reasoningByProvider, providerId, persistedReasoning),
       };
     });
     setProviderApiKeys((prev) => ({ ...prev, [providerId]: true }));
@@ -469,9 +468,14 @@ export function useAiProviderSettings({
         provider: aiSettings.provider,
         model: aiSettings.model,
       });
+      const persistedReasoning = enabled ? await fetchPersistedNativeReasoning(aiSettings.provider) : undefined;
 
       recordEvent({ name: "quick_setting_changed", properties: { setting: "polish", source: "app" } });
-      setAISettings((prev) => ({ ...prev, enabled }));
+      setAISettings((prev) => ({
+        ...prev,
+        enabled,
+        reasoningByProvider: mergePersistedReasoning(prev.reasoningByProvider, aiSettings.provider, persistedReasoning),
+      }));
 
       await onPolishToggled(enabled);
 
@@ -587,6 +591,7 @@ export function useAiProviderSettings({
         provider: providerId,
         model: modelId,
       });
+      const persistedReasoning = shouldEnable ? await fetchPersistedNativeReasoning(providerId) : undefined;
 
       setAISettings((prev) => {
         const nextModelsByProvider = { ...prev.modelsByProvider };
@@ -603,6 +608,7 @@ export function useAiProviderSettings({
           model: modelId,
           hasApiKey: hasKey,
           modelsByProvider: nextModelsByProvider,
+          reasoningByProvider: mergePersistedReasoning(prev.reasoningByProvider, providerId, persistedReasoning),
         };
       });
       setAiModelNeedsReselection(false);

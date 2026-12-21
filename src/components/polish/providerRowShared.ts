@@ -219,6 +219,11 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
         ? "Endpoint not configured"
         : "API key required";
 
+  const polishStats =
+    needsLatestModel || (!agentCli && !selectedModel)
+      ? undefined
+      : props.polishStatsMap?.get(polishStatsKey(provider.id, selectedModel));
+
   return {
     agentCli,
     agentProbe,
@@ -241,10 +246,8 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
     supportsFastMode: agentCli
       ? Boolean(agentProbe?.supportsFastMode)
       : Boolean(selectedModelCapabilities?.supportsFastMode),
-    polishStats: props.polishStatsMap?.get(polishStatsKey(provider.id, selectedModel)),
-    latencyChipCopy: formatPolishLatencyChip(
-      props.polishStatsMap?.get(polishStatsKey(provider.id, selectedModel)),
-    ),
+    polishStats,
+    latencyChipCopy: formatPolishLatencyChip(polishStats),
   };
 }
 

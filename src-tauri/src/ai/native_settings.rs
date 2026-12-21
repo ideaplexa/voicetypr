@@ -21,13 +21,29 @@ fn native_provider_ids() -> Vec<String> {
         .collect()
 }
 
+fn load_raw_native_reasoning<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+) -> HashMap<String, String> {
+    store
+        .get(NATIVE_REASONING_KEY)
+        .and_then(|value| serde_json::from_value::<HashMap<String, String>>(value.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn write_native_reasoning_entry<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    provider: &str,
+    reasoning: &str,
+) {
+    let mut levels = load_raw_native_reasoning(store);
+    levels.insert(provider.to_string(), reasoning.to_string());
+    store.set(NATIVE_REASONING_KEY, json!(levels));
+}
+
 pub fn load_native_reasoning<R: tauri::Runtime>(
     store: &tauri_plugin_store::Store<R>,
 ) -> HashMap<String, String> {
-    let mut levels = store
-        .get(NATIVE_REASONING_KEY)
-        .and_then(|value| serde_json::from_value::<HashMap<String, String>>(value.clone()).ok())
-        .unwrap_or_default();
+    let mut levels = load_raw_native_reasoning(store);
     for provider in native_provider_ids() {
         let normalized = levels
             .get(&provider)
@@ -102,10 +118,7 @@ pub fn persist_lowest_reasoning_if_unset<R: tauri::Runtime>(
     if !catalog::is_native_provider(provider) || !catalog::is_small_fast_model(model) {
         return None;
     }
-    let mut levels = store
-        .get(NATIVE_REASONING_KEY)
-        .and_then(|value| serde_json::from_value::<HashMap<String, String>>(value.clone()).ok())
-        .unwrap_or_default();
+    let mut levels = load_raw_native_reasoning(store);
     if levels
         .get(provider)
         .is_some_and(|level| !level.is_empty() && NATIVE_REASONING_LEVELS.contains(&level.as_str()))
@@ -133,9 +146,7 @@ pub async fn update_native_ai_reasoning(
     persist_settings_and_invalidate(
         &app,
         |store| {
-            let mut levels = load_native_reasoning(store);
-            levels.insert(provider.clone(), reasoning.clone());
-            store.set(NATIVE_REASONING_KEY, json!(levels));
+            write_native_reasoning_entry(store, &provider, &reasoning);
             Ok(())
         },
         |error| format!("Failed to save reasoning level: {error}"),
@@ -285,6 +296,41 @@ mod tests {
                 .get("openai")
                 .map(String::as_str),
             Some(catalog::DEFAULT_REASONING_LEVEL)
+        );
+    }
+
+    #[test]
+    fn updating_one_native_provider_reasoning_does_not_freeze_other_unset_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_store::Builder::default().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let store = tauri_plugin_store::StoreBuilder::new(
+            app.handle(),
+            dir.path().join("settings-raw-reasoning"),
+        )
+        .build()
+        .unwrap();
+
+        write_native_reasoning_entry(&store, "anthropic", "high");
+        assert_eq!(load_raw_native_reasoning(&store).get("openai"), None);
+
+        assert_eq!(
+            maybe_set_fast_default_reasoning(&store, true, "openai", "gpt-6-luna").as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            load_native_reasoning(&store)
+                .get("anthropic")
+                .map(String::as_str),
+            Some("high")
+        );
+        assert_eq!(
+            load_native_reasoning(&store)
+                .get("openai")
+                .map(String::as_str),
+            Some("none")
         );
     }
 }

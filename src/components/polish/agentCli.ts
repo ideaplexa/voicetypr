@@ -168,10 +168,10 @@ export const selectFastDefaultModel = (offered: AIProviderModel[]): AIProviderMo
 
 /**
  * The model the picker shows, matching what Polish runs: the saved one while the provider still
- * lists it, else the provider's current default (for cloud providers: recommended && smallFast →
- * smallFast → recommended → first when unset; for stale saved models, keeps saved when no default
- * exists; for pi/omp, their own default when they report a usable one). Null means pi/omp have no
- * model to run, so the user chooses one of the latest. Anything else keeps the saved model.
+ * lists it, else the provider's current default (for cloud providers: first recommended, matching
+ * Rust `catalog::resolve_model`, while keeping empty `saved` empty until a model is picked; for
+ * pi/omp, their own default when they report a usable one). Null means pi/omp have no model to
+ * run, so the user chooses one of the latest. Anything else keeps the saved model.
  */
 export const currentModelFor = (providerId: string, saved: string, offered: AIProviderModel[]): string | null => {
   const agentCli = isAgentCliProvider(providerId);
@@ -179,14 +179,10 @@ export const currentModelFor = (providerId: string, saved: string, offered: AIPr
   const listed = offered.filter((model) => !isDefaultAgentCliModel(model));
   if (listed.length === 0 || (saved && listed.some((model) => model.id === saved))) return saved;
   if (cliDefaultUnavailable(providerId, offered)) return null;
-  if (!saved) {
-    return agentCli ? saved : (selectFastDefaultModel(listed)?.id ?? saved);
-  }
+  if (!saved) return saved;
   const latest = agentCli
     ? offered.find(isDefaultAgentCliModel)
-    : (listed.find((model) => model.recommended && model.smallFast) ??
-      listed.find((model) => model.smallFast) ??
-      listed.find((model) => model.recommended));
+    : listed.find((model) => model.recommended);
   return latest ? latest.id : saved;
 };
 

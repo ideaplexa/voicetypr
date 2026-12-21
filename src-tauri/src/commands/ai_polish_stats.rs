@@ -133,14 +133,16 @@ where
         else {
             continue;
         };
-        let Some(model) = writing
+        let raw_model = writing
             .get("ai_model")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+            .unwrap_or("");
+        let is_agent_cli = crate::ai::catalog::runtime_kind(provider) == Some("agent_cli");
+        if raw_model.is_empty() && !is_agent_cli {
             continue;
-        };
+        }
+        let model = raw_model;
 
         let acc = accumulators
             .entry((provider.to_string(), model.to_string()))
@@ -404,5 +406,40 @@ mod tests {
 
         cache.insert(1, index.generation(), sample);
         assert!(cache.get(index.generation(), Instant::now()).is_some());
+    }
+
+    #[test]
+    fn aggregates_agent_cli_default_runs_when_ai_model_is_omitted_or_empty() {
+        let omitted_pi = json!({
+            "status": "completed",
+            "writing": {
+                "ai_applied": true,
+                "ai_provider": "pi",
+                "stage_timings": { "deterministic_ms": 4, "ai_polish_ms": 6200 }
+            }
+        });
+        let empty_pi = entry("pi", "", true, Some(6600), "completed");
+        let omitted_cloud = json!({
+            "status": "completed",
+            "writing": {
+                "ai_applied": true,
+                "ai_provider": "openai",
+                "stage_timings": { "deterministic_ms": 4, "ai_polish_ms": 700 }
+            }
+        });
+        let rows = HashMap::from([
+            (key_at(1), omitted_pi),
+            (key_at(2), empty_pi),
+            (key_at(3), omitted_cloud),
+        ]);
+        let mut keys: Vec<String> = rows.keys().cloned().collect();
+        keys.sort_unstable_by(|a, b| compare_history_keys(a, b));
+
+        let stats = compute_polish_stats(&keys, |k| rows.get(k).cloned());
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].provider, "pi");
+        assert_eq!(stats[0].model, "");
+        assert_eq!(stats[0].runs, 2);
+        assert_eq!(stats[0].avg_ms, 6400);
     }
 }

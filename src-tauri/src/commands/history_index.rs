@@ -64,6 +64,7 @@ impl HistoryIndex {
             let mut keys = all_keys();
             keys.sort_unstable_by(|a, b| compare_history_keys(a, b));
             *guard = Some(keys);
+            self.bump_generation();
         }
         let keys = guard.as_ref().map(Vec::as_slice).unwrap_or_default();
         keys[..limit.min(keys.len())].to_vec()

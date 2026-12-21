@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentModelFor } from "./agentCli";
+import { currentModelFor, selectFastDefaultModel } from "./agentCli";
 import type { AIProviderModel } from "@/types/providers";
 
 const model = (id: string, extra: Partial<AIProviderModel> = {}): AIProviderModel => ({
@@ -49,27 +49,36 @@ describe("currentModelFor", () => {
     expect(currentModelFor("openai", "gpt-5-sol", [model("gpt-6-luna")])).toBe("gpt-5-sol");
   });
 
-  it("prefers recommended && smallFast -> smallFast -> recommended -> first when cloud model is unset", () => {
+  it("keeps empty cloud model unset until a model is picked, and matches catalog recommended fallback for stale models", () => {
+    const models = [
+      model("gpt-6.1-sol", { recommended: true, smallFast: false }),
+      model("gpt-5-mini", { recommended: false, smallFast: true }),
+    ];
+    expect(currentModelFor("openai", "", models)).toBe("");
+    expect(currentModelFor("openai", "gpt-4.1-nano", models)).toBe("gpt-6.1-sol");
+  });
+
+  it("selectFastDefaultModel prefers recommended && smallFast -> smallFast -> recommended -> first", () => {
     expect(
-      currentModelFor("openai", "", [
+      selectFastDefaultModel([
         model("gpt-6.1-sol", { recommended: true, smallFast: false }),
         model("gpt-5-mini", { recommended: false, smallFast: true }),
         model("gpt-6-luna", { recommended: true, smallFast: true }),
-      ]),
+      ])?.id,
     ).toBe("gpt-6-luna");
     expect(
-      currentModelFor("openai", "", [
+      selectFastDefaultModel([
         model("gpt-6.1-sol", { recommended: true, smallFast: false }),
         model("gpt-5-mini", { recommended: false, smallFast: true }),
-      ]),
+      ])?.id,
     ).toBe("gpt-5-mini");
     expect(
-      currentModelFor("openai", "", [
+      selectFastDefaultModel([
         model("gpt-4o"),
         model("gpt-6.1-sol", { recommended: true }),
-      ]),
+      ])?.id,
     ).toBe("gpt-6.1-sol");
-    expect(currentModelFor("openai", "", [model("gpt-4o"), model("gpt-5")])).toBe("gpt-4o");
+    expect(selectFastDefaultModel([model("gpt-4o"), model("gpt-5")])?.id).toBe("gpt-4o");
   });
 
   it("never overrides an explicitly pinned cloud model", () => {
