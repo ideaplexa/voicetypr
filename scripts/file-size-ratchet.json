@@ -72,7 +72,6 @@
   "src-tauri/src/whisper/eager_final/tests.rs": 1247,
   "src-tauri/src/whisper/manager.rs": 894,
   "src-tauri/src/window_manager.rs": 900,
-  "src-tauri/src/writing/settings.rs": 1025,
   "src/components/AppContainer.test.tsx": 763,
   "src/components/RemoteServerCard.test.tsx": 884,
   "src/components/RemoteServerCard.tsx": 622,

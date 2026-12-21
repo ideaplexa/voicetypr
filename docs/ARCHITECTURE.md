@@ -60,6 +60,8 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list — and every follow-up
 concentrated shell listed here — is now split. Completed splits:
+`writing/settings.rs` (31-line facade beside `settings/tests.rs` 417,
+`store.rs` 203, `types.rs` 171, `result.rs` 144, and `indic.rs` 95),
 `trigger/engine_host.rs` (32-line facade beside `engine_host/tests.rs` 451,
 `bindings.rs` 292, `planning.rs` 177, and `lifecycle.rs` 118),
 `commands/settings_patch.rs` (30-line facade beside `settings_patch/store_changes.rs` 424,
