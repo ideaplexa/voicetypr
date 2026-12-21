@@ -32,7 +32,7 @@ function Listening() {
   const line = !visible || status === "paused" ? "Microphone test paused."
     : status === "opening" ? "Opening microphone…"
     : status === "heard" ? ["We can hear you", device].filter(Boolean).join(" · ")
-    : status === "quiet" ? "No input yet — try another microphone in Settings"
+    : status === "quiet" ? "No input yet — try another microphone in Recording"
     : status === "error" ? "Could not open this microphone"
     : "Say something to check your microphone.";
   return (

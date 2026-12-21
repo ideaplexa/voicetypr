@@ -57,7 +57,7 @@ describe("AdvancedSection", () => {
 
     expect(
       screen.getByText(
-        "Open Shortcuts, and choose another shortcut if the current one is reserved by another app.",
+        "Open Recording, and choose another shortcut if the current one is reserved by another app.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/grant Accessibility permission/i)).not.toBeInTheDocument();

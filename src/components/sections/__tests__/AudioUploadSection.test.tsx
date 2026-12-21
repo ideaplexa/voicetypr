@@ -649,7 +649,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       });
 
       expect(toast.error).not.toHaveBeenCalledWith(
-        "Select a speech model in Models before transcribing.",
+        "Select a speech model in Transcription before transcribing.",
       );
       expect(invoke).toHaveBeenCalledWith("transcribe_audio_file", {
         filePath: "/audio/remote-file.mp3",
@@ -868,7 +868,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       await waitFor(() => {
         expect(toast.error).toHaveBeenCalledWith(
-          "Select a speech model in Models before transcribing.",
+          "Select a speech model in Transcription before transcribing.",
         );
       });
     });

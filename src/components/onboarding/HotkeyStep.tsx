@@ -50,7 +50,7 @@ export function HotkeyStep({
   return (
     <OnboardingPanel
       title="Pick your hotkey and recording mode"
-      description="This is the system-wide shortcut for triggering Voicetypr. You can change both later in Settings."
+      description="This is the system-wide shortcut for triggering Voicetypr. You can change both later in Recording."
       footer={
         <StepFooter
           onBack={onBack}

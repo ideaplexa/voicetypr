@@ -91,7 +91,7 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
     else if (action.kind === "screen") { if (action.source) onSourceFilterChange?.(action.source); onNavigate?.(action.screen); }
     else if (action.kind === "use_source")
       void Promise.resolve(updateSettings({ current_model: action.model, current_model_engine: action.engine }))
-        .catch(() => { toast.error("Couldn't switch the model. Pick it in Models."); });
+        .catch(() => { toast.error("Couldn't switch the model. Pick it in Transcription."); });
     else if (action.kind === "discard") void invoke("discard_kept_dictation", { id: action.id }).catch(() => { toast.error("Couldn't discard that recording."); }).finally(() => void refreshKept());
     else void invoke(action.anyway ? "transcribe_anyway" : "retry_kept_dictation", action.anyway ? { id: action.id } : { id: action.id, engine: action.engine }).catch((error: unknown) => { toast.error(deliveryError(error) ?? "Couldn't retry that recording. It may have expired, or the engine may no longer be ready."); }).finally(() => void refreshKept());
   };

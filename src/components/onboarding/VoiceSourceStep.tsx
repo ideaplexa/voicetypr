@@ -25,7 +25,7 @@ export function VoiceSourceStep({
     <section className="flex w-[600px] flex-col items-center gap-[30px]">
       <FrameHeading
         title="Where should your voice become text?"
-        line={`Most people start on this ${machine}. You can change this any time in Settings.`}
+        line={`Most people start on this ${machine}. You can change this any time in Transcription.`}
       />
       <div role="radiogroup" aria-label="Where your voice becomes text" className="flex flex-col gap-3 self-stretch">
         {CHOICES.map(({ source, icon: Icon, title, line }) => {

@@ -16,7 +16,7 @@ export const TOUR: { title: string; line: string; open: string; section: ScreenI
   },
   {
     title: "Say “new line”",
-    line: "Say only the command, like “new line” or “new paragraph”, then stop. Turn it on in Settings → Polish → Voice commands.",
+    line: "Say only the command, like “new line” or “new paragraph”, then stop. Turn it on in Polish → Voice commands.",
     open: "Polish",
     section: "polish",
     art: "voice_commands",

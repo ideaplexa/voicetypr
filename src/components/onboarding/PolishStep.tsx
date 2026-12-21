@@ -24,14 +24,14 @@ export function PolishStep({ readiness, busy, onOpenPolish, onNext }: {
           <p role="status">{readiness === "works"
             ? "Polish is on with your AI provider."
             : readiness === "turn_on"
-              ? "Your AI provider is connected. You can turn on Polish in Settings → Polish."
-              : "Continue to try dictation. You can set up your AI provider anytime in Settings → Polish."}</p>
+              ? "Your AI provider is connected. You can turn it on in Polish."
+              : "Continue to try dictation. You can set up your AI provider anytime in Polish."}</p>
         </div>
       </div>
       <PrimaryButton disabled={busy} onClick={onNext}>Continue</PrimaryButton>
       <QuietButton disabled={busy} onClick={onOpenPolish}>
         <Settings2 aria-hidden="true" className="size-[15px]" />
-        Open Settings → Polish
+        Open Polish
       </QuietButton>
     </section>
   );

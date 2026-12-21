@@ -87,13 +87,13 @@ describe('complete event copy mapping',()=>{
     s.dropLive(7);expect(s.items).toHaveLength(0);
   });
   it.each(['hold','toggle'] as const)('uses %s too-short copy',mode=>{expect(shortCard({generation:1,mode}).title).toBe(`Too short — ${mode==='hold'?'hold':'talk'} a bit longer`);});
-  it('binds Undo Polish recovery to the refused paste only',()=>{
+  it('binds Undo last AI edit recovery to the refused paste only',()=>{
     expect(noticeCard({kind:'swapped_to_unpolished'}).title).toBe('Original restored');
     const kinds = (Object.keys(noticeCopy) as Array<keyof typeof noticeCopy>).filter(kind=>kind.startsWith('swap_'));
     expect(kinds).toHaveLength(10);
     for(const kind of kinds){
       expect(noticeCard({kind}).actions).toEqual([]);
-      expect(noticeCard({kind,generation:42}).actions).toEqual([{label:'Copy without Polish',call:{command:'copy_last_pre_polish',generation:42}}]);
+      expect(noticeCard({kind,generation:42}).actions).toEqual([{label:'Copy original',call:{command:'copy_last_pre_polish',generation:42}}]);
     }
     expect(noticeCard({kind:'swap_uncertain_write'}).tone).toBe('amber');
   });
@@ -109,7 +109,7 @@ describe('feedback transport and actions',()=>{
     h.emit('island-notice',{kind:'swap_terminal',generation:42});
     await h.settle(500);
     expect(h.invoke).not.toHaveBeenCalledWith('copy_last_pre_polish',expect.anything());
-    expect(h.get('.act').textContent).toBe('Copy without Polish');
+    expect(h.get('.act').textContent).toBe('Copy original');
     fireEvent.click(h.get('.act'));
     await h.settle(0);
     expect(h.invoke).toHaveBeenCalledWith('copy_last_pre_polish',{generation:42});

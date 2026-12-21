@@ -254,7 +254,7 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         disabled("copy_last_transcription", copy_label)
     });
     if s.pre_polish_copy_generation.is_some() {
-        let pre_polish_label = wording("Copy Without Polish", "Copy without Polish");
+        let pre_polish_label = wording("Copy Original", "Copy original");
         items.push(action("copy_last_pre_polish", pre_polish_label));
     }
     items.push(Item::Separator);

@@ -191,7 +191,11 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
               )}
               {filteredProviders.length === 0 && (
                 <div className="rounded-lg border border-dashed border-border/70 px-4 py-6 text-center text-sm text-muted-foreground">
-                  No providers or models match your search.
+                  {providerQuery
+                    ? "No providers or models match your search."
+                    : providerTab === "local"
+                      ? "No local AI apps available."
+                      : "No cloud providers available."}
                 </div>
               )}
 

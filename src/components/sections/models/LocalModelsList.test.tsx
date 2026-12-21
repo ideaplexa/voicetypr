@@ -108,10 +108,16 @@ describe("LocalModelsList on Windows ONNX rows", () => {
       { error: "Parakeet download stalled. Check your connection and try again." },
     );
     expect(
-      screen.getByText("Parakeet download stalled. Check your connection and try again."),
+      screen.getByText("Check your internet connection and try again."),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
     expect(screen.getByText("In use")).toBeInTheDocument();
+  });
+
+  it("translates a raw download verification failure into calm copy", () => {
+    list(v3, { error: "verification_failed" });
+    expect(screen.getByText("Couldn’t finish downloading this model. Try again.")).toBeInTheDocument();
+    expect(screen.queryByText(/verification_failed|sha256|checksum/i)).not.toBeInTheDocument();
   });
 
   it("offers nothing once the update is installed", () => {

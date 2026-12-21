@@ -68,18 +68,15 @@ impl ParakeetManager {
         all(target_os = "windows", target_arch = "x86_64"),
         allow(clippy::needless_return)
     )]
-    fn friendly_spawn_message(details: &str) -> String {
+    fn friendly_spawn_message(_details: &str) -> String {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
-            let _ = details;
             return "Parakeet is unavailable on this Windows system. Try downloading the model again or choose another engine.".to_string();
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         {
-            format!(
-                "Parakeet is unavailable. Please reinstall Voicetypr or remove the quarantine flag by running `xattr -dr com.apple.quarantine /Applications/Voicetypr.app`. Details: {}",
-                details
-            )
+            "macOS blocked a speech component. Reinstall Voicetypr or try another model."
+                .to_string()
         }
     }
 

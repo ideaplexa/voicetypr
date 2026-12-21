@@ -44,7 +44,7 @@ fn selection_error(
         }
     }
     if engine == "parakeet" && !model.is_empty() && !downloaded {
-        Some("The selected Parakeet model is missing or incomplete. Download it in Models before recording.")
+        Some("The selected Parakeet model is missing or incomplete. Download it in Transcription before recording.")
     } else {
         None
     }
@@ -143,7 +143,7 @@ mod selected_model_tests {
         assert!(
             selection_error("parakeet", "parakeet-tdt-0.6b-v3", false, &availability)
                 .unwrap()
-                .contains("Download it in Models")
+                .contains("Download it in Transcription")
         );
         assert!(selection_error("parakeet", "parakeet-tdt-0.6b-v3", true, &availability).is_none());
     }

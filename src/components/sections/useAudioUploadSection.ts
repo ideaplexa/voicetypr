@@ -145,7 +145,7 @@ export function useAudioUploadSection() {
     }
 
     if (!settings?.current_model && !effectiveRemoteAvailable) {
-      toast.error("Select a speech model in Models before transcribing.");
+      toast.error("Select a speech model in Transcription before transcribing.");
       return;
     }
 

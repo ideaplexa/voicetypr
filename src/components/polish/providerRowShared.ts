@@ -217,14 +217,14 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
           : agentCliState === "outdated"
             ? updateRequiredCopy
             : agentCliState === "missing"
-              ? "Not installed in PATH"
+              ? "Not found on this computer"
               : "Installation status unavailable"
     : hasKey
       ? isSelected
         ? null
         : "Ready"
       : provider.isCustom
-        ? "Endpoint not configured"
+        ? "Server address needed"
         : "API key required";
 
   const polishStats =

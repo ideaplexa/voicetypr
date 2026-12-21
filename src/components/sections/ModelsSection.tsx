@@ -8,6 +8,7 @@ import { SpokenLanguagesSelection } from "@/components/SpokenLanguagesSelection"
 import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
 import { isCloudModel, isLocalModel } from "@/types";
+import { friendlyModelError } from "@/lib/friendlyErrors";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
 import { resolveCloudModelLabel } from "@/lib/cloudProviders";
 import { AlertCircle, Cloud, Laptop, Network } from "lucide-react";
@@ -69,7 +70,7 @@ export function ModelsSection({
   const { pending, recommendation, refreshPending } = useLanguageRecommendations(language.settings, language.spokenLanguages);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
   const modelLoading = useModelLoading((model, reason) => {
-    if (model === currentModel) setSelectProblem({ model, reason, load: true });
+    if (model === currentModel) setSelectProblem({ model, reason: friendlyModelError(reason), load: true });
   });
   const cloud = useCloudProviders({
     onSelect: select,
@@ -83,7 +84,7 @@ export function ModelsSection({
       : "local";
   const modelLabel = (name: string) => getModelDisplayName(name, Object.fromEntries(models)) || humanizeModelId(name);
   useTauriEvent<{ model: string; reason: string }>("engine-switch-save-failed", ({ model, reason }) => {
-    setLanguageProblem({ title: `Couldn't switch to ${modelLabel(model)}`, reason });
+    setLanguageProblem({ title: `Couldn't switch to ${modelLabel(model)}`, reason: friendlyModelError(reason, "The change wasn't saved.") });
   });
   const [localSourceFilter, setLocalSourceFilter] = useState<SourceFilter>(trackedSource);
   const sourceFilter = controlledSourceFilter ?? localSourceFilter;
@@ -273,7 +274,7 @@ export function ModelsSection({
       setUndoProblem(null);
       setSelectProblem((problem) => (problem?.load && problem.model === name ? problem : null));
     } catch (error) {
-      setSelectProblem({ model: name, reason: getErrorMessage(error, "The change wasn't saved.") });
+      setSelectProblem({ model: name, reason: friendlyModelError(error, "The change wasn't saved.") });
     } finally {
       if (isLocal(name)) {
         await modelLoading.refresh();
@@ -388,7 +389,7 @@ export function ModelsSection({
         {sourceFilter === "cloud" ? (
           <SettingsCard
             title="Cloud providers"
-            description="Your own API key connects each provider. Personal Library words and corrections may be sent as context; snippets are not sent."
+            description="Your own API key connects each provider. Dictionary words and corrections may be sent as context; snippets are not sent."
             className="!p-0 overflow-hidden [&>div:first-child]:px-4 [&>div:first-child]:py-3 [&>div:first-child]:border-b [&>div:first-child]:border-border [&>div:last-child]:mt-0"
           >
             <RadioGroup

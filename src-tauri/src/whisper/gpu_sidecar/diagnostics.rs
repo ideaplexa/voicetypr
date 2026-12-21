@@ -43,7 +43,7 @@ pub(super) fn classify_gpu_error(error: &str) -> GpuDiagnostic {
         return GpuDiagnostic {
             code: "sidecar_missing",
             action: "report_bug",
-            message: "The bundled Vulkan helper is missing or broken. Reinstall Voicetypr, then report a bug if this continues.",
+            message: "GPU acceleration is missing or damaged. Reinstall Voicetypr, then report a bug if this continues.",
         };
     }
 
@@ -55,7 +55,7 @@ pub(super) fn classify_gpu_error(error: &str) -> GpuDiagnostic {
         return GpuDiagnostic {
             code: "sidecar_protocol_error",
             action: "report_bug",
-            message: "The Vulkan helper returned an unexpected response. Voicetypr is using CPU mode; please report this bug.",
+            message: "GPU acceleration returned an unexpected response. Voicetypr is using CPU mode; please report this bug.",
         };
     }
 
@@ -63,7 +63,7 @@ pub(super) fn classify_gpu_error(error: &str) -> GpuDiagnostic {
         return GpuDiagnostic {
             code: "sidecar_timeout",
             action: "use_cpu",
-            message: "The Vulkan helper did not respond in time. Voicetypr is using CPU mode.",
+            message: "Graphics acceleration didn’t respond in time. Voicetypr is using CPU mode.",
         };
     }
 

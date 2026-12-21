@@ -15,6 +15,7 @@ import {
 } from "@/components/app/mainNavigation";
 import { useEventCoordinator } from "@/hooks/useEventCoordinator";
 import { updateService } from "@/services/updateService";
+import { friendlyModelError } from "@/lib/friendlyErrors";
 import { createLogger } from "@/lib/logger";
 import { setupLeftForLater } from "@/components/onboarding/setupSteps";
 import { showLicenseReason } from "@/lib/license-reason";
@@ -155,10 +156,11 @@ export function useAppEvents({
         });
 
         await register<string>("parakeet-unavailable", (message) => {
-          const description =
+          const description = friendlyModelError(
             typeof message === "string" && message.trim().length > 0
               ? message
-              : "Parakeet is unavailable on this Mac. Please reinstall Voicetypr or remove the quarantine flag.";
+              : "macOS blocked a speech component. Reinstall Voicetypr or try another model.",
+          );
           log.error("Parakeet unavailable:", description);
           toast.error("Parakeet Unavailable", {
             description,
@@ -223,8 +225,8 @@ export function useAppEvents({
           setActiveSection("home");
           toast.error(data.title || "No Models Available", {
             description: setupLeftForLater() !== null
-              ? "Choose a model to start dictating. Continue setup on Home, or pick one in Models."
-              : data.suggestion ?? data.message ?? "Connect a cloud provider or download a local model in Models before recording.",
+              ? "Choose a model to start dictating. Continue setup on Home, or pick one in Transcription."
+              : data.suggestion ?? data.message ?? "Connect a cloud provider or download a local model in Transcription before recording.",
             duration: 8000,
           });
         });

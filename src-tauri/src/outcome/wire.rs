@@ -81,7 +81,7 @@ pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str,
     match failed {
         ActionFailed::SwapBack(reason) => {
             let body = if reason.offers_copy() && swap_back::copy_fallback_generation().is_some() {
-                "Copy without Polish is available in the Voicetypr menu."
+                "Copy original is available in the Voicetypr menu."
             } else {
                 "Check your last dictation in the editor."
             };
@@ -109,7 +109,7 @@ pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str,
         ),
         ActionFailed::PolishToggle => (
             "Couldn't switch Polish",
-            "Turn Polish on or off in Voicetypr's Settings.",
+            "Turn Polish on or off on the Polish screen.",
         ),
         ActionFailed::OpenDashboard => (
             "Couldn't open Voicetypr",
@@ -288,7 +288,7 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
         ),
         Outcome::Refused(Refusal::CloudKeyRejected) => (
             "Cloud key rejected",
-            "Your cloud key was rejected. Update it in Voicetypr's Settings.",
+            "Your cloud key was rejected. Update it on the Transcription screen.",
             None,
         ),
         Outcome::ActionFailed(failed) => {
@@ -302,7 +302,7 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
         ),
         Outcome::Changed(Changed::PolishNeedsSetup) => (
             "Set up an AI model to use Polish",
-            "Choose an AI model in Voicetypr's Settings.",
+            "Choose an AI model on the Polish screen.",
             None,
         ),
         Outcome::Refused(Refusal::StillFinishing) => (
@@ -696,10 +696,10 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
             } else if *cloud_key_missing {
                 (
                     "No Speech Recognition Sources",
-                    "Please configure your cloud transcription key in Models before recording.",
+                    "Please configure your cloud transcription key in Transcription before recording.",
                 )
             } else {
-                ("No Speech Recognition Sources", "Connect a cloud provider or download a local model in Models before recording.")
+                ("No Speech Recognition Sources", "Connect a cloud provider or download a local model in Transcription before recording.")
             };
             (
                 "no-models-error",

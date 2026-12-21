@@ -589,7 +589,7 @@ describe("AppContainer", () => {
     await act(async () => {
       await callback({
         title: "No models available",
-        message: "Connect a cloud provider or download a local model in Models before recording.",
+        message: "Connect a cloud provider or download a local model in Transcription before recording.",
       });
     });
 
@@ -624,7 +624,7 @@ describe("AppContainer", () => {
     await act(async () => {
       await callback({
         title: "No models available",
-        message: "Connect a cloud provider or download a local model in Models before recording.",
+        message: "Connect a cloud provider or download a local model in Transcription before recording.",
       });
     });
 

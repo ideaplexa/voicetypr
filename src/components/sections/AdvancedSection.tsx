@@ -63,7 +63,7 @@ const QUICK_FIXES: QuickFix[] = [
     solution: () =>
       isMacOS
         ? "Place the cursor in an editable text field. Check Accessibility permission under Settings → Troubleshooting."
-        : "Place the cursor in an editable text field, then confirm Auto-paste after transcription is enabled in Settings.",
+        : "Place the cursor in an editable text field, then confirm Auto-paste after transcription is enabled in Recording.",
   },
   {
     id: "hotkey",
@@ -73,7 +73,7 @@ const QUICK_FIXES: QuickFix[] = [
     solution: () =>
       isMacOS
         ? "Open Settings → Troubleshooting and grant Accessibility permission so the global shortcut can work."
-        : "Open Shortcuts, and choose another shortcut if the current one is reserved by another app.",
+        : "Open Recording, and choose another shortcut if the current one is reserved by another app.",
   },
   {
     id: "download",
@@ -81,7 +81,7 @@ const QUICK_FIXES: QuickFix[] = [
     icon: Download,
     issue: "A local model download is not progressing.",
     solution: () =>
-      "Open Models, cancel the current download, and try again. Check your internet connection before retrying.",
+      "Open Transcription, cancel the current download, and try again. Check your internet connection before retrying.",
   },
 ];
 

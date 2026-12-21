@@ -119,11 +119,12 @@ describe("Models while a model loads", () => {
     emit("model-load-state", load);
     expect(list().getByText("Loading…")).toBeInTheDocument();
 
-    emit("model-load-state", { ...load, phase: "failed", reason: "Failed to load model: no Neural Engine" });
+    emit("model-load-state", { ...load, phase: "failed", reason: "This CPU cannot run ONNX models. AVX2, FMA and associated CPU features are required." });
 
     const problem = screen.getByRole("alert");
     expect(problem).toHaveTextContent("Couldn't load Parakeet V2");
-    expect(problem).toHaveTextContent("no Neural Engine");
+    expect(problem).toHaveTextContent("This model doesn’t work on this PC. Choose another model.");
+    expect(problem).not.toHaveTextContent("AVX2");
     expect(list().getByText("Not loaded")).toBeInTheDocument();
     expect(list().queryByText("In use")).not.toBeInTheDocument();
     expect(screen.getByText(/Not loaded: Parakeet V2/)).toBeInTheDocument();

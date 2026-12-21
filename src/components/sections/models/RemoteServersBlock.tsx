@@ -59,7 +59,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
                 disabled={isDiscoveringServers}
               >
                 {isDiscoveringServers ? <Spinner className="size-4" /> : null}
-                Scan LAN
+                Find computers
               </Button>
               <Button
                 size="sm"

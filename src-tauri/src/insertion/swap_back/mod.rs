@@ -29,11 +29,11 @@ pub enum SwapSkipped {
 impl SwapSkipped {
     pub(crate) fn message(self) -> &'static str {
         match self {
-            Self::NothingToUndo => "No polished paste to undo",
-            Self::Expired => "Too late to undo Polish",
+            Self::NothingToUndo => "Nothing to undo",
+            Self::Expired => "Too late to undo",
             Self::TypedSince => "You typed after the paste",
             Self::FocusChanged => "The field changed",
-            Self::Terminal => "Can’t undo Polish in a terminal",
+            Self::Terminal => "Can’t undo in a terminal",
             Self::CantVerify => "Can’t verify the pasted text",
             Self::SecureInput => "Secure Input is on",
             Self::NotWatching => "Can’t check for typing",

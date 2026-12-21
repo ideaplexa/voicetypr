@@ -14,8 +14,8 @@ export function WhisperSpeedCard() {
   return (
     <SettingsCard title="Whisper performance">
       <SettingRow
-        title="Speed mode"
-        description="Faster transcription (flash attention); pairs best with Large v3 Turbo."
+        title="Faster transcription"
+        description="Speeds up local transcription. Works best with Large v3 Turbo."
         control={
           <Switch
             id="whisper-speed-mode"

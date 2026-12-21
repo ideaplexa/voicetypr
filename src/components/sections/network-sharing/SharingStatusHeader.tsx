@@ -137,7 +137,7 @@ export function SharingStatusHeader({
               </p>
               <p className="text-xs text-amber-600 dark:text-amber-500">
                 Cloud sources cannot be shared over the network. Select a downloaded Whisper or
-                Parakeet model in the Models tab to enable sharing.
+                Parakeet model in Transcription to enable sharing.
               </p>
             </div>
           </div>

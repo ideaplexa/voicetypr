@@ -75,7 +75,8 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
     }
     if matches!(route, route::TakeRoute::Unconfirmed) {
         drop(request);
-        let message = "Could not read network settings. Choose a dictation source again in Models";
+        let message =
+            "Could not read network settings. Choose a dictation source in Transcription.";
         return Err(crate::outcome::fail_now(
             &app,
             crate::outcome::Outcome::Refused(crate::outcome::Refusal::SelectedModel(message)),

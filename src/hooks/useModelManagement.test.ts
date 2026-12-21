@@ -351,6 +351,8 @@ describe("useModelManagement", () => {
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledTimes(1);
     });
+    expect(String(vi.mocked(toast.error).mock.calls[0][0])).toContain("Couldn’t finish downloading this model. Try again.");
+    expect(String(vi.mocked(toast.error).mock.calls[0][0])).not.toContain("verification_failed");
 
     // The backend also emits download-error for the SAME request; it must NOT toast again.
     await act(async () => {

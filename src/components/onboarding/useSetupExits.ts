@@ -85,9 +85,9 @@ export function useSetupExits(
     if (!note || note.on !== currentStep) return null;
     switch (note.kind) {
       case "shortcut":
-        return `Your shortcut is ${shortcut}. Change it any time in Settings → Shortcuts.`;
+        return `Your shortcut is ${shortcut}. Change it any time in Recording.`;
       case "shortcut-unsaved":
-        return "Voicetypr couldn’t save or check a shortcut. Set one in Settings → Shortcuts.";
+        return "Voicetypr couldn’t save or check a shortcut. Set one in Recording.";
       case "no-engine":
         return "No model yet. Home shows it until you choose one.";
       case "microphone-off":

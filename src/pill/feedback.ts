@@ -24,7 +24,7 @@ export function blockedCard(e: DictationBlocked, mac: boolean): FeedbackCard {
     license_verify_required: ["Couldn't verify your license",'Connect to the internet, then recheck','Recheck'],
     no_engine: ['No voice engine set up','Download a model or add a cloud key','Set up'],
     cloud_key_missing: ['Cloud key missing','Add a key to keep dictating','Fix key'],
-    cloud_key_rejected: ['Cloud key rejected','Update the key in Settings','Fix key'],
+    cloud_key_rejected: ['Cloud key rejected','Update the key in Transcription','Fix key'],
     soniox_storage_full: ['Soniox storage is full','Delete old recordings to keep dictating','Clean up'],
     disk_full: ['Disk is full',mac ? 'Free up space on this Mac to dictate' : 'Free up space on this PC to dictate',''],
     mic_permission_denied: ['Microphone access is off',mac ? 'Allow Voicetypr in Privacy & Security' : 'Allow Voicetypr in Privacy settings',settings],
@@ -164,11 +164,11 @@ export function noteCard(e: DictationNote): FeedbackCard {
 export function shortCard(e: RecordingTooShort) { return card('too_short',`Too short — ${e.mode === 'hold' ? 'hold' : 'talk'} a bit longer`,'',2200); }
 export const noticeCopy = {
   swapped_to_unpolished:'Original restored',
-  swap_nothing_to_undo:'No polished paste to undo',
-  swap_expired:'Too late to undo Polish',
+  swap_nothing_to_undo:'Nothing to undo',
+  swap_expired:'Too late to undo',
   swap_typed_since:'You typed after the paste',
   swap_focus_changed:'The field changed',
-  swap_terminal:'Can’t undo Polish in a terminal',
+  swap_terminal:'Can’t undo in a terminal',
   swap_cant_verify:'Can’t verify the pasted text',
   swap_secure_input:'Secure Input is on',
   swap_not_watching:'Can’t check for typing',
@@ -192,7 +192,7 @@ export const noticeCopy = {
 export function noticeCard(e: IslandNotice) {
   if (e.kind.startsWith('swap_')) {
     const actions: CardAction[] = e.generation === undefined ? [] : [
-      {label:'Copy without Polish',call:{command:'copy_last_pre_polish',generation:e.generation}},
+      {label:'Copy original',call:{command:'copy_last_pre_polish',generation:e.generation}},
     ];
     return card(`notice:${e.kind}`,noticeCopy[e.kind],'',6500,e.kind === 'swap_uncertain_write' ? 'amber' : 'neutral',actions);
   }

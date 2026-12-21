@@ -7,6 +7,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { friendlyModelError } from "@/lib/friendlyErrors";
 import { getModelDisplayName } from "@/lib/model-display";
 import { languageName, machineName } from "@/lib/engine-switch";
 import { cn } from "@/lib/utils";
@@ -103,7 +104,7 @@ export function LocalModelsList({
                 <p className="mt-0.5 text-xs text-muted-foreground">Update available: more accurate, {update}</p>
               ) : null}
               {error && !busy && (!usable || update) ? (
-                <p className="text-xs text-destructive">{error}</p>
+                <p className="text-xs text-destructive">{friendlyModelError(error)}</p>
               ) : null}
             </div>
             {update ? (

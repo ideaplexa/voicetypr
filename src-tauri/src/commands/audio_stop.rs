@@ -66,7 +66,7 @@ pub(super) async fn select_direct_engine(
             if config.current_model.is_empty() {
                 return Err(MissingEngine::new(
                     "No cloud transcription model configured",
-                    "Please choose a cloud transcription model from Models before recording.",
+                    "Please choose a cloud transcription model from Transcription before recording.",
                 ));
             }
 
@@ -74,7 +74,7 @@ pub(super) async fn select_direct_engine(
                 return Err(MissingEngine::cloud_key(
                     format!("{} key not configured", provider.display_name()),
                     format!(
-                        "Please configure your {} key in Models before recording.",
+                        "Please configure your {} key in Transcription before recording.",
                         provider.display_name()
                     ),
                 ));
@@ -114,7 +114,7 @@ async fn select_whisper(
         } else {
             (
                 "No speech recognition models installed",
-                "Please download at least one speech recognition model from Models to use Voicetypr.",
+                "Please download at least one speech recognition model from Transcription to use Voicetypr.",
             )
         };
         return Err(MissingEngine::new(title, message));

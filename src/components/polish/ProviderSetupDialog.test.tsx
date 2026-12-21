@@ -265,7 +265,7 @@ describe("ProviderSetupDialog speed guidance and latency chips", () => {
         })}
       />,
     );
-    expect(screen.getByText("Not installed in PATH")).toBeInTheDocument();
+    expect(screen.getByText("Not found on this computer")).toBeInTheDocument();
     expect(screen.getByText(AGENT_CLI_TYPICAL_LATENCY)).toBeInTheDocument();
     expect(screen.queryByText("not used yet")).not.toBeInTheDocument();
   });

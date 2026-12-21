@@ -57,7 +57,7 @@ describe("homeNeeds", () => {
   });
   it("says a rejected key was the reason a recording was kept", () => {
     const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "Soniox", alt_engine_short: null, alt_engine_id: null, remaining_ms: 600_000, busy: false, kind: "key_rejected" }] });
-    expect(row.description).toBe("Soniox rejected the key. Update it in Settings, then retry. Audio kept for 10 more minutes.");
+    expect(row.description).toBe("Soniox rejected the key. Update it in Transcription, then retry. Audio kept for 10 more minutes.");
     expect(row.button).toBe("Retry");
   });
   it("says a cut-short recording kept only its start, and retries it on the current model", () => {

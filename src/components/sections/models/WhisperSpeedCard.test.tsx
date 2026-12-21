@@ -24,7 +24,8 @@ describe("WhisperSpeedCard", () => {
     render(<WhisperSpeedCard />);
 
     expect(screen.getByText("Whisper performance")).toBeInTheDocument();
-    expect(screen.getByText("Speed mode")).toBeInTheDocument();
+    expect(screen.getByText("Faster transcription")).toBeInTheDocument();
+    expect(screen.getByText("Speeds up local transcription. Works best with Large v3 Turbo.")).toBeInTheDocument();
   });
 
   it("stays hidden on Windows", () => {
@@ -34,6 +35,6 @@ describe("WhisperSpeedCard", () => {
     render(<WhisperSpeedCard />);
 
     expect(screen.queryByText("Whisper performance")).not.toBeInTheDocument();
-    expect(screen.queryByText("Speed mode")).not.toBeInTheDocument();
+    expect(screen.queryByText("Faster transcription")).not.toBeInTheDocument();
   });
 });

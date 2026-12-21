@@ -331,10 +331,10 @@ impl Reply {
                 "Nothing started: the selected remote Voicetypr is unavailable. Reconnect it or choose another source in Voicetypr."
             }
             Self::CloudKeyMissing => {
-                "Nothing started: add your cloud transcription key in Voicetypr's Models."
+                "Nothing started: add your cloud transcription key in Voicetypr's Transcription."
             }
             Self::ModelMissing => {
-                "The selected model or engine can't be used. Download it or choose another in Voicetypr's Models."
+                "The selected model or engine can't be used. Download it or choose another in Voicetypr's Transcription."
             }
             Self::CloudKeyRejected => {
                 "Nothing started: the cloud provider rejected your key. Check it in Voicetypr."

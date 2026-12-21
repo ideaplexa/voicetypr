@@ -444,7 +444,7 @@ pub(crate) async fn resolve_engine_for_model<R: tauri::Runtime>(
                 })
             } else {
                 Err(format!(
-                    "{} key not configured. Please configure it in Models.",
+                    "{} key not configured. Please configure it in Transcription.",
                     provider.display_name()
                 ))
             }
@@ -491,7 +491,7 @@ pub(crate) async fn resolve_engine_for_model<R: tauri::Runtime>(
                     });
                 } else {
                     return Err(format!(
-                        "{} key not configured. Please configure it in Models.",
+                        "{} key not configured. Please configure it in Transcription.",
                         provider.display_name()
                     ));
                 }

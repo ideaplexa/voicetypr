@@ -27,7 +27,7 @@ export function getRecommendedActionDescription(action: string): string | undefi
     case "use_cpu":
       return "Use CPU mode for now, or retry GPU after updating your graphics driver.";
     case "report_bug":
-      return "Report this with logs so we can inspect the packaged GPU helper.";
+      return "Report this with logs so we can inspect GPU acceleration.";
     default:
       return undefined;
   }
@@ -55,7 +55,7 @@ export function getAccelerationGuidance(status: AccelerationStatus | null): stri
     case "sidecar_protocol_error":
       return "Voicetypr has a package or runtime issue. Please report this with logs. Voicetypr will keep using CPU transcription safely.";
     case "sidecar_timeout":
-      return "The Vulkan helper did not respond in time. Voicetypr will keep using CPU transcription safely; retry Test GPU after updating your graphics driver.";
+      return "Graphics acceleration didn’t respond in time. Voicetypr will keep using CPU transcription safely; retry Test GPU after updating your graphics driver.";
     case "model_missing":
       return "Download or select a local Whisper model before testing GPU acceleration. Voicetypr will keep using CPU transcription safely.";
     default:

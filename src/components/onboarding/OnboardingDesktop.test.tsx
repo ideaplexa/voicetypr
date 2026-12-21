@@ -2434,11 +2434,11 @@ describe("OnboardingDesktop", () => {
       expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     });
 
-    it("opens Settings → Polish and remembers where to resume setup", async () => {
+    it("opens Polish and remembers where to resume setup", async () => {
       const user = userEvent.setup();
       renderOnboarding();
       await reachPolish(user);
-      await user.click(screen.getByRole("button", { name: "Open Settings → Polish" }));
+      await user.click(screen.getByRole("button", { name: "Open Polish" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("polish"));
       expect(localStorage.getItem("setup_resume_step")).toBe("polish");
     });
@@ -2601,7 +2601,7 @@ describe("OnboardingDesktop", () => {
       expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "toggle"));
       // What the writer saved is adopted, so a later settings save can't restore the old shortcut.
       expect(adoptSavedMock).toHaveBeenCalledWith({ hotkey: "Alt+Space", recording_mode: "toggle" });
-      expect(screen.getByText(/^Your shortcut is .*Space\. Change it any time in Settings → Shortcuts\.$/)).toBeInTheDocument();
+      expect(screen.getByText(/^Your shortcut is .*Space\. Change it any time in Recording\.$/)).toBeInTheDocument();
     });
 
     it("Skip on the shortcut keeps Hold to talk for a hold-to-talk user", async () => {
@@ -2629,7 +2629,7 @@ describe("OnboardingDesktop", () => {
       await toShortcut(user);
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
-      expect(screen.getByText("Voicetypr couldn’t save or check a shortcut. Set one in Settings → Shortcuts.")).toBeInTheDocument();
+      expect(screen.getByText("Voicetypr couldn’t save or check a shortcut. Set one in Recording.")).toBeInTheDocument();
     });
 
     it("Skip on Polish continues to first dictation", async () => {

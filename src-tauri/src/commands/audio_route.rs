@@ -5,7 +5,7 @@ use tauri_plugin_store::StoreExt;
 
 pub(super) const SOURCE_CHANGED: &str = "The dictation source changed or is unavailable";
 pub(crate) const CLOUD_CHANGED: &str =
-    "The transcription source changed. Check Models and try again.";
+    "The transcription source changed. Check Transcription and try again.";
 
 pub(crate) struct DesktopFile {
     pub(super) cancellation: crate::transcription::request::CancellationToken,
@@ -81,9 +81,7 @@ pub(crate) async fn check_file_cloud<R: Runtime>(
 ) -> Result<(), String> {
     let route = TakeRoute::read(app).await;
     if route == TakeRoute::Unconfirmed {
-        return Err(
-            "Couldn’t read network settings. Choose a model in Models before transcribing.".into(),
-        );
+        return Err("Couldn’t read network settings. Choose one in Transcription.".into());
     }
     if route != TakeRoute::Cloud(provider)
         || engine_hint.and_then(crate::cloud_stt::CloudProvider::from_id) != Some(provider)

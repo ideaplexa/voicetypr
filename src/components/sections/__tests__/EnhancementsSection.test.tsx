@@ -665,7 +665,7 @@ describe("EnhancementsSection", () => {
     const polishSwitch = within(provider).getByRole("switch", { name: "Enable AI Polish" });
     await waitFor(() => expect(polishSwitch).toBeEnabled());
     expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
-      "Polish", "AI Polish", "Default style", "Polish behavior", "Per-app styles", "Offline dictation tools", "Local Light",
+      "Polish", "AI Polish", "Default style", "Polish behavior", "Per-app styles", "Offline dictation tools",
     ]);
     const behavior = screen.getByRole("heading", { name: "Polish behavior" }).closest("section")!;
     expect(within(behavior).getAllByRole("switch")).toEqual(
@@ -699,7 +699,7 @@ describe("EnhancementsSection", () => {
     );
     renderWithProviders();
 
-    expect(await screen.findByText("Verified files are stored on this device.")).toBeInTheDocument();
+    expect(await screen.findByText("Runs privately on this computer.")).toBeInTheDocument();
     const styles = screen.getByRole("group", { name: "Default style" });
     await waitFor(() => expect(within(styles).getByRole("button", { name: "Clean" })).toBeEnabled());
     expect(within(styles).getByRole("button", { name: "Writing" })).toBeDisabled();
@@ -734,7 +734,7 @@ describe("EnhancementsSection", () => {
     );
     renderWithProviders();
 
-    expect(await screen.findByText("Verified files are stored on this device.")).toBeInTheDocument();
+    expect(await screen.findByText("Runs privately on this computer.")).toBeInTheDocument();
     const styles = screen.getByRole("group", { name: "Default style" });
     await waitFor(() =>
       expect(within(styles).getByRole("button", { name: "Writing" })).toBeEnabled(),
@@ -771,7 +771,7 @@ describe("EnhancementsSection", () => {
     );
     renderWithProviders();
 
-    expect(await screen.findByText("Verified files are stored on this device.")).toBeInTheDocument();
+    expect(await screen.findByText("Runs privately on this computer.")).toBeInTheDocument();
     const styles = screen.getByRole("group", { name: "Default style" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Choose provider and model" })).toHaveTextContent("Claude Code"));
     expect(within(styles).getByRole("button", { name: "Clean" })).toBeDisabled();

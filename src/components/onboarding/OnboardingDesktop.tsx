@@ -273,7 +273,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               />
             ) : null}
             notice={currentStep === "shortcut" ? stepNotice(
-              "Pick another shortcut, or use the default and change it later in Settings → Shortcuts.",
+              "Pick another shortcut, or use the default and change it later in Recording.",
               <Button
                 variant="outline"
                 disabled={busy}

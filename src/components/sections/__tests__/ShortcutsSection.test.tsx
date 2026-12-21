@@ -90,8 +90,8 @@ const actionDefinitions: ShortcutActionDefinition[] = [
   },
   {
     action: "undo_polish",
-    label: "Undo Polish",
-    description: "Restore the last pasted dictation without AI edits.",
+    label: "Undo last AI edit",
+    description: "Put back what was there before the last AI edit.",
     section: "Polish",
     recommended_trigger: "pressed",
     allows_single_key: true,
@@ -173,7 +173,7 @@ describe("ShortcutsSection", () => {
       screen.getByText("Press Escape twice while recording to cancel the current take."),
     ).toBeInTheDocument();
     expect(screen.getByText("Copy Last Transcription")).toBeInTheDocument();
-    expect(screen.getByText("Undo Polish")).toBeInTheDocument();
+    expect(screen.getByText("Undo last AI edit")).toBeInTheDocument();
     expect(screen.getByText("Toggle Polish")).toBeInTheDocument();
     expect(screen.getByText("Open Voicetypr")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Set shortcut" })).toHaveLength(

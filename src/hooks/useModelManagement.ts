@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ModelInfo, isCloudModel } from "../types";
 import { useEventCoordinator } from "./useEventCoordinator";
 import { getModelDisplayName } from "@/lib/model-display";
+import { friendlyModelError } from "@/lib/friendlyErrors";
 import { createLogger } from "@/lib/logger";
 import { fetchModelStatus } from "@/lib/model-status";
 import {
@@ -256,9 +257,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
             [modelName]: errorText,
           }));
           if (showToasts && failureToastAllowed(modelName)) {
-            toast.error(
-              `Failed to download ${getModelDisplayName(modelName, models)}: ${errorText}`,
-            );
+            toast.error(`Failed to download ${getModelDisplayName(modelName, models)}: ${friendlyModelError(errorText)}`);
           }
           if (activeDownloadRequests.current.get(modelName) === requestId) {
             clearDownloadState(modelName);
@@ -271,9 +270,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           downloadErrorClass(errorText),
         );
         if (showToasts && failureToastAllowed(modelName)) {
-          toast.error(
-            `Failed to start ${getModelDisplayName(modelName, models)} download: ${errorText}`,
-          );
+          toast.error(`Failed to start ${getModelDisplayName(modelName, models)} download: ${friendlyModelError(errorText)}`);
         }
         setDownloadErrors((prev) => ({
           ...prev,

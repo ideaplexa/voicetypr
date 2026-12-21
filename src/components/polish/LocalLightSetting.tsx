@@ -36,7 +36,7 @@ function stateLabel(status: LocalLightStatus | null): string {
     case "not_installed":
       return "Not installed";
     case "unavailable":
-      return "Not published";
+      return "Unavailable";
     case "unsupported":
       return "Unsupported";
     case "cancelled":
@@ -55,6 +55,12 @@ function stateTone(status: LocalLightStatus | null): string {
     : status.state.state === "needs_repair" || status.state.state === "failed"
       ? "bg-destructive/10 text-destructive"
       : "bg-muted text-muted-foreground";
+}
+
+function isVisible(status: LocalLightStatus): boolean {
+  if (!status.supported) return false;
+  if (status.published) return true;
+  return ["ready", "needs_repair", "downloading"].includes(status.state.state);
 }
 
 /** Local Light install, repair, and opt-in control. The backend remains the source of truth. */
@@ -151,6 +157,8 @@ export function LocalLightSetting({
     );
   }
 
+  if (!isVisible(status)) return null;
+
   const progress = downloading(status.state);
   const installed = status.state.state === "ready" || status.state.state === "needs_repair";
   const displayedSize = status.model_size || status.installed_size;
@@ -173,7 +181,7 @@ export function LocalLightSetting({
     >
       <SettingRow
         title="Use Local Light"
-        description="Use the verified local model for Clean dictation when no cloud or agent provider is ready."
+        description="Use on-device cleanup for Clean dictation when no cloud or agent provider is ready."
         htmlFor="local-light-enabled"
         control={
           <Switch
@@ -199,27 +207,20 @@ export function LocalLightSetting({
         <div className="flex flex-wrap items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-[13px] font-medium text-foreground">
-              {status.platform === "windows_x64"
-                ? "Windows x64 tagger"
-                : status.platform === "macos"
-                  ? "Apple Silicon Core ML tagger"
-                  : "Local Light tagger"}
-              {displayedSize > 0 ? ` · ${sizeLabel(displayedSize)}` : ""}
+              On-device cleanup{displayedSize > 0 ? ` · ${sizeLabel(displayedSize)}` : ""}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {status.state.state === "unavailable"
-                ? "Download not published yet — weights will be hosted on Hugging Face."
-                : status.state.state === "unsupported"
-                  ? "Local Light requires Apple Silicon macOS or Windows x64."
-                  : progress
-                    ? `Downloading ${Math.min(100, Math.round((progress.received / Math.max(progress.total, 1)) * 100))}% of ${sizeLabel(progress.total)}`
-                    : status.state.state === "ready"
-                      ? "Verified files are stored on this device."
-                      : status.state.state === "needs_repair"
-                        ? status.published
-                          ? "Some pinned files are missing or corrupted. Repair or delete them before use."
-                          : "Some pinned files are missing or corrupted. Delete them and reinstall Local Light when the download is published."
-                        : "Downloaded once, verified by pinned SHA-256 hashes before use."}
+              {status.state.state === "unsupported"
+                ? "Local Light isn’t available on this computer."
+                : progress
+                  ? `Downloading ${Math.min(100, Math.round((progress.received / Math.max(progress.total, 1)) * 100))}% of ${sizeLabel(progress.total)}`
+                  : status.state.state === "ready"
+                    ? "Runs privately on this computer."
+                    : status.state.state === "needs_repair"
+                      ? status.published
+                        ? "Some files are missing or damaged. Repair or delete them before use."
+                        : "Some files are missing or damaged. Delete them before installing Local Light again."
+                      : "Download once. Files are checked before use."}
             </p>
           </div>
           {progress ? (

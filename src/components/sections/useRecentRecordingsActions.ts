@@ -51,7 +51,7 @@ export function useRecentRecordingsActions({
       settings?.current_model_engine,
     );
     if (!currentSource) {
-      toast.error("Choose a ready transcription source in Models before re-transcribing.");
+      toast.error("Choose a ready transcription source in Transcription before re-transcribing.");
       return;
     }
 

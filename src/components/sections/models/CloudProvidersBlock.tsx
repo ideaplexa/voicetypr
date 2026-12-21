@@ -57,7 +57,7 @@ export function CloudProvidersBlock({ readyCloudModels, ...bindings }: CloudProv
     <SettingsCard
       icon={Cloud}
       title={`Cloud transcription (${readyCloudModels.length})`}
-      description="Connected providers that can transcribe without a local model. When selected, Voicetypr may send Personal Library words, names, and corrections as transcription context to improve recognition; snippets are not sent."
+      description="Connected providers that can transcribe without a local model. When selected, Voicetypr may send Dictionary words, names, and corrections as transcription context to improve recognition; snippets are not sent."
     >
       <div className="mt-4 grid gap-3">
         {readyCloudModels.map(([name, model]) => (

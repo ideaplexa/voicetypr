@@ -37,37 +37,48 @@ describe("LocalLightSetting", () => {
     vi.clearAllMocks();
   });
 
-  it("is honest and nonfunctional when the download is not published", async () => {
+  it("renders nothing when unpublished and unavailable, but still reports status", async () => {
     mockInvoke(baseStatus);
-    render(<LocalLightSetting />);
+    const onStatusChange = vi.fn();
+    const { container } = render(<LocalLightSetting onStatusChange={onStatusChange} />);
 
-    expect(await screen.findByText("Not published")).toBeInTheDocument();
-    expect(screen.getByText(/184 MB/)).toBeInTheDocument();
-    expect(
-      screen.getByText("Download not published yet — weights will be hosted on Hugging Face."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Download/ })).toBeDisabled();
-    expect(screen.getByText(/never sent to the cloud/)).toBeInTheDocument();
+    await waitFor(() => expect(onStatusChange).toHaveBeenCalledWith(baseStatus));
+    await waitFor(() => expect(container.firstChild).toBeNull());
+    expect(screen.queryByText(/Hugging Face/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Download/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Use Local Light" })).not.toBeInTheDocument();
   });
 
-  it("explains platform support and disables the toggle", async () => {
-    mockInvoke({
+  it("keeps a manual unpublished install visible without distribution jargon", async () => {
+    const manualStatus: LocalLightStatus = {
+      ...baseStatus,
+      state: { state: "ready" },
+      installed_size: baseStatus.download_size,
+    };
+    mockInvoke(manualStatus);
+    const { container } = render(<LocalLightSetting />);
+
+    expect(await screen.findByText("On-device cleanup · 184 MB")).toBeInTheDocument();
+    expect(screen.getByText("Runs privately on this computer.")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Use Local Light" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Delete/ })).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/Hugging Face|tagger|SHA-256/);
+  });
+
+  it("renders nothing on an unsupported platform", async () => {
+    const unsupportedStatus: LocalLightStatus = {
       ...baseStatus,
       supported: false,
       platform: null,
       state: { state: "unsupported" },
-    });
-    render(<LocalLightSetting />);
+    };
+    mockInvoke(unsupportedStatus);
+    const onStatusChange = vi.fn();
+    const { container } = render(<LocalLightSetting onStatusChange={onStatusChange} />);
 
-    expect(await screen.findByText("Unsupported")).toBeInTheDocument();
-    expect(
-      screen.getByText("Local Light requires Apple Silicon macOS or Windows x64."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Use Local Light" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
-    expect(screen.queryByRole("button", { name: /Download/ })).not.toBeInTheDocument();
+    await waitFor(() => expect(onStatusChange).toHaveBeenCalledWith(unsupportedStatus));
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Use Local Light" })).not.toBeInTheDocument();
   });
 
   it("toggles the backend-owned setting", async () => {
@@ -112,9 +123,9 @@ describe("LocalLightSetting", () => {
 
     expect(await screen.findByText("Needs repair")).toBeInTheDocument();
     expect(
-      screen.getByText("Some pinned files are missing or corrupted. Repair or delete them before use."),
+      screen.getByText("Some files are missing or damaged. Repair or delete them before use."),
     ).toBeInTheDocument();
-    expect(screen.queryByText("Verified files are stored on this device.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Runs privately on this computer.")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Repair/ })).toBeEnabled();
   });
 
@@ -150,7 +161,7 @@ describe("LocalLightSetting", () => {
     expect(await screen.findByText("Needs repair")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Some pinned files are missing or corrupted. Delete them and reinstall Local Light when the download is published.",
+        "Some files are missing or damaged. Delete them before installing Local Light again.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Repair/ })).toBeDisabled();
