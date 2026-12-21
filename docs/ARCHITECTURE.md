@@ -61,7 +61,10 @@ Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list is now split;
 `audio/recorder.rs` was the final remaining one. Already split but
 still large where the linear pipeline or shell remains concentrated:
-`commands/audio_upload.rs` (~1.0k). Completed splits: `remote/client.rs` (42-line facade beside
+`commands/audio_upload.rs` (~1.0k). Completed splits: `cli/stop_probe.rs` (37-line facade beside
+`stop_probe/runner.rs` 248, `tests.rs` 199, `timeline.rs` 178, `hold.rs` 151,
+`clip.rs` 102, `engine.rs` 54, `capture_tests.rs` 52, `paste.rs` 34, `args.rs` 31,
+and `files.rs` 24), `remote/client.rs` (42-line facade beside
 `client/requests.rs` 271, `tests.rs` 227, `error.rs` 179, `types.rs` 133,
 `http.rs` 114, `transport.rs` 105, and `timeout.rs` 49), `observability.rs` (25-line facade beside
 `observability/completion.rs` 288, `schema.rs` 250, `trace.rs` 233, `peeks.rs` 96,

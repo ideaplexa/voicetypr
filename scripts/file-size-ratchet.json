@@ -17,7 +17,6 @@
   "src-tauri/src/audio/stream_tap.rs": 885,
   "src-tauri/src/audio/vad_shadow.rs": 981,
   "src-tauri/src/cli/stop_bench.rs": 861,
-  "src-tauri/src/cli/stop_probe.rs": 1039,
   "src-tauri/src/cloud_stt/deepgram.rs": 754,
   "src-tauri/src/cloud_stt/mod.rs": 887,
   "src-tauri/src/cloud_stt/soniox/tests/ownership_tests.rs": 827,
