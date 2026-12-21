@@ -123,6 +123,10 @@ describe('O1 review integration contracts', () => {
       'audio_stop_exec/delivery',
       'audio_stop_exec/transcription_failure',
       'audio_upload',
+      'audio_upload/types',
+      'audio_upload/diarization',
+      'audio_upload/pipeline',
+      'audio_upload/commands',
     ]
       .map(file => rust(`commands/${file}`)).join('\n');
     const guards = section(rust('commands/audio_lifecycle'), 'struct DecodeJourneyGuard', '#[cfg(test)]');

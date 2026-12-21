@@ -24,6 +24,10 @@ describe('recording log privacy', () => {
       'audio_stop_exec/delivery',
       'audio_stop_exec/transcription_failure',
       'audio_upload',
+      'audio_upload/types',
+      'audio_upload/diarization',
+      'audio_upload/pipeline',
+      'audio_upload/commands',
     ]
       .map(file => readFileSync(`src-tauri/src/commands/${file}.rs`, 'utf8')).join('\n');
     const calls: string[] = [];
