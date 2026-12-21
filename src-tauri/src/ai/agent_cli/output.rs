@@ -25,7 +25,7 @@ pub(super) fn output_has_auth_required(text: &str) -> bool {
         "api_key",
         "login",
         "log in",
-        "logged in",
+        "not logged in",
         "please sign in",
         "not signed in",
         "sign-in required",

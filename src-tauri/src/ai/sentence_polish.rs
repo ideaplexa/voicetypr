@@ -452,6 +452,62 @@ fn stop_cache_eligible(
 /// still in flight. The caller must already have built the exact stop-time
 /// fingerprint from its final provider, prompt, language and cursor reference.
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn take_cached_prefix_with_prewarm<'a>(
+    generation: u64,
+    final_polish_input: &'a str,
+    expected_fingerprint: &ConfigFingerprint,
+    provider: &str,
+    preset: EnhancementPreset,
+    needs_output_language_transform: bool,
+    indic: Option<&transcript_text::scripts::IndicPolishIntent>,
+    reference: Option<&ContextReference>,
+) -> (CacheLookupOutcome<'a>, bool) {
+    let eligible = stop_cache_eligible(
+        generation,
+        provider,
+        preset,
+        needs_output_language_transform,
+        indic,
+        reference,
+    );
+    let Some((prewarm_exists, chunks)) =
+        crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
+            let prewarm_exists = !lifecycle.sentence_cache.chunks.is_empty()
+                || lifecycle.sentence_cache.in_flight
+                || lifecycle.sentence_cache.attempted
+                || lifecycle.sentence_cache.disabled
+                || lifecycle.sentence_cache.covered_bytes > 0;
+            let chunks = if eligible {
+                std::mem::take(&mut lifecycle.sentence_cache.chunks)
+            } else {
+                Vec::new()
+            };
+            (prewarm_exists, chunks)
+        })
+    else {
+        return (
+            CacheLookupOutcome::Miss(if eligible {
+                CacheMissReason::NoSession
+            } else {
+                CacheMissReason::Ineligible
+            }),
+            false,
+        );
+    };
+    if !eligible {
+        return (
+            CacheLookupOutcome::Miss(CacheMissReason::Ineligible),
+            prewarm_exists,
+        );
+    }
+    (
+        classify_cached_prefix(final_polish_input, &chunks, expected_fingerprint),
+        prewarm_exists,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn take_cached_prefix_outcome<'a>(
     generation: u64,
     final_polish_input: &'a str,
@@ -462,22 +518,17 @@ pub(crate) fn take_cached_prefix_outcome<'a>(
     indic: Option<&transcript_text::scripts::IndicPolishIntent>,
     reference: Option<&ContextReference>,
 ) -> CacheLookupOutcome<'a> {
-    if !stop_cache_eligible(
+    take_cached_prefix_with_prewarm(
         generation,
+        final_polish_input,
+        expected_fingerprint,
         provider,
         preset,
         needs_output_language_transform,
         indic,
         reference,
-    ) {
-        return CacheLookupOutcome::Miss(CacheMissReason::Ineligible);
-    }
-    let Some(chunks) = crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
-        std::mem::take(&mut lifecycle.sentence_cache.chunks)
-    }) else {
-        return CacheLookupOutcome::Miss(CacheMissReason::NoSession);
-    };
-    classify_cached_prefix(final_polish_input, &chunks, expected_fingerprint)
+    )
+    .0
 }
 
 #[allow(clippy::too_many_arguments)]

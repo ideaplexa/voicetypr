@@ -439,7 +439,21 @@ fn auth_failures_map_to_each_cli_specs_curated_login_command() {
     assert_eq!(
         typed.error,
         crate::ai::error::AiProviderError::CliAuthRequired(PI_SPEC.login_command),
-        "auth visible only in stdout must still use the curated sign-in command"
+        "auth visible only in stdout on non-zero exit must still use the curated sign-in command"
+    );
+
+    assert!(
+        !super::output::output_has_auth_required("I logged in and finished the rollout"),
+        "affirmative 'logged in' prose must not trigger auth classification"
+    );
+    let tool_rejected =
+        crate::ai::error::MappedAiProviderError::new(crate::ai::error::AiProviderError::AgentCli(
+            "fx attempted to use a tool during Polish; the result was discarded.".to_string(),
+        ));
+    let kept = with_cli_login_hint(tool_rejected, &FX_SPEC, b"", b"");
+    assert!(
+        matches!(kept.error, crate::ai::error::AiProviderError::AgentCli(_)),
+        "exit-0 tool-use rejection with withheld stdout must not be rewritten to CliAuthRequired"
     );
 }
 

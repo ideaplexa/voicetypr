@@ -263,8 +263,11 @@ pub(super) async fn cold_spawn_and_collect_with_model(
     }
 
     let stdout = capture.complete_stdout()?;
+    // Do not scan raw stdout on exit-0 parse failures: stdout may carry
+    // dictated transcript text (e.g. an fx tool-use rejection), which must
+    // never be misclassified as an authentication prompt.
     parse_cli_output(output, stdout)
-        .map_err(|error| with_cli_login_hint(error, spec, &capture.stdout, &capture.stderr))
+        .map_err(|error| with_cli_login_hint(error, spec, b"", &capture.stderr))
 }
 
 #[cfg(test)]

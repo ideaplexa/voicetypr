@@ -205,12 +205,13 @@ async fn cached_health_for(spec: &AgentCliSpec, binary_path: &Path) -> Option<Ca
         .cloned()
 }
 
-async fn remember_health(spec: &AgentCliSpec, health: CachedCliHealth, epoch: Option<u64>) {
+async fn remember_health(spec: &AgentCliSpec, health: CachedCliHealth, epoch: Option<u64>) -> bool {
     let mut cache = AGENT_CLI_HEALTH_CACHE.lock().await;
     if epoch.is_some_and(|epoch| POLISH_CAPABILITY_EPOCH.load(Ordering::SeqCst) != epoch) {
-        return;
+        return false;
     }
     cache.insert(spec.provider_id, health);
+    true
 }
 
 /// Record runtime incompatibility without letting a stale invocation overwrite
@@ -221,11 +222,8 @@ async fn record_cli_compatibility(
     compatible: bool,
     epoch: u64,
 ) {
-    if !compatible {
-        crate::commands::ai::invalidate_agent_cli_probe_cache(spec.provider_id);
-    }
     let existing = cached_health_for(spec, binary_path).await;
-    remember_health(
+    let recorded = remember_health(
         spec,
         CachedCliHealth {
             binary_path: binary_path.to_path_buf(),
@@ -235,6 +233,9 @@ async fn record_cli_compatibility(
         Some(epoch),
     )
     .await;
+    if recorded && !compatible {
+        crate::commands::ai::invalidate_agent_cli_probe_cache(spec.provider_id);
+    }
 }
 
 async fn probe_cli_health(binary_path: &Path, spec: &'static AgentCliSpec) -> CachedCliHealth {

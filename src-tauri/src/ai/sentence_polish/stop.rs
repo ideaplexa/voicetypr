@@ -34,15 +34,7 @@ pub(crate) async fn execute_stop_polish(
         indic: indic.as_ref(),
         reference: reference.as_ref(),
     });
-    let prewarm_exists = crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
-        !lifecycle.sentence_cache.chunks.is_empty()
-            || lifecycle.sentence_cache.in_flight
-            || lifecycle.sentence_cache.attempted
-            || lifecycle.sentence_cache.disabled
-            || lifecycle.sentence_cache.covered_bytes > 0
-    })
-    .unwrap_or(false);
-    let cached = super::take_cached_prefix_outcome(
+    let (cached, prewarm_exists) = super::take_cached_prefix_with_prewarm(
         generation,
         text,
         &fingerprint,
