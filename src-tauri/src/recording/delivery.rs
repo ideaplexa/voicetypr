@@ -308,7 +308,7 @@ async fn paste(
             if let Some(key) =
                 tone_key.filter(|key| crate::writing::tone::active_key(app).as_ref() == Some(key))
             {
-                crate::writing::tone::remember_insertion(app, generation, key, text);
+                crate::writing::tone::remember_insertion(app, generation, key, text, pre_polish);
             }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             crate::whisper::eager_final::pasted(generation);

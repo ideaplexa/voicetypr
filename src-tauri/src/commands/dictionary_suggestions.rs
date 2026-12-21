@@ -172,6 +172,28 @@ fn offer_from_edit<R: tauri::Runtime>(
     Ok(offered)
 }
 
+/// Computes dictionary-worthy corrections from one text edit and stores them
+/// as pending suggestions. Fail-soft: returns an empty list on any store error.
+pub(crate) fn offer_from_text_edit<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    before: &str,
+    raw: Option<&str>,
+    edited: &str,
+    scope: crate::writing::TermScope,
+) -> Vec<DictionarySuggestion> {
+    let found = heard_corrections(before, raw, edited);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    match offer_from_edit(app, found, scope) {
+        Ok(offered) => offered,
+        Err(_) => {
+            log::warn!("Could not store dictionary suggestions after a text edit");
+            Vec::new()
+        }
+    }
+}
+
 /// Saves the user's edit of one History entry. Returns whether the text changed
 /// and the corrected words it offers for the Dictionary. The edit is kept even
 /// when suggestions cannot be read or saved.
@@ -223,17 +245,8 @@ fn edit_history_entry<R: tauri::Runtime>(
     store.set(id, entry);
     store.save().map_err(|_| "Could not save history")?;
 
-    let found = heard_corrections(&before, raw.as_deref(), edited);
-    if found.is_empty() {
-        return Ok((true, Vec::new()));
-    }
-    match offer_from_edit(app, found, scope) {
-        Ok(offered) => Ok((true, offered)),
-        Err(_) => {
-            log::warn!("Could not store dictionary suggestions after a history edit");
-            Ok((true, Vec::new()))
-        }
-    }
+    let offered = offer_from_text_edit(app, &before, raw.as_deref(), edited, scope);
+    Ok((true, offered))
 }
 
 #[tauri::command]
@@ -542,5 +555,37 @@ mod tests {
         assert_eq!(stored.len(), MAX_STORED);
         assert_eq!(stored[0].id, "waiting");
         assert_eq!(stored.last().unwrap().word, "Voicetypr");
+    }
+
+    #[test]
+    fn offer_from_text_edit_handles_no_ops_and_scopes_corrections() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_with_history(&dir, serde_json::json!({}));
+        assert!(offer_from_text_edit(
+            app.handle(),
+            "ask Gemini",
+            None,
+            "ask Gemini",
+            crate::writing::TermScope::Global,
+        )
+        .is_empty());
+        let offered = offer_from_text_edit(
+            app.handle(),
+            "ask Jamini",
+            None,
+            "ask Gemini",
+            crate::writing::TermScope::App {
+                app_name: "slack".into(),
+            },
+        );
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].heard, "Jamini");
+        assert_eq!(offered[0].word, "Gemini");
+        assert_eq!(
+            offered[0].scope,
+            crate::writing::TermScope::App {
+                app_name: "slack".into()
+            }
+        );
     }
 }

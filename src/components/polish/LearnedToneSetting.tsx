@@ -2,8 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { DictionarySuggestions } from "@/components/settings/DictionarySuggestions";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/settings/SettingsSwitch";
+import {
+  useDictionarySuggestions,
+  type DictionarySuggestion,
+} from "@/state/dictionarySuggestions";
 
 interface ToneSummary {
   app_key: string;
@@ -28,6 +33,7 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
   const [draft, setDraft] = useState<{ id: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [recentSuggestionIds, setRecentSuggestionIds] = useState<string[]>([]);
 
   useEffect(() => {
     let current = true;
@@ -63,7 +69,17 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
   async function submit(sample: FeedbackTarget, finalText: string | null) {
     setBusy(true);
     try {
-      await invoke("record_tone_feedback", { id: sample.id, edited: finalText });
+      const offered = await invoke<DictionarySuggestion[] | null | undefined>(
+        "record_tone_feedback",
+        { id: sample.id, edited: finalText },
+      );
+      const list = Array.isArray(offered) ? offered : [];
+      if (list.length > 0) {
+        useDictionarySuggestions.getState().offer(list);
+        setRecentSuggestionIds(list.map((suggestion) => suggestion.id));
+      } else {
+        setRecentSuggestionIds([]);
+      }
       setRevision((value) => value + 1);
     } catch (error) {
       toast.error(typeof error === "string" ? error : "Couldn’t save tone feedback.");
@@ -125,6 +141,9 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
             </div>
           )}
         </div>
+      )}
+      {recentSuggestionIds.length > 0 && (
+        <DictionarySuggestions only={recentSuggestionIds} />
       )}
       {profiles.length > 0 && (
         <div className="space-y-2">

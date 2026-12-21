@@ -1,4 +1,5 @@
 //! Local register profiles. Only validated app keys and numeric aggregates are persisted.
+use crate::commands::dictionary_suggestions::DictionarySuggestion;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -178,12 +179,30 @@ struct Pending {
     generation: u64,
     app_key: String,
     delivered: String,
+    raw: Option<String>,
     expires_at: Instant,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
-pub(crate) fn remember_insertion(app: &AppHandle, generation: u64, key: String, text: &str) {
+fn scope_from_app_key(app_key: &str) -> crate::writing::TermScope {
+    let trimmed = app_key.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("other") {
+        crate::writing::TermScope::App {
+            app_name: trimmed.to_owned(),
+        }
+    } else {
+        crate::writing::TermScope::Global
+    }
+}
+
+pub(crate) fn remember_insertion(
+    app: &AppHandle,
+    generation: u64,
+    key: String,
+    text: &str,
+    raw: Option<&str>,
+) {
     if text.trim().is_empty() || text.len() > MAX_SAMPLE_BYTES || !enabled(app) {
         return;
     }
@@ -201,6 +220,9 @@ pub(crate) fn remember_insertion(app: &AppHandle, generation: u64, key: String, 
         generation,
         app_key: key,
         delivered: text.to_owned(),
+        raw: raw
+            .filter(|original| !original.trim().is_empty() && *original != text)
+            .map(str::to_owned),
         expires_at: Instant::now() + SAMPLE_LIFETIME,
     });
     drop(pending);
@@ -259,21 +281,21 @@ pub(crate) fn tone_feedback_target(app: AppHandle) -> Option<FeedbackTarget> {
 
 const STORE_ERROR: &str = "Could not access local tone profiles";
 
-#[tauri::command]
-pub(crate) fn record_tone_feedback(
-    app: AppHandle,
+fn record_tone_feedback_at<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    dir: &Path,
     id: String,
     edited: Option<String>,
-) -> Result<(), &'static str> {
+    offer_fn: impl FnOnce(&Pending, &str, crate::writing::TermScope) -> Vec<DictionarySuggestion>,
+) -> Result<Vec<DictionarySuggestion>, &'static str> {
     if edited
         .as_ref()
         .is_some_and(|text| text.trim().is_empty() || text.len() > MAX_SAMPLE_BYTES)
     {
         return Err("Enter the edited dictation text (up to 16 KiB)");
     }
-    let dir = app.path().app_data_dir().map_err(|_| STORE_ERROR)?;
     let mut pending = PENDING.lock().map_err(|_| STORE_ERROR)?;
-    if !enabled(&app) {
+    if !enabled(app) {
         pending.take();
         return Err("Learned tone is paused");
     }
@@ -288,17 +310,48 @@ pub(crate) fn record_tone_feedback(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     record(
-        &dir,
+        dir,
         sample.app_key.clone(),
         &sample.delivered,
         edited.as_deref(),
         now.as_millis() as u64,
     )
     .map_err(|_| STORE_ERROR)?;
-    pending.take();
+    let sample = pending.take().ok_or(STORE_ERROR)?;
     drop(pending);
     let _ = app.emit("tone-feedback-changed", ());
-    Ok(())
+    let offered = match edited.as_deref().map(str::trim) {
+        Some(edited_text) if edited_text != sample.delivered.trim() => {
+            let scope = scope_from_app_key(&sample.app_key);
+            offer_fn(&sample, edited_text, scope)
+        }
+        _ => Vec::new(),
+    };
+    Ok(offered)
+}
+
+#[tauri::command]
+pub(crate) fn record_tone_feedback(
+    app: AppHandle,
+    id: String,
+    edited: Option<String>,
+) -> Result<Vec<DictionarySuggestion>, &'static str> {
+    if edited
+        .as_ref()
+        .is_some_and(|text| text.trim().is_empty() || text.len() > MAX_SAMPLE_BYTES)
+    {
+        return Err("Enter the edited dictation text (up to 16 KiB)");
+    }
+    let dir = app.path().app_data_dir().map_err(|_| STORE_ERROR)?;
+    record_tone_feedback_at(&app, &dir, id, edited, |sample, edited_text, scope| {
+        crate::commands::dictionary_suggestions::offer_from_text_edit(
+            &app,
+            &sample.delivered,
+            sample.raw.as_deref(),
+            edited_text,
+            scope,
+        )
+    })
 }
 
 #[tauri::command]
@@ -466,3 +519,7 @@ mod tests {
         assert!(guidance(path, "Slack Desktop", false, false).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "tone_feedback_tests.rs"]
+mod feedback_tests;
