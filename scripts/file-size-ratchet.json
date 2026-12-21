@@ -21,7 +21,6 @@
   "src-tauri/src/cloud_stt/common.rs": 1234,
   "src-tauri/src/cloud_stt/deepgram.rs": 754,
   "src-tauri/src/cloud_stt/mod.rs": 887,
-  "src-tauri/src/cloud_stt/muse.rs": 1321,
   "src-tauri/src/cloud_stt/soniox/tests/ownership_tests.rs": 827,
   "src-tauri/src/cloud_stt/soniox/tests/transcribe_tests.rs": 825,
   "src-tauri/src/cloud_stt/soniox/transcribe.rs": 701,
