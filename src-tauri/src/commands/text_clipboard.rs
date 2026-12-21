@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "text_clipboard_replace.rs"]
+mod replace;
+pub(crate) use replace::replace_selection;
+
 /// Minimal clipboard seam so insertion sequencing is unit-testable.
 pub(super) trait ClipboardOps {
     #[cfg(any(not(target_os = "macos"), test))]
@@ -249,44 +253,7 @@ pub(crate) fn wait_for_clipboard_restore() {
 
 pub(super) enum InsertIntent<'a> {
     Dictation(bool),
-    ReplaceSelection(&'a dyn Fn() -> bool),
-}
-
-pub(crate) fn replace_selection(
-    app: &tauri::AppHandle,
-    generation: u64,
-    text: String,
-    check: &dyn Fn() -> bool,
-) -> bool {
-    let Ok(_slot) = INSERTION.try_lock() else {
-        return false;
-    };
-    let Ok(_lease) = app
-        .state::<crate::AppState>()
-        .update_handoff
-        .admit_clipboard()
-    else {
-        return false;
-    };
-    let commit = || {
-        if crate::recording::queue::commit_written(generation) {
-            Commit::Paste
-        } else {
-            Commit::Cancelled
-        }
-    };
-    matches!(
-        insert_via_clipboard(
-            (text, None),
-            true,
-            Some(app.clone()),
-            InsertIntent::ReplaceSelection(check),
-            Some(generation),
-            (SendRequest::Never, None, &|| {}),
-            &commit
-        ),
-        Ok(Ok(PasteOutcome::Pasted))
-    )
+    ReplaceSelection(&'a dyn Fn() -> bool, Option<&'a str>),
 }
 
 pub(super) fn insert_via_clipboard(
@@ -323,7 +290,7 @@ pub(super) fn insert_via_clipboard(
     let original_len = text.len();
     let keep_transcription_in_clipboard = match intent {
         InsertIntent::Dictation(keep) => keep,
-        InsertIntent::ReplaceSelection(check) => {
+        InsertIntent::ReplaceSelection(check, original) => {
             let guarded = || {
                 current()?;
                 if check() {
@@ -333,6 +300,15 @@ pub(super) fn insert_via_clipboard(
                 }
             };
             guarded()?;
+            let undo_candidate =
+                app_handle
+                    .as_ref()
+                    .zip(dictation_generation)
+                    .and_then(|(app, generation)| {
+                        crate::insertion::swap_back::capture_command(
+                            app, epoch, generation, &text, original,
+                        )
+                    });
             let receipt = RetryPaste::default();
             let result = receipt.insert(
                 &text,
@@ -344,6 +320,9 @@ pub(super) fn insert_via_clipboard(
                 true,
             );
             if receipt.may_have_posted() {
+                if let Some(candidate) = undo_candidate {
+                    candidate.posted();
+                }
                 crate::insertion::voice_keys::forget_insertion();
             }
             return result;

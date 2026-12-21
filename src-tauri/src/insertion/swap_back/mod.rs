@@ -1,4 +1,7 @@
 //! A single, volatile receipt for a verified desktop paste.
+mod capture;
+pub(crate) use capture::{capture, capture_command};
+
 use super::{
     return_to_field::platform,
     voice_keys::{self, Focus},
@@ -67,12 +70,18 @@ pub(super) fn hash_utf16(units: &[u16]) -> u64 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MeasureMode {
+    Collapsed,
+    Replace { context_end: Option<usize> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Snapshot {
     pub caret: usize,
     pub length: usize,
-    /// Optional content fingerprint (whole document on Windows, bounded pre-caret
-    /// window on macOS) used to catch grouped undos that revert an equal-length
-    /// earlier edit. Never stores raw text.
+    /// Optional content fingerprint (whole document on Windows, a bounded window
+    /// ending at the measured context on macOS) used to catch grouped undos that
+    /// revert an equal-length earlier edit. Never stores raw text.
     pub context_hash: Option<u64>,
 }
 impl Snapshot {
@@ -83,9 +92,27 @@ impl Snapshot {
             context_hash: None,
         })
     }
+
+    pub(super) fn after_replace(self, replaced: usize, pasted: usize) -> Option<Self> {
+        if replaced > self.length.checked_sub(self.caret)? {
+            return None;
+        }
+        Some(Self {
+            caret: self.caret.checked_add(pasted)?,
+            length: self.length.checked_sub(replaced)?.checked_add(pasted)?,
+            context_hash: None,
+        })
+    }
+
     pub(super) fn same_position(self, other: Self) -> bool {
         self.caret == other.caret && self.length == other.length
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwapMode {
+    SwapToReplacement,
+    UndoOnly { replaced_utf16_len: usize },
 }
 
 struct SwapRecord<F = platform::Element> {
@@ -100,6 +127,7 @@ struct SwapRecord<F = platform::Element> {
     inserted_text: String,
     replacement_text: String,
     is_terminal: bool,
+    mode: SwapMode,
 }
 
 impl<F> std::fmt::Debug for SwapRecord<F> {
@@ -201,10 +229,19 @@ fn decide<F>(record: Option<&SwapRecord<F>>, g: Guards) -> SwapPlan {
     Ok(())
 }
 
+fn expected_after(before: Snapshot, pasted: usize, mode: SwapMode) -> Option<Snapshot> {
+    match mode {
+        SwapMode::SwapToReplacement => before.plus(pasted),
+        SwapMode::UndoOnly { replaced_utf16_len } => {
+            before.after_replace(replaced_utf16_len, pasted)
+        }
+    }
+}
+
 fn confirm_receipt<F>(r: SwapRecord<F>, after: Option<Snapshot>) -> Option<SwapRecord<F>> {
     (!r.is_terminal
         && r.pasted_utf16_len > 0
-        && r.before.plus(r.pasted_utf16_len)?.same_position(after?))
+        && expected_after(r.before, r.pasted_utf16_len, r.mode)?.same_position(after?))
     .then_some(r)
 }
 
@@ -215,28 +252,62 @@ enum UndoCheck {
     RemovedMore,
     Unmeasurable,
 }
-fn check_undo(before: Snapshot, after: Snapshot, now: Option<Snapshot>) -> UndoCheck {
-    match now {
-        Some(s) if s.same_position(before) => {
-            if before
-                .context_hash
-                .zip(s.context_hash)
-                .is_some_and(|(a, b)| a != b)
-            {
-                UndoCheck::RemovedMore
-            } else {
-                UndoCheck::Restored
-            }
+
+fn restored_position(before: Snapshot, now: Snapshot, mode: SwapMode) -> bool {
+    match mode {
+        SwapMode::SwapToReplacement => now.same_position(before),
+        SwapMode::UndoOnly { replaced_utf16_len } => {
+            now.length == before.length
+                && (now.caret == before.caret
+                    || before.caret.checked_add(replaced_utf16_len) == Some(now.caret))
         }
-        Some(s) if s.same_position(after) => UndoCheck::Untouched,
-        Some(s) if s.length < before.length => UndoCheck::RemovedMore,
-        _ => UndoCheck::Unmeasurable,
+    }
+}
+
+fn check_undo(
+    before: Snapshot,
+    after: Snapshot,
+    now: Option<Snapshot>,
+    mode: SwapMode,
+) -> UndoCheck {
+    let removed_below = match mode {
+        SwapMode::SwapToReplacement => before.length,
+        SwapMode::UndoOnly { .. } => before.length.min(after.length),
+    };
+    let Some(now) = now else {
+        return UndoCheck::Unmeasurable;
+    };
+    if now.same_position(after) {
+        if matches!(mode, SwapMode::UndoOnly { .. }) && restored_position(before, now, mode) {
+            return match before.context_hash.zip(now.context_hash) {
+                Some((before_hash, now_hash)) if before_hash == now_hash => UndoCheck::Restored,
+                Some(_) => UndoCheck::Untouched,
+                None => UndoCheck::Unmeasurable,
+            };
+        }
+        return UndoCheck::Untouched;
+    }
+    if restored_position(before, now, mode) {
+        if before
+            .context_hash
+            .zip(now.context_hash)
+            .is_some_and(|(before_hash, now_hash)| before_hash != now_hash)
+        {
+            UndoCheck::RemovedMore
+        } else {
+            UndoCheck::Restored
+        }
+    } else if now.length < removed_below {
+        UndoCheck::RemovedMore
+    } else {
+        UndoCheck::Unmeasurable
     }
 }
 
 pub(crate) struct Candidate {
     epoch: u64,
-    copy: CopyFallback,
+    generation: u64,
+    copy: Option<CopyFallback>,
     record: Option<SwapRecord>,
 }
 fn focused() -> Option<(platform::Element, bool)> {
@@ -264,82 +335,22 @@ fn secure() -> bool {
     keytrigger::backend::secure_input_enabled()
 }
 
-pub(crate) fn capture(
-    app: &AppHandle,
-    epoch: u64,
-    generation: u64,
-    inserted: &str,
-    replacement: &str,
-) -> Option<Candidate> {
-    if crate::commands::audio::recording_generation_is_stale(generation)
-        || secure()
-        || !crate::recording::queue::desktop_dictation(generation)
-        || inserted == replacement
-    {
-        return None;
-    }
-    let mut copy = CopyFallback {
-        generation,
-        text: replacement.into(),
-        reason: SwapSkipped::CantVerify,
-    };
-    let record = (|| {
-        let focus = voice_keys::frontmost()?;
-        if terminal()? {
-            copy.reason = SwapSkipped::Terminal;
-            return None;
-        }
-        let Some(watcher_epoch) = watcher_epoch(app) else {
-            copy.reason = SwapSkipped::NotWatching;
-            return None;
-        };
-        let keys = keytrigger::text_key_downs();
-        let (field, false) = focused()? else {
-            return None;
-        };
-        let before = field.measure(None)?;
-        if is_focused(&field) != Some(true)
-            || voice_keys::frontmost() != Some(focus.clone())
-            || keytrigger::text_key_downs() != keys
-        {
-            return None;
-        }
-        Some(SwapRecord {
-            generation,
-            posted_at: Instant::now(),
-            key_downs: keys,
-            watcher_epoch,
-            focus,
-            field,
-            before,
-            pasted_utf16_len: inserted.encode_utf16().count(),
-            inserted_text: inserted.into(),
-            replacement_text: replacement.into(),
-            is_terminal: false,
-        })
-    })();
-    Some(Candidate {
-        epoch,
-        copy,
-        record,
-    })
-}
-
 impl Candidate {
     pub(crate) fn posted(self) {
         let Self {
             epoch,
+            generation,
             copy,
             record,
         } = self;
         {
             let mut state = last();
             if state.epoch != epoch
-                || crate::commands::audio::recording_generation_is_stale(copy.generation)
+                || crate::commands::audio::recording_generation_is_stale(generation)
             {
                 return;
             }
-            state.copy = Some(copy);
+            state.copy = copy;
         }
         let Some(record) = record else { return };
         tauri::async_runtime::spawn_blocking(move || {
@@ -351,8 +362,12 @@ impl Candidate {
                 {
                     return;
                 }
-                let after = record.field.measure(Some(&record.inserted_text));
-                if let Some(expected) = record.before.plus(record.pasted_utf16_len) {
+                let after = record
+                    .field
+                    .measure(Some(&record.inserted_text), MeasureMode::Collapsed);
+                if let Some(expected) =
+                    expected_after(record.before, record.pasted_utf16_len, record.mode)
+                {
                     if after.is_some_and(|s| s.same_position(expected)) {
                         let mut state = last();
                         if state.epoch == epoch && record.posted_at.elapsed() <= LIMIT {
@@ -400,15 +415,28 @@ impl SwapRecord {
         Ok(())
     }
 
+    fn measure_undo(&self) -> Option<Snapshot> {
+        match self.mode {
+            SwapMode::SwapToReplacement => self.field.measure(None, MeasureMode::Collapsed),
+            SwapMode::UndoOnly { replaced_utf16_len } => self.field.measure(
+                None,
+                MeasureMode::Replace {
+                    context_end: self.before.caret.checked_add(replaced_utf16_len),
+                },
+            ),
+        }
+    }
+
     fn perform(&self, app: &AppHandle, epoch: u64) -> SwapPlan {
         use SwapSkipped::*;
         let current = || self.check(app, epoch);
-        let after = self.before.plus(self.pasted_utf16_len).ok_or(CantVerify)?;
+        let after =
+            expected_after(self.before, self.pasted_utf16_len, self.mode).ok_or(CantVerify)?;
         let verified = || {
             current()?;
             if !self
                 .field
-                .measure(Some(&self.inserted_text))
+                .measure(Some(&self.inserted_text), MeasureMode::Collapsed)
                 .is_some_and(|s| s.same_position(after))
             {
                 return Err(CantVerify);
@@ -417,7 +445,9 @@ impl SwapRecord {
         };
         verified()?;
         #[cfg(target_os = "macos")]
-        if self.field.can_replace().ok_or(CantVerify)? {
+        if matches!(self.mode, SwapMode::SwapToReplacement)
+            && self.field.can_replace().ok_or(CantVerify)?
+        {
             return self.field.replace(
                 self.before,
                 &self.inserted_text,
@@ -430,7 +460,7 @@ impl SwapRecord {
         let started = Instant::now();
         loop {
             current().map_err(|_| UncertainWrite)?;
-            match check_undo(self.before, after, self.field.measure(None)) {
+            match check_undo(self.before, after, self.measure_undo(), self.mode) {
                 UndoCheck::Restored => break,
                 UndoCheck::RemovedMore => {
                     #[cfg(target_os = "macos")]
@@ -441,9 +471,13 @@ impl SwapRecord {
                 _ => std::thread::sleep(POLL),
             }
         }
+        if matches!(self.mode, SwapMode::UndoOnly { .. }) {
+            return Ok(());
+        }
         let restored = || {
             if current().is_ok()
-                && check_undo(self.before, after, self.field.measure(None)) == UndoCheck::Restored
+                && check_undo(self.before, after, self.measure_undo(), self.mode)
+                    == UndoCheck::Restored
                 && current().is_ok()
             {
                 Ok(())
@@ -463,7 +497,7 @@ impl SwapRecord {
             current().map_err(|_| UncertainWrite)?;
             if self
                 .field
-                .measure(Some(&self.replacement_text))
+                .measure(Some(&self.replacement_text), MeasureMode::Collapsed)
                 .is_some_and(|s| s.same_position(expected))
             {
                 return Ok(());
@@ -547,164 +581,4 @@ pub(crate) async fn run(app: AppHandle) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn record(text: &str) -> SwapRecord<()> {
-        SwapRecord {
-            generation: 7,
-            posted_at: Instant::now(),
-            key_downs: 3,
-            watcher_epoch: 1,
-            focus: Focus::new(1, "field-window"),
-            field: (),
-            before: Snapshot {
-                caret: 2,
-                length: 6,
-                context_hash: Some(0x1111),
-            },
-            pasted_utf16_len: text.encode_utf16().count(),
-            inserted_text: text.into(),
-            replacement_text: "private original".into(),
-            is_terminal: false,
-        }
-    }
-    fn valid() -> Guards {
-        Guards {
-            busy: false,
-            secure: false,
-            watching: true,
-            keys: 3,
-            focused: Some(true),
-            now: Instant::now(),
-        }
-    }
-    #[test]
-    fn only_a_current_unmodified_receipt_authorizes_a_swap() {
-        use SwapSkipped::*;
-        let r = record("edited");
-        let g = valid();
-        assert_eq!(decide(Some(&r), g), Ok(()));
-        assert_eq!(decide::<()>(None, g), Err(NothingToUndo));
-        for (guards, reason) in [
-            (Guards { busy: true, ..g }, Busy),
-            (Guards { secure: true, ..g }, SecureInput),
-            (
-                Guards {
-                    watching: false,
-                    ..g
-                },
-                NotWatching,
-            ),
-            (Guards { keys: 4, ..g }, TypedSince),
-            (Guards { focused: None, ..g }, CantVerify),
-            (
-                Guards {
-                    focused: Some(false),
-                    ..g
-                },
-                FocusChanged,
-            ),
-            (
-                Guards {
-                    now: r.posted_at + WINDOW + POLL,
-                    ..g
-                },
-                Expired,
-            ),
-        ] {
-            assert_eq!(decide(Some(&r), guards), Err(reason))
-        }
-    }
-    #[test]
-    fn terminal_never_arms_or_dispatches() {
-        let mut r = record("command");
-        r.is_terminal = true;
-        let mut keys = 0;
-        assert_eq!(
-            decide(Some(&r), valid()).map(|_| keys += 1),
-            Err(SwapSkipped::Terminal)
-        );
-        assert_eq!(keys, 0);
-        let after = r.before.plus(r.pasted_utf16_len);
-        assert!(confirm_receipt(r, after).is_none());
-    }
-    #[test]
-    fn exact_caret_and_document_delta_in_utf16_are_required() {
-        for (text, units) in [
-            ("abc", 3),
-            ("😃", 2),
-            ("日本", 2),
-            ("a\nb", 3),
-            ("a\r\nb", 4),
-        ] {
-            let after = Snapshot {
-                caret: 2 + units,
-                length: 6 + units,
-                context_hash: None,
-            };
-            assert!(confirm_receipt(record(text), Some(after)).is_some());
-            for wrong in [
-                None,
-                Some(Snapshot {
-                    caret: after.caret - 1,
-                    ..after
-                }),
-                Some(Snapshot {
-                    length: after.length + 1,
-                    ..after
-                }),
-            ] {
-                assert!(confirm_receipt(record(text), wrong).is_none());
-            }
-        }
-        assert!(confirm_receipt(record(""), Some(record("").before)).is_none());
-    }
-    #[test]
-    fn undo_requires_both_original_measurements() {
-        let before = Snapshot {
-            caret: 2,
-            length: 6,
-            context_hash: Some(0xabcd),
-        };
-        let after = before.plus(4).unwrap();
-        for (actual, expected) in [
-            (Some(before), UndoCheck::Restored),
-            (
-                Some(Snapshot {
-                    caret: 2,
-                    length: 6,
-                    context_hash: Some(0xdead),
-                }),
-                UndoCheck::RemovedMore,
-            ),
-            (Some(after), UndoCheck::Untouched),
-            (
-                Some(Snapshot {
-                    caret: 1,
-                    length: 5,
-                    context_hash: Some(0xabcd),
-                }),
-                UndoCheck::RemovedMore,
-            ),
-            (
-                Some(Snapshot {
-                    caret: 3,
-                    length: 6,
-                    context_hash: Some(0xabcd),
-                }),
-                UndoCheck::Unmeasurable,
-            ),
-            (None, UndoCheck::Unmeasurable),
-        ] {
-            assert_eq!(check_undo(before, after, actual), expected)
-        }
-    }
-    #[test]
-    fn debug_omits_both_payloads_and_window() {
-        let r = record("private polish");
-        let debug = format!("{r:?}");
-        for private in [&r.inserted_text, &r.replacement_text, &r.focus.window_id] {
-            assert!(!debug.contains(private))
-        }
-    }
-}
+mod tests;

@@ -1,16 +1,24 @@
 //! Compiled inside return_to_field::windows to share the captured MTA element.
 use super::*;
-use crate::insertion::swap_back::{hash_utf16, Snapshot};
+use crate::insertion::swap_back::{hash_utf16, MeasureMode, Snapshot};
 use windows::Win32::UI::Accessibility::{
     IUIAutomationTextPattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End as END,
     TextPatternRangeEndpoint_Start as START, UIA_TextPatternId, UIA_ValuePatternId,
 };
 
 impl Element {
-    pub(in crate::insertion) fn measure(&self, expected: Option<&str>) -> Option<Snapshot> {
+    pub(in crate::insertion) fn measure(
+        &self,
+        expected: Option<&str>,
+        mode: MeasureMode,
+    ) -> Option<Snapshot> {
+        let (allow_selection, context_end) = match mode {
+            MeasureMode::Collapsed => (false, None),
+            MeasureMode::Replace { context_end } => (true, context_end),
+        };
         let _apartment = Apartment::enter()?;
         // SAFETY: all UIA interfaces and BSTRs stay inside this MTA scope.
-        // Require a single collapsed selection. Reject truncated documents.
+        // Reject truncated documents.
         unsafe {
             if self.element.CurrentIsPassword().ok()?.as_bool()
                 || !self.element.CurrentHasKeyboardFocus().ok()?.as_bool()
@@ -30,13 +38,14 @@ impl Element {
                 return None;
             }
             let selection = ranges.GetElement(0).ok()?;
-            if selection.CompareEndpoints(START, &selection, END).ok()? != 0 {
+            let collapsed = selection.CompareEndpoints(START, &selection, END).ok()? == 0;
+            if !collapsed && (!allow_selection || expected.is_some()) {
                 return None;
             }
             let doc = pattern.DocumentRange().ok()?;
             let doc_text = doc.GetText(65537).ok()?;
             let length = doc_text.len();
-            if length > 65536 {
+            if length > 65536 || context_end.is_some_and(|end| end > length) {
                 return None;
             }
             doc.MoveEndpointByRange(END, &selection, START).ok()?;

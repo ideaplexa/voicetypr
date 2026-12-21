@@ -1,6 +1,6 @@
 //! Compiled inside return_to_field::macos so the AX ownership and type checks stay private.
 use super::*;
-use crate::insertion::swap_back::{hash_utf16, Snapshot, SwapSkipped};
+use crate::insertion::swap_back::{hash_utf16, MeasureMode, Snapshot, SwapSkipped};
 
 fn range_value(range: Range) -> Option<Owned> {
     // SAFETY: AXValueCreate copies the CFRange.
@@ -89,23 +89,36 @@ impl Element {
         Some(hash_utf16(&units[..len as usize]))
     }
 
-    pub(in crate::insertion) fn measure(&self, expected: Option<&str>) -> Option<Snapshot> {
+    pub(in crate::insertion) fn measure(
+        &self,
+        expected: Option<&str>,
+        mode: MeasureMode,
+    ) -> Option<Snapshot> {
+        let (allow_selection, context_end) = match mode {
+            MeasureMode::Collapsed => (false, None),
+            MeasureMode::Replace { context_end } => (true, context_end),
+        };
         self.0.timeout(0.025);
         if secure(&self.0) {
             return None;
         }
-        let (caret, 0) = selection(&self.0)? else {
+        let (caret, selected) = selection(&self.0)?;
+        if selected < 0 || (selected != 0 && (!allow_selection || expected.is_some())) {
             return None;
-        };
+        }
         let length = length(&self.0)?;
-        if caret < 0 || caret > length {
+        if caret < 0 || caret > length || caret.checked_add(selected)? > length {
             return None;
         }
         if let Some(text) = expected {
             self.matches_range(caret - text.encode_utf16().count() as isize, text)?;
         }
         let context_hash = if expected.is_none() {
-            self.context_hash_at(caret)
+            let anchor = match context_end {
+                Some(end) => isize::try_from(end).ok()?,
+                None => caret.checked_add(selected)?,
+            };
+            self.context_hash_at(anchor)
         } else {
             None
         };
@@ -154,7 +167,7 @@ impl Element {
         let expected_after = before.plus(n).ok_or(CantVerify)?;
         if !self.0.settable(c"AXSelectedTextRange")
             || !self
-                .measure(Some(inserted))
+                .measure(Some(inserted), MeasureMode::Collapsed)
                 .is_some_and(|s| s.same_position(expected_after))
         {
             return Err(CantVerify);
@@ -185,7 +198,7 @@ impl Element {
         for _ in 0..5 {
             current().map_err(|_| UncertainWrite)?;
             if self
-                .measure(Some(replacement))
+                .measure(Some(replacement), MeasureMode::Collapsed)
                 .is_some_and(|s| s.same_position(expected))
             {
                 return Ok(());

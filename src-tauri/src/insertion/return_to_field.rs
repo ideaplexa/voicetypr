@@ -30,35 +30,8 @@ pub(crate) mod windows;
 pub(super) use windows as platform;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(super) mod platform {
-    pub(in crate::insertion) struct Element;
-    impl Element {
-        pub(in crate::insertion) fn measure(
-            &self,
-            _: Option<&str>,
-        ) -> Option<crate::insertion::swap_back::Snapshot> {
-            None
-        }
-    }
-    pub(in crate::insertion) fn focused() -> Option<(Element, bool)> {
-        None
-    }
-    pub(super) fn state(_: &Element) -> super::FieldNow {
-        super::FieldNow::Unknown
-    }
-    pub(super) fn write(_: &Element, _: &str, _: &dyn Fn() -> bool, _: &dyn Fn()) -> super::Write {
-        super::Write::NotTried
-    }
-    pub(super) fn focus(_: &Element) -> Option<super::Via> {
-        None
-    }
-    pub(in crate::insertion) fn is_focused(_: &Element) -> Option<bool> {
-        None
-    }
-    pub(super) fn observe_element(_: &Element) -> Option<super::ElementFocus> {
-        None
-    }
-}
+#[path = "return_to_field_fallback.rs"]
+pub(super) mod platform;
 
 /// Focused-element relation to a borrowed field, scoped to window ownership so
 /// an element read during a transient switch to another window cannot spoof a

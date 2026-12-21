@@ -144,7 +144,13 @@ async fn execute(
                 }
             }
         };
-        if crate::commands::text::replace_selection(&app, generation, output, &check) {
+        if crate::commands::text::replace_selection(
+            &app,
+            generation,
+            output,
+            command.selection.content.text(),
+            &check,
+        ) {
             Ok(())
         } else {
             Err(failure.get())

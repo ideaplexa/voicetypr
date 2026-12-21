@@ -2,6 +2,7 @@
 //! the tray status line, and dashboard events only while the window is visible.
 use super::*;
 use crate::commands::pill_feedback;
+use crate::insertion::swap_back;
 use crate::recording::island::RecoveryKind;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,7 +80,7 @@ pub(super) fn finishing_press(outcome: Outcome, pill_off: impl FnOnce() -> bool)
 pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str, &'static str) {
     match failed {
         ActionFailed::SwapBack(reason) => {
-            let body = if reason.offers_copy() {
+            let body = if reason.offers_copy() && swap_back::copy_fallback_generation().is_some() {
                 "Copy without Polish is available in the Voicetypr menu."
             } else {
                 "Check your last dictation in the editor."
@@ -139,7 +140,6 @@ pub(super) fn already_shown(
 /// failed retry: a kept card is republished when its audio finishes or a
 /// cancel restores it, and that is not a new failure.
 static NOTIFIED: Mutex<Option<(String, u64)>> = Mutex::new(None);
-
 pub(super) fn cut_short_body(captured_ms: Option<u64>, retry: &str) -> String {
     match captured_ms {
         Some(ms) if ms < 1000 => format!("Less than a second of audio survived. {retry}"),
