@@ -126,6 +126,16 @@ impl EngineStreamCapabilities {
         final_only: false,
     };
     pub const COHERE: Self = Self::FINAL_ONLY;
+    // Muse realtime WebSocket (Slice 10): endpointed turns become an append-only
+    // committed prefix. Muse has no tentative token stream, so the tail stays empty.
+    // Result-authoritative: WS-final is the pasted text, batch WAV upload is fallback.
+    pub const MUSE: Self = Self {
+        supports_streaming: true,
+        supports_committed_prefix: true,
+        supports_tentative_tail: false,
+        supports_endpointing: true,
+        final_only: false,
+    };
     /// Protocol support. A specific peer must also advertise it over pinned TLS.
     pub const REMOTE: Self = Self {
         supports_streaming: true,
@@ -151,7 +161,8 @@ impl EngineStreamCapabilities {
             ProviderEngine::Groq => Self::GROQ,
             ProviderEngine::Deepgram => Self::DEEPGRAM,
             ProviderEngine::Cohere => Self::COHERE,
-            ProviderEngine::Gemini | ProviderEngine::Muse => Self::FINAL_ONLY,
+            ProviderEngine::Gemini => Self::FINAL_ONLY,
+            ProviderEngine::Muse => Self::MUSE,
             ProviderEngine::Remote => Self::REMOTE,
         }
     }
@@ -424,6 +435,16 @@ mod tests {
                 supports_streaming: true,
                 supports_committed_prefix: true,
                 supports_tentative_tail: true,
+                supports_endpointing: true,
+                final_only: false,
+            },
+        );
+        assert_eq!(
+            EngineStreamCapabilities::for_engine(ProviderEngine::Muse),
+            EngineStreamCapabilities {
+                supports_streaming: true,
+                supports_committed_prefix: true,
+                supports_tentative_tail: false,
                 supports_endpointing: true,
                 final_only: false,
             },

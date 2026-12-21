@@ -2,7 +2,9 @@
 //! owns preview ordering and whether a recording may use the result instead of REST.
 use super::{emit_stream_event, route, RecordingConfig, TRANSCRIPTION_TASK_TRANSCRIBE};
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
-use crate::cloud_stt::{common::SttError, deepgram_ws, soniox_ws, ws_session, CloudProvider};
+use crate::cloud_stt::{
+    common::SttError, deepgram_ws, muse::ws as muse_ws, soniox_ws, ws_session, CloudProvider,
+};
 use crate::transcription::stream::{StreamSessionGate, TranscriptionStreamEvent};
 use once_cell::sync::Lazy;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -36,7 +38,7 @@ fn register(generation: u64, provider: CloudProvider) -> oneshot::Sender<Result<
 /// await it, bounded by 4s (covers the sink's 3s WS drain + scheduling slack). Returns
 /// the authoritative text only when the WS path produced non-empty text; every other
 /// outcome (no entry, WS error, empty text, timeout) returns `None` so the caller
-/// falls back to REST-on-WAV. Engine-agnostic: Soniox and Deepgram both register
+/// falls back to REST-on-WAV. Engine-agnostic: Soniox, Deepgram, and Muse register
 /// their WS-final here (at most ONE cloud WS factory registers per recording).
 ///
 /// Removes ONLY this generation's entry — a delayed older task can never
@@ -229,6 +231,21 @@ pub(super) fn soniox_stream_sink_eligible(
         && has_key
 }
 
+/// Pure eligibility gate for Muse realtime WS, mirroring Soniox: regular
+/// dictation and live preview both stream whenever the tap/engine gates are on.
+pub(super) fn muse_stream_sink_eligible(
+    streaming_tap_enabled: bool,
+    streaming_engine_enabled: bool,
+    config: &RecordingConfig,
+    has_key: bool,
+) -> bool {
+    streaming_tap_enabled
+        && streaming_engine_enabled
+        && config.current_engine == "muse"
+        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
+        && has_key
+}
+
 pub(super) fn factory(
     app: &AppHandle,
     config: &RecordingConfig,
@@ -240,6 +257,7 @@ pub(super) fn factory(
     let provider = match config.current_engine.as_str() {
         "soniox" => CloudProvider::Soniox,
         "deepgram" if tap && engine && preview => CloudProvider::Deepgram,
+        "muse" => CloudProvider::Muse,
         _ => return None,
     };
     let api_key = crate::secure_store::secure_get(app, provider.key_name())
@@ -247,6 +265,11 @@ pub(super) fn factory(
         .flatten()?;
     if provider == CloudProvider::Soniox
         && !soniox_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
+    {
+        return None;
+    }
+    if provider == CloudProvider::Muse
+        && !muse_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
     {
         return None;
     }
@@ -324,6 +347,28 @@ pub(super) fn factory(
                     move |p| partial(p.committed, p.tentative),
                 )
             }
+            CloudProvider::Muse => {
+                let keywords = settings
+                    .as_ref()
+                    .map(|settings| {
+                        crate::writing::effective_vocabulary_terms(settings, language.as_deref())
+                    })
+                    .unwrap_or_default();
+                if !may_open() {
+                    return None;
+                }
+                muse_ws::open(
+                    muse_ws::MuseStreamConfig {
+                        api_key,
+                        endpoint: None,
+                        sample_rate,
+                        channels,
+                        language,
+                        keywords,
+                    },
+                    partial,
+                )
+            }
             _ => return None,
         };
         crate::commands::dictation_telemetry::stream_opened(generation, provider);
@@ -353,215 +398,5 @@ pub(super) fn factory(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    // ── Cloud WS-final authority (plans 043b + 044) ──────────────────────
-    // All tests below touch the global CLOUD_WS_FINAL map, so they serialize and
-    // use disjoint generation keys as belt-and-braces.
-    static CLOUD_WS_FINAL_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    fn insert_ws_final(generation: u64, rx: oneshot::Receiver<Result<String, SttError>>) {
-        super::CLOUD_WS_FINAL
-            .lock()
-            .unwrap()
-            .insert(generation, (CloudProvider::Soniox, rx));
-    }
-
-    #[tokio::test]
-    async fn ws_final_returns_text_on_matching_generation() {
-        let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
-        let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Ok("hello".to_string()));
-        insert_ws_final(42, rx);
-        let result = super::take_cloud_ws_final(42, CloudProvider::Soniox).await;
-        assert_eq!(result.as_deref(), Some("hello"));
-        // Entry consumed by take.
-        assert!(!super::CLOUD_WS_FINAL.lock().unwrap().contains_key(&42));
-    }
-
-    #[tokio::test]
-    async fn ws_final_mismatched_take_never_consumes_another_generations_entry() {
-        // Codex 043b finding: a delayed OLDER task must not consume-and-discard a
-        // NEWER recording's receiver. take(200) leaves generation 100's entry alone.
-        let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
-        let (tx, rx) = oneshot::channel();
-        insert_ws_final(100, rx);
-        assert_eq!(
-            super::take_cloud_ws_final(200, CloudProvider::Soniox).await,
-            None
-        );
-        assert!(
-            super::CLOUD_WS_FINAL.lock().unwrap().contains_key(&100),
-            "generation 100's receiver must survive a mismatched take"
-        );
-        // And generation 100 can still take its own WS final afterwards.
-        let _ = tx.send(Ok("still mine".to_string()));
-        assert_eq!(
-            super::take_cloud_ws_final(100, CloudProvider::Soniox)
-                .await
-                .as_deref(),
-            Some("still mine")
-        );
-    }
-
-    #[tokio::test]
-    async fn ws_final_none_on_error_result() {
-        let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
-        let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Err(SttError::Network));
-        insert_ws_final(7, rx);
-        assert_eq!(
-            super::take_cloud_ws_final(7, CloudProvider::Soniox).await,
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn ws_final_none_on_whitespace_only_text() {
-        let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
-        let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Ok("   ".to_string()));
-        insert_ws_final(9, rx);
-        assert_eq!(
-            super::take_cloud_ws_final(9, CloudProvider::Soniox).await,
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn ws_final_from_another_provider_is_rejected() {
-        let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
-        let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Ok("soniox text".to_string()));
-        insert_ws_final(13, rx);
-        assert_eq!(
-            super::take_cloud_ws_final(13, CloudProvider::Deepgram).await,
-            None
-        );
-        assert!(!super::CLOUD_WS_FINAL.lock().unwrap().contains_key(&13));
-    }
-
-    #[tokio::test]
-    async fn ws_final_none_quickly_when_sender_dropped() {
-        let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
-        let (tx, rx) = oneshot::channel();
-        insert_ws_final(11, rx);
-        drop(tx);
-        let start = std::time::Instant::now();
-        let result = super::take_cloud_ws_final(11, CloudProvider::Soniox).await;
-        let elapsed = start.elapsed();
-        assert_eq!(result, None);
-        // oneshot close resolves immediately — must NOT wait the full 4s timeout.
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "ws_final took {elapsed:?} on dropped sender; expected near-instant"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn handoff_timeout_rejects_late_final() {
-        let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
-        let (tx, rx) = oneshot::channel();
-        insert_ws_final(301, rx);
-        let start = tokio::time::Instant::now();
-        assert_eq!(take_cloud_ws_final(301, CloudProvider::Soniox).await, None);
-        assert_eq!(start.elapsed(), std::time::Duration::from_secs(4));
-        assert!(tx.send(Ok("late".into())).is_err());
-    }
-
-    #[test]
-    fn dropped_frames_allow_only_a_cosmetic_final_after_partial_revisions() {
-        let (tx, mut rx) = oneshot::channel();
-        let mut outcome = StreamOutcome {
-            session_id: 17,
-            revision: Arc::new(AtomicU64::new(4)),
-            show_preview: true,
-            final_tx: Some(tx),
-        };
-        let mut events = Vec::new();
-        outcome.finalize_result(Ok("prefix".into()), 1, |event| events.push(event));
-        assert!(matches!(
-            events.as_slice(),
-            [TranscriptionStreamEvent::Final {
-                session_id: 17,
-                revision: 5,
-                ..
-            }]
-        ));
-        assert!(matches!(rx.try_recv(), Ok(Err(SttError::Network))));
-    }
-
-    #[test]
-    fn cloud_stream_sink_without_preview_resolves_final_without_events() {
-        let (tx, mut rx) = oneshot::channel();
-        let mut outcome = StreamOutcome {
-            session_id: 1,
-            revision: Arc::new(AtomicU64::new(0)),
-            show_preview: false,
-            final_tx: Some(tx),
-        };
-        let mut events = Vec::new();
-        assert_eq!(
-            outcome.finalize_result(Ok("hello".to_string()), 0, |event| events.push(event)),
-            Some("hello".to_string())
-        );
-        assert_eq!(rx.try_recv().unwrap().unwrap(), "hello");
-        assert!(events.is_empty());
-
-        let (tx, mut rx) = oneshot::channel();
-        outcome.final_tx = Some(tx);
-        assert_eq!(
-            outcome.finalize_result(Ok("incomplete".to_string()), 1, |event| events.push(event)),
-            Some("incomplete".to_string())
-        );
-        assert!(rx.try_recv().unwrap().is_err());
-        assert!(events.is_empty());
-
-        let (tx, mut rx) = oneshot::channel();
-        outcome.final_tx = Some(tx);
-        assert_eq!(
-            outcome.finalize_result(Err(SttError::Network), 0, |event| events.push(event),),
-            None
-        );
-        assert!(rx.try_recv().unwrap().is_err());
-        assert!(events.is_empty());
-
-        let (tx, mut rx) = oneshot::channel();
-        outcome.final_tx = Some(tx);
-        outcome.cancel(|event| events.push(event));
-        assert!(matches!(
-            rx.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
-        ));
-        assert!(events.is_empty());
-    }
-
-    #[test]
-    fn cloud_stream_sink_with_preview_keeps_final_error_cancelled_events() {
-        use crate::transcription::stream::TranscriptionStreamEvent;
-
-        let (tx, mut rx) = oneshot::channel();
-        let mut outcome = StreamOutcome {
-            session_id: 1,
-            revision: Arc::new(AtomicU64::new(0)),
-            show_preview: true,
-            final_tx: Some(tx),
-        };
-        let mut events = Vec::new();
-        outcome.finalize_result(Ok("hello".to_string()), 0, |event| events.push(event));
-        assert_eq!(rx.try_recv().unwrap().unwrap(), "hello");
-        assert!(matches!(events[0], TranscriptionStreamEvent::Final { .. }));
-
-        let (tx, mut rx) = oneshot::channel();
-        outcome.final_tx = Some(tx);
-        outcome.finalize_result(Err(SttError::Network), 0, |event| events.push(event));
-        assert!(rx.try_recv().unwrap().is_err());
-        assert!(matches!(events[1], TranscriptionStreamEvent::Error { .. }));
-
-        outcome.cancel(|event| events.push(event));
-        assert!(matches!(
-            events[2],
-            TranscriptionStreamEvent::Cancelled { .. }
-        ));
-    }
-}
+#[path = "audio_cloud_ws_tests.rs"]
+mod audio_cloud_ws_tests;

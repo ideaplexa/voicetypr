@@ -4,21 +4,17 @@ use std::time::Duration;
 use crate::cloud_stt::common;
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::{sleep, timeout};
-use tokio_tungstenite::tungstenite::{
-    protocol::{frame::coding::CloseCode, WebSocketConfig},
-    Message,
-};
+use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
 
 use super::input::{configured_keywords, language_name, read_bounded, wav_pcm};
-use super::protocol::{
-    Authorization, ClientEvent, Handshake, HandshakeAck, HandshakeReply, ServerEvent,
-};
+use super::protocol::{Authorization, ClientEvent, Handshake};
 use super::transport::{
-    close_error, json_frame, map_ws_error, next, send, server_error, upgrade_request, FinalTurns,
+    close_error, connect_bounded, handshake_exchange, json_frame, next, send, upgrade_request,
+    FinalTurns,
 };
 use super::types::{
-    MuseConfig, MuseError, CHUNK_BYTES, CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, MAX_MESSAGE_BYTES,
-    MAX_WAV_BYTES, MODEL, READ_TIMEOUT, SAMPLE_RATE, WRITE_TIMEOUT,
+    MuseConfig, MuseError, CHUNK_BYTES, MAX_WAV_BYTES, MODEL, READ_TIMEOUT, SAMPLE_RATE,
+    WRITE_TIMEOUT,
 };
 use super::MuseTranscript;
 
@@ -126,51 +122,8 @@ pub(super) async fn transcribe_with_read_timeout(
         language_bias: language_name(config.language)?.map(|name| [name]),
         keywords: configured_keywords(&config)?,
     })?;
-    let connector = crate::tls::websocket_connector().map_err(|_| MuseError::Network)?;
-    let bounds = WebSocketConfig::default()
-        .read_buffer_size(16 * 1024)
-        .write_buffer_size(0)
-        .max_write_buffer_size(MAX_MESSAGE_BYTES * 2)
-        .max_message_size(Some(MAX_MESSAGE_BYTES))
-        .max_frame_size(Some(MAX_MESSAGE_BYTES));
-    let (mut stream, _) = timeout(
-        CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async_tls_with_config(
-            request,
-            Some(bounds),
-            false,
-            Some(connector),
-        ),
-    )
-    .await
-    .map_err(|_| MuseError::Timeout)?
-    .map_err(map_ws_error)?;
-    timeout(HANDSHAKE_TIMEOUT, async {
-        send(&mut stream, handshake).await?;
-        loop {
-            match next(&mut stream).await? {
-                Message::Text(body) => match serde_json::from_str(&body)
-                    .map_err(|_| MuseError::Protocol)?
-                {
-                    HandshakeReply::Ack(HandshakeAck { session_id }) if !session_id.is_empty() => {
-                        return Ok(())
-                    }
-                    HandshakeReply::Event(ServerEvent::Error {
-                        error_type,
-                        error_code,
-                    }) => {
-                        return Err(server_error(error_type.as_deref(), error_code.as_deref()));
-                    }
-                    _ => return Err(MuseError::Protocol),
-                },
-                Message::Ping(_) | Message::Pong(_) => {}
-                Message::Close(Some(frame)) => return Err(close_error(frame.code)),
-                _ => return Err(MuseError::Protocol),
-            }
-        }
-    })
-    .await
-    .map_err(|_| MuseError::Timeout)??;
+    let mut stream = connect_bounded(request).await?;
+    handshake_exchange(&mut stream, handshake).await?;
 
     let (mut sink, mut source) = stream.split();
     let (committed_tx, mut committed_rx) = tokio::sync::watch::channel(false);

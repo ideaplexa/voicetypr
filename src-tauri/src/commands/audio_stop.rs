@@ -437,7 +437,7 @@ pub(super) async fn recognize(
     config: &RecordingConfig,
     telemetry: &mut DictationCompletionGuard,
 ) -> Result<TranscriptionResult, TranscriptionFailure> {
-    use crate::cloud_stt::CloudProvider::{Deepgram, Soniox};
+    use crate::cloud_stt::CloudProvider::{Deepgram, Muse, Soniox};
 
     if let ActiveEngineSelection::Remote {
         server_id,
@@ -456,7 +456,7 @@ pub(super) async fn recognize(
 
     let mut ws_text = None;
     if let ActiveEngineSelection::Cloud {
-        provider: provider @ (Soniox | Deepgram),
+        provider: provider @ (Soniox | Deepgram | Muse),
         ..
     } = engine
     {

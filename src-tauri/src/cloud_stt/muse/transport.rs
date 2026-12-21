@@ -2,17 +2,22 @@ use std::collections::HashMap;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     handshake::client::Request,
     http::{header::AUTHORIZATION, HeaderValue},
-    protocol::frame::coding::CloseCode,
+    protocol::{frame::coding::CloseCode, WebSocketConfig},
     Error as WsError, Message,
 };
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use super::protocol::ServerEvent;
-use super::types::{MuseError, DEFAULT_ENDPOINT, MAX_TRANSCRIPT_BYTES, MAX_TURNS, WRITE_TIMEOUT};
+use super::protocol::{HandshakeAck, HandshakeReply, ServerEvent};
+use super::types::{
+    MuseError, CONNECT_TIMEOUT, DEFAULT_ENDPOINT, HANDSHAKE_TIMEOUT, MAX_MESSAGE_BYTES,
+    MAX_TRANSCRIPT_BYTES, MAX_TURNS, WRITE_TIMEOUT,
+};
 
 pub(super) fn upgrade_request(
     endpoint: Option<&str>,
@@ -91,6 +96,74 @@ pub(super) fn close_error(code: CloseCode) -> MuseError {
     }
 }
 
+fn socket_bounds() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(16 * 1024)
+        .write_buffer_size(0)
+        .max_write_buffer_size(MAX_MESSAGE_BYTES * 2)
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+}
+
+/// Connect with the same TLS and size bounds for batch and live streaming.
+/// Plain `ws` is reachable only for loopback because `upgrade_request` rejects
+/// every other insecure endpoint before this function is called.
+pub(super) async fn connect_bounded(
+    request: Request,
+) -> Result<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>, MuseError> {
+    let connector = crate::tls::websocket_connector().map_err(|_| MuseError::Network)?;
+    timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            Some(socket_bounds()),
+            false,
+            Some(connector),
+        ),
+    )
+    .await
+    .map_err(|_| MuseError::Timeout)?
+    .map(|(stream, _)| stream)
+    .map_err(map_ws_error)
+}
+
+/// Send the Muse handshake and require a nonempty session acknowledgement.
+/// Error frames are classified without retaining their server-supplied text.
+pub(super) async fn handshake_exchange<S>(
+    stream: &mut WebSocketStream<S>,
+    handshake: Message,
+) -> Result<(), MuseError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    timeout(HANDSHAKE_TIMEOUT, async {
+        send(stream, handshake).await?;
+        loop {
+            match next(stream).await? {
+                Message::Text(body) => match serde_json::from_str(&body)
+                    .map_err(|_| MuseError::Protocol)?
+                {
+                    HandshakeReply::Ack(HandshakeAck { session_id }) if !session_id.is_empty() => {
+                        return Ok(())
+                    }
+                    HandshakeReply::Event(ServerEvent::Error {
+                        error_type,
+                        error_code,
+                    }) => {
+                        return Err(server_error(error_type.as_deref(), error_code.as_deref()));
+                    }
+                    _ => return Err(MuseError::Protocol),
+                },
+                Message::Ping(_) | Message::Pong(_) => {}
+                Message::Close(Some(frame)) => return Err(close_error(frame.code)),
+                _ => return Err(MuseError::Protocol),
+            }
+        }
+    })
+    .await
+    .map_err(|_| MuseError::Timeout)?
+}
+
 #[derive(Default)]
 pub(super) struct FinalTurns {
     indexes: HashMap<i32, usize>,
@@ -138,6 +211,19 @@ impl FinalTurns {
             ServerEvent::Other => {}
         }
         Ok(())
+    }
+
+    /// The contiguous completed prefix in speech-arrival order. Never emitting
+    /// past a gap keeps live committed text strictly append-only when turns
+    /// complete out of order.
+    pub(super) fn committed_prefix(&self) -> String {
+        self.texts
+            .iter()
+            .take_while(|text| text.is_some())
+            .filter_map(|text| text.as_deref())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     pub(super) fn finish(self) -> String {

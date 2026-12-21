@@ -77,7 +77,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
         };
         let command = crate::recording::queue::is_command(generation);
         // Pin one authoritative delivery decision for this generation BEFORE
-        // any streaming tap, realtime cloud socket (Soniox/Deepgram), LAN
+        // any streaming tap, realtime cloud socket (Soniox/Deepgram/Muse), LAN
         // stream, or eager recognizer is constructed.
         let decision = crate::recording::audio_clip::pin_decision(app, generation);
         let audio_clip = decision.suppresses_recognition();
@@ -175,7 +175,7 @@ pub(super) fn construct(
                     .at_capture(&config.current_engine, &config.current_model),
             );
             let realtime = !setup.preview.audio_clip
-                && config.current_engine == "soniox"
+                && matches!(config.current_engine.as_str(), "soniox" | "muse")
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
                 && direct;
             let supported = !direct
@@ -211,7 +211,7 @@ pub(super) fn construct(
                         setup.preview.live,
                         setup.generation,
                     ),
-                    "soniox" | "deepgram" => cloud_ws::factory(
+                    "soniox" | "deepgram" | "muse" => cloud_ws::factory(
                         app,
                         config,
                         tap,

@@ -69,10 +69,10 @@ impl StreamHandle {
             return Err(SttError::BadResponse);
         };
         let result = tokio::time::timeout(FINALIZE_TIMEOUT, async {
-            self.tx
-                .send(Control::Finalize)
-                .await
-                .map_err(|_| SttError::Network)?;
+            // A send error means the provider task has already finished and
+            // resolved (or dropped) `final_tx`; waiting for the receiver preserves
+            // its classified error instead of masking it as a channel failure.
+            let _ = self.tx.send(Control::Finalize).await;
             rx.await.map_err(|_| SttError::Network)?
         })
         .await;
@@ -199,6 +199,13 @@ mod tests {
         }
         assert!(matches!(stream.finalize().await, Err(SttError::Timeout)));
         stream.tx.closed().await;
+    }
+
+    #[tokio::test]
+    async fn finalize_preserves_a_provider_error_after_the_task_has_exited() {
+        let stream = spawn(16_000, 1, |_audio| async { Err(SttError::Auth) });
+        stream.tx.closed().await;
+        assert!(matches!(stream.finalize().await, Err(SttError::Auth)));
     }
 
     #[tokio::test]
