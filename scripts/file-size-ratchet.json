@@ -23,7 +23,6 @@
   "src-tauri/src/cloud_stt/soniox/tests/ownership_tests.rs": 827,
   "src-tauri/src/cloud_stt/soniox/tests/transcribe_tests.rs": 825,
   "src-tauri/src/cloud_stt/soniox/transcribe.rs": 701,
-  "src-tauri/src/commands/audio.rs": 1106,
   "src-tauri/src/commands/audio_route.rs": 666,
   "src-tauri/src/commands/audio_router_v2.rs": 740,
   "src-tauri/src/commands/audio_tests.rs": 1833,
