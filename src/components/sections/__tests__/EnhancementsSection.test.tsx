@@ -179,6 +179,10 @@ const providerModels = vi.hoisted(
         reasoning: true,
       },
     ],
+    agy: [
+      { id: "", name: "Default", recommended: true, cliDefault: true },
+      { id: "gemini-3.6-flash-high", name: "Gemini 3.6 Flash (High)", recommended: false, reasoning: true },
+    ],
   }),
 );
 const modelDiscovery = vi.hoisted(() => ({
@@ -287,12 +291,8 @@ const providerListResponse = [
     status: "production",
     supportsReasoning: false,
   },
-  {
-    id: "fx",
-    name: "fx",
-    status: "production",
-    supportsReasoning: false,
-  },
+  { id: "fx", name: "fx", status: "production", supportsReasoning: false },
+  { id: "agy", name: "Antigravity", status: "production", supportsReasoning: false },
 ];
 const localAgentProviderIds = new Set([
   "claude-code",
@@ -300,7 +300,7 @@ const localAgentProviderIds = new Set([
   "omp",
   "codex",
   "opencode",
-  "fx",
+  "fx", "agy",
 ]);
 
 const isAgentCliProviderForTest = (providerId: string) => localAgentProviderIds.has(providerId);
@@ -543,7 +543,7 @@ describe("EnhancementsSection", () => {
       const probeCalls = vi
         .mocked(invoke)
         .mock.calls.filter(([command]) => command === "probe_agent_cli");
-      expect(probeCalls).toHaveLength(6);
+      expect(probeCalls).toHaveLength(7);
       expect(eventListeners.has("ai-ready")).toBe(true);
     });
 
@@ -559,7 +559,7 @@ describe("EnhancementsSection", () => {
       const probeCalls = vi
         .mocked(invoke)
         .mock.calls.filter(([command]) => command === "probe_agent_cli");
-      expect(probeCalls).toHaveLength(6);
+      expect(probeCalls).toHaveLength(7);
     });
   });
 

@@ -139,10 +139,10 @@ use lifecycle::{
 #[cfg(test)]
 use outcomes::ai_failure_notice;
 use outcomes::{
-    ai_failure_category, build_writing_history_metadata, classify_polish_outcome,
-    emit_enhancing_failed, engine_kind_label, engine_model_label, is_ai_auth_error,
-    notify_ai_polish_failure, plan_desktop_writing_success, record_insertion_timing,
-    resolve_transcription_task_for_audio, transcription_failure_class,
+    ai_auth_error_message, ai_failure_category, build_writing_history_metadata,
+    classify_polish_outcome, emit_enhancing_failed, engine_kind_label, engine_model_label,
+    is_ai_auth_error, notify_ai_polish_failure, plan_desktop_writing_success,
+    record_insertion_timing, resolve_transcription_task_for_audio, transcription_failure_class,
     transcription_failure_message,
 };
 use stop_exec::stop_take_with_action;

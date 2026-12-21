@@ -48,6 +48,7 @@ const AGENT_CLI_PROVIDER_IDS = [
   "codex",
   "opencode",
   "fx",
+  "agy",
 ] as const;
 
 const CLAUDE_CODE_MODELS: AIProviderModel[] = [

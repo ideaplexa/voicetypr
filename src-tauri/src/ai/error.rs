@@ -28,6 +28,11 @@ pub enum AiProviderError {
     Internal,
     #[error("{0}")]
     OutputGuard(super::output_guard::OutputGuardReason),
+    /// A local agent-CLI requires interactive sign-in. The string is a static,
+    /// curated login command hint owned by Voicetypr (for example `fx login`),
+    /// never subprocess output, so it is safe to persist and surface.
+    #[error("sign in required")]
+    CliAuthRequired(&'static str),
     /// A local agent-CLI (e.g. Claude Code, pi, omp) reported a fatal outcome
     /// carrying its OWN message (e.g. "Not logged in · Please run /login").
     /// Surfaced verbatim to the user so the exact fix comes from the CLI itself,
@@ -99,6 +104,9 @@ pub fn user_facing_message(error: &AiProviderError) -> Cow<'static, str> {
         AiProviderError::BadResponse => Cow::Borrowed("bad response"),
         AiProviderError::Internal => Cow::Borrowed("internal error"),
         AiProviderError::OutputGuard(reason) => Cow::Borrowed(reason.code()),
+        AiProviderError::CliAuthRequired(login_command) => {
+            Cow::Owned(format!("Sign in required — run {login_command}"))
+        }
         // Surface the CLI's OWN message verbatim so the user learns the exact
         // fix from the CLI itself (claude/pi/omp each print their own guidance).
         AiProviderError::AgentCli(message) => Cow::Owned(message.clone()),
@@ -279,6 +287,12 @@ mod tests {
         assert_eq!(persisted_message(&error), "agent CLI error");
         assert!(!persisted_message(&error).contains("CANARY-TRANSCRIPT-123"));
         assert_eq!(user_facing_message(&error), "failed: CANARY-TRANSCRIPT-123");
+        let auth = AiProviderError::CliAuthRequired("fx login");
+        assert_eq!(persisted_message(&auth), "Sign in required — run fx login");
+        assert_eq!(
+            user_facing_message(&auth),
+            "Sign in required — run fx login"
+        );
         assert_eq!(persisted_message(&AiProviderError::Timeout), "timed out");
         assert_eq!(
             persisted_message(&AiProviderError::Network),

@@ -24,4 +24,16 @@ describe("usePolishErrorEvents", () => {
     handlers.get("enhancing-failed")?.({ category: "service_unavailable", message: "AI service unavailable" });
     expect(useEnhancementsStore.getState().polishError?.message).toBe("AI service unavailable");
   });
+
+  it("treats a local-agent sign-in failure as an auth error", () => {
+    renderHook(() => usePolishErrorEvents());
+    handlers.get("enhancing-failed")?.({
+      category: "cli_auth_required",
+      message: "Sign in required — run agy login",
+    });
+    expect(useEnhancementsStore.getState().polishError).toEqual({
+      kind: "auth",
+      message: "Sign in required — run agy login",
+    });
+  });
 });

@@ -291,13 +291,19 @@ fn expanded_provider_argv_preserves_each_isolation_contract() {
         OPENCODE_V2_SPEC.static_env,
         &[("OPENCODE_CONFIG_CONTENT", OPENCODE_V2_ISOLATION_CONFIG)]
     );
-    // `deny` makes OpenCode refuse its free models; `ask` auto-rejects
-    // every tool action in non-interactive runs instead.
-    for config in [OPENCODE_ISOLATION_CONFIG, OPENCODE_V2_ISOLATION_CONFIG] {
-        assert!(config.starts_with(r#"{"permission":"ask""#));
-    }
-    assert!(OPENCODE_V2_ISOLATION_CONFIG
-        .contains(r#"{"action":"integration.use","resource":"*","effect":"deny"}"#));
+    // OpenCode 1.x uses `ask` because `deny` makes it refuse its free models;
+    // `ask` auto-rejects every tool action in non-interactive runs instead.
+    assert!(OPENCODE_ISOLATION_CONFIG.starts_with(r#"{"permission":"ask""#));
+    // OpenCode 2.x must deny tool permissions without denying `integration.use`:
+    // that legacy policy also disabled its own model provider integrations and
+    // made `models --standalone` exit successfully with no rows. Empty MCP and
+    // plugin lists keep external integrations unloaded.
+    let v2_config: serde_json::Value =
+        serde_json::from_str(OPENCODE_V2_ISOLATION_CONFIG).expect("valid isolation config JSON");
+    assert_eq!(v2_config["permission"]["*"], "deny");
+    assert_eq!(v2_config["mcp"], serde_json::json!({}));
+    assert_eq!(v2_config["plugin"], serde_json::json!([]));
+    assert!(!OPENCODE_V2_ISOLATION_CONFIG.contains("integration.use"));
 }
 
 #[test]
@@ -501,4 +507,103 @@ fn missing_mandatory_provider_capabilities_are_incompatible() {
         opencode_prefix(b"--standalone --model provider/model#variant --format"),
         Some(&["run", "--standalone"][..])
     );
+}
+
+#[test]
+fn agy_cold_argv_uses_stream_json_stdin_isolation_and_no_private_text() {
+    let argv = cold_argv(&AGY_SPEC, "SYSTEM_CANARY_082");
+    assert_eq!(
+        argv,
+        vec![
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--print=",
+            "--disable-slash-commands",
+            "--sandbox",
+            "--mode",
+            "plan",
+            "--no-server",
+            "--settings",
+            r#"{"toolPermission":"strict"}"#,
+            "--effort",
+            "low",
+        ]
+    );
+    assert!(!argv.iter().any(|arg| arg.contains("SYSTEM_CANARY_082")));
+    assert!(!argv.iter().any(|arg| arg == "--model"));
+    assert_eq!(AGY_SPEC.input_mode, InputMode::AgyStreamJson);
+    assert_eq!(AGY_SPEC.output, OutputParser::AgyStreamJson);
+    assert_eq!(AGY_SPEC.system_prompt, SystemPromptPolicy::None);
+}
+
+#[test]
+fn agy_selected_model_and_reasoning_levels_map_to_effort() {
+    let selected = cold_argv_for_model_with_reasoning(
+        &AGY_SPEC,
+        "prompt",
+        "gemini-3.6-flash-high",
+        ClaudeCapabilities::default(),
+        Some("high"),
+    );
+    assert!(selected
+        .windows(2)
+        .any(|pair| pair[0] == "--model" && pair[1] == "gemini-3.6-flash-high"));
+    assert!(selected
+        .windows(2)
+        .any(|pair| pair[0] == "--effort" && pair[1] == "high"));
+
+    let mismatched = cold_argv_for_model_with_reasoning(
+        &AGY_SPEC,
+        "prompt",
+        "gemini-3.6-flash-high",
+        ClaudeCapabilities::default(),
+        Some("low"),
+    );
+    assert!(mismatched
+        .windows(2)
+        .any(|pair| pair[0] == "--model" && pair[1] == "gemini-3.6-flash"));
+    assert!(mismatched
+        .windows(2)
+        .any(|pair| pair[0] == "--effort" && pair[1] == "low"));
+
+    let off = cold_argv_for_model_with_reasoning(
+        &AGY_SPEC,
+        "prompt",
+        "",
+        ClaudeCapabilities::default(),
+        Some("off"),
+    );
+    assert!(off
+        .windows(2)
+        .any(|pair| pair[0] == "--effort" && pair[1] == "none"));
+
+    let fixed_tier = cold_argv_for_model_with_reasoning(
+        &AGY_SPEC,
+        "prompt",
+        "claude-sonnet-4-6",
+        ClaudeCapabilities::default(),
+        Some("low"),
+    );
+    assert!(fixed_tier
+        .windows(2)
+        .any(|pair| pair[0] == "--model" && pair[1] == "claude-sonnet-4-6"));
+    assert!(!fixed_tier.iter().any(|arg| arg == "--effort"));
+    assert_eq!(
+        supported_reasoning_levels(&AGY_SPEC),
+        ["off", "low", "medium", "high"]
+    );
+}
+
+#[test]
+fn agy_contract_requires_documented_root_flags() {
+    assert!(required_capabilities_present(
+        &AGY_SPEC,
+        b"--print --input-format --output-format --disable-slash-commands --sandbox --mode --no-server --settings --model --effort"
+    ));
+    assert!(!required_capabilities_present(
+        &AGY_SPEC,
+        b"--print --input-format --output-format --model --effort"
+    ));
 }

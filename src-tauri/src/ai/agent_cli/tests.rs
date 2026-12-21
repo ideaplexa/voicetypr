@@ -1,7 +1,8 @@
 use super::policy::CLAUDE_CODE_SPEC;
 use super::*;
 use crate::ai::providers::{
-    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
+    PROVIDER_AGY, PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP,
+    PROVIDER_OPENCODE, PROVIDER_PI,
 };
 
 #[test]
@@ -13,6 +14,7 @@ fn every_agent_cli_uses_the_full_cold_spawn_budget() {
         PROVIDER_CODEX,
         PROVIDER_OPENCODE,
         PROVIDER_FX,
+        PROVIDER_AGY,
     ] {
         assert_eq!(cold_spawn_timeout_ms(provider), 20_000, "{provider}");
     }

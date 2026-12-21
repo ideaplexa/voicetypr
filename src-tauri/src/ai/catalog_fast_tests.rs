@@ -74,7 +74,7 @@ fn fast_default_model_id_prefers_recommended_small_fast_models() {
         Some("openai/gpt-6-luna")
     );
     assert_eq!(catalog::fast_default_model_id("custom"), None);
-    for cli in ["claude-code", "pi", "omp", "codex", "opencode", "fx"] {
+    for cli in ["claude-code", "pi", "omp", "codex", "opencode", "fx", "agy"] {
         assert_eq!(catalog::fast_default_model_id(cli), None, "{cli}");
     }
 }

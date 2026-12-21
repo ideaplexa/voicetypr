@@ -1,9 +1,10 @@
 //! Non-completion model discovery, including pi's short-lived RPC exchange.
 
 use super::catalog_refresh::curated_claude_models;
-use super::output::{extract_json_payload, map_fx_error_code};
+use super::output::{extract_json_payload, output_has_auth_required};
 use super::policy::{
-    is_opencode_v2, spec_for, AgentCliSpec, CODEX_SPEC, FX_SPEC, OPENCODE_SPEC, OPENCODE_V2_SPEC,
+    is_opencode_v2, spec_for, AgentCliSpec, AGY_SPEC, CODEX_SPEC, FX_SPEC, OPENCODE_SPEC,
+    OPENCODE_V2_SPEC,
 };
 use super::process::{
     apply_no_window, drain_bounded, group_kill_is_settled, map_spawn_error, run_isolated_command,
@@ -12,7 +13,8 @@ use super::process::{
 use super::{discover_capabilities_for_polish, model_cache, resolve_binary, resolved_path};
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use crate::ai::providers::{
-    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
+    PROVIDER_AGY, PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP,
+    PROVIDER_OPENCODE, PROVIDER_PI,
 };
 use command_group::AsyncCommandGroup;
 use serde_json::Value;
@@ -22,6 +24,11 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Semaphore;
+
+mod agy;
+mod fx;
+pub(super) use agy::parse_agy_models;
+pub(super) use fx::parse_fx_models;
 
 /// A model exposed by an agent CLI.
 ///
@@ -283,73 +290,6 @@ fn parse_selector_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, MappedAiPr
     }
 }
 
-/// Parse `fx models --json`. fx always exposes `ids`; newer versions may add
-/// a parallel `models` array with display names and supported efforts. The id
-/// is the exact selector `FX_MODEL` accepts for one process.
-pub(super) fn parse_fx_models(stdout: &[u8]) -> Result<Vec<AgentCliModel>, MappedAiProviderError> {
-    let text = String::from_utf8_lossy(stdout);
-    let payload = extract_json_payload(&text).unwrap_or(text.trim());
-    let value: Value = serde_json::from_str(payload)
-        .map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))?;
-    if let Some(code) = value
-        .get("code")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|code| !code.is_empty())
-        .or_else(|| super::output::fx_error_code(&value))
-    {
-        return Err(map_fx_error_code(code));
-    }
-    if value.get("kind").and_then(Value::as_str) != Some("models") {
-        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
-    }
-    let ids = value
-        .get("ids")
-        .and_then(Value::as_array)
-        .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))?;
-    let details = value.get("models").and_then(Value::as_array);
-    let mut result = vec![named_cli_default("fx", None, None)];
-    result.extend(ids.iter().filter_map(|id_value| {
-        let id = id_value.as_str()?.trim();
-        if id.is_empty() {
-            return None;
-        }
-        let detail = details.and_then(|entries| {
-            entries
-                .iter()
-                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
-        });
-        let short_id = id.rsplit('/').next().unwrap_or(id);
-        let name = detail
-            .and_then(|entry| entry.get("name"))
-            .and_then(Value::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| humanize_cli_model_id(short_id));
-        let reasoning = detail
-            .and_then(|entry| entry.get("efforts"))
-            .and_then(Value::as_array)
-            .is_some_and(|efforts| !efforts.is_empty());
-        let source_provider = id
-            .split_once('/')
-            .map(|(provider, _)| provider.to_string())
-            .filter(|provider| !provider.is_empty());
-        Some(AgentCliModel {
-            id: id.to_string(),
-            name,
-            recommended: false,
-            reasoning,
-            context_window: None,
-            source_provider,
-            cli_default: false,
-        })
-    }));
-    if result.len() == 1 && ids.is_empty() {
-        return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
-    }
-    Ok(result)
-}
-
 /// OpenCode 1.x prints its merged config object; 2.x lists its config
 /// sources in load order, each document under `info`, so the last source
 /// that sets `model` wins.
@@ -439,6 +379,9 @@ const OPENCODE_CONFIG_ARGV: &[&str] = &["debug", "config", "--pure"];
 const OPENCODE_V2_MODEL_LIST_ARGV: &[&str] = &["models", "--standalone"];
 const OPENCODE_V2_CONFIG_ARGV: &[&str] = &["debug", "config"];
 const FX_MODEL_LIST_ARGV: &[&str] = &["models", "--json"];
+// `--output-format` is a root flag on agy; putting it after the `models`
+// subcommand is rejected by released CLIs.
+const AGY_MODEL_LIST_ARGV: &[&str] = &["--output-format", "json", "models"];
 const PI_MODEL_LIST_REQUEST: &[u8] = b"{\"id\":\"voicetypr-state\",\"type\":\"get_state\"}\n{\"id\":\"voicetypr-models\",\"type\":\"get_available_models\"}\n";
 
 async fn model_binary(spec: &AgentCliSpec) -> Result<PathBuf, MappedAiProviderError> {
@@ -476,14 +419,26 @@ pub async fn list_models(provider: &str) -> Result<Vec<AgentCliModel>, MappedAiP
             parse_codex_models(&payload)
         }
         PROVIDER_FX => {
-            let payload = run_model_list_command(
+            let payload = run_model_list_command_with_auth_hint(
                 &model_binary(&FX_SPEC).await?,
                 FX_MODEL_LIST_ARGV,
                 FX_SPEC.static_env,
                 true,
+                Some("fx login"),
             )
             .await?;
             parse_fx_models(&payload)
+        }
+        PROVIDER_AGY => {
+            let payload = run_model_list_command_with_auth_hint(
+                &model_binary(&AGY_SPEC).await?,
+                AGY_MODEL_LIST_ARGV,
+                AGY_SPEC.static_env,
+                true,
+                Some("agy login"),
+            )
+            .await?;
+            parse_agy_models(&payload)
         }
         PROVIDER_OPENCODE => {
             let binary = model_binary(&OPENCODE_SPEC).await?;
@@ -529,6 +484,23 @@ pub(super) async fn run_model_list_command(
     env: &[(&str, &str)],
     error_payload_is_machine_json: bool,
 ) -> Result<Vec<u8>, MappedAiProviderError> {
+    run_model_list_command_with_auth_hint(
+        binary_path,
+        argv,
+        env,
+        error_payload_is_machine_json,
+        None,
+    )
+    .await
+}
+
+async fn run_model_list_command_with_auth_hint(
+    binary_path: &Path,
+    argv: &[&str],
+    env: &[(&str, &str)],
+    error_payload_is_machine_json: bool,
+    auth_hint: Option<&'static str>,
+) -> Result<Vec<u8>, MappedAiProviderError> {
     let mut command = Command::new(binary_path);
     command.args(argv);
     command.envs(env.iter().copied());
@@ -561,6 +533,15 @@ pub(super) async fn run_model_list_command(
                 })
         };
         if !machine_error {
+            if let Some(login_command) = auth_hint {
+                let stderr = String::from_utf8_lossy(&capture.stderr);
+                let stdout_text = String::from_utf8_lossy(stdout);
+                if output_has_auth_required(&stderr) || output_has_auth_required(&stdout_text) {
+                    return Err(MappedAiProviderError::new(
+                        AiProviderError::CliAuthRequired(login_command),
+                    ));
+                }
+            }
             return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
                 "The CLI could not list models.".to_string(),
             )));

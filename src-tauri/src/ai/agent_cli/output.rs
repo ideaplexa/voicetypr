@@ -5,6 +5,29 @@ use super::process::sanitize_cli_error;
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use serde_json::Value;
 
+mod agy;
+mod fx;
+pub(super) use agy::{agy_output_has_auth_required, map_agy_error_message};
+pub(super) use fx::map_fx_error_code;
+
+/// Content-free auth-signal detection for subprocess failure output. This is
+/// only a classifier: the text itself is never surfaced or persisted.
+pub(super) fn output_has_auth_required(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "authentication",
+        "unauthorized",
+        "credential",
+        "login",
+        "log in",
+        "please sign in",
+        "not signed in",
+        "sign-in required",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
 pub(super) fn extract_process_error_mapped(
     output: OutputParser,
     stdout: &[u8],
@@ -17,23 +40,15 @@ pub(super) fn extract_process_error_mapped(
             }
         }
         let stderr_text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-        if [
-            "authentication",
-            "unauthorized",
-            "credential",
-            "login",
-            "log in",
-        ]
-        .iter()
-        .any(|needle| stderr_text.contains(needle))
-        {
-            return MappedAiProviderError::new(AiProviderError::AgentCli(
-                "fx authentication failed. Run `fx login` to refresh the sign-in.".to_string(),
-            ));
+        if output_has_auth_required(&stderr_text) {
+            return MappedAiProviderError::new(AiProviderError::CliAuthRequired("fx login"));
         }
         return MappedAiProviderError::new(AiProviderError::AgentCli(
             "fx could not complete Polish.".to_string(),
         ));
+    }
+    if output == OutputParser::AgyStreamJson {
+        return agy::extract_process_error_mapped(stdout, stderr);
     }
     MappedAiProviderError::new(AiProviderError::AgentCli(extract_process_error(
         output, stdout, stderr,
@@ -47,6 +62,9 @@ pub(super) fn extract_process_error(output: OutputParser, stdout: &[u8], stderr:
     if output == OutputParser::FxJson {
         return match extract_process_error_mapped(output, stdout, stderr).error {
             AiProviderError::AgentCli(message) => message,
+            AiProviderError::CliAuthRequired(command) => {
+                format!("Sign in required — run {command}")
+            }
             AiProviderError::InvalidModel => {
                 "fx selected model is invalid or unavailable. Choose another fx model in Polish settings."
                     .to_string()
@@ -54,6 +72,9 @@ pub(super) fn extract_process_error(output: OutputParser, stdout: &[u8], stderr:
             AiProviderError::RateLimited => "fx is rate limited. Try again later.".to_string(),
             _ => "fx could not complete Polish.".to_string(),
         };
+    }
+    if output == OutputParser::AgyStreamJson {
+        return agy::extract_process_error(stdout, stderr);
     }
     if let Ok(stderr_text) = std::str::from_utf8(stderr) {
         if !stderr_text.trim().is_empty() {
@@ -100,6 +121,7 @@ pub(super) fn parse_cli_output(
         OutputParser::CodexJsonl => parse_codex_jsonl(stdout),
         OutputParser::PiJsonl => parse_pi_jsonl(stdout),
         OutputParser::FxJson => parse_fx_json(stdout),
+        OutputParser::AgyStreamJson => agy::parse_agy_stream_json(stdout),
         OutputParser::PlainText => parse_plain_text(stdout),
     }
 }
@@ -328,55 +350,6 @@ fn parse_fx_json(stdout: &[u8]) -> Result<String, MappedAiProviderError> {
         }
     }
     Err(MappedAiProviderError::new(AiProviderError::BadResponse))
-}
-
-/// fx's machine error names are stable, content-free codes. Map broad classes
-/// to actionable fixed guidance; never quote stderr or model text here because
-/// either can echo private input or local paths.
-pub(super) fn map_fx_error_code(code: &str) -> MappedAiProviderError {
-    let normalized = code.to_ascii_lowercase();
-    if normalized.contains("auth")
-        || normalized.contains("oauth")
-        || normalized.contains("credential")
-        || normalized.contains("login")
-        || normalized.contains("unauthorized")
-    {
-        return MappedAiProviderError::new(AiProviderError::AgentCli(
-            "fx authentication failed. Run `fx login` to refresh the sign-in.".to_string(),
-        ));
-    }
-    if normalized.contains("rate")
-        || normalized.contains("quota")
-        || normalized.contains("daily_limit")
-    {
-        return MappedAiProviderError::new(AiProviderError::RateLimited);
-    }
-    if normalized.contains("model")
-        && [
-            "invalid",
-            "notfound",
-            "not_found",
-            "unknown",
-            "unsupported",
-            "retired",
-            "deprecated",
-        ]
-        .iter()
-        .any(|needle| normalized.contains(needle))
-    {
-        return MappedAiProviderError::new(AiProviderError::InvalidModel);
-    }
-    let detail = sanitize_cli_error(code);
-    let machine_code = detail.len() <= 80
-        && detail
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
-    let message = if machine_code {
-        format!("fx could not complete Polish ({detail})")
-    } else {
-        "fx could not complete Polish.".to_string()
-    };
-    MappedAiProviderError::new(AiProviderError::AgentCli(message))
 }
 
 /// Parse pi/omp's `--mode json` result. It emits a JSONL EVENT STREAM — one
@@ -719,15 +692,11 @@ trailing"#;
             br#"{"output":"","final_output":"","exit_code":1,"error":"ChatGptOAuthRequestFailed"}"#,
         )
         .expect_err("auth failure");
-        match auth.error {
-            AiProviderError::AgentCli(message) => {
-                assert_eq!(
-                    message,
-                    "fx authentication failed. Run `fx login` to refresh the sign-in."
-                );
-            }
-            other => panic!("expected auth guidance, got {other:?}"),
-        }
+        assert_eq!(
+            auth.error,
+            AiProviderError::CliAuthRequired("fx login"),
+            "fx auth failures must stay typed"
+        );
 
         assert_eq!(
             parse_fx_json(
@@ -769,7 +738,7 @@ trailing"#;
         assert!(!detail.contains("secret.txt"));
         assert_eq!(
             extract_process_error(OutputParser::FxJson, b"", b"authentication required"),
-            "fx authentication failed. Run `fx login` to refresh the sign-in."
+            "Sign in required — run fx login"
         );
 
         // Structured stdout JSON error must take precedence over incidental stderr auth text

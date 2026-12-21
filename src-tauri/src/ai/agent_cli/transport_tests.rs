@@ -1,8 +1,8 @@
 //! Real pipe/process fixtures; no provider or network requests.
 use super::opencode_acp;
 use super::policy::{
-    cold_argv, compose_cli_input, InputMode, OutputParser, CLAUDE_CODE_SPEC, CODEX_SPEC, FX_SPEC,
-    OMP_SPEC, OPENCODE_SPEC, OPENCODE_V2_SPEC, PI_SPEC,
+    cold_argv, compose_cli_input, InputMode, OutputParser, AGY_SPEC, CLAUDE_CODE_SPEC, CODEX_SPEC,
+    FX_SPEC, OMP_SPEC, OPENCODE_SPEC, OPENCODE_V2_SPEC, PI_SPEC,
 };
 use super::private_input::{cold_spawn_and_collect, cold_spawn_and_collect_with_model};
 use super::process::{run_isolated_command, ProcessFailure, MAX_CAPTURE_BYTES};
@@ -378,6 +378,43 @@ print(json.dumps({{'output':'accumulated','final_output':'ok','exit_code':0,'too
             "ok"
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agy_receives_private_input_as_one_stdin_ndjson_user_event() {
+    let script = r#"
+import sys,json
+args=sys.argv[1:]
+assert args == ['--input-format','stream-json','--output-format','stream-json','--print=','--disable-slash-commands','--sandbox','--mode','plan','--no-server','--settings','{"toolPermission":"strict"}','--effort','low']
+assert not any('SYSTEM_CANARY_082' in a or 'TRANSCRIPT_CANARY_082' in a for a in args)
+line=sys.stdin.readline()
+event=json.loads(line)
+assert event['event'] == 'user'
+assert event['message']['role'] == 'user'
+content=event['message']['content']
+assert 'SYSTEM_CANARY_082' in content
+assert 'TRANSCRIPT_CANARY_082' in content
+assert sys.stdin.read() == ''
+print(json.dumps({'event':'result','result':{'conversation_id':'id','status':'SUCCESS','response':'ok','duration_seconds':0,'num_turns':1}}))
+"#;
+    let (_dir, binary) = fixture(script);
+    let argv = cold_argv(&AGY_SPEC, "SYSTEM_CANARY_082");
+    let input = compose_cli_input("SYSTEM_CANARY_082", "TRANSCRIPT_CANARY_082");
+    assert_eq!(
+        cold_spawn_and_collect_with_model(
+            &AGY_SPEC,
+            &binary,
+            &argv,
+            InputMode::AgyStreamJson,
+            &input,
+            OutputParser::AgyStreamJson,
+            "",
+        )
+        .await
+        .unwrap(),
+        "ok"
+    );
 }
 
 #[cfg(unix)]

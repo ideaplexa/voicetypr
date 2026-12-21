@@ -111,6 +111,11 @@ const PROVIDER_UI_METADATA: Record<
     apiKeyUrl: "",
     installHint: "Install fx and sign in.",
   },
+  agy: {
+    color: "text-blue-600",
+    apiKeyUrl: "",
+    installHint: "Install Antigravity CLI (agy) and sign in.",
+  },
 };
 
 export function toProviderConfig(provider: AiProvider): AIProviderConfig {

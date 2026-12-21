@@ -4,18 +4,19 @@
 
 use crate::ai::error::{AiProviderError, MappedAiProviderError};
 use crate::ai::providers::{
-    PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP, PROVIDER_OPENCODE, PROVIDER_PI,
+    PROVIDER_AGY, PROVIDER_CLAUDE_CODE, PROVIDER_CODEX, PROVIDER_FX, PROVIDER_OMP,
+    PROVIDER_OPENCODE, PROVIDER_PI,
 };
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-/// `ask` keeps OpenCode's toolset declared but auto-rejects every tool action
-/// in non-interactive runs; `deny` would also work but makes OpenCode refuse
-/// its free models ("free tier can only be used from within OpenCode").
-const OPENCODE_ISOLATION_CONFIG: &str = r#"{"permission":"ask"}"#;
-/// OpenCode 2.x has no `--pure`; the `integration.use` policy keeps every
-/// plugin, MCP server, and skill unloaded.
-pub(super) const OPENCODE_V2_ISOLATION_CONFIG: &str = r#"{"permission":"ask","policies":[{"action":"integration.use","resource":"*","effect":"deny"}]}"#;
+mod specs;
+pub(super) use specs::{
+    AGY_SPEC, CLAUDE_CODE_SPEC, CODEX_SPEC, FX_SPEC, OMP_SPEC, OPENCODE_SPEC,
+    OPENCODE_V2_ISOLATION_CONFIG, OPENCODE_V2_SPEC, PI_SPEC,
+};
+#[cfg(test)]
+pub(super) use specs::{FX_SYSTEM_PROMPT, OPENCODE_ISOLATION_CONFIG};
 
 pub(super) struct AgentCliSpec {
     pub(super) provider_id: &'static str,
@@ -49,6 +50,11 @@ pub(super) enum ReasoningPolicy {
         default: &'static str,
     },
     ClaudeEffortLowIfSupported,
+    /// Antigravity's `--effort` ladder. Voicetypr `off` maps to agy's `none`;
+    /// low/medium/high pass through unchanged.
+    AgyEffort {
+        default: &'static str,
+    },
     /// The CLI documents no reasoning control for this one-shot contract.
     None,
     /// Appended to the selected model as `provider/model#level`; omitted
@@ -68,6 +74,8 @@ pub(super) enum SystemPromptPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InputMode {
     Stdin,
+    /// One NDJSON `user` event on stdin, consumed by agy's stream-json print mode.
+    AgyStreamJson,
     Acp,
 }
 
@@ -77,6 +85,7 @@ pub(super) enum OutputParser {
     CodexJsonl,
     PiJsonl,
     FxJson,
+    AgyStreamJson,
     PlainText,
 }
 
@@ -86,261 +95,6 @@ pub(super) struct ClaudeCapabilities {
     pub(super) effort: bool,
     pub(super) disable_slash_commands: bool,
 }
-
-pub(super) const CLAUDE_CODE_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_CLAUDE_CODE,
-    binary: "claude",
-    help_argv: &["--help"],
-    cold_argv_prefix: &["-p"],
-    cold_argv_suffix: &["--output-format", "json"],
-    required_isolation_args: &[
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--no-chrome",
-        "--no-session-persistence",
-    ],
-    required_capability_flags: &["--no-session-persistence"],
-    // Sonnet 5.5: best measured Polish quality and lowest latency (plan 081 baseline, 2026-10-03).
-    default_model: Some("sonnet"),
-    model_flag: Some("--model"),
-    model_env: None,
-    reasoning: ReasoningPolicy::ClaudeEffortLowIfSupported,
-    system_prompt: SystemPromptPolicy::Flag("--system-prompt"),
-    input_mode: InputMode::Stdin,
-    output: OutputParser::ClaudeJson,
-    static_env: &[],
-};
-
-pub(super) const PI_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_PI,
-    binary: "pi",
-    help_argv: &["--help"],
-    cold_argv_prefix: &["-p"],
-    cold_argv_suffix: &[],
-    required_isolation_args: &[
-        "--no-tools",
-        "--no-session",
-        "--no-extensions",
-        "--no-skills",
-        "--no-prompt-templates",
-        "--no-context-files",
-    ],
-    required_capability_flags: &[
-        "--no-tools",
-        "--no-session",
-        "--no-extensions",
-        "--no-skills",
-        "--no-prompt-templates",
-        "--no-context-files",
-        "--thinking",
-    ],
-    default_model: None,
-    model_flag: Some("--model"),
-    model_env: None,
-    reasoning: ReasoningPolicy::Flag {
-        flag: "--thinking",
-        default: "off",
-        omit_off: false,
-    },
-    system_prompt: SystemPromptPolicy::Flag("--system-prompt"),
-    input_mode: InputMode::Stdin,
-    output: OutputParser::PlainText,
-    static_env: &[],
-};
-
-pub(super) const OMP_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_OMP,
-    binary: "omp",
-    help_argv: &["--help"],
-    cold_argv_prefix: &["-p"],
-    cold_argv_suffix: &[],
-    required_isolation_args: &[
-        "--no-tools",
-        "--no-session",
-        "--no-skills",
-        "--no-rules",
-        "--no-extensions",
-        "--no-lsp",
-        "--no-title",
-    ],
-    required_capability_flags: &[
-        "--no-tools",
-        "--no-session",
-        "--no-skills",
-        "--no-rules",
-        "--no-extensions",
-        "--no-lsp",
-        "--no-title",
-        "--thinking",
-    ],
-    default_model: None,
-    model_flag: Some("--model"),
-    model_env: None,
-    reasoning: ReasoningPolicy::Flag {
-        flag: "--thinking",
-        default: "off",
-        omit_off: false,
-    },
-    system_prompt: SystemPromptPolicy::Flag("--system-prompt"),
-    input_mode: InputMode::Stdin,
-    output: OutputParser::PiJsonl,
-    static_env: &[],
-};
-
-pub(super) const CODEX_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_CODEX,
-    binary: "codex",
-    help_argv: &["exec", "--help"],
-    cold_argv_prefix: &["exec"],
-    cold_argv_suffix: &[],
-    required_isolation_args: &[
-        "--skip-git-repo-check",
-        "--ephemeral",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--sandbox",
-        "read-only",
-        "--color",
-        "never",
-        "--json",
-        "--disable",
-        "shell_tool",
-        "--disable",
-        "unified_exec",
-        "--disable",
-        "browser_use",
-        "--disable",
-        "computer_use",
-        "--disable",
-        "apps",
-        "--disable",
-        "plugins",
-        "--disable",
-        "multi_agent",
-        "--disable",
-        "image_generation",
-        "--disable",
-        "skill_search",
-        "--disable",
-        "hooks",
-    ],
-    required_capability_flags: &[
-        "--ephemeral",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--sandbox",
-        "--json",
-    ],
-    default_model: Some("gpt-6-luna"),
-    model_flag: Some("--model"),
-    model_env: None,
-    reasoning: ReasoningPolicy::CodexConfig { default: "medium" },
-    system_prompt: SystemPromptPolicy::CodexConfig,
-    input_mode: InputMode::Stdin,
-    output: OutputParser::CodexJsonl,
-    static_env: &[],
-};
-
-pub(super) const OPENCODE_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_OPENCODE,
-    binary: "opencode",
-    help_argv: &["run", "--help"],
-    cold_argv_prefix: &["run", "--pure"],
-    cold_argv_suffix: &[],
-    required_isolation_args: &[],
-    required_capability_flags: &["--pure", "--format", "--variant"],
-    default_model: None,
-    model_flag: Some("--model"),
-    model_env: None,
-    reasoning: ReasoningPolicy::Flag {
-        flag: "--variant",
-        default: "low",
-        omit_off: true,
-    },
-    system_prompt: SystemPromptPolicy::None,
-    input_mode: InputMode::Stdin,
-    output: OutputParser::PlainText,
-    static_env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_ISOLATION_CONFIG)],
-};
-
-/// Static instructions for fx. They are not user data, so they may occupy
-/// argv; the private enhancement instructions and dictated text stay on stdin.
-/// fx v0.0.7 has no per-run tool-disable or first-call tool-choice override.
-/// This prompt is only a model-level instruction. The measurable boundaries
-/// are `--no-save`, ask-mode permissions, one agent step, no additional saved
-/// workspace directories, an empty temporary cwd, and fail-closed rejection
-/// whenever fx reports tool use.
-pub(super) const FX_SYSTEM_PROMPT: &str = "You are a text transformation engine in a privacy-sensitive dictation pipeline. Never use tools, read files, search or fetch the web, run commands, access MCP servers, or start agents. Do not ask questions. Transform only the user-provided text according to the instructions and return only the transformed text.";
-
-pub(super) const FX_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_FX,
-    binary: "fx",
-    // Probing the subcommand through the same global isolation flags proves
-    // both halves of the invocation contract in one help run: an older fx
-    // that rejects a global flag exits nonzero instead of producing help.
-    help_argv: &[
-        "--no-additional-dirs",
-        "--context-limit",
-        "project_instruction_file_bytes=0",
-        "--context-limit",
-        "project_instructions_total_bytes=0",
-        "--context-limit",
-        "mcp_server_instructions_bytes=0",
-        "--context-limit",
-        "skill_catalog_bytes=0",
-        "ask",
-        "--help",
-    ],
-    cold_argv_prefix: &[
-        "--no-additional-dirs",
-        "--context-limit",
-        "project_instruction_file_bytes=0",
-        "--context-limit",
-        "project_instructions_total_bytes=0",
-        "--context-limit",
-        "mcp_server_instructions_bytes=0",
-        "--context-limit",
-        "skill_catalog_bytes=0",
-        "ask",
-        "--json",
-        "--no-save",
-        "--no-color",
-        "--system",
-        FX_SYSTEM_PROMPT,
-    ],
-    cold_argv_suffix: &[],
-    required_isolation_args: &[],
-    required_capability_flags: &["--system", "--json", "--no-save", "--no-color"],
-    default_model: None,
-    model_flag: None,
-    model_env: Some("FX_MODEL"),
-    reasoning: ReasoningPolicy::None,
-    system_prompt: SystemPromptPolicy::None,
-    input_mode: InputMode::Stdin,
-    output: OutputParser::FxJson,
-    static_env: &[("FX_PERMISSION_MODE", "ask"), ("FX_MAX_AGENT_STEPS", "1")],
-};
-
-/// OpenCode 2.x (`@opencode/cli`). The help probe identifies 2.x; invocation
-/// uses a dedicated ACP process, not `run` or the shared background service.
-pub(super) const OPENCODE_V2_SPEC: AgentCliSpec = AgentCliSpec {
-    provider_id: PROVIDER_OPENCODE,
-    binary: "opencode",
-    help_argv: &["run", "--help"],
-    cold_argv_prefix: &["run", "--standalone"],
-    cold_argv_suffix: &[],
-    required_isolation_args: &[],
-    required_capability_flags: &["--standalone", "--model"],
-    default_model: None,
-    model_flag: Some("--model"),
-    model_env: None,
-    reasoning: ReasoningPolicy::ModelVariantSuffix { default: "low" },
-    system_prompt: SystemPromptPolicy::None,
-    input_mode: InputMode::Acp,
-    output: OutputParser::PlainText,
-    static_env: &[("OPENCODE_CONFIG_CONTENT", OPENCODE_V2_ISOLATION_CONFIG)],
-};
 
 /// Pick the spec whose required flags the probed help advertises. OpenCode
 /// 1.x and 2.x ship the same `opencode` binary and `run --help` probe.
@@ -371,6 +125,7 @@ pub(super) fn spec_for(provider_id: &str) -> Option<&'static AgentCliSpec> {
         PROVIDER_CODEX => Some(&CODEX_SPEC),
         PROVIDER_OPENCODE => Some(&OPENCODE_SPEC),
         PROVIDER_FX => Some(&FX_SPEC),
+        PROVIDER_AGY => Some(&AGY_SPEC),
         _ => None,
     }
 }
@@ -468,6 +223,7 @@ pub(super) fn cold_argv_for_model_with_options(
     let valid_level = requested_reasoning.and_then(|level| match level {
         "off" | "low" | "medium" => Some(level),
         "minimal" if supports_minimal_thinking(spec) => Some("minimal"),
+        "high" if spec.provider_id == PROVIDER_AGY => Some("high"),
         "high" => Some("medium"),
         _ => None,
     });
@@ -480,6 +236,11 @@ pub(super) fn cold_argv_for_model_with_options(
                     "off" => model.to_string(),
                     level => format!("{model}#{level}"),
                 }
+            }
+            ReasoningPolicy::AgyEffort { default } => {
+                let level = valid_level.unwrap_or(default);
+                let level = if level == "off" { "none" } else { level };
+                agy_model_for_effort(model, level)
             }
             _ => model.to_string(),
         };
@@ -516,6 +277,17 @@ pub(super) fn cold_argv_for_model_with_options(
             let level = valid_level.filter(|level| *level != "off").unwrap_or("low");
             argv.extend(["--effort".to_string(), level.to_string()]);
         }
+        ReasoningPolicy::AgyEffort { default } => {
+            let fixed_tier_model = !model.is_empty()
+                && model.rsplit('-').next().is_some_and(|suffix| {
+                    !matches!(suffix, "none" | "low" | "medium" | "high" | "xhigh" | "max")
+                });
+            if !fixed_tier_model {
+                let level = valid_level.unwrap_or(default);
+                let level = if level == "off" { "none" } else { level };
+                argv.extend(["--effort".to_string(), level.to_string()]);
+            }
+        }
         ReasoningPolicy::ClaudeEffortLowIfSupported
         | ReasoningPolicy::None
         | ReasoningPolicy::ModelVariantSuffix { .. } => {}
@@ -541,6 +313,21 @@ pub(super) fn cold_argv_for_model_with_options(
     }
     argv.extend(spec.cold_argv_suffix.iter().map(|s| (*s).to_string()));
     argv
+}
+
+/// agy model-list ids often carry their effort as a final suffix. Passing
+/// such an id with a different `--effort` is rejected as a conflict, while a
+/// family id plus `--effort` resolves the requested variant. Keep an exactly
+/// matching id untouched and strip the suffix only for a mismatch.
+fn agy_model_for_effort(model: &str, effort: &str) -> String {
+    let Some((base, suffix)) = model.rsplit_once('-') else {
+        return model.to_string();
+    };
+    if matches!(suffix, "none" | "low" | "medium" | "high" | "xhigh" | "max") && suffix != effort {
+        base.to_string()
+    } else {
+        model.to_string()
+    }
 }
 
 /// The selector a run uses: the explicit saved selection, else this adapter's
@@ -634,6 +421,7 @@ pub(super) fn supported_reasoning_levels(spec: &AgentCliSpec) -> Vec<String> {
         spec.reasoning,
         ReasoningPolicy::Flag { default: "off", .. }
             | ReasoningPolicy::Flag { omit_off: true, .. }
+            | ReasoningPolicy::AgyEffort { .. }
             | ReasoningPolicy::ModelVariantSuffix { .. }
     );
     let mut levels: Vec<&str> = if has_off { vec!["off"] } else { Vec::new() };
@@ -641,6 +429,9 @@ pub(super) fn supported_reasoning_levels(spec: &AgentCliSpec) -> Vec<String> {
         levels.push("minimal");
     }
     levels.extend(["low", "medium"]);
+    if matches!(spec.reasoning, ReasoningPolicy::AgyEffort { .. }) {
+        levels.push("high");
+    }
     levels.into_iter().map(str::to_string).collect()
 }
 

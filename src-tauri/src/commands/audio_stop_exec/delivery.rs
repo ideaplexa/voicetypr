@@ -76,7 +76,7 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
                             &app_for_process,
                             "main",
                             "ai-enhancement-auth-error",
-                            "Please check your AI API key in settings.",
+                            ai_auth_error_message(error),
                         );
                     }
                 } else if should_emit_enhancing_for_task {

@@ -16,11 +16,12 @@ pub(super) fn supported_agent_cli_reasoning(provider: &str, reasoning: &str) -> 
     }
     matches!(reasoning, "off" | "low" | "medium")
         || (matches!(provider, "pi" | "omp" | "opencode") && reasoning == "minimal")
+        || (provider == "agy" && reasoning == "high")
 }
 
 pub(super) fn normalize_agent_cli_reasoning(provider: &str, reasoning: &str) -> String {
     match reasoning {
-        "high" => "medium",
+        "high" if provider != "agy" => "medium",
         level if supported_agent_cli_reasoning(provider, level) => level,
         _ => default_agent_cli_reasoning(provider),
     }

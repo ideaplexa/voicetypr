@@ -92,6 +92,10 @@ fn model_discovery_uses_only_isolated_non_completion_commands() {
     assert_eq!(OPENCODE_MODEL_LIST_ARGV, &["models", "--pure"][..]);
     assert_eq!(OPENCODE_V2_MODEL_LIST_ARGV, &["models", "--standalone"][..]);
     assert_eq!(FX_MODEL_LIST_ARGV, &["models", "--json"][..]);
+    assert_eq!(
+        AGY_MODEL_LIST_ARGV,
+        &["--output-format", "json", "models"][..]
+    );
     assert!(!CODEX_MODEL_LIST_ARGV.contains(&"app-server"));
     assert!(!PI_MODEL_LIST_ARGV.contains(&"-p"));
     assert!(!OMP_MODEL_LIST_ARGV.contains(&"-p"));
@@ -131,15 +135,11 @@ fn parse_fx_models_rejects_missing_empty_and_error_payloads() {
         br#"{"kind":"models","error":"could not list models: AuthenticationRejected","code":"AuthenticationRejected"}"#,
     )
     .expect_err("auth failure");
-    match auth.error {
-        AiProviderError::AgentCli(message) => {
-            assert_eq!(
-                message,
-                "fx authentication failed. Run `fx login` to refresh the sign-in."
-            );
-        }
-        other => panic!("expected fx auth guidance, got {other:?}"),
-    }
+    assert_eq!(
+        auth.error,
+        AiProviderError::CliAuthRequired("fx login"),
+        "fx auth failures must stay typed"
+    );
 }
 
 #[cfg(unix)]
@@ -161,15 +161,11 @@ async fn fx_model_error_json_survives_its_documented_nonzero_exit() {
         .await
         .unwrap();
     let error = parse_fx_models(&payload).expect_err("auth failure");
-    match error.error {
-        AiProviderError::AgentCli(message) => {
-            assert_eq!(
-                message,
-                "fx authentication failed. Run `fx login` to refresh the sign-in."
-            );
-        }
-        other => panic!("expected fx auth guidance, got {other:?}"),
-    }
+    assert_eq!(
+        error.error,
+        AiProviderError::CliAuthRequired("fx login"),
+        "fx auth failures must stay typed"
+    );
 
     let hidden = run_model_list_command(&binary, FX_MODEL_LIST_ARGV, &[], false)
         .await
@@ -403,4 +399,103 @@ async fn real_configured_agent_cli_model_listing() {
             );
         }
     }
+}
+
+#[test]
+fn parse_agy_models_reads_machine_envelope_and_prepends_default() {
+    let payload = br#"{"conversation_id":"","status":"SUCCESS","response":"","duration_seconds":0,"num_turns":0,"command":{"name":"models","data":{"models":[{"id":"gemini-3.6-flash-high","label":"Gemini 3.6 Flash (High)"},{"id":"claude-sonnet-5-5-max","label":"Claude Sonnet 5.5 (Max)"}]}},"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0}}"#;
+    let models = parse_agy_models(payload).unwrap();
+    assert_eq!(models.len(), 3);
+    assert_eq!(models[0].id, "");
+    assert_eq!(models[0].name, "Default");
+    assert!(models[0].recommended);
+    assert!(models[0].cli_default);
+    assert_eq!(models[1].id, "gemini-3.6-flash-high");
+    assert_eq!(models[1].name, "Gemini 3.6 Flash (High)");
+    assert!(models[1].reasoning);
+    assert_eq!(models[2].id, "claude-sonnet-5-5-max");
+    assert_eq!(models[2].name, "Claude Sonnet 5.5 (Max)");
+}
+
+#[test]
+fn parse_agy_models_accepts_tabular_fallback_and_rejects_noise_or_empty_output() {
+    let payload = "⠋ Fetching available models...
+gemini-3.6-flash-high	Gemini 3.6 Flash (High)
+claude-sonnet-5-5-max  Claude Sonnet 5.5 (Max)
+"
+    .as_bytes();
+    let models = parse_agy_models(payload).unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["", "gemini-3.6-flash-high", "claude-sonnet-5-5-max"]
+    );
+    assert_eq!(models[1].name, "Gemini 3.6 Flash (High)");
+    assert_eq!(models[2].name, "Claude Sonnet 5.5 (Max)");
+
+    for payload in [
+        b"" as &[u8],
+        b"not a model list",
+        br#"{"status":"SUCCESS","response":"x"}"#,
+        b"Available models:
+",
+    ] {
+        assert!(parse_agy_models(payload).is_err());
+    }
+}
+
+#[test]
+fn parse_agy_models_maps_auth_and_invalid_model_machine_errors_safely() {
+    let auth = parse_agy_models(
+        br#"{"status":"ERROR","error":"authentication required: run agy login","command":{"name":"models","data":{}}}"#,
+    )
+    .expect_err("auth failure");
+    assert_eq!(auth.error, AiProviderError::CliAuthRequired("agy login"));
+
+    let plain_auth = parse_agy_models(b"Please sign in with agy login before listing models.")
+        .expect_err("plain auth failure");
+    assert_eq!(
+        plain_auth.error,
+        AiProviderError::CliAuthRequired("agy login")
+    );
+
+    let invalid = parse_agy_models(
+        br#"{"status":"ERROR","error":"invalid model selection: model private is not recognized as a known model"}"#,
+    )
+    .expect_err("invalid model failure");
+    assert_eq!(invalid.error, AiProviderError::InvalidModel);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agy_model_error_envelope_survives_its_documented_nonzero_exit() {
+    let directory = tempfile::TempDir::new().unwrap();
+    let binary = directory.path().join("agy");
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+[ "$1" = --output-format ] && [ "$2" = json ] && [ "$3" = models ] || exit 9
+printf '%s\n' '{"status":"ERROR","error":"authentication required: run agy login"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&binary, permissions).unwrap();
+
+    let payload = run_model_list_command_with_auth_hint(
+        &binary,
+        AGY_MODEL_LIST_ARGV,
+        &[],
+        true,
+        Some("agy login"),
+    )
+    .await
+    .unwrap();
+    let error = parse_agy_models(&payload).expect_err("auth failure");
+    assert_eq!(error.error, AiProviderError::CliAuthRequired("agy login"));
 }

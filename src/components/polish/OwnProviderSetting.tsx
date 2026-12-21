@@ -3,6 +3,13 @@ import { SettingsCard } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { useEnhancementsStore } from "@/state/enhancements";
 
+const API_KEY_AUTH_COPY = "Polish failed. Your API key was rejected. Update it in provider settings.";
+const CLI_AUTH_PREFIX = "Sign in required — run ";
+
+function authBannerCopy(message: string) {
+  return message.startsWith(CLI_AUTH_PREFIX) ? message : API_KEY_AUTH_COPY;
+}
+
 export function OwnProviderSetting({
   enabled,
   hasSelectedModel,
@@ -44,9 +51,7 @@ export function OwnProviderSetting({
           {polishError && (
             <div role="alert" className="flex items-start gap-2 rounded-[10px] bg-warn-bg p-3 text-xs text-muted-foreground">
               <AlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
-              <span className="flex-1">{polishError.kind === "auth"
-                ? "Polish failed. Your API key was rejected. Update it in provider settings."
-                : polishError.message}</span>
+              <span className="flex-1">{polishError.kind === "auth" ? authBannerCopy(polishError.message) : polishError.message}</span>
               <button type="button" aria-label="Dismiss Polish error" onClick={clearPolishError}>
                 <X className="size-4" aria-hidden />
               </button>

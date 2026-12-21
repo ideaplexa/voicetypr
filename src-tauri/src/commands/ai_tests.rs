@@ -73,6 +73,9 @@ fn expanded_cli_reasoning_policy_matches_runtime_support() {
     }
     assert!(validate_agent_cli_reasoning("opencode", "low").is_ok());
     assert!(validate_agent_cli_reasoning("fx", "low").is_err());
+    assert!(validate_agent_cli_reasoning("agy", "low").is_ok());
+    assert!(validate_agent_cli_reasoning("agy", "high").is_ok());
+    assert!(validate_agent_cli_reasoning("agy", "minimal").is_err());
     assert_eq!(default_agent_cli_reasoning("pi"), "off");
     assert_eq!(default_agent_cli_reasoning("omp"), "off");
     assert_eq!(default_agent_cli_reasoning("codex"), "medium");
@@ -89,6 +92,8 @@ fn expanded_cli_reasoning_policy_matches_runtime_support() {
     assert!(validate_agent_cli_reasoning("claude-code", "minimal").is_err());
     assert_eq!(normalize_agent_cli_reasoning("pi", "minimal"), "minimal");
     assert_eq!(normalize_agent_cli_reasoning("omp", "minimal"), "minimal");
+    assert_eq!(normalize_agent_cli_reasoning("agy", "high"), "high");
+    assert_eq!(default_agent_cli_reasoning("agy"), "low");
 }
 
 #[test]

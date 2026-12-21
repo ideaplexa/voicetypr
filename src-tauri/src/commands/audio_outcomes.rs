@@ -343,6 +343,7 @@ pub(super) fn ai_failure_notice(error: &AiProviderError) -> &'static str {
         AiProviderError::BadResponse => "AI service error",
         AiProviderError::Internal => "AI formatting failed",
         AiProviderError::OutputGuard(_) => "Polish skipped — raw text pasted",
+        AiProviderError::CliAuthRequired(_) => "Polish sign-in required",
         AiProviderError::AgentCli(_) => "Polish failed",
     }
 }
@@ -357,8 +358,19 @@ pub(super) fn ai_failure_payload(error: &AiProviderError) -> serde_json::Value {
 pub(super) fn is_ai_auth_error(error: &AiProviderError) -> bool {
     matches!(
         error,
-        AiProviderError::MissingApiKey | AiProviderError::InvalidApiKey
+        AiProviderError::MissingApiKey
+            | AiProviderError::InvalidApiKey
+            | AiProviderError::CliAuthRequired(_)
     )
+}
+
+/// Auth notices are static curated strings. The CLI variant carries only
+/// Voicetypr's static login command hint, never subprocess output.
+pub(super) fn ai_auth_error_message(error: &AiProviderError) -> String {
+    match error {
+        AiProviderError::CliAuthRequired(_) => user_facing_message(error).into_owned(),
+        _ => "Please check your AI API key in settings.".to_string(),
+    }
 }
 
 pub(super) fn emit_enhancing_failed(app: &AppHandle, error: &AiProviderError) {
@@ -383,7 +395,7 @@ pub(super) fn notify_ai_polish_failure(app: &AppHandle, error: &AiProviderError)
             app,
             "main",
             "ai-enhancement-auth-error",
-            "Please check your AI API key in settings.",
+            ai_auth_error_message(error),
         );
     }
 }
@@ -559,3 +571,6 @@ mod failure_class_tests {
         );
     }
 }
+#[cfg(test)]
+#[path = "audio_outcomes_auth_tests.rs"]
+mod auth_tests;

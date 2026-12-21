@@ -62,7 +62,7 @@ describe("Polish provider defaults", () => {
     expect(view.reasoning).toBe("low");
   });
 
-  it.each(["claude-code", "pi", "omp", "opencode"])(
+  it.each(["claude-code", "pi", "omp", "opencode", "agy"])(
     "keeps %s defaults unchanged",
     (provider) => {
       const view = buildProviderRowViewModel(props(provider));

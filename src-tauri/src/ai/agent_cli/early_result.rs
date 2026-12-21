@@ -15,6 +15,7 @@ pub(super) fn complete_for(output: OutputParser) -> Option<fn(&[u8]) -> bool> {
         OutputParser::CodexJsonl
         | OutputParser::PiJsonl
         | OutputParser::FxJson
+        | OutputParser::AgyStreamJson
         | OutputParser::PlainText => None,
     }
 }

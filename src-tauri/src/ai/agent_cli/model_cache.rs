@@ -107,7 +107,8 @@ pub(super) fn is_model_or_auth_failure(error: &MappedAiProviderError) -> bool {
     match &error.error {
         AiProviderError::InvalidModel
         | AiProviderError::InvalidApiKey
-        | AiProviderError::MissingApiKey => true,
+        | AiProviderError::MissingApiKey
+        | AiProviderError::CliAuthRequired(_) => true,
         AiProviderError::AgentCli(message) => {
             let message = message.to_ascii_lowercase();
             [

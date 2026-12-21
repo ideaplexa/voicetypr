@@ -283,6 +283,7 @@ pub(crate) fn error_category(error: &AiProviderError) -> &'static str {
         AiProviderError::BadResponse => "bad_response",
         AiProviderError::Internal => "internal",
         AiProviderError::OutputGuard(reason) => reason.code(),
+        AiProviderError::CliAuthRequired(_) => "cli_auth_required",
         AiProviderError::AgentCli(_) => "agent_cli",
     }
 }

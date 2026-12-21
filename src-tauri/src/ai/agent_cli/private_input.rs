@@ -222,9 +222,25 @@ pub(super) async fn cold_spawn_and_collect_with_model(
     #[cfg(test)]
     assert_no_canaries(&command);
 
+    let stdin_payload = match input_mode {
+        InputMode::Stdin => Some(input_text.as_bytes().to_vec()),
+        InputMode::AgyStreamJson => Some(
+            serde_json::to_vec(&serde_json::json!({
+                "event": "user",
+                "message": { "role": "user", "content": input_text }
+            }))
+            .map(|mut payload| {
+                payload.push(b'\n');
+                payload
+            })
+            .map_err(|_| MappedAiProviderError::new(AiProviderError::Internal))?,
+        ),
+        InputMode::Acp => None,
+    };
+
     let capture = run_isolated_command_until(
         command,
-        (input_mode == InputMode::Stdin).then_some(input_text.as_bytes()),
+        stdin_payload.as_deref(),
         cold_spawn_timeout(spec.provider_id),
         MAX_CAPTURE_BYTES,
         early_result::complete_for(output),

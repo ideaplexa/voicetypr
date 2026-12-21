@@ -13,10 +13,11 @@ export function usePolishErrorEvents() {
     if (payload.category === "cli_error" && typeof payload.message === "string" && payload.message.trim()) {
       toast.error(payload.message);
     }
-    const kind: PolishErrorKind =
-      payload.category === "missing_api_key" || payload.category === "invalid_api_key"
-        ? "auth"
-        : "generic";
+    const authFailure =
+      payload.category === "missing_api_key" ||
+      payload.category === "invalid_api_key" ||
+      payload.category === "cli_auth_required";
+    const kind: PolishErrorKind = authFailure ? "auth" : "generic";
     setPolishError(kind, payload.category === "invalid_model" ? CHOOSE_LATEST_MODEL : payload.message || "Polish failed");
   });
 

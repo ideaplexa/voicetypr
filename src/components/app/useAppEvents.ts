@@ -126,7 +126,9 @@ export function useAppEvents({
             useEnhancementsStore.getState().setPolishError("auth", message);
           }
           toast.error(message, {
-            description: "Please update your API key in the Polish section",
+            description: message.startsWith("Sign in required — run ")
+              ? "Run the sign-in command in your terminal, then retry Polish"
+              : "Please update your API key in the Polish section",
           });
         });
 

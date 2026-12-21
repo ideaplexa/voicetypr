@@ -16,6 +16,10 @@ pub const PROVIDER_OPENCODE: &str = "opencode";
 /// Vercel fx — native coding CLI authenticated through the user's own fx
 /// account; no API key. Polished via cold-spawn, stdin input, JSON output.
 pub const PROVIDER_FX: &str = "fx";
+/// Antigravity (`agy`) — Google's local coding CLI authenticated through the
+/// user's own account; no API key. Polished via cold-spawn, NDJSON stdin input,
+/// stream-JSON output, plan mode, sandboxing, and no shared server.
+pub const PROVIDER_AGY: &str = "agy";
 
 pub const AGENT_CLI_PROVIDER_IDS: &[&str] = &[
     PROVIDER_CLAUDE_CODE,
@@ -24,6 +28,7 @@ pub const AGENT_CLI_PROVIDER_IDS: &[&str] = &[
     PROVIDER_CODEX,
     PROVIDER_OPENCODE,
     PROVIDER_FX,
+    PROVIDER_AGY,
 ];
 
 pub fn launch_providers() -> Vec<AiProvider> {
