@@ -238,6 +238,22 @@ pub(crate) fn set_site_category(
     updated
 }
 
+pub(crate) fn set_matched_projects(generation: u64, projects: Vec<String>) -> bool {
+    with_record(generation, |r| {
+        if let Some(hint) = r
+            .hint
+            .as_mut()
+            .filter(|_| !r.cancelled && r.phase != Phase::Settled)
+        {
+            hint.matched_projects = projects;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false)
+}
+
 pub(crate) fn finish_site_capture(generation: u64) {
     with_record(generation, |r| {
         r.destination.site_capture_pending = false;

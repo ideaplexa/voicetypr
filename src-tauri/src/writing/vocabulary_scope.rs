@@ -7,12 +7,22 @@ use super::{
 };
 use std::collections::{HashMap, HashSet};
 
-#[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct VocabularyScopeContext {
     pub app_name: Option<String>,
     pub process_stem: Option<String>,
     pub matched_projects: Vec<String>,
     pub language: Option<String>,
+}
+
+impl std::fmt::Debug for VocabularyScopeContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VocabularyScopeContext")
+            .field("has_app", &self.app_name.is_some())
+            .field("matched_project_count", &self.matched_projects.len())
+            .field("language", &self.language)
+            .finish()
+    }
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -78,7 +88,7 @@ pub(crate) fn match_projects_in_title(title: &str, settings: &WritingSettings) -
         return Vec::new();
     }
     let lower_title = title.to_lowercase();
-    let boundary = |c: char| !c.is_alphanumeric() && c != '_';
+    let boundary = |c: char| !c.is_alphanumeric() && c != '_' && c != '-' && c != '.';
     let mut seen = HashSet::new();
     let mut matched = Vec::new();
     for word in &settings.custom_words {
@@ -103,15 +113,6 @@ pub(crate) fn match_projects_in_title(title: &str, settings: &WritingSettings) -
         }
     }
     matched
-}
-
-pub(crate) fn populate_matched_projects(
-    hint: &mut super::ContextHint,
-    settings: Option<&WritingSettings>,
-) {
-    if let (Some(title), Some(settings)) = (hint.window_title.as_deref(), settings) {
-        hint.matched_projects = match_projects_in_title(title, settings);
-    }
 }
 
 fn scope_tier(scope: &TermScope) -> u8 {

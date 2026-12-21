@@ -34,7 +34,8 @@ pub(crate) use delivery::{
     begin_hint_lookup, browser_destination_state, capture_destination, captured_window,
     commit_delivery, commit_written, destination_verdict, field, finish_site_capture, hint,
     language, set_browser_destination, set_hint, set_hint_capture_pending, set_icon, set_language,
-    set_site_category, site_capture_notifier, take_hint, uncommit_written, verdict, wait_for_hint,
+    set_matched_projects, set_site_category, site_capture_notifier, take_hint, uncommit_written,
+    verdict, wait_for_hint,
 };
 use held_store::{held, restore_held, take_held_entry};
 pub(crate) use held_store::{held_app, held_reason, hold, hold_at_paste, take_held};

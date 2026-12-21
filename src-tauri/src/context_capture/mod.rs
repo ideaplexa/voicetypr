@@ -5,6 +5,8 @@ mod destination;
 mod hint;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+#[cfg(target_os = "macos")]
+mod macos_policy;
 mod project_match;
 mod session;
 

@@ -14,8 +14,7 @@ pub(super) fn probe(
     if super::super::hint::frontmost_pid() != Some(pid) {
         return None;
     }
-    let label = super::super::macos::focused_window_title(pid, 128, deadline, cancelled)?;
-    let candidate = crate::writing::terminal_agents::detect_terminal_agent(Some(&label), None)?;
+    let candidate = super::super::macos::terminal_label(pid, deadline, cancelled)?;
     if super::super::hint::frontmost_pid() != Some(pid) {
         return None;
     }

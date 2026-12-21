@@ -1,5 +1,6 @@
-//! Read-only AX capture. Only the terminal destination probe reads a title.
-//! No document-value, clipboard, or path reads.
+//! Read-only AX capture. Only destination and project matching read a title,
+//! and neither returns raw text. No document-value, clipboard, or path reads.
+use super::macos_policy::app_policy;
 use super::Status;
 use crate::ai::context_reference::ContextReference;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
@@ -302,7 +303,7 @@ impl Budget<'_> {
 
 /// Reuse the checked AX/CF ownership and timeout handling. Only the closed
 /// match leaves this function. Never inspect a terminal's focused text field.
-pub(super) fn focused_window_title(
+fn focused_window_title(
     pid: i32,
     max_chars: isize,
     deadline: Instant,
@@ -314,13 +315,11 @@ pub(super) fn focused_window_title(
     };
     let budget = per_call();
     budget.security().ok()?;
-    // SAFETY: Create transfers ownership for the pinned application's PID.
     let app = budget
         .call(|| Owned::new(unsafe { AXUIElementCreateApplication(pid) }))
         .ok()?
         .ok()?;
     let window = budget.attribute(&app, c"AXFocusedWindow").ok()?;
-    // SAFETY: Copy returned a retained CF object; validate before AX attribute read.
     if unsafe { CFGetTypeID(window.0) != AXUIElementGetTypeID() } {
         return None;
     }
@@ -328,6 +327,30 @@ pub(super) fn focused_window_title(
     budget.security().ok()?;
     let title = budget.attribute(&window, c"AXTitle").ok()?;
     budget.bounded_string(title, max_chars).ok()
+}
+
+pub(super) fn terminal_label(
+    pid: i32,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Option<crate::writing::PolishDestination> {
+    let label = focused_window_title(pid, 128, deadline, cancelled)?;
+    crate::writing::terminal_agents::detect_terminal_agent(Some(&label), None)
+}
+
+pub(super) fn matched_projects_in_focused_window(
+    pid: i32,
+    bundle_id: Option<&str>,
+    settings: &crate::writing::WritingSettings,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Vec<String> {
+    if matches!(bundle_id.map(app_policy), Some(Err(Status::Secure))) {
+        return Vec::new();
+    }
+    focused_window_title(pid, 512, deadline, cancelled)
+        .map(|title| crate::writing::vocabulary_scope::match_projects_in_title(&title, settings))
+        .unwrap_or_default()
 }
 
 fn ax_result(code: i32) -> Result<(), Status> {
@@ -351,27 +374,6 @@ fn decode_bounded(units: &[u16]) -> Result<String, Status> {
     let end =
         units.len() - usize::from(units.last().is_some_and(|v| (0xd800..=0xdbff).contains(v)));
     String::from_utf16(&units[start.min(end)..end]).map_err(|_| Status::Unsupported)
-}
-
-fn app_policy(bundle: &str) -> Result<(), Status> {
-    match bundle {
-        "com.apple.Terminal" | "com.googlecode.iterm2" | "dev.warp.Warp-Stable"
-        | "com.mitchellh.ghostty" | "net.kovidgoyal.kitty" | "org.alacritty" => Err(Status::Unsupported),
-        "com.agilebits.onepassword7" | "com.1password.1password" | "com.bitwarden.desktop"
-        | "org.keepassxc.keepassxc" | "com.dashlane.Dashlane" | "com.lastpass.LastPass" => Err(Status::Secure),
-        "com.apple.TextEdit" | "com.apple.iWork.Pages" | "com.apple.mail"
-        | "com.apple.Safari" | "com.google.Chrome" | "com.google.Chrome.beta"
-        | "org.mozilla.firefox" | "com.microsoft.edgemac" | "com.brave.Browser"
-        | "com.microsoft.VSCode" | "com.microsoft.VSCodeInsiders" | "com.todesktop.230313mzl4w4u92"
-        | "com.tinyspeck.slackmacgap" | "com.hnc.Discord" | "com.microsoft.teams2"
-        | "com.microsoft.Word" | "com.microsoft.Outlook" | "com.apple.Notes"
-        | "notion.id" | "md.obsidian" | "com.sublimetext.4" | "com.panic.Nova"
-        | "dev.zed.Zed" | "com.apple.MobileSMS" | "net.whatsapp.WhatsApp"
-        // AI assistants and agent apps: where prompts are dictated.
-        | "com.openai.chat" | "com.openai.codex" | "com.anthropic.claudefordesktop"
-        | "com.conductor.app" | "so.stencil.tern" | "at.studio.AsideBrowser" => Ok(()),
-        _ => Err(Status::Denied),
-    }
 }
 
 fn frontmost(budget: &Budget<'_>) -> Result<(i32, String), Status> {

@@ -1,50 +1,103 @@
-//! Match configured `TermScope::Project` names against the pinned window's title
-//! without retaining, serializing, or logging the raw window title.
-use crate::writing::{vocabulary_scope, ContextHint, WritingSettings};
-use tauri::AppHandle;
+//! Async post-publish project matching against configured `TermScope::Project`
+//! names. Uses its own worker lease so a slow AX provider never delays or wedges
+//! `hint::BUSY` or drops `app_name`, and never retains or logs raw titles.
+use crate::writing::vocabulary_scope;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Manager};
+
+static PROJECT_WORKER: AtomicBool = AtomicBool::new(false);
+
+struct ProjectWorker;
+
+impl ProjectWorker {
+    fn claim() -> Option<Self> {
+        PROJECT_WORKER
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for ProjectWorker {
+    fn drop(&mut self) {
+        PROJECT_WORKER.store(false, Ordering::Release);
+    }
+}
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-pub(super) fn populate_hint_projects(
-    app: &AppHandle,
+pub(super) fn spawn(
+    app: AppHandle,
     generation: u64,
+    input_at_press: keytrigger::SecureInputState,
     pid: u64,
-    hint: &mut ContextHint,
-    preloaded_settings: Option<&WritingSettings>,
+    window_title: Option<String>,
+    bundle_id: Option<String>,
 ) {
-    if hint.window_title.is_some() {
-        vocabulary_scope::populate_matched_projects(hint, preloaded_settings);
+    if crate::recording::headless::is(generation) || keytrigger::backend::secure_input_enabled() {
         return;
     }
-
-    #[cfg(target_os = "macos")]
-    {
-        if crate::recording::headless::is(generation) || keytrigger::backend::secure_input_enabled()
+    let Some(worker) = ProjectWorker::claim() else {
+        return;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _worker = worker;
+        let state = app.state::<crate::state::AppState>();
+        if super::hint::secure_input_since(
+            input_at_press,
+            state.trigger_engine.secure_input_state(),
+            keytrigger::backend::secure_input_enabled(),
+        ) || crate::commands::audio::recording_generation_is_stale(generation)
+            || crate::recording::take::abandoned(generation)
+            || state.is_take_cancelled(generation)
         {
             return;
         }
-        let owned;
-        let settings = match preloaded_settings {
-            Some(s) => s,
-            None => match crate::writing::load_writing_settings(app) {
-                Ok(s) => {
-                    owned = s;
-                    &owned
-                }
-                Err(_) => return,
-            },
-        };
-        if !vocabulary_scope::has_enabled_project_terms(settings) {
-            return;
-        }
-        let Ok(pid) = i32::try_from(pid) else {
+        let Ok(settings) = crate::writing::load_writing_settings(&app) else {
             return;
         };
-        let cancelled = super::session::cancellation_token(generation)
-            .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(40);
-        // Raw AXTitle stays strictly inside this call and is dropped immediately after matching.
-        if let Some(title) = super::macos::focused_window_title(pid, 512, deadline, &cancelled) {
-            hint.matched_projects = vocabulary_scope::match_projects_in_title(&title, settings);
+        if !vocabulary_scope::has_enabled_project_terms(&settings) {
+            return;
         }
-    }
+        let matched = if let Some(title) = window_title {
+            vocabulary_scope::match_projects_in_title(&title, &settings)
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                let Some(mac_pid) = i32::try_from(pid).ok().filter(|&p| p > 0) else {
+                    return;
+                };
+                let Some(cancelled) = super::session::cancellation_token(generation) else {
+                    return;
+                };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(40);
+                super::macos::matched_projects_in_focused_window(
+                    mac_pid,
+                    bundle_id.as_deref(),
+                    &settings,
+                    deadline,
+                    &cancelled,
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Vec::new()
+            }
+        };
+        if matched.is_empty() {
+            return;
+        }
+        state.pending_start.with_active(&state, generation, || {
+            if super::hint::secure_input_since(
+                input_at_press,
+                state.trigger_engine.secure_input_state(),
+                keytrigger::backend::secure_input_enabled(),
+            ) || crate::commands::audio::recording_generation_is_stale(generation)
+                || crate::recording::take::abandoned(generation)
+                || state.is_take_cancelled(generation)
+            {
+                return;
+            }
+            crate::recording::queue::set_matched_projects(generation, matched);
+        });
+    });
 }

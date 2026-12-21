@@ -79,6 +79,20 @@ fn match_projects_in_title_respects_boundaries_and_avoids_false_positives() {
         match_projects_in_title("voicetypr — T3 Code", &settings),
         vec!["voicetypr", "t3 code"]
     );
+    // Reject hyphenated/dotted identifier false positives (e.g. my-app, Slack.app, api.ts).
+    for title in [
+        "Apple — Notes",
+        "happy path",
+        "my_app — Cursor",
+        "my-app — Cursor",
+        "Slack.app",
+        "company-app-gateway",
+    ] {
+        assert!(
+            match_projects_in_title(title, &settings).is_empty(),
+            "unexpected project match for {title:?}"
+        );
+    }
 
     // Boundary rejections: never match substrings or underscore-joined tokens.
     for title in ["Apple", "happy", "my_app", "app_v2", "disabled-proj", ""] {
@@ -271,14 +285,27 @@ fn context_hint_never_serializes_or_debug_prints_matched_projects_or_title() {
     assert!(!debug.contains("secret-contract"));
     assert!(!debug.contains("secret-project"));
     assert!(!debug.contains("voicetypr"));
+
+    let scope_ctx = super::vocabulary_scope::VocabularyScopeContext {
+        app_name: Some("Cursor".into()),
+        process_stem: Some("cursor".into()),
+        matched_projects: vec!["secret-project".into()],
+        language: Some("en".into()),
+    };
+    let scope_debug = format!("{scope_ctx:?}");
+    assert!(!scope_debug.contains("secret-project"));
 }
 
 #[test]
 fn usage_keys_are_opaque_and_distinct_per_scope() {
+    use sha2::{Digest, Sha256};
     let g = vocabulary_usage::key(&global_word("Voicetypr", None));
     let a = vocabulary_usage::key(&app_word("Voicetypr", None, "Slack"));
     let p = vocabulary_usage::key(&project_word("Voicetypr", None, "my-secret-repo"));
     let p_norm = vocabulary_usage::key(&project_word(" voicetypr ", None, " MY-SECRET-REPO "));
+    // Pin legacy Global and App SHA-256 preimages so existing usage history never drifts.
+    assert_eq!(g, format!("{:x}", Sha256::digest("\0voicetypr")));
+    assert_eq!(a, format!("{:x}", Sha256::digest("app:slack\0voicetypr")));
     assert_ne!(g, a);
     assert_ne!(g, p);
     assert_ne!(a, p);

@@ -83,12 +83,13 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
         let enter_rules = crate::insertion::send::rules_now(&app);
         let note_at_start = crate::insertion::agent_note::at_start(&app);
         #[cfg(target_os = "macos")]
-        let (pid, mut hint, is_browser, site_target) = {
+        let (pid, mut hint, is_browser, site_target, bundle_id) = {
             let Some((pid, window_id, hint, bundle_id)) =
                 resolve(pinned_mac, frontmost_pid_and_window)
                     .flatten()
                     .and_then(|(pid, window_id)| {
-                        hint_and_bundle_for_process(pid).map(|(h, b)| (pid, window_id, h, b))
+                        super::macos_policy::hint_and_bundle_for_process(pid)
+                            .map(|(h, b)| (pid, window_id, h, b))
                     })
             else {
                 return;
@@ -97,17 +98,18 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                 .as_deref()
                 .is_some_and(super::browser_site::is_macos_browser_bundle);
             let target = bundle_id
+                .as_deref()
                 .filter(|bundle| super::browser_site::is_macos_browser_bundle(bundle))
                 .zip(window_id)
                 .map(|(bundle_id, window_id)| super::browser_site::SiteTarget {
                     pid,
                     window_id,
-                    bundle_id,
+                    bundle_id: bundle_id.to_owned(),
                 });
-            (pid as u64, hint, is_browser, target)
+            (pid as u64, hint, is_browser, target, bundle_id)
         };
         #[cfg(target_os = "windows")]
-        let (pid, mut hint, is_browser, site_target) = {
+        let (pid, mut hint, is_browser, site_target, bundle_id) = {
             let Some((hwnd, pinned_pid)) =
                 resolve(win_target, super::browser_site::foreground_window_and_pid).flatten()
             else {
@@ -123,7 +125,13 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                     hwnd,
                     pid: pinned_pid,
                 });
-                (u64::from(pinned_pid), process_hint, true, target)
+                (
+                    u64::from(pinned_pid),
+                    process_hint,
+                    true,
+                    target,
+                    None::<String>,
+                )
             } else {
                 let Some((captured_pid, captured_hint)) = crate::writing::capture_app_with_pid()
                 else {
@@ -132,30 +140,32 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                 if captured_pid != u64::from(pinned_pid) {
                     return;
                 }
-                (captured_pid, captured_hint, false, None)
+                (captured_pid, captured_hint, false, None, None::<String>)
             }
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let (pid, mut hint, is_browser, site_target) = {
+        let (pid, mut hint, is_browser, site_target, bundle_id) = {
             let Some((pid, hint)) = crate::insertion::return_to_field::after_returns(
                 crate::writing::capture_app_with_pid,
             )
             .flatten() else {
                 return;
             };
-            (pid, hint, false, None::<super::browser_site::SiteTarget>)
+            (
+                pid,
+                hint,
+                false,
+                None::<super::browser_site::SiteTarget>,
+                None::<String>,
+            )
         };
-        let need_site = site_target.is_some()
+        let should_extract_site = site_target.is_some()
             && !crate::recording::headless::is(generation)
-            && crate::writing::polish_enabled(&app).unwrap_or(false);
-        let s = (need_site || hint.window_title.is_some())
-            .then(|| crate::writing::load_writing_settings(&app).ok())
-            .flatten();
-        let should_extract_site = need_site
-            && s.as_ref()
-                .is_some_and(|s| !crate::writing::has_matching_app_formatting_rule(s, Some(&hint)));
+            && crate::writing::polish_enabled(&app).unwrap_or(false)
+            && crate::writing::load_writing_settings(&app)
+                .map(|s| !crate::writing::has_matching_app_formatting_rule(&s, Some(&hint)))
+                .unwrap_or(false);
         let terminal = crate::writing::classify(&hint) == crate::writing::AppCategory::Terminal;
-        super::project_match::populate_hint_projects(&app, generation, pid, &mut hint, s.as_ref());
         let title = hint.window_title.take();
         let state = app.state::<crate::state::AppState>();
         let published = publish(
@@ -193,6 +203,14 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                     );
                 }
             }
+            super::project_match::spawn(
+                app.clone(),
+                generation,
+                input_at_press,
+                pid,
+                title.clone(),
+                bundle_id,
+            );
             if terminal {
                 super::destination::spawn(app, generation, input_at_press, pid, title);
             }
@@ -278,39 +296,6 @@ fn frontmost_pid_and_window() -> Option<(i32, Option<u32>)> {
         let app = app?;
         let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
         (pid > 0).then(|| (pid, super::macos::frontmost_window_id_for_pid(pid)))
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn hint_and_bundle_for_process(pid: i32) -> Option<(crate::writing::ContextHint, Option<String>)> {
-    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-    use objc2_foundation::NSString;
-    if keytrigger::backend::secure_input_enabled() {
-        return None;
-    }
-    objc2::rc::autoreleasepool(|_| {
-        // SAFETY: public NSRunningApplication class method resolves the pinned
-        // process even if it is no longer frontmost. Never fetch a window title.
-        let app: Option<Retained<AnyObject>> = unsafe {
-            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid]
-        };
-        let app = app?;
-        let name: Option<Retained<NSString>> = unsafe { msg_send![&*app, localizedName] };
-        let url: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, bundleURL] };
-        let path: Option<Retained<NSString>> =
-            url.and_then(|url| unsafe { msg_send![&*url, path] });
-        let bundle_id: Option<Retained<NSString>> = unsafe { msg_send![&*app, bundleIdentifier] };
-        if keytrigger::backend::secure_input_enabled() {
-            return None;
-        }
-        Some((
-            crate::writing::ContextHint {
-                app_name: name.map(|s| s.to_string()),
-                process_path: path.map(|s| s.to_string()),
-                ..Default::default()
-            },
-            bundle_id.map(|s| s.to_string()),
-        ))
     })
 }
 
