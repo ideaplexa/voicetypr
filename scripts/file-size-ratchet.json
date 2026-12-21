@@ -28,7 +28,6 @@
   "src-tauri/src/commands/cli_tool.rs": 771,
   "src-tauri/src/commands/engine_switch.rs": 957,
   "src-tauri/src/commands/remote_servers.rs": 602,
-  "src-tauri/src/commands/settings_patch.rs": 1037,
   "src-tauri/src/commands/text.rs": 667,
   "src-tauri/src/commands/text_clipboard.rs": 671,
   "src-tauri/src/commands/text_clipboard_legacy.rs": 646,

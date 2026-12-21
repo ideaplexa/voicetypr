@@ -60,6 +60,8 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list — and every follow-up
 concentrated shell listed here — is now split. Completed splits:
+`commands/settings_patch.rs` (30-line facade beside `settings_patch/store_changes.rs` 424,
+`tests.rs` 360, `patch.rs` 161, `apply.rs` 48, and `store_ops.rs` 38),
 `commands/audio_upload.rs` (21-line facade beside `audio_upload/pipeline.rs` 361,
 `commands.rs` 217, `tests.rs` 188, `diarization.rs` 165, and `types.rs` 118),
 `cli/stop_probe.rs` (37-line facade beside
