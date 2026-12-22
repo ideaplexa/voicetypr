@@ -1,37 +1,46 @@
-import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
+import { SettingRow } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { useSettings } from "@/contexts/SettingsContext";
 
-export function TranscriptHandlingCard() {
+export function AutoPasteRow() {
   const { settings, updateSettings } = useSettings();
   if (!settings) return null;
   return (
-    <>
-      <SettingsCard title="Paste automatically" description="Type the text where your cursor is." className="relative rounded-[12px] px-[14px] py-3 [&>div:first-child]:pr-10 [&_h2]:font-medium">
-        <div className="absolute right-[14px] top-1/2 -translate-y-1/2 flex justify-end">
-          <Switch
-            id="auto-paste-transcription"
-            aria-label="Paste automatically"
-            checked={settings.auto_paste_transcription ?? true}
-            onCheckedChange={(checked) =>
-              void updateSettings({ auto_paste_transcription: checked })
-            }
-          />
-        </div>
-      </SettingsCard>
-      <SettingsCard title="Keep in clipboard" description="Also copy it, so you can paste again." className="relative rounded-[12px] px-[14px] py-3 [&>div:first-child]:pr-10 [&_h2]:font-medium">
-        <div className="absolute right-[14px] top-1/2 -translate-y-1/2 flex justify-end">
-          <Switch
-            id="clipboard-retain"
-            aria-label="Keep in clipboard"
-            checked={settings.keep_transcription_in_clipboard ?? false}
-            onCheckedChange={(checked) =>
-              void updateSettings({ keep_transcription_in_clipboard: checked })
-            }
-          />
-        </div>
-      </SettingsCard>
-    </>
+    <SettingRow
+      title="Paste automatically"
+      htmlFor="auto-paste-transcription"
+      description="Puts the text where your cursor is."
+      control={
+        <Switch
+          id="auto-paste-transcription"
+          checked={settings.auto_paste_transcription ?? true}
+          onCheckedChange={(checked) =>
+            void updateSettings({ auto_paste_transcription: checked })
+          }
+        />
+      }
+    />
+  );
+}
+
+export function ClipboardRetainRow() {
+  const { settings, updateSettings } = useSettings();
+  if (!settings) return null;
+  return (
+    <SettingRow
+      title="Keep in clipboard"
+      htmlFor="clipboard-retain"
+      description="Also copy it, so you can paste again."
+      control={
+        <Switch
+          id="clipboard-retain"
+          checked={settings.keep_transcription_in_clipboard ?? false}
+          onCheckedChange={(checked) =>
+            void updateSettings({ keep_transcription_in_clipboard: checked })
+          }
+        />
+      }
+    />
   );
 }
 

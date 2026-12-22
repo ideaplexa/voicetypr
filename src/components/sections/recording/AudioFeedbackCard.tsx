@@ -2,63 +2,67 @@ import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { useSettings } from "@/contexts/SettingsContext";
 
-export function AudioFeedbackCard() {
-  const { settings } = useSettings();
+interface SoundRowProps {
+  compact?: boolean;
+}
+
+export function AudioFeedbackDetailRows({ compact = false }: SoundRowProps) {
+  const { settings, updateSettings } = useSettings();
   if (!settings) return null;
+
+  const rows = [
+    {
+      key: "recording" as const,
+      title: "Recording started",
+      description: "A soft blip confirms the mic is live.",
+      id: "sound-on-recording",
+      checked: settings.play_sound_on_recording ?? true,
+      update: (checked: boolean) => void updateSettings({ play_sound_on_recording: checked }),
+    },
+    {
+      key: "transcript" as const,
+      title: "Transcript ready",
+      description: "Plays when the transcript is ready to paste.",
+      id: "sound-on-transcription-complete",
+      checked: settings.play_sound_on_transcription_complete ?? true,
+      update: (checked: boolean) => void updateSettings({ play_sound_on_transcription_complete: checked }),
+    },
+    {
+      key: "paste" as const,
+      title: "Paste completed",
+      description: "Confirms text was pasted at the cursor.",
+      id: "sound-on-paste-success",
+      checked: settings.play_sound_on_paste_success ?? true,
+      update: (checked: boolean) => void updateSettings({ play_sound_on_paste_success: checked }),
+    },
+  ];
+
   return (
-    <SettingsCard
-      title="Sounds"
-      description="Choose recording, transcript and paste sounds in More."
-      className="rounded-[12px] px-[14px] py-3 [&_h2]:font-medium"
-    />
+    <>
+      {rows.map((row) => (
+        <SettingRow
+          key={row.key}
+          title={row.title}
+          htmlFor={row.id}
+          description={compact ? undefined : row.description}
+          className={compact ? "py-2.5" : undefined}
+          control={
+            <Switch
+              id={row.id}
+              checked={row.checked}
+              onCheckedChange={row.update}
+            />
+          }
+        />
+      ))}
+    </>
   );
 }
 
-export function AudioFeedbackDetailRows() {
-  const { settings, updateSettings } = useSettings();
-  if (!settings) return null;
+export function AudioFeedbackCard() {
   return (
-    <>
-      <SettingRow
-        title="Recording started"
-        description="Play a sound when the microphone is ready for speech."
-        htmlFor="sound-on-recording"
-        control={
-          <Switch
-            id="sound-on-recording"
-            checked={settings.play_sound_on_recording ?? true}
-            onCheckedChange={(checked) => void updateSettings({ play_sound_on_recording: checked })}
-          />
-        }
-      />
-      <SettingRow
-        title="Transcript ready"
-        htmlFor="sound-on-transcription-complete"
-        description="Play a sound after transcription and optional AI formatting finish."
-        control={
-          <Switch
-            id="sound-on-transcription-complete"
-            checked={settings.play_sound_on_transcription_complete ?? true}
-            onCheckedChange={(checked) =>
-              void updateSettings({ play_sound_on_transcription_complete: checked })
-            }
-          />
-        }
-      />
-      <SettingRow
-        title="Paste completed"
-        htmlFor="sound-on-paste-success"
-        description="Play a sound after Voicetypr successfully sends the paste command."
-        control={
-          <Switch
-            id="sound-on-paste-success"
-            checked={settings.play_sound_on_paste_success ?? true}
-            onCheckedChange={(checked) =>
-              void updateSettings({ play_sound_on_paste_success: checked })
-            }
-          />
-        }
-      />
-    </>
+    <SettingsCard compact title="Sounds" className="px-5 py-2">
+      <AudioFeedbackDetailRows />
+    </SettingsCard>
   );
 }

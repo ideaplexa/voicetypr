@@ -3,7 +3,7 @@ import type { ShortcutActionDefinition, ShortcutBinding } from "@/types/shortcut
 import { Plus } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import { ShortcutBindingRow } from "@/components/sections/shortcuts/ShortcutBindingRow";
-import type { EditingCapture } from "@/components/sections/shortcuts/shortcutUtils";
+import { SHORTCUT_ACTION_COPY, type EditingCapture } from "@/components/sections/shortcuts/shortcutUtils";
 
 type ShortcutActionRowProps = {
   pane?: boolean;
@@ -36,13 +36,13 @@ export function ShortcutActionRow({
   deleteBinding,
   setEditingCapture,
 }: ShortcutActionRowProps) {
-  const isCancelRecording = action.action === "cancel_recording";
+  const displayAction = { ...action, ...SHORTCUT_ACTION_COPY[action.action] };
   const isEditingAction = bindings.some((binding) => editingCapture?.bindingId === binding.id);
 
   return (
     <div
       role="group"
-      aria-label={action.label}
+      aria-label={displayAction.label}
       className={
         pane
           ? isEditingAction
@@ -53,11 +53,9 @@ export function ShortcutActionRow({
     >
       <div className="min-w-0">
         <div className="min-w-0">
-          <h3 className="text-sm font-medium text-foreground">{action.label}</h3>
+          <h3 className="text-sm font-medium text-foreground">{displayAction.label}</h3>
           <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
-            {isCancelRecording
-              ? "Press Escape twice while recording to cancel the current take."
-              : action.description}
+            {displayAction.description}
           </p>
         </div>
       </div>
@@ -87,7 +85,7 @@ export function ShortcutActionRow({
               key={binding.id}
               pane={pane}
               binding={binding}
-              action={action}
+              action={displayAction}
               editingCapture={editingCapture}
               isSaving={savingBindingId === binding.id}
               editingDisabled={editingDisabled}

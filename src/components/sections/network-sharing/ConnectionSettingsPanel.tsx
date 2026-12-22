@@ -8,6 +8,7 @@ import { useState } from "react";
 
 interface ConnectionSettingsPanelProps {
   pane?: boolean;
+  rows?: "all" | "password" | "advanced";
   enabled: boolean;
   port: string;
   savedPort: string;
@@ -29,6 +30,7 @@ interface ConnectionSettingsPanelProps {
 
 export function ConnectionSettingsPanel({
   pane = false,
+  rows = "all",
   enabled,
   port,
   savedPort,
@@ -51,9 +53,10 @@ export function ConnectionSettingsPanel({
   if (pane)
     return (
       <>
+        {rows !== "advanced" ? (
         <SettingsPaneRow
           title="Password"
-          description={passwordConfigured ? "Required to connect." : "No password set. Anyone who can reach this computer can connect."}
+          description={passwordConfigured ? "Needed to connect." : "Not set. Recommended on shared networks."}
           control={
             editingPassword ? (
               <div className="flex items-center gap-2">
@@ -119,6 +122,9 @@ export function ConnectionSettingsPanel({
             )
           }
         />
+        ) : null}
+        {rows !== "password" ? (
+        <>
         <SettingsPaneRow
           title="Port"
           description="Network port for this computer."
@@ -159,6 +165,8 @@ export function ConnectionSettingsPanel({
           <p className="pb-3 text-xs text-muted-foreground">
             Set a password to allow trusted devices to change models.
           </p>
+        ) : null}
+        </>
         ) : null}
       </>
     );

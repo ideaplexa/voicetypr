@@ -1,5 +1,6 @@
 import { AppearanceCard } from "@/components/sections/general/AppearanceCard";
 import { AppBehaviorCard } from "@/components/sections/general/AppBehaviorCard";
+import { GeneralShortcutsSummary } from "@/components/sections/general/GeneralShortcutsSummary";
 import { ProfileBackupCard } from "@/components/sections/general/ProfileBackupCard";
 import { TelemetrySection } from "@/components/sections/TelemetrySection";
 import { SettingsSection } from "@/components/settings/settings-ui";
@@ -15,7 +16,10 @@ import {
 import { useSettings } from "@/contexts/SettingsContext";
 import { HelpCircle } from "lucide-react";
 
-export function GeneralSettings({ embedded = false }: { embedded?: boolean } = {}) {
+export function GeneralSettings({
+  embedded = false,
+  onOpenShortcuts,
+}: { embedded?: boolean; onOpenShortcuts?: () => void } = {}) {
   const { settings, updateSettings } = useSettings();
 
   if (!settings) return null;
@@ -100,6 +104,7 @@ export function GeneralSettings({ embedded = false }: { embedded?: boolean } = {
                   updateSettings({ launch_at_startup: enabled })
                 }
               />
+              <GeneralShortcutsSummary onOpenShortcuts={onOpenShortcuts} />
             </SettingsSection>
             <SettingsSection label="Updates">
               <AppBehaviorCard

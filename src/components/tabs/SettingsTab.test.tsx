@@ -2,13 +2,18 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
-import { SettingsTab } from "./SettingsTab";
+import { SettingsTab, settingsPanes } from "./SettingsTab";
 
 vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({ settings: {}, updateSettings: vi.fn().mockResolvedValue(undefined) }),
 }));
 vi.mock("@/components/sections/GeneralSettings", () => ({
-  GeneralSettings: () => <p>Appearance and app behavior</p>,
+  GeneralSettings: ({ onOpenShortcuts }: { onOpenShortcuts?: () => void }) => (
+    <>
+      <p>Appearance and app behavior</p>
+      <button type="button" onClick={onOpenShortcuts}>Open app shortcuts</button>
+    </>
+  ),
 }));
 vi.mock("@/components/sections/ShortcutsSection", () => ({
   ShortcutsSection: () => <p>Shortcut controls</p>,
@@ -40,6 +45,25 @@ it("lists seven panes in three groups, with About and Privacy folded away", () =
   expect(panes.getByText("Advanced")).toBeInTheDocument();
   expect(panes.getByText("Account")).toBeInTheDocument();
   expect(panes.queryByRole("button", { name: /About|Privacy/ })).not.toBeInTheDocument();
+});
+
+it("defines pane groups in data instead of positional navigation indexes", () => {
+  expect(settingsPanes.map(({ id, group }) => [id, group])).toEqual([
+    ["general", "main"],
+    ["shortcuts", "main"],
+    ["storage", "main"],
+    ["network", "Advanced"],
+    ["agent", "Advanced"],
+    ["advanced", "Advanced"],
+    ["license", "Account"],
+  ]);
+});
+
+it("jumps from General's shortcut summary to the App shortcuts pane", async () => {
+  const onPaneChange = vi.fn();
+  render(<SettingsTab pane="general" onPaneChange={onPaneChange} />);
+  await userEvent.click(screen.getByRole("button", { name: "Open app shortcuts" }));
+  expect(onPaneChange).toHaveBeenCalledWith("shortcuts");
 });
 
 it("keeps every advanced pane reachable", async () => {

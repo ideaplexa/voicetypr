@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GeneralSettings } from "../GeneralSettings";
@@ -192,5 +192,28 @@ describe("GeneralSettings theme select", () => {
     });
 
     expect(mockUpdateSettings).toHaveBeenCalledWith({ theme: "dark" });
+  });
+
+  it("shows an embedded App shortcuts summary and jumps to that pane", async () => {
+    mockInvoke.mockImplementation((command: string) => {
+      if (command === "get_shortcut_settings") {
+        return Promise.resolve({
+          bindings: [
+            { id: "copy", action: "copy_last_transcription", shortcut: "Alt+C", trigger: "pressed", enabled: true, allow_risky_combo: false },
+            { id: "paste", action: "paste_last_transcription", shortcut: "Alt+V", trigger: "pressed", enabled: true, allow_risky_combo: false },
+            { id: "primary", action: "toggle_recording", shortcut: "Ctrl+Space", trigger: "pressed", enabled: true, allow_risky_combo: false },
+            { id: "off", action: "undo_polish", shortcut: "Alt+Z", trigger: "pressed", enabled: false, allow_risky_combo: false },
+          ],
+        });
+      }
+      return Promise.resolve(false);
+    });
+    const onOpenShortcuts = vi.fn();
+    render(<GeneralSettings embedded onOpenShortcuts={onOpenShortcuts} />);
+
+    expect(await screen.findByText("App shortcuts")).toBeInTheDocument();
+    expect(await screen.findByText("2 active shortcuts.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open App shortcuts" }));
+    expect(onOpenShortcuts).toHaveBeenCalledOnce();
   });
 });

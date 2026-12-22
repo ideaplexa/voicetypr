@@ -207,11 +207,30 @@ export function CaptureControlsCard() {
     ? shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows")
     : [label];
   return (
-    <div className="grid gap-[14px] sm:grid-cols-2">
-      <SettingsCard title="Dictation shortcut">
-        <div className="mt-3 flex flex-wrap items-center gap-2.5 rounded-[10px] bg-muted px-[14px] py-3">
+    <SettingsCard compact title="Start talking" className="px-5 py-2">
+      <div className="divide-y divide-border">
+        <div className="py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="min-w-0">
+              <h3 className="text-sm font-medium text-foreground">Shortcut</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">Works in any app.</p>
+            </div>
+            {isEditingHotkey ? null : (
+              <div className="flex items-center gap-3">
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  aria-label={`Current shortcut: ${label}`}
+                >
+                  <KeyCaps caps={caps} />
+                </div>
+                <Button size="sm" variant="ghost" className="text-sage" onClick={startEditing}>
+                  Change
+                </Button>
+              </div>
+            )}
+          </div>
           {isEditingHotkey ? (
-            <div className="w-full space-y-2">
+            <div className="mt-3 space-y-2 rounded-[10px] bg-muted px-[14px] py-3">
               <HotkeyInput
                 inline
                 value={pendingHotkey}
@@ -269,53 +288,73 @@ export function CaptureControlsCard() {
                 </Button>
               </div>
             </div>
-          ) : (
-            <>
-              <div
-                className="flex flex-1 flex-wrap gap-1.5"
-                aria-label={`Current shortcut: ${label}`}
-              >
-                <KeyCaps caps={caps} />
+          ) : null}
+          <ShortcutSaveProblemNotice problem={saveProblem} />
+          {isEditingHotkey ? null : <ShortcutStatusNotice onChoose={startEditing} />}
+          {savedRefusal && !isEditingHotkey ? (
+            <div
+              role="alert"
+              className="mt-3 rounded-lg border border-warn/25 bg-warn-bg p-3 text-xs text-foreground"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 size-4 shrink-0 text-warn" />
+                <p className="flex-1">{savedRefusal.message}</p>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="Dismiss"
+                  onClick={dismissNotice}
+                >
+                  <X className="size-3" />
+                </Button>
               </div>
-              <Button size="sm" variant="ghost" className="text-sage" onClick={startEditing}>
-                Change
-              </Button>
-            </>
-          )}
-        </div>
-        <ShortcutSaveProblemNotice problem={saveProblem} />
-        {isEditingHotkey ? null : <ShortcutStatusNotice onChoose={startEditing} />}
-        {savedRefusal && !isEditingHotkey ? (
-          <div
-            role="alert"
-            className="mt-3 rounded-lg border border-warn/25 bg-warn-bg p-3 text-xs text-foreground"
-          >
-            <div className="flex items-start gap-2">
-              <AlertCircle className="mt-0.5 size-4 shrink-0 text-warn" />
-              <p className="flex-1">{savedRefusal.message}</p>
+              {saveError ? <p className="mt-2 text-destructive">{saveError}</p> : null}
               <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label="Dismiss"
-                onClick={dismissNotice}
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                onClick={() =>
+                  void saveSuggested(savedRefusal.suggested ?? "", effective?.mode ?? "toggle")
+                }
               >
-                <X className="size-3" />
+                Use {formatSuggestedShortcut(savedRefusal.suggested ?? "")}
               </Button>
             </div>
-            {saveError ? <p className="mt-2 text-destructive">{saveError}</p> : null}
-            <Button
-              size="sm"
-              variant="outline"
-              className="mt-2"
-              onClick={() =>
-                void saveSuggested(savedRefusal.suggested ?? "", effective?.mode ?? "toggle")
-              }
-            >
-              Use {formatSuggestedShortcut(savedRefusal.suggested ?? "")}
-            </Button>
-          </div>
-        ) : null}
-        <div className="mt-3">
+          ) : null}
+          {!canAutoInsert && isMacOS ? (
+            <div className="mt-3 rounded-lg border border-warn/25 bg-warn-bg p-3 text-xs text-foreground">
+              <p className="flex items-center gap-2 font-medium">
+                <AlertCircle className="size-4 text-warn" />
+                Accessibility permission required
+              </p>
+              <p className="mt-1 text-muted-foreground">
+                Voicetypr needs accessibility permission for global hotkeys and auto-insert.
+              </p>
+              <ol className="mt-2 list-decimal pl-4 text-muted-foreground">
+                <li>Open System Settings</li>
+                <li>Go to Privacy &amp; Security → Accessibility</li>
+                <li>Add Voicetypr and enable it</li>
+              </ol>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="mt-1 px-0 text-sage"
+                onClick={async () => {
+                  try {
+                    await invoke("open_accessibility_settings");
+                  } catch (error) {
+                    log.error("Failed to open accessibility settings:", error);
+                    toast.error("Could not open settings. Please open System Settings manually.");
+                  }
+                }}
+              >
+                Open Accessibility Settings
+              </Button>
+            </div>
+          ) : null}
+        </div>
+        <div className="flex min-h-[58px] flex-wrap items-center justify-between gap-4 py-3">
+          <h3 className="text-sm font-medium text-foreground">Mode</h3>
           <Segmented
             label="Recording mode"
             value={effective?.mode === "hold" ? "push_to_talk" : "toggle"}
@@ -332,64 +371,46 @@ export function CaptureControlsCard() {
             ]}
           />
         </div>
-        <p className="mt-2 text-xs text-muted-foreground">
-          Additional app shortcuts live in Shortcuts.
-        </p>
-        {!canAutoInsert && isMacOS ? (
-          <div className="mt-3 rounded-lg border border-warn/25 bg-warn-bg p-3 text-xs text-foreground">
-            <p className="flex items-center gap-2 font-medium">
-              <AlertCircle className="size-4 text-warn" />
-              Accessibility permission required
+        <div className="flex min-h-[58px] flex-wrap items-center justify-between gap-4 py-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-medium text-foreground">Microphone</h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Start a dictation to see the level.
             </p>
-            <p className="mt-1 text-muted-foreground">
-              Voicetypr needs accessibility permission for global hotkeys and auto-insert.
-            </p>
-            <ol className="mt-2 list-decimal pl-4 text-muted-foreground">
-              <li>Open System Settings</li>
-              <li>Go to Privacy &amp; Security → Accessibility</li>
-              <li>Add Voicetypr and enable it</li>
-            </ol>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mt-1 px-0 text-sage"
-              onClick={async () => {
+          </div>
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-4">
+            <div className="hidden w-32 shrink-0 sm:block [&>div]:mt-0">
+              {recording ? (
+                <MicLevelMeter />
+              ) : (
+                <div aria-hidden="true" className="flex h-5 items-center gap-1">
+                  {[10, 16, 22, 28, 22, 16, 10].map((height, index) => (
+                    <span
+                      key={index}
+                      className="w-1 rounded-full bg-foreground/12"
+                      style={{ height }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+            <MicrophoneSelection
+              className="w-[220px]"
+              value={settings.selected_microphone || undefined}
+              onValueChange={async (deviceName) => {
                 try {
-                  await invoke("open_accessibility_settings");
+                  await invoke("set_audio_device", { deviceName: deviceName || null });
+                  recordEvent({ name: "quick_setting_changed", properties: { setting: "mic", source: "app" } });
+                  toast.success(`Microphone changed to: ${deviceName || "Default"}`);
                 } catch (error) {
-                  log.error("Failed to open accessibility settings:", error);
-                  toast.error("Could not open settings. Please open System Settings manually.");
+                  log.error("Failed to set microphone:", error);
+                  toast.error("Failed to change microphone");
                 }
               }}
-            >
-              Open Accessibility Settings
-            </Button>
+            />
           </div>
-        ) : null}
-      </SettingsCard>
-      <SettingsCard title="Microphone">
-        <div className="mt-3">
-          <MicrophoneSelection
-            value={settings.selected_microphone || undefined}
-            onValueChange={async (deviceName) => {
-              try {
-                await invoke("set_audio_device", { deviceName: deviceName || null });
-                recordEvent({ name: "quick_setting_changed", properties: { setting: "mic", source: "app" } });
-                toast.success(`Microphone changed to: ${deviceName || "Default"}`);
-              } catch (error) {
-                log.error("Failed to set microphone:", error);
-                toast.error("Failed to change microphone");
-              }
-            }}
-          />
         </div>
-        {recording ? (
-          <MicLevelMeter />
-        ) : null}
-        <p className="mt-3 text-xs text-muted-foreground">
-          Speak to test — start a dictation to see the level.
-        </p>
-      </SettingsCard>
-    </div>
+      </div>
+    </SettingsCard>
   );
 }

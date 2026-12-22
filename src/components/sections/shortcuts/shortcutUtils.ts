@@ -105,6 +105,40 @@ export type EditingCapture = {
   allowRiskyCombo: boolean;
 };
 
+
+export const SHORTCUT_ACTION_COPY: Partial<
+  Record<ShortcutAction, { label: string; description: string }>
+> = {
+  dictate_and_send: {
+    label: "Dictate and send",
+    description: "Presses Enter after pasting.",
+  },
+  cancel_recording: {
+    label: "Cancel dictation",
+    description: "Press Escape twice while recording.",
+  },
+  paste_last_transcription: {
+    label: "Paste last transcript",
+    description: "Into the app you are using.",
+  },
+  copy_last_transcription: {
+    label: "Copy last transcript",
+    description: "To the clipboard.",
+  },
+  undo_polish: {
+    label: "Undo last AI edit",
+    description: "Puts back what was there before.",
+  },
+  toggle_ai_formatting: {
+    label: "Polish on / off",
+    description: "Turn Polish on or off.",
+  },
+};
+
+export function shortcutSectionLabel(section: string) {
+  return section === "Recording" ? "Dictation" : section;
+}
+
 export function groupActionsBySection(actions: ShortcutActionDefinition[]) {
   const groups = new Map<string, ShortcutActionDefinition[]>();
 
@@ -112,15 +146,26 @@ export function groupActionsBySection(actions: ShortcutActionDefinition[]) {
     if (PRIMARY_RECORDING_ACTIONS.has(action.action)) {
       continue; // primary recording hotkey is managed in General Settings
     }
-    const existing = groups.get(action.section);
+    const section = shortcutSectionLabel(action.section);
+    const existing = groups.get(section);
     if (existing) {
       existing.push(action);
     } else {
-      groups.set(action.section, [action]);
+      groups.set(section, [action]);
     }
   }
 
-  return Array.from(groups.entries());
+  const preferredOrder = ["Dictation", "History", "Polish"];
+  return Array.from(groups.entries()).sort(([a], [b]) => {
+    const aIndex = preferredOrder.indexOf(a);
+    const bIndex = preferredOrder.indexOf(b);
+    if (aIndex !== -1 || bIndex !== -1) {
+      if (aIndex === -1) return 1;
+      if (bIndex === -1) return -1;
+      return aIndex - bIndex;
+    }
+    return 0;
+  });
 }
 
 export function groupBindingsByAction(

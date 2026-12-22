@@ -118,6 +118,9 @@ const defaultIpcHandler = (cmd: string) => {
     case "get_enhancement_options":
       return { preset: "PersonalDictation" };
 
+    case "get_writing_settings":
+      return {};
+
     case "init_cleanup_schedule":
       return true;
 

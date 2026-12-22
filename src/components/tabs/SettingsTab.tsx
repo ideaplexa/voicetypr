@@ -25,23 +25,44 @@ import {
 import { AccountTab } from "@/components/tabs/AccountTab";
 import { DialogClose } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { isMacOS } from "@/lib/platform";
 
 const log = createLogger("settings");
+type SettingsPaneGroup = "main" | "Advanced" | "Account";
+
+type SettingsPaneEntry = {
+  id: SettingsPane;
+  label: string;
+  icon: typeof Settings2;
+  group: SettingsPaneGroup;
+};
+
 export const settingsPanes = [
-  { id: "general", label: "General", icon: Settings2 },
-  { id: "shortcuts", label: "App shortcuts", icon: Keyboard },
-  { id: "storage", label: "Storage", icon: HardDrive },
-  { id: "network", label: "Network sharing", icon: Share2 },
-  { id: "agent", label: "CLI & API", icon: Terminal },
-  { id: "advanced", label: "Troubleshooting", icon: Wrench },
-  { id: "license", label: "License", icon: BadgeCheck },
-] as const;
+  { id: "general", label: "General", icon: Settings2, group: "main" },
+  { id: "shortcuts", label: "App shortcuts", icon: Keyboard, group: "main" },
+  { id: "storage", label: "Storage", icon: HardDrive, group: "main" },
+  { id: "network", label: "Network sharing", icon: Share2, group: "Advanced" },
+  { id: "agent", label: "CLI & API", icon: Terminal, group: "Advanced" },
+  { id: "advanced", label: "Troubleshooting", icon: Wrench, group: "Advanced" },
+  { id: "license", label: "License", icon: BadgeCheck, group: "Account" },
+] as const satisfies readonly SettingsPaneEntry[];
+
+const settingsPaneGroupOrder: readonly SettingsPaneGroup[] = ["main", "Advanced", "Account"];
+
+export const groupedSettingsPanes = settingsPaneGroupOrder
+  .map((group) => ({
+    group,
+    panes: settingsPanes.filter((entry) => entry.group === group),
+  }))
+  .filter(({ panes }) => panes.length > 0);
 
 const paneDescriptions: Record<SettingsPane, string> = {
   general: "Appearance, startup, updates and privacy",
   shortcuts: "Extra shortcuts for app actions. Your dictation shortcut lives in Recording.",
   storage: "Where your history and recordings live, and how long they stay.",
-  network: "Let your other computers use this Voicetypr to transcribe. Local network only.",
+  network: isMacOS
+    ? "Let your other computers use this Mac to turn speech into text."
+    : "Let your other computers use this PC to turn speech into text.",
   agent: "Use Voicetypr from the terminal and from your AI agents.",
   advanced: "Permissions, quick fixes and reset options.",
   license: "Trial status, license activation, and purchase access.",
@@ -67,36 +88,39 @@ export function SettingsTab({
       >
         <h1 className="px-2.5 pb-3 text-[15px] leading-[18px] font-semibold">Settings</h1>
         <div className="flex flex-col gap-0.5">
-          {settingsPanes.map((entry, index) => {
-            const Icon = entry.icon;
-            return (
-              <div key={entry.id}>
-                {index === 3 || index === 6 ? (
-                  <p className="px-2.5 pt-[14px] pb-1 text-[10.5px] leading-[13px] font-semibold uppercase tracking-[0.6px] text-muted-foreground">
-                    {index === 3 ? "Advanced" : "Account"}
-                  </p>
-                ) : null}
-                <button
-                  data-pencil-name={`Tab ${entry.label}`}
-                  type="button"
-                  onClick={() => onPaneChange(entry.id)}
-                  aria-current={pane === entry.id ? "page" : undefined}
-                  className={cn(
-                    "flex w-full items-center gap-[9px] rounded-lg px-2.5 py-[7px] text-left text-[13px] leading-[17px] font-medium text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-                    pane === entry.id
-                      ? "bg-card hover:bg-card font-semibold text-foreground shadow-[0_1px_2px_#0000000f] dark:bg-[#2A2A2D] dark:hover:bg-[#2A2A2D] dark:shadow-[inset_0_0_0_1px_#FFFFFF0F]"
-                      : "hover:bg-black/[0.04] dark:hover:bg-white/[0.05]",
-                  )}
-                >
-                  <Icon
-                    aria-hidden="true"
-                    className={cn("size-[15px] shrink-0", pane === entry.id && "text-sage")}
-                  />
-                  {entry.label}
-                </button>
-              </div>
-            );
-          })}
+          {groupedSettingsPanes.map(({ group, panes }) => (
+            <div key={group} className="flex flex-col gap-0.5">
+              {group !== "main" ? (
+                <p className="px-2.5 pt-[14px] pb-1 text-[10.5px] leading-[13px] font-semibold uppercase tracking-[0.6px] text-muted-foreground">
+                  {group}
+                </p>
+              ) : null}
+              {panes.map((entry) => {
+                const Icon = entry.icon;
+                return (
+                  <button
+                    key={entry.id}
+                    data-pencil-name={`Tab ${entry.label}`}
+                    type="button"
+                    onClick={() => onPaneChange(entry.id)}
+                    aria-current={pane === entry.id ? "page" : undefined}
+                    className={cn(
+                      "flex w-full items-center gap-[9px] rounded-lg px-2.5 py-[7px] text-left text-[13px] leading-[17px] font-medium text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                      pane === entry.id
+                        ? "bg-card hover:bg-card font-semibold text-foreground shadow-[0_1px_2px_#0000000f] dark:bg-[#2A2A2D] dark:hover:bg-[#2A2A2D] dark:shadow-[inset_0_0_0_1px_#FFFFFF0F]"
+                        : "hover:bg-black/[0.04] dark:hover:bg-white/[0.05]",
+                    )}
+                  >
+                    <Icon
+                      aria-hidden="true"
+                      className={cn("size-[15px] shrink-0", pane === entry.id && "text-sage")}
+                    />
+                    {entry.label}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </div>
       </nav>
       <div
@@ -140,7 +164,7 @@ export function SettingsTab({
         >
           {pane === "general" ? (
             <>
-              <GeneralSettings embedded />
+              <GeneralSettings embedded onOpenShortcuts={() => onPaneChange("shortcuts")} />
             </>
           ) : null}
           {pane === "shortcuts" ? (

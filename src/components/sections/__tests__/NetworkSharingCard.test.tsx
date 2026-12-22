@@ -98,6 +98,7 @@ describe("NetworkSharingCard", () => {
       return Promise.resolve(null);
     });
     const view = renderWithProviders(<NetworkSharingCard pane />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connection details" }));
     const warning = await screen.findByText("Couldn't check the firewall");
     expect(warning).toHaveClass("text-foreground");
     expect(warning.closest("[data-firewall-status]")).toHaveAttribute("data-firewall-status", "unknown");
@@ -107,7 +108,6 @@ describe("NetworkSharingCard", () => {
     expect(await screen.findByText("Incoming connections are allowed.")).toBeInTheDocument();
     view.unmount();
   });
-
   it("distinguishes checking, blocked and allowed firewall results", async () => {
     let resolveFirst!: (value: { may_be_blocked: boolean; firewall_enabled: boolean; app_allowed: boolean }) => void;
     let checks = 0;
@@ -126,13 +126,13 @@ describe("NetworkSharingCard", () => {
       return Promise.resolve(null);
     });
     renderWithProviders(<NetworkSharingCard pane />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connection details" }));
     expect(await screen.findByText("Checking firewall…")).toBeInTheDocument();
     resolveFirst({ may_be_blocked: true, firewall_enabled: true, app_allowed: false });
     expect(await screen.findByText("Firewall may block connections")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByText("Incoming connections are allowed.")).toBeInTheDocument();
   });
-
   it("does not present sharing as working while this host has no license or trial", async () => {
     let status = sharingStatus({ host_license_refusal: "host_license_required" });
     mockInvoke.mockImplementation((command: string) => {

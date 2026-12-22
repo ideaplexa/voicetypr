@@ -50,6 +50,7 @@ describe("RecordingIndicatorCard live words", () => {
   it("is active and toggles when the model streams and Real-time words is on", async () => {
     streams = true;
     render(<RecordingIndicatorCard />);
+    await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
     const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toBeChecked();
@@ -60,6 +61,7 @@ describe("RecordingIndicatorCard live words", () => {
   it("is disabled with a link to Transcription when the model does not stream", async () => {
     streams = false;
     render(<RecordingIndicatorCard />);
+    await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
     const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     await userEvent.click(screen.getByRole("button", { name: "Turn on Real-time words in Transcription" }));
@@ -70,6 +72,7 @@ describe("RecordingIndicatorCard live words", () => {
     streams = true;
     mockSettings = { ...mockSettings, transcription_mode: "regular" };
     render(<RecordingIndicatorCard />);
+    await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
     const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
     expect(toggle).toHaveAttribute("aria-disabled", "true");

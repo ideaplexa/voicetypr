@@ -140,6 +140,8 @@ describe("Settings pane controls", () => {
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Change" }));
     expect(screen.getByLabelText("Password (Optional)")).toBeInTheDocument();
+    expect(screen.queryByText("Firewall")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Connection details" }));
     expect(screen.getByText("Firewall")).toBeInTheDocument();
     expect(screen.getByText("Connected devices")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Copy address 192.168.1.20:4894" }));
@@ -148,7 +150,7 @@ describe("Settings pane controls", () => {
 
   it("keeps Network sharing's password and toggle command flows", async () => {
     render(<SettingsTab pane="network" onPaneChange={vi.fn()} />);
-    const toggle = await screen.findByRole("switch", { name: "Share this Voicetypr" });
+    const toggle = await screen.findByRole("switch", { name: "Share this Mac" });
     await userEvent.click(screen.getByRole("button", { name: "Change" }));
     fireEvent.change(screen.getByLabelText("Password (Optional)"), {
       target: { value: "new-passphrase" },
@@ -178,7 +180,7 @@ describe("Settings pane controls", () => {
       return Promise.resolve(fixtures[command]);
     });
     render(<SettingsTab pane="network" onPaneChange={vi.fn()} />);
-    const toggle = await screen.findByRole("switch", { name: "Share this Voicetypr" });
+    const toggle = await screen.findByRole("switch", { name: "Share this Mac" });
     await userEvent.click(screen.getByRole("button", { name: "Change" }));
     fireEvent.change(screen.getByLabelText("Password (Optional)"), {
       target: { value: "cancelled-secret" },
@@ -207,7 +209,7 @@ describe("Settings pane controls", () => {
       "advanced",
     ] as const) {
       const view = render(<SettingsTab pane={pane} onPaneChange={vi.fn()} />);
-      if (pane === "network") await screen.findByRole("switch", { name: "Share this Voicetypr" });
+      if (pane === "network") await screen.findByRole("switch", { name: "Share this Mac" });
       for (const control of screen.queryAllByRole("switch")) {
         expect(control).toHaveAccessibleName();
       }

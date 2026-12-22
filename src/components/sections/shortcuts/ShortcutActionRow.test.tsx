@@ -53,7 +53,7 @@ describe("ShortcutActionRow", () => {
   it("uses the compact grid in pane mode when not editing", () => {
     renderRow(null);
 
-    const row = screen.getByRole("group", { name: action.label });
+    const row = screen.getByRole("group", { name: "Copy last transcript" });
     expect(row.className).toContain("grid-cols-[1fr_auto]");
     expect(row.className).not.toContain("flex-col");
   });
@@ -66,7 +66,7 @@ describe("ShortcutActionRow", () => {
       allowRiskyCombo: false,
     });
 
-    const row = screen.getByRole("group", { name: action.label });
+    const row = screen.getByRole("group", { name: "Copy last transcript" });
     expect(row).toHaveClass("flex", "flex-col", "gap-2", "py-[13px]");
     expect(row.className).not.toContain("grid-cols-[1fr_auto]");
     expect(screen.getByTestId("hotkey-input")).toBeInTheDocument();

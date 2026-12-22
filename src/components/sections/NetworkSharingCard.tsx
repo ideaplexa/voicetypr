@@ -2,16 +2,17 @@ import { SharingControls } from "./network-sharing/SharingControls";
 import { SharingStatusHeader } from "./network-sharing/SharingStatusHeader";
 import { useSharingControls } from "./network-sharing/useSharingControls";
 import { useSharingStatus } from "./network-sharing/useSharingStatus";
-import { BindingResultsList } from "./network-sharing/BindingResultsList";
 import { ConnectionSettingsPanel } from "./network-sharing/ConnectionSettingsPanel";
+import { NO_NETWORK_SENTINEL } from "./network-sharing/sharingUtils";
 import { SettingsPaneCard, SettingsPaneRow } from "@/components/settings/settings-ui";
 import { Button } from "@/components/settings/SettingsButton";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { createLogger } from "@/lib/logger";
 import { isMacOS, isWindows } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { SharingIntro, SharingNeeds } from "./network-sharing/SharingIntro";
+import { ChevronDown, Copy, ShieldAlert } from "lucide-react";
 
 const log = createLogger("network");
 
@@ -37,6 +38,37 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     updateSettings: sharing.updateSettings,
   });
 
+  const computer = isMacOS ? "Mac" : "PC";
+  const primaryBinding = sharing.status.binding_results.find(
+    (result) => result.success && result.ip !== "127.0.0.1" && result.ip !== NO_NETWORK_SENTINEL,
+  );
+  const primaryAddress = primaryBinding ? `${primaryBinding.ip}:${sharing.savedPort}` : null;
+  const connectionSettingsProps = {
+    enabled: sharing.status.enabled,
+    port: sharing.port,
+    savedPort: sharing.savedPort,
+    password: sharing.password,
+    savedPassword: sharing.savedPassword,
+    showPassword: sharing.showPassword,
+    savingPort: sharing.savingPort,
+    savingPassword: sharing.savingPassword,
+    savingModelControl: sharing.savingModelControl,
+    passwordConfigured: sharing.status.password_configured,
+    allowModelControl: sharing.status.allow_model_control,
+    onPortChange: sharing.setPort,
+    onPasswordChange: sharing.setPassword,
+    onTogglePasswordVisibility: () => sharing.setShowPassword(!sharing.showPassword),
+    onSavePort: () => {
+      void actions.handleSavePort();
+    },
+    onSavePassword: () => {
+      void actions.handleSavePassword();
+    },
+    onToggleModelControl: (checked: boolean) => {
+      void actions.handleToggleModelControl(checked);
+    },
+  };
+
   const fingerprint = sharing.status.enabled && sharing.status.tls_fingerprint && (
     <div className="space-y-1 px-4 py-3 text-sm">
       <p>Server fingerprint (SHA-256)</p>
@@ -44,10 +76,76 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     </div>
   );
 
+  const firewallRow = (
+    <SettingsPaneRow
+      title="Firewall"
+      description={
+        <span
+          data-firewall-status={sharing.firewallCheck.state}
+          className="inline-flex items-center gap-2 text-foreground"
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "size-1.5 rounded-full",
+              sharing.firewallCheck.state === "blocked" ||
+                sharing.firewallCheck.state === "unknown"
+                ? "bg-warn"
+                : sharing.firewallCheck.state === "allowed"
+                  ? "bg-sage"
+                  : "bg-muted-foreground",
+            )}
+          />
+          {sharing.firewallCheck.state === "checking"
+            ? "Checking firewall…"
+            : sharing.firewallCheck.state === "blocked"
+              ? "Firewall may block connections"
+              : sharing.firewallCheck.state === "unknown"
+                ? "Couldn't check the firewall"
+                : "Incoming connections are allowed."}
+        </span>
+      }
+      control={
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              try {
+                await invoke("open_firewall_settings");
+              } catch (error) {
+                log.error("Failed to open firewall settings:", error);
+                const settingsPath = isMacOS
+                  ? "System Settings > Network > Firewall"
+                  : isWindows
+                    ? "Control Panel > Windows Firewall"
+                    : "your firewall settings";
+                toast.error(
+                  `Could not open Firewall settings. Please open ${settingsPath} manually.`,
+                );
+              }
+            }}
+          >
+            Open
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              toast.info("Checking firewall status...");
+              void sharing.fetchFirewallStatus();
+            }}
+          >
+            Check again
+          </Button>
+        </div>
+      }
+    />
+  );
+
   if (pane)
     return (
       <div className="flex flex-col gap-3">
-        <SharingIntro />
         <SettingsPaneCard>
           <SharingStatusHeader
             pane
@@ -62,144 +160,127 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
               void actions.handleToggleSharing(checked);
             }}
           />
-          {fingerprint}
           {sharing.status.enabled ? (
             <>
               <SettingsPaneRow
-                title="Address"
-                description="On the other computer, open Transcription → Another computer. If this one doesn't appear there, add this address."
+                title={sharing.status.server_name ?? `This ${computer}`}
+                description={primaryAddress ?? "No network address available"}
                 control={
-                  <BindingResultsList
-                    pane
-                    bindingResults={sharing.status.binding_results}
-                    savedPort={sharing.savedPort}
-                    onCopyAddress={actions.copyAddress}
-                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={primaryAddress ? `Copy address ${primaryAddress}` : "Copy address"}
+                    disabled={!primaryBinding}
+                    onClick={() => {
+                      if (primaryBinding) actions.copyAddress(primaryBinding.ip);
+                    }}
+                  >
+                    <Copy className="size-3.5" />
+                    Copy address
+                  </Button>
                 }
               />
-              <ConnectionSettingsPanel
-                pane
-                enabled={sharing.status.enabled}
-                port={sharing.port}
-                savedPort={sharing.savedPort}
-                password={sharing.password}
-                savedPassword={sharing.savedPassword}
-                showPassword={sharing.showPassword}
-                savingPort={sharing.savingPort}
-                savingPassword={sharing.savingPassword}
-                savingModelControl={sharing.savingModelControl}
-                passwordConfigured={sharing.status.password_configured}
-                allowModelControl={sharing.status.allow_model_control}
-                onPortChange={sharing.setPort}
-                onPasswordChange={sharing.setPassword}
-                onTogglePasswordVisibility={() => sharing.setShowPassword(!sharing.showPassword)}
-                onSavePort={() => {
-                  void actions.handleSavePort();
-                }}
-                onSavePassword={() => {
-                  void actions.handleSavePassword();
-                }}
-                onToggleModelControl={(checked) => {
-                  void actions.handleToggleModelControl(checked);
-                }}
+              <ConnectionSettingsPanel pane rows="password" {...connectionSettingsProps} />
+              <SettingsPaneRow
+                title="Connected devices"
+                description={
+                  sharing.status.active_connections === 0
+                    ? "No devices connected."
+                    : sharing.status.active_connections === 1
+                      ? `Using ${sharing.sharedModelDisplayName ?? "the selected model"} on this ${computer}.`
+                      : `${sharing.status.active_connections} devices are using this ${computer}.`
+                }
+                control={
+                  <span className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "size-1.5 rounded-full",
+                        sharing.status.active_connections > 0 ? "bg-sage" : "bg-muted-foreground",
+                      )}
+                    />
+                    {sharing.status.active_connections > 0 ? "Connected" : "None"}
+                  </span>
+                }
               />
             </>
           ) : null}
         </SettingsPaneCard>
-        {sharing.status.enabled ? null : (
-          <SharingNeeds
-            activeRemoteServer={!!sharing.activeRemoteServer}
-            hasShareableModel={sharing.hasShareableModel}
-            currentSelectionShareable={sharing.currentSelectionShareable}
-          />
-        )}
+
+        <div className="flex gap-3 rounded-[12px] border border-warn/25 bg-warn-bg px-4 py-3 text-[12.5px] leading-[18px] text-foreground">
+          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warn" />
+          <div>
+            <p className="font-medium">Only share on a network you trust</p>
+            <p className="mt-0.5 text-muted-foreground">
+              {sharing.status.password_configured
+                ? "The first time you connect, check that the security code matches on both computers."
+                : "Without a password, anyone who can reach this computer can use it. The first time you connect, check that the security code matches on both computers."}
+            </p>
+          </div>
+        </div>
+
         {sharing.status.enabled ? (
-          <SettingsPaneCard title="Status">
-            <SettingsPaneRow
-              title="Firewall"
-              description={
-                <span
-                  data-firewall-status={sharing.firewallCheck.state}
-                  className={cn(
-                    "inline-flex items-center gap-2 text-foreground",
-                    sharing.firewallCheck.state === "blocked" ||
-                      sharing.firewallCheck.state === "unknown"
-                      ? "text-foreground"
-                      : undefined,
-                  )}
-                >
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      sharing.firewallCheck.state === "blocked" ||
-                        sharing.firewallCheck.state === "unknown"
-                        ? "bg-warn"
-                        : sharing.firewallCheck.state === "allowed"
-                          ? "bg-sage"
-                          : "bg-muted-foreground",
-                    )}
-                  />
-                  {sharing.firewallCheck.state === "checking"
-                    ? "Checking firewall…"
-                    : sharing.firewallCheck.state === "blocked"
-                      ? "Firewall may block connections"
-                      : sharing.firewallCheck.state === "unknown"
-                        ? "Couldn't check the firewall"
-                        : "Incoming connections are allowed."}
+          <SettingsPaneCard className="py-0">
+            <Collapsible>
+              <CollapsibleTrigger
+                aria-label="Connection details"
+                className="flex w-full items-center justify-between gap-4 py-4 text-left [&[aria-expanded=true]>svg]:rotate-180"
+              >
+                <span>
+                  <span className="block text-[13.5px] font-medium text-foreground">
+                    Connection details
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    Security code, firewall check, model changes
+                  </span>
                 </span>
-              }
-              control={
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      try {
-                        await invoke("open_firewall_settings");
-                      } catch (error) {
-                        log.error("Failed to open firewall settings:", error);
-                        const settingsPath = isMacOS
-                          ? "System Settings > Network > Firewall"
-                          : isWindows
-                            ? "Control Panel > Windows Firewall"
-                            : "your firewall settings";
-                        toast.error(
-                          `Could not open Firewall settings. Please open ${settingsPath} manually.`,
-                        );
+                <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <div className="pb-2">
+                  {sharing.status.tls_fingerprint ? (
+                    <SettingsPaneRow
+                      title="Security code"
+                      description={
+                        <code className="block select-text break-all font-mono text-xs">
+                          {sharing.status.tls_fingerprint}
+                        </code>
                       }
-                    }}
-                  >
-                    Open
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      toast.info("Checking firewall status...");
-                      void sharing.fetchFirewallStatus();
-                    }}
-                  >
-                    Check again
-                  </Button>
+                    />
+                  ) : null}
+                  <div className="border-t border-border py-3">
+                    <p className="text-[13.5px] font-medium text-foreground">Network addresses</p>
+                    <div className="mt-2 space-y-1.5">
+                      {sharing.status.binding_results
+                        .filter((result) => result.ip !== "127.0.0.1" && result.ip !== NO_NETWORK_SENTINEL)
+                        .map((result) => (
+                          <div
+                            key={`${result.ip}:${result.interface_name ?? ""}`}
+                            className="flex items-center justify-between gap-3 text-xs"
+                          >
+                            <code className="font-mono text-foreground">
+                              {result.ip}:{sharing.savedPort}
+                            </code>
+                            <span className={result.success ? "text-muted-foreground" : "text-warn"}>
+                              {result.success
+                                ? (result.interface_name ?? "Available")
+                                : (result.error ?? "Could not use this address")}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                  <ConnectionSettingsPanel pane rows="advanced" {...connectionSettingsProps} />
+                  {firewallRow}
                 </div>
-              }
-            />
-            <SettingsPaneRow
-              title="Connected devices"
-              description={
-                sharing.status.active_connections === 1
-                  ? "One device connected"
-                  : `${sharing.status.active_connections} devices connected`
-              }
-              control={
-                <span className="text-sm font-medium text-foreground">
-                  {sharing.status.active_connections}
-                </span>
-              }
-            />
+              </CollapsibleContent>
+            </Collapsible>
           </SettingsPaneCard>
         ) : null}
+
+        <p className="px-1 text-xs text-muted-foreground">
+          On the other computer, open Transcription, then Another computer.
+        </p>
       </div>
     );
 

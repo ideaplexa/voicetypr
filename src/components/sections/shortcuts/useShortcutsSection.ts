@@ -19,6 +19,7 @@ import {
   groupBindingsByAction,
   normalizeSettings,
   type EditingCapture,
+  SHORTCUT_ACTION_COPY,
 } from "./shortcutUtils";
 
 const log = createLogger("shortcuts");
@@ -98,7 +99,12 @@ export function useShortcutsSection() {
     [draftBindings, settings.bindings],
   );
   const actionLabels = useMemo(
-    () => new Map(actions.map((action) => [action.action, action.label])),
+    () => new Map(
+      actions.map((action) => [
+        action.action,
+        SHORTCUT_ACTION_COPY[action.action]?.label ?? action.label,
+      ]),
+    ),
     [actions],
   );
   const singleKeyCount = useMemo(

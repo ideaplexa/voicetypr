@@ -94,7 +94,8 @@ describe("recording system ownership contracts", () => {
       "pub async fn set_audio_device",
       "pub async fn get_autostart_status",
     );
-    expect(source).toContain("cancel_recording(app.clone()).await?");
+    expect(source).toContain("TakeId::new(generation)");
+    expect(source).toContain(".cancel_if_current(app.clone())");
     expect(source).not.toContain("recorder.stop_recording()");
     const command = section(
       read("commands/audio.rs"),

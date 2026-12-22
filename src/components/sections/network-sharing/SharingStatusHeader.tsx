@@ -2,6 +2,7 @@ import { Switch } from "@/components/settings/SettingsSwitch";
 import { AlertTriangle, Network } from "lucide-react";
 import { SettingsPaneRow } from "@/components/settings/settings-ui";
 import type { HostLicenseRefusal } from "./types";
+import { isMacOS } from "@/lib/platform";
 
 const HOST_LICENSE_NOTICE: Record<HostLicenseRefusal, string> = {
   host_license_required:
@@ -33,6 +34,8 @@ export function SharingStatusHeader({
   modelDisplayName,
   onToggleSharing,
 }: SharingStatusHeaderProps) {
+  const computer = isMacOS ? "Mac" : "PC";
+  const shareTitle = `Share this ${computer}`;
   const licenseNotice = hostLicenseRefusal ? HOST_LICENSE_NOTICE[hostLicenseRefusal] : null;
   const cannotStart =
     !!activeRemoteServer || !hasShareableModel || !currentSelectionShareable || !!licenseNotice;
@@ -40,12 +43,16 @@ export function SharingStatusHeader({
     return (
       <>
         <SettingsPaneRow
-          title="Share this Voicetypr"
-          description="Other computers on your network can send audio here."
+          title={shareTitle}
+          description={
+            enabled
+              ? `${modelDisplayName ?? "The selected model"} is available on your network.`
+              : "Other computers can use this computer to transcribe."
+          }
           control={
             <Switch
               id="network-sharing"
-              aria-label="Share this Voicetypr"
+              aria-label={shareTitle}
               checked={enabled}
               onCheckedChange={onToggleSharing}
               disabled={loading || (!enabled && cannotStart)}

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordingSettings } from "../RecordingSettings";
 import { invoke } from "@tauri-apps/api/core";
 import { emitMockEvent } from "@/test/setup";
+import { useWritingSettings } from "@/state/writingSettings";
+import { defaultWritingSettings } from "@/types/writing";
 
 const mockUpdateSettings = vi.fn().mockResolvedValue(undefined);
 const mockRefreshSettings = vi.fn().mockResolvedValue(undefined);
@@ -154,8 +156,25 @@ function setupDefaultInvoke() {
     if (cmd === "check_recording_shortcut") return Promise.resolve({ ok: true });
     if (cmd === "set_primary_recording_shortcut") return Promise.resolve({ hotkey: request?.kind === "combo" ? request.value : null, binding: null, mode: request?.mode });
     if (cmd === "get_effective_primary_shortcut") return Promise.resolve({ hotkey: mockSettings.hotkey || "CommandOrControl+Shift+Space", binding: null, mode: mockSettings.recording_mode === "push_to_talk" ? "hold" : "toggle" });
+    if (cmd === "get_writing_settings") return Promise.resolve({});
     return Promise.resolve(undefined);
   });
+}
+
+beforeEach(() => {
+  useWritingSettings.setState({ settings: defaultWritingSettings, loaded: false });
+});
+
+function openPillSettings() {
+  fireEvent.click(screen.getByRole("button", { name: "Pill settings" }));
+}
+
+function openSoundsCustomize() {
+  fireEvent.click(screen.getByRole("button", { name: "Customize" }));
+}
+
+function openMore() {
+  fireEvent.click(screen.getByRole("button", { name: "More recording settings" }));
 }
 
 describe("Recording screen", () => {
@@ -165,28 +184,32 @@ describe("Recording screen", () => {
     setupDefaultInvoke();
   });
 
-  it("shows the S3 cards and all remaining controls", () => {
+  it("shows the four calm recording sections and their visible controls", () => {
     render(<RecordingSettings />);
     for (const title of [
-      "Dictation shortcut",
+      "Start talking",
+      "Shortcut",
+      "Mode",
       "Microphone",
-      "Recording pill",
+      "Pill",
+      "Voice commands",
+      "After dictation",
       "Paste automatically",
       "Keep in clipboard",
-      "Recording started",
-      "More",
       "Pause media during recording",
-      "Transcript ready",
-      "Paste completed",
+      "More",
     ]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
     expect(
-      screen.getByText("Your shortcut, microphone and what happens after you speak."),
+      screen.getByText("Your shortcut, the pill, and what happens after you speak."),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("Speak to test — start a dictation to see the level."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Start a dictation to see the level.")).toBeInTheDocument();
+    expect(screen.getByText("Works in any app.")).toBeInTheDocument();
+    openSoundsCustomize();
+    for (const title of ["Recording started", "Transcript ready", "Paste completed"]) {
+      expect(screen.getByText(title)).toBeInTheDocument();
+    }
   });
 
   it("switches the recording mode through one backend command", async () => {
@@ -251,8 +274,11 @@ describe("Recording screen", () => {
 
   it("keeps command-line dictation off until the switch in More is turned on", async () => {
     render(<RecordingSettings />);
+    expect(screen.queryByText("Start from the command line")).not.toBeInTheDocument();
+    openMore();
     const more = screen.getByRole("heading", { name: "More" }).closest("section")!;
     expect(within(more).getByText("Start from the command line")).toBeInTheDocument();
+    expect(within(more).getByText("Allow agent access to the last saved recording")).toBeInTheDocument();
     const toggle = within(more).getByTestId("switch-allow-cli-dictation");
     expect(toggle).toHaveAttribute("aria-checked", "false");
     fireEvent.click(toggle);
@@ -261,21 +287,27 @@ describe("Recording screen", () => {
     );
   });
 
-  it("keeps the compact Sounds summary separate from all per-sound rows in More", () => {
+  it("shows a compact Sounds summary and reveals the three sound switches inline", () => {
     render(<RecordingSettings />);
-    const sounds = screen.getByRole("heading", { name: "Sounds" }).closest("section")!;
-    const more = screen.getByRole("heading", { name: "More" }).closest("section")!;
-    expect(within(sounds).getByText("Choose recording, transcript and paste sounds in More.")).toBeInTheDocument();
-    expect(within(sounds).queryByRole("switch")).not.toBeInTheDocument();
+    const afterDictation = screen.getByRole("heading", { name: "After dictation" }).closest("section")!;
+    expect(within(afterDictation).getByText("Sounds")).toBeInTheDocument();
+    expect(within(afterDictation).getByText("All on")).toBeInTheDocument();
+    expect(screen.queryByText("Recording started")).not.toBeInTheDocument();
+    openSoundsCustomize();
     for (const label of ["Recording started", "Transcript ready", "Paste completed"]) {
-      expect(within(more).getByText(label)).toBeInTheDocument();
-      expect(within(more).getByRole("switch", { name: label })).toBeInTheDocument();
-      expect(within(sounds).queryByText(label)).not.toBeInTheDocument();
+      expect(within(afterDictation).getByText(label)).toBeInTheDocument();
+      expect(within(afterDictation).getByRole("switch", { name: label })).toBeInTheDocument();
+    }
+    openMore();
+    const more = screen.getByRole("heading", { name: "More" }).closest("section")!;
+    for (const label of ["Recording started", "Transcript ready", "Paste completed"]) {
+      expect(within(more).queryByText(label)).not.toBeInTheDocument();
     }
   });
 
   it("preserves each audio feedback setting", () => {
     render(<RecordingSettings />);
+    openSoundsCustomize();
     fireEvent.click(screen.getByTestId("switch-sound-on-recording"));
     fireEvent.click(screen.getByTestId("switch-sound-on-transcription-complete"));
     fireEvent.click(screen.getByTestId("switch-sound-on-paste-success"));
@@ -288,6 +320,9 @@ describe("Recording screen", () => {
 
   it("gives every Recording switch and select an accessible name", () => {
     render(<RecordingSettings />);
+    openSoundsCustomize();
+    openMore();
+    openPillSettings();
     for (const control of [...screen.getAllByRole("switch"), ...screen.getAllByTestId("select-trigger")]) {
       expect(control).toHaveAccessibleName();
     }
@@ -295,6 +330,29 @@ describe("Recording screen", () => {
     expect(screen.getByRole("switch", { name: "Paste completed" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Recording started" })).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Sounds" })).not.toBeInTheDocument();
+  });
+
+
+  it("persists the voice commands toggle through the real writing settings path", async () => {
+    render(<RecordingSettings />);
+    const toggle = await screen.findByRole("switch", { name: "Voice commands" });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_writing_settings", {
+        settings: expect.objectContaining({ editing_commands: true }),
+      }),
+    );
+  });
+
+  it("reveals the voice command table inline", async () => {
+    render(<RecordingSettings />);
+    expect(screen.queryByText("new paragraph")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show voice commands" }));
+    for (const command of ["new line", "new paragraph", "undo that", "delete that", "select all", "send"]) {
+      expect(await screen.findByText(command)).toBeInTheDocument();
+    }
   });
 });
 
@@ -309,12 +367,14 @@ describe("Recording pill behavior", () => {
     mockSettings.pill_indicator_mode = mode;
     render(<RecordingSettings />);
     expect(screen.getByText("Position")).toBeInTheDocument();
+    expect(screen.queryByText("Detail")).not.toBeInTheDocument();
+    openPillSettings();
     expect(screen.getByText("Detail")).toBeInTheDocument();
   });
 
   it("labels the recording pill and its visibility control", () => {
     render(<RecordingSettings />);
-    expect(screen.getByText("Recording pill")).toBeInTheDocument();
+    expect(screen.getByText("Pill")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Pill visibility" })).toBeInTheDocument();
   });
 
@@ -331,17 +391,20 @@ describe("Recording pill behavior", () => {
 
   it.each(["compact", "full"] as const)("offers %s pill detail", (detail) => {
     render(<RecordingSettings />);
+    openPillSettings();
     expect(screen.getByTestId(`select-item-${detail}`)).toBeInTheDocument();
   });
 
   it("updates pill detail", () => {
     render(<RecordingSettings />);
+    openPillSettings();
     fireEvent.click(screen.getAllByTestId("select").find((element) => element.getAttribute("data-value") === "compact")!);
     expect(mockUpdateSettings).toHaveBeenCalledWith({ pill_indicator_style: "full" });
   });
 
   it("names the start details Compact, Smart and Expanded, with Smart as the default", () => {
     render(<RecordingSettings />);
+    openPillSettings();
     const group = screen.getByRole("group", { name: "Start details" });
     expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Compact", "Smart", "Expanded"]);
     expect(within(group).getByRole("button", { name: "Smart" })).toHaveAttribute("aria-pressed", "true");
@@ -353,6 +416,7 @@ describe("Recording pill behavior", () => {
     ["Expanded", "always"],
   ] as const)("stores %s as island_start_details=%s", (label, value) => {
     render(<RecordingSettings />);
+    openPillSettings();
     fireEvent.click(screen.getByRole("button", { name: label }));
     expect(mockUpdateSettings).toHaveBeenCalledWith({ island_start_details: value });
   });
@@ -360,6 +424,7 @@ describe("Recording pill behavior", () => {
   it("hides the start details when the pill is never shown", () => {
     mockSettings.pill_indicator_mode = "never";
     render(<RecordingSettings />);
+    openPillSettings();
     expect(screen.queryByRole("group", { name: "Start details" })).not.toBeInTheDocument();
   });
 
@@ -383,11 +448,12 @@ describe("Recording audio and clipboard behavior", () => {
     setupDefaultInvoke();
   });
 
-  it("describes the three exact sound events", () => {
+  it("shows the three exact sound events inside Customize", () => {
     render(<RecordingSettings />);
-    expect(screen.getByText("Play a sound when the microphone is ready for speech.")).toBeInTheDocument();
-    expect(screen.getByText("Play a sound after transcription and optional AI formatting finish.")).toBeInTheDocument();
-    expect(screen.getByText("Play a sound after Voicetypr successfully sends the paste command.")).toBeInTheDocument();
+    openSoundsCustomize();
+    expect(screen.getByText("Recording started")).toBeInTheDocument();
+    expect(screen.getByText("Transcript ready")).toBeInTheDocument();
+    expect(screen.getByText("Paste completed")).toBeInTheDocument();
   });
 
   it.each([
@@ -396,6 +462,7 @@ describe("Recording audio and clipboard behavior", () => {
     ["sound-on-paste-success", "play_sound_on_paste_success"],
   ] as const)("updates %s independently", (id, setting) => {
     render(<RecordingSettings />);
+    openSoundsCustomize();
     fireEvent.click(screen.getByTestId(`switch-${id}`));
     expect(mockUpdateSettings).toHaveBeenCalledWith({ [setting]: false });
   });
@@ -407,6 +474,7 @@ describe("Recording audio and clipboard behavior", () => {
   ] as const)("reflects disabled %s", (id, setting) => {
     mockSettings = { ...baseSettings, [setting]: false };
     render(<RecordingSettings />);
+    openSoundsCustomize();
     expect(screen.getByTestId(`switch-${id}`)).toHaveAttribute("aria-checked", "false");
   });
 
@@ -438,6 +506,7 @@ describe("Recording audio and clipboard behavior", () => {
   it("defaults undefined sound settings to enabled", () => {
     mockSettings = { ...baseSettings, play_sound_on_recording: undefined, play_sound_on_transcription_complete: undefined, play_sound_on_paste_success: undefined } as unknown as typeof baseSettings;
     render(<RecordingSettings />);
+    openSoundsCustomize();
     for (const id of ["sound-on-recording", "sound-on-transcription-complete", "sound-on-paste-success"])
       expect(screen.getByTestId(`switch-${id}`)).toHaveAttribute("aria-checked", "true");
   });
@@ -478,7 +547,7 @@ describe("RecordingSettings hotkey editor", () => {
 
   it("labels the shortcut field and enters capture on Change", () => {
     render(<RecordingSettings />);
-    expect(screen.getByText("Dictation shortcut")).toBeInTheDocument();
+    expect(screen.getByText("Shortcut")).toBeInTheDocument();
     edit();
     expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
@@ -593,7 +662,7 @@ describe("Recording screen structure", () => {
 
   it("separates shortcut capture from transcript handling", () => {
     render(<RecordingSettings />);
-    expect(screen.getByText("Dictation shortcut")).toBeInTheDocument();
+    expect(screen.getByText("Shortcut")).toBeInTheDocument();
     expect(screen.getByText("Paste automatically")).toBeInTheDocument();
   });
 

@@ -58,7 +58,7 @@ const actionDefinitions: ShortcutActionDefinition[] = [
   },
   {
     action: "cancel_recording",
-    label: "Cancel Recording",
+    label: "Cancel dictation",
     description: "Cancel the current recording.",
     section: "Recording",
     recommended_trigger: "pressed",
@@ -66,7 +66,7 @@ const actionDefinitions: ShortcutActionDefinition[] = [
   },
   {
     action: "copy_last_transcription",
-    label: "Copy Last Transcription",
+    label: "Copy last transcript",
     description: "Copy the most recent transcript to the clipboard.",
     section: "History",
     recommended_trigger: "pressed",
@@ -74,7 +74,7 @@ const actionDefinitions: ShortcutActionDefinition[] = [
   },
   {
     action: "paste_last_transcription",
-    label: "Paste Last Transcription",
+    label: "Paste last transcript",
     description: "Paste the most recent transcript.",
     section: "History",
     recommended_trigger: "pressed",
@@ -158,23 +158,23 @@ describe("ShortcutsSection", () => {
     render(<ShortcutsSection />);
 
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "Recording" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Dictation" })).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "History" })).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "Polish" })).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "App" })).toBeInTheDocument();
     });
 
     // Toggle/Hold Recording are the PRIMARY recording trigger and are managed in
-    // General Settings, so they must NOT appear here. Cancel Recording stays.
+    // General Settings, so they must NOT appear here. Cancel dictation stays.
     expect(screen.queryByText("Toggle Recording")).not.toBeInTheDocument();
     expect(screen.queryByText("Hold to Record")).not.toBeInTheDocument();
-    expect(screen.getByText("Cancel Recording")).toBeInTheDocument();
+    expect(screen.getByText("Cancel dictation")).toBeInTheDocument();
     expect(
-      screen.getByText("Press Escape twice while recording to cancel the current take."),
+      screen.getByText("Press Escape twice while recording."),
     ).toBeInTheDocument();
-    expect(screen.getByText("Copy Last Transcription")).toBeInTheDocument();
+    expect(screen.getByText("Copy last transcript")).toBeInTheDocument();
     expect(screen.getByText("Undo last AI edit")).toBeInTheDocument();
-    expect(screen.getByText("Toggle Polish")).toBeInTheDocument();
+    expect(screen.getByText("Polish on / off")).toBeInTheDocument();
     expect(screen.getByText("Open Voicetypr")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Set shortcut" })).toHaveLength(
       actionDefinitions.filter(
@@ -189,7 +189,7 @@ describe("ShortcutsSection", () => {
     const user = userEvent.setup();
     render(<ShortcutsSection />);
 
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     await user.click(within(copyRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}{Shift>}c{/Shift}{/Alt}");
     await user.click(within(copyRow).getByRole("button", { name: "Save" }));
@@ -259,13 +259,13 @@ describe("ShortcutsSection", () => {
 
     render(<ShortcutsSection />);
 
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
 
     const notice = await screen.findByRole("alert");
-    expect(notice).toHaveTextContent("Alt+C is already assigned to Copy Last Transcription.");
+    expect(notice).toHaveTextContent("Alt+C is already assigned to Copy last transcript.");
     expect(within(notice).getByRole("button", { name: "Choose another key" })).toBeInTheDocument();
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_shortcut_settings"),
@@ -299,7 +299,7 @@ describe("ShortcutsSection", () => {
     });
 
     render(<ShortcutsSection />);
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
     // Another window saves a row after this list was loaded.
     stored = { bindings: [elsewhere] };
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
@@ -345,7 +345,7 @@ describe("ShortcutsSection", () => {
     });
 
     render(<ShortcutsSection />);
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     // Another window removes the row while it is being edited.
     stored = { bindings: [] };
     await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
@@ -401,7 +401,7 @@ describe("ShortcutsSection", () => {
     });
 
     render(<ShortcutsSection />);
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     // Another window removes the row and gives its new key to another action.
     stored = { bindings: [paste] };
     await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
@@ -412,7 +412,7 @@ describe("ShortcutsSection", () => {
       within(await screen.findByRole("alert")).getByRole("button", { name: "Add it again" }),
     );
     const taken = await screen.findByRole("alert");
-    expect(taken).toHaveTextContent("Alt+Shift+C is already assigned to Paste Last Transcription.");
+    expect(taken).toHaveTextContent("Alt+Shift+C is already assigned to Paste last transcript.");
 
     await user.click(within(taken).getByRole("button", { name: "Choose another key" }));
     await user.keyboard("{Alt>}x{/Alt}");
@@ -442,7 +442,7 @@ describe("ShortcutsSection", () => {
     });
 
     render(<ShortcutsSection />);
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
@@ -473,7 +473,7 @@ describe("ShortcutsSection", () => {
     );
 
     render(<ShortcutsSection />);
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
@@ -525,7 +525,7 @@ describe("ShortcutsSection", () => {
     });
 
     render(<ShortcutsSection />);
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     await user.click(within(copyRow).getByRole("button", { name: "Remove" }));
     const notice = await screen.findByRole("alert");
     await user.click(within(copyRow).getByRole("button", { name: "Edit" }));
@@ -571,8 +571,8 @@ describe("ShortcutsSection", () => {
     });
 
     render(<ShortcutsSection />);
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
-    const copyRow = screen.getByRole("group", { name: "Copy Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
+    const copyRow = screen.getByRole("group", { name: "Copy last transcript" });
     await user.click(within(copyRow).getByRole("button", { name: "Remove" }));
     const notice = await screen.findByRole("alert");
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
@@ -616,8 +616,8 @@ describe("ShortcutsSection", () => {
     );
 
     render(<ShortcutsSection />);
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
-    const copyRow = screen.getByRole("group", { name: "Copy Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
+    const copyRow = screen.getByRole("group", { name: "Copy last transcript" });
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
@@ -658,7 +658,7 @@ describe("ShortcutsSection", () => {
     );
 
     render(<ShortcutsSection />);
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
@@ -692,7 +692,7 @@ describe("ShortcutsSection", () => {
 
     render(<ShortcutsSection />);
 
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}v{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
@@ -728,7 +728,7 @@ describe("ShortcutsSection", () => {
 
     render(<ShortcutsSection />);
 
-    const pasteRow = await screen.findByRole("group", { name: "Paste Last Transcription" });
+    const pasteRow = await screen.findByRole("group", { name: "Paste last transcript" });
     await user.click(within(pasteRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}c{/Alt}");
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
@@ -765,14 +765,14 @@ describe("ShortcutsSection", () => {
 
     render(<ShortcutsSection />);
 
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     await user.click(within(copyRow).getByRole("button", { name: "Set shortcut" }));
     await user.keyboard("{Alt>}{Shift>}c{/Shift}{/Alt}");
     await user.click(within(copyRow).getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       // Backend returned "Alt+R"; verify the read-mode display reflects it (not the submitted "Alt+Shift+C")
-      const display = within(copyRow).getByLabelText("Copy Last Transcription shortcut");
+      const display = within(copyRow).getByLabelText("Copy last transcript shortcut");
       expect(display).toHaveTextContent("Alt+R");
       expect(display).not.toHaveTextContent("Shift");
     });
@@ -782,7 +782,7 @@ describe("ShortcutsSection", () => {
     const user = userEvent.setup();
     render(<ShortcutsSection />);
 
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     await user.click(within(copyRow).getByRole("button", { name: "Set shortcut" }));
 
     expect(
@@ -798,7 +798,7 @@ describe("ShortcutsSection", () => {
     arrangeInvoke({ bindings: [] });
     render(<ShortcutsSection />);
 
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     await user.click(within(copyRow).getByRole("button", { name: "Set shortcut" }));
 
     fireEvent.keyDown(window, { key: "F1", code: "F1" });
@@ -839,7 +839,7 @@ describe("ShortcutsSection", () => {
     });
     render(<ShortcutsSection />);
 
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     expect(within(copyRow).queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
     expect(within(copyRow).queryByRole("switch", { name: /enabled/ })).not.toBeInTheDocument();
 
@@ -868,7 +868,7 @@ describe("ShortcutsSection", () => {
     });
     render(<ShortcutsSection />);
 
-    const copyRow = await screen.findByRole("group", { name: "Copy Last Transcription" });
+    const copyRow = await screen.findByRole("group", { name: "Copy last transcript" });
     expect(within(copyRow).queryByRole("button", { name: "Set shortcut" })).not.toBeInTheDocument();
     expect(within(copyRow).queryByRole("button", { name: "Add shortcut" })).not.toBeInTheDocument();
     expect(within(copyRow).getByRole("button", { name: "Edit" })).toBeInTheDocument();

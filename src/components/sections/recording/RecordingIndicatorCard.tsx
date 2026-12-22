@@ -1,4 +1,6 @@
+import { ChevronDown } from "lucide-react";
 import { IslandPreview } from "@/components/sections/recording/IslandPreview";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Segmented, SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import {
   Select,
@@ -33,43 +35,56 @@ export function RecordingIndicatorCard() {
   const liveWordsAvailable = islandLiveWordsActive(realtime.streams, realtime.realtimeOn);
   const startDetails: StartDetails = settings.island_start_details ?? "changed";
   return (
-    <SettingsCard
-      title="Recording pill"
-      className="[&>div:first-child]:sr-only [&>div:last-child]:mt-4"
-    >
-      <div className="grid items-center gap-[18px] sm:grid-cols-[300px_minmax(0,1fr)]">
-        <IslandPreview position={settings.pill_indicator_position ?? "bottom-center"} />
-        <div className="flex flex-col gap-2.5 [&>div]:py-0 [&>div]:border-0">
-          <SettingRow
-            title="Show"
-            control={
-              <Select
-                items={[
-                  { value: "never", label: "Never" },
-                  { value: "always", label: "Always" },
-                  { value: "when_recording", label: "While recording" },
-                ]}
-                value={settings.pill_indicator_mode ?? DEFAULT_PILL_INDICATOR_MODE}
-                onValueChange={(value) => {
-                  if (value != null)
-                    void updateSettings({ pill_indicator_mode: value as PillIndicatorMode });
-                }}
-              >
-                <SelectTrigger aria-label="Pill visibility" className="w-40">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="never">Never</SelectItem>
-                  <SelectItem value="always">Always</SelectItem>
-                  <SelectItem value="when_recording">While recording</SelectItem>
-                </SelectContent>
-              </Select>
-            }
-          />
-          {settings.pill_indicator_mode !== "never" ? (
-            <>
+    <Collapsible>
+      <SettingsCard
+        compact
+        title="Pill"
+        className="px-5 py-2"
+        action={
+          <CollapsibleTrigger className="flex items-center gap-1 pt-3 text-xs font-medium text-sage hover:text-foreground [&[aria-expanded=true]>svg]:rotate-180">
+            Pill settings
+            <ChevronDown className="size-3.5" aria-hidden />
+          </CollapsibleTrigger>
+        }
+      >
+        <div className="flex flex-col gap-4 py-3 md:flex-row md:items-start">
+          <div className="h-[86px] w-[216px] shrink-0 overflow-hidden rounded-[10px] bg-muted">
+            <div className="origin-top-left scale-[0.72]">
+              <IslandPreview position={settings.pill_indicator_position ?? "bottom-center"} />
+            </div>
+          </div>
+          <div className="min-w-0 flex-1">
+            <SettingRow
+              title="Show"
+              className="py-2.5"
+              control={
+                <Select
+                  items={[
+                    { value: "never", label: "Never" },
+                    { value: "always", label: "Always" },
+                    { value: "when_recording", label: "While recording" },
+                  ]}
+                  value={settings.pill_indicator_mode ?? DEFAULT_PILL_INDICATOR_MODE}
+                  onValueChange={(value) => {
+                    if (value != null)
+                      void updateSettings({ pill_indicator_mode: value as PillIndicatorMode });
+                  }}
+                >
+                  <SelectTrigger aria-label="Pill visibility" className="w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="never">Never</SelectItem>
+                    <SelectItem value="always">Always</SelectItem>
+                    <SelectItem value="when_recording">While recording</SelectItem>
+                  </SelectContent>
+                </Select>
+              }
+            />
+            {settings.pill_indicator_mode !== "never" ? (
               <SettingRow
                 title="Position"
+                className="py-2.5"
                 control={
                   <Select
                     items={[
@@ -121,6 +136,12 @@ export function RecordingIndicatorCard() {
                   </Select>
                 }
               />
+            ) : null}
+          </div>
+        </div>
+        <CollapsibleContent>
+          {settings.pill_indicator_mode !== "never" ? (
+            <>
               <SettingRow
                 title="Detail"
                 control={
@@ -145,76 +166,72 @@ export function RecordingIndicatorCard() {
                   </Select>
                 }
               />
+              <SettingRow
+                title="Start details"
+                description={START_DETAILS.find((option) => option.value === startDetails)?.description}
+                control={
+                  <Segmented
+                    label="Start details"
+                    value={startDetails}
+                    onValueChange={(value) => void updateSettings({ island_start_details: value as StartDetails })}
+                    options={START_DETAILS}
+                  />
+                }
+              />
+              <SettingRow
+                title="Show live words while you talk"
+                description={
+                  liveWordsAvailable ? (
+                    "The island grows to show words as they come in."
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="underline underline-offset-2"
+                        onClick={() => void emit("navigate-to-section", "transcription")}
+                      >
+                        Turn on Real-time words in Transcription
+                      </button>
+                    </>
+                  )
+                }
+                control={
+                  <Switch
+                    aria-label="Show live words while you talk"
+                    checked={liveWordsAvailable && settings.island_live_words !== false}
+                    disabled={!liveWordsAvailable}
+                    onCheckedChange={(checked) => void updateSettings({ island_live_words: checked })}
+                  />
+                }
+              />
+              <div className="pb-3">
+                <SettingRow
+                  title="Edge offset"
+                  description="Distance from screen edge."
+                  control={
+                    <div className="flex w-44 items-center gap-2">
+                      <Slider
+                        aria-label="Indicator edge offset"
+                        min={10}
+                        max={50}
+                        step={5}
+                        value={[settings.pill_indicator_offset ?? 10]}
+                        onValueChange={(value) => {
+                          const offset = Array.isArray(value) ? value[0] : value;
+                          void updateSettings({ pill_indicator_offset: offset });
+                        }}
+                      />
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {settings.pill_indicator_offset ?? 10}px
+                      </span>
+                    </div>
+                  }
+                />
+              </div>
             </>
           ) : null}
-        </div>
-      </div>
-      {settings.pill_indicator_mode !== "never" ? (
-        <SettingRow
-          title="Start details"
-          description={START_DETAILS.find((option) => option.value === startDetails)?.description}
-          control={
-            <Segmented
-              label="Start details"
-              value={startDetails}
-              onValueChange={(value) => void updateSettings({ island_start_details: value as StartDetails })}
-              options={START_DETAILS}
-            />
-          }
-        />
-      ) : null}
-      {settings.pill_indicator_mode !== "never" ? (
-        <SettingRow
-          title="Show live words while you talk"
-          description={
-            liveWordsAvailable ? (
-              "The island grows to show words as they come in."
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="underline underline-offset-2"
-                  onClick={() => void emit("navigate-to-section", "transcription")}
-                >
-                  Turn on Real-time words in Transcription
-                </button>
-              </>
-            )
-          }
-          control={
-            <Switch
-              aria-label="Show live words while you talk"
-              checked={liveWordsAvailable && settings.island_live_words !== false}
-              disabled={!liveWordsAvailable}
-              onCheckedChange={(checked) => void updateSettings({ island_live_words: checked })}
-            />
-          }
-        />
-      ) : null}
-      {settings.pill_indicator_mode !== "never" ? (
-        <SettingRow
-          title="Edge offset"
-          description="Distance from screen edge."
-          control={
-            <div className="flex w-44 items-center gap-2">
-              <Slider
-                aria-label="Indicator edge offset"
-                min={10}
-                max={50}
-                step={5}
-                value={[settings.pill_indicator_offset ?? 10]}
-                onValueChange={(value) => {
-                  const offset = Array.isArray(value) ? value[0] : value;
-                  void updateSettings({ pill_indicator_offset: offset });
-                }}
-              />
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {settings.pill_indicator_offset ?? 10}px
-              </span>
-            </div>
-          }
-        />
-      ) : null}
-    </SettingsCard>
+        </CollapsibleContent>
+      </SettingsCard>
+    </Collapsible>
   );
 }
