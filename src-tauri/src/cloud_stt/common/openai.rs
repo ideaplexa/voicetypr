@@ -34,6 +34,33 @@ pub(in crate::cloud_stt) async fn openai_compatible_transcribe(
     prompt: Option<&str>,
     label: &str,
 ) -> Result<super::CloudTranscript, SttError> {
+    openai_compatible_transcribe_with_keywords(
+        base_url,
+        key,
+        model,
+        audio_path,
+        language,
+        prompt,
+        &[],
+        label,
+    )
+    .await
+}
+
+/// Transcribe with dedicated `keywords[]` vocabulary parts. They are sent only
+/// for OpenAI `gpt-transcribe`; that model uses keyword biasing rather than
+/// Whisper's `prompt` contract, so any supplied prompt is withheld there.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::cloud_stt) async fn openai_compatible_transcribe_with_keywords(
+    base_url: &str,
+    key: &str,
+    model: &str,
+    audio_path: &Path,
+    language: Option<&str>,
+    prompt: Option<&str>,
+    keywords: &[String],
+    label: &str,
+) -> Result<super::CloudTranscript, SttError> {
     use futures_util::stream;
     use reqwest::{
         multipart::{Form, Part},
@@ -55,14 +82,29 @@ pub(in crate::cloud_stt) async fn openai_compatible_transcribe(
         .map(str::trim)
         .filter(|lang| !lang.is_empty())
         .map(str::to_string);
-    let prompt = prompt
-        .map(str::trim)
-        .filter(|prompt| !prompt.is_empty())
-        .map(cap_transcription_prompt);
+    let is_gpt_transcribe = model == "gpt-transcribe";
+    let prompt = if is_gpt_transcribe {
+        None
+    } else {
+        prompt
+            .map(str::trim)
+            .filter(|prompt| !prompt.is_empty())
+            .map(cap_transcription_prompt)
+    };
     // Inspect the final, budget-capped prompt, not the provider or requested language.
     let whisper_style_hint_sent = prompt
         .as_deref()
         .is_some_and(|prompt| prompt.starts_with(crate::writing::WHISPER_STYLE_HINT));
+    let keywords = if is_gpt_transcribe {
+        keywords
+            .iter()
+            .map(|keyword| keyword.trim())
+            .filter(|keyword| !keyword.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let client = http_client();
     let url = format!("{}/audio/transcriptions", base_url);
 
@@ -71,6 +113,7 @@ pub(in crate::cloud_stt) async fn openai_compatible_transcribe(
         let filename = filename.clone();
         let language = language.clone();
         let prompt = prompt.clone();
+        let keywords = keywords.clone();
         let url = url.clone();
         async move {
             let file = File::open(audio_path)
@@ -103,7 +146,11 @@ pub(in crate::cloud_stt) async fn openai_compatible_transcribe(
                     form = form.text("language", lang);
                 }
             }
-            if let Some(prompt) = prompt {
+            if model == "gpt-transcribe" {
+                for keyword in keywords {
+                    form = form.text("keywords[]", keyword);
+                }
+            } else if let Some(prompt) = prompt {
                 form = form.text("prompt", prompt);
             }
 

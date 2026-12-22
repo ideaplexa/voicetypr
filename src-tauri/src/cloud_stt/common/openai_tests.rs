@@ -1,4 +1,4 @@
-use super::{openai_compatible_transcribe, SttError};
+use super::{openai_compatible_transcribe, openai_compatible_transcribe_with_keywords, SttError};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -78,11 +78,12 @@ async fn beta5_4c_openai_groq_hint_provenance_matches_sent_prompt() {
             )
             .await
             .unwrap();
+            let expected_hint = *expected_hint && model != "gpt-transcribe";
             assert_eq!(transcript.text, "hello");
-            assert_eq!(transcript.whisper_style_hint_sent, *expected_hint);
+            assert_eq!(transcript.whisper_style_hint_sent, expected_hint);
             let requests = server.received_requests().await.unwrap();
             let body = String::from_utf8_lossy(&requests[0].body);
-            assert_eq!(body.contains(WHISPER_STYLE_HINT), *expected_hint);
+            assert_eq!(body.contains(WHISPER_STYLE_HINT), expected_hint);
         }
     }
 }
@@ -223,6 +224,90 @@ async fn openai_compatible_transcribe_keeps_singular_language_for_other_models()
         assert!(body.contains(model), "model {model} not propagated");
     }
 }
+
+fn multipart_text_field_position(body: &str, name: &str, value: &str) -> Option<usize> {
+    body.find(&format!("name=\"{name}\"\r\n\r\n{value}\r\n"))
+}
+
+#[tokio::test]
+async fn gpt_transcribe_sends_repeatable_keywords_and_never_a_whisper_prompt() {
+    use crate::writing::WHISPER_STYLE_HINT;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/audio/transcriptions"))
+        .and(header("authorization", "Bearer k"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "text": "ok"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let audio = audio_file();
+    let keywords = vec![
+        "PersonalTerm".to_string(),
+        "personal spoken".to_string(),
+        "PackTerm".to_string(),
+    ];
+
+    let transcript = openai_compatible_transcribe_with_keywords(
+        &server.uri(),
+        "k",
+        "gpt-transcribe",
+        audio.path(),
+        Some("en"),
+        Some(WHISPER_STYLE_HINT),
+        &keywords,
+        "OpenAI transcription",
+    )
+    .await
+    .unwrap();
+
+    assert!(!transcript.whisper_style_hint_sent);
+    let request = &server.received_requests().await.unwrap()[0];
+    let body = String::from_utf8_lossy(&request.body);
+    assert!(multipart_text_field_position(&body, "model", "gpt-transcribe").is_some());
+    assert!(multipart_text_field_position(&body, "languages[]", "en").is_some());
+    assert_eq!(body.matches("name=\"keywords[]\"").count(), 3);
+    let personal = multipart_text_field_position(&body, "keywords[]", "PersonalTerm").unwrap();
+    let spoken = multipart_text_field_position(&body, "keywords[]", "personal spoken").unwrap();
+    let pack = multipart_text_field_position(&body, "keywords[]", "PackTerm").unwrap();
+    assert!(personal < spoken && spoken < pack);
+    assert!(!body.contains("name=\"prompt\""));
+    assert!(!body.contains(WHISPER_STYLE_HINT));
+}
+
+#[tokio::test]
+async fn gpt_transcribe_omits_keywords_parts_when_vocabulary_is_empty() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/audio/transcriptions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "text": "ok"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let audio = audio_file();
+
+    openai_compatible_transcribe_with_keywords(
+        &server.uri(),
+        "k",
+        "gpt-transcribe",
+        audio.path(),
+        Some("en"),
+        None,
+        &[],
+        "OpenAI transcription",
+    )
+    .await
+    .unwrap();
+
+    let request = &server.received_requests().await.unwrap()[0];
+    let body = String::from_utf8_lossy(&request.body);
+    assert!(!body.contains("name=\"keywords[]\""));
+    assert!(!body.contains("name=\"prompt\""));
+}
+
 #[tokio::test]
 async fn openai_compatible_transcribe_includes_prompt_field_when_provided() {
     let server = MockServer::start().await;

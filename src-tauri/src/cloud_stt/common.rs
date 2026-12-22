@@ -18,8 +18,10 @@ pub(super) use self::error::{
     classify_reqwest_err, log_http_body, log_soniox_http_body, parse_text_response,
 };
 pub(crate) use self::error::{is_transient, SttError};
-pub(super) use self::openai::openai_compatible_transcribe;
 pub(crate) use self::openai::TRANSCRIPTION_PROMPT_MAX_BYTES;
+pub(super) use self::openai::{
+    openai_compatible_transcribe, openai_compatible_transcribe_with_keywords,
+};
 pub(super) use self::submission::check_submission;
 pub(crate) use self::submission::guard_submissions;
 

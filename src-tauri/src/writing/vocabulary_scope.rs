@@ -385,6 +385,7 @@ mod tests {
                 cloud_prompt(&settings, None, 672).unwrap_or_default(),
                 serde_json::to_string(&compile_soniox_context(&settings, None)).unwrap(),
                 compile_deepgram_keyterms(&settings, None).join(","),
+                compile_openai_keywords(&settings, None).join(","),
                 compile_parakeet_custom_vocabulary(&settings, None)
                     .iter()
                     .map(|t| t.text.clone())

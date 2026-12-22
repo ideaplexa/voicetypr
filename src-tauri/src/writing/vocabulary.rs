@@ -2,12 +2,14 @@ use super::format;
 use super::vocabulary_scope;
 
 mod deepgram;
+mod openai;
 mod parakeet;
 mod prompts;
 mod soniox;
 mod terms;
 
 pub use deepgram::compile_deepgram_keyterms;
+pub use openai::compile_openai_keywords;
 pub use parakeet::{
     compile_parakeet_custom_vocabulary, parakeet_vocabulary_for_model,
     parakeet_vocabulary_for_request,
@@ -26,6 +28,8 @@ pub(crate) use terms::{case_protected_vocabulary_terms, effective_vocabulary_ter
 mod context_tests;
 #[cfg(test)]
 mod deepgram_tests;
+#[cfg(test)]
+mod openai_tests;
 #[cfg(test)]
 mod pack_priority_tests;
 #[cfg(test)]

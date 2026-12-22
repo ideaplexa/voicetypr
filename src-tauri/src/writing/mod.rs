@@ -51,11 +51,12 @@ pub use settings::{
 pub(crate) use vocabulary::{cloud_prompt, effective_vocabulary_terms};
 #[allow(unused_imports)]
 pub use vocabulary::{
-    compile_context_for_target, compile_deepgram_keyterms, compile_parakeet_custom_vocabulary,
-    compile_soniox_context, compile_whisper_initial_prompt_for_settings,
-    parakeet_vocabulary_for_model, parakeet_vocabulary_for_request, strip_whisper_style_hint,
-    with_whisper_style_hint, ProviderContextCapabilities, ProviderContextTarget, SonioxContext,
-    SonioxContextField, WHISPER_STYLE_HINT,
+    compile_context_for_target, compile_deepgram_keyterms, compile_openai_keywords,
+    compile_parakeet_custom_vocabulary, compile_soniox_context,
+    compile_whisper_initial_prompt_for_settings, parakeet_vocabulary_for_model,
+    parakeet_vocabulary_for_request, strip_whisper_style_hint, with_whisper_style_hint,
+    ProviderContextCapabilities, ProviderContextTarget, SonioxContext, SonioxContextField,
+    WHISPER_STYLE_HINT,
 };
 
 pub(crate) use corrections::{corrected_words, CorrectedWord};
