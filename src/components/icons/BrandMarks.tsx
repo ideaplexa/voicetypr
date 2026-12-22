@@ -7,7 +7,7 @@ export type ProviderBrandMarkId =
   | "opencode" | "pi" | "omp" | "fx" | "agy" | "generic-provider";
 
 export type AppBrandMarkId =
-  | "slack" | "cursor" | "mail" | "linear" | "notes" | "vscode" | "terminal"
+  | "slack" | "cursor" | "claude" | "mail" | "linear" | "notes" | "vscode" | "terminal"
   | "chrome" | "safari" | "arc" | "browser" | "generic-app";
 
 type MarkSize = 7 | 8;
@@ -21,7 +21,7 @@ const providerTints: Record<ProviderBrandMarkId, string> = {
 };
 
 const appTints: Record<AppBrandMarkId, string> = {
-  slack: "#36c5f0", cursor: "#7c6cff", mail: "#4d8df7", linear: "#5e6ad2",
+  slack: "#36c5f0", cursor: "#7c6cff", claude: "#d97757", mail: "#4d8df7", linear: "#5e6ad2",
   notes: "#f7c948", vscode: "#2f9ff2", terminal: "#59636e", chrome: "#ea4335",
   safari: "#2f9ff2", arc: "#ff5a5f", browser: "#64748b", "generic-app": "#737373",
 };
@@ -128,6 +128,7 @@ const appMarks: Record<AppBrandMarkId, ReactNode> = {
     <rect x="4" y="16" width="7" height="3" rx="1.5" fill="#e01e5a" stroke="none" transform="rotate(8 7.5 17.5)" />
   </>,
   cursor: <path d="M7 4.5 18 12l-5.2 1.4L15 19l-2.5 1.2-2.2-5.4-4 2.7Z" fill="currentColor" stroke="none" />,
+  claude: <AnthropicA />,
   mail: <>
     <rect x="4.5" y="6" width="15" height="12" rx="2" />
     <path d="m5.5 7.5 6.5 5 6.5-5" />
@@ -147,7 +148,7 @@ const appMarks: Record<AppBrandMarkId, ReactNode> = {
   terminal: <TerminalMark />,
   chrome: <>
     <circle cx="12" cy="12" r="7.4" />
-    <circle cx="12" cy="12" r="2.7" fill="#f7f7f5" stroke="currentColor" />
+    <circle cx="12" cy="12" r="2.7" fill="var(--card)" stroke="currentColor" />
     <path d="M12 4.6h6.2M9.7 13.9 6.7 8.6M14.3 13.9l-3 5.2" />
   </>,
   safari: <>
@@ -201,6 +202,7 @@ export function appBrandId(appName: string): AppBrandMarkId {
   const app = appName.toLowerCase();
   if (app.includes("slack")) return "slack";
   if (app.includes("cursor")) return "cursor";
+  if (app.includes("claude")) return "claude";
   if (app.includes("linear")) return "linear";
   if (app.includes("notes") || app.includes("apple.notes")) return "notes";
   if (app.includes("visual studio code") || app.includes("vscode") || app.includes("com.microsoft.vscode") || /(?:^|[\s/.-])code(?:$|[\s/.-])/.test(app)) return "vscode";
@@ -208,7 +210,7 @@ export function appBrandId(appName: string): AppBrandMarkId {
   if (app.includes("mail") || app.includes("outlook") || app.includes("gmail")) return "mail";
   if (app.includes("chrome")) return "chrome";
   if (app.includes("safari")) return "safari";
-  if (app.includes("arc")) return "arc";
+  if (/(?:^|[\s/.-])arc(?:$|[\s/.-])/.test(app)) return "arc";
   if (app.includes("browser") || app.includes("firefox") || app.includes("edge") || app.includes("brave")) return "browser";
   return "generic-app";
 }
