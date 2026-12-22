@@ -410,15 +410,9 @@ where
                         None => return Err(SttError::BadResponse),
                     }
                 }
-                Some(Ok(Message::Close(Some(frame)))) => {
-                    if frame.code == CloseCode::Normal && terminate_sent.load(Ordering::Relaxed) {
-                        if let Some(mut writer) = writer.take() {
-                            let _ = timeout(WRITE_TIMEOUT, writer.flush()).await;
-                        }
-                        return Ok(state.finish());
-                    }
-                    return Err(close_error(frame.code));
-                }
+                // Any socket close before an explicit `Termination` message is
+                // premature — fail closed so stop falls back to batch REST.
+                Some(Ok(Message::Close(Some(frame)))) => return Err(close_error(frame.code)),
                 Some(Ok(Message::Close(None))) | None => return Err(SttError::Network),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(_)) => return Err(SttError::BadResponse),
