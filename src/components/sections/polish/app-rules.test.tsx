@@ -157,3 +157,21 @@ it("never persists a half-typed or rejected URL-shaped target", async () => {
   fireEvent.blur(field);
   expect(change).not.toHaveBeenCalled();
 });
+
+it("typing a partial query and opening suggestions does not commit the half-typed text", async () => {
+  const change = vi.fn();
+  const user = userEvent.setup();
+  render(<StatefulRules change={change} />);
+  await expand("Slack");
+  const field = screen.getByRole("textbox", { name: "App or website 1" });
+  await user.clear(field);
+  await user.type(field, "sla");
+  await user.click(screen.getByRole("button", { name: "App or website 1 suggestions" }));
+  expect(change).not.toHaveBeenCalled();
+  const option = await screen.findByRole("option", { name: /app\.slack\.com/ });
+  await user.click(option);
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(change).toHaveBeenLastCalledWith({
+    app_formatting_rules: [{ ...rules[0], app_name: "app.slack.com" }, rules[1]],
+  });
+});

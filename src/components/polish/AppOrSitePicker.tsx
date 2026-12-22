@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AppBrandIcon } from "@/components/icons/BrandMarks";
 import { Button } from "@/components/ui/button";
@@ -74,6 +74,8 @@ export function AppOrSitePicker({
 }) {
   const [open, setOpen] = useState(false);
   const [apps, setApps] = useState<string[]>([]);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -124,7 +126,7 @@ export function AppOrSitePicker({
   );
 
   return (
-    <div className={cn("flex min-w-0 items-center gap-1.5", className)}>
+    <div ref={containerRef} className={cn("flex min-w-0 items-center gap-1.5", className)}>
       <Input
         aria-label={ariaLabel}
         value={value}
@@ -132,7 +134,16 @@ export function AppOrSitePicker({
         placeholder={placeholder}
         className="min-w-0 flex-1"
         onChange={(event) => onChange(event.target.value)}
-        onBlur={() => commit(value)}
+        onBlur={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (
+            next &&
+            (containerRef.current?.contains(next) || popoverRef.current?.contains(next))
+          ) {
+            return;
+          }
+          commit(value);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
@@ -150,12 +161,18 @@ export function AppOrSitePicker({
               size="icon-sm"
               aria-label={`${ariaLabel} suggestions`}
               disabled={disabled}
+              onMouseDown={(event) => event.preventDefault()}
             />
           }
         >
           <ChevronDown className="size-3.5" aria-hidden />
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-72 gap-2 p-2" onMouseDown={(event) => event.preventDefault()}>
+        <PopoverContent
+          ref={popoverRef}
+          align="end"
+          className="w-72 gap-2 p-2"
+          onMouseDown={(event) => event.preventDefault()}
+        >
           {cleanValue && cleanValue.length > 1 && ![...suggestions.apps, ...suggestions.sites].some((name) => name.toLowerCase() === cleanValue.toLowerCase()) ? (
             <button
               type="button"

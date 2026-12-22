@@ -113,8 +113,9 @@ export function SonioxStorageCard() {
   );
   const explanation = (
     <p className="text-xs leading-[normal] text-muted-foreground">
-      Voicetypr deletes each dictation after transcription; cleanup retries records created this
-      session. Soniox automatically deletes async files and transcription records after 30 days.
+      Voicetypr deletes each uploaded audio file from Soniox after transcription; cleanup retries
+      records created this session. Soniox automatically deletes async files and transcription
+      records after 30 days.
     </p>
   );
   const usage = (
