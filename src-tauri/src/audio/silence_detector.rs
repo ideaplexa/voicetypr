@@ -4,6 +4,10 @@ pub const VOICE_RMS_THRESHOLD: f32 = 0.005;
 pub const DEAD_MIC_WARNING_AFTER: Duration = Duration::from_secs(2);
 /// Digital-zero/dead-channel floor, strictly below room tone or audible speech.
 pub const DEAD_MIC_RMS_FLOOR: f32 = 1e-5;
+/// Continuous non-dead audio needed to prove the microphone is live (long
+/// enough to ignore a single stray electrical blip, short enough that even a
+/// brief quiet utterance disarms dead-mic warnings and flags audio observed).
+pub const MIC_PROVEN_DURATION: Duration = Duration::from_millis(100);
 pub const LONG_SILENCE_WARNING_AFTER: Duration = Duration::from_secs(60);
 pub const SILENCE_TIMEOUT_AFTER: Duration = Duration::from_secs(300);
 /// Minimum continuous above-threshold duration that counts as real voice.
@@ -80,6 +84,12 @@ impl SilenceDetector {
         self.speech_detected
     }
 
+    /// True once sustained real audio (even quiet speech below the speech
+    /// latch) or confirmed voice has been observed on this take.
+    pub fn audio_observed(&self) -> bool {
+        self.speech_detected || self.mic_proven
+    }
+
     fn new_at(now: Instant) -> Self {
         Self {
             last_signal_time: now,
@@ -109,27 +119,27 @@ impl SilenceDetector {
 
         // A warning for a dead input follows the continuous dead stretch
         // since the last non-dead sample. One stray blip must not suppress
-        // the warning for the rest of the take, while any real signal — even
-        // room tone — clears it live. Sustained non-dead input proves the mic
-        // works and disarms the warning for the rest of the take.
+        // the warning for the rest of the take, while any real positive signal
+        // clears it live. Sustained non-dead input (>= MIC_PROVEN_DURATION)
+        // proves the mic works and disarms the warning for the rest of the take.
         let dead_input = !rms.is_finite() || rms <= DEAD_MIC_RMS_FLOOR;
+        let signal_present = rms.is_finite() && rms > 0.0;
         if dead_input {
             self.nondead_run_start = None;
         } else {
             self.last_nondead_at = now;
             let run_start = *self.nondead_run_start.get_or_insert(now);
-            if now.saturating_duration_since(run_start) >= self.dead_mic_warning_after {
+            if now.saturating_duration_since(run_start) >= MIC_PROVEN_DURATION {
                 self.mic_proven = true;
             }
         }
         let clear_dead_mic_warning =
-            !dead_input && self.last_event == SilenceDetectorEvent::DeadMicWarn;
+            signal_present && self.last_event == SilenceDetectorEvent::DeadMicWarn;
 
         // Signal presence is deliberately separate from speech detection. Any
         // finite, positive RMS proves that the capture path is producing audio,
         // but only sustained above-threshold input may latch speech. Negative
         // values are invalid for RMS and are treated like other invalid input.
-        let signal_present = rms.is_finite() && rms > 0.0;
         if signal_present {
             self.signal_observed = true;
             // Below-threshold audio is not proof of silence. Keep both warning

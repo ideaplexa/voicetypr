@@ -22,7 +22,7 @@ mod resolution;
 pub(crate) use hot_spare::{hot_spare_generation, invalidate_hot_spare, warm_hot_spare_if_current};
 pub use invocation::AgentCliRuntime;
 pub use models::{list_models, AgentCliModel};
-pub(crate) use policy::supports_fast_mode;
+pub(crate) use policy::{is_curated_cli_command, supports_fast_mode};
 pub(crate) use private_input::initialize as initialize_private_input;
 pub use resolution::resolve_binary;
 

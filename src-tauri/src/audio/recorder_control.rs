@@ -325,6 +325,29 @@ pub(super) fn teardown_stream(stream: Option<crate::audio::file_feed::CaptureStr
 }
 
 impl super::AudioRecorder {
+    pub fn new() -> Self {
+        Self {
+            recording_handle: Arc::new(Mutex::new(None)),
+            audio_level_receiver: Arc::new(Mutex::new(None)),
+            silence_event_receiver: Arc::new(Mutex::new(None)),
+            last_capture_metrics: Arc::new(Mutex::new(None)),
+            end_of_speech: None,
+            file_feed: None,
+            audio_observed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Make the next capture play this file instead of opening an input device.
+    pub(crate) fn set_file_feed(&mut self, feed: Arc<super::FileFeed>) {
+        self.file_feed = Some(feed);
+    }
+
+    /// Make the next capture report a terminal silence event when the speaker
+    /// stops talking. Read the events with take_silence_event_receiver.
+    pub fn set_end_of_speech(&mut self, end_of_speech: Option<super::EndOfSpeech>) {
+        self.end_of_speech = end_of_speech;
+    }
+
     pub fn take_last_capture_metrics(&self) -> Option<CaptureAudioMetrics> {
         self.last_capture_metrics
             .lock()
@@ -377,10 +400,10 @@ impl super::AudioRecorder {
             .and_then(|mut guard| guard.take())
     }
 
-    /// Whether the running take has heard voice yet (sticky for the take).
-    /// False either means dead/silent mic so far or no take at all.
-    pub fn speech_observed(&self) -> bool {
-        self.speech_observed.load(Ordering::SeqCst)
+    /// Whether the running take has heard real audio or voice yet (sticky for
+    /// this take's atomic). False means dead/silent mic so far or no take.
+    pub fn audio_observed(&self) -> bool {
+        self.audio_observed.load(Ordering::SeqCst)
     }
 
     pub fn is_recording(&self) -> bool {

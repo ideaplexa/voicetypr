@@ -121,11 +121,48 @@ describe('feedback transport and actions',()=>{
     const h=await mount();
     h.emit('dictation-note',{generation:1,kind:'polish_cli_command',auth:true,command:'fx login'});
     await h.settle(500);
-    expect(h.invoke).not.toHaveBeenCalledWith('copy_text_to_clipboard',expect.anything());
+    expect(h.invoke).not.toHaveBeenCalledWith('copy_cli_command',expect.anything());
     expect(h.get('.card-title').textContent).toBe('Sign in required — run fx login');
     fireEvent.click(h.get('.card-actions .act'));
     await h.settle(0);
-    expect(h.invoke).toHaveBeenCalledWith('copy_text_to_clipboard',{text:'fx login'});
+    expect(h.invoke).toHaveBeenCalledWith('copy_cli_command',{command:'fx login'});
+  });
+  it('keeps the pill mic picker visible in when_recording mode and preserves quiet-take Transcribe anyway until a mic is chosen',async()=>{
+    const h=await mount();
+    h.invoke.mockImplementation(async cmd=>{
+      if(cmd==='get_settings') return {pill_indicator_mode:'when_recording'};
+      if(cmd==='island_quick_options') return {
+        polish:{current:'Clean',options:[{id:'clean',label:'Clean',checked:true}]},
+        engine:{current:'Parakeet',groups:[{label:'This Mac',options:[{id:'parakeet',label:'Parakeet',checked:true}]}]},
+        mic:{current:'Built-in Mic',options:[{id:'default',label:'Built-in Mic',checked:true},{id:'usb',label:'USB Mic',checked:false}]},
+        language:{current:'English',options:[{id:'en',label:'English',checked:true}]},
+        shortcut_caps:{mode:'hold',keys:['Option','Space']},
+        mic_ok:true,
+      };
+      return null;
+    });
+    h.emit('settings-changed');
+    await h.settle(500);
+    h.emit('dictation-recovery',{generation:1,id:'quiet-clip',kind:'no_speech',engine_short:'Parakeet',alt_engine_short:null,alt_engine_id:null,expires_in_ms:30000});
+    await h.settle(1500);
+    const buttons=[...h.root.querySelectorAll<HTMLButtonElement>('.card-actions .act')];
+    expect(buttons.map(b=>b.textContent)).toEqual(['Transcribe anyway','Choose mic']);
+    fireEvent.click(buttons[1]);
+    await h.settle(1000);
+    expect(h.get('.pill-root').dataset.state).toBe('pick');
+    expect(h.get('.pill-surface').hidden).toBe(false);
+    expect(h.root.querySelector('.feedback-card')).not.toBeNull();
+    fireEvent.click(h.get('.pick-back'));
+    await h.settle(500);
+    expect(h.get('.pill-root').dataset.state).toBe('idle');
+    expect([...h.root.querySelectorAll<HTMLButtonElement>('.card-actions .act')].map(b=>b.textContent)).toEqual(['Transcribe anyway','Choose mic']);
+    fireEvent.click([...h.root.querySelectorAll<HTMLButtonElement>('.card-actions .act')][1]);
+    await h.settle(500);
+    const usb=h.root.querySelector<HTMLButtonElement>('.pick-option[data-id="usb"]')!;
+    fireEvent.click(usb);
+    await h.settle(500);
+    expect(h.invoke).toHaveBeenCalledWith('island_quick_set',{kind:'mic',id:'usb'});
+    expect(h.root.querySelector('.feedback-card')).toBeNull();
   });
   it('never releases sticky feedback ownership and requests native hide',async()=>{
     const h=await mount();h.emit('dictation-blocked',{generation:1,kind:'mic_missing',action:'choose_mic'});await h.settle(1500);

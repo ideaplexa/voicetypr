@@ -470,3 +470,48 @@ fn speech_detected_remains_latched_after_trailing_silence() {
     detector.update_at(SILENT, voiced + LONG_SILENCE_WARNING_AFTER);
     assert!(detector.speech_detected());
 }
+
+#[test]
+fn brief_quiet_utterance_proves_mic_and_prevents_false_dead_mic_warning() {
+    let start = t0();
+    let mut detector = SilenceDetector::new_at(start);
+    let quiet = 0.003; // below VOICE_RMS_THRESHOLD (0.005), well above DEAD_MIC_RMS_FLOOR
+
+    for step in 0..=5 {
+        assert_eq!(
+            detector.update_at(quiet, start + Duration::from_millis(step * 100)),
+            None
+        );
+    }
+    assert!(!detector.speech_detected());
+    assert!(detector.audio_observed());
+
+    // Followed by 2+ seconds of digital silence must NOT falsely warn DeadMicWarn.
+    assert_eq!(
+        detector.update_at(
+            SILENT,
+            start
+                + Duration::from_millis(500)
+                + DEAD_MIC_WARNING_AFTER
+                + Duration::from_millis(500)
+        ),
+        None
+    );
+}
+
+#[test]
+fn tiny_positive_signal_clears_active_dead_mic_warning() {
+    let start = t0();
+    let mut detector = SilenceDetector::new_at(start);
+    assert_eq!(
+        detector.update_at(SILENT, start + DEAD_MIC_WARNING_AFTER),
+        Some(SilenceDetectorEvent::DeadMicWarn)
+    );
+    assert_eq!(
+        detector.update_at(
+            1e-6,
+            start + DEAD_MIC_WARNING_AFTER + Duration::from_millis(100)
+        ),
+        Some(SilenceDetectorEvent::Clear)
+    );
+}

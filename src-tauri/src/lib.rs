@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Instant;
-use tauri::async_runtime::Mutex as AsyncMutex;
-use tauri::Manager;
+use tauri::{async_runtime::Mutex as AsyncMutex, Manager};
 
 // Import our logging utilities
 use crate::utils::logger::*;
@@ -392,6 +391,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             copy_image_to_clipboard,
             save_image_to_file,
             copy_text_to_clipboard,
+            commands::original::copy_cli_command,
             commands::original::copy_last_original,
             insertion::swap_back::copy_last_pre_polish,
             commands::dictionary_suggestions::update_transcription_text,

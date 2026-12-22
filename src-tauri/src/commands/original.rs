@@ -55,6 +55,16 @@ pub async fn copy_last_original(app: tauri::AppHandle) -> Result<CopyOriginalRes
     copy_original(&entries, crate::commands::text::copy_text_to_clipboard).await
 }
 
+/// Copy only a curated, static agent-CLI login or update command from the pill.
+/// Rejects arbitrary strings so event payloads cannot write arbitrary clipboard text.
+#[tauri::command]
+pub async fn copy_cli_command(command: String) -> Result<(), String> {
+    if !crate::ai::agent_cli::is_curated_cli_command(&command) {
+        return Err("Unsupported CLI command".into());
+    }
+    crate::commands::text::copy_text_to_clipboard(command).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +128,25 @@ mod tests {
             serde_json::to_string(&CopyOriginalResult::Nothing).unwrap(),
             "\"nothing\""
         );
+    }
+
+    #[tokio::test]
+    async fn copy_cli_command_rejects_unlisted_strings_and_allows_curated_commands() {
+        assert_eq!(
+            copy_cli_command("echo pwned".into()).await.unwrap_err(),
+            "Unsupported CLI command"
+        );
+        assert_eq!(
+            copy_cli_command("fx login; rm -rf /".into())
+                .await
+                .unwrap_err(),
+            "Unsupported CLI command"
+        );
+        assert!(crate::ai::agent_cli::is_curated_cli_command("fx login"));
+        assert!(crate::ai::agent_cli::is_curated_cli_command("agy login"));
+        assert!(crate::ai::agent_cli::is_curated_cli_command(
+            "claude update"
+        ));
+        assert!(!crate::ai::agent_cli::is_curated_cli_command("echo pwned"));
     }
 }

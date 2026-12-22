@@ -39,6 +39,35 @@ impl TakeId {
             }
         }
     }
+
+    /// Cancel only if `self` is still the active recording generation. Returns
+    /// `Ok(true)` iff this exact generation was cancelled; a newer take is never
+    /// touched.
+    pub(crate) async fn cancel_if_current<R: RecordingRuntime>(
+        self,
+        app: AppHandle<R>,
+    ) -> Result<bool, String> {
+        let state = app.state::<AppState>();
+        let generation = self.generation();
+        let latched = state.pending_start.with_current(generation, || {
+            if matches!(
+                state.get_current_state(),
+                RecordingState::Idle | RecordingState::Error
+            ) && !crate::recording::queue::owns_alive(&state, generation)
+            {
+                return false;
+            }
+            if !crate::recording::queue::latch_cancel(&state, generation) {
+                return false;
+            }
+            state.cancel_capture(generation);
+            true
+        });
+        match latched {
+            Some(true) => finish_cancel(app, generation, None).await,
+            Some(false) | None => Ok(false),
+        }
+    }
 }
 
 pub(crate) async fn cancel_file_take(app: AppHandle, generation: u64) -> bool {

@@ -203,17 +203,10 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
             if recovery.retry_failed()
                 || !matches!(
                     recovery.kind(),
-                    RecoveryKind::NoSpeech
-                        | RecoveryKind::NoAudio
-                        | RecoveryKind::MicDroppedEmpty
-                        | RecoveryKind::Incomplete
+                    RecoveryKind::NoSpeech | RecoveryKind::NoAudio | RecoveryKind::MicDroppedEmpty | RecoveryKind::Incomplete
                 ) =>
         {
-            (
-                "Transcription failed",
-                "Your recording is kept. Open Voicetypr to retry it.",
-                Some((recovery.id().to_owned(), recovery.generation())),
-            )
+            ("Transcription failed", "Your recording is kept. Open Voicetypr to retry it.", Some((recovery.id().to_owned(), recovery.generation())))
         }
         Outcome::TranscribeFailed(TranscribeFailed {
             retry_from_history: true,

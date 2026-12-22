@@ -83,7 +83,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
       original: () => { action('copy'); return call('copy_last_original'); },
       card: c => {
         if ('generation' in c) return call(c.command, { generation: c.generation });
-        if (c.command === 'copy_text_to_clipboard') return call(c.command, { text: c.text });
+        if (c.command === 'copy_cli_command') return call(c.command, { command: c.commandText });
         if(c.command !== 'island_action') action(c.command === 'discard_kept_dictation' ? 'discard' : 'retry'); return call(c.command, c.command === 'island_action' ? {action:c.action} : c.command === 'retry_kept_dictation' ? {id:c.id,engine:c.engine} : {id:c.id}); },
       cancelTake: generation => call('cancel_dictation_take', { generation }),
       feedbackChanged: visible => { renderedFeedback = visible; void syncFeedbackVisibility(); },

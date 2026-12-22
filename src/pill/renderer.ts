@@ -52,7 +52,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   let polished = false, pastedLeft = 2400, pastedSince = 0, copiedGeneration = 0;
   const stack = new StackView(dom.root, {
     wake: () => wake(), changed: () => sync(),
-    call: c => c.command === 'island_action' && c.action === 'choose_mic' && openMicPick() ? Promise.resolve() : deps.actions.card?.(c) ?? Promise.reject(new Error('Unavailable')),
+    call: c => c.command === 'island_action' && c.action === 'choose_mic' && openMicPick() ? Promise.resolve('keep') : deps.actions.card?.(c) ?? Promise.reject(new Error('Unavailable')),
     announce: s => announce(s), setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, icon: deps.icon,
   });
   const takes = new TakeQueue();
@@ -266,8 +266,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     dom.root.dataset.starting = String(machine.pending);
     dom.root.dataset.platform = deps.mac ? 'macos' : 'windows';
     dom.root.dataset.reducedMotion = String(reduced);
-    dom.surface.hidden = mode === 'never' || (rest && mode !== 'always' && !stack.present);
-    deps.actions.feedbackChanged?.(mode !== 'never' && (stack.present || machine.terminal || ['too_short','nospeech','error'].includes(state)));
+    dom.surface.hidden = mode === 'never' || (rest && mode !== 'always' && !stack.present && !pick);
+    deps.actions.feedbackChanged?.(mode !== 'never' && (stack.present || !!pick || machine.terminal || ['too_short','nospeech','error'].includes(state)));
     dom.root.dataset.visible = String(!dom.surface.hidden);
     dom.get<HTMLElement>('.pill-rest-dot').hidden = !rest;
     dom.get<HTMLElement>('.core').classList.toggle('bad', !machine.context.mic.ok);
@@ -563,7 +563,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
           const confirmed = quickRows(quick, kind).some(item => item.id === row.id && item.checked);
           for (const item of quickRows(quick, kind)) if (!item.id.startsWith('header:')) item.checked = item.id === row.id;
           if (!confirmed) quick[kind].current = row.label;
-          if (kind === 'mic' && !confirmed) quick.mic_ok = true;
+          if (kind === 'mic') { if (!confirmed) quick.mic_ok = true; stack.resolveMicStatus('new_take'); }
           renderPick();
           if (pickTimer !== undefined) deps.clearTimeout(pickTimer);
           pickTimer = deps.setTimeout(() => { pickTimer = undefined; if (pick === active) closePick(); }, 350);

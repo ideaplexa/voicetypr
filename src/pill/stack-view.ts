@@ -78,8 +78,12 @@ export class StackView {
         const request={};view.pending=request;
         for(const action of view.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=true;
         this.deps.wake(); // Withdraw the native cursor target even with settled geometry.
-        void this.deps.call(a.call).then(()=>{
-          if(!this.destroyed && this.views.get(item.key)===view && view.pending===request){view.pending=undefined;this.remove(item.key);}
+        void this.deps.call(a.call).then(result=>{
+          if(!this.destroyed && this.views.get(item.key)===view && view.pending===request){
+            view.pending=undefined;
+            if(result==='keep'){for(const action of view.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=false; this.deps.wake();}
+            else this.remove(item.key);
+          }
         }).catch(error=>{
           if(this.destroyed)return;
           if(this.views.get(item.key)===view && view.pending===request) {

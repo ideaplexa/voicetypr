@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 mod specs;
+pub(crate) use specs::is_curated_cli_command;
 pub(super) use specs::{
     AGY_SPEC, CLAUDE_CODE_SPEC, CODEX_SPEC, FX_SPEC, OMP_SPEC, OPENCODE_SPEC,
     OPENCODE_V2_ISOLATION_CONFIG, OPENCODE_V2_SPEC, PI_SPEC,

@@ -346,3 +346,21 @@ pub(in crate::ai::agent_cli) const AGY_SPEC: AgentCliSpec = AgentCliSpec {
     output: OutputParser::AgyStreamJson,
     static_env: &[],
 };
+
+/// True iff `command` is one of the static, curated login or update commands
+/// declared by a built-in agent-CLI spec. Used to enforce an allowlist at the
+/// pill's copy-command boundary so event payloads cannot inject arbitrary text.
+pub(crate) fn is_curated_cli_command(command: &str) -> bool {
+    [
+        &CLAUDE_CODE_SPEC,
+        &PI_SPEC,
+        &OMP_SPEC,
+        &CODEX_SPEC,
+        &OPENCODE_SPEC,
+        &OPENCODE_V2_SPEC,
+        &FX_SPEC,
+        &AGY_SPEC,
+    ]
+    .iter()
+    .any(|spec| spec.login_command == command || spec.update_command == command)
+}

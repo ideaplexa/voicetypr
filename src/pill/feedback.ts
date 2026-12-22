@@ -2,7 +2,7 @@ import type { CommandSkippedReason, SendSkippedReason, PolishSkippedReason, Dict
 import type { IslandIcon } from '@/pill/icons';
 import { deliveryError, deliveryFeedback } from '@/lib/kept-delivery';
 import { elapsed } from '@/pill/copy';
-export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'copy_last_pre_polish' | 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number } | { command: 'copy_text_to_clipboard'; text: string };
+export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'copy_last_pre_polish' | 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number } | { command: 'copy_cli_command'; commandText: string };
 export interface CardAction { label: string; call: CardCommand }
 export interface FeedbackCard { key: string; title: string; sub: string; tone: 'neutral' | 'amber' | 'red'; duration: number | null; expiresAt?: number; liveGeneration?: number; recoveryGeneration?: number; retryFailed?: boolean; micStatus?: { generation: number; resolves: 'new_take' | 'recording' }; glyph?: IslandIcon; closeLabel?: string; actions: CardAction[];
   /** The app tile replaces the glyph (a held take names the app it started in). */
@@ -150,7 +150,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'model_fallback': return card(e.kind,`Using ${e.alt_engine_short} · ${e.engine_short} isn't downloaded`);
     case 'gpu_fallback': return card(e.kind,'GPU unavailable · using the CPU');
     case 'polish_skipped': return card(e.kind,reasons[e.reason]);
-    case 'polish_cli_command': return {...card(e.kind,`${e.auth ? 'Sign in required' : 'Update required'} — run ${e.command}`,'',6500,'amber',[{label:'Copy command',call:{command:'copy_text_to_clipboard',text:e.command}}])};
+    case 'polish_cli_command': return {...card(e.kind,`${e.auth ? 'Sign in required' : 'Update required'} — run ${e.command}`,'',6500,'amber',[{label:'Copy command',call:{command:'copy_cli_command',commandText:e.command}}])};
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
     case 'send_skipped': return card(e.kind,sendSkipped[e.reason],e.reason === 'terminal' ? 'Turn on Enter for it in Polish' : '');
     case 'command_mode': return card(e.kind, {

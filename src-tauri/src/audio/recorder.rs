@@ -55,10 +55,10 @@ pub struct AudioRecorder {
     last_capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
     end_of_speech: Option<EndOfSpeech>,
     file_feed: Option<Arc<FileFeed>>,
-    /// Sticky for one take once the silence detector has heard voice; reset by
-    /// each start. Read-only outside the callback, so the mid-take mic switch
-    /// can tell a dead-mic take from one that holds real speech.
-    speech_observed: Arc<AtomicBool>,
+    /// Sticky for one take once real audio or voice has been observed; a fresh
+    /// atomic is allocated per start outside the RT callback so a timed-out
+    /// prior capture thread can never taint the next take.
+    audio_observed: Arc<AtomicBool>,
 }
 
 #[path = "recorder_control.rs"]
@@ -109,29 +109,6 @@ struct RecordingHandle {
 }
 
 impl AudioRecorder {
-    pub fn new() -> Self {
-        Self {
-            recording_handle: Arc::new(Mutex::new(None)),
-            audio_level_receiver: Arc::new(Mutex::new(None)),
-            silence_event_receiver: Arc::new(Mutex::new(None)),
-            last_capture_metrics: Arc::new(Mutex::new(None)),
-            end_of_speech: None,
-            file_feed: None,
-            speech_observed: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// Make the next capture play this file instead of opening an input device.
-    pub(crate) fn set_file_feed(&mut self, feed: Arc<FileFeed>) {
-        self.file_feed = Some(feed);
-    }
-
-    /// Make the next capture report a terminal silence event when the speaker
-    /// stops talking. Read the events with take_silence_event_receiver.
-    pub fn set_end_of_speech(&mut self, end_of_speech: Option<EndOfSpeech>) {
-        self.end_of_speech = end_of_speech;
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn start_recording(
         &mut self,
@@ -169,7 +146,9 @@ impl AudioRecorder {
             .last_capture_metrics
             .lock()
             .map_err(|e| format!("Failed to acquire capture metrics lock: {e}"))? = None;
-        self.speech_observed.store(false, Ordering::SeqCst);
+        // Allocate a fresh atomic per take outside the RT callback so a
+        // timed-out earlier capture thread can never write into the next take.
+        self.audio_observed = Arc::new(AtomicBool::new(false));
 
         let output_path = PathBuf::from(output_path);
         let (stop_tx, stop_rx) = mpsc::channel();
@@ -178,7 +157,7 @@ impl AudioRecorder {
         let stop_tx_clone = stop_tx.clone();
         let last_capture_metrics = self.last_capture_metrics.clone();
         let end_of_speech = self.end_of_speech;
-        let speech_observed = self.speech_observed.clone();
+        let audio_observed = self.audio_observed.clone();
 
         // Create audio level channel (f64 for EBU R128 loudness values)
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
@@ -207,7 +186,7 @@ impl AudioRecorder {
             let silence_detector = Arc::new(Mutex::new(
                 SilenceDetector::new().with_end_of_speech(end_of_speech),
             ));
-            let speech_observed = speech_observed.clone();
+            let audio_observed = audio_observed.clone();
             let capture_metrics = Arc::new(CaptureMetricsAccumulator::new(
                 config.sample_rate().0,
                 config.channels(),
@@ -388,7 +367,7 @@ impl AudioRecorder {
                 let silence_event_tx_clone = silence_event_tx.clone();
                 let silence_detector_clone = silence_detector.clone();
                 let level_meter_clone = level_meter.clone();
-                let speech_observed_rt = speech_observed.clone();
+                let audio_observed_rt = audio_observed.clone();
                 let stop_requested_clone = stop_requested.clone();
                 let callback_drained_clone = callback_drained.clone();
                 let stream_tap_rt: Option<StreamTapRt> = stream_tap_rt;
@@ -444,8 +423,8 @@ impl AudioRecorder {
                             if let Some(event) = detector.update(rms) {
                                 let _ = silence_event_tx_clone.try_send(event);
                             }
-                            if detector.speech_detected() {
-                                speech_observed_rt.store(true, Ordering::Relaxed);
+                            if detector.audio_observed() {
+                                audio_observed_rt.store(true, Ordering::Relaxed);
                             }
                         }
 
