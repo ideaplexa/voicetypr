@@ -62,7 +62,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows the download size of each export", () => {
     list(v3);
     expect(screen.queryByRole("radio", { name: "Use Parakeet V3" })).not.toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB")).toBeInTheDocument();
+    expect(screen.getByText("25 languages · 948 MB · After you stop")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     expect(screen.queryByText(/Update available/)).not.toBeInTheDocument();
   });
@@ -70,7 +70,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows Ultra as its own row at its own size", () => {
     list(ultra);
     expect(screen.getByText("Parakeet Ultra")).toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB")).toBeInTheDocument();
+    expect(screen.getByText("25 languages · 948 MB · After you stop")).toBeInTheDocument();
   });
 
   it("keeps an earlier download in use and offers the update in the row", async () => {
@@ -119,5 +119,47 @@ describe("LocalModelsList on Windows ONNX rows", () => {
     expect(screen.getByText("In use")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Update available/)).not.toBeInTheDocument();
+  });
+});
+
+describe("local delivery labels", () => {
+  const whisper: ModelInfo = {
+    ...v3,
+    name: "large-v3-turbo",
+    display_name: "Whisper Large v3 Turbo",
+    engine: "whisper",
+    runtime: null,
+    downloaded: true,
+    supported_languages: null,
+    size: 1_624_555_275,
+  };
+  const macParakeet: ModelInfo = {
+    ...v3,
+    runtime: "coreml",
+    downloaded: true,
+  };
+  const cohere: ModelInfo = {
+    ...v3,
+    name: "cohere-transcribe-2-nano-8bit",
+    display_name: "Cohere Transcribe 2 Nano",
+    runtime: "coreml",
+    downloaded: true,
+    supported_languages: Array.from({ length: 14 }, (_, i) => `l${i}`),
+    size: 887_095_296,
+  };
+
+  it("labels Whisper rows as live", () => {
+    list(whisper);
+    expect(screen.getByText("99 languages · 1.5 GB · Live")).toBeInTheDocument();
+  });
+
+  it("labels native macOS Parakeet rows as live", () => {
+    list(macParakeet);
+    expect(screen.getByText("25 languages · 904 MB · Live")).toBeInTheDocument();
+  });
+
+  it("labels local Cohere Transcribe rows as after you stop", () => {
+    list(cohere);
+    expect(screen.getByText("14 languages · 846 MB · After you stop")).toBeInTheDocument();
   });
 });

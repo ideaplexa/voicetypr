@@ -13,6 +13,7 @@ import { languageName, machineName } from "@/lib/engine-switch";
 import { cn } from "@/lib/utils";
 import { Download, Ellipsis, X } from "lucide-react";
 import type { ModelInfo } from "@/types";
+import { localDeliveryLabel } from "./localCapabilities";
 import type { LocalModelActions, ModelEntry } from "./types";
 
 /** ONNX sizes are decimal, as in the app's free-space message. */
@@ -92,9 +93,7 @@ export function LocalModelRow({
     !selected && dictationLanguage && supported?.length && !supported.includes(dictationLanguage);
   const facts = incompatible
     ? `Can't transcribe ${languageName(dictationLanguage)}`
-    : usable
-      ? `${localLanguageCoverage(name, model)} · ${size} · Runs on this ${machineName()}`
-      : `${localLanguageCoverage(name, model)} · ${size}`;
+    : `${localLanguageCoverage(name, model)} · ${size} · ${localDeliveryLabel(name, model)}`;
   const detail = detailPrefix ? `${detailPrefix} ${facts}` : facts;
 
   const radioText = selected

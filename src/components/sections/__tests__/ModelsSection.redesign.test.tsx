@@ -146,6 +146,7 @@ describe("Transcription page redesign", () => {
       if (command === "list_remote_servers" || command === "discover_remote_servers") return [];
       if (command === "get_active_remote_server") return null;
       if (command === "source_choice_required") return false;
+      if (command === "get_soniox_storage_counts") return { filesTotal: 0, transcriptionsTotal: 0 };
       return null;
     });
   });
@@ -197,6 +198,28 @@ describe("Transcription page redesign", () => {
       expect(within(group).queryByRole("combobox", { name: `${single} transcription model` })).not.toBeInTheDocument();
     }
     expect(screen.getByText(/Uses your own account\. Audio leaves this Mac\./)).toBeInTheDocument();
+  });
+
+  it("nests Soniox stored files inside the connected Soniox row", async () => {
+    const user = userEvent.setup();
+    renderModels({ currentModel: "soniox" });
+    await user.click(screen.getByRole("button", { name: "Cloud" }));
+    const group = screen.getByRole("radiogroup", { name: "Cloud providers" });
+    const sonioxRow = group.querySelector('[data-provider="soniox"]') as HTMLElement | null;
+    const deepgramRow = group.querySelector('[data-provider="deepgram"]') as HTMLElement | null;
+    expect(sonioxRow).not.toBeNull();
+    expect(deepgramRow).not.toBeNull();
+    const storage = await within(sonioxRow as HTMLElement).findByTestId("soniox-storage-footer");
+
+    expect(within(deepgramRow as HTMLElement).queryByTestId("soniox-storage-footer")).toBeNull();
+    expect(screen.getAllByTestId("soniox-storage-footer")).toHaveLength(1);
+    expect(storage).toHaveTextContent(
+      "Soniox automatically deletes async files and transcription records after 30 days.",
+    );
+    expect(
+      await within(storage).findByText(/Stored files: 0 · Stored transcriptions: 0/),
+    ).toBeInTheDocument();
+    expect(within(storage).getByRole("button", { name: "Clean up stored files" })).toBeInTheDocument();
   });
 
   it("groups local models into the router's pick, downloaded rows, and a collapsed catalog", async () => {

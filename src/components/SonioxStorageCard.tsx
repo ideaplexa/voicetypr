@@ -1,10 +1,8 @@
 import { Button } from "@/components/ui/button";
-import { SettingsCard } from "@/components/settings/settings-ui";
 import { Spinner } from "@/components/ui/spinner";
 import { getErrorMessage } from "@/utils/error";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { HardDrive } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -26,7 +24,7 @@ interface SonioxCleanupResult {
 /**
  * Soniox retains every dictation as a stored file + transcription record
  * against org caps (1,000 files / 2,000 transcriptions). Voicetypr deletes
- * each dictation's records automatically after transcription; this card
+ * each dictation's records automatically after transcription; this control
  * shows account usage and retries cleanup of records created this session.
  */
 export function SonioxStorageCard() {
@@ -96,40 +94,52 @@ export function SonioxStorageCard() {
     }
   };
 
-  return (
-    <SettingsCard
-      icon={HardDrive}
-      title="Soniox stored files"
-      action={
-        <Button
-          size="sm"
-          onClick={() => void handleCleanup()}
-          disabled={cleaning}
-          aria-label="Clean up stored files"
-        >
-          {cleaning ? (
-            <>
-              <Spinner className="size-4" />
-              {progress ? ` ${progress.deleted}/${progress.total}` : " Cleaning…"}
-            </>
-          ) : (
-            "Clean up stored files"
-          )}
-        </Button>
-      }
+  const action = (
+    <Button
+      size="sm"
+      onClick={() => void handleCleanup()}
+      disabled={cleaning}
+      aria-label="Clean up stored files"
     >
-      <p className="mt-2 text-xs text-muted-foreground">
-        Soniox caps stored files (1,000) and transcription records (2,000) per account. Cleanup
-        retries records created by this app session. Older records and records from other apps or
-        devices stay untouched; review those in the Soniox console.
-      </p>
-      <p className="mt-2 text-xs text-muted-foreground" data-testid="soniox-storage-counts">
-        {counts
-          ? `Stored files: ${counts.filesTotal} · Stored transcriptions: ${counts.transcriptionsTotal}`
-          : countError
-            ? `Could not read storage usage: ${countError}`
-            : "Reading storage usage…"}
-      </p>
-    </SettingsCard>
+      {cleaning ? (
+        <>
+          <Spinner className="size-4" />
+          {progress ? ` ${progress.deleted}/${progress.total}` : " Cleaning…"}
+        </>
+      ) : (
+        "Clean up stored files"
+      )}
+    </Button>
+  );
+  const explanation = (
+    <p className="text-xs leading-[normal] text-muted-foreground">
+      Voicetypr deletes each dictation after transcription; cleanup retries records created this
+      session. Soniox automatically deletes async files and transcription records after 30 days.
+    </p>
+  );
+  const usage = (
+    <p
+      className="text-xs leading-[normal] text-muted-foreground"
+      data-testid="soniox-storage-counts"
+    >
+      {counts
+        ? `Stored files: ${counts.filesTotal} · Stored transcriptions: ${counts.transcriptionsTotal}`
+        : countError
+          ? `Could not read storage usage: ${countError}`
+          : "Reading storage usage…"}
+    </p>
+  );
+
+  return (
+    <div className="border-t border-border px-4 py-3" data-testid="soniox-storage-footer">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p className="text-xs font-medium leading-[normal] text-foreground">Stored files</p>
+          {explanation}
+          {usage}
+        </div>
+        <div className="shrink-0">{action}</div>
+      </div>
+    </div>
   );
 }

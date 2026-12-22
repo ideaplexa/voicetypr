@@ -55,15 +55,17 @@ export function CloudProvidersPanel({
             openCloudModal={bindings.cloud.openCloudModal}
             onDisconnect={bindings.cloud.handleCloudDisconnect}
             onModelChange={bindings.cloud.handleCloudModelChange}
+            footer={
+              name === "soniox" && model.downloaded && !model.requires_setup ? (
+                <SonioxStorageCard />
+              ) : undefined
+            }
           />
         ))}
         {providers.length === 0 ? (
           <p className="px-4 py-3 text-sm text-muted-foreground">No cloud providers available.</p>
         ) : null}
       </RadioGroup>
-      {providers.some(([name, model]) => name === "soniox" && model.downloaded && !model.requires_setup) ? (
-        <SonioxStorageCard />
-      ) : null}
     </section>
   );
 }

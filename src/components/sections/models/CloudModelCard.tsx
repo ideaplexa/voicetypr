@@ -12,6 +12,7 @@ import { getCloudProviderByModel, resolveCloudModelLabel } from "@/lib/cloudProv
 import { getModelDisplayName } from "@/lib/model-display";
 import { cn } from "@/lib/utils";
 import { type ModelInfo, isCloudModel } from "@/types";
+import type { ReactNode } from "react";
 import { cloudCapabilityLabel } from "./cloudCapabilities";
 
 export interface CloudModelCardProps {
@@ -24,6 +25,7 @@ export interface CloudModelCardProps {
   openCloudModal: (providerId: string, mode: "connect" | "update") => void;
   onDisconnect: (modelName: string) => void;
   onModelChange: (providerId: string, modelId: string, requiresSetup: boolean) => void;
+  footer?: ReactNode;
 }
 
 /** One cloud provider row: brand, real model, honest live/file delivery, and its key controls. */
@@ -35,6 +37,7 @@ export function CloudModelCard({
   openCloudModal,
   onDisconnect,
   onModelChange,
+  footer,
 }: CloudModelCardProps) {
   if (!isCloudModel(model)) return null;
   const provider = getCloudProviderByModel(name) ?? getCloudProviderByModel(model.engine);
@@ -55,7 +58,7 @@ export function CloudModelCard({
   const hasChoices = availableModels.length > 1;
 
   return (
-    <div className={cn(selected && "bg-sage-bg")}>
+    <div data-provider={name} className={cn(selected && "bg-sage-bg")}>
       <div className="flex flex-wrap items-center gap-3 px-4 py-3">
         <ProviderBrandIcon providerId={name} size={7} className="shrink-0" />
         <div className="min-w-0 flex-1">
@@ -133,6 +136,7 @@ export function CloudModelCard({
           </Button>
         ) : null}
       </div>
+      {footer}
     </div>
   );
 }
