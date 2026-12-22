@@ -751,3 +751,18 @@ fn routing_function_words_skip_urls_paths_and_identifiers() {
     assert_eq!(score("please use do to i in prose", "pl"), 0);
     assert!(score("nie jest dla nas bardzo proste", "pl") >= 3);
 }
+
+#[test]
+fn mid_list_directions_and_paired_commas_are_never_dropped_as_hedges() {
+    for (said, written) in [
+        ("Go left, right, then straight.", "Go left, then straight."),
+        ("Go left, right.", "Go left."),
+        ("Is it left, right, or center?", "Is it left, or center?"),
+    ] {
+        assert_eq!(
+            super::check(said, written, Author::Hosted),
+            Err(OutputGuardReason::ChangedContent),
+            "{said}"
+        );
+    }
+}

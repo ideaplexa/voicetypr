@@ -994,13 +994,23 @@ fn droppable_spoken_hedge(words: &[String], index: usize, marks: &[Mark]) -> boo
     let mark_after = marks.get(index).copied().unwrap_or(Mark::None);
     let comma_before = mark_before == Mark::Comma;
     let comma_after = mark_after == Mark::Comma;
-    let separated_at_edge = (index == 0 && comma_after)
-        || (index + 1 == words.len() && comma_before)
-        || (comma_before && comma_after);
     let sentence_start = index == 0 || mark_before == Mark::End;
+    let sentence_end = index + 1 == words.len() || mark_after == Mark::End;
+    let separated_at_sentence_edge =
+        (sentence_start && comma_after) || (sentence_end && comma_before);
     let standalone_sentence = sentence_start && mark_after == Mark::End;
-    if matches!(word, "man" | "bro" | "right" | "whatever" | "though")
-        && (separated_at_edge || standalone_sentence)
+    let direction_or_contrast_before = index
+        .checked_sub(1)
+        .and_then(|before| words.get(before))
+        .is_some_and(|prev| matches!(prev.as_str(), "left" | "wrong" | "up" | "down"));
+    if matches!(word, "man" | "bro" | "whatever" | "though")
+        && (separated_at_sentence_edge || standalone_sentence)
+    {
+        return true;
+    }
+    if word == "right"
+        && !direction_or_contrast_before
+        && (separated_at_sentence_edge || standalone_sentence)
     {
         return true;
     }
