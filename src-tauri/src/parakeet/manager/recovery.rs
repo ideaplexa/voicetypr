@@ -235,7 +235,7 @@ fn verify_any_manifest(directory: &Path, definition: &ParakeetModelDefinition) -
 }
 
 fn verify_manifest(directory: &Path, pin: ParakeetModelPin) -> bool {
-    if cohere_unexpected_top_level_entry(directory, pin).is_some() {
+    if !matches!(cohere_unexpected_top_level_entry(directory, pin), Ok(None)) {
         return false;
     }
     pin.files
@@ -412,5 +412,31 @@ mod tests {
         assert!(!changed);
         assert!(rogue.join("model.mil").exists());
         assert!(backup.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_active_dir_fails_closed_and_preserves_valid_backup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_temp, root, active) = layout();
+        write_generation(&active, "current");
+        let parent = active.parent().expect("active parent");
+        let backup = parent.join("model.old-valid");
+        write_generation(&backup, "legacy");
+
+        // Execute-only directory: pinned files inside remain readable by name,
+        // while `read_dir` fails with EACCES. Recovery must fail closed and
+        // preserve the backup instead of treating enumeration failure as clean.
+        fs::set_permissions(&active, fs::Permissions::from_mode(0o111)).expect("chmod 0111");
+        let check_err = cohere_unexpected_top_level_entry(&active, definition().pin.unwrap());
+        let recovered = recover_cohere_transactions(&root, &active, &definition());
+        fs::set_permissions(&active, fs::Permissions::from_mode(0o755)).expect("restore 0755");
+
+        // Skip only if running as root where mode 0111 still allows read_dir.
+        if check_err.is_err() {
+            assert!(!recovered.expect("recovery"));
+            assert!(backup.exists());
+        }
     }
 }

@@ -149,8 +149,8 @@ pub(super) fn cohere_update_size(
 pub(crate) fn cohere_unexpected_top_level_entry(
     model_dir: &Path,
     pin: ParakeetModelPin,
-) -> Option<String> {
-    let entries = std::fs::read_dir(model_dir).ok()?;
+) -> std::io::Result<Option<String>> {
+    let entries = std::fs::read_dir(model_dir)?;
     let mut allowed = Vec::with_capacity(pin.files.len());
     for file in pin.files {
         if let Some(top_level) = file.filename.split('/').next() {
@@ -159,19 +159,20 @@ pub(crate) fn cohere_unexpected_top_level_entry(
             }
         }
     }
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || allowed.iter().any(|allowed| *allowed == name) {
             continue;
         }
-        return Some(name);
+        return Ok(Some(name));
     }
-    None
+    Ok(None)
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 fn pin_matches(model_dir: &Path, pin: ParakeetModelPin, hash_large_files: bool) -> bool {
-    if cohere_unexpected_top_level_entry(model_dir, pin).is_some() {
+    if !matches!(cohere_unexpected_top_level_entry(model_dir, pin), Ok(None)) {
         return false;
     }
     let shape_matches = pin
