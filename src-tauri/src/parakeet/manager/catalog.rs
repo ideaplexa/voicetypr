@@ -16,7 +16,7 @@ use crate::parakeet::sidecar::{
 };
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-use super::cache::{fluid_audio_model_dir, model_files_complete};
+use super::cache::{cohere_update_size, fluid_audio_model_dir, model_files_complete};
 use super::{ParakeetManager, ParakeetModelStatus, ParakeetStreamRequest};
 
 impl ParakeetManager {
@@ -90,7 +90,10 @@ impl ParakeetManager {
                         .map(|language| (*language).to_string())
                         .collect(),
                     runtime: "coreml".to_string(),
-                    update_size: None,
+                    update_size: dirs::home_dir().and_then(|home| {
+                        let directory = fluid_audio_model_dir(&home, definition);
+                        cohere_update_size(&directory, definition)
+                    }),
                 })
                 .collect()
         }
@@ -282,8 +285,13 @@ impl ParakeetManager {
                 eager_unload: Some(false),
             };
 
-            // Send to sidecar and let it handle the download
-            let estimated_size = definition.estimated_size;
+            // Send to sidecar and let it handle the download. Pinned Cohere
+            // generations know their exact byte total; catalog estimates cover
+            // the unpinned models.
+            let estimated_size = definition
+                .pin
+                .map(|pin| pin.files.iter().map(|file| file.size).sum())
+                .unwrap_or(definition.estimated_size);
             let mut last_downloaded = 0;
             match self
                 .send_command_with_progress_and_cancel(
@@ -307,7 +315,9 @@ impl ParakeetManager {
                         .as_ref()
                         .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
                     {
-                        let _ = self.delete_model(app, model_name).await;
+                        // A cancelled update must never remove the model that
+                        // was already working; the sidecar owns transactional
+                        // staging cleanup, and a completed swap is valid too.
                         return Err("Cancelled by user".to_string());
                     }
 

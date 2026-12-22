@@ -34,7 +34,10 @@ mod windows;
 pub(crate) use windows::WhisperBackend;
 
 #[cfg(all(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
-use cache::{fluid_audio_model_dir, model_files_complete};
+use cache::{
+    cohere_pin_install, cohere_update_size, fluid_audio_model_dir, model_files_complete,
+    CoherePinInstall,
+};
 #[cfg(test)]
 use transcription::{diarization_cancelled, diarize_in_turn};
 

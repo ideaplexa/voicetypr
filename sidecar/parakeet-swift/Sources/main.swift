@@ -367,49 +367,6 @@ enum PinnedModelFiles {
         "parakeet_vocab.json": "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735",
     ]
 
-    static let cohereNanoRevision = "e662d2c9cf781c4a6303f023d99999e8acfcbe87"
-    static let cohereNanoFull: [String: String] = [
-        "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad",
-        "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277",
-        "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": "2b0cea92a591f7870656c67c443da500fd7fcaae1cdb9988f09d077533e8cf45",
-        "cohere_decoder_cache_external_v3.mlmodelc/model.mil": "664cb97f69c9385d15f3fec2d14dea3fb67bd0d69fed42cbcc83d88182a34d4f",
-        "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f",
-        "cohere_encoder.mlmodelc/analytics/coremldata.bin": "e32f519b70a7df077ea097ed9d2016338eac53ab55adbb256b5dd23f585281ab",
-        "cohere_encoder.mlmodelc/coremldata.bin": "6df4f60d7c53b9ce5b29027eead37fb3408c873b2cfbb16deb66d6dfa1392953",
-        "cohere_encoder.mlmodelc/metadata.json": "059f305dfd76f1c9465e2d614dbe0b213d4c058d7e0a2da5afc855f359ef50b5",
-        "cohere_encoder.mlmodelc/model.mil": "ad387d47e170583b0210deceb87d271ba9dafb0f47b0878eb094205327950be4",
-        "cohere_encoder.mlmodelc/weights/weight.bin": "88d469357911f49f30aa93c8cb59515a050823a28b735433aaf465b432f7ce41",
-        "vocab.json": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
-    ]
-    static let cohereNano8bit: [String: String] = [
-        "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad",
-        "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277",
-        "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": "2b0cea92a591f7870656c67c443da500fd7fcaae1cdb9988f09d077533e8cf45",
-        "cohere_decoder_cache_external_v3.mlmodelc/model.mil": "664cb97f69c9385d15f3fec2d14dea3fb67bd0d69fed42cbcc83d88182a34d4f",
-        "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f",
-        "cohere_encoder.mlmodelc/analytics/coremldata.bin": "c150fc09c261bf8463ba41155267c03c19dbf2be7312077f32c618e26aee574d",
-        "cohere_encoder.mlmodelc/coremldata.bin": "576fc238202d7677759121887a2fc97c904a330cafc08d40dbf77b4d83608769",
-        "cohere_encoder.mlmodelc/metadata.json": "f8514a5765b65fcb6851df62365d1d93b1f2399b587834039532d6e4bf3ee5de",
-        "cohere_encoder.mlmodelc/model.mil": "2b6bcd7b39131ff3b87268781fdcaa14a8c13cef2fd6cb8b48500e23be20c5b8",
-        "cohere_encoder.mlmodelc/weights/weight.bin": "6c7432dab450c7ada136c3b7efaceaac68cbddfba32c0cf664b07e79c8229475",
-        "vocab.json": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
-    ]
-
-    static let cohere2Revision = "3f6bb6d6f043ce1b3f642a1e879f3aea01ece01c"
-    static let cohere2Full: [String: String] = [
-        "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": "ceee88110bdce7450ccb21e0f7286af986c5acb8f6e7721488776845c14e947f",
-        "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": "d9a0aa9779e24b34c2ea1b26b6dd64aad71794c0f5ae46ddc7e7f212e601555d",
-        "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": "b6129b912736a3bdfe623f6250a867bdf6f195b462bbcbdd73dcc5ca61738fc5",
-        "cohere_decoder_cache_external_v3.mlmodelc/model.mil": "55ba0e3730db1446d0fe64ec5bebc6e747acb13643ef199c10b97399cd9b588e",
-        "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": "d71006f19f7e9cd97f866df295583a691e7613a2de032f30d108628291e433b0",
-        "cohere_encoder.mlmodelc/analytics/coremldata.bin": "36d7fd4ffdf65c7ce919526544c90c3f3676b511b2bc64fd28105de67568f1d2",
-        "cohere_encoder.mlmodelc/coremldata.bin": "fa871747683994d31cb6458a4a0a3628a33cf24ce6d8dedc61475d2d63d2f1e3",
-        "cohere_encoder.mlmodelc/metadata.json": "f51096fb5eac61672ab66a69614ec5eef7f1b31ce706b42f40f61d44e1df08c9",
-        "cohere_encoder.mlmodelc/model.mil": "2d40435845772c5c5295200276528a98d0e86517376208648fd9e43792c91953",
-        "cohere_encoder.mlmodelc/weights/weight.bin": "60d281eac35b82692881902d0bdb6cb2eeadd0ccd9d56268f69a350f764fac25",
-        "vocab.json": "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076",
-    ]
-
     struct Pin {
         let repo: Repo
         let revision: String
@@ -443,15 +400,6 @@ enum PinnedModelFiles {
     static let ultraPin = Pin(
         repo: .parakeetUltra, revision: ultraRevision, files: ultra,
         folder: Repo.parakeetUltra.folderName, subdirectory: nil, looseFile: ModelNames.ASR.vocabularyFile)
-    static let cohereNano8bitPin = Pin(
-        repo: .cohereTranscribe2NanoCoreml, revision: cohereNanoRevision, files: cohereNano8bit,
-        folder: "cohere-transcribe-2.0-nano/q8", subdirectory: "q8", looseFile: nil)
-    static let cohereNanoFullPin = Pin(
-        repo: .cohereTranscribe2NanoCoreml, revision: cohereNanoRevision, files: cohereNanoFull,
-        folder: "cohere-transcribe-2.0-nano/f16", subdirectory: "f16", looseFile: nil)
-    static let cohere2FullPin = Pin(
-        repo: .cohereTranscribe2Coreml, revision: cohere2Revision, files: cohere2Full,
-        folder: "cohere-transcribe-2.0/f16", subdirectory: "f16", looseFile: nil)
 
     static func pin(for version: SupportedModelVersion) -> Pin? {
         switch version {
@@ -461,7 +409,8 @@ enum PinnedModelFiles {
     }
 
     static func pinRevisions() {
-        for pin in [ultraPin, cohereNano8bitPin, cohereNanoFullPin, cohere2FullPin] {
+        ModelRegistry.revisionOverrides[ultraPin.repo.remotePath] = ultraPin.revision
+        for pin in [CohereModelPins.nanoQ8, CohereModelPins.nanoF16, CohereModelPins.fullF16] {
             ModelRegistry.revisionOverrides[pin.repo.remotePath] = pin.revision
         }
     }
@@ -594,13 +543,19 @@ enum CohereLocalModel: String, CaseIterable {
         }
     }
 
-    var pin: PinnedModelFiles.Pin {
+    var pin: CohereModelPin {
         switch self {
-        case .nano8bit: return PinnedModelFiles.cohereNano8bitPin
-        case .nanoFull: return PinnedModelFiles.cohereNanoFullPin
-        case .full: return PinnedModelFiles.cohere2FullPin
+        case .nano8bit: return CohereModelPins.nanoQ8
+        case .nanoFull: return CohereModelPins.nanoF16
+        case .full: return CohereModelPins.fullF16
         }
     }
+
+    /// The previous generation accepted as a complete offline install. This
+    /// slice keeps the active pins unchanged, so no legacy generation exists
+    /// yet; the dual-manifest path is exercised by the store harness and is
+    /// ready for the next pin flip.
+    var legacyPin: CohereModelPin? { nil }
 }
 
 enum SupportedModel: Hashable {
@@ -1962,20 +1917,35 @@ struct ParakeetSidecar {
         PinnedModelFiles.pinRevisions()
 
         if let index = CommandLine.arguments.firstIndex(of: "--verify-pinned-harness"),
-            CommandLine.arguments.count > index + 2,
-            let pin = SupportedModelVersion(rawValue: CommandLine.arguments[index + 1])
-                .flatMap(PinnedModelFiles.pin(for:))
-                ?? CohereLocalModel(rawValue: CommandLine.arguments[index + 1])?.pin
+            CommandLine.arguments.count > index + 2
         {
+            let modelArgument = CommandLine.arguments[index + 1]
             let directory = URL(fileURLWithPath: CommandLine.arguments[index + 2], isDirectory: true)
-            let mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files)
+            let mismatch: String?
+            if let pin = SupportedModelVersion(rawValue: modelArgument).flatMap(PinnedModelFiles.pin(for:)) {
+                mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files)
+            } else if let cohere = CohereLocalModel(rawValue: modelArgument) {
+                mismatch = CohereModelStore.firstMismatch(in: directory, pin: cohere.pin)
+            } else {
+                mismatch = "unknown model"
+            }
             log(mismatch.map { "pinned files: mismatch at \($0)" } ?? "pinned files: match")
             exit(mismatch == nil ? 0 : 1)
+        }
+        if CommandLine.arguments.contains("--cohere-store-harness") {
+            await CohereStoreHarness.run()
+            return
         }
         if let index = CommandLine.arguments.firstIndex(of: "--light-cache-harness"),
             CommandLine.arguments.count > index + 1
         {
             LightTagger.runCacheHarness(weights: CommandLine.arguments[index + 1])
+        }
+        for model in CohereLocalModel.allCases {
+            CohereModelStore.recoverTransactions(for: model.pin)
+            if let legacyPin = model.legacyPin {
+                CohereModelStore.recoverTransactions(for: legacyPin)
+            }
         }
         LightTagger.sweepCompiledCopies(in: LightTagger.compiledCacheRoots(), current: nil)
         if CommandLine.arguments.contains("--decode-ahead-token-harness") {
@@ -2275,61 +2245,6 @@ struct ParakeetSidecar {
         return true
     }
 
-    /// Downloads (when asked) and loads a Cohere model. Files are checked
-    /// against their pinned digests before Core ML opens them; after a
-    /// download the first load compiles for this Mac, reported as "preparing".
-    static func loadCohere(_ model: CohereLocalModel, forceDownload: Bool, encoder: JSONEncoder) async -> Bool {
-        let pin = model.pin
-        do {
-            if forceDownload {
-                PinnedModelFiles.delete(pin)
-                try await withLibraryStdoutRedirected {
-                    try await PinnedModelFiles.download(pin) { progress in
-                        sendDownloadOnlyProgress(progress, share: pin.downloadShare, encoder: encoder)
-                    }
-                }
-            }
-            if PinnedModelFiles.verify(pin.directory, manifest: pin.files) != nil {
-                PinnedModelFiles.delete(pin)
-                log("❌ \(model.displayName) files are missing or do not match their pinned checksums")
-                if forceDownload {
-                    sendError(
-                        "model_checksum_mismatch",
-                        message: "The downloaded model files did not match their expected checksums, so they were removed. Try the download again.",
-                        encoder: encoder)
-                } else {
-                    sendError(
-                        "model_not_downloaded",
-                        message: "\(model.displayName) is not fully downloaded. Please download it again.",
-                        encoder: encoder)
-                }
-                return false
-            }
-            if forceDownload {
-                sendResponse(ProgressResponse(progress: 0.9, phase: "preparing"), encoder: encoder)
-            }
-            let loaded = try await withLibraryStdoutRedirected {
-                try await CoherePipeline.loadModels(
-                    encoderDir: pin.directory,
-                    decoderDir: pin.directory,
-                    vocabDir: pin.directory,
-                    model: model.fluidModel
-                )
-            }
-            coherePipeline = CoherePipeline()
-            cohereModels = loaded
-            isModelLoaded = true
-            return true
-        } catch {
-            sendError(
-                "model_load_error",
-                message: "Failed to load \(model.displayName): \(error.localizedDescription)",
-                encoder: encoder
-            )
-            return false
-        }
-    }
-
     /// Progress of a download that does not load, scaled to most of the bar
     /// so the rest is left for preparing. `share` is the part of FluidAudio's
     /// fraction that covers downloading.
@@ -2349,7 +2264,7 @@ struct ParakeetSidecar {
         case .unified640, .nemotronMultilingual1120:
             deleteNativeModelFiles(for: model)
         case .cohere(let cohere):
-            PinnedModelFiles.delete(cohere.pin)
+            CohereModelStore.delete(current: cohere.pin, legacy: cohere.legacyPin)
         }
         sendResponse(
             StatusResponse(
@@ -2446,7 +2361,7 @@ struct ParakeetSidecar {
         case .nemotronMultilingual1120:
             try? FileManager.default.removeItem(at: nativeModelDirectory(for: model))
         case .cohere(let cohere):
-            PinnedModelFiles.delete(cohere.pin)
+            CohereModelStore.delete(current: cohere.pin, legacy: cohere.legacyPin)
         case .tdt:
             return
         }

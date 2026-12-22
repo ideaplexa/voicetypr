@@ -9,7 +9,7 @@ let package = Package(
         .macOS(.v14)  // FluidAudio 0.14+ diarization/offline APIs require macOS 14+
     ],
     dependencies: [
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.6")
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.8")
     ],
     targets: [
         .executableTarget(
