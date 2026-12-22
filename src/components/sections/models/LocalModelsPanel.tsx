@@ -72,7 +72,7 @@ export function LocalModelsPanel({
   ...rowActions
 }: LocalModelsPanelProps) {
   const [query, setQuery] = useState("");
-  const nothingDownloaded = !models.some(([, model]) => model.downloaded);
+  const nothingDownloaded = !models.some(([, model]) => model.downloaded && !model.requires_setup);
   // Collapsed by default once anything is downloaded; the user's choice wins.
   const [toggled, setToggled] = useState<boolean | null>(null);
   const open = toggled ?? nothingDownloaded;
@@ -141,7 +141,10 @@ export function LocalModelsPanel({
           <div className="flex items-center gap-2 px-4 py-2.5">
             <button
               type="button"
-              onClick={() => setToggled(!panelOpen)}
+              onClick={() => {
+                if (panelOpen && searching) setQuery("");
+                setToggled(!panelOpen);
+              }}
               aria-expanded={panelOpen}
               className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
             >
