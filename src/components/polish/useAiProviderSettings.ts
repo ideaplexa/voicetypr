@@ -413,11 +413,8 @@ export function useAiProviderSettings({
 
     setAISettings((prev) => {
       const nextModelsByProvider = { ...prev.modelsByProvider, ...modelsByProvider };
-      if (modelId) {
-        nextModelsByProvider[providerId] = modelId;
-      } else {
-        delete nextModelsByProvider[providerId];
-      }
+      if (modelId || isAgentCliProvider(providerId)) nextModelsByProvider[providerId] = modelId;
+      else delete nextModelsByProvider[providerId];
       return {
         ...prev,
         enabled: true,
@@ -581,10 +578,17 @@ export function useAiProviderSettings({
     }
   };
 
-  const handleSelectModel = async (providerId: string, modelId: string) => {
+  const handleSelectModel = async (
+    providerId: string, modelId: string,
+    options?: { autoDefault?: boolean },
+  ) => {
     try {
       const hasKey = providerApiKeys[providerId];
       const shouldEnable = hasKey ? aiSettings.enabled : false;
+      if (options?.autoDefault && !modelId && isAgentCliProvider(providerId)) {
+        const recommended = await resolveFastRecommendedModel(providerId, getDisplayModels, fetchModels);
+        modelId = recommended?.id ?? "";
+      }
 
       await invoke("update_ai_settings", {
         enabled: shouldEnable,
@@ -595,11 +599,8 @@ export function useAiProviderSettings({
 
       setAISettings((prev) => {
         const nextModelsByProvider = { ...prev.modelsByProvider };
-        if (modelId) {
-          nextModelsByProvider[providerId] = modelId;
-        } else {
-          delete nextModelsByProvider[providerId];
-        }
+        if (modelId || isAgentCliProvider(providerId)) nextModelsByProvider[providerId] = modelId;
+        else delete nextModelsByProvider[providerId];
 
         return {
           ...prev,

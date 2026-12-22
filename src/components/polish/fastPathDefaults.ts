@@ -12,8 +12,9 @@ import { isNativeProvider } from "./nativeProvider";
 
 /**
  * Pick the default model when enabling a provider without an explicit pinned model.
- * Agent CLIs keep their CLI default; cloud providers prefer recommended && smallFast →
- * smallFast → recommended → first model.
+ * Agent CLIs prefer a concrete discovered model so first selection is runnable;
+ * their blank CLI-default entry remains the fallback when discovery has none.
+ * Cloud providers prefer recommended && smallFast → smallFast → recommended → first model.
  */
 export async function resolveFastRecommendedModel(
   providerId: string,
@@ -23,12 +24,25 @@ export async function resolveFastRecommendedModel(
   const cachedModels = getDisplayModels(providerId);
   let models = cachedModels;
 
-  if (!cachedModels.some((model) => model.recommended || model.smallFast)) {
+  const agentCli = isAgentCliProvider(providerId);
+  const hasUsableCachedModel = agentCli
+    ? cachedModels.some((model) => model.id !== "")
+    : cachedModels.some((model) => model.recommended || model.smallFast);
+  if (!hasUsableCachedModel) {
     const fetchedModels = await fetchModels(providerId);
     models = fetchedModels?.length > 0 ? fetchedModels : getDisplayModels(providerId);
   }
-  if (isAgentCliProvider(providerId)) {
-    return models.find((model) => model.cliDefault) ?? fallbackAgentCliDefault(providerId);
+  if (agentCli) {
+    const concrete = models.filter((model) => model.id !== "");
+    return (
+      // Polish asks agy for low effort by default; a low-suffixed row is the
+      // directly runnable form of that default and avoids tier guessing.
+      (providerId === "agy" ? concrete.find((model) => model.id.endsWith("-low")) : undefined) ??
+      concrete.find((model) => model.cliDefault) ??
+      selectFastDefaultModel(concrete) ??
+      models.find((model) => model.cliDefault) ??
+      fallbackAgentCliDefault(providerId)
+    );
   }
 
   return selectFastDefaultModel(models);

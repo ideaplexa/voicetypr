@@ -30,7 +30,7 @@ pub const PARAGRAPH_MIN_WORDS_BETWEEN_BREAKS: usize = 40;
 /// A break is skipped when fewer words than this would follow it.
 pub const PARAGRAPH_MIN_TAIL_WORDS: usize = 6;
 
-const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er", "hmm", "mm"];
+const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er"];
 // A word said twice in a row is collapsed only when it is on this closed list:
 // function words whose double carries nothing in English, so one copy says it
 // all. Articles ("the the", "an an"), the pronoun "I" and subject pronouns
@@ -244,6 +244,27 @@ pub(crate) fn protected_terms(
     super::vocabulary::case_protected_vocabulary_terms(settings, transcript_language)
 }
 
+/// Auto-detecting engines can leave the language unknown. Only then, use
+/// distinct English function words as a conservative routing signal: English
+/// must lead alone with at least two hits, so German or Dutch prose sharing a
+/// few short words is never formatted as English.
+fn inferred_english_language<'a>(text: &str, language: Option<&'a str>) -> Option<&'a str> {
+    if language.is_some_and(|language| !language.trim().is_empty()) {
+        return language;
+    }
+    let scores = transcript_text::guard::distinct_function_word_scores_for_routing(text);
+    let english = scores
+        .iter()
+        .find(|(code, _)| *code == "en")
+        .map(|(_, score)| *score)
+        .unwrap_or_default();
+    let uniquely_leading = english >= 2
+        && scores
+            .iter()
+            .all(|(code, score)| *code == "en" || *score < english);
+    uniquely_leading.then_some("en")
+}
+
 /// Runs the stage for one transcription. Returns the formatted text only when it
 /// differs from `text`; `None` means "keep the unformatted text", which is also
 /// the answer if anything inside the stage goes wrong.
@@ -261,7 +282,7 @@ pub(crate) fn format_for_transcription(
             Vec::new()
         };
         let opts = FormatOptions {
-            language: language.unwrap_or(""),
+            language: inferred_english_language(text, language).unwrap_or(""),
             paragraphs: stage.paragraphs,
             remove_fillers: stage.remove_fillers,
             editing_commands: stage.editing_commands,

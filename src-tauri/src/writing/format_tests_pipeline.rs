@@ -57,6 +57,41 @@ fn glue_formats_with_engine_casing_and_language() {
 }
 
 #[test]
+fn unknown_language_infers_english_only_when_function_words_lead_uniquely() {
+    let stage = FormatStageSettings {
+        paragraphs: false,
+        remove_fillers: true,
+        ..FormatStageSettings::default()
+    };
+    let english = transcription("Um, I'm not sure, but let's see.");
+    assert_eq!(
+        format_for_transcription(
+            "Um, I'm not sure, but let's see.",
+            &english,
+            None,
+            stage,
+            &[]
+        ),
+        Some("I'm not sure, but let's see.".to_string())
+    );
+    assert_eq!(
+        format_for_transcription(
+            "Um, I'm not sure, but let's see.",
+            &english,
+            Some(""),
+            stage,
+            &[]
+        ),
+        Some("I'm not sure, but let's see.".to_string())
+    );
+    let german = transcription("Das ist um 5 Uhr");
+    assert_eq!(
+        format_for_transcription("Das ist um 5 Uhr", &german, None, stage, &[]),
+        None
+    );
+}
+
+#[test]
 fn glue_inserts_paragraphs_from_segment_gaps() {
     let first = words(45, ".");
     let second = words(20, ".");

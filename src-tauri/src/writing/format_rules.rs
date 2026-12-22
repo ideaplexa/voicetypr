@@ -278,7 +278,7 @@ fn is_filler(core: &str, trail: &str, sentence_start: bool, word_follows: bool) 
     // "Um so"). Never fold all caps (ER/UM), and keep even "Er" because it may be a name.
     sentence_start
         && (trail.starts_with([',', '.', '!', '?']) || (trail.is_empty() && word_follows))
-        && matches!(core, "Um" | "Umm" | "Uh" | "Uhh" | "Erm" | "Hmm" | "Mm")
+        && matches!(core, "Um" | "Umm" | "Uh" | "Uhh" | "Erm")
 }
 
 fn contains_quantity(text: &str) -> bool {

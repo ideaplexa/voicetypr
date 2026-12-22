@@ -282,13 +282,16 @@ pub(super) fn cold_argv_for_model_with_options(
             argv.extend(["--effort".to_string(), level.to_string()]);
         }
         ReasoningPolicy::AgyEffort { default } => {
-            let fixed_tier_model = !model.is_empty()
-                && model.rsplit('-').next().is_some_and(|suffix| {
-                    !matches!(suffix, "none" | "low" | "medium" | "high" | "xhigh" | "max")
-                });
-            if !fixed_tier_model {
-                let level = valid_level.unwrap_or(default);
-                let level = if level == "off" { "none" } else { level };
+            let level = valid_level.unwrap_or(default);
+            let level = if level == "off" { "none" } else { level };
+            // An exact effort suffix already selects that tier; repeating the
+            // flag is redundant. A mismatched suffix was stripped above so the
+            // requested tier can be passed without contradiction. agy's
+            // orchestrator models reject `--effort` outright.
+            let encoded_tier = model.rsplit('-').next().is_some_and(|suffix| {
+                matches!(suffix, "none" | "low" | "medium" | "high" | "xhigh" | "max")
+            });
+            if agy_model_supports_effort(model) && !(encoded_tier && suffix_matches(model, level)) {
                 argv.extend(["--effort".to_string(), level.to_string()]);
             }
         }
@@ -317,6 +320,15 @@ pub(super) fn cold_argv_for_model_with_options(
     }
     argv.extend(spec.cold_argv_suffix.iter().map(|s| (*s).to_string()));
     argv
+}
+
+fn suffix_matches(model: &str, effort: &str) -> bool {
+    model.rsplit('-').next() == Some(effort)
+}
+
+fn agy_model_supports_effort(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model != "gemini-pro-orchestrator" && !model.starts_with("gemini-pro-orchestrator-")
 }
 
 /// agy model-list ids often carry their effort as a final suffix. Passing

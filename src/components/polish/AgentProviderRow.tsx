@@ -117,7 +117,7 @@ export function AgentProviderRow({
         ) {
           return;
         }
-        void onSelectModel(provider.id, selectedModel);
+        void onSelectModel(provider.id, selectedModel, { autoDefault: !isSelected });
       }}
       onKeyDown={(event) => {
         if (!hasKey || needsLatestModel) return;
@@ -126,7 +126,7 @@ export function AgentProviderRow({
           return;
         }
         event.preventDefault();
-        void onSelectModel(provider.id, selectedModel);
+        void onSelectModel(provider.id, selectedModel, { autoDefault: !isSelected });
       }}
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">

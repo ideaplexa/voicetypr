@@ -12,6 +12,7 @@ import type { TranscriptionHistory } from "@/types";
 import { migratePreset, presetDisplayLabel, presetRequiresAiFormatting } from "@/types/ai";
 import { formatDurationMs, sourceLabel } from "./recentRecordingsHelpers";
 import { parseHistoryDate } from "@/lib/history-date";
+import { polishFallbackNotice } from "@/lib/polishFallback";
 
 interface Props {
   item: TranscriptionHistory;
@@ -92,6 +93,10 @@ export function RecentRecordingDetail({
   const original =
     item.writing?.original_text && item.writing.original_text !== text
       ? item.writing.original_text
+      : null;
+  const polishFallback =
+    !item.writing?.ai_applied && item.writing?.polish_fallback_reason
+      ? polishFallbackNotice(item.writing.polish_fallback_reason, item.writing.ai_provider)
       : null;
   const dateTime = formatHistoryDateTime(item.timestamp);
   const duration = item.writing?.audio_duration_ms;
@@ -207,6 +212,9 @@ export function RecentRecordingDetail({
             ? `Translation to ${item.writing.target_language} failed - saved untranslated`
             : "Translation failed - saved untranslated"}
         </p>
+      )}
+      {polishFallback && !failed && !inProgress && (
+        <p className="mt-3 text-sm text-muted-foreground">{polishFallback}</p>
       )}
       {draft === null ? (
         <p className="mt-[14px] whitespace-pre-wrap break-words text-[17px] font-medium leading-[26px] text-foreground">

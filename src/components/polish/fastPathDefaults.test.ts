@@ -60,14 +60,36 @@ describe("fastPathDefaults", () => {
     expect(picked?.id).toBe("claude-haiku-5-5");
   });
 
-  it("keeps CLI default for agent CLI providers", async () => {
+  it("auto-selects a concrete agent CLI model before falling back to the CLI default", async () => {
     const picked = await resolveFastRecommendedModel(
       "pi",
       () => [model("", { cliDefault: true, recommended: true }), model("openai/gpt-6-luna")],
       vi.fn(async () => []),
     );
-    expect(picked?.id).toBe("");
-    expect(picked?.cliDefault).toBe(true);
+    expect(picked?.id).toBe("openai/gpt-6-luna");
+
+    const defaultOnly = await resolveFastRecommendedModel(
+      "agy",
+      () => [model("", { cliDefault: true, recommended: true })],
+      vi.fn(async () => []),
+    );
+    expect(defaultOnly?.id).toBe("");
+    expect(defaultOnly?.cliDefault).toBe(true);
+  });
+
+  it("fetches agent CLI models when the cache has only the blank default row", async () => {
+    const fetchModels = vi.fn(async () => [
+      model("", { cliDefault: true, recommended: true }),
+      model("gemini-helium-high"),
+      model("gemini-helium-low"),
+    ]);
+    const picked = await resolveFastRecommendedModel(
+      "agy",
+      () => [model("", { cliDefault: true, recommended: true })],
+      fetchModels,
+    );
+    expect(fetchModels).toHaveBeenCalledWith("agy");
+    expect(picked?.id).toBe("gemini-helium-low");
   });
 
   it("reads persisted native reasoning fail-softly and skips non-native providers", async () => {

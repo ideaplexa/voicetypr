@@ -24,7 +24,10 @@ Fix it in this order:
    - If names, places, dates, or numbers conflict, keep the last one said.
    - Drop "or"/"maybe" options stated before a final pick.
    - Not sure? Keep the shortest safe version. Never add new facts.
-2. Remove filler, false starts, stutters and accidental word repeats ("I I" → "I").
+2. Remove involuntary hesitations, false starts, stutters and accidental word
+   repeats ("um", "uh", "erm", aborted clauses, "I I" → "I"). Keep intentional
+   reactions, expressions and tone: "haha", "lol", "ugh", "oh", a deliberate
+   "hmm", and markers like "(laughing)" or "[laughter]" stay.
    Fix grammar, punctuation, capitals, spacing.
    Keep the meaning and tone.
 3. Spell names and terms right only if you are sure. If not, leave them as said.

@@ -315,6 +315,28 @@ fn is_question(text: &str) -> bool {
         .any(|w| lower == *w || lower.starts_with(&format!("{w} ")))
 }
 
+/// Dictation often quotes or asks something and then keeps talking. Only a
+/// standalone question can be "answered" by Polish; in a multi-sentence take
+/// the question is part of the speaker's text, not a prompt to the model.
+fn multi_sentence_dictation(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut sentence_end = false;
+    for (index, ch) in chars.iter().copied().enumerate() {
+        let decimal_point = ch == '.'
+            && index > 0
+            && chars[index - 1].is_ascii_digit()
+            && chars.get(index + 1).is_some_and(char::is_ascii_digit);
+        if matches!(ch, '.' | '!' | '?' | '…') && !decimal_point {
+            sentence_end = true;
+        } else if sentence_end && ch.is_alphanumeric() {
+            return true;
+        } else if !(ch.is_whitespace() || matches!(ch, '\'' | '"' | '”' | '’' | ')' | ']')) {
+            sentence_end = false;
+        }
+    }
+    false
+}
+
 /// Only remove a leading wrapper introduced by the model. The executor validates
 /// the remaining payload normally, including answer and expansion checks.
 pub fn strip_inline_wrapper<'a>(output: &'a str, input: &str) -> &'a str {
@@ -395,7 +417,8 @@ pub fn check_with_terms(
         cap
     };
     let expanded = output.chars().count() > cap;
-    let low_overlap = if !translation && question_or_imperative(input) {
+    let multi_sentence = multi_sentence_dictation(input);
+    let low_overlap = if !translation && !multi_sentence && question_or_imperative(input) {
         let source = content_words(input);
         let target = content_words(output);
         !source.is_empty()
@@ -405,6 +428,7 @@ pub fn check_with_terms(
         false
     };
     let answered_question = !translation
+        && !multi_sentence
         && is_question(input)
         && !is_question(output)
         && !content_words(output).is_subset(&content_words(input));
@@ -828,6 +852,42 @@ const NOT_CONTENT: &str = "you your yours we our us they them its me myself mine
 /// to Mary" drops "John" five words before the cue.
 const TAKEN_BACK_WINDOW: usize = 8;
 
+/// Spoken hedges and address terms Clean mode may trim, without making the
+/// same letters meaningless everywhere. Boundary words ("man", "right") are
+/// only droppable at the edge of a take, where they are discourse markers;
+/// medial uses such as "the right man" stay content. This exception applies
+/// only to words omitted from the input: newly invented words are never
+/// excused by it.
+fn droppable_spoken_hedge(words: &[String], index: usize) -> bool {
+    let word = words[index].as_str();
+    if matches!(
+        word,
+        "actually" | "honestly" | "literally" | "anyway" | "anyways" | "kinda" | "sorta"
+    ) {
+        return true;
+    }
+    let at_edge = index == 0 || index + 1 == words.len();
+    if matches!(word, "man" | "bro" | "right" | "whatever" | "though") && at_edge {
+        return true;
+    }
+    let near_previous = |offset: usize, needle: &str| {
+        index
+            .checked_sub(offset)
+            .is_some_and(|at| words.get(at).is_some_and(|word| word == needle))
+    };
+    let near_next =
+        |offset: usize, needle: &str| words.get(index + offset).is_some_and(|word| word == needle);
+    match word {
+        "something" | "stuff" | "thing" | "things" => {
+            near_previous(1, "or")
+                || near_previous(2, "or")
+                || near_next(1, "like")
+                || near_next(2, "like")
+        }
+        _ => false,
+    }
+}
+
 /// Lowercase words without accents, split at apostrophes ("l'hôpital" is
 /// "l" and "hopital"), with "No." before a number read as "number" and
 /// English contractions read out ("can't" is "can not", "won't" is "will
@@ -1128,7 +1188,7 @@ fn content_changed(
     let spelled_out = digits(&before) > digits(&after);
     let lost: Vec<usize> = (0..before.len())
         .filter(|&i| {
-            (is_content(&before[i])
+            ((is_content(&before[i]) && !droppable_spoken_hedge(&before, i))
                 || (i > 0 && SYMBOLS.contains(&before[i - 1]))
                 || compound.contains(&before[i]))
                 && !taken_back[i]

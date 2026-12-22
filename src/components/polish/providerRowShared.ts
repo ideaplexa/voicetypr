@@ -65,7 +65,11 @@ export interface ProviderRowProps {
   providerQuery: string;
   showGuidedSetup: boolean;
   polishStatsMap?: ReadonlyMap<string, AiPolishModelStats>;
-  onSelectModel: (providerId: string, modelId: string) => Promise<void>;
+  onSelectModel: (
+    providerId: string,
+    modelId: string,
+    options?: { autoDefault?: boolean },
+  ) => Promise<void>;
   onSelectReasoning: (providerId: string, reasoning: string) => Promise<void>;
   onToggleFastMode: (providerId: string, enabled: boolean) => Promise<void>;
   onRefreshAgentCli: (provider: AIProviderConfig) => Promise<void>;

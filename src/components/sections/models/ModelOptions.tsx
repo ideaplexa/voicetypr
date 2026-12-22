@@ -123,7 +123,7 @@ export function ModelOptions({
       {showFillers || (polishOn && (engine === "parakeet" || engine === "whisper")) ? (
         <OptionRow
           title="Remove filler words"
-          description="um, uh, and repeated words"
+          description="Hesitations like um, uh, and accidental repeats — keeps reactions"
           control={
             <Switch
               id={`${baseId}-fillers`}

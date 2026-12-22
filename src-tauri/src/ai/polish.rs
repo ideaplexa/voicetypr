@@ -268,6 +268,16 @@ pub(crate) async fn measure(
     }
 }
 
+/// Content-free reason persisted in History when Polish falls back. Unlike
+/// measurement telemetry, CLI-owned failures collapse to the user-facing
+/// `cli_error` class rather than exposing provider-specific internals.
+pub(crate) fn fallback_reason_code(error: &AiProviderError) -> &'static str {
+    match error {
+        AiProviderError::AgentCli(_) => "cli_error",
+        _ => error_category(error),
+    }
+}
+
 // Agent errors may contain arbitrary subprocess text. Never serialize that text.
 pub(crate) fn error_category(error: &AiProviderError) -> &'static str {
     match error {

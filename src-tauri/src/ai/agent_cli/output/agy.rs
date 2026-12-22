@@ -20,6 +20,42 @@ pub(in crate::ai::agent_cli) fn agy_output_has_auth_required(text: &str) -> bool
     .any(|needle| text.contains(needle))
 }
 
+struct AgyMachineError {
+    status: String,
+    code: i64,
+    short: String,
+}
+
+fn agy_machine_error(message: &str) -> Option<AgyMachineError> {
+    let payload = extract_json_payload(message).unwrap_or(message.trim());
+    let value = serde_json::from_str::<Value>(payload).ok()?;
+    let machine = if value.get("short_error").is_some() || value.get("error_code").is_some() {
+        &value
+    } else {
+        value.get("error")?
+    };
+    if !machine.is_object() {
+        return None;
+    }
+    Some(AgyMachineError {
+        status: machine
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_uppercase(),
+        code: machine
+            .get("error_code")
+            .and_then(Value::as_i64)
+            .unwrap_or_default(),
+        short: machine
+            .get("short_error")
+            .and_then(Value::as_str)
+            .or_else(|| machine.get("message").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+    })
+}
+
 /// Classify agy's machine-envelope error text without echoing it. Error text
 /// can quote prompt content, account data or paths, so unknown failures stay a
 /// clean bad response.
@@ -28,6 +64,38 @@ pub(in crate::ai::agent_cli) fn map_agy_error_message(message: &str) -> MappedAi
         return MappedAiProviderError::new(AiProviderError::CliAuthRequired(
             AGY_SPEC.login_command,
         ));
+    }
+    if let Some(machine) = agy_machine_error(message) {
+        let status = machine.status.as_str();
+        let code = machine.code;
+        let short = machine.short.as_str();
+        if status == "UNAUTHENTICATED" || code == 401 {
+            return MappedAiProviderError::new(AiProviderError::CliAuthRequired(
+                AGY_SPEC.login_command,
+            ));
+        }
+        if status == "RESOURCE_EXHAUSTED"
+            || code == 429
+            || short.contains("rate limit")
+            || short.contains("quota")
+            || short.contains("out of ai credits")
+        {
+            return MappedAiProviderError::new(AiProviderError::RateLimited);
+        }
+        if status == "DEADLINE_EXCEEDED" || code == 408 {
+            return MappedAiProviderError::new(AiProviderError::Timeout);
+        }
+        if status == "INVALID_ARGUMENT" && short.contains("model") {
+            return MappedAiProviderError::new(AiProviderError::InvalidModel);
+        }
+        if status == "PERMISSION_DENIED" || code == 403 {
+            return MappedAiProviderError::new(AiProviderError::AgentCli(
+                "Antigravity Polish is unavailable for this account.".to_string(),
+            ));
+        }
+        if status == "UNAVAILABLE" || code >= 500 {
+            return MappedAiProviderError::new(AiProviderError::ServiceUnavailable);
+        }
     }
     let normalized = message.to_ascii_lowercase();
     if normalized.contains("rate limit")
@@ -59,8 +127,7 @@ pub(in crate::ai::agent_cli) fn map_agy_error_message(message: &str) -> MappedAi
 
 pub(super) fn extract_process_error_mapped(stdout: &[u8], stderr: &[u8]) -> MappedAiProviderError {
     let stderr_text = String::from_utf8_lossy(stderr);
-    let stdout_text = String::from_utf8_lossy(stdout);
-    if agy_output_has_auth_required(&stderr_text) || agy_output_has_auth_required(&stdout_text) {
+    if agy_stderr_requests_auth(stderr) || agy_stdout_requests_auth(stdout) {
         return MappedAiProviderError::new(AiProviderError::CliAuthRequired(
             AGY_SPEC.login_command,
         ));
@@ -94,6 +161,37 @@ pub(super) fn extract_process_error(stdout: &[u8], stderr: &[u8]) -> String {
         }
         _ => "Antigravity could not complete Polish.".to_string(),
     }
+}
+
+/// Progressive stdout classifier used to stop an OAuth print-mode hang as
+/// soon as agy asks for interactive sign-in. Successful model JSON is never
+/// classified from response text: only plain non-JSON lines or explicit error
+/// fields count, so dictated text containing these words cannot be mistaken
+/// for the provider's own sign-in prompt.
+pub(in crate::ai::agent_cli) fn agy_stdout_requests_auth(stdout: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stdout);
+    text.lines().any(|line| {
+        let line = line.trim();
+        if line.is_empty() {
+            return false;
+        }
+        if !line.starts_with('{') {
+            return agy_output_has_auth_required(line);
+        }
+        serde_json::from_str::<Value>(line)
+            .ok()
+            .is_some_and(|value| {
+                value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.pointer("/result/error").and_then(Value::as_str))
+                    .is_some_and(agy_output_has_auth_required)
+            })
+    })
+}
+
+pub(in crate::ai::agent_cli) fn agy_stderr_requests_auth(stderr: &[u8]) -> bool {
+    agy_output_has_auth_required(&String::from_utf8_lossy(stderr))
 }
 
 fn agy_result_failure(value: &Value) -> Option<MappedAiProviderError> {
@@ -278,5 +376,72 @@ mod tests {
             }
             other => panic!("expected curated agy CLI error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn agy_machine_error_json_maps_without_leaking_account_details() {
+        let denied = map_agy_error_message(
+            r##"AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): service disabled for private-account@example.com","status":"PERMISSION_DENIED","error_code":403,"code_kind":"http","retryable":true}"##,
+        );
+        match denied.error {
+            AiProviderError::AgentCli(message) => {
+                assert_eq!(
+                    message,
+                    "Antigravity Polish is unavailable for this account."
+                );
+                assert!(!message.contains("private-account"));
+            }
+            other => panic!("expected curated account error, got {other:?}"),
+        }
+
+        let limited = map_agy_error_message(
+            r##"AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): quota exhausted","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true}"##,
+        );
+        assert_eq!(limited.error, AiProviderError::RateLimited);
+
+        let auth = map_agy_error_message(
+            r##"AGY_ERROR: {"short_error":"UNAUTHENTICATED (code 401): sign in","status":"UNAUTHENTICATED","error_code":401,"code_kind":"http","retryable":false}"##,
+        );
+        assert_eq!(
+            auth.error,
+            AiProviderError::CliAuthRequired(AGY_SPEC.login_command)
+        );
+
+        let invalid = map_agy_error_message(
+            r##"AGY_ERROR: {"short_error":"INVALID_ARGUMENT: invalid model selection for private-model","status":"INVALID_ARGUMENT","error_code":400,"code_kind":"http","retryable":false}"##,
+        );
+        assert_eq!(invalid.error, AiProviderError::InvalidModel);
+
+        let stdout = br#"{"event":"result","result":{"status":"ERROR","response":"","error":"service disabled for this account","finished_reason":"error"}}"#;
+        let stderr = br##"error: service disabled for this account
+AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): service disabled for this account","status":"PERMISSION_DENIED","error_code":403,"code_kind":"http","retryable":false}"##;
+        let process = extract_process_error_mapped(stdout, stderr);
+        match process.error {
+            AiProviderError::AgentCli(message) => {
+                assert_eq!(
+                    message,
+                    "Antigravity Polish is unavailable for this account."
+                );
+            }
+            other => panic!("expected curated account error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agy_progressive_auth_detection_never_reads_successful_response_text() {
+        assert!(agy_stdout_requests_auth(
+            b"Authentication required. Please visit the URL to log in
+"
+        ));
+        assert!(agy_stdout_requests_auth(
+            br#"{"event":"result","result":{"status":"ERROR","error":"authentication required"}}"#
+        ));
+        assert!(!agy_stdout_requests_auth(
+            br#"{"event":"result","result":{"status":"SUCCESS","response":"Authentication required. Please visit the URL to log in."}}"#
+        ));
+        assert!(agy_stderr_requests_auth(
+            b"Authentication required. Please visit the URL to log in
+"
+        ));
     }
 }

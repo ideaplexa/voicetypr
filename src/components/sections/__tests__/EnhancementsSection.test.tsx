@@ -911,6 +911,10 @@ describe("EnhancementsSection", () => {
       state: "ready",
       reasoningLevels: ["low", "medium"],
     };
+    aiSettingsResponse = {
+      ...baseAISettings,
+      modelsByProvider: { "claude-code": "" },
+    };
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
@@ -956,7 +960,7 @@ describe("EnhancementsSection", () => {
       expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
         enabled: false,
         provider: "claude-code",
-        model: "",
+        model: "fable",
       });
     });
   });

@@ -157,17 +157,30 @@ pub(super) async fn run_isolated_command(
     timeout: Duration,
     max_capture_bytes: usize,
 ) -> Result<ProcessCapture, ProcessFailure> {
-    run_isolated_command_until(command, stdin_bytes, timeout, max_capture_bytes, None).await
+    run_isolated_command_until(
+        command,
+        stdin_bytes,
+        timeout,
+        max_capture_bytes,
+        None,
+        None,
+        None,
+    )
+    .await
 }
 
 /// As [`run_isolated_command`], but when `stdout_complete` accepts the
 /// captured stdout the child is stopped at once instead of being awaited.
+/// Terminal diagnostics on either stream also stop the child, but still treat
+/// the run as failed so bounded output is classified rather than parsed as a result.
 pub(super) async fn run_isolated_command_until(
     mut command: Command,
     stdin_bytes: Option<&[u8]>,
     timeout: Duration,
     max_capture_bytes: usize,
     stdout_complete: Option<fn(&[u8]) -> bool>,
+    stdout_terminal: Option<fn(&[u8]) -> bool>,
+    stderr_terminal: Option<fn(&[u8]) -> bool>,
 ) -> Result<ProcessCapture, ProcessFailure> {
     let deadline = tokio::time::Instant::now() + timeout;
     let temp_dir = TempDir::new().map_err(ProcessFailure::Io)?;
@@ -201,16 +214,36 @@ pub(super) async fn run_isolated_command_until(
         }
     };
     let result_ready = std::sync::Arc::new(tokio::sync::Notify::new());
-    let mut stdout_task = Some(match stdout_complete {
-        Some(complete) => tokio::spawn(early_result::drain_bounded_signalling(
+    let diagnostic_ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    assert!(
+        !(stdout_complete.is_some() && stdout_terminal.is_some()),
+        "stdout cannot be both a successful result and a terminal diagnostic"
+    );
+    let mut stdout_task = Some(match (stdout_complete, stdout_terminal) {
+        (Some(complete), None) => tokio::spawn(early_result::drain_bounded_signalling(
             stdout,
             max_capture_bytes,
             complete,
             result_ready.clone(),
         )),
-        None => tokio::spawn(drain_bounded(stdout, max_capture_bytes)),
+        (None, Some(terminal)) => tokio::spawn(early_result::drain_bounded_signalling(
+            stdout,
+            max_capture_bytes,
+            terminal,
+            diagnostic_ready.clone(),
+        )),
+        (None, None) => tokio::spawn(drain_bounded(stdout, max_capture_bytes)),
+        (Some(_), Some(_)) => unreachable!(),
     });
-    let mut stderr_task = Some(tokio::spawn(drain_bounded(stderr, max_capture_bytes)));
+    let mut stderr_task = Some(match stderr_terminal {
+        Some(terminal) => tokio::spawn(early_result::drain_bounded_signalling(
+            stderr,
+            max_capture_bytes,
+            terminal,
+            diagnostic_ready.clone(),
+        )),
+        None => tokio::spawn(drain_bounded(stderr, max_capture_bytes)),
+    });
 
     if let Some(input) = stdin_bytes {
         let mut stdin = match child.inner().stdin.take() {
@@ -240,15 +273,18 @@ pub(super) async fn run_isolated_command_until(
         drop(stdin);
     }
 
-    let result_before_exit = tokio::select! {
+    let mut result_before_exit = false;
+    let mut diagnostic_before_exit = false;
+    tokio::select! {
         biased;
-        _ = child.wait() => false,
-        _ = result_ready.notified() => true,
-        _ = tokio::time::sleep_until(deadline) => false,
-    };
-    if result_before_exit {
-        // The result is already complete; killing the group closes the pipes
-        // so both drains finish. The exit status no longer says anything.
+        _ = child.wait() => {}
+        _ = result_ready.notified() => result_before_exit = true,
+        _ = diagnostic_ready.notified() => diagnostic_before_exit = true,
+        _ = tokio::time::sleep_until(deadline) => {}
+    }
+    if result_before_exit || diagnostic_before_exit {
+        // A complete result or terminal diagnostic means no useful output can
+        // follow; killing the group closes the pipes so both drains finish.
         let _ = child.start_kill();
     }
     let status = match tokio::time::timeout_at(deadline, child.wait()).await {
@@ -465,124 +501,5 @@ pub(super) fn map_spawn_error(error: &std::io::Error) -> AiProviderError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn successful_stdout_overflow_is_flagged_and_refused() {
-        // A real child emits 160 KiB on stdout and exits successfully. The
-        // drain must keep draining (no deadlock), retain the bounded prefix,
-        // report the overflow — and the polish capture must refuse to parse
-        // the partial payload instead of pasting it.
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "yes a | head -c 160000"]);
-        let capture =
-            run_isolated_command(command, None, Duration::from_secs(30), MAX_CAPTURE_BYTES)
-                .await
-                .expect("overflowing child must be captured without deadlock");
-
-        assert!(capture.status.success());
-        assert!(
-            capture.stdout_truncated,
-            "160 KiB exceeds the 128 KiB capture ceiling"
-        );
-        assert_eq!(capture.stdout.len(), MAX_CAPTURE_BYTES);
-        let error = capture.complete_stdout().unwrap_err();
-        assert!(
-            matches!(error.error, AiProviderError::BadResponse),
-            "partial stdout must never reach a plaintext/JSONL parser"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn successful_stdout_within_cap_completes() {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "printf 'polished text'"]);
-        let capture =
-            run_isolated_command(command, None, Duration::from_secs(30), MAX_CAPTURE_BYTES)
-                .await
-                .unwrap();
-
-        assert!(capture.status.success());
-        assert!(!capture.stdout_truncated);
-        assert_eq!(capture.complete_stdout().unwrap(), b"polished text");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn stderr_overflow_stays_a_bounded_diagnostic() {
-        // stderr policy: keep draining, keep the bounded prefix, never fail
-        // the capture over dropped diagnostics, and never grow unbounded.
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "yes noise | head -c 160000 >&2; printf 'done'"]);
-        let capture =
-            run_isolated_command(command, None, Duration::from_secs(30), MAX_CAPTURE_BYTES)
-                .await
-                .unwrap();
-
-        assert!(capture.status.success());
-        assert_eq!(capture.stderr.len(), MAX_CAPTURE_BYTES);
-        assert!(!capture.stdout_truncated);
-        assert_eq!(capture.complete_stdout().unwrap(), b"done");
-    }
-
-    #[test]
-    fn cli_error_sanitization_is_bounded_and_strips_control_sequences() {
-        let raw = format!("\u{1b}[31m{}\nnext", "x".repeat(500));
-        let clean = sanitize_cli_error(&raw);
-        assert!(clean.chars().count() <= MAX_CLI_ERROR_CHARS);
-        assert!(!clean.contains('\u{1b}'));
-        assert!(!clean.contains('\n'));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn deadline_bounded_returns_timeout_on_pending_operation() {
-        // The kill-timeout invariant: a wedged operation (simulated by a
-        // `pending` future — no real process, no network) must surface
-        // `Err(Timeout)` at the deadline rather than hanging. Mirrors
-        // parakeet's `cancellable_dispatch_enforces_deadline_*` tests.
-        let result = deadline_bounded(Duration::from_secs(1), || async {
-            std::future::pending::<Result<String, MappedAiProviderError>>().await
-        })
-        .await;
-
-        let err = result.expect_err("expected Timeout, not a response");
-        assert_eq!(err.error, AiProviderError::Timeout);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn deadline_bounded_passes_through_success_before_deadline() {
-        let result = deadline_bounded(Duration::from_secs(5), || async {
-            Ok("polished".to_string())
-        })
-        .await;
-
-        assert_eq!(result.unwrap(), "polished");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn deadline_bounded_passes_through_error_before_deadline() {
-        let result = deadline_bounded(Duration::from_secs(5), || async {
-            Err(MappedAiProviderError::new(AiProviderError::BadResponse))
-        })
-        .await;
-
-        assert_eq!(result.unwrap_err().error, AiProviderError::BadResponse);
-    }
-
-    #[test]
-    fn map_spawn_error_classifies_not_found_as_unsupported() {
-        // "Not installed" / PATH miss → UnsupportedProvider so the executor
-        // surfaces the raw transcript (the CLI simply isn't available).
-        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
-        assert_eq!(
-            map_spawn_error(&not_found),
-            AiProviderError::UnsupportedProvider
-        );
-
-        let other = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        assert_eq!(map_spawn_error(&other), AiProviderError::Internal);
-    }
-}
+#[path = "process_tests.rs"]
+mod tests;

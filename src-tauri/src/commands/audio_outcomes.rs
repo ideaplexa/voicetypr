@@ -285,6 +285,15 @@ pub(super) fn build_writing_history_metadata(
         if wr.ai_applied && wr.raw_text != wr.final_text {
             map.insert("original_text".into(), wr.raw_text.clone().into());
         }
+        if !wr.ai_applied {
+            if let Some(reason) = wr
+                .polish_fallback_reason
+                .as_deref()
+                .filter(|reason| !reason.is_empty())
+            {
+                map.insert("polish_fallback_reason".into(), reason.into());
+            }
+        }
         if let Some(execution) = wr.ai_execution.as_ref() {
             if !execution.provider_id.is_empty() {
                 map.insert("ai_provider".into(), execution.provider_id.clone().into());
@@ -322,10 +331,7 @@ pub(crate) fn build_translation_failed_history_metadata(
     })
 }
 pub(super) fn ai_failure_category(error: &AiProviderError) -> &'static str {
-    match error {
-        AiProviderError::AgentCli(_) => "cli_error",
-        _ => crate::ai::polish::error_category(error),
-    }
+    crate::ai::polish::fallback_reason_code(error)
 }
 
 #[cfg(test)]
