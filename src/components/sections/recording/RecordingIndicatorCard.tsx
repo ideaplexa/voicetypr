@@ -41,10 +41,12 @@ export function RecordingIndicatorCard() {
         title="Pill"
         className="px-5 py-2"
         action={
-          <CollapsibleTrigger className="flex items-center gap-1 pt-3 text-xs font-medium text-sage hover:text-foreground [&[aria-expanded=true]>svg]:rotate-180">
-            Pill settings
-            <ChevronDown className="size-3.5" aria-hidden />
-          </CollapsibleTrigger>
+          settings.pill_indicator_mode !== "never" ? (
+            <CollapsibleTrigger className="flex items-center gap-1 pt-3 text-xs font-medium text-sage hover:text-foreground [&[aria-expanded=true]>svg]:rotate-180">
+              Pill settings
+              <ChevronDown className="size-3.5" aria-hidden />
+            </CollapsibleTrigger>
+          ) : undefined
         }
       >
         <div className="flex flex-col gap-4 py-3 md:flex-row md:items-start">

@@ -421,10 +421,10 @@ describe("Recording pill behavior", () => {
     expect(mockUpdateSettings).toHaveBeenCalledWith({ island_start_details: value });
   });
 
-  it("hides the start details when the pill is never shown", () => {
+  it("hides pill settings and start details when the pill is never shown", () => {
     mockSettings.pill_indicator_mode = "never";
     render(<RecordingSettings />);
-    openPillSettings();
+    expect(screen.queryByRole("button", { name: "Pill settings" })).not.toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Start details" })).not.toBeInTheDocument();
   });
 

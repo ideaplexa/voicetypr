@@ -219,7 +219,26 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           </div>
         </div>
 
-        {sharing.status.enabled ? (
+        {sharing.status.enabled ? (() => {
+          const externalBindings = sharing.status.binding_results.filter(
+            (result) => result.ip !== "127.0.0.1" && result.ip !== NO_NETWORK_SENTINEL,
+          );
+          const hasFailedBinding = externalBindings.some((result) => !result.success);
+          const hasFirewallAttention =
+            sharing.firewallCheck.state === "blocked" ||
+            sharing.firewallCheck.state === "unknown";
+          const needsAttention = hasFailedBinding || hasFirewallAttention;
+          const detailsSummary =
+            hasFirewallAttention && hasFailedBinding
+              ? "Firewall check and some network addresses need attention."
+              : sharing.firewallCheck.state === "blocked"
+                ? "Firewall may block connections · Check details"
+                : sharing.firewallCheck.state === "unknown"
+                  ? "Couldn't check the firewall · Check details"
+                  : hasFailedBinding
+                    ? "Some network addresses could not be used."
+                    : "Security code, firewall check, model changes";
+          return (
           <SettingsPaneCard className="py-0">
             <Collapsible>
               <CollapsibleTrigger
@@ -227,11 +246,19 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                 className="flex w-full items-center justify-between gap-4 py-4 text-left [&[aria-expanded=true]>svg]:rotate-180"
               >
                 <span>
-                  <span className="block text-[13.5px] font-medium text-foreground">
+                  <span className="flex items-center gap-2 text-[13.5px] font-medium text-foreground">
                     Connection details
+                    {needsAttention ? (
+                      <span aria-hidden className="size-1.5 rounded-full bg-warn" />
+                    ) : null}
                   </span>
-                  <span className="mt-0.5 block text-xs text-muted-foreground">
-                    Security code, firewall check, model changes
+                  <span
+                    className={cn(
+                      "mt-0.5 block text-xs",
+                      needsAttention ? "text-warn" : "text-muted-foreground",
+                    )}
+                  >
+                    {detailsSummary}
                   </span>
                 </span>
                 <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -251,9 +278,12 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                   <div className="border-t border-border py-3">
                     <p className="text-[13.5px] font-medium text-foreground">Network addresses</p>
                     <div className="mt-2 space-y-1.5">
-                      {sharing.status.binding_results
-                        .filter((result) => result.ip !== "127.0.0.1" && result.ip !== NO_NETWORK_SENTINEL)
-                        .map((result) => (
+                      {externalBindings.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          No local network addresses found. Connect to Wi-Fi or Ethernet.
+                        </p>
+                      ) : (
+                        externalBindings.map((result) => (
                           <div
                             key={`${result.ip}:${result.interface_name ?? ""}`}
                             className="flex items-center justify-between gap-3 text-xs"
@@ -261,13 +291,30 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                             <code className="font-mono text-foreground">
                               {result.ip}:{sharing.savedPort}
                             </code>
-                            <span className={result.success ? "text-muted-foreground" : "text-warn"}>
-                              {result.success
-                                ? (result.interface_name ?? "Available")
-                                : (result.error ?? "Could not use this address")}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={result.success ? "text-muted-foreground" : "text-warn"}
+                              >
+                                {result.success
+                                  ? (result.interface_name ?? "Available")
+                                  : (result.error ?? "Could not use this address")}
+                              </span>
+                              {result.success ? (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 px-2 text-xs"
+                                  aria-label={`Copy ${result.ip}:${sharing.savedPort}`}
+                                  onClick={() => actions.copyAddress(result.ip)}
+                                >
+                                  <Copy className="size-3" />
+                                  Copy
+                                </Button>
+                              ) : null}
+                            </div>
                           </div>
-                        ))}
+                        ))
+                      )}
                     </div>
                   </div>
                   <ConnectionSettingsPanel pane rows="advanced" {...connectionSettingsProps} />
@@ -276,7 +323,8 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
               </CollapsibleContent>
             </Collapsible>
           </SettingsPaneCard>
-        ) : null}
+          );
+        })() : null}
 
         <p className="px-1 text-xs text-muted-foreground">
           On the other computer, open Transcription, then Another computer.
