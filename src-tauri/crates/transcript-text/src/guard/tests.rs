@@ -758,6 +758,10 @@ fn mid_list_directions_and_paired_commas_are_never_dropped_as_hedges() {
         ("Go left, right, then straight.", "Go left, then straight."),
         ("Go left, right.", "Go left."),
         ("Is it left, right, or center?", "Is it left, or center?"),
+        (
+            "Choose a lane. Right, left, or center?",
+            "Choose a lane. Left, or center?",
+        ),
     ] {
         assert_eq!(
             super::check(said, written, Author::Hosted),

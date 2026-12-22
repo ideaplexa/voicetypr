@@ -999,17 +999,28 @@ fn droppable_spoken_hedge(words: &[String], index: usize, marks: &[Mark]) -> boo
     let separated_at_sentence_edge =
         (sentence_start && comma_after) || (sentence_end && comma_before);
     let standalone_sentence = sentence_start && mark_after == Mark::End;
-    let direction_or_contrast_before = index
-        .checked_sub(1)
-        .and_then(|before| words.get(before))
-        .is_some_and(|prev| matches!(prev.as_str(), "left" | "wrong" | "up" | "down"));
+    let direction_or_contrast = |candidate: Option<&String>| {
+        candidate.is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "left" | "wrong" | "up" | "down" | "straight" | "center" | "centre"
+            )
+        })
+    };
+    let direction_or_contrast_neighbor =
+        direction_or_contrast(index.checked_sub(1).and_then(|before| words.get(before)))
+            || direction_or_contrast(words.get(index + 1));
+    let starts_comma_list =
+        sentence_start && comma_after && marks.get(index + 1).copied() == Some(Mark::Comma);
     if matches!(word, "man" | "bro" | "whatever" | "though")
+        && !starts_comma_list
         && (separated_at_sentence_edge || standalone_sentence)
     {
         return true;
     }
     if word == "right"
-        && !direction_or_contrast_before
+        && !direction_or_contrast_neighbor
+        && !starts_comma_list
         && (separated_at_sentence_edge || standalone_sentence)
     {
         return true;
