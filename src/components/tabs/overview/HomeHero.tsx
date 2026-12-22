@@ -43,6 +43,7 @@ function useRecordingClock() {
       setElapsed(0);
     } else {
       setStartedAt(null);
+      setElapsed(4);
     }
   });
 

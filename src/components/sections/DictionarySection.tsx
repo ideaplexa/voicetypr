@@ -139,6 +139,7 @@ export function DictionarySection() {
       draft.scope = { kind: "project", project_name: draft.scope.project_name.trim() };
     }
     if ("phrase" in draft && scope !== "all" && scopeKey(draft.scope) !== scope) setScope("all");
+    if (!activeEditor.source) setShowAll(true);
     updateList(
       tab,
       activeEditor.source
@@ -348,7 +349,9 @@ export function DictionarySection() {
             </div>
           ) : null}
         </section>
-        <WordPackDisclosure settings={settings} loaded={loaded} update={update} />
+        {tab === "words" ? (
+          <WordPackDisclosure settings={settings} loaded={loaded} update={update} />
+        ) : null}
         <div className="mt-3 flex items-start gap-2 rounded-[10px] bg-sage-bg px-[14px] py-[10px] text-[12.5px] text-foreground">
           <Lightbulb className="mt-0.5 size-4 shrink-0 text-sage" aria-hidden="true" />
           {tab === "words"

@@ -13,16 +13,14 @@ export function DictionarySuggestions({ only, compact = false }: { only?: string
     return (
       <section
         aria-label="Suggested words"
-        className="rounded-[12px] bg-sage-bg px-4 py-2.5"
+        className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5 rounded-[12px] bg-sage-bg px-4 py-2.5"
       >
-        <ul className="divide-y divide-sage/10">
-          {shown.map((suggestion, index) => (
+        <h2 className="shrink-0 text-[12.5px] font-semibold leading-[normal] text-foreground">
+          Suggested from your edits
+        </h2>
+        <ul className="min-w-0 flex-1 divide-y divide-sage/10">
+          {shown.map((suggestion) => (
             <li key={suggestion.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5 first:pt-0 last:pb-0">
-              {index === 0 ? (
-                <h2 className="text-[12.5px] font-semibold leading-[normal] text-foreground">
-                  Suggested from your edits
-                </h2>
-              ) : null}
               <p className="min-w-0 flex-1 truncate text-[12.5px] leading-[normal] text-foreground">
                 <span className="font-medium">“{suggestion.word}”</span>{" "}
                 instead of “{suggestion.heard}”
