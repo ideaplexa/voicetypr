@@ -158,13 +158,18 @@ describe("Dictionary", () => {
       </>;
     }
     render(<PolishAndDictionary />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Add app rule" })).toBeEnabled());
-    await userEvent.click(screen.getByRole("button", { name: "Add app rule" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "App name 1" }), { target: { value: "Slack" } });
-    await userEvent.click(screen.getByRole("button", { name: "Add word" }));
-    fireEvent.change(screen.getByLabelText("Word"), { target: { value: "Voicetypr" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await act(async () => { releaseFirst?.(); });
+    try {
+      await waitFor(() => expect(screen.getByRole("button", { name: "Add app rule" })).toBeEnabled());
+      await userEvent.click(screen.getByRole("button", { name: "Add app rule" }));
+      const target = screen.getByRole("textbox", { name: "App or website 1" });
+      fireEvent.change(target, { target: { value: "Slack" } });
+      fireEvent.blur(target);
+      await userEvent.click(screen.getByRole("button", { name: "Add word" }));
+      fireEvent.change(screen.getByLabelText("Word"), { target: { value: "Voicetypr" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    } finally {
+      await act(async () => { releaseFirst?.(); });
+    }
     await waitFor(() => {
       const calls = vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_writing_settings");
       expect(calls).toHaveLength(3);
