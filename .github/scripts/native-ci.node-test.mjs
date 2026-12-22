@@ -40,7 +40,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
   for (const [platform, runner, lanes] of [
     [
       'macos',
-      'depot-macos-26',
+      'macos-26',
       [
         ['macos-checks', 'run_macos_checks'],
         ['macos-bundle', 'run_macos_bundle'],
@@ -106,7 +106,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
 test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
   for (const [name, runner, timeout] of [
     ['rust-speech-cpu-checks', 'depot-ubuntu-24.04-8', '15'],
-    ['rust-speech-cpu-macos', 'depot-macos-26', '20'],
+    ['rust-speech-cpu-macos', 'macos-26', '20'],
   ]) {
     const lane = job(name);
     assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'), name);
