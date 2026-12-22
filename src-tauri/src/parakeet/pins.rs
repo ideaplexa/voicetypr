@@ -6,6 +6,7 @@
 
 /// One byte-exact file in an immutable Core ML generation.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct ParakeetPinnedFile {
     pub filename: &'static str,
     pub size: u64,
@@ -14,6 +15,7 @@ pub struct ParakeetPinnedFile {
 
 /// A Cohere generation pinned to one immutable Hugging Face revision.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct ParakeetModelPin {
     pub revision: &'static str,
     pub files: &'static [ParakeetPinnedFile],
