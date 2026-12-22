@@ -104,7 +104,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     const rects: Rect[] = [];
     if (!dom.surface.hidden) {
       const b = shapeNow();
-      if (machine.state === 'rest') rects.push({ x: b.left - 4, y: b.top - 8, width: b.width + 8, height: 20 });
+      if (machine.state === 'rest' && !pick) rects.push({ x: b.left - 4, y: b.top - 8, width: b.width + 8, height: 20 });
       else rects.push({ x: b.left, y: b.top, width: b.width, height: b.height });
     }
     for (const rect of rows.rects()) rects.push(rect);
@@ -269,7 +269,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     dom.surface.hidden = mode === 'never' || (rest && mode !== 'always' && !stack.present && !pick);
     deps.actions.feedbackChanged?.(mode !== 'never' && (stack.present || !!pick || machine.terminal || ['too_short','nospeech','error'].includes(state)));
     dom.root.dataset.visible = String(!dom.surface.hidden);
-    dom.get<HTMLElement>('.pill-rest-dot').hidden = !rest;
+    dom.get<HTMLElement>('.pill-rest-dot').hidden = !rest || !!pick;
     dom.get<HTMLElement>('.core').classList.toggle('bad', !machine.context.mic.ok);
     const ctl = machine.recording && !machine.pending && !pick;
     HC.to = ctl ? 56 : 0; HC.snap();
@@ -351,7 +351,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       }
     }
     if (state === 'peek') { W.to = Math.min(438, Math.max(378, dom.get<HTMLElement>('.peek-chips').scrollWidth + 22)); H.to = 70; }
-    if (pick) { W.to = pick.width; H.to = pick.height; }
+    if (pick) { W.to = pick.width; H.to = pick.height; R.to = 20; }
     POFF.to = pick ? pick.y - (top ? dotCentre(geometry).y - 17 : dotCentre(geometry).y - pick.height + 17) : 0;
     ITOP.to = state === 'start' ? 26 : 16; GTOP.to = state === 'start' ? 38 : 28;
     if (farRow(state)) { IY.to = H.to - 2 - ITOP.to; GY.to = H.to - 2 - GTOP.to; }
@@ -507,7 +507,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     const now = performance.now();
     if (dom.surface.hidden && !stack.present) { hovering = false; if (hoverTimer !== undefined) deps.clearTimeout(hoverTimer); hoverTimer = undefined; return; }
     // P1 coordinates are logical webview coordinates. Never depend on DOM mousemove or measure the DOM.
-    const bounds = shapeNow(), slack = machine.state === 'rest';
+    const bounds = shapeNow(), slack = machine.state === 'rest' && !pick;
     const inside = p.inside && (p.x === undefined || p.y === undefined || (p.x >= bounds.left - (slack ? 4 : 0) && p.x <= bounds.left + bounds.width + (slack ? 4 : 0) && p.y >= bounds.top - (slack ? 8 : 0) && p.y <= bounds.top + bounds.height));
     const speed = pointerTime && p.x !== undefined && p.y !== undefined ? Math.hypot(p.x - pointerX, p.y - pointerY) / Math.max(4, now - pointerTime) * 1000 : 0;
     if (pick && p.x !== undefined && p.y !== undefined) pickGuard.pointer(p.x, p.y);

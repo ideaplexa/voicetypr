@@ -118,3 +118,63 @@ fn cancel_respects_the_paste_boundary() {
         assert!(!state.is_take_cancelled(c));
     });
 }
+
+#[tokio::test]
+async fn cancel_if_current_skips_stopping_transcribing_and_stop_guarded_takes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = root.path().to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .manage(AppState::new().with_take_limit(2))
+        .manage(RecorderState(std::sync::Mutex::new(AudioRecorder::new())))
+        .build(context)
+        .unwrap();
+    let handle = app.handle();
+    let state = handle.state::<AppState>();
+    let generation = state
+        .pending_start
+        .claim(&state, StartSource::Hotkey, StartPermit::capture(handle))
+        .unwrap()
+        .publish(handle)
+        .unwrap()
+        .unwrap()
+        .0;
+    state
+        .transition_recording_state(RecordingState::Recording)
+        .unwrap();
+
+    // Normal stop already claimed StopInFlightGuard before switching state.
+    let stop_guard =
+        crate::StopInFlightGuard::try_acquire(state.stop_in_flight.clone(), generation)
+            .expect("stop guard");
+    assert!(!TakeId::new(generation)
+        .cancel_if_current(handle.clone())
+        .await
+        .unwrap());
+    assert!(!state.is_take_cancelled(generation));
+    assert_eq!(state.get_current_state(), RecordingState::Recording);
+    drop(stop_guard);
+
+    // Take transitioned to Stopping -> Transcribing: cancel_if_current must leave it untouched.
+    state
+        .transition_recording_state(RecordingState::Stopping)
+        .unwrap();
+    assert!(!TakeId::new(generation)
+        .cancel_if_current(handle.clone())
+        .await
+        .unwrap());
+    assert!(!state.is_take_cancelled(generation));
+
+    let _ticket = queue::stopped(handle, generation).unwrap();
+    state
+        .transition_recording_state(RecordingState::Transcribing)
+        .unwrap();
+    let token = state.cancellation_for(generation);
+    assert!(!TakeId::new(generation)
+        .cancel_if_current(handle.clone())
+        .await
+        .unwrap());
+    assert!(!token.is_cancelled());
+    assert_eq!(state.get_current_state(), RecordingState::Transcribing);
+}

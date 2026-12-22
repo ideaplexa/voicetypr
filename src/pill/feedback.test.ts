@@ -151,6 +151,10 @@ describe('feedback transport and actions',()=>{
     await h.settle(1000);
     expect(h.get('.pill-root').dataset.state).toBe('pick');
     expect(h.get('.pill-surface').hidden).toBe(false);
+    expect(h.get('.pill-rest-dot').hidden).toBe(true);
+    const hitCalls=h.invoke.mock.calls.filter(([cmd])=>cmd==='pill_set_hit_regions') as unknown as Array<[string,{rects:Array<{x:number;y:number;width:number;height:number}>}]>;
+    const pickerRects=hitCalls[hitCalls.length-1]?.[1].rects ?? [];
+    expect(pickerRects.some(r=>r.width>=300 && r.height>=100)).toBe(true);
     expect(h.root.querySelector('.feedback-card')).not.toBeNull();
     fireEvent.click(h.get('.pick-back'));
     await h.settle(500);
