@@ -194,8 +194,11 @@ const modelDiscovery = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("@/hooks/useProviderModels", () => ({
-  useAllProviderModels: () => ({
+vi.mock("@/hooks/useProviderModels", () => {
+  // Production memoizes these methods, so their identity is stable across
+  // renders; the Polish settings load effect depends on that. Recreate the
+  // same stability here or every state update would restart the load.
+  const stable = {
     fetchModels: (...args: [string, AbortSignal?, { force?: boolean }?]) =>
       modelDiscovery.fetchModels(...args),
     getModels: (providerId: string) =>
@@ -206,8 +209,9 @@ vi.mock("@/hooks/useProviderModels", () => ({
       delete modelDiscovery.errors[providerId];
       delete modelDiscovery.loading[providerId];
     },
-  }),
-}));
+  };
+  return { useAllProviderModels: () => stable };
+});
 
 const baseAISettings = {
   enabled: false,
@@ -316,6 +320,17 @@ let agentCliProbeHandler:
   | undefined;
 let enhancementOptionsResponse = { preset: "PersonalDictation" };
 
+const readyLocalLight = {
+  supported: true,
+  platform: "macos",
+  enabled: true,
+  published: true,
+  state: { state: "ready" },
+  download_size: 580_000_000,
+  model_size: 562_016_192,
+  installed_size: 580_000_000,
+};
+
 const baseAppSettings = {
   hotkey: "CommandOrControl+Shift+Space",
   current_model: "base",
@@ -347,10 +362,6 @@ async function openPolishTab(
   await screen.findByRole("region", { name });
 }
 
-async function openModes(user: ReturnType<typeof userEvent.setup>) {
-  await openPolishTab(user, "Modes");
-}
-
 async function addCorrection(user: ReturnType<typeof userEvent.setup>, from: string) {
   await user.click(await screen.findByRole("button", { name: /add rule/i }));
   fireEvent.change(screen.getByLabelText("Match"), { target: { value: from } });
@@ -359,17 +370,39 @@ async function addCorrection(user: ReturnType<typeof userEvent.setup>, from: str
 }
 
 async function getProviderSetupPanel() {
-  const launcher = await screen.findByRole("button", {
-    name: "Choose provider and model",
-  });
-  const alreadyOpen =
-    screen.queryByRole("dialog", { name: /Choose provider & model/i }) ??
-    screen.queryByRole("dialog");
-  if (!alreadyOpen) {
-    await waitFor(() => expect(launcher).toBeEnabled());
-    fireEvent.click(launcher);
+  if (!screen.queryByRole("dialog")) {
+    // Which entry exists depends on the async settings load: the active
+    // surface's Change button when connected, the empty state's one way in
+    // otherwise. Wait for whichever the loaded surface offers.
+    const entry = await screen.findByRole("button", {
+      name: /Choose provider and model|Connect AI/,
+    });
+    fireEvent.click(entry);
   }
   return await screen.findByRole("dialog");
+}
+
+/** The active surface only renders once a provider or Local Light is connected. */
+function configureOpenAI(enabled = false) {
+  aiSettingsResponse = { ...enabledAISettings, enabled };
+  vi.mocked(hasApiKey).mockImplementation(async (providerId: string) => providerId === "openai");
+}
+
+/** Local Light installed, enabled and ready; everything else answers as usual. */
+function withReadyLocalLight() {
+  const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
+    | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+    | undefined;
+  (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+    cmd === "get_local_light_status" ? Promise.resolve(readyLocalLight) : original?.(cmd, args),
+  );
+}
+
+async function expandDisclosure(user: ReturnType<typeof userEvent.setup>, name: string) {
+  const trigger = await screen.findByRole("button", { name: new RegExp(name, "i") });
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    await user.click(trigger);
+  }
 }
 
 describe("EnhancementsSection", () => {
@@ -502,9 +535,11 @@ describe("EnhancementsSection", () => {
       enhancementOptionsResponse = { preset: "CleanDictation" };
       renderWithProviders();
 
-      expect(await screen.findByText("Connect and enable an AI provider to translate the final text.")).toBeInTheDocument();
-      expect(screen.getByRole("switch", { name: "Enable AI Polish" })).not.toBeChecked();
-      expect(screen.getByText("Polish is off")).toBeInTheDocument();
+      // Nothing is connected, so Polish cannot be on: one calm empty state, one master toggle.
+      const master = await screen.findByRole("switch", { name: "Polish" });
+      await waitFor(() => expect(master).toBeEnabled());
+      expect(master).not.toBeChecked();
+      expect(screen.getByRole("button", { name: "Connect AI" })).toBeInTheDocument();
       expect(invoke).not.toHaveBeenCalledWith(
         "save_settings",
         expect.objectContaining({ settings: expect.objectContaining({ builtin_polish_enabled: false }) }),
@@ -518,18 +553,17 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
 
-    expect(within(providersPanel).getByRole("tab", { name: "Cloud API" })).toHaveAttribute(
+    expect(within(providersPanel).getByRole("tab", { name: "AI account" })).toHaveAttribute(
       "data-active",
     );
-    expect(within(providersPanel).getByRole("tab", { name: "Local Agents" })).toBeInTheDocument();
+    expect(within(providersPanel).getByRole("tab", { name: "App on this computer" })).toBeInTheDocument();
     expect(within(providersPanel).getByRole("heading", { name: "OpenAI" })).toBeInTheDocument();
     expect(
       within(providersPanel).getByRole("heading", { name: "Google Gemini" }),
     ).toBeInTheDocument();
     expect(within(providersPanel).getByRole("heading", { name: "Anthropic" })).toBeInTheDocument();
-    expect(within(providersPanel).getByText("Experimental")).toBeInTheDocument();
     expect(
-      within(providersPanel).getByLabelText("Search cloud providers and models"),
+      within(providersPanel).getByLabelText("Search AI accounts and models"),
     ).toBeInTheDocument();
   });
 
@@ -537,7 +571,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     const view = renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
 
     await waitFor(() => {
       const probeCalls = vi
@@ -572,7 +606,7 @@ describe("EnhancementsSection", () => {
     const providersPanel = await getProviderSetupPanel();
 
     await user.type(
-      within(providersPanel).getByLabelText("Search cloud providers and models"),
+      within(providersPanel).getByLabelText("Search AI accounts and models"),
       "llama",
     );
 
@@ -613,37 +647,38 @@ describe("EnhancementsSection", () => {
   });
 
   it("organizes Polish controls into task-led sections", async () => {
-    const user = userEvent.setup();
+    configureOpenAI();
     renderWithProviders();
 
-    expect(await screen.findByRole("region", { name: "Provider" })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Provider" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Choose provider and model" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Dictionary" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Corrections" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Snippets" })).not.toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Modes" })).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Style" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Modes" })).not.toBeInTheDocument();
 
-    await openModes(user);
-    expect(await screen.findByText("Default style")).toBeInTheDocument();
-    expect(screen.getByText("Per-app styles")).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Style" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Final language" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "App rules" })).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("list_ai_providers");
   });
 
-  it("keeps the default mode picker segmented control in Modes", async () => {
-    const user = userEvent.setup();
+  it("keeps the style picker segmented control on the active surface without an Off choice", async () => {
+    configureOpenAI();
     renderWithProviders();
 
-    await openModes(user);
-    expect(await screen.findByRole("group", { name: "Default style" })).toBeInTheDocument();
-    for (const mode of ["Off", "Clean", "Writing", "Notes", "Message", "Code"]) {
-      expect(screen.getByRole("button", { name: mode })).toBeInTheDocument();
+    const styles = await screen.findByRole("group", { name: "Style" });
+    for (const mode of ["Clean", "Writing", "Notes", "Message", "Code"]) {
+      expect(within(styles).getByRole("button", { name: mode })).toBeInTheDocument();
     }
-    expect(screen.queryByRole("region", { name: "Style" })).not.toBeInTheDocument();
+    expect(within(styles).queryByRole("button", { name: "Off" })).not.toBeInTheDocument();
+    // One on/off truth: the master toggle in the header, never a style.
+    expect(screen.getByRole("switch", { name: "Polish" })).toBeInTheDocument();
   });
 
   it("changes the default style and its illustrative result", async () => {
     aiSettingsResponse = { ...enabledAISettings, enabled: true };
+    enhancementOptionsResponse = { preset: "CleanDictation" };
     vi.mocked(hasApiKey).mockImplementation(async (providerId: string) => providerId === "openai");
     const user = userEvent.setup();
     renderWithProviders();
@@ -651,56 +686,62 @@ describe("EnhancementsSection", () => {
     await user.click(screen.getByRole("button", { name: "Writing" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_enhancement_options", { options: { preset: "Writing" } });
-      expect(screen.getByText("Let's meet on Wednesday to review the draft.")).toBeInTheDocument();
+      expect(screen.getByText("“We should launch next week.”")).toBeInTheDocument();
     });
-    expect(screen.getByText("Results vary by provider and model.")).toBeInTheDocument();
-    expect(screen.getByText("You said")).toBeInTheDocument();
-    expect(screen.getByText("Style example")).toBeInTheDocument();
+    expect(screen.getByText("“we should maybe launch next week”")).toBeInTheDocument();
   });
 
-  it("puts AI Polish first, with one setup entry, followed by style, behavior and offline tools", async () => {
+  it("puts the master toggle first, followed by provider, style, language, app rules and collapsed disclosures", async () => {
+    configureOpenAI();
     renderWithProviders();
 
-    const provider = screen.getByRole("region", { name: "Provider" });
-    const polishSwitch = within(provider).getByRole("switch", { name: "Enable AI Polish" });
-    await waitFor(() => expect(polishSwitch).toBeEnabled());
-    expect(screen.getAllByRole("heading").map((heading) => heading.textContent)).toEqual([
-      "Polish", "AI Polish", "Default style", "Polish behavior", "Per-app styles", "Offline dictation tools",
-    ]);
-    const behavior = screen.getByRole("heading", { name: "Polish behavior" }).closest("section")!;
-    expect(within(behavior).getAllByRole("switch")).toEqual(
-      ["Keep my words", "Learn tone per app", "Use nearby text", "Note for AI apps"].map((name) => within(behavior).getByRole("switch", { name })),
-    );
-    expect(within(behavior).getByText("Final text language")).toBeInTheDocument();
+    const master = await screen.findByRole("switch", { name: "Polish" });
+    await waitFor(() => expect(master).toBeEnabled());
+    const headings = screen.getAllByRole("heading").map((heading) => heading.textContent);
+    for (const ordered of ["Polish", "Polish with", "Style", "Final language", "App rules"]) {
+      expect(headings).toContain(ordered);
+    }
+    expect(headings.indexOf("Polish")).toBeLessThan(headings.indexOf("Polish with"));
+    expect(headings.indexOf("Polish with")).toBeLessThan(headings.indexOf("Style"));
+    expect(headings.indexOf("Style")).toBeLessThan(headings.indexOf("Final language"));
+    expect(headings.indexOf("Final language")).toBeLessThan(headings.indexOf("App rules"));
     expect(screen.getAllByRole("button", { name: "Choose provider and model" })).toHaveLength(1);
 
-    await userEvent.setup().click(polishSwitch);
-    expect(await screen.findByRole("tab", { name: "Cloud API" })).toBeInTheDocument();
+    // Advanced and offline tools start collapsed: the default viewport stays calm.
+    const moreOptions = screen.getByRole("button", { name: /More options/i });
+    const offlineTools = screen.getByRole("button", { name: /Offline dictation tools/i });
+    expect(moreOptions).toHaveAttribute("aria-expanded", "false");
+    expect(offlineTools).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("switch", { name: "Use nearby text" })).not.toBeInTheDocument();
+  });
+
+  it("opens Connect AI without saving anything when the master toggle is flipped on unconfigured", async () => {
+    const user = userEvent.setup();
+    renderWithProviders();
+
+    const master = await screen.findByRole("switch", { name: "Polish" });
+    await waitFor(() => expect(master).toBeEnabled());
+    await user.click(master);
+
+    expect(await screen.findByRole("tab", { name: "AI account" })).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("update_enhancement_options", expect.anything());
   });
 
   it("enables only Clean for a verified Local Light install when no provider is selected", async () => {
-    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
-      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
-      | undefined;
-    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
-      cmd === "get_local_light_status"
-        ? Promise.resolve({
-            supported: true,
-            platform: "macos",
-            enabled: true,
-            published: true,
-            state: { state: "ready" },
-            download_size: 580_000_000,
-            model_size: 562_016_192,
-            installed_size: 580_000_000,
-          })
-        : original?.(cmd, args),
-    );
+    withReadyLocalLight();
+    const user = userEvent.setup();
     renderWithProviders();
 
-    expect(await screen.findByText("Runs privately on this computer.")).toBeInTheDocument();
-    const styles = screen.getByRole("group", { name: "Default style" });
+    // Local Light is connected, so the active surface renders even without an AI provider.
+    const master = await screen.findByRole("switch", { name: "Polish" });
+    await waitFor(() => expect(master).toBeEnabled());
+    await user.click(master);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("update_enhancement_options", { options: { preset: "CleanDictation" } });
+    });
+
+    const styles = screen.getByRole("group", { name: "Style" });
     await waitFor(() => expect(within(styles).getByRole("button", { name: "Clean" })).toBeEnabled());
     expect(within(styles).getByRole("button", { name: "Writing" })).toBeDisabled();
     expect(within(styles).getByRole("button", { name: "Notes" })).toBeDisabled();
@@ -714,35 +755,17 @@ describe("EnhancementsSection", () => {
       model: "local-model",
       modelsByProvider: { custom: "local-model" },
     };
-    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
-      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
-      | undefined;
-    (invoke as ReturnType<typeof vi.fn>).mockImplementation(
-      (cmd: string, args?: Record<string, unknown>) =>
-        cmd === "get_local_light_status"
-          ? Promise.resolve({
-              supported: true,
-              platform: "macos",
-              enabled: true,
-              published: true,
-              state: { state: "ready" },
-              download_size: 580_000_000,
-              model_size: 562_016_192,
-              installed_size: 580_000_000,
-            })
-          : original?.(cmd, args),
-    );
+    withReadyLocalLight();
+    enhancementOptionsResponse = { preset: "CleanDictation" };
     renderWithProviders();
 
-    expect(await screen.findByText("Runs privately on this computer.")).toBeInTheDocument();
-    const styles = screen.getByRole("group", { name: "Default style" });
+    const provider = await screen.findByRole("group", { name: "Provider" });
+    await waitFor(() => expect(provider).toHaveTextContent("Custom (OpenAI-compatible)"));
+    const styles = screen.getByRole("group", { name: "Style" });
     await waitFor(() =>
       expect(within(styles).getByRole("button", { name: "Writing" })).toBeEnabled(),
     );
     expect(within(styles).getByRole("button", { name: "Notes" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Choose provider and model" })).toHaveTextContent(
-      "Custom",
-    );
   });
 
   it("does not treat Local Light as available when a local agent is selected", async () => {
@@ -752,36 +775,24 @@ describe("EnhancementsSection", () => {
       modelsByProvider: { "claude-code": "" },
     };
     agentCliProbeResponse = { state: "missing" };
-    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
-      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
-      | undefined;
-    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
-      cmd === "get_local_light_status"
-        ? Promise.resolve({
-            supported: true,
-            platform: "macos",
-            enabled: true,
-            published: true,
-            state: { state: "ready" },
-            download_size: 580_000_000,
-            model_size: 562_016_192,
-            installed_size: 580_000_000,
-          })
-        : original?.(cmd, args),
-    );
+    withReadyLocalLight();
     renderWithProviders();
 
-    expect(await screen.findByText("Runs privately on this computer.")).toBeInTheDocument();
-    const styles = screen.getByRole("group", { name: "Default style" });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Choose provider and model" })).toHaveTextContent("Claude Code"));
+    const provider = await screen.findByRole("group", { name: "Provider" });
+    await waitFor(() => expect(provider).toHaveTextContent("Claude Code"));
+    expect(provider).not.toHaveTextContent("Local Light");
+    // The agent is not installed in this probe, so no style can run yet.
+    const styles = screen.getByRole("group", { name: "Style" });
     expect(within(styles).getByRole("button", { name: "Clean" })).toBeDisabled();
   });
 
   it("keeps both offline command references collapsed and saves their switches independently", async () => {
+    configureOpenAI();
     const user = userEvent.setup();
     renderWithProviders();
 
-    const offline = within(screen.getByRole("region", { name: "Offline dictation tools" }));
+    await expandDisclosure(user, "Offline dictation tools");
+    const offline = within(screen.getByRole("button", { name: /Offline dictation tools/i }).closest("div")!.parentElement! as HTMLElement);
     const punctuation = offline.getByRole("switch", { name: "Spoken punctuation" });
     const commands = offline.getByRole("switch", { name: "Voice commands" });
     await waitFor(() => expect(commands).not.toHaveAttribute("aria-disabled", "true"));
@@ -810,26 +821,26 @@ describe("EnhancementsSection", () => {
     });
   });
 
-  it("shows cloud and local setup tabs when Polish is unconfigured", async () => {
+  it("shows one calm empty state with a single Connect AI entry when Polish is unconfigured", async () => {
     renderWithProviders();
-    expect(
-      await screen.findByRole("button", {
-        name: "Choose provider and model",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Enable AI Polish" })).toBeInTheDocument();
+
+    // No walls of disabled controls: one explanation card, one way forward.
+    expect(await screen.findByRole("button", { name: "Connect AI" })).toBeInTheDocument();
+    expect(screen.getByText("Polish turns rough dictation into clean text.")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Style" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Offline dictation tools/i })).not.toBeInTheDocument();
 
     const providersPanel = await getProviderSetupPanel();
     expect(
       within(providersPanel).getByText(
-        "Use your own cloud API key or an agent already installed on this Mac.",
+        "Connect an AI account or use an app already on this Mac.",
       ),
     ).toBeInTheDocument();
-    expect(within(providersPanel).getByRole("tab", { name: "Cloud API" })).toBeInTheDocument();
-    expect(within(providersPanel).getByRole("tab", { name: "Local Agents" })).toBeInTheDocument();
+    expect(within(providersPanel).getByRole("tab", { name: "AI account" })).toBeInTheDocument();
+    expect(within(providersPanel).getByRole("tab", { name: "App on this computer" })).toBeInTheDocument();
     expect(
       within(providersPanel).getByRole("heading", {
-        name: "Choose provider & model",
+        name: "Connect AI",
       }),
     ).toBeInTheDocument();
   });
@@ -845,24 +856,25 @@ describe("EnhancementsSection", () => {
     const launcher = await screen.findByRole("button", {
       name: "Choose provider and model",
     });
+    const providerRow = screen.getByRole("group", { name: "Provider" });
     // The summary text arrives after the async settings load — wait for it
     // instead of asserting once (this raced under full-suite load).
-    await waitFor(() => expect(launcher).toHaveTextContent("OpenAI · GPT-6.1 Sol"), {
-      timeout: 3000,
-    });
+    await waitFor(() => {
+      expect(providerRow).toHaveTextContent("OpenAI");
+      expect(providerRow).toHaveTextContent("GPT-6.1 Sol");
+    }, { timeout: 3000 });
+    expect(providerRow).toHaveTextContent("AI account");
     expect(launcher).toHaveTextContent("Change");
-    expect(launcher).toHaveTextContent("API key connected");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await user.click(launcher);
     const providersPanel = await screen.findByRole("dialog");
-    expect(within(providersPanel).getByRole("tab", { name: "Cloud API" })).toBeInTheDocument();
+    expect(within(providersPanel).getByRole("tab", { name: "AI account" })).toBeInTheDocument();
 
     await user.click(within(providersPanel).getByRole("button", { name: /close/i }));
     // Closing may already unmount the dialog; assert the user-visible result.
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(launcher).toHaveTextContent("OpenAI · GPT-6.1 Sol");
-    expect(launcher).toHaveTextContent("API key connected");
+    expect(providerRow).toHaveTextContent("GPT-6.1 Sol");
     await user.click(launcher);
     const reopenedPanel = await screen.findByRole("dialog");
     expect(within(reopenedPanel).getByRole("combobox", { name: "Model for OpenAI" })).toHaveValue(
@@ -872,29 +884,26 @@ describe("EnhancementsSection", () => {
 
   it("does not expand then collapse while configured settings load", async () => {
     aiSettingsResponse = { ...enabledAISettings, enabled: false };
-    let resolveSettings: ((settings: typeof aiSettingsResponse) => void) | undefined;
+    const settingsResolvers: Array<(settings: typeof aiSettingsResponse) => void> = [];
     aiSettingsHandler = () =>
       new Promise((resolve) => {
-        resolveSettings = resolve;
+        settingsResolvers.push(resolve);
       });
 
     renderWithProviders();
 
-    const launcher = await screen.findByRole("button", {
-      name: "Choose provider and model",
-    });
-    expect(launcher).toBeInTheDocument();
+    // While settings load there is no flash of the empty state or the provider row.
+    expect(screen.queryByRole("button", { name: "Connect AI" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Provider" })).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    resolveSettings?.(aiSettingsResponse);
+    await waitFor(() => expect(settingsResolvers.length).toBeGreaterThan(0));
+    for (const resolve of settingsResolvers) resolve(aiSettingsResponse);
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", {
-          name: "Choose provider and model",
-        }),
-      ).toHaveTextContent("OpenAI · GPT-6.1 Sol");
+      expect(screen.getByRole("group", { name: "Provider" })).toHaveTextContent("GPT-6.1 Sol");
     });
+    expect(screen.queryByRole("button", { name: "Connect AI" })).not.toBeInTheDocument();
   });
 
   it("keeps a refreshed local agent inactive until the user selects it", async () => {
@@ -906,7 +915,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
 
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     expect(
       await within(providersPanel).findByRole("heading", {
         name: "Claude Code",
@@ -959,7 +968,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     expect(
       await within(providersPanel).findByRole("heading", {
         name: "Claude Code",
@@ -1016,7 +1025,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     expect(
       await within(providersPanel).findByRole("heading", {
         name: "Claude Code",
@@ -1070,7 +1079,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
 
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
 
     expect(
       await within(providersPanel).findByRole("heading", {
@@ -1100,7 +1109,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
 
     expect(within(providersPanel).getAllByText("Checking installation…").length).toBeGreaterThan(0);
     expect(
@@ -1125,7 +1134,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     const modelButton = await within(providersPanel).findByRole("button", {
       name: "Model for Claude Code",
     });
@@ -1154,7 +1163,7 @@ describe("EnhancementsSection", () => {
       const user = userEvent.setup();
       renderWithProviders();
       const providersPanel = await getProviderSetupPanel();
-      await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+      await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
       const picker = await within(providersPanel).findByRole("button", { name: "Model for pi" });
       await waitFor(() => expect(picker).toHaveTextContent("Choose one of the latest models"));
       expect(providersPanel.textContent).not.toMatch(/gpt-5-sol|GPT 5 Sol|retired|no longer|unavailable/i);
@@ -1177,7 +1186,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
 
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     await user.click(await within(providersPanel).findByRole("button", { name: "Select pi" }));
     await user.click(
       await within(providersPanel).findByRole("combobox", {
@@ -1208,7 +1217,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
 
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     // Base UI routes the switch's accessible name through a hidden input,
     // so query by role within the Local Agents tab (only Claude Code exposes
     // fast mode here; pi does not).
@@ -1259,17 +1268,17 @@ describe("EnhancementsSection", () => {
     };
     vi.mocked(hasApiKey).mockResolvedValue(false);
 
+    enhancementOptionsResponse = { preset: "CleanDictation" };
     renderWithProviders();
 
     await waitFor(() => {
-      const polishSwitch = screen.getByRole("switch", { name: "Enable AI Polish" });
-      const providerSummary = screen.getByRole("button", {
-        name: "Choose provider and model",
-      });
+      const polishSwitch = screen.getByRole("switch", { name: "Polish" });
+      const providerRow = screen.getByRole("group", { name: "Provider" });
       expect(polishSwitch).toBeChecked();
-      expect(polishSwitch).not.toHaveAttribute("aria-disabled", "true");
-      expect(providerSummary).toHaveTextContent("Anthropic · Claude Sonnet 5.5");
-      expect(providerSummary).toHaveTextContent("API key connected");
+      expect(polishSwitch).toBeEnabled();
+      expect(providerRow).toHaveTextContent("Anthropic");
+      expect(providerRow).toHaveTextContent("Claude Sonnet 5.5");
+      expect(providerRow).toHaveTextContent("AI account");
     });
   });
 
@@ -1290,8 +1299,8 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
 
     await waitFor(() => {
-      const polishSwitch = screen.getByRole("switch", { name: "Enable AI Polish" });
-      expect(polishSwitch).not.toHaveAttribute("aria-disabled", "true");
+      const polishSwitch = screen.getByRole("switch", { name: "Polish" });
+      expect(polishSwitch).toBeEnabled();
     });
   });
 
@@ -1304,19 +1313,20 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
 
     await waitFor(() => {
-      const providerSummary = screen.getByRole("button", {
-        name: "Choose provider and model",
-      });
-      expect(providerSummary).toHaveTextContent("OpenAI · GPT-6.1 Sol");
-      expect(providerSummary).toHaveTextContent("API key connected");
-      expect(screen.queryByText(/Connect a cloud API key/i)).not.toBeInTheDocument();
+      const providerRow = screen.getByRole("group", { name: "Provider" });
+      expect(providerRow).toHaveTextContent("OpenAI");
+      expect(providerRow).toHaveTextContent("GPT-6.1 Sol");
+      expect(providerRow).toHaveTextContent("AI account");
+      // Configured but off is not the empty state.
+      expect(screen.queryByRole("button", { name: "Connect AI" })).not.toBeInTheDocument();
     });
     expect(screen.queryByRole("region", { name: "Corrections" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Polish" })).not.toBeChecked();
 
     const providersPanel = await getProviderSetupPanel();
     expect(
       within(providersPanel).getByRole("heading", {
-        name: "Choose provider & model",
+        name: "Connect AI",
       }),
     ).toBeInTheDocument();
   });
@@ -1324,56 +1334,32 @@ describe("EnhancementsSection", () => {
   it("keeps the simple Polish surface free of paywall or locked cues", async () => {
     const { container } = renderWithProviders();
 
-    expect(
-      await screen.findByRole("button", {
-        name: "Choose provider and model",
-      }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Connect a cloud API key or a local CLI agent/i)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Connect AI" })).toBeInTheDocument();
+    expect(screen.getByText(/Connect an AI account or use an app already on this computer/i)).toBeInTheDocument();
     expect(container.querySelector(".lucide-lock")).toBeNull();
     expect(screen.queryByText(/premium|paywall|locked/i)).not.toBeInTheDocument();
   });
 
-  it("hides specific language selection when Polish Off is loaded", async () => {
-    (invoke as ReturnType<typeof vi.fn>).mockImplementation(
-      (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === "list_ai_providers") {
-          return Promise.resolve(providerListResponse);
-        }
-        if (cmd === "get_settings") {
-          return Promise.resolve({
-            ...baseAppSettings,
-            final_text_language: "fr",
-            transcription_task: "transcribe",
-          });
-        }
-        if (cmd === "get_enhancement_options") {
-          return Promise.resolve({ preset: "PersonalDictation" });
-        }
-        if (cmd === "get_writing_settings") {
-          return Promise.resolve(defaultWritingSettings);
-        }
-        if (cmd === "get_ai_settings") {
-          return Promise.resolve(baseAISettings);
-        }
-        if (cmd === "get_ai_settings_for_provider") {
-          const provider = (args as { provider?: string })?.provider || "";
-          return Promise.resolve({ ...baseAISettings, provider });
-        }
-        if (cmd === "get_openai_config") {
-          return Promise.resolve({ baseUrl: "https://api.openai.com/v1" });
-        }
-        return Promise.resolve(undefined);
-      },
+  it("shows Same as I speak without overwriting the saved language while Polish is off", async () => {
+    configureOpenAI(false);
+    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
+      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+      | undefined;
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "get_settings"
+        ? Promise.resolve({ ...baseAppSettings, final_text_language: "fr", transcription_task: "transcribe" })
+        : original?.(cmd, args),
     );
-
-    const user = userEvent.setup();
     renderWithProviders();
-    await openModes(user);
 
-    expect(await screen.findByRole("button", { name: "Same as transcript" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Specific language" })).toBeDisabled();
-    expect(screen.queryByRole("combobox", { name: /language/i })).not.toBeInTheDocument();
+    const language = await screen.findByRole("combobox", { name: "Final language" });
+    await waitFor(() => expect(language).toHaveTextContent("Same as I speak"));
+    expect(language).toBeDisabled();
+    // The saved choice is left untouched for when Polish comes back on.
+    expect(invoke).not.toHaveBeenCalledWith(
+      "save_settings",
+      expect.objectContaining({ settings: expect.objectContaining({ final_text_language: "same_as_transcript" }) }),
+    );
   });
 
   it("uses the non-AI preset when Polish is turned off", async () => {
@@ -1438,8 +1424,9 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const aiToggle = await screen.findByRole("switch", { name: "Enable AI Polish" });
+    const aiToggle = await screen.findByRole("switch", { name: "Polish" });
     await waitFor(() => expect(aiToggle).toBeEnabled());
+    await waitFor(() => expect(aiToggle).toBeChecked());
     await user.click(aiToggle);
 
     await waitFor(() => {
@@ -1467,12 +1454,12 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const aiToggle = await screen.findByRole("switch", { name: "Enable AI Polish" });
+    const aiToggle = await screen.findByRole("switch", { name: "Polish" });
     await waitFor(() => expect(aiToggle).toBeEnabled());
     enhancementOptionsResponse = { preset };
     await user.click(aiToggle);
 
-    const styles = await screen.findByRole("group", { name: "Default style" });
+    const styles = await screen.findByRole("group", { name: "Style" });
     await waitFor(() =>
       expect(within(styles).getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true"),
     );
@@ -1519,9 +1506,11 @@ describe("EnhancementsSection", () => {
     );
     const user = userEvent.setup();
     renderWithProviders();
-    await openModes(user);
 
-    await user.click(await screen.findByRole("button", { name: "Specific language" }));
+    const language = await screen.findByRole("combobox", { name: "Final language" });
+    await waitFor(() => expect(language).toBeEnabled());
+    await user.click(language);
+    await user.click(await screen.findByRole("option", { name: "English" }));
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("save_settings", {
@@ -1540,8 +1529,10 @@ describe("EnhancementsSection", () => {
     vi.mocked(hasApiKey).mockResolvedValue(true);
     const user = userEvent.setup();
     renderWithProviders();
-    await openModes(user);
 
+    // Nearby text is at rest inside More options until the user asks for it.
+    expect(screen.queryByRole("switch", { name: "Use nearby text" })).not.toBeInTheDocument();
+    await expandDisclosure(user, "More options");
     const toggle = screen.getByRole("switch", { name: "Use nearby text" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await user.click(toggle);
@@ -1562,22 +1553,11 @@ describe("EnhancementsSection", () => {
     });
   });
 
-  it("renders the task-led Polish hierarchy", async () => {
-    const user = userEvent.setup();
-    renderWithProviders();
-
-    expect(await screen.findByRole("region", { name: "Provider" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Choose provider and model" })).toBeInTheDocument();
-
-    await openModes(user);
-    expect(await screen.findByText("Default style")).toBeInTheDocument();
-    expect(screen.getByText("Per-app styles")).toBeInTheDocument();
-  });
-
   it("does not render a context_policy control after the app-hint removal", async () => {
+    configureOpenAI();
     renderWithProviders();
 
-    expect(await screen.findByRole("region", { name: "Provider" })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Provider" })).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Context-aware cleanup" })).not.toBeInTheDocument();
   });
 
@@ -1731,16 +1711,16 @@ describe("EnhancementsSection", () => {
     }));
   });
 
-  it("adds an app mode override and persists writing settings", async () => {
+  it("adds an app rule and persists writing settings", async () => {
+    configureOpenAI();
     const user = userEvent.setup();
     renderWithProviders();
-    await openModes(user);
 
-    const addOverride = await screen.findByRole("button", { name: /add override/i });
-    await waitFor(() => expect(addOverride).toBeEnabled());
-    await user.click(addOverride);
+    const addRule = await screen.findByRole("button", { name: "Add app rule" });
+    await waitFor(() => expect(addRule).toBeEnabled());
+    await user.click(addRule);
 
-    const appInput = await screen.findByPlaceholderText("App name, e.g. Slack");
+    const appInput = await screen.findByRole("textbox", { name: "App name 1" });
     await user.type(appInput, "Slack");
 
     await waitFor(() => {
@@ -1749,7 +1729,7 @@ describe("EnhancementsSection", () => {
           app_formatting_rules: [
             expect.objectContaining({
               app_name: "Slack",
-              preset: "PersonalDictation",
+              preset: "CleanDictation",
               enabled: true,
             }),
           ],
@@ -2038,15 +2018,16 @@ describe("EnhancementsSection", () => {
     expect(document.body.textContent).not.toMatch(/retired|no longer|unavailable|removed|gpt-5-sol/i);
   });
 
-  it("documents cloud and isolated local-agent setup in the guide", async () => {
+  it("documents how provider, style and language shape the result in the guide", async () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    await user.click(await screen.findByRole("button", { name: /polish guide/i }));
+    await user.click(await screen.findByRole("button", { name: /how polish works/i }));
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/cloud API or isolated local agent/i)).toBeInTheDocument();
-    expect(within(dialog).getAllByText(/exact replacements/i)).not.toHaveLength(0);
+    expect(within(dialog).getByRole("heading", { name: "How Polish works" })).toBeInTheDocument();
+    expect(within(dialog).getByText(/chooses the AI account or app on this computer/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/how much Polish reshapes your words/i)).toBeInTheDocument();
   });
 
   it("uses a searchable model dialog and supported effort levels for Claude CLI", async () => {
@@ -2057,7 +2038,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
 
     expect(await within(providersPanel).findAllByText("Installed")).not.toHaveLength(0);
     await user.click(
@@ -2100,7 +2081,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     const firstRender = renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     await user.click(
       within(providersPanel).getByRole("button", {
         name: "Model for Claude Code",
@@ -2118,14 +2099,14 @@ describe("EnhancementsSection", () => {
 
     firstRender.unmount();
     renderWithProviders();
-    const restoredLauncher = await screen.findByRole("button", {
-      name: "Choose provider and model",
+    const restoredRow = await screen.findByRole("group", { name: "Provider" });
+    await waitFor(() => {
+      expect(restoredRow).toHaveTextContent("Claude Code");
+      expect(restoredRow).toHaveTextContent("Sonnet");
     });
-    expect(restoredLauncher).toHaveTextContent("Claude Code");
-    expect(restoredLauncher).toHaveTextContent("Sonnet");
 
     const restoredPanel = await getProviderSetupPanel();
-    await user.click(within(restoredPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(restoredPanel).getByRole("tab", { name: "App on this computer" }));
     expect(
       await within(restoredPanel).findByRole("heading", {
         name: "Claude Code",
@@ -2157,12 +2138,14 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const providerSummary = await screen.findByRole("button", {
-      name: "Choose provider and model",
+    const providerRow = await screen.findByRole("group", { name: "Provider" });
+    await waitFor(() => {
+      expect(providerRow).toHaveTextContent("Claude Code");
+      expect(providerRow).toHaveTextContent("Legacy Model");
+      expect(providerRow).toHaveTextContent("Effort low");
     });
-    expect(providerSummary).toHaveTextContent("Claude Code · Legacy Model · Effort low");
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
 
     const modelButton = await within(providersPanel).findByRole("button", {
       name: "Model for Claude Code",
@@ -2184,10 +2167,11 @@ describe("EnhancementsSection", () => {
     };
     const user = userEvent.setup();
     renderWithProviders();
-    const providerSummary = await screen.findByRole("button", {
-      name: "Choose provider and model",
+    const providerRow = await screen.findByRole("group", { name: "Provider" });
+    await waitFor(() => {
+      expect(providerRow).toHaveTextContent("GPT-6.1 Sol");
+      expect(providerRow).toHaveTextContent("Thinking off");
     });
-    expect(providerSummary).toHaveTextContent("pi · GPT-6.1 Sol · Thinking off");
     const providersPanel = await getProviderSetupPanel();
 
     const piModel = await within(providersPanel).findByRole("button", {
@@ -2221,7 +2205,7 @@ describe("EnhancementsSection", () => {
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
 
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     const piModel = await within(providersPanel).findByRole("button", {
       name: "Model for pi",
     });
@@ -2242,7 +2226,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
     await user.click(await within(providersPanel).findByRole("button", { name: "Select Codex" }));
 
     const codexModel = await within(providersPanel).findByRole("button", {
@@ -2301,7 +2285,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
     const providersPanel = await getProviderSetupPanel();
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
 
     const fxModel = await within(providersPanel).findByRole("button", {
       name: "Model for fx",
@@ -2342,7 +2326,7 @@ describe("EnhancementsSection", () => {
       false,
     );
 
-    await user.click(within(providersPanel).getByRole("tab", { name: "Local Agents" }));
+    await user.click(within(providersPanel).getByRole("tab", { name: "App on this computer" }));
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("probe_agent_cli", {
@@ -2365,6 +2349,10 @@ describe("EnhancementsSection", () => {
   describe("Polish failure banner", () => {
     const authCopy = "Polish failed. Your API key was rejected. Update it in provider settings.";
 
+    beforeEach(() => {
+      configureOpenAI();
+    });
+
     const updatePolishError = (name: string, payload: unknown) => {
       act(() => {
         const { setPolishError, clearPolishError } = useEnhancementsStore.getState();
@@ -2386,10 +2374,11 @@ describe("EnhancementsSection", () => {
 
     it("shows the inline banner with auth copy when an auth error fires", async () => {
       renderWithProviders();
+      await screen.findByRole("group", { name: "Provider" });
 
       updatePolishError("ai-enhancement-auth-error", "Please check your AI API key in settings.");
 
-      expect(screen.getByText(authCopy)).toBeInTheDocument();
+      expect(await screen.findByText(authCopy)).toBeInTheDocument();
       expect(
         screen.getByRole("button", {
           name: "Dismiss Polish error",
@@ -2399,21 +2388,23 @@ describe("EnhancementsSection", () => {
 
     it("shows the failure message for a generic polish error", async () => {
       renderWithProviders();
+      await screen.findByRole("group", { name: "Provider" });
 
       updatePolishError("enhancing-failed", {
         category: "service_unavailable",
         message: "AI service unavailable",
       });
 
-      expect(screen.getByText("AI service unavailable")).toBeInTheDocument();
+      expect(await screen.findByText("AI service unavailable")).toBeInTheDocument();
     });
 
     it("dismisses the banner", async () => {
       const user = userEvent.setup();
       renderWithProviders();
+      await screen.findByRole("group", { name: "Provider" });
 
       updatePolishError("ai-enhancement-auth-error", "Please check your AI API key in settings.");
-      expect(screen.getByText(authCopy)).toBeInTheDocument();
+      expect(await screen.findByText(authCopy)).toBeInTheDocument();
 
       await user.click(
         screen.getByRole("button", {
@@ -2426,9 +2417,10 @@ describe("EnhancementsSection", () => {
 
     it("clears the banner when a polish run completes", async () => {
       renderWithProviders();
+      await screen.findByRole("group", { name: "Provider" });
 
       updatePolishError("ai-enhancement-auth-error", "Please check your AI API key in settings.");
-      expect(screen.getByText(authCopy)).toBeInTheDocument();
+      expect(await screen.findByText(authCopy)).toBeInTheDocument();
 
       updatePolishError("enhancing-completed", null);
 
@@ -2439,9 +2431,10 @@ describe("EnhancementsSection", () => {
 
     it("keeps the banner across remounts (tab switches) until dismissed", async () => {
       const view = renderWithProviders();
+      await screen.findByRole("group", { name: "Provider" });
 
       updatePolishError("ai-enhancement-auth-error", "Please check your AI API key in settings.");
-      expect(screen.getByText(authCopy)).toBeInTheDocument();
+      expect(await screen.findByText(authCopy)).toBeInTheDocument();
 
       act(() => {
         view.unmount();
@@ -2607,7 +2600,7 @@ describe("EnhancementsSection", () => {
       await within(providersPanel).findByRole("combobox", { name: "Effort for OpenAI" });
 
       await user.type(
-        within(providersPanel).getByLabelText("Search cloud providers and models"),
+        within(providersPanel).getByLabelText("Search AI accounts and models"),
         "gpt-6-luna",
       );
 

@@ -374,16 +374,24 @@ export function createFixtures(options: PreviewOptions) {
     { id: "openai", name: "OpenAI", status: "production", requires_api_key: true },
     { id: "anthropic", name: "Anthropic", status: "production", requires_api_key: true },
     { id: "gemini", name: "Gemini", status: "production", requires_api_key: true },
+    { id: "claude-code", name: "Claude Code", status: "production" },
+    { id: "codex", name: "Codex", status: "production" },
+    { id: "opencode", name: "OpenCode", status: "production" },
+    { id: "pi", name: "pi", status: "production" },
+    { id: "omp", name: "oh-my-pi", status: "production" },
+    { id: "fx", name: "fx", status: "production" },
+    { id: "agy", name: "Antigravity", status: "production" },
   ];
   const ownProvider = !options.fresh && (!options.onboarding || options.onboardingCase === "polished");
   const polishOn = ownProvider && options.polish !== "off";
   const aiSettings: AISettings = {
     enabled: polishOn,
     polishReady: ownProvider,
-    provider: "openai",
-    model: "gpt-6-luna",
+    // A fresh person has never picked a provider: no stored selection at all.
+    provider: ownProvider ? "openai" : "",
+    model: ownProvider ? "gpt-6-luna" : "",
     hasApiKey: ownProvider,
-    modelsByProvider: { openai: "gpt-6-luna" },
+    modelsByProvider: ownProvider ? { openai: "gpt-6-luna" } : {},
     reasoningByProvider: {},
     fastModeByProvider: {},
   };
@@ -392,18 +400,10 @@ export function createFixtures(options: PreviewOptions) {
     { id: "gpt-6-luna", name: "GPT-6 Luna", recommended: true },
   ];
   const acceleration: AccelerationStatus = {
-    mode: "auto",
-    effective_backend: "cpu",
-    gpu_available: false,
-    message: "CPU transcription is ready.",
-    diagnostic_code: "ready",
-    recommended_action: "none",
+    mode: "auto", effective_backend: "cpu", gpu_available: false,
+    message: "CPU transcription is ready.", diagnostic_code: "ready", recommended_action: "none",
   };
-  const distribution: DistributionInfo = {
-    channel: "direct",
-    is_store_install: false,
-    package_family_name: null,
-  };
+  const distribution: DistributionInfo = { channel: "direct", is_store_install: false, package_family_name: null };
   const sharing: SharingStatus = {
     enabled: true,
     port: 4894,
@@ -414,11 +414,7 @@ export function createFixtures(options: PreviewOptions) {
     binding_results: [{ ip: "192.168.1.20", success: true, error: null, interface_name: "Wi-Fi" }],
     allow_model_control: false,
   };
-  const firewall: FirewallStatus = {
-    firewall_enabled: false,
-    app_allowed: true,
-    may_be_blocked: false,
-  };
+  const firewall: FirewallStatus = { firewall_enabled: false, app_allowed: true, may_be_blocked: false };
   const history = options.empty ? [] : demoHistory;
   const writing = options.empty || options.fresh
     ? { ...demoWriting, custom_words: [], replacements: [], snippets: [], enabled_dictionary_packs: [] }
@@ -513,6 +509,8 @@ export function createFixtures(options: PreviewOptions) {
     get_ai_settings: aiSettings,
     get_ai_settings_for_provider: aiSettings,
     list_ai_providers: providers,
+    probe_agent_cli: { state: "ready", reasoningLevels: ["low", "medium", "high"], supportsFastMode: true, version: "2.6.6", updateCommand: "npm i -g @example/cli", loginCommand: "example login" },
+    get_ai_polish_stats: [{ provider: "openai", model: "gpt-6-luna", avg_ms: 480, runs: 12, last_used_ms: 480 }],
     get_enhancement_options: enhancement,
     get_local_light_status: { supported: true, platform: "macos", enabled: false, published: false, state: { state: "unavailable" }, download_size: 193273528, model_size: 192937984, installed_size: 0 },
     get_openai_config: { baseUrl: "https://api.openai.com/v1" },

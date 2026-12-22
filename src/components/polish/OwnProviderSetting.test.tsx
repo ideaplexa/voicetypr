@@ -4,13 +4,12 @@ import { OwnProviderSetting } from "@/components/polish/OwnProviderSetting";
 import { useEnhancementsStore } from "@/state/enhancements";
 
 const props = {
-  enabled: false,
-  hasSelectedModel: true,
+  providerId: "agy",
   providerName: "Antigravity",
   modelName: "Default",
   reasoningName: "Low",
-  connectionLabel: "Local agent",
-  onCheckedChange: vi.fn(),
+  connectionLabel: "App on this computer",
+  status: "ready" as const,
   onOpenProviderSetup: vi.fn(),
 };
 
@@ -29,4 +28,15 @@ it("keeps API-key guidance for cloud provider auth failures", () => {
   render(<OwnProviderSetting {...props} />);
 
   expect(screen.getByText(/API key was rejected/)).toBeTruthy();
+});
+
+it("shows the provider brand, model, unified status, and one change action", () => {
+  const { container } = render(<OwnProviderSetting {...props} status="update_required" />);
+
+  expect(container.querySelector('[data-brand="provider-agy"]')).toBeTruthy();
+  expect(screen.getByText("Polish with")).toBeTruthy();
+  expect(screen.getByText("Antigravity")).toBeTruthy();
+  expect(screen.getByText(/Default · Low/)).toBeTruthy();
+  expect(screen.getByText("Update required")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Choose provider and model" })).toHaveTextContent("Change");
 });

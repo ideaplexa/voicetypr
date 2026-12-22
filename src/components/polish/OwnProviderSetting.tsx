@@ -1,6 +1,8 @@
-import { AlertTriangle, Bot, X } from "lucide-react";
-import { SettingsCard } from "@/components/settings/settings-ui";
-import { Switch } from "@/components/settings/SettingsSwitch";
+import { AlertTriangle, X } from "lucide-react";
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { useEnhancementsStore } from "@/state/enhancements";
 
 const API_KEY_AUTH_COPY = "Polish failed. Your API key was rejected. Update it in provider settings.";
@@ -10,73 +12,69 @@ function authBannerCopy(message: string) {
   return message.startsWith(CLI_AUTH_PREFIX) ? message : API_KEY_AUTH_COPY;
 }
 
+export type PolishProviderStatus = "ready" | "update_required" | "needs_setup" | "problem";
+
+const STATUS_COPY: Record<PolishProviderStatus, { label: string; className: string }> = {
+  ready: { label: "Ready", className: "border-transparent bg-sage-bg text-sage" },
+  update_required: { label: "Update required", className: "border-transparent bg-warn-bg text-warn" },
+  needs_setup: { label: "Needs setup", className: "border-border bg-muted/60 text-muted-foreground" },
+  problem: { label: "Problem", className: "border-transparent bg-destructive/10 text-destructive" },
+};
+
+/** The single active-provider row at the top of the calm Polish surface. */
 export function OwnProviderSetting({
-  enabled,
-  hasSelectedModel,
+  providerId,
   providerName,
   modelName,
   reasoningName,
   connectionLabel,
-  onCheckedChange,
+  status,
   onOpenProviderSetup,
 }: {
-  enabled: boolean;
-  hasSelectedModel: boolean;
+  providerId: string;
   providerName: string;
   modelName: string;
-  reasoningName: string;
+  reasoningName?: string;
   connectionLabel: string;
-  onCheckedChange: (enabled: boolean) => void;
+  status: PolishProviderStatus;
   onOpenProviderSetup: () => void;
 }) {
   const polishError = useEnhancementsStore((state) => state.polishError);
   const clearPolishError = useEnhancementsStore((state) => state.clearPolishError);
-  const selection = [providerName, modelName, reasoningName].filter(Boolean).join(" · ");
+  const modelLine = [modelName, reasoningName].filter(Boolean).join(" · ");
+  const statusCopy = STATUS_COPY[status];
 
   return (
-    <section aria-label="Provider">
-      <SettingsCard
-        title="AI Polish"
-        action={<Switch
-          id="polish-enabled"
-          aria-label="Enable AI Polish"
-          checked={enabled}
-          onCheckedChange={(checked) => {
-            if (checked && !hasSelectedModel) onOpenProviderSetup();
-            else onCheckedChange(checked);
-          }}
-        />}
-      >
-        <div className="mt-3 space-y-3">
-          {polishError && (
-            <div role="alert" className="flex items-start gap-2 rounded-[10px] bg-warn-bg p-3 text-xs text-muted-foreground">
-              <AlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
-              <span className="flex-1">{polishError.kind === "auth" ? authBannerCopy(polishError.message) : polishError.message}</span>
-              <button type="button" aria-label="Dismiss Polish error" onClick={clearPolishError}>
-                <X className="size-4" aria-hidden />
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            aria-label="Choose provider and model"
-            onClick={onOpenProviderSetup}
-            className="flex w-full items-center gap-3 rounded-[10px] bg-muted p-3 text-left hover:bg-muted/80 focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <Bot className="size-4 shrink-0 text-sage" aria-hidden />
-            <div className="min-w-0 flex-1">
-              <p className="break-words text-[13px] font-medium text-foreground">
-                {hasSelectedModel ? selection
-                  : "Connect a cloud API key or a local CLI agent like Claude Code to turn on Polish."}
-              </p>
-              {hasSelectedModel && <p className="text-xs text-muted-foreground">{connectionLabel}</p>}
-            </div>
-            <span className="rounded-[10px] border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground">
-              {hasSelectedModel ? "Change" : "Connect"}
-            </span>
+    <div role="group" className="border-t border-border px-4 py-3 first:border-t-0 sm:px-5" aria-label="Provider">
+      {polishError ? (
+        <div role="alert" className="mb-3 flex items-start gap-2 rounded-[10px] bg-warn-bg p-3 text-xs text-muted-foreground">
+          <AlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
+          <span className="flex-1">
+            {polishError.kind === "auth" ? authBannerCopy(polishError.message) : polishError.message}
+          </span>
+          <button type="button" aria-label="Dismiss Polish error" onClick={clearPolishError}>
+            <X className="size-4" aria-hidden />
           </button>
         </div>
-      </SettingsCard>
-    </section>
+      ) : null}
+      <div className="flex min-w-0 items-center gap-3">
+        <ProviderBrandIcon providerId={providerId} size={8} />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="shrink-0 text-[13.5px] font-medium text-foreground">Polish with</h2>
+            <Badge variant="secondary" className={cn("font-medium", statusCopy.className)}>
+              {statusCopy.label}
+            </Badge>
+          </div>
+          <p className="mt-1 truncate text-[13px] font-medium text-foreground">{providerName}</p>
+          <p className="truncate text-xs text-muted-foreground">
+            {modelLine ? `${modelLine} · ${connectionLabel}` : connectionLabel}
+          </p>
+        </div>
+        <Button type="button" size="sm" variant="outline" aria-label="Choose provider and model" onClick={onOpenProviderSetup}>
+          Change
+        </Button>
+      </div>
+    </div>
   );
 }

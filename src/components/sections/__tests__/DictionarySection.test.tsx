@@ -130,8 +130,8 @@ describe("Dictionary", () => {
       </>;
     }
     render(<PolishAndDictionary />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Add override" })).toBeEnabled());
-    await userEvent.click(screen.getByRole("button", { name: "Add override" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add app rule" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Add app rule" }));
     fireEvent.change(screen.getByRole("textbox", { name: "App name 1" }), { target: { value: "Slack" } });
     await userEvent.click(screen.getByRole("button", { name: "Add word" }));
     fireEvent.change(screen.getByLabelText("Canonical"), { target: { value: "Voicetypr" } });
@@ -377,13 +377,15 @@ describe("Dictionary regression cases", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
-  it("shows the Off label for an existing per-app override", () => {
+  it("keeps an existing per-app override's original-words choice without renaming it", async () => {
     render(<EnhancementSettings preset="CleanDictation" finalTextLanguage="same_as_transcript"
       writingSettings={{ ...defaultWritingSettings, app_formatting_rules: [{ app_name: "Slack", preset: "PersonalDictation", enabled: true, press_enter: false, delivery_mode: "text" }] }}
       aiFormattingEnabled={false} onPresetChange={() => {}}
       onFinalTextLanguageChange={() => {}} onWritingSettingsChange={() => {}} />);
-    expect(screen.getByRole("combobox", { name: "Style for Slack" })).toHaveTextContent("Off");
-    expect(screen.getByRole("combobox", { name: "Style for Slack" })).not.toHaveTextContent("PersonalDictation");
+    await userEvent.click(screen.getByRole("button", { name: "Slack · Original words" }));
+    const picker = screen.getByRole("combobox", { name: "Style for Slack" });
+    expect(picker).toHaveTextContent("Original words");
+    expect(picker).not.toHaveTextContent("PersonalDictation");
   });
 });
 

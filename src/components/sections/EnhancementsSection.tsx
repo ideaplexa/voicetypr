@@ -1,32 +1,36 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { ProviderSetupDialog } from "@/components/polish/ProviderSetupDialog";
-import { useSettings } from "@/contexts/SettingsContext";
-import { EnhancementsHeader, type PolishOutcome } from "@/components/polish/EnhancementsHeader";
 import { EnhancementSettings } from "@/components/EnhancementSettings";
+import { AgentNoteSetting } from "@/components/polish/AgentNoteSetting";
+import { EnhancementsHeader } from "@/components/polish/EnhancementsHeader";
 import { EnhancementsProviderModals } from "@/components/polish/EnhancementsProviderModals";
-import { useAiProviderSettings, type ProviderTab } from "@/components/polish/useAiProviderSettings";
-import { usePolishSectionSettings } from "@/components/polish/usePolishSectionSettings";
-import { usePolishSettingsLoad } from "@/components/polish/usePolishSettingsLoad";
+import { KeepWordsSetting } from "@/components/polish/KeepWordsSetting";
+import { LearnedToneSetting } from "@/components/polish/LearnedToneSetting";
+import { LocalLightSetting } from "@/components/polish/LocalLightSetting";
+import { OwnProviderSetting, type PolishProviderStatus } from "@/components/polish/OwnProviderSetting";
+import { PolishContextSetting } from "@/components/polish/PolishContextSetting";
+import { PolishDisclosure } from "@/components/polish/PolishDisclosure";
+import { PolishEmptyState } from "@/components/polish/PolishEmptyState";
+import { ProviderSetupDialog } from "@/components/polish/ProviderSetupDialog";
+import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
+import { VoiceCommandsField } from "@/components/polish/VoiceCommandsField";
 import {
   AGENT_CLI_DEFAULT_LABEL,
-  formatAgentCliReasoning,
   defaultAgentCliReasoning,
+  formatAgentCliReasoning,
   isAgentCliProvider,
   shortModelName,
 } from "@/components/polish/agentCli";
-import { useCallback, useEffect, useState } from "react";
-import { useReadinessState } from "@/contexts/ReadinessContext";
-import { LearnedToneSetting } from "@/components/polish/LearnedToneSetting";
-import { KeepWordsSetting } from "@/components/polish/KeepWordsSetting";
-import { PolishContextSetting } from "@/components/polish/PolishContextSetting";
-import { OwnProviderSetting } from "@/components/polish/OwnProviderSetting";
+import { getAgentCliProbeState } from "@/components/polish/agentCli";
+import { useAiProviderSettings, type ProviderTab } from "@/components/polish/useAiProviderSettings";
+import { usePolishSectionSettings } from "@/components/polish/usePolishSectionSettings";
+import { usePolishSettingsLoad } from "@/components/polish/usePolishSettingsLoad";
 import { SettingsPage } from "@/components/settings/settings-ui";
-import { SectionIntro } from "@/components/discovery/SectionIntro";
-import { IndicOutputField } from "@/components/sections/IndicOutputField";
-import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
-import { VoiceCommandsField } from "@/components/polish/VoiceCommandsField";
-import { LocalLightSetting } from "@/components/polish/LocalLightSetting";
+import { useReadinessState } from "@/contexts/ReadinessContext";
+import { useSettings } from "@/contexts/SettingsContext";
 import type { LocalLightStatus } from "@/types";
+
 export function EnhancementsSection() {
   const readiness = useReadinessState();
   const { settings, updateSettings } = useSettings();
@@ -121,17 +125,23 @@ export function EnhancementsSection() {
     settings?.transcription_task === "translate_to_english"
       ? "en"
       : (settings?.final_text_language ?? "same_as_transcript");
-  const localLightCleanReady = Boolean(
+  const localLightCompatible = Boolean(
     settingsLoaded &&
       !hasSelectedModel &&
       settings?.polish_keep_words !== true &&
       normalizedFinalTextLanguage === "same_as_transcript" &&
       localLightStatus?.supported &&
-      localLightStatus.enabled &&
       localLightStatus.state.state === "ready",
   );
+  const localLightCleanReady = Boolean(localLightCompatible && localLightStatus?.enabled);
   const localCleanActive = localLightCleanReady && enhancementOptions.preset === "CleanDictation";
-  const polishOutcome: PolishOutcome | null = settingsLoaded ? (polishOn || localCleanActive ? "on" : "off") : null;
+  const polishActive = enhancementOptions.preset !== "PersonalDictation" && (polishOn || localCleanActive);
+  const masterPolishOn = settingsLoaded && polishActive;
+  const localLightInstalled = Boolean(
+    localLightStatus && ["ready", "needs_repair"].includes(localLightStatus.state.state),
+  );
+  const hasPolishConnection = Boolean(aiSettings.provider) || localLightInstalled;
+  const showEmptyState = settingsLoaded && !hasPolishConnection;
   const showAiModelReselectionNotice =
     aiModelNeedsReselection && aiSettings.enabled && !aiSettings.model;
   const effectiveFinalTextLanguage =
@@ -147,7 +157,7 @@ export function EnhancementsSection() {
       ? AGENT_CLI_DEFAULT_LABEL
       : shortModelName(aiSettings.model, selectedDisplayModel?.name);
   const activeProviderName =
-    providers.find((p) => p.id === aiSettings.provider)?.name || aiSettings.provider;
+    providers.find((provider) => provider.id === aiSettings.provider)?.name || aiSettings.provider;
   const activeReasoningLevels = agentCliStatus[aiSettings.provider]?.reasoningLevels ?? [];
   const activeReasoningName =
     isAgentCliProvider(aiSettings.provider) && activeReasoningLevels.length > 0
@@ -157,12 +167,64 @@ export function EnhancementsSection() {
             defaultAgentCliReasoning(aiSettings.provider),
         )
       : "";
+  const usingLocalLight = !hasSelectedModel && localLightInstalled;
+  const agentProbeState = agentCliStatus[aiSettings.provider]
+    ? getAgentCliProbeState(agentCliStatus[aiSettings.provider])
+    : null;
+  const providerStatus: PolishProviderStatus = usingLocalLight
+    ? localLightStatus?.state.state === "ready" && localLightStatus.enabled
+      ? "ready"
+      : localLightStatus?.state.state === "needs_repair"
+        ? "problem"
+        : "needs_setup"
+    : !hasSelectedModel || showAiModelReselectionNotice
+      ? "needs_setup"
+      : agentProbeState === "outdated"
+        ? "update_required"
+        : agentProbeState && agentProbeState !== "ready"
+          ? "problem"
+          : "ready";
 
   const openProviderSetup = useCallback(() => {
     setProviderTab(isAgentCliProvider(aiSettings.provider) ? "local" : "cloud");
     setProviderSearch("");
     setProviderSetupOpen(true);
   }, [aiSettings.provider]);
+
+  const handleMasterPolishChange = useCallback(async (enabled: boolean) => {
+    if (enabled) {
+      if (hasSelectedModel) {
+        await handleToggleEnabled(true);
+      } else if (localLightCompatible) {
+        if (localLightStatus && !localLightStatus.enabled) {
+          try {
+            setLocalLightStatus(await invoke<LocalLightStatus>("set_local_light_enabled", { enabled: true }));
+          } catch {
+            toast.error("Couldn’t turn on Local Light.");
+            return;
+          }
+        }
+        await persistEnhancementOptions({ preset: "CleanDictation" });
+      } else {
+        openProviderSetup();
+      }
+      return;
+    }
+
+    if (hasSelectedModel) {
+      await handleToggleEnabled(false);
+    } else if (localLightCleanReady) {
+      await persistEnhancementOptions({ preset: "PersonalDictation" });
+    }
+  }, [
+    hasSelectedModel,
+    handleToggleEnabled,
+    localLightCleanReady,
+    localLightCompatible,
+    localLightStatus,
+    openProviderSetup,
+    persistEnhancementOptions,
+  ]);
 
   const showGuidedSetup = settingsLoaded && !hasSelectedModel;
   useEffect(() => {
@@ -176,62 +238,106 @@ export function EnhancementsSection() {
     }
   }, [agentCliStatus, providerSetupOpen, probeAgentCli, providerTab, providers]);
 
+  const localLightControl = <LocalLightSetting onStatusChange={setLocalLightStatus} />;
+
   return (
     <div className="h-full min-h-0 min-w-0 flex flex-col overflow-x-hidden">
-      <SettingsPage className="gap-[18px]">
-        <EnhancementsHeader outcome={polishOutcome} />
-        <SectionIntro art="polish" line="Choose a default writing style and customize it for individual apps." />
-        <OwnProviderSetting
-          enabled={aiSettings.enabled}
-          hasSelectedModel={hasSelectedModel}
-          providerName={activeProviderName}
-          modelName={activeModelName}
-          reasoningName={activeReasoningName}
-          connectionLabel={isAgentCliProvider(aiSettings.provider) ? "Local agent"
-            : isUsingCustomProvider ? "Custom connection" : "API key connected"}
-          onCheckedChange={handleToggleEnabled}
-          onOpenProviderSetup={openProviderSetup}
+      <SettingsPage className="gap-4">
+        <EnhancementsHeader
+          enabled={masterPolishOn}
+          disabled={!settingsLoaded || isLoading}
+          onCheckedChange={(enabled) => void handleMasterPolishChange(enabled)}
         />
-        <EnhancementSettings
-          preset={enhancementOptions.preset}
-          finalTextLanguage={effectiveFinalTextLanguage}
-          writingSettings={writingSettings}
-          aiFormattingEnabled={polishOn}
-          cleanDictationEnabled={localLightCleanReady}
-          writingSettingsDisabled={!settingsLoaded}
-          onPresetChange={(preset) => void persistEnhancementOptions({ preset })}
-          onFinalTextLanguageChange={handleFinalTextLanguageChange}
-          onWritingSettingsChange={handleWritingSettingsChange}
-          behaviorControls={<>
-            <IndicOutputField
+        {!settingsLoaded ? (
+          <div aria-hidden className="h-[280px] rounded-[18px] border border-border bg-muted/30" />
+        ) : showEmptyState ? (
+          <>
+            <PolishEmptyState onConnectAI={openProviderSetup} />
+            <div className="hidden">{localLightControl}</div>
+          </>
+        ) : (
+          <>
+            <EnhancementSettings
+              providerRow={
+                <OwnProviderSetting
+                  providerId={hasSelectedModel ? aiSettings.provider : "local-light"}
+                  providerName={hasSelectedModel ? activeProviderName : "Local Light"}
+                  modelName={hasSelectedModel ? activeModelName : "On-device cleanup"}
+                  reasoningName={hasSelectedModel ? activeReasoningName : ""}
+                  connectionLabel={
+                    hasSelectedModel
+                      ? isAgentCliProvider(aiSettings.provider)
+                        ? "App on this computer"
+                        : isUsingCustomProvider
+                          ? "Your server"
+                          : "AI account"
+                      : "On this computer"
+                  }
+                  status={providerStatus}
+                  onOpenProviderSetup={openProviderSetup}
+                />
+              }
+              preset={enhancementOptions.preset}
+              finalTextLanguage={effectiveFinalTextLanguage}
+              writingSettings={writingSettings}
+              aiFormattingEnabled={polishOn}
+              cleanDictationEnabled={localLightCleanReady}
+              writingSettingsDisabled={!settingsLoaded}
               speechLanguage={settings?.speech_language}
-              disabled={!settingsLoaded}
               ownPolish={polishOn}
+              onPresetChange={(preset) => void persistEnhancementOptions({ preset })}
+              onFinalTextLanguageChange={handleFinalTextLanguageChange}
+              onWritingSettingsChange={handleWritingSettingsChange}
             />
-            <KeepWordsSetting checked={settings?.polish_keep_words ?? false}
-              onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })} />
-            <LearnedToneSetting enabled={settings?.learned_tone_enabled ?? false}
-              keepWords={settings?.polish_keep_words ?? false}
-              onEnabledChange={(checked) => void Promise.resolve(updateSettings({ learned_tone_enabled: checked }, { publishAfterSave: true }))
-                .catch(() => { toast.error("Couldn’t save the learned tone setting."); })} />
-            <PolishContextSetting checked={settings?.polish_context_enabled ?? true}
-              onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })} />
-          </>}
-        />
-        <section aria-labelledby="offline-dictation-tools" className="space-y-3">
-          <h2 id="offline-dictation-tools" className="text-sm font-semibold">Offline dictation tools</h2>
-          <SpokenPunctuationField
-            enabled={writingSettings.spoken_punctuation}
-            disabled={!settingsLoaded}
-            onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
-          />
-          <VoiceCommandsField
-            enabled={writingSettings.editing_commands}
-            disabled={!settingsLoaded}
-            onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
-          />
-          <LocalLightSetting onStatusChange={setLocalLightStatus} />
-        </section>
+            <section className="overflow-hidden rounded-[14px] border border-border bg-card">
+              <PolishDisclosure
+                title="More options"
+                subtitle="Keep my words, nearby text, learned tone, AI-app note"
+              >
+                <div className="pt-1">
+                  <KeepWordsSetting
+                    checked={settings?.polish_keep_words ?? false}
+                    onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })}
+                  />
+                  <PolishContextSetting
+                    checked={settings?.polish_context_enabled ?? true}
+                    onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })}
+                  />
+                  <LearnedToneSetting
+                    enabled={settings?.learned_tone_enabled ?? false}
+                    keepWords={settings?.polish_keep_words ?? false}
+                    onEnabledChange={(checked) => void Promise.resolve(updateSettings({ learned_tone_enabled: checked }, { publishAfterSave: true }))
+                      .catch(() => { toast.error("Couldn’t save the learned tone setting."); })}
+                  />
+                  <AgentNoteSetting
+                    value={writingSettings.agent_note}
+                    disabled={!settingsLoaded}
+                    onChange={handleWritingSettingsChange}
+                  />
+                </div>
+              </PolishDisclosure>
+              <PolishDisclosure
+                title="Offline dictation tools"
+                subtitle="Spoken punctuation, voice commands, on-device cleanup"
+                keepMounted
+              >
+                <div className="space-y-3 pt-3">
+                  <SpokenPunctuationField
+                    enabled={writingSettings.spoken_punctuation}
+                    disabled={!settingsLoaded}
+                    onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
+                  />
+                  <VoiceCommandsField
+                    enabled={writingSettings.editing_commands}
+                    disabled={!settingsLoaded}
+                    onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
+                  />
+                  {localLightControl}
+                </div>
+              </PolishDisclosure>
+            </section>
+          </>
+        )}
       </SettingsPage>
 
       <ProviderSetupDialog

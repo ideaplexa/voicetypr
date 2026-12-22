@@ -143,9 +143,9 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
         aria-describedby="provider-setup-description"
       >
         <DialogHeader>
-          <DialogTitle>Choose provider &amp; model</DialogTitle>
+          <DialogTitle>Connect AI</DialogTitle>
           <DialogDescription id="provider-setup-description">
-            {`Use your own cloud API key or an agent already installed on this ${isMacOS ? "Mac" : "PC"}.`}
+            {`Connect an AI account or use an app already on this ${isMacOS ? "Mac" : "PC"}.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -163,18 +163,18 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <TabsList aria-label="Polish provider type">
-              <TabsTrigger value="cloud">Cloud API</TabsTrigger>
-              <TabsTrigger value="local">Local Agents</TabsTrigger>
+              <TabsTrigger value="cloud">AI account</TabsTrigger>
+              <TabsTrigger value="local">App on this computer</TabsTrigger>
             </TabsList>
             {providerTab === "cloud" && (
               <div className="relative min-w-0 flex-1 sm:max-w-72">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   id="ai-provider-model-search"
-                  aria-label="Search cloud providers and models"
+                  aria-label="Search AI accounts and models"
                   value={providerSearch}
                   onChange={(event) => setProviderSearch(event.target.value)}
-                  placeholder="Search cloud APIs"
+                  placeholder="Search AI accounts"
                   className="pl-9"
                 />
               </div>
@@ -194,8 +194,8 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
                   {providerQuery
                     ? "No providers or models match your search."
                     : providerTab === "local"
-                      ? "No local AI apps available."
-                      : "No cloud providers available."}
+                      ? "No apps found on this computer."
+                      : "No AI accounts available."}
                 </div>
               )}
 

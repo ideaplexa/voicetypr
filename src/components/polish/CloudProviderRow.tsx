@@ -1,3 +1,4 @@
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/settings/SettingsButton";
 import {
@@ -20,7 +21,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { Brain, ExternalLink, Key, RefreshCw, Settings2, Trash2, Zap } from "lucide-react";
+import { ExternalLink, Key, RefreshCw, Settings2, Trash2, Zap } from "lucide-react";
 import {
   formatModelCost,
   fromModelSelectValue,
@@ -74,9 +75,11 @@ export function CloudProviderRow({
   return (
     <div className={providerRowShellClass(isSelected, false)}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <ProviderBrandIcon providerId={provider.id} size={8} />
+          <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className={`pointer-events-none text-sm font-semibold ${provider.color}`}>
+            <h3 className="pointer-events-none text-sm font-semibold text-foreground">
               {provider.name}
             </h3>
             {isSelected && (
@@ -84,12 +87,12 @@ export function CloudProviderRow({
                 Active
               </Badge>
             )}
-            {provider.status === "experimental" && <Badge variant="outline">Experimental</Badge>}
             {statusCopy && <span className="text-xs text-muted-foreground">{statusCopy}</span>}
           </div>
           {!provider.isCustom && hasKey && (
             <p className="mt-1 text-xs text-muted-foreground">{latencyChipCopy}</p>
           )}
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-end">
@@ -188,19 +191,13 @@ export function CloudProviderRow({
                     aria-label={`Effort for ${provider.name}`}
                   >
                     <SelectValue>
-                      <span className="inline-flex items-center gap-1.5">
-                        <Brain className="h-3.5 w-3.5 shrink-0" />
-                        {formatNativeEffort(reasoning)}
-                      </span>
+                      <span>{formatNativeEffort(reasoning)}</span>
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     {reasoningLevels.map((level) => (
                       <SelectItem key={level} value={level}>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Brain className="h-3.5 w-3.5 shrink-0" />
-                          {formatNativeEffort(level)}
-                        </span>
+                        <span>{formatNativeEffort(level)}</span>
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -208,7 +205,7 @@ export function CloudProviderRow({
               )}
               {supportsFastMode && (
                 <label
-                  className="flex h-9 items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium"
+                  className="flex h-9 items-center gap-2 px-1 text-xs font-medium text-muted-foreground"
                   title="Use the provider's faster service tier. Provider pricing may be higher."
                 >
                   <span className="flex flex-col leading-tight">

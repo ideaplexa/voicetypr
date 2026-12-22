@@ -1,3 +1,4 @@
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/settings/SettingsButton";
 import {
@@ -8,7 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/settings/SettingsSwitch";
-import { Brain, Check, Copy, RefreshCw } from "lucide-react";
+import { Check, Copy, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatReasoningLevel } from "./agentCli";
 import { AgentModelPickerDialog } from "./AgentModelPickerDialog";
@@ -129,9 +130,11 @@ export function AgentProviderRow({
       }}
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <ProviderBrandIcon providerId={provider.id} size={8} />
+          <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className={`pointer-events-none text-sm font-semibold ${provider.color}`}>
+            <h3 className="pointer-events-none text-sm font-semibold text-foreground">
               {provider.name}
             </h3>
             {isSelected && (
@@ -139,7 +142,6 @@ export function AgentProviderRow({
                 Active
               </Badge>
             )}
-            {provider.status === "experimental" && <Badge variant="outline">Experimental</Badge>}
             {statusCopy &&
               (agentProbe?.state === "outdated" ? (
                 <Badge
@@ -161,6 +163,7 @@ export function AgentProviderRow({
               </>
             )}
           </p>
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-end">
@@ -189,19 +192,13 @@ export function AgentProviderRow({
                 aria-label={`${provider.id === "claude-code" ? "Effort" : "Thinking"} for ${provider.name}`}
               >
                 <SelectValue>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Brain className="h-3.5 w-3.5 shrink-0" />
-                    {formatReasoningLevel(reasoning)}
-                  </span>
+                  <span>{formatReasoningLevel(reasoning)}</span>
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {reasoningLevels.map((level) => (
                   <SelectItem key={level} value={level}>
-                    <span className="inline-flex items-center gap-1.5">
-                      <Brain className="h-3.5 w-3.5 shrink-0" />
-                      {formatReasoningLevel(level)}
-                    </span>
+                    <span>{formatReasoningLevel(level)}</span>
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -209,8 +206,8 @@ export function AgentProviderRow({
           )}
           {agentProbe?.supportsFastMode && (
             <label
-              className="flex h-9 items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium"
-              title="Use this CLI's native fast service mode. Provider pricing may be higher."
+              className="flex h-9 items-center gap-2 px-1 text-xs font-medium text-muted-foreground"
+              title="Use this app's faster service mode. Provider pricing may be higher."
             >
               Fast
               <Switch

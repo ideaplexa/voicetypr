@@ -1,21 +1,115 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
-import type { AISettings } from "@/types/ai";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { normalizeAISettings, type AISettingsResponse } from "@/components/polish/agentCli";
+import { useSettings } from "@/contexts/SettingsContext";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
+import type { AppSettings } from "@/types";
+import type { EnhancementOptions, EnhancementPreset } from "@/types/ai";
+import type { LocalLightStatus } from "@/types";
 
 export type PolishReadiness = "works" | "turn_on" | "needs_provider";
 
-/** Read the selected provider's setup and enabled state without checking remote availability. */
-export function usePolishCanRun(): PolishReadiness | null {
-  const [readiness, setReadiness] = useState<PolishReadiness | null>(null);
+export interface PolishReadinessInput {
+  aiEnabled: boolean;
+  polishReady?: boolean;
+  preset: EnhancementPreset;
+  localLight?: LocalLightStatus | null;
+  keepWords?: boolean;
+  finalTextLanguage?: string;
+  transcriptionTask?: AppSettings["transcription_task"];
+}
+
+/**
+ * Mirrors local_polish::light::standalone_ready. An installed Local Light is a
+ * Polish source only when it can actually do the safe Clean pass right now.
+ */
+export function localLightCanRunClean(input: {
+  polishReady?: boolean;
+  localLight?: LocalLightStatus | null;
+  keepWords?: boolean;
+  finalTextLanguage?: string;
+  transcriptionTask?: AppSettings["transcription_task"];
+}): boolean {
+  const status = input.localLight;
+  return Boolean(
+    status?.supported &&
+      status.enabled &&
+      status.state.state === "ready" &&
+      !input.polishReady &&
+      !input.keepWords &&
+      (input.finalTextLanguage ?? "same_as_transcript") === "same_as_transcript" &&
+      (input.transcriptionTask ?? "transcribe") === "transcribe",
+  );
+}
+
+/** One shared answer for Home, tray/menu behavior, and the Polish screen. */
+export function resolvePolishReadiness(input: PolishReadinessInput): PolishReadiness {
+  const polishReady = Boolean(input.polishReady);
+  const localLightReady = localLightCanRunClean(input);
+  const polishOn = input.preset !== "PersonalDictation";
+
+  if (polishOn && ((input.aiEnabled && polishReady) || localLightReady)) return "works";
+  if (polishReady || localLightReady) return "turn_on";
+  return "needs_provider";
+}
+
+interface PolishReadinessSnapshot {
+  aiEnabled: boolean;
+  polishReady?: boolean;
+  preset: EnhancementPreset;
+  localLight: LocalLightStatus | null;
+}
+
+async function loadPolishSnapshot(): Promise<PolishReadinessSnapshot> {
+  const [aiResponse, enhancementOptions, localLight] = await Promise.all([
+    invoke<AISettingsResponse>("get_ai_settings"),
+    invoke<EnhancementOptions>("get_enhancement_options"),
+    invoke<LocalLightStatus>("get_local_light_status").catch(() => null),
+  ]);
+  const aiSettings = normalizeAISettings(aiResponse);
+  return {
+    aiEnabled: aiSettings.enabled,
+    polishReady: aiSettings.polishReady,
+    preset: enhancementOptions.preset,
+    localLight,
+  };
+}
+
+/**
+ * `"works"` only when the next dictation can really be polished. Subscribes
+ * to Polish lifecycle events so Home cannot drift from Polish.
+ */
+export function usePolishCanRun() {
+  const { settings } = useSettings();
+  const [snapshot, setSnapshot] = useState<PolishReadinessSnapshot | null>(null);
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((value) => value + 1), []);
+
   useEffect(() => {
     let active = true;
-    void invoke<Pick<AISettings, "polishReady" | "enabled"> | null>("get_ai_settings")
-      .then((settings) => {
-        if (!active) return;
-        setReadiness(!settings?.polishReady ? "needs_provider" : settings.enabled ? "works" : "turn_on");
-      })
-      .catch(() => { if (active) setReadiness(null); });
-    return () => { active = false; };
-  }, []);
-  return readiness;
+    loadPolishSnapshot()
+      .then((next) => { if (active) setSnapshot(next); })
+      .catch(() => { if (active) setSnapshot(null); });
+    return () => {
+      active = false;
+    };
+  }, [tick]);
+  useTauriEvent("polish-options-changed", reload);
+  useTauriEvent("ai-enabled-changed", reload);
+  useTauriEvent("local-light-delivery-changed", reload);
+
+  return useMemo(() => {
+    if (!snapshot) return null;
+    return resolvePolishReadiness({
+      aiEnabled: snapshot.aiEnabled,
+      polishReady: snapshot.polishReady,
+      preset: snapshot.preset,
+      localLight: snapshot.localLight,
+      // Until the shared settings read arrives, do not claim Local Light can run;
+      // its keep-words and final-language limits may be unknown.
+      keepWords: settings ? settings.polish_keep_words : true,
+      finalTextLanguage: settings?.final_text_language,
+      transcriptionTask: settings?.transcription_task,
+    });
+  }, [settings, snapshot]);
 }

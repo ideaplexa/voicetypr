@@ -1,43 +1,45 @@
+import { useState } from "react";
 import { InfoButton, PageHeader } from "@/components/settings/settings-ui";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { Switch } from "@/components/ui/switch";
 
-/** Whether Polish is ready for the next dictation. */
-export type PolishOutcome = "on" | "off";
-
-const OUTCOME: Record<PolishOutcome, { label: string; chip: string; dot: string }> = {
-  on: { label: "Polish is on", chip: "bg-sage-bg text-sage", dot: "bg-sage" },
-  off: { label: "Polish is off", chip: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
-};
-
-export function EnhancementsHeader({ outcome }: {
-  /** null while the Polish status is loading. */
-  outcome: PolishOutcome | null;
+/** Polish page header with the single master on/off truth. */
+export function EnhancementsHeader({
+  enabled,
+  disabled = false,
+  onCheckedChange,
+}: {
+  enabled: boolean;
+  disabled?: boolean;
+  onCheckedChange: (enabled: boolean) => void;
 }) {
-  const [guideOpen, setGuideOpen] = useState(false);
-  return <>
-    <PageHeader title="Polish" description="Clean up fillers, false starts and punctuation."
-      action={<>
-        <InfoButton label="Polish guide" onClick={() => setGuideOpen(true)} />
-        <span role="status">
-          {outcome && <span className={cn("inline-flex items-center gap-1.5 rounded-full px-[9px] py-[3px] text-[11.5px] leading-[normal] font-medium", OUTCOME[outcome].chip)}
-            style={outcome === "on" ? { color: "var(--ready-text)" } : undefined}>
-            <span aria-hidden className={cn("size-1.5 rounded-full", OUTCOME[outcome].dot)} />{OUTCOME[outcome].label}
-          </span>}
-        </span>
-      </>} />
-    <Dialog open={guideOpen} onOpenChange={setGuideOpen}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader><DialogTitle>Polish guide</DialogTitle><DialogDescription>Choose an AI provider, default style and optional app styles. Dictionary has words, corrections and snippets.</DialogDescription></DialogHeader>
-        <div className="space-y-3 text-sm text-muted-foreground">
-          <p><strong className="text-foreground">Provider</strong> chooses the cloud API or isolated local agent used by Polish.</p>
-          <p><strong className="text-foreground">Dictionary</strong> protects words and names and can improve recognition.</p>
-          <p><strong className="text-foreground">Corrections</strong> applies exact replacements with or without Polish.</p>
-          <p><strong className="text-foreground">Snippets</strong> expands “insert” triggers into saved text.</p>
-          <p><strong className="text-foreground">Modes</strong> sets the default writing mode and optional per-app overrides.</p>
-        </div>
-      </DialogContent>
-    </Dialog>
-  </>;
+  const [showGuide, setShowGuide] = useState(false);
+
+  return (
+    <>
+      <PageHeader
+        title="Polish"
+        description="Turn rough dictation into clean, ready-to-send text."
+        action={
+          <div className="flex items-center gap-2 pt-1">
+            <InfoButton label="How Polish works" onClick={() => setShowGuide(true)} />
+            <Switch aria-label="Polish" checked={enabled} disabled={disabled} onCheckedChange={onCheckedChange} />
+          </div>
+        }
+      />
+      <Dialog open={showGuide} onOpenChange={setShowGuide}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>How Polish works</DialogTitle>
+            <DialogDescription>Three independent choices shape the final text.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm text-muted-foreground">
+            <p><strong className="text-foreground">Provider</strong> chooses the AI account or app on this computer Polish uses.</p>
+            <p><strong className="text-foreground">Style</strong> chooses how much Polish reshapes your words, from cleanup only to code-ready text.</p>
+            <p><strong className="text-foreground">Language</strong> chooses whether the final text stays in the language you speak or is written in another language.</p>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }

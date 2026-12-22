@@ -22,6 +22,8 @@ interface LanguageSelectionProps {
   supportedLanguages?: readonly string[];
   priorityLanguages?: readonly string[];
   label?: string;
+  disabled?: boolean;
+  sameAsOptionLabel?: string;
 }
 
 export function LanguageSelection({
@@ -32,6 +34,8 @@ export function LanguageSelection({
   supportedLanguages,
   priorityLanguages,
   label = "Spoken language",
+  disabled = false,
+  sameAsOptionLabel,
 }: LanguageSelectionProps) {
   const [open, setOpen] = React.useState(false);
 
@@ -54,16 +58,18 @@ export function LanguageSelection({
             role="combobox"
             aria-label={label}
             aria-expanded={open}
-            disabled={englishOnly}
+            disabled={disabled || englishOnly}
             className={cn("w-48 justify-between", className)}
           />
         }
       >
         {englishOnly
           ? "English"
-          : value
-            ? languages.find((language) => language.value === value)?.label
-            : "Select language"}
+          : value === "same_as_transcript" && sameAsOptionLabel
+            ? sameAsOptionLabel
+            : value
+              ? languages.find((language) => language.value === value)?.label
+              : "Select language"}
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
       <PopoverContent align={priorityLanguages ? "end" : "center"} className={cn("w-[200px] p-0", priorityLanguages && "w-[248px] rounded-[26px] p-1")}>
@@ -71,6 +77,20 @@ export function LanguageSelection({
           <CommandInput placeholder="Search language..." className="h-9" />
           <CommandList>
             <CommandEmpty>No language found.</CommandEmpty>
+            {sameAsOptionLabel ? (
+              <CommandGroup>
+                <CommandItem
+                  value={sameAsOptionLabel}
+                  onSelect={() => {
+                    onValueChange("same_as_transcript");
+                    setOpen(false);
+                  }}
+                >
+                  {sameAsOptionLabel}
+                  <Check aria-hidden className={cn("ml-auto", value === "same_as_transcript" ? "opacity-100" : "opacity-0")} />
+                </CommandItem>
+              </CommandGroup>
+            ) : null}
             {(priorityLanguages ? [
               { heading: "Languages you speak", items: priorityLanguages.flatMap((code) => displayed.filter((language) => language.value === code)) },
               { heading: "All languages", items: displayed.filter((language) => !priorityLanguages.includes(language.value)) },

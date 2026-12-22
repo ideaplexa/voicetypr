@@ -102,8 +102,10 @@ beforeEach(() => {
       case "save_settings":
       case "open_microphone_settings":
       case "get_ai_settings":
+      case "get_local_light_status":
       case "get_telemetry_status":
       case "get_active_remote_server": return null;
+      case "get_enhancement_options": return { preset: "PersonalDictation" };
       case "check_accessibility_permission": return true;
       case "get_microphone_permission_status": return native.permission();
       case "get_audio_devices": return [];

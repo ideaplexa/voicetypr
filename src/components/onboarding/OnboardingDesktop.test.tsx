@@ -168,6 +168,15 @@ const toShortcut = async (user: User) => {
   await screen.findByRole("heading", { name: "Your shortcut" });
 };
 
+/** Render onboarding and walk it to the shortcut step; returns the user driver. */
+const renderAtShortcut = async () => {
+  const user = userEvent.setup();
+  renderOnboarding();
+  await reachSetup(user);
+  await toShortcut(user);
+  return user;
+};
+
 const reachSetup = async (user: User) => {
   await openEngine(user);
   await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -214,6 +223,14 @@ const nativeAnswer = (command: string, args?: unknown): Promise<unknown> => {
       return Promise.resolve(true);
     case "get_ai_settings":
       return Promise.resolve(aiSettings);
+    case "get_enhancement_options":
+      // The backend never reports a bare style while AI is on: enabling a
+      // provider moves the preset off Personal, and disabling it moves it back.
+      return Promise.resolve({ preset: aiSettings.enabled ? "CleanDictation" : "PersonalDictation" });
+    case "get_local_light_status":
+      return Promise.resolve({ supported: false, platform: null, enabled: false, published: false, state: { state: "unsupported" }, download_size: 0, model_size: 0, installed_size: 0 });
+    case "get_settings":
+      return Promise.resolve(settingsState);
     case "get_shortcut_settings":
       return Promise.resolve({ bindings: [] });
     case "get_onboarding_try":
@@ -335,10 +352,7 @@ describe("OnboardingDesktop", () => {
           ? "Invalid key combination: Single-key shortcuts must be a function key (F1-F24), a numpad key, or a navigation key"
           : null,
       );
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       expect(screen.getAllByRole("button", { name: /report a problem/i })).toHaveLength(1);
       await user.click(screen.getByRole("button", { name: /^Change$/ }));
       await user.click(screen.getByTitle("Change hotkey"));
@@ -366,10 +380,7 @@ describe("OnboardingDesktop", () => {
       failWhen((command, args) =>
         command === "set_primary_recording_shortcut" && args?.request?.value === "CommandOrControl+K" ? "Recording shortcut refused" : null,
       );
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       await user.click(screen.getByRole("button", { name: /^Change$/ }));
       await user.click(screen.getByTitle("Change hotkey"));
       fireEvent.keyDown(window, { key: "k", code: "KeyK", metaKey: true });
@@ -1332,10 +1343,7 @@ describe("OnboardingDesktop", () => {
   });
 
   it("saves isolated_tap binding when bare modifier captured with Hold to talk OFF", async () => {
-    const user = userEvent.setup();
-    renderOnboarding();
-    await reachSetup(user);
-    await toShortcut(user);
+    const user = await renderAtShortcut();
     await user.click(screen.getByRole("button", { name: /^Change$/ }));
     await user.click(screen.getByTitle("Change hotkey"));
 
@@ -1353,10 +1361,7 @@ describe("OnboardingDesktop", () => {
   });
 
   it("saves modifier_hold binding when bare modifier captured with Hold to talk ON", async () => {
-    const user = userEvent.setup();
-    renderOnboarding();
-    await reachSetup(user);
-    await toShortcut(user);
+    const user = await renderAtShortcut();
     await user.click(screen.getByRole("button", { name: /^Change$/ }));
     await user.click(screen.getByTitle("Change hotkey"));
 
@@ -1382,10 +1387,7 @@ describe("OnboardingDesktop", () => {
           : { ok: true },
       ),
     );
-    const user = userEvent.setup();
-    renderOnboarding();
-    await reachSetup(user);
-    await toShortcut(user);
+    const user = await renderAtShortcut();
     await user.click(screen.getByRole("button", { name: /^Change$/ }));
     await user.click(screen.getByTitle("Change hotkey"));
     fireEvent.keyDown(window, { key: "Alt", code: "AltRight", altKey: true });
@@ -1408,10 +1410,7 @@ describe("OnboardingDesktop", () => {
     invokeMock.mockImplementation((command: string, ...rest: unknown[]) =>
       command === "set_primary_recording_shortcut" ? Promise.reject("Recording shortcut refused") : base?.(command, ...rest),
     );
-    const user = userEvent.setup();
-    renderOnboarding();
-    await reachSetup(user);
-    await toShortcut(user);
+    const user = await renderAtShortcut();
     await user.click(screen.getByRole("button", { name: /^Change$/ }));
     await user.click(screen.getByTitle("Change hotkey"));
     fireEvent.keyDown(window, { key: "Alt", code: "AltRight", altKey: true });
@@ -1443,10 +1442,7 @@ describe("OnboardingDesktop", () => {
     };
 
     it("keeps the mode and Change locked until Continue's save settles", async () => {
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       const finish = holdNext("get_shortcut_settings");
 
       await user.click(screen.getByRole("button", { name: /^continue$/i }));
@@ -1462,10 +1458,7 @@ describe("OnboardingDesktop", () => {
     });
 
     it("keeps the shortcut field and Hold to talk locked until Save hotkey settles", async () => {
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       await user.click(screen.getByRole("button", { name: /^Change$/ }));
       await user.click(screen.getByTitle("Change hotkey"));
       fireEvent.keyDown(window, { key: "k", code: "KeyK", metaKey: true });
@@ -1694,10 +1687,7 @@ describe("OnboardingDesktop", () => {
   ] as const)("uses the platform default shortcut in the copy on %s", async (platform, hotkey, cap) => {
     Object.assign(platformMock, { isMacOS: platform === "macos", isWindows: platform === "windows" });
     settingsState.hotkey = "";
-    const user = userEvent.setup();
-    renderOnboarding();
-    await reachSetup(user);
-    await toShortcut(user);
+    const user = await renderAtShortcut();
     expect((await screen.findAllByLabelText(`${cap} + Space`)).length).toBeGreaterThan(0);
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", hotkey, "toggle")));
@@ -2117,10 +2107,7 @@ describe("OnboardingDesktop", () => {
 
   it("saves the Windows shortcut once while registration is pending", async () => {
     Object.assign(platformMock, { isMacOS: false, isWindows: true });
-    const user = userEvent.setup();
-    renderOnboarding();
-    await reachSetup(user);
-    await toShortcut(user);
+    const user = await renderAtShortcut();
     let resolveSave: (() => void) | undefined;
     const pendingSave = new Promise<void>((resolve) => {
       resolveSave = resolve;
@@ -2592,10 +2579,7 @@ describe("OnboardingDesktop", () => {
     });
 
     it("Skip on the shortcut saves the default and names it on the next screen", async () => {
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
       expect(invokeMock).toHaveBeenCalledWith(...primaryWrite("combo", "Alt+Space", "toggle"));
@@ -2606,10 +2590,7 @@ describe("OnboardingDesktop", () => {
 
     it("Skip on the shortcut keeps Hold to talk for a hold-to-talk user", async () => {
       Object.assign(settingsState, { recording_mode: "push_to_talk" });
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       expect(screen.getByRole("radio", { name: /^hold to talk/i })).toHaveAttribute("aria-checked", "true");
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
@@ -2623,10 +2604,7 @@ describe("OnboardingDesktop", () => {
       const base = invokeMock.getMockImplementation();
       invokeMock.mockImplementation((command: string, args?: unknown) =>
         command === "set_primary_recording_shortcut" ? Promise.reject("Failed to register") : base?.(command, args));
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       await skipForNow(user);
       expect(await screen.findByRole("heading", { name: "Let AI tidy your words" })).toBeInTheDocument();
       expect(screen.getByText("Voicetypr couldn’t save or check a shortcut. Set one in Recording.")).toBeInTheDocument();
@@ -2656,10 +2634,7 @@ describe("OnboardingDesktop", () => {
     });
 
     it("Finish later opens the app on Home and remembers the step", async () => {
-      const user = userEvent.setup();
-      renderOnboarding();
-      await reachSetup(user);
-      await toShortcut(user);
+      const user = await renderAtShortcut();
       await user.click(screen.getByRole("button", { name: "Finish later" }));
       await waitFor(() => expect(onCompleteMock).toHaveBeenCalledWith("home"));
       expect(updateSettingsMock).toHaveBeenCalledWith({ onboarding_completed: true }, { publishAfterSave: true });

@@ -1,33 +1,71 @@
-import { renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { capabilityGroups } from "@/components/capabilities/capabilityCatalog";
-import { usePolishCanRun } from "@/lib/polish-ready";
+import { describe, expect, it } from "vitest";
+import { localLightCanRunClean, resolvePolishReadiness } from "@/lib/polish-ready";
+import type { LocalLightStatus } from "@/types";
 
-const invokeMock = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
-
-const answer = (value: Record<string, unknown>) =>
-  invokeMock.mockImplementation((command: string) => Promise.resolve(command === "get_ai_settings" ? value : null));
-const polishBadge = (readiness: ReturnType<typeof usePolishCanRun>) =>
-  capabilityGroups(false, readiness).flatMap((group) => group.items).find((item) => item.id === "polish")?.badge;
-const settle = async (value: Record<string, unknown>) => {
-  answer(value);
-  const { result } = renderHook(() => usePolishCanRun());
-  await waitFor(() => expect(result.current).not.toBeNull());
-  return result.current;
+const installedLocalLight: LocalLightStatus = {
+  supported: true,
+  enabled: true,
+  published: false,
+  platform: "macos",
+  download_size: 100,
+  installed_size: 100,
+  model_size: 100,
+  state: { state: "ready" },
 };
 
-describe("usePolishCanRun", () => {
-  beforeEach(() => invokeMock.mockReset());
+describe("resolvePolishReadiness", () => {
+  it("distinguishes working, configured-but-off, and unconnected Polish", () => {
+    expect(resolvePolishReadiness({
+      aiEnabled: true,
+      polishReady: true,
+      preset: "CleanDictation",
+    })).toBe("works");
+    expect(resolvePolishReadiness({
+      aiEnabled: false,
+      polishReady: true,
+      preset: "PersonalDictation",
+    })).toBe("turn_on");
+    expect(resolvePolishReadiness({
+      aiEnabled: false,
+      polishReady: false,
+      preset: "PersonalDictation",
+    })).toBe("needs_provider");
+  });
+
+  it("requires a selected non-off style before saying Polish works", () => {
+    expect(resolvePolishReadiness({
+      aiEnabled: true,
+      polishReady: true,
+      preset: "PersonalDictation",
+    })).toBe("turn_on");
+  });
+
+  it("treats an installed eligible Local Light as a real Polish source", () => {
+    const input = {
+      aiEnabled: false,
+      polishReady: false,
+      localLight: installedLocalLight,
+      keepWords: false,
+      finalTextLanguage: "same_as_transcript",
+      transcriptionTask: "transcribe" as const,
+    };
+    expect(localLightCanRunClean(input)).toBe(true);
+    expect(resolvePolishReadiness({ ...input, preset: "CleanDictation" })).toBe("works");
+  });
 
   it.each([
-    [{ enabled: true, polishReady: true }, "works", "Works now"],
-    [{ enabled: false, polishReady: true }, "turn_on", "Turn on first"],
-    [{ enabled: true, polishReady: false }, "needs_provider", "Needs a provider"],
-  ] as const)("derives readiness from the selected provider (%j)", async (settings, expected, badge) => {
-    const readiness = await settle(settings);
-    expect(readiness).toBe(expected);
-    expect(polishBadge(readiness)).toBe(badge);
-    expect(invokeMock.mock.calls).toEqual([["get_ai_settings"]]);
+    ["keep words is on", { keepWords: true }],
+    ["the final language differs", { finalTextLanguage: "hi" }],
+    ["the model is not ready", { localLight: { ...installedLocalLight, state: { state: "not_installed" as const } } }],
+    ["the feature is off", { localLight: { ...installedLocalLight, enabled: false } }],
+    ["a provider is configured", { polishReady: true }],
+  ])("does not use Local Light when %s", (_name, override) => {
+    expect(localLightCanRunClean({
+      polishReady: false,
+      localLight: installedLocalLight,
+      keepWords: false,
+      finalTextLanguage: "same_as_transcript",
+      ...override,
+    })).toBe(false);
   });
 });

@@ -109,6 +109,10 @@ export function LocalLightSetting({
     setStatus((current) => (current ? { ...current, state } : current));
   });
 
+  useTauriEvent("polish-options-changed", () => {
+    void loadStatus();
+  });
+
   const run = useCallback(async (command: string, failure: string) => {
     setBusy(true);
     try {

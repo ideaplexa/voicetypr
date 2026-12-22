@@ -1,0 +1,92 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+import { AppRulesCard } from "@/components/polish/AppRulesCard";
+import type { AppFormattingRule } from "@/types/writing";
+
+const rules: AppFormattingRule[] = [
+  { app_name: "Slack", preset: "Message", enabled: true, press_enter: false, delivery_mode: "text" },
+  { app_name: "Cursor", preset: "Code", enabled: false, press_enter: true, delivery_mode: "text" },
+];
+
+function renderRules(change = vi.fn(), overrides: Partial<Parameters<typeof AppRulesCard>[0]> = {}) {
+  render(<AppRulesCard
+    rules={rules}
+    onWritingSettingsChange={change}
+    modeAvailable={() => true}
+    {...overrides}
+  />);
+  return change;
+}
+
+async function expand(name: string) {
+  await userEvent.setup().click(screen.getByRole("button", { name: new RegExp(name) }));
+}
+
+it("renders compact one-line branded app rows until one is expanded", async () => {
+  const { container } = render(<AppRulesCard rules={rules} onWritingSettingsChange={vi.fn()} modeAvailable={() => true} />);
+  expect(container.querySelector('[data-brand="app-slack"]')).toBeTruthy();
+  expect(container.querySelector('[data-brand="app-cursor"]')).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Slack · Message/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Cursor · Code · Paused/ })).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "App name 1" })).toBeNull();
+
+  await expand("Slack");
+  expect(screen.getByRole("textbox", { name: "App name 1" })).toHaveValue("Slack");
+  expect(screen.queryByRole("textbox", { name: "App name 2" })).toBeNull();
+});
+
+it("retains app editing, style selection, enable and delete behavior inside the expanded row", async () => {
+  const change = renderRules();
+  const user = userEvent.setup();
+  await expand("Slack");
+  fireEvent.change(screen.getByRole("textbox", { name: "App name 1" }), { target: { value: "Mail" } });
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], app_name: "Mail" }, rules[1]] });
+  await user.click(screen.getByRole("combobox", { name: "Style for Slack" }));
+  await user.click(await screen.findByRole("option", { name: "Writing" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], preset: "Writing" }, rules[1]] });
+  await user.click(screen.getByRole("switch", { name: "Enable Slack style" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], enabled: false }, rules[1]] });
+  await user.click(screen.getByRole("button", { name: "Delete Slack style" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [rules[1]] });
+});
+
+it("adds a new app expanded with Enter after pasting off", async () => {
+  const change = renderRules();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Add app rule" }));
+  expect(change).toHaveBeenLastCalledWith({
+    app_formatting_rules: [...rules, { app_name: "", preset: "CleanDictation", enabled: true, press_enter: false, delivery_mode: "text" }],
+  });
+});
+
+it("preserves audio clip delivery and Enter-after-pasting controls", async () => {
+  const change = renderRules();
+  const user = userEvent.setup();
+  await expand("Slack");
+  expect(screen.getByRole("combobox", { name: "Style for Slack" })).toBeInTheDocument();
+  const delivery = screen.getByRole("group", { name: "Delivery for Slack" });
+  await user.click(within(delivery).getByRole("button", { name: "Send audio clip" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], delivery_mode: "audio_clip" }, rules[1]] });
+  await user.click(screen.getByRole("switch", { name: "Press Enter after pasting in Slack" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], press_enter: true }, rules[1]] });
+});
+
+it("hides the style picker in audio mode while keeping delivery and Enter controls", async () => {
+  const change = vi.fn();
+  render(<AppRulesCard
+    rules={[{ ...rules[0], delivery_mode: "audio_clip" }]}
+    onWritingSettingsChange={change}
+    modeAvailable={() => true}
+  />);
+  await expand("Slack");
+  expect(screen.queryByRole("combobox", { name: "Style for Slack" })).toBeNull();
+  expect(screen.getByText("Skips transcription and pastes your voice clip.")).toBeTruthy();
+  const delivery = screen.getByRole("group", { name: "Delivery for Slack" });
+  await userEvent.setup().click(within(delivery).getByRole("button", { name: "Dictate text" }));
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], delivery_mode: "text" }] });
+});
+
+it("disables every expanded app-rule control while settings are unavailable", async () => {
+  renderRules(vi.fn(), { disabled: true });
+  expect(screen.getByRole("button", { name: /Slack · Message/ })).toBeDisabled();
+});

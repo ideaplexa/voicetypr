@@ -239,7 +239,8 @@ describe("Home", () => {
     const onNavigate = vi.fn();
     const { unmount } = render(<OverviewTab onNavigate={onNavigate} />);
     const section = await screen.findByRole("region", { name: "Get more out of Voicetypr" });
-    expect(within(section).getByText("Turn on Polish")).toBeInTheDocument();
+    // Polish readiness resolves asynchronously, so its tip lands after the section.
+    expect(await within(section).findByText("Turn on Polish")).toBeInTheDocument();
     expect(within(section).getByText("Teach it your words")).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(within(section).getByRole("button", { name: /Set up/ }));
