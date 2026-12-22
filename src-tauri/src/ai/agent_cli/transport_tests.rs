@@ -418,6 +418,52 @@ print(json.dumps({'event':'result','result':{'conversation_id':'id','status':'SU
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn agy_auth_prompt_terminates_a_hanging_process_as_sign_in_required() {
+    for stream in ["stdout", "stderr"] {
+        let script = if stream == "stdout" {
+            r#"
+import sys,time
+sys.stdout.write('Authentication required. Please visit the URL to log in\n')
+sys.stdout.flush()
+time.sleep(30)
+"#
+        } else {
+            r#"
+import sys,time
+sys.stderr.write('Authentication required. Please visit the URL to log in\n')
+sys.stderr.flush()
+time.sleep(30)
+"#
+        };
+        let (_dir, binary) = fixture(script);
+        let argv = cold_argv(&AGY_SPEC, "SYSTEM_CANARY_082");
+        let input = compose_cli_input("SYSTEM_CANARY_082", "TRANSCRIPT_CANARY_082");
+        let result = tokio::time::timeout(
+            Duration::from_secs(4),
+            cold_spawn_and_collect_with_model(
+                &AGY_SPEC,
+                &binary,
+                &argv,
+                InputMode::AgyStreamJson,
+                &input,
+                OutputParser::AgyStreamJson,
+                "",
+            ),
+        )
+        .await
+        .expect("auth detector must stop the hanging CLI promptly");
+        assert_eq!(
+            result
+                .expect_err("auth prompt is not a polish result")
+                .error,
+            crate::ai::error::AiProviderError::CliAuthRequired(AGY_SPEC.login_command),
+            "{stream}"
+        );
+    }
+}
+
+#[cfg(unix)]
 fn typed_user_data() -> String {
     AiPolishRequest {
         kind: Default::default(),

@@ -65,7 +65,11 @@ export interface ProviderRowProps {
   providerQuery: string;
   showGuidedSetup: boolean;
   polishStatsMap?: ReadonlyMap<string, AiPolishModelStats>;
-  onSelectModel: (providerId: string, modelId: string) => Promise<void>;
+  onSelectModel: (
+    providerId: string,
+    modelId: string,
+    options?: { autoDefault?: boolean },
+  ) => Promise<void>;
   onSelectReasoning: (providerId: string, reasoning: string) => Promise<void>;
   onToggleFastMode: (providerId: string, enabled: boolean) => Promise<void>;
   onRefreshAgentCli: (provider: AIProviderConfig) => Promise<void>;
@@ -81,6 +85,8 @@ export interface ProviderRowViewModel {
   agentCliRefreshing: boolean;
   hasKey: boolean;
   isSelected: boolean;
+  /** True once this provider has an explicit selection, including the blank CLI default. */
+  hasSelectedProviderModel: boolean;
   selectedModel: string;
   /** pi/omp have no model Polish can run, so the user chooses one of the latest. */
   needsLatestModel: boolean;
@@ -240,6 +246,7 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
     agentCliRefreshing,
     hasKey,
     isSelected,
+    hasSelectedProviderModel,
     selectedModel,
     needsLatestModel,
     modelSelectValue,

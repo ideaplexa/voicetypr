@@ -252,6 +252,8 @@ export interface TranscriptionWritingMeta {
   context_hint?: { app_name?: string; process_path?: string; category?: string };
   ai_provider?: string;
   ai_model?: string;
+  /** Content-free reason when Polish was attempted but fell back to unpolished/deterministic text. */
+  polish_fallback_reason?: string;
   /** Per-stage pipeline timings in milliseconds. */
   stage_timings?: {
     deterministic_ms: number;

@@ -145,4 +145,6 @@ pub struct WritingResult {
     pub ai_execution: Option<AiExecutionMetadata>,
     #[serde(skip)]
     pub ai_error: Option<AiProviderError>,
+    #[serde(skip)]
+    pub polish_fallback_reason: Option<String>,
 }

@@ -315,6 +315,147 @@ fn is_question(text: &str) -> bool {
         .any(|w| lower == *w || lower.starts_with(&format!("{w} ")))
 }
 
+/// Dictation often quotes or asks something and then keeps talking. Only a
+/// standalone question can be "answered" by Polish; in a multi-sentence take
+/// the question is part of the speaker's text, not a prompt to the model.
+fn multi_sentence_dictation(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut sentence_end = false;
+    for (index, ch) in chars.iter().copied().enumerate() {
+        let decimal_point = ch == '.'
+            && index > 0
+            && chars[index - 1].is_ascii_digit()
+            && chars.get(index + 1).is_some_and(char::is_ascii_digit);
+        if matches!(ch, '.' | '!' | '?' | '…') && !decimal_point {
+            sentence_end = true;
+        } else if sentence_end && ch.is_alphanumeric() {
+            return true;
+        } else if !(ch.is_whitespace() || matches!(ch, '\'' | '"' | '”' | '’' | ')' | ']')) {
+            sentence_end = false;
+        }
+    }
+    false
+}
+
+/// Sentence text in speaker order. `clauses` keeps commas as pauses and only
+/// sentence-ending marks (plus the unpunctuated tail) close a sentence here.
+fn sentence_slices(text: &str) -> Vec<&str> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    let mut cut = 0;
+    for (clause, mark) in clauses(text) {
+        cut += clause.len();
+        if mark == Mark::End {
+            let sentence = text[start..cut].trim();
+            if !sentence.is_empty() {
+                sentences.push(sentence);
+            }
+            start = cut;
+        }
+    }
+    if start < text.len() {
+        let tail = text[start..].trim();
+        if !tail.is_empty() {
+            sentences.push(tail);
+        }
+    }
+    sentences
+}
+
+fn is_word_subsequence(needle: &[String], haystack: &[String]) -> bool {
+    let mut at = 0;
+    for word in needle {
+        let Some(found) = haystack[at..]
+            .iter()
+            .position(|candidate| candidate == word)
+        else {
+            return false;
+        };
+        at += found + 1;
+    }
+    true
+}
+
+/// The grammatical frame that makes a question a question ("can we", not
+/// "we can"). Lexical cleanup may drop politeness or filler words, but this
+/// frame's order must survive.
+fn question_shape_words(sentence: &str) -> Vec<String> {
+    const FRAME_WORDS: &[&str] = &[
+        "what", "when", "where", "which", "who", "whom", "whose", "why", "how", "can", "could",
+        "would", "should", "will", "shall", "may", "might", "must", "do", "does", "did", "is",
+        "are", "was", "were", "am", "have", "has", "had", "i", "you", "he", "she", "it", "we",
+        "they", "there",
+    ];
+    let mut shaped = Vec::new();
+    for word in content_tokens(sentence) {
+        if FRAME_WORDS.contains(&word.as_str()) && shaped.last() != Some(&word) {
+            shaped.push(word);
+        }
+    }
+    shaped
+}
+
+fn question_shape_preserved(input: &str, output: &str) -> bool {
+    let input = question_shape_words(input);
+    input.is_empty() || is_word_subsequence(&input, &question_shape_words(output))
+}
+
+fn starts_with_answer_cue(sentence: &str) -> Option<String> {
+    const ANSWER_CUES: &[&str] = &[
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "no",
+        "nope",
+        "absolutely",
+        "definitely",
+        "certainly",
+        "exactly",
+        "correct",
+        "sure",
+        "right",
+        "ok",
+        "okay",
+    ];
+    let first = content_tokens(sentence).into_iter().next()?;
+    ANSWER_CUES.contains(&first.as_str()).then_some(first)
+}
+
+fn inserted_answer_cue(input: &str, output_sentences: &[&str]) -> bool {
+    let input_words: BTreeSet<String> = content_tokens(input).into_iter().collect();
+    let novel_cue = |sentence: &str, standalone: bool| {
+        starts_with_answer_cue(sentence).is_some_and(|cue| {
+            (!standalone || content_tokens(sentence).len() <= 5) && !input_words.contains(&cue)
+        })
+    };
+    output_sentences.last().is_some_and(|final_sentence| {
+        novel_cue(final_sentence, false)
+            || (output_sentences.len() >= 2
+                && novel_cue(output_sentences[output_sentences.len() - 2], true))
+    })
+}
+
+/// In a multi-sentence take an earlier rhetorical question is ordinary text,
+/// but a final question is still the speaker's question. Polish may punctuate
+/// it; it may not answer it or turn it into declarative wording.
+fn final_question_was_answered(input: &str, output: &str) -> bool {
+    let input_sentences = sentence_slices(input);
+    let Some(input_final) = input_sentences.last().copied() else {
+        return false;
+    };
+    if !is_question(input_final) {
+        return false;
+    }
+    let output_sentences = sentence_slices(output);
+    let Some(output_final) = output_sentences.last().copied() else {
+        return true;
+    };
+    !is_question(output_final)
+        || !question_shape_preserved(input_final, output_final)
+        || inserted_answer_cue(input, &output_sentences)
+}
+
 /// Only remove a leading wrapper introduced by the model. The executor validates
 /// the remaining payload normally, including answer and expansion checks.
 pub fn strip_inline_wrapper<'a>(output: &'a str, input: &str) -> &'a str {
@@ -395,7 +536,8 @@ pub fn check_with_terms(
         cap
     };
     let expanded = output.chars().count() > cap;
-    let low_overlap = if !translation && question_or_imperative(input) {
+    let multi_sentence = multi_sentence_dictation(input);
+    let low_overlap = if !translation && !multi_sentence && question_or_imperative(input) {
         let source = content_words(input);
         let target = content_words(output);
         !source.is_empty()
@@ -405,9 +547,11 @@ pub fn check_with_terms(
         false
     };
     let answered_question = !translation
-        && is_question(input)
-        && !is_question(output)
-        && !content_words(output).is_subset(&content_words(input));
+        && ((!multi_sentence
+            && is_question(input)
+            && !is_question(output)
+            && !content_words(output).is_subset(&content_words(input)))
+            || (multi_sentence && final_question_was_answered(input, output)));
     if expanded || low_overlap || answered_question {
         return Err(OutputGuardReason::Answered);
     }
@@ -828,6 +972,78 @@ const NOT_CONTENT: &str = "you your yours we our us they them its me myself mine
 /// to Mary" drops "John" five words before the cue.
 const TAKEN_BACK_WINDOW: usize = 8;
 
+/// Spoken hedges and address terms Clean mode may trim, without making the
+/// same letters meaningless everywhere. Boundary words ("man", "right") need
+/// discourse-marker evidence: a separating pause or a standalone one-word
+/// sentence. "Turn right" and "the right man" therefore stay content even at
+/// a clause edge. This exception applies only to words omitted from the input:
+/// newly invented words are never excused by it.
+fn droppable_spoken_hedge(words: &[String], index: usize, marks: &[Mark]) -> bool {
+    let word = words[index].as_str();
+    if matches!(
+        word,
+        "actually" | "honestly" | "literally" | "anyway" | "anyways" | "kinda" | "sorta"
+    ) {
+        return true;
+    }
+    let mark_before = index
+        .checked_sub(1)
+        .and_then(|before| marks.get(before))
+        .copied()
+        .unwrap_or(Mark::None);
+    let mark_after = marks.get(index).copied().unwrap_or(Mark::None);
+    let comma_before = mark_before == Mark::Comma;
+    let comma_after = mark_after == Mark::Comma;
+    let sentence_start = index == 0 || mark_before == Mark::End;
+    let sentence_end = index + 1 == words.len() || mark_after == Mark::End;
+    let separated_at_sentence_edge =
+        (sentence_start && comma_after) || (sentence_end && comma_before);
+    let standalone_sentence = sentence_start && mark_after == Mark::End;
+    let direction_or_contrast = |candidate: Option<&String>| {
+        candidate.is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "left" | "wrong" | "up" | "down" | "straight" | "center" | "centre"
+            )
+        })
+    };
+    let direction_or_contrast_neighbor =
+        direction_or_contrast(index.checked_sub(1).and_then(|before| words.get(before)))
+            || direction_or_contrast(words.get(index + 1));
+    let starts_comma_list =
+        sentence_start && comma_after && marks.get(index + 1).copied() == Some(Mark::Comma);
+    if matches!(word, "man" | "bro" | "whatever" | "though")
+        && !starts_comma_list
+        && (separated_at_sentence_edge || standalone_sentence)
+    {
+        return true;
+    }
+    if word == "right"
+        && !direction_or_contrast_neighbor
+        && !starts_comma_list
+        && (separated_at_sentence_edge || standalone_sentence)
+    {
+        return true;
+    }
+    let near_previous = |offset: usize, needle: &str| {
+        index
+            .checked_sub(offset)
+            .is_some_and(|at| words.get(at).is_some_and(|word| word == needle))
+    };
+    let near_next =
+        |offset: usize, needle: &str| words.get(index + offset).is_some_and(|word| word == needle);
+    match word {
+        // Only the full conversational tail "or something/things like that"
+        // is expendable. "Bring the things" and "I need something" are not.
+        "something" | "stuff" | "thing" | "things" => {
+            let or_before = near_previous(1, "or") || near_previous(2, "or");
+            let like_offset = [1, 2].into_iter().find(|offset| near_next(*offset, "like"));
+            or_before && like_offset.is_some_and(|offset| near_next(offset + 1, "that"))
+        }
+        _ => false,
+    }
+}
+
 /// Lowercase words without accents, split at apostrophes ("l'hôpital" is
 /// "l" and "hopital"), with "No." before a number read as "number" and
 /// English contractions read out ("can't" is "can not", "won't" is "will
@@ -1070,6 +1286,23 @@ fn content_changed(
             .collect()
     };
     let (before, after) = (spaced(input), spaced(output));
+    let input_marked = marked_words(input);
+    let marked_before: Vec<(String, Mark)> = input_marked
+        .words
+        .into_iter()
+        .zip(input_marked.marks)
+        .filter(|(word, _)| !unspaced_script(word))
+        .collect();
+    let hedge_marks: Vec<Mark> = if marked_before.len() == before.len()
+        && marked_before
+            .iter()
+            .zip(&before)
+            .all(|((marked, _), word)| marked == word)
+    {
+        marked_before.into_iter().map(|(_, mark)| mark).collect()
+    } else {
+        vec![Mark::None; before.len()]
+    };
     let (said, written) = (WordIndex::new(&before), WordIndex::new(&after));
     // The parts of a command, flag or file name written as one word
     // ("rm-rf", "-rf", "notes_v2.md"), however short.
@@ -1128,7 +1361,7 @@ fn content_changed(
     let spelled_out = digits(&before) > digits(&after);
     let lost: Vec<usize> = (0..before.len())
         .filter(|&i| {
-            (is_content(&before[i])
+            ((is_content(&before[i]) && !droppable_spoken_hedge(&before, i, &hedge_marks))
                 || (i > 0 && SYMBOLS.contains(&before[i - 1]))
                 || compound.contains(&before[i]))
                 && !taken_back[i]
@@ -1257,14 +1490,22 @@ const REPEATED_WORDS: isize = 2;
 /// FLEURS takes) that still covers every failing long input (VOIC-34 Part E).
 pub const LONG_UNPUNCTUATED_WORDS: usize = 60;
 
-/// What follows a word: nothing, a pause (",", ":" or ";") or a sentence end.
+/// What follows a word: nothing, a comma, another pause (":" or ";", or a
+/// list break) or a sentence end.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mark {
     None,
+    Comma,
     Pause,
     /// "(" or a dash: an aside, which may stand where a sentence ended.
     Aside,
     End,
+}
+
+impl Mark {
+    fn clausal_pause(self) -> bool {
+        matches!(self, Self::Comma | Self::Pause)
+    }
 }
 
 /// The text cut after each mark: a sentence end is ".", "?", "!" or "…"
@@ -1350,7 +1591,8 @@ fn clauses(text: &str) -> Vec<(&str, Mark)> {
             '.' if spaced() && lowercase_next() && abbreviation() => continue,
             '.' | '?' | '!' if spaced() && list_item() => Mark::Pause,
             '.' | '?' | '!' | '\u{2026}' if spaced() => Mark::End,
-            ',' | ':' | ';' if spaced() => Mark::Pause,
+            ',' if spaced() => Mark::Comma,
+            ':' | ';' if spaced() => Mark::Pause,
             '(' | '\u{2013}' | '\u{2014}'
                 if n.checked_sub(1)
                     .is_some_and(|before| chars[before].1.is_whitespace()) =>
@@ -1627,20 +1869,30 @@ fn structure_changed(input: &str, output: &str, author: Author) -> Option<Output
             continue;
         };
         if author == Author::Hosted
-            && (!said.marks[left..right].contains(&Mark::Pause)
+            && (!said.marks[left..right]
+                .iter()
+                .any(|mark| mark.clausal_pause())
                 || unbroken.marks.get(j) != Some(&Mark::End))
         {
             continue;
         }
         let corrected = (left..=right).any(|x| TAKES_BACK.contains(&before[x]));
         let dictated = (left + 1..right).any(|x| DICTATED_ENDS.contains(&before[x].as_str()));
-        if !said.marks[left..right].contains(&Mark::End) && !corrected && !dictated {
+        // A pause before "let's" can introduce an independent imperative
+        // without changing its meaning ("…nonsense, let's try again.").
+        let independent_imperative = before.get(right).is_some_and(|word| word == "let")
+            && before.get(right + 1).is_some_and(|word| word == "s");
+        if !said.marks[left..right].contains(&Mark::End)
+            && !corrected
+            && !dictated
+            && !independent_imperative
+        {
             return Some(OutputGuardReason::ChangedSentences);
         }
     }
 
     let new_pause = |j: usize| {
-        written.marks[j] == Mark::Pause
+        written.marks[j].clausal_pause()
             && written_at.partner[j].is_some_and(|i| said.marks[i] == Mark::None)
             && after
                 .get(j + 1)

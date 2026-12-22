@@ -2,7 +2,10 @@
 //! Never add dynamic input to the environment. The owning directory must stay
 //! alive until the child exits (including a prepared Claude spare).
 use super::catalog_refresh::apply_claude_effort_env;
-use super::output::{extract_process_error_mapped, parse_cli_output, with_cli_login_hint};
+use super::output::{
+    agy_stderr_requests_auth, agy_stdout_requests_auth, extract_process_error_mapped,
+    parse_cli_output, with_cli_login_hint,
+};
 use super::policy::{effective_model, AgentCliSpec, InputMode, OutputParser, SystemPromptPolicy};
 use super::process::{
     apply_no_window, map_process_failure, run_isolated_command_until, MAX_CAPTURE_BYTES,
@@ -238,21 +241,42 @@ pub(super) async fn cold_spawn_and_collect_with_model(
         InputMode::Acp => None,
     };
 
+    let (stdout_complete, stdout_terminal, stderr_terminal) =
+        if output == OutputParser::AgyStreamJson {
+            (
+                None,
+                Some(agy_stdout_requests_auth as fn(&[u8]) -> bool),
+                Some(agy_stderr_requests_auth as fn(&[u8]) -> bool),
+            )
+        } else {
+            (early_result::complete_for(output), None, None)
+        };
     let capture = run_isolated_command_until(
         command,
         stdin_payload.as_deref(),
         cold_spawn_timeout(spec.provider_id),
         MAX_CAPTURE_BYTES,
-        early_result::complete_for(output),
+        stdout_complete,
+        stdout_terminal,
+        stderr_terminal,
     )
     .await
     .map_err(map_process_failure)?;
 
+    if output == OutputParser::AgyStreamJson
+        && (agy_stdout_requests_auth(&capture.stdout) || agy_stderr_requests_auth(&capture.stderr))
+    {
+        return Err(MappedAiProviderError::new(
+            AiProviderError::CliAuthRequired(spec.login_command),
+        ));
+    }
+
     if !capture.result_before_exit && !capture.status.success() {
         let error = extract_process_error_mapped(output, &capture.stdout, &capture.stderr);
         log::warn!(
-            "agent-cli polish exited non-zero ({}); returning bounded CLI error",
-            capture.status
+            "agent-cli polish exited non-zero ({}) category={}",
+            capture.status,
+            crate::ai::polish::fallback_reason_code(&error.error)
         );
         return Err(with_cli_login_hint(
             error,

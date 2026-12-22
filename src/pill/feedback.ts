@@ -1,4 +1,5 @@
-import type { CommandSkippedReason, SendSkippedReason, PolishSkippedReason, DictationBlocked, DictationNote, DictationRecovery, IslandAction, IslandNotice, RecordingTooShort } from '@/types/island-events';
+import type { CommandSkippedReason, SendSkippedReason, DictationBlocked, DictationNote, DictationRecovery, IslandAction, IslandNotice, RecordingTooShort } from '@/types/island-events';
+import { POLISH_SKIPPED_REASON_COPY } from '@/lib/polishFallback';
 import type { IslandIcon } from '@/pill/icons';
 import { deliveryError, deliveryFeedback } from '@/lib/kept-delivery';
 import { elapsed } from '@/pill/copy';
@@ -131,7 +132,7 @@ const sendSkipped = {
   unknown_app:"Not sent · couldn't tell the app",
 } satisfies Record<SendSkippedReason,string>;
 export function noteCard(e: DictationNote): FeedbackCard {
-  const reasons = {timeout:'Polish timed out',rate_limited:'Polish rate limit reached',network:'Polish unavailable',guard:'Polish not fully applied',changed_number:'Kept your words: Polish changed a number',changed_negation:'Kept your words: Polish changed the meaning',changed_language:'Kept your words: Polish switched language',changed_content:'Kept your words: Polish changed what you said',long_unpunctuated:'Kept your words: too long without a full stop',error:'Polish failed'} satisfies Record<PolishSkippedReason,string>;
+  const reasons = POLISH_SKIPPED_REASON_COPY;
   switch(e.kind) {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',5000,'amber');

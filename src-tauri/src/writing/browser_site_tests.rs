@@ -139,6 +139,7 @@ fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_
         polish_enabled: true,
         ai_execution: None,
         ai_error: None,
+        polish_fallback_reason: None,
     };
     let serialized = serde_json::to_value(&wr).unwrap();
     assert_eq!(serialized["context_hint"]["category"], "browser");

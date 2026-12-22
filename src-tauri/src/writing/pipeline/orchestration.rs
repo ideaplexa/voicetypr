@@ -442,6 +442,10 @@ async fn process_transcription_with_options(
     } else {
         vec![]
     };
+    let polish_fallback_reason = ai_error
+        .as_ref()
+        .map(crate::ai::polish::fallback_reason_code)
+        .map(str::to_string);
     Ok(WritingResult {
         usage_hits,
         pre_polish_text,
@@ -461,5 +465,6 @@ async fn process_transcription_with_options(
         },
         ai_execution,
         ai_error,
+        polish_fallback_reason,
     })
 }

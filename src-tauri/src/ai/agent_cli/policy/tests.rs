@@ -550,9 +550,7 @@ fn agy_selected_model_and_reasoning_levels_map_to_effort() {
     assert!(selected
         .windows(2)
         .any(|pair| pair[0] == "--model" && pair[1] == "gemini-3.6-flash-high"));
-    assert!(selected
-        .windows(2)
-        .any(|pair| pair[0] == "--effort" && pair[1] == "high"));
+    assert!(!selected.iter().any(|arg| arg == "--effort"));
 
     let mismatched = cold_argv_for_model_with_reasoning(
         &AGY_SPEC,
@@ -579,17 +577,45 @@ fn agy_selected_model_and_reasoning_levels_map_to_effort() {
         .windows(2)
         .any(|pair| pair[0] == "--effort" && pair[1] == "none"));
 
-    let fixed_tier = cold_argv_for_model_with_reasoning(
+    let adjustable_base = cold_argv_for_model_with_reasoning(
         &AGY_SPEC,
         "prompt",
-        "claude-sonnet-4-6",
+        "claude-sonnet-5-5",
         ClaudeCapabilities::default(),
         Some("low"),
     );
-    assert!(fixed_tier
+    assert!(adjustable_base
         .windows(2)
-        .any(|pair| pair[0] == "--model" && pair[1] == "claude-sonnet-4-6"));
-    assert!(!fixed_tier.iter().any(|arg| arg == "--effort"));
+        .any(|pair| pair[0] == "--model" && pair[1] == "claude-sonnet-5-5"));
+    assert!(adjustable_base
+        .windows(2)
+        .any(|pair| pair[0] == "--effort" && pair[1] == "low"));
+
+    let exact_low = cold_argv_for_model_with_reasoning(
+        &AGY_SPEC,
+        "prompt",
+        "gemini-helium-low",
+        ClaudeCapabilities::default(),
+        Some("low"),
+    );
+    assert!(exact_low
+        .windows(2)
+        .any(|pair| pair[0] == "--model" && pair[1] == "gemini-helium-low"));
+    assert!(!exact_low.iter().any(|arg| arg == "--effort"));
+
+    for model in ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon"] {
+        let orchestrator = cold_argv_for_model_with_reasoning(
+            &AGY_SPEC,
+            "prompt",
+            model,
+            ClaudeCapabilities::default(),
+            Some("low"),
+        );
+        assert!(orchestrator
+            .windows(2)
+            .any(|pair| pair[0] == "--model" && pair[1] == model));
+        assert!(!orchestrator.iter().any(|arg| arg == "--effort"));
+    }
     assert_eq!(
         supported_reasoning_levels(&AGY_SPEC),
         ["off", "low", "medium", "high"]

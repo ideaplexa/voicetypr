@@ -129,10 +129,17 @@ fn beta5_pipeline_formatter_preserves_real_words() {
 
 #[test]
 fn removes_each_filler_word() {
-    for filler in ["um", "umm", "uh", "uhh", "erm", "er", "hmm", "mm"] {
+    for filler in ["um", "umm", "uh", "uhh", "erm", "er"] {
         let input = format!("we {filler} went home.");
         assert_eq!(fmt(&input, &fillers()), "we went home.", "filler: {filler}");
     }
+}
+
+#[test]
+fn intentional_hmm_and_mm_reactions_are_preserved() {
+    assert_eq!(fmt("Hmm, good point.", &fillers()), "Hmm, good point.");
+    assert_eq!(fmt("Mm, I love that.", &fillers()), "Mm, I love that.");
+    assert_eq!(fmt("we hmm went home.", &fillers()), "we hmm went home.");
 }
 
 #[test]
@@ -177,7 +184,7 @@ fn filler_capitalised_at_take_start_is_removed() {
 #[test]
 fn word_after_removed_leading_filler_is_capitalised() {
     assert_eq!(fmt("Uh the plan works.", &fillers()), "The plan works.");
-    assert_eq!(fmt("Hmm we could try.", &fillers()), "We could try.");
+    assert_eq!(fmt("Hmm we could try.", &fillers()), "Hmm we could try.");
 }
 
 #[test]

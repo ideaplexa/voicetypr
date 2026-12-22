@@ -94,7 +94,7 @@ pub fn answered_or_obeyed(input: &str, output: &str, check_answer: bool, check_o
 fn filler_words(text: &str) -> BTreeSet<String> {
     words(text)
         .into_iter()
-        .filter(|w| ["um", "uh", "erm", "hmm"].contains(&w.as_str()))
+        .filter(|w| ["um", "uh", "erm"].contains(&w.as_str()))
         .collect()
 }
 // Unicode identifier characters include underscores, combining marks and join

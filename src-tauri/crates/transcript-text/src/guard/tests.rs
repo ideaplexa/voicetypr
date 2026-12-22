@@ -229,6 +229,125 @@ fn a_cleanup_that_changes_what_was_said_is_rejected_with_its_cause() {
 }
 
 #[test]
+fn clean_tightening_of_casual_multi_sentence_dictation_passes() {
+    let said = "I'm testing how good it would be like using my clean things. Um, I'm not sure, but let's see. It should be really good or something like that. But yeah, let's see, let's see, man.";
+    let cleaned = "I'm testing how good it would be using my clean things. I'm not sure, but let's see. It should be really good. Let's see.";
+    assert!(check_with_terms(said, cleaned, false, "", Author::Hosted).is_ok());
+    assert!(check_with_terms(
+        "But yeah, let's see, let's see.",
+        "Let's see.",
+        false,
+        "",
+        Author::Hosted,
+    )
+    .is_ok());
+    assert!(check_with_terms(
+        "Can you believe this? I honestly thought it would work, but anyway let's try again.",
+        "Can you believe this? I thought it would work, but let's try again.",
+        false,
+        "",
+        Author::Hosted,
+    )
+    .is_ok());
+    assert!(check_with_terms(
+        "We could try one of those tools or things like that.",
+        "We could try one of those tools.",
+        false,
+        "",
+        Author::Hosted,
+    )
+    .is_ok());
+}
+
+#[test]
+fn hedge_exceptions_do_not_excuse_substantive_losses_or_inventions() {
+    for (said, written) in [
+        ("the man called tomorrow", "The called tomorrow."),
+        ("i need something tomorrow", "I need tomorrow."),
+        ("the right answer matters", "The answer matters."),
+        ("the things matter", "The matter."),
+        ("Turn right.", "Turn."),
+        ("He is the right man.", "He is the right."),
+        ("bring the things", "Bring."),
+    ] {
+        assert_eq!(
+            check(said, written),
+            Err(OutputGuardReason::ChangedContent),
+            "{said}"
+        );
+    }
+    assert_eq!(
+        check("we met yesterday", "We met yesterday, man."),
+        Err(OutputGuardReason::ChangedContent)
+    );
+}
+
+#[test]
+fn only_standalone_questions_use_answer_detection() {
+    assert_eq!(
+        check("What time is it?", "It is 3 PM."),
+        Err(OutputGuardReason::Answered)
+    );
+    assert_eq!(
+        check("What is 3.5 times 2?", "It is 7."),
+        Err(OutputGuardReason::Answered)
+    );
+    assert!(check_with_terms(
+        "What time is it? Actually, don't answer that, I was just thinking out loud.",
+        "What time is it? Don't answer that, I was just thinking out loud.",
+        false,
+        "",
+        Author::Hosted,
+    )
+    .is_ok());
+}
+
+#[test]
+fn a_multi_sentence_take_may_not_answer_its_final_question() {
+    assert_eq!(
+        check_with_terms(
+            "We need approval. Can we ship?",
+            "We need approval. Yeah, we can ship.",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Err(OutputGuardReason::Answered)
+    );
+    assert_eq!(
+        check_with_terms(
+            "We need approval. Can we ship?",
+            "We need approval. Yes. Can we ship?",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Err(OutputGuardReason::Answered)
+    );
+    assert_eq!(
+        check_with_terms(
+            "Why? That's nonsense, let's try again.",
+            "Why? That's nonsense. Let's try again.",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check_with_terms(
+            "We need approval. Can you just send it?",
+            "We need approval. Can you send it?",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Ok(()),
+        "ordinary cleanup may drop a spoken hedge without being mistaken for an answer"
+    );
+}
+
+#[test]
 fn formatting_a_cleanup_does_is_not_a_change_of_meaning() {
     for (input, output) in [
         ("it costs 1,000 dollars", "It costs 1000 dollars."),
@@ -631,4 +750,23 @@ fn routing_function_words_skip_urls_paths_and_identifiers() {
     }
     assert_eq!(score("please use do to i in prose", "pl"), 0);
     assert!(score("nie jest dla nas bardzo proste", "pl") >= 3);
+}
+
+#[test]
+fn mid_list_directions_and_paired_commas_are_never_dropped_as_hedges() {
+    for (said, written) in [
+        ("Go left, right, then straight.", "Go left, then straight."),
+        ("Go left, right.", "Go left."),
+        ("Is it left, right, or center?", "Is it left, or center?"),
+        (
+            "Choose a lane. Right, left, or center?",
+            "Choose a lane. Left, or center?",
+        ),
+    ] {
+        assert_eq!(
+            super::check(said, written, Author::Hosted),
+            Err(OutputGuardReason::ChangedContent),
+            "{said}"
+        );
+    }
 }

@@ -216,6 +216,34 @@ describe("ProviderSetupDialog speed guidance and latency chips", () => {
     expect(await screen.findByText("Copied")).toBeInTheDocument();
   });
 
+  it("keeps an explicit CLI default explicit when its provider row is reselected", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    const onSelectModel = vi.fn(async () => {});
+    const cliModels: AIProviderModel[] = [
+      { id: "", name: "Default", recommended: true, cliDefault: true },
+      { id: "openai/gpt-6.1-sol", name: "GPT-6.1 Sol", recommended: false },
+    ];
+    const base = makeProps();
+    render(
+      <ProviderSetupDialog
+        {...makeProps({
+          providerTab: "local",
+          aiSettings: {
+            ...base.aiSettings,
+            modelsByProvider: { pi: "" },
+          },
+          getModels: (id) => (id === "pi" ? cliModels : []),
+          getDisplayModels: (id) => (id === "pi" ? cliModels : []),
+          onSelectModel,
+        })}
+      />,
+    );
+
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Select pi" }), { key: "Enter" });
+
+    expect(onSelectModel).toHaveBeenCalledWith("pi", "", { autoDefault: false });
+  });
+
   it("fails soft to 'not used yet' when get_ai_polish_stats rejects", async () => {
     vi.mocked(invoke).mockRejectedValue(new Error("store unavailable"));
 
