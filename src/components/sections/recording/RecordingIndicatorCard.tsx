@@ -192,7 +192,7 @@ export function RecordingIndicatorCard() {
                         className="underline underline-offset-2"
                         onClick={() => void emit("navigate-to-section", "transcription")}
                       >
-                        Turn on Real-time words in Transcription
+                        Turn on Real-time words in Transcription → Advanced
                       </button>
                     </>
                   )

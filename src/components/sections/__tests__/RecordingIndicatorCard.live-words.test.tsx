@@ -64,7 +64,7 @@ describe("RecordingIndicatorCard live words", () => {
     await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
     const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
     expect(toggle).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(screen.getByRole("button", { name: "Turn on Real-time words in Transcription" }));
+    await userEvent.click(screen.getByRole("button", { name: "Turn on Real-time words in Transcription → Advanced" }));
     expect(mocks.emit).toHaveBeenCalledWith("navigate-to-section", "transcription");
   });
 

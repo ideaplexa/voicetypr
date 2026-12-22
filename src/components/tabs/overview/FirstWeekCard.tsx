@@ -149,7 +149,7 @@ export function FirstWeekCard({ sourceReady, polishOn, polishReady, dictionaryEm
     try {
       const done = await turnOn().catch(() => false);
       if (id === "share") onNavigateSettingsPane?.("network");
-      else onNavigate?.(({ hold: "recording", dictionary: "dictionary", polish: "polish", voice_commands: "polish", realtime: "transcription", file: "audio" } as const)[id]);
+      else onNavigate?.(({ hold: "recording", dictionary: "dictionary", polish: "polish", voice_commands: "recording", realtime: "transcription", file: "audio" } as const)[id]);
       if (done) await retire();
     } finally {
       setBusy(false);

@@ -828,7 +828,7 @@ describe("EnhancementsSection", () => {
     expect(await screen.findByRole("button", { name: "Connect AI" })).toBeInTheDocument();
     expect(screen.getByText("Polish turns rough dictation into clean text.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Style" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Offline dictation tools/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Offline dictation tools/i })).toHaveAttribute("aria-expanded", "false");
 
     const providersPanel = await getProviderSetupPanel();
     expect(

@@ -239,6 +239,27 @@ export function EnhancementsSection() {
   }, [agentCliStatus, providerSetupOpen, probeAgentCli, providerTab, providers]);
 
   const localLightControl = <LocalLightSetting onStatusChange={setLocalLightStatus} />;
+  const offlineToolsDisclosure = (
+    <PolishDisclosure
+      title="Offline dictation tools"
+      subtitle="Spoken punctuation, voice commands, on-device cleanup"
+      keepMounted
+    >
+      <div className="space-y-3 pt-3">
+        <SpokenPunctuationField
+          enabled={writingSettings.spoken_punctuation}
+          disabled={!settingsLoaded}
+          onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
+        />
+        <VoiceCommandsField
+          enabled={writingSettings.editing_commands}
+          disabled={!settingsLoaded}
+          onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
+        />
+        {localLightControl}
+      </div>
+    </PolishDisclosure>
+  );
 
   return (
     <div className="h-full min-h-0 min-w-0 flex flex-col overflow-x-hidden">
@@ -253,7 +274,9 @@ export function EnhancementsSection() {
         ) : showEmptyState ? (
           <>
             <PolishEmptyState onConnectAI={openProviderSetup} />
-            <div className="hidden">{localLightControl}</div>
+            <section className="overflow-hidden rounded-[14px] border border-border bg-card">
+              {offlineToolsDisclosure}
+            </section>
           </>
         ) : (
           <>
@@ -316,25 +339,7 @@ export function EnhancementsSection() {
                   />
                 </div>
               </PolishDisclosure>
-              <PolishDisclosure
-                title="Offline dictation tools"
-                subtitle="Spoken punctuation, voice commands, on-device cleanup"
-                keepMounted
-              >
-                <div className="space-y-3 pt-3">
-                  <SpokenPunctuationField
-                    enabled={writingSettings.spoken_punctuation}
-                    disabled={!settingsLoaded}
-                    onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
-                  />
-                  <VoiceCommandsField
-                    enabled={writingSettings.editing_commands}
-                    disabled={!settingsLoaded}
-                    onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
-                  />
-                  {localLightControl}
-                </div>
-              </PolishDisclosure>
+              {offlineToolsDisclosure}
             </section>
           </>
         )}
