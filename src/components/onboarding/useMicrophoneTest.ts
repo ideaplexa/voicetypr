@@ -4,7 +4,8 @@ import { useEffect, useReducer, useRef, useState } from "react";
 
 type Level = { session_id: string; level: number; ended?: boolean; failed?: boolean };
 
-type Status = "opening" | "listening" | "heard" | "quiet" | "error" | "paused";
+export type MicrophoneTestStatus = "opening" | "listening" | "heard" | "quiet" | "error" | "paused";
+type Status = MicrophoneTestStatus;
 
 export function useMicrophoneTest(deviceName: string | undefined, canOpen?: (attempt: number) => boolean) {
   const [visible, setVisible] = useState(true);

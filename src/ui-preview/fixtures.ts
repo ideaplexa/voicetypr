@@ -340,7 +340,7 @@ export function createFixtures(options: PreviewOptions) {
     : inUse
       ? demoModels.map((model) => (model.name === inUse.name ? { ...model, downloaded: true } : model))
       : demoModels;
-  const beforeTrial = options.onboarding !== "done" || options.onboardingCase === "no-access";
+  const beforeTrial = options.onboarding !== "buy" || options.onboardingCase === "no-access";
   const license: LicenseStatus = options.onboardingCase === "expired"
     ? { status: "expired" }
     : options.trialNotStarted || (options.onboarding && beforeTrial)

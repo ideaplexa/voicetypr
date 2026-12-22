@@ -1,90 +1,74 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, Download } from "lucide-react";
 import type { ScreenId } from "@/components/navigation";
-import { BuyStep } from "@/components/onboarding/BuyStep";
-import { DoneConsent, DoneStep } from "@/components/onboarding/DoneStep";
 import { EngineStep } from "@/components/onboarding/EngineStep";
-import { ForkStep } from "@/components/onboarding/ForkStep";
 import { Frame, FrameChip, QuietButton, QuietNext } from "@/components/onboarding/Frame";
 import { HotkeyStep } from "@/components/onboarding/HotkeyStep";
-import { KeyStep } from "@/components/onboarding/KeyStep";
-import { LanguageStep } from "@/components/onboarding/LanguageStep";
-import { CheckFailedStep, TrialEndedStep } from "@/components/onboarding/LicenceStates";
+import { LicenseStep } from "@/components/onboarding/LicenseStep";
 import { PolishStep } from "@/components/onboarding/PolishStep";
 import { PromiseStep } from "@/components/onboarding/PromiseStep";
-import { ResultStep } from "@/components/onboarding/ResultStep";
 import { SetupStep } from "@/components/onboarding/SetupStep";
-import { TOUR, TourStep } from "@/components/onboarding/TourStep";
-import { TrialFooter, TrialStep } from "@/components/onboarding/TrialStep";
 import { TryStep } from "@/components/onboarding/TryStep";
-import { UseStep } from "@/components/onboarding/UseStep";
 import { useTryAllowance, type FirstDictation } from "@/components/onboarding/useFirstDictation";
 import { VoiceSourceStep } from "@/components/onboarding/VoiceSourceStep";
 import { formatBareModifierLabel, type OnboardingDesktopProps, type Step } from "@/components/onboarding/onboardingTypes";
 import { useOnboardingDesktop } from "@/components/onboarding/useOnboardingDesktop";
 import { SETUP_STEPS, SETUP_TOTAL } from "@/components/onboarding/setupSteps";
 import { useSetupExits } from "@/components/onboarding/useSetupExits";
-import { usePolishCanRun } from "@/lib/polish-ready";
 import { showDownloadFailuresOnScreen } from "@/hooks/useModelManagement";
 import { shownLocalModels } from "@/components/onboarding/ReadinessLocalPanel";
 import { ReportProblemSection } from "@/components/sections/ReportProblemSection";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/settings/SettingsButton";
+import { languages } from "@/components/languages";
+import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
-import type { LicenseStatus } from "@/types";
+import type { AISettings } from "@/types/ai";
+import { invoke } from "@tauri-apps/api/core";
 
 const noop = async () => {};
-const CHIP_STEPS: Step[] = ["permissions", "shortcut", "polish", "try", "result", "fork", "use"];
-
-function trialLine(status: LicenseStatus | null | undefined) {
-  const expires = status?.expires_at ? new Date(status.expires_at) : null;
-  if (expires && !Number.isNaN(expires.getTime())) {
-    return `Your trial runs until ${expires.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}.`;
-  }
-  const days = status?.trial_days_left;
-  return days !== undefined ? `Your trial has ${days} ${days === 1 ? "day" : "days"} left.` : "Your trial is running.";
-}
+const CHIP_STEPS: Step[] = ["permissions", "shortcut", "polish", "try"];
+const AI_NAMES: Record<string, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  pi: "pi",
+  omp: "omp",
+  fx: "fx",
+  agy: "Antigravity",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  gemini: "Gemini",
+  groq: "Groq",
+  openrouter: "OpenRouter",
+};
 
 export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDesktopProps) {
   const { licenseStatus, licenseCheckFailed, onStartTrial, onActivateLicense, onRecheckLicense, onOpenPricing } = props;
-  const [outcome, setOutcome] = useState<{ kind: "trial"; firstName: string } | { kind: "key" } | null>(null);
   const flow = useOnboardingDesktop(props);
   const exits = useSetupExits(flow, props);
-  const { currentStep, goTo, sourceType, preparation, sourceReady, local, permissions, hotkey, holdToTalk, capturedBareModifier } = flow;
+  const { currentStep, sourceType, preparation, sourceReady, local, permissions, hotkey, holdToTalk, capturedBareModifier } = flow;
+  const { settings } = useSettings();
 
   const [busy, setBusy] = useState(false);
   const [editingShortcut, setEditingShortcut] = useState(false);
   const [firstTry, setFirstTry] = useState<FirstDictation | null>(null);
   const tries = useTryAllowance();
-  // The shortcut proven in setup, as written on its keys; changing the shortcut unproves it.
-  const [shortcutProof, setShortcutProof] = useState<{ shortcut: string; by: "try" | "press" } | null>(null);
-  const [tourIndex, setTourIndex] = useState(0);
   const [remembered, setRemembered] = useState<ScreenId | null>(null);
-  const [enteringKey, setEnteringKey] = useState(false);
   const [trialPending, setTrialPending] = useState(false);
-  const [trialUnreachable, setTrialUnreachable] = useState(false);
-  const [rechecking, setRechecking] = useState(false);
-  const [startedWithAccess] = useState(() => licenseStatus?.status === "licensed" || licenseStatus?.status === "trial");
+  const [polishProvider, setPolishProvider] = useState<string | null>(null);
 
-  const polishReadiness = usePolishCanRun();
-
-  // The models whose failed download this screen shows with its reason and Retry (Engine's model list, the first
-  // try's download card); everywhere else, the chip included, the toast says it.
+  // The models whose failed download this screen shows with its reason and Retry; everywhere else,
+  // the chip included, the toast says it.
   const failuresOnScreen = sourceType !== "local" ? ""
     : currentStep === "engine" ? shownLocalModels(local.localModelNames, local.recommendedModel, local.models).join("\n")
     : currentStep === "try" && !local.localReady && preparation.name ? preparation.name
     : "";
   useEffect(() => (failuresOnScreen ? showDownloadFailuresOnScreen(failuresOnScreen.split("\n")) : undefined), [failuresOnScreen]);
 
-  // A key activated or a recheck that finds a license or trial goes straight to Done.
-  const licensed = licenseStatus?.status === "licensed" || licenseStatus?.status === "trial";
-  useEffect(() => {
-    if ((currentStep === "buy" || currentStep === "trial") && licensed) goTo("done");
-  }, [currentStep, licensed, goTo]);
-
-  // Reaching Buy rechecks the licence once per visit, so a status that changed since launch is what the step shows.
-  const onPaidStep = currentStep === "buy" || currentStep === "trial";
+  // Reaching the final step rechecks the license once per visit, so a status that changed since launch is what it shows.
+  const onPaidStep = currentStep === "buy";
   const recheckedThisVisit = useRef(false);
   useEffect(() => {
     if (!onPaidStep) {
@@ -97,12 +81,23 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     if (!licenseCheckFailed) void onRecheckLicense?.();
   }, [onPaidStep, licenseCheckFailed, onRecheckLicense]);
 
-  const polishOn = polishReadiness === "works";
+  useEffect(() => {
+    if (currentStep !== "buy") return;
+    let cancelled = false;
+    void invoke<AISettings>("get_ai_settings")
+      .then((ai) => {
+        if (!cancelled) setPolishProvider(ai.enabled && ai.provider ? (AI_NAMES[ai.provider] ?? ai.provider) : null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [currentStep]);
+
   const caps = capturedBareModifier
     ? [formatBareModifierLabel(capturedBareModifier)]
     : shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows");
   const shortcutLabel = caps.join(" + ");
-  const shortcutInForce = `${shortcutLabel}${holdToTalk ? " (hold)" : ""}`;
   // One step action at a time: Continue and Back never overlap.
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -110,10 +105,6 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     try { await action(); } finally { setBusy(false); }
   };
   const next = () => void run(flow.handleNext);
-  const buy = () => {
-    void (onOpenPricing ?? noop)();
-    setEnteringKey(true);
-  };
 
   const modelName = local.localReady ? local.currentModel : preparation.name;
   const model = modelName ? local.models[modelName] : undefined;
@@ -156,306 +147,181 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
     </div>
   ) : null;
 
-  const done = outcome?.kind === "trial"
-    ? { title: outcome.firstName ? `You’re set, ${outcome.firstName}` : "You’re set", line: trialLine(licenseStatus) }
-    : outcome?.kind === "key" ? { title: "Voicetypr is yours", line: "Your licence is active." }
-    : startedWithAccess ? { title: "Welcome back", line: licenseStatus?.status === "trial" ? trialLine(licenseStatus) : "Your licence is active." }
-    : { title: "You’re set", line: licenseStatus?.status === "trial" ? trialLine(licenseStatus) : "Your licence is active." };
+  const currentModel = settings?.current_model ? local.models[settings.current_model] : undefined;
+  const languageLabel = languages.find((item) => item.value === preparation.language)?.label ?? preparation.language;
+  const summary: [string, string][] = [
+    ["Microphone", settings?.selected_microphone || "System default"],
+    ["Voice engine", `${currentModel?.display_name ?? (sourceType === "remote" ? "Another computer" : sourceType === "cloud" ? "Cloud" : "Not chosen yet")} · ${languageLabel}`],
+    ["Polish", polishProvider ?? "Off"],
+  ];
 
-  const paid = currentStep === "buy" || currentStep === "trial";
-  const checkFailed = paid && Boolean(licenseCheckFailed) && !licensed;
-  const trialEnded = paid && !checkFailed && licenseStatus?.status === "expired";
-
-  let frame: { back?: () => void; right?: ReactNode; footer?: ReactNode; progress: boolean; body: ReactNode; notice?: ReactNode };
-  if (enteringKey && !licensed) {
-    frame = {
-      progress: false,
-      back: () => setEnteringKey(false),
-      body: (
-        <KeyStep
+  let frame: { back?: () => void; footer?: ReactNode; body: ReactNode; notice?: ReactNode };
+  frame = { back: () => void run(flow.handleBack), body: null };
+  switch (currentStep) {
+    case "promise":
+      frame.back = undefined;
+      frame.body = <PromiseStep busy={busy || preparation.savingLanguage} onBegin={next} />;
+      break;
+    case "permissions":
+    case "shortcut":
+      if (currentStep === "shortcut" && editingShortcut) frame.back = undefined;
+      frame.body = (
+        <SetupStep
+          part={currentStep}
+          caps={caps}
+          holdToTalk={holdToTalk}
+          onHoldToTalkChange={flow.onHoldToTalkChange}
+          permissions={permissions}
+          isRequestingPermission={flow.isRequestingPermission}
+          onRequest={flow.requestPermission}
+          editor={editingShortcut ? (
+            <HotkeyStep
+              hotkey={hotkey}
+              holdToTalk={holdToTalk}
+              capturedBareModifier={capturedBareModifier}
+              onHotkeyChange={flow.onHotkeyChange}
+              onEditingChange={flow.onEditingChange}
+              onBareModifier={flow.onBareModifier}
+              onHoldToTalkChange={flow.onHoldToTalkChange}
+              onBack={() => {
+                flow.onEditingChange(false);
+                setEditingShortcut(false);
+              }}
+              onNext={() => void run(async () => {
+                if (await flow.saveShortcut()) setEditingShortcut(false);
+              })}
+              nextDisabled={flow.isEditingHotkey || busy}
+              saving={busy}
+            />
+          ) : null}
+          notice={currentStep === "shortcut" ? stepNotice(
+            "Pick another shortcut, or use the default and change it later in Recording.",
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => void run(async () => {
+                await exits.skip();
+                setEditingShortcut(false);
+              })}
+            >
+              Use {shortcutKeyCaps(flow.defaultShortcut, isMacOS ? "darwin" : "windows").join(" + ")}
+            </Button>,
+          ) : null}
+          onChangeShortcut={() => setEditingShortcut(true)}
+          onSkipAccessibility={next}
+          onNext={next}
+          nextDisabled={flow.nextDisabled}
+          saving={busy}
+        />
+      );
+      break;
+    case "source":
+      frame.body = (
+        <VoiceSourceStep sourceType={sourceType} busy={busy || flow.nextDisabled} onConfirmSource={flow.confirmSource} onNext={next} />
+      );
+      break;
+    case "engine":
+      frame.body = (
+        <EngineStep
+          sourceType={sourceType}
+          local={local}
+          cloud={flow.cloud}
+          remote={flow.remote}
+          warning={languageWarning ?? stepNotice(
+            sourceType === "local" || sourceReady ? "Check your connection and click Continue to try again." : "Check the key or connection and try again.",
+          )}
+          ready={sourceType === "local" || sourceReady}
+          busy={busy || flow.nextDisabled}
+          language={preparation.language}
+          onLanguageChange={(value) => void preparation.changeLanguage(value)
+            .then((saved) => flow.failStep(saved ? null : "Voicetypr couldn’t save your language."))}
+          onNext={next}
+        />
+      );
+      break;
+    case "polish":
+      frame.body = (
+        <PolishStep
+          busy={busy || exits.leaving}
+          onSkip={skipStep}
+          onNext={next}
+        />
+      );
+      break;
+    case "try":
+      frame.body = (
+        <TryStep
+          tries={tries}
+          caps={caps}
+          holdToTalk={holdToTalk}
+          engineReady={sourceReady}
+          download={sourceType === "local" && model && !local.localReady && downloadStarted ? {
+            model: model.display_name,
+            progress,
+            size: model.size,
+            error: downloadError,
+            verifying,
+            onRetry: () => { if (preparation.name) local.onDownload(preparation.name); },
+          } : null}
+          microphone={permissions.microphone.status}
+          clickToTalk={!isMacOS || permissions.accessibility.status !== "granted"}
+          onAllowMicrophone={flow.ensureMicrophone}
+          onResult={setFirstTry}
+          result={firstTry}
+          onTryAgain={() => setFirstTry(null)}
+          onContinue={() => flow.goTo("buy")}
+          onSkip={skipStep}
+          paused={flow.isReportOpen}
+        />
+      );
+      break;
+    case "buy":
+      frame.back = undefined;
+      frame.body = (
+        <LicenseStep
+          licenseStatus={licenseStatus}
+          licenseCheckFailed={licenseCheckFailed}
+          pending={trialPending}
+          summary={summary}
+          caps={caps}
+          holdToTalk={holdToTalk}
+          saving={flow.isSavingCompletion}
+          telemetryChecked={flow.telemetryOptIn}
+          telemetryDisabled={flow.isSavingCompletion}
+          onTelemetryChange={flow.onTelemetryChange}
           onBuy={() => void (onOpenPricing ?? noop)()}
-          onActivate={async (key) => {
-            const error = await (onActivateLicense ?? (async () => "Couldn’t activate the key. Try again."))(key);
-            if (!error) {
-              setOutcome({ kind: "key" });
-              setEnteringKey(false);
-              goTo("done");
-            }
-            return error;
+          onStartTrial={async (name, email) => {
+            setTrialPending(true);
+            return await (onStartTrial ?? (async () => "trial_failed" as const))(name, email)
+              .finally(() => setTrialPending(false));
           }}
-        />
-      ),
-    };
-  } else if (checkFailed) {
-    frame = {
-      progress: false,
-      body: (
-        <CheckFailedStep
-          checking={rechecking}
-          onRecheck={() => {
-            setRechecking(true);
-            void (onRecheckLicense ?? noop)().finally(() => setRechecking(false));
+          onActivateLicense={onActivateLicense}
+          onRecheckLicense={onRecheckLicense}
+          onFinish={() => void flow.completeOnboarding(remembered ?? undefined)}
+          onOpenGuide={() => {
+            setRemembered("capabilities");
+            void flow.completeOnboarding("capabilities");
           }}
+          notice={stepNotice(
+            flow.onOpenAnyway
+              ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time."
+              : "Click Start using Voicetypr to try again.",
+            flow.onOpenAnyway ? (
+              <Button variant="outline" disabled={flow.isSavingCompletion} onClick={flow.onOpenAnyway}>
+                Open Voicetypr anyway
+              </Button>
+            ) : null,
+          )}
         />
-      ),
-    };
-  } else if (trialEnded) {
-    frame = { progress: false, body: <TrialEndedStep onBuy={buy} onHaveKey={() => setEnteringKey(true)} /> };
-  } else {
-    frame = { progress: currentStep !== "promise", back: () => void run(flow.handleBack), body: null };
-    switch (currentStep) {
-      case "promise":
-        frame.back = undefined;
-        frame.body = <PromiseStep busy={busy || preparation.savingLanguage} onBegin={next} />;
-        break;
-      case "source":
-        frame.body = (
-          <VoiceSourceStep sourceType={sourceType} busy={busy || flow.nextDisabled} onConfirmSource={flow.confirmSource} onNext={next} />
-        );
-        break;
-      case "language":
-        frame.body = (
-          <LanguageStep
-            language={preparation.language}
-            busy={busy || flow.nextDisabled}
-            onLanguageChange={(value) => void preparation.changeLanguage(value)
-              .then((saved) => flow.failStep(saved ? null : "Voicetypr couldn’t save your language."))}
-            onNext={next}
-          />
-        );
-        break;
-      case "engine":
-        frame.body = (
-          <EngineStep
-            sourceType={sourceType}
-            local={local}
-            cloud={flow.cloud}
-            remote={flow.remote}
-            warning={languageWarning ?? stepNotice(
-              sourceType === "local" || sourceReady ? "Check your connection and click Continue to try again." : "Check the key or connection and try again.",
-            )}
-            ready={sourceType === "local" || sourceReady}
-            busy={busy || flow.nextDisabled}
-            onNext={next}
-          />
-        );
-        break;
-      case "permissions":
-      case "shortcut":
-        if (currentStep === "shortcut" && editingShortcut) frame.back = undefined;
-        frame.body = (
-          <SetupStep
-            part={currentStep}
-            caps={caps}
-            holdToTalk={holdToTalk}
-            onHoldToTalkChange={flow.onHoldToTalkChange}
-            permissions={permissions}
-            isRequestingPermission={flow.isRequestingPermission}
-            onRequest={flow.requestPermission}
-            editor={editingShortcut ? (
-              <HotkeyStep
-                hotkey={hotkey}
-                holdToTalk={holdToTalk}
-                capturedBareModifier={capturedBareModifier}
-                onHotkeyChange={flow.onHotkeyChange}
-                onEditingChange={flow.onEditingChange}
-                onBareModifier={flow.onBareModifier}
-                onHoldToTalkChange={flow.onHoldToTalkChange}
-                onBack={() => {
-                  flow.onEditingChange(false);
-                  setEditingShortcut(false);
-                }}
-                onNext={() => void run(async () => {
-                  if (await flow.saveShortcut()) setEditingShortcut(false);
-                })}
-                nextDisabled={flow.isEditingHotkey || busy}
-                saving={busy}
-              />
-            ) : null}
-            notice={currentStep === "shortcut" ? stepNotice(
-              "Pick another shortcut, or use the default and change it later in Recording.",
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => void run(async () => {
-                  await exits.skip();
-                  setEditingShortcut(false);
-                })}
-              >
-                Use {shortcutKeyCaps(flow.defaultShortcut, isMacOS ? "darwin" : "windows").join(" + ")}
-              </Button>,
-            ) : null}
-            onChangeShortcut={() => setEditingShortcut(true)}
-            onSkipAccessibility={next}
-            onNext={next}
-            nextDisabled={flow.nextDisabled}
-            saving={busy}
-          />
-        );
-        break;
-      case "polish":
-        frame.body = (
-          <PolishStep
-            readiness={polishReadiness}
-            busy={busy || exits.leaving}
-            onOpenPolish={() => void run(() => exits.finishLater("polish"))}
-            onNext={() => goTo("try")}
-          />
-        );
-        break;
-      case "try": {
-        // A try the user already made stays theirs: Buy shows their own words.
-        frame.body = (
-          <TryStep
-            tries={tries}
-            caps={caps}
-            holdToTalk={holdToTalk}
-            engineReady={sourceReady}
-            download={sourceType === "local" && model && !local.localReady && downloadStarted ? {
-              model: model.display_name,
-              progress,
-              size: model.size,
-              error: downloadError,
-              verifying,
-              onRetry: () => { if (preparation.name) local.onDownload(preparation.name); },
-            } : null}
-            microphone={permissions.microphone.status}
-            clickToTalk={!isMacOS || permissions.accessibility.status !== "granted"}
-            onAllowMicrophone={flow.ensureMicrophone}
-            onResult={(result) => {
-              setFirstTry(result);
-              if (result.via === "shortcut") setShortcutProof({ shortcut: shortcutInForce, by: "try" });
-              goTo("result");
-            }}
-            onSkip={skipStep}
-            paused={flow.isReportOpen}
-          />
-        );
-        break;
-      }
-      case "result":
-        frame.back = () => goTo("try");
-        frame.body = firstTry ? (
-          <ResultStep
-            result={firstTry}
-            polishOn={polishOn}
-            shortcut={shortcutLabel}
-            shortcutProof={shortcutProof?.shortcut === shortcutInForce ? shortcutProof.by : null}
-            onShortcutPressed={() => setShortcutProof({ shortcut: shortcutInForce, by: "press" })}
-            onTryAgain={tries.canStart ? () => goTo("try") : undefined}
-            onNext={() => goTo("fork")}
-          />
-        ) : null;
-        break;
-      case "fork":
-        frame.back = () => goTo(firstTry ? "result" : "try");
-        frame.body = (
-          <ForkStep
-            polishOn={polishOn}
-            onDeeper={() => {
-              setTourIndex(0);
-              // Polish style setup is offered only when Polish can run.
-              flow.leaveFork(true, polishOn);
-            }}
-            onDoneForNow={() => flow.leaveFork(false, false)}
-          />
-        );
-        break;
-      case "use":
-        frame.body = (
-          <UseStep
-            saving={busy}
-            onChoose={(style) => void run(() => flow.chooseStartingStyle(style, {
-              applyNow: polishOn,
-              keepForOwnProvider: false,
-            }).catch(() => flow.failStep("Voicetypr couldn’t save your style.")))}
-          />
-        );
-        break;
-      case "tour":
-        frame.back = () => (tourIndex > 0 ? setTourIndex(tourIndex - 1) : void run(flow.handleBack));
-        frame.body = (
-          <TourStep
-            index={tourIndex}
-            remembered={remembered}
-            onOpen={setRemembered}
-            onNext={() => (tourIndex < TOUR.length - 1 ? setTourIndex(tourIndex + 1) : next())}
-          />
-        );
-        break;
-      case "buy":
-        frame.body = (
-          <BuyStep
-            result={firstTry}
-            source={sourceType}
-            pending={trialPending}
-            onBuy={buy}
-            onStartTrial={flow.chooseTrial}
-            onHaveKey={() => setEnteringKey(true)}
-          />
-        );
-        break;
-      case "trial":
-        if (trialUnreachable) frame.back = () => setTrialUnreachable(false);
-        else frame.footer = <TrialFooter />;
-        frame.body = (
-          <TrialStep
-            pending={trialPending}
-            unreachable={trialUnreachable}
-            onUnreachableChange={setTrialUnreachable}
-            onHaveKey={() => {
-              setTrialUnreachable(false);
-              setEnteringKey(true);
-            }}
-            onStartTrial={async (name, email) => {
-              setTrialPending(true);
-              const error = await (onStartTrial ?? (async () => "trial_failed" as const))(name, email)
-                .finally(() => setTrialPending(false));
-              if (!error) {
-                setOutcome({ kind: "trial", firstName: name.split(/\s+/)[0] ?? "" });
-                goTo("done");
-              }
-              return error;
-            }}
-          />
-        );
-        break;
-      case "done":
-        frame.back = undefined;
-        frame.footer = flow.consentRequired ? (
-          <DoneConsent checked={flow.telemetryOptIn} disabled={flow.isSavingCompletion} onChange={flow.onTelemetryChange} />
-        ) : null;
-        frame.body = (
-          <DoneStep
-            title={done.title}
-            line={done.line}
-            caps={caps}
-            holdToTalk={holdToTalk}
-            saving={flow.isSavingCompletion}
-            onFinish={() => void flow.completeOnboarding(remembered ?? undefined)}
-            onSeeCapabilities={() => void flow.completeOnboarding("capabilities")}
-            notice={stepNotice(
-              flow.onOpenAnyway
-                ? "Click Start using Voicetypr to try again, or open Voicetypr now. Until setup is saved, some things such as choosing a microphone may not work, and setup will show again next time."
-                : "Click Start using Voicetypr to try again.",
-              flow.onOpenAnyway ? (
-                <Button variant="outline" disabled={flow.isSavingCompletion} onClick={flow.onOpenAnyway}>
-                  Open Voicetypr anyway
-                </Button>
-              ) : null,
-            )}
-          />
-        );
-        break;
-    }
+      );
+      break;
   }
 
   // A failure on a step that has no place of its own for it shows under the step.
-  frame.notice ??= ["engine", "shortcut", "done"].includes(currentStep) ? null : stepNotice("");
+  frame.notice ??= ["engine", "shortcut", "buy"].includes(currentStep) ? null : stepNotice("");
 
   // The ways out are always in the same place, the foot of the window opposite Back:
   // Report a problem, Finish later, then Skip for now. All three wait while the shortcut editor captures keys.
-  // A trial request on its way never holds the user; its late answer changes nothing once they've left.
   const leaveDisabled = busy || exits.leaving || flow.selectingRemote || flow.isSavingCompletion;
   const right = flow.isEditingHotkey ? null : (
     <div className="flex items-center gap-6">
@@ -463,7 +329,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
       {exits.canFinishLater ? (
         <QuietButton className="py-1.5" disabled={leaveDisabled} onClick={() => void exits.finishLater()}>Finish later</QuietButton>
       ) : null}
-      {exits.canSkip && !enteringKey ? <QuietNext disabled={leaveDisabled} onClick={skipStep}>Skip for now</QuietNext> : null}
+      {exits.canSkip && currentStep !== "polish" ? <QuietNext disabled={leaveDisabled} onClick={skipStep}>Skip for now</QuietNext> : null}
     </div>
   );
 
@@ -471,9 +337,9 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   return (
     <>
       <Frame
-        progress={frame.progress && step ? { done: step, total: SETUP_TOTAL } : null}
-        chip={(enteringKey && !licensed) || checkFailed || trialEnded ? null : chip}
-        note={enteringKey && !licensed ? null : exits.noteText(shortcutLabel)}
+        progress={{ done: step, total: SETUP_TOTAL }}
+        chip={chip}
+        note={exits.noteText(shortcutLabel)}
         onBack={frame.back}
         backDisabled={busy || trialPending || flow.selectingRemote}
         right={right}

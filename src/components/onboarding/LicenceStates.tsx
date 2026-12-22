@@ -16,7 +16,7 @@ function HaveKey({ onClick }: { onClick: () => void }) {
   return (
     <QuietButton onClick={onClick}>
       <KeyRound aria-hidden="true" className="size-[15px]" />
-      I have a key
+      I have a license key
     </QuietButton>
   );
 }
@@ -72,8 +72,8 @@ export function TrialUnreachableStep({ pending, onTryAgain, onHaveKey }: { pendi
     <State
       width="w-[460px]"
       top={<IconTile icon={WifiOff} tone="warn" />}
-      title="Couldn’t reach Voicetypr"
-      line="We couldn’t confirm your trial. Check your connection and try again."
+      title="Can’t Reach Voicetypr"
+      line="Your setup is saved. Check your connection and try again."
     >
       <PrimaryButton disabled={pending} onClick={onTryAgain}>
         <RotateCcw aria-hidden="true" className="size-4" />

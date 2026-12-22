@@ -2,7 +2,8 @@ import { ApiKeyModal } from "@/components/ApiKeyModal";
 import { CLOUD_PROVIDERS, getCloudProviderByModel } from "@/lib/cloudProviders";
 import type { ModelInfo } from "@/types";
 import { cn } from "@/lib/utils";
-import { Cloud, KeyRound } from "lucide-react";
+import { KeyRound } from "lucide-react";
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 
 export interface ReadinessCloudPanelProps {
   cloudModelNames: string[];
@@ -19,13 +20,13 @@ export interface ReadinessCloudPanelProps {
 
 /** The frames' line for each provider: whether words appear while you speak. */
 const ABOUT: Record<string, string> = {
-  Soniox: "Supports real-time words",
-  Deepgram: "Supports real-time words",
-  "Meta Muse": "Supports real-time words",
-  AssemblyAI: "Supports real-time words",
+  Soniox: "Live words",
+  Deepgram: "Live words",
+  "Meta Muse": "Live words",
+  AssemblyAI: "Live words",
 };
 
-const ORDER = ["Soniox", "Deepgram", "OpenAI", "Groq", "Cohere", "Gemini", "Meta Muse", "AssemblyAI"];
+const ORDER = ["Soniox", "Deepgram", "Meta Muse", "AssemblyAI", "OpenAI", "Groq", "Cohere", "Gemini"];
 
 const rowButton = "flex items-center gap-1.5 rounded-lg border border-border px-3 py-[7px] text-[13.5px] font-medium text-foreground hover:bg-accent";
 
@@ -55,11 +56,11 @@ export function ReadinessCloudPanel({
           return (
             <div key={name} className={cn("flex h-[60px] items-center gap-3.5 border-b border-border px-[18px] last:border-b-0", inUse && "bg-sage-bg")}>
               <span className="flex size-[34px] shrink-0 items-center justify-center rounded-[9px] bg-secondary text-foreground">
-                <Cloud aria-hidden="true" className="size-[17px]" />
+                <ProviderBrandIcon providerId={provider.id} size={8} />
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[15.5px] leading-[1.2] font-semibold text-foreground">{provider.displayName}</span>
-                <span className="text-sm leading-[1.2] text-muted-foreground">{ABOUT[provider.displayName] ?? "Text after you stop"}</span>
+                <span className="text-sm leading-[1.2] text-muted-foreground">{ABOUT[provider.displayName] ?? "After you stop"}</span>
               </span>
               {inUse ? (
                 <span className="text-[13.5px] font-medium text-sage">In use</span>
@@ -87,7 +88,9 @@ export function ReadinessCloudPanel({
           onSubmit={(apiKey) => void onCloudKeySubmit(apiKey)}
           providerName={activeCloudProvider.providerName}
           isLoading={isSavingCloudKey}
-          description={`Enter your ${activeCloudProvider.providerName} API key. It is stored securely in the system keychain.`}
+          title={`Paste your ${activeCloudProvider.providerName} key`}
+          submitLabel="Save and continue"
+          description={`Voicetypr keeps it in this computer’s keychain. Nothing is sent until you dictate.`}
           docsUrl={activeCloudProvider.docsUrl}
         />
       ) : null}

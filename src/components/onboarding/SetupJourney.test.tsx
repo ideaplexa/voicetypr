@@ -59,10 +59,31 @@ function launch(baseReady = false) {
       case "get_ai_settings": return { enabled: false, polishReady: false };
       case "get_enhancement_options": return { preset: "PersonalDictation" };
       case "get_local_light_status": return { supported: false, platform: null, enabled: false, published: false, state: { state: "unsupported" }, download_size: 0, model_size: 0, installed_size: 0 };
+      case "list_ai_providers":
+        return ["claude-code", "openai"].map((id) => ({ id, label: id, status: "production" }));
+      case "probe_agent_cli":
+        return { state: "missing", reasoningLevels: [], supportsFastMode: false };
+      case "update_ai_settings":
+      case "update_enhancement_options":
+        return null;
+      case "keyring_has":
+      case "keyring_get":
+        return null;
+      case "get_audio_devices":
+        return [];
+      case "get_current_audio_device":
+        return "Built-in Microphone";
+      case "check_recording_shortcut":
+        return { ok: true };
+      case "set_primary_recording_shortcut":
+        return { binding: null, hotkey: settings.hotkey, mode: "toggle" };
+      case "set_hotkey_capture":
+      case "set_audio_device":
       case "get_active_remote_server":
       case "set_active_remote_server":
       case "stop_microphone_test":
       case "arm_onboarding_try":
+      case "record_onboarding_completed":
       case "record_observability_event":
         return null;
       default: unexpected.push(command);
@@ -72,16 +93,21 @@ function launch(baseReady = false) {
   const click = async (name: string | RegExp) => user.click(await screen.findByRole("button", { name }));
   const chooseLocal = async () => {
     await click("Get started");
-    await click("Continue");
-    expect(screen.getAllByRole("option", { selected: true })).toHaveLength(1);
-    await click("Continue");
+    await click(/^continue/i);
+    await screen.findByRole("heading", { name: "Choose your voice engine" });
+    await click(/^continue/i);
+    await screen.findByRole("heading", { name: "Set up your voice" });
     await screen.findByRole("radio", { name: baseReady ? base.display_name : large.display_name, checked: true });
     expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(1);
   };
   const reachTry = async () => {
     await chooseLocal();
-    for (let i = 0; i < 4; i++) await click("Continue");
-    await screen.findByRole("heading", { name: "Try it for real" });
+    await click("Continue");
+    await screen.findByRole("heading", { name: "Your shortcut" });
+    await click("Continue");
+    await screen.findByRole("heading", { name: "Clean up as you talk" });
+    await click("Skip for now");
+    await screen.findByRole("heading", { name: "Say your first words" });
   };
   return { base, large, settings, downloads, unexpected, click, chooseLocal, reachTry, allowance, start, stop, cancel };
 }
@@ -92,8 +118,8 @@ it("offers the first try after an interrupted download is retried and verified",
   await click("Continue while it downloads");
   expect(settings.current_model).toBe(large.name);
   await click("Continue");
-  await click("Continue");
-  await click("Continue");
+  await click("Skip for now");
+  await screen.findByRole("heading", { name: "Almost ready" });
   await act(() => emit("download-progress", { model: large.name, progress: 42 }));
   expect(screen.getByRole("progressbar", { name: /Downloading Large/ })).toHaveAttribute("aria-valuenow", "42");
   await act(() => emit("download-error", { model: large.name, error: "offline" }));
@@ -106,16 +132,15 @@ it("offers the first try after an interrupted download is retried and verified",
   large.downloaded = true;
   await act(() => emit("model-downloaded", { model: large.name }));
   expect(await screen.findByText("Large v3 is ready")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Try it" })).toBeEnabled();
+  expect(await screen.findByRole("heading", { name: "Say your first words" })).toBeInTheDocument();
   expect(screen.queryByText(/engine isn’t connected/)).toBeNull();
-  await click("Try it");
-  expect(screen.getByRole("heading", { name: "Try it for real" })).toBeInTheDocument();
   expect(unexpected).toEqual([]);
 });
 
 it("names the model actually ready when its replacement is still downloading", async () => {
   const { base, large, settings, chooseLocal, click, downloads, unexpected } = launch(true);
   await chooseLocal();
+  await click("Choose another model");
   await click("Download Large v3");
   await click("Continue");
   expect(downloads).toEqual([large.name]);
@@ -133,33 +158,31 @@ it("keeps the last try stoppable when the initial allowance read returns after c
   stop.mockReturnValueOnce(result.promise);
   await reachTry();
   await click("Or click here to talk");
-  await screen.findByText("Listening…");
+  await screen.findByText(/Listening…/);
   await act(() => initial.resolve({ kind: "usedUp" }));
-  expect(screen.queryByText("Listening…")).not.toBeNull();
-  await click("Or click here to talk");
+  expect(screen.queryByText(/Listening…/)).not.toBeNull();
+  await click("Stop and write it down");
   expect(stop).toHaveBeenCalledWith({ id: "00000000000000aa" });
-  expect(screen.getByText("Transcribing…")).toBeInTheDocument();
+  expect(screen.getByText(/Transcribing…/)).toBeInTheDocument();
   await act(() => result.resolve({ heard: "Example", cleaned: null }));
   expect(await screen.findByText("Example")).toBeInTheDocument();
   await click("Continue");
-  await click(/Done for now/);
-  expect(await screen.findByRole("button", { name: "Buy now" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Buy Voicetypr" })).toBeInTheDocument();
   expect(unexpected).toEqual([]);
 });
 
-it("keeps the last result and its shortcut check, but only offers another try after access returns", async () => {
+it("keeps the last result, but only offers another try after access returns", async () => {
   const { reachTry, click, start, stop, allowance } = launch(true);
   const recheck = deferred<TryAllowance>();
   stop.mockResolvedValueOnce({ heard: "Example", cleaned: null });
   await reachTry();
   await click("Or click here to talk");
-  await click("Or click here to talk");
+  await click("Stop and write it down");
   await screen.findByText("Example");
-  expect(screen.queryByRole("button", { name: /Try again/ })).toBeNull();
   await act(() => emit("onboarding-try-key", true));
-  expect(screen.getByText(/Your shortcut works/)).toBeInTheDocument();
+  expect(start).toHaveBeenCalledTimes(1);
   allowance.mockReturnValueOnce(recheck.promise);
-  await click("Back");
+  await click("Try again");
   expect(screen.getByText("Your first tries are used up")).toBeInTheDocument();
   await act(() => emit("onboarding-try-key", true));
   expect(start).toHaveBeenCalledTimes(1);
@@ -228,8 +251,9 @@ it.each(["last", "earlier", "failed"])("awaits a blurred start across Skip and B
   fireEvent.focus(window);
   expect(screen.queryAllByText(/try again/i)).toHaveLength(0);
   await act(() => emit("onboarding-try-key", true));
-  await click("Skip for now");
   await click("Back");
+  await screen.findByRole("heading", { name: "Clean up as you talk" });
+  await click("Skip for now");
   expect(screen.getByRole("button", { name: "Finish later" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "Or click here to talk" })).toBeNull();
   await act(() => emit("onboarding-try-key", true));
@@ -258,7 +282,7 @@ it.each([
   allowance.mockReturnValueOnce(initial.promise);
   await reachTry();
   await click("Or click here to talk");
-  await screen.findByText("Listening…");
+  await screen.findByText(/Listening…/);
   if (outcome === "blur") {
     fireEvent.blur(window);
   } else if (outcome === "cancel") {
@@ -276,7 +300,6 @@ it.each([
   await act(() => emit("onboarding-try-key", true));
   expect(start).toHaveBeenCalledTimes(1);
   await click("Continue");
-  await click(/Done for now/);
-  expect(await screen.findByRole("button", { name: "Buy now" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Buy Voicetypr" })).toBeInTheDocument();
   expect(unexpected).toEqual([]);
 });

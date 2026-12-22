@@ -1,11 +1,12 @@
 import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import { supportsSpokenLanguage } from "@/components/onboarding/useOfflinePreparation";
-import { Radio, Tag } from "@/components/onboarding/Frame";
+import { Radio, Tag, machine } from "@/components/onboarding/Frame";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { cn } from "@/lib/utils";
 import { isMacOS } from "@/lib/platform";
 import { isLocalModel, type ModelInfo, type TranscriptionAcceleration } from "@/types";
-import { Download } from "lucide-react";
+import { ChevronDown, Download, Zap } from "lucide-react";
+import { useState } from "react";
 
 export interface ReadinessLocalPanelProps {
   localModelNames: string[];
@@ -33,14 +34,14 @@ export interface ReadinessLocalPanelProps {
 
 /** The frames' words for each shipped model. */
 const ABOUT: Record<string, string> = {
-  "Parakeet V3": "Many languages",
-  "Parakeet Unified (English)": "English, live words",
-  "Nemotron 3.5": "Many languages, live words",
+  "Parakeet V3": "Fast · 25 languages",
+  "Parakeet Unified (English)": "English · live words",
+  "Nemotron 3.5": "Many languages · live words",
   "Parakeet V2 (English)": "English",
   "Large v3 Turbo": "Many languages",
-  "Large v3": "Many languages, largest",
+  "Large v3": "Many languages · largest",
   "Small (English)": "English",
-  "Base (English)": "English, smallest",
+  "Base (English)": "English · smallest",
 };
 
 const size = (bytes: number | undefined) => {
@@ -56,7 +57,7 @@ export function shownLocalModels(localModelNames: string[], recommendedModel: st
   ].filter((name) => models[name] && isLocalModel(models[name]) && !(isMacOS && models[name].display_name === "Small (English)"));
 }
 
-/** 04 Choose a model: every on-device model, recommended first, its download as the control. */
+/** The voice-setup model half: the recommendation first, alternatives behind one control. */
 export function ReadinessLocalPanel({
   localModelNames,
   recommendedModel,
@@ -75,84 +76,116 @@ export function ReadinessLocalPanel({
   isModelReady,
   onGpuToggle,
 }: ReadinessLocalPanelProps) {
+  const [choosing, setChoosing] = useState(false);
   const names = shownLocalModels(localModelNames, recommendedModel, models);
-  return (
-    <div className="flex flex-col gap-3 self-stretch">
-      <div role="radiogroup" aria-label="Model" className="flex flex-col overflow-hidden rounded-[14px] border border-border bg-card">
-        {names.map((name) => {
-          const model = models[name];
-          const ready = isModelReady(name);
-          const error = ready ? undefined : downloadErrors[name];
-          const verifying = !error && verifyingModels.has(name);
-          const progress = error ? undefined : downloadProgress[name];
-          const on = localReady ? currentModel === name : name === preparing;
-          const about = ABOUT[model.display_name] ??
-            ((model.supported_languages?.length ?? 0) > 1 ? "Many languages" : "English");
-          return (
-            <div key={name} className={cn("flex flex-col border-b border-border px-[18px] last:border-b-0", on && "bg-sage-bg")}>
-              <div className="flex h-[52px] items-center gap-3.5">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  aria-label={model.display_name}
-                  onClick={() => onSelectLocal(name)}
-                  className="flex min-w-0 flex-1 items-center gap-3.5 text-left"
-                >
-                  <Radio on={on} />
-                  <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <span className="truncate text-[15px] font-semibold text-foreground">{model.display_name}</span>
-                    {name === recommendedModel ? <Tag>Recommended</Tag> : null}
-                    <span className="truncate text-sm text-muted-foreground">
-                      {supportsSpokenLanguage(model, language) ? about : `${about} · not your language`}
-                    </span>
-                  </span>
-                </button>
-                <span className="text-sm text-muted-foreground tabular-nums">{size(model.size)}</span>
-                <span className="flex w-[116px] items-center justify-end gap-2">
-                  {ready ? (
-                    <span className="text-[13.5px] text-muted-foreground">{currentModel === name ? "In use" : "Downloaded"}</span>
-                  ) : downloadPhases?.[name] === "preparing" && progress !== undefined ? (
-                    <span className="text-[13.5px] text-muted-foreground">Preparing…</span>
-                  ) : progress !== undefined || verifying ? (
-                    <>
-                      <span
-                        role="progressbar"
-                        aria-label={`Downloading ${model.display_name}`}
-                        aria-valuenow={verifying ? 100 : Math.round(progress ?? 0)}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        className={cn("relative h-1.5 w-16 overflow-hidden rounded-[3px] bg-border", verifying && "animate-pulse")}
-                      >
-                        <span className="absolute inset-y-0 left-0 rounded-[3px] bg-sage" style={{ width: `${verifying ? 100 : Math.round(progress ?? 0)}%` }} />
-                      </span>
-                      <span className="text-[13.5px] text-muted-foreground tabular-nums">{verifying ? "100%" : `${Math.round(progress ?? 0)}%`}</span>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label={`${error ? "Retry" : "Download"} ${model.display_name}`}
-                      onClick={() => onSelectLocal(name)}
-                      className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-accent"
-                    >
-                      <Download aria-hidden="true" className="size-3.5" />
-                      {error ? "Retry" : "Download"}
-                    </button>
-                  )}
-                </span>
-              </div>
-              {error ? <p role="alert" className="pb-3 text-[13px] text-destructive">The download stopped. {failureReason(error)}</p> : null}
+  const primaryName = preparing ?? recommendedModel ?? names[0];
+  const alternatives = names.filter((name) => name !== primaryName);
+
+  const row = (name: string, featured = false) => {
+    const model = models[name];
+    if (!model) return null;
+    const ready = isModelReady(name);
+    const error = ready ? undefined : downloadErrors[name];
+    const verifying = !error && verifyingModels.has(name);
+    const progress = error ? undefined : downloadProgress[name];
+    const on = localReady ? currentModel === name : name === preparing;
+    const about = ABOUT[model.display_name] ??
+      ((model.supported_languages?.length ?? 0) > 1 ? "Many languages" : "English");
+    const percent = verifying ? 100 : Math.round(progress ?? 0);
+    const downloadedMb = Math.round(((model.size ?? 0) * percent / 100) / (1024 * 1024));
+    const totalMb = Math.round((model.size ?? 0) / (1024 * 1024));
+    const status = ready
+      ? currentModel === name ? `Ready on this ${machine}` : "Downloaded"
+      : error
+        ? `The download stopped. ${failureReason(error)}`
+        : progress !== undefined || verifying
+          ? `${downloadedMb} of ${totalMb} MB · ${percent}%`
+          : "Not downloaded yet";
+    return (
+      <div key={name} className={cn("flex flex-col gap-4 rounded-[14px] border p-[18px]", featured ? (on ? "border-sage bg-sage-bg" : "border-border bg-card") : "border-border bg-card")}>
+        <div className="flex items-start gap-3.5">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={on}
+            aria-label={model.display_name}
+            onClick={() => onSelectLocal(name)}
+            className="flex min-w-0 flex-1 items-start gap-3.5 text-left"
+          >
+            <span className="mt-0.5"><Radio on={on} /></span>
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="text-[16px] font-semibold text-foreground">{model.display_name}</span>
+                {name === recommendedModel ? <Tag>Recommended</Tag> : null}
+              </span>
+              <span className="text-sm text-muted-foreground">
+                {supportsSpokenLanguage(model, language) ? about : `${about} · not your language`}
+              </span>
+            </span>
+          </button>
+          <span className="flex flex-col items-end gap-1 text-sm text-muted-foreground tabular-nums">
+            <span>{size(model.size)}</span>
+            {ready && on ? <span className="font-medium text-sage">In use</span> : null}
+          </span>
+        </div>
+        {!ready && !error && progress !== undefined ? (
+          <div className="flex flex-col gap-2">
+            <div
+              role="progressbar"
+              aria-label={`Downloading ${model.display_name}`}
+              aria-valuenow={percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className={cn("relative h-1.5 overflow-hidden rounded-full bg-border", verifying && "animate-pulse")}
+            >
+              <span className="absolute inset-y-0 left-0 rounded-full bg-sage" style={{ width: `${percent}%` }} />
             </div>
-          );
-        })}
-        {isLoading && names.length === 0 ? <p className="px-[18px] py-4 text-sm text-muted-foreground">Loading local models…</p> : null}
-        {!isLoading && names.length === 0 ? (
-          <p className="px-[18px] py-4 text-sm text-muted-foreground">No local models available. Go back to choose Cloud or Another computer.</p>
+            <p className="text-sm text-muted-foreground tabular-nums">{status}</p>
+          </div>
+        ) : <p role={error ? "alert" : undefined} className={cn("text-sm", error ? "text-destructive" : "text-muted-foreground")}>{status}</p>}
+        {!ready && progress === undefined && !verifying ? (
+          <button
+            type="button"
+            aria-label={`${error ? "Retry" : "Download"} ${model.display_name}`}
+            onClick={() => onSelectLocal(name)}
+            className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-accent"
+          >
+            <Download aria-hidden="true" className="size-3.5" />
+            {error ? "Retry" : "Download"}
+          </button>
         ) : null}
       </div>
+    );
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4 self-stretch">
+      <div className="flex flex-col gap-1.5">
+        <h3 className="text-[17px] font-semibold text-foreground">Recommended for this {machine}</h3>
+        <p className="text-sm text-muted-foreground">One download, then it works offline.</p>
+      </div>
+      {primaryName ? row(primaryName, true) : (
+        <p className="rounded-[14px] border border-border bg-card px-[18px] py-4 text-sm text-muted-foreground">
+          {isLoading ? "Loading local models…" : "No local models available. Go back to choose Cloud or Another computer."}
+        </p>
+      )}
+      {alternatives.length > 0 ? (
+        <div className="flex flex-col gap-3">
+          <button
+            type="button"
+            aria-expanded={choosing}
+            onClick={() => setChoosing((open) => !open)}
+            className="flex items-center justify-center gap-1.5 text-[14.5px] font-medium text-sage"
+          >
+            Choose another model
+            <ChevronDown aria-hidden="true" className={cn("size-4 transition-transform", choosing && "rotate-180")} />
+          </button>
+          {choosing ? <div role="radiogroup" aria-label="Model" className="flex flex-col gap-3">{alternatives.map((name) => row(name))}</div> : null}
+        </div>
+      ) : null}
       {models[currentModel ?? ""]?.gpu_controls_available === true && (
         <label className="flex items-center justify-between gap-3 rounded-[14px] border border-border bg-card px-[18px] py-3">
-          <span className="text-sm font-medium">Use GPU acceleration</span>
+          <span className="flex items-center gap-2 text-sm font-medium"><Zap aria-hidden="true" className="size-4 text-sage" />Use GPU acceleration</span>
           <Switch
             checked={(transcriptionAcceleration ?? "auto") !== "cpu"}
             onCheckedChange={onGpuToggle}
@@ -160,6 +193,7 @@ export function ReadinessLocalPanel({
           />
         </label>
       )}
+      {downloadPhases?.[primaryName ?? ""] === "preparing" ? <p className="text-sm text-muted-foreground">Preparing…</p> : null}
     </div>
   );
 }

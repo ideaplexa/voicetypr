@@ -7,20 +7,13 @@ import type { LicenseStatus, TrialStartError } from "@/types";
 
 export type Step =
   | "promise"
-  | "source"
-  | "language"
-  | "engine"
   | "permissions"
+  | "source"
+  | "engine"
   | "shortcut"
   | "polish"
   | "try"
-  | "result"
-  | "fork"
-  | "use"
-  | "tour"
-  | "buy"
-  | "trial"
-  | "done";
+  | "buy";
 
 export interface OnboardingDesktopProps {
   /** Screenshot fixtures only; production onboarding always starts at the promise. */

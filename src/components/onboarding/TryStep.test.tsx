@@ -5,6 +5,8 @@ const mockInvoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => mockInvoke(...args) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
 vi.mock("@/components/discovery/PillPreview", () => ({ PillPreview: () => null }));
+vi.mock("@/contexts/SettingsContext", () => ({ useSettings: () => ({ settings: { selected_microphone: "" }, refreshSettings: vi.fn() }) }));
+vi.mock("@/components/MicrophoneSelection", () => ({ MicrophoneSelection: () => <button type="button">Choose mic</button> }));
 
 import { TryStep } from "./TryStep";
 
@@ -44,10 +46,10 @@ describe("TryStep when a try gives no text", () => {
   it("shows why and starts a fresh try from Try again", async () => {
     renderTry();
     fireEvent.click(await screen.findByRole("button", { name: "Or click here to talk" }));
-    await screen.findByText("Listening…");
-    fireEvent.click(screen.getByRole("button", { name: "Or click here to talk" }));
+    await screen.findByRole("heading", { name: "Listening" });
+    fireEvent.click(screen.getByRole("button", { name: "Stop and write it down" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("didn’t hear any words");
+    expect(await screen.findByRole("heading", { name: "We didn’t hear anything" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(starts()).toBe(2));
     expect(screen.queryByRole("alert")).toBeNull();
@@ -56,12 +58,12 @@ describe("TryStep when a try gives no text", () => {
   it("drops the reason while Report a problem pauses the try, and starts nothing then", async () => {
     const view = renderTry();
     fireEvent.click(await screen.findByRole("button", { name: "Or click here to talk" }));
-    await screen.findByText("Listening…");
-    fireEvent.click(screen.getByRole("button", { name: "Or click here to talk" }));
-    await screen.findByRole("alert");
+    await screen.findByRole("heading", { name: "Listening" });
+    fireEvent.click(screen.getByRole("button", { name: "Stop and write it down" }));
+    await screen.findByRole("heading", { name: "We didn’t hear anything" });
 
     view.rerender(tryStep(false, true));
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "We didn’t hear anything" })).toBeNull();
     const talk = screen.queryByRole("button", { name: "Or click here to talk" });
     if (talk) fireEvent.click(talk);
     await waitFor(() =>
@@ -70,15 +72,15 @@ describe("TryStep when a try gives no text", () => {
     expect(starts()).toBe(1);
 
     view.rerender(tryStep(false, false));
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "We didn’t hear anything" })).toBeNull();
   });
 
   it("lets the keyboard hold the press-and-hold control", async () => {
     renderTry(true);
     const hold = await screen.findByRole("button", { name: "Or press and hold here" });
     fireEvent.keyDown(hold, { key: " " });
-    await screen.findByText("Listening…");
-    fireEvent.keyUp(hold, { key: " " });
+    await screen.findByRole("heading", { name: "Listening" });
+    fireEvent.keyUp(window, { key: " " });
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("stop_onboarding_try", { id: "00000000000000aa" }),
     );

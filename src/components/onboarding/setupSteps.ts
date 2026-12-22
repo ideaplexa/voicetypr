@@ -8,73 +8,47 @@ import type { Step } from "@/components/onboarding/onboardingTypes";
  * - `keep`: the step's choice stays as it is on screen (language, Polish).
  * - `ask-later`: nothing is asked now; Home shows what is still off.
  * - `default-shortcut`: the default shortcut is saved.
- * - `pass`: the step is passed over (no first try, no starting style, no tour).
+ * - `pass`: the step is passed over (no first try).
  */
 export type SkipDefault = "in-force" | "keep" | "ask-later" | "default-shortcut" | "pass";
 
 export interface StepSpec {
-  /** "N of 13" on the progress bar; absent on screens outside the count. */
-  progress?: number;
+  /** "Step N of 8" on the progress bar. */
+  progress: number;
   /** Skip for now and the default it applies; absent where the step's own buttons are the way on. */
   skip?: SkipDefault;
   /** Where Skip for now lands when that is not simply the next step. */
   skipTo?: Step;
-  /**
-   * Where setup reopens after Finish later or a quit. A step that needs an
-   * answer only this session holds (the place chosen on Where before an engine
-   * is set, the first try's words, the fork's choice, the licence Done was
-   * reached with) reopens on the step that asks for it.
-   */
+  /** Where setup reopens after Finish later or a quit. */
   resume: Step;
   /** What is left, for Home's row: "Pick up where you left off: …". */
   label: string;
 }
 
-/**
- * Every setup step and how it lets the user go on. A failed step names why in
- * its notice; the notice's one button is the recovery when that is not already
- * on the screen (use the default shortcut, retry a download, open anyway), and
- * otherwise "Skip this step", which applies the same default as Skip for now.
- */
-export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
-  promise: { resume: "promise", label: "getting started" },
-  source: { progress: 1, skip: "in-force", resume: "source", label: "where dictation runs" },
-  language: { progress: 2, skip: "keep", resume: "source", label: "your language" },
-  engine: { progress: 3, skip: "in-force", resume: "source", label: "choosing a model" },
-  permissions: { progress: 4, skip: "ask-later", resume: "permissions", label: "permissions" },
-  shortcut: { progress: 5, skip: "default-shortcut", resume: "shortcut", label: "your shortcut" },
-  polish: { progress: 6, skip: "keep", resume: "polish", label: "Polish" },
-  try: { progress: 7, skip: "pass", skipTo: "fork", resume: "try", label: "your first try" },
-  result: { progress: 8, resume: "try", label: "your first try" },
-  fork: { progress: 9, resume: "fork", label: "going deeper" },
-  use: { progress: 9, skip: "pass", resume: "fork", label: "your Polish style" },
-  tour: { progress: 9, skip: "pass", resume: "fork", label: "the tour" },
-  buy: { progress: 10, resume: "buy", label: "starting your trial" },
-  trial: { progress: 11, resume: "buy", label: "starting your trial" },
-  // Done reopens on Buy, where the licence as it is then decides: Done again, the trial, or a recheck.
-  done: { progress: 12, resume: "buy", label: "finishing setup" },
-};
-
-export const SETUP_TOTAL = 13;
-
-/** The essentials, Polish, the first try and its result, the fork, then Buy, the trial page and Done. */
+/** The eight steps the user sees. Trial, license and ready are states of `buy`, not extra steps. */
 export const STEP_ORDER: readonly Step[] = [
   "promise",
-  "source",
-  "language",
-  "engine",
   "permissions",
+  "source",
+  "engine",
   "shortcut",
   "polish",
   "try",
-  "result",
-  "fork",
-  "use",
-  "tour",
   "buy",
-  "trial",
-  "done",
 ];
+
+export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
+  promise: { progress: 1, resume: "promise", label: "getting started" },
+  permissions: { progress: 2, skip: "ask-later", resume: "permissions", label: "permissions and your microphone" },
+  source: { progress: 3, skip: "in-force", resume: "source", label: "choosing your voice engine" },
+  engine: { progress: 4, skip: "in-force", resume: "engine", label: "setting up your voice" },
+  shortcut: { progress: 5, skip: "default-shortcut", resume: "shortcut", label: "your shortcut" },
+  polish: { progress: 6, skip: "keep", resume: "polish", label: "Polish" },
+  try: { progress: 7, skip: "pass", skipTo: "buy", resume: "try", label: "your first try" },
+  buy: { progress: 8, resume: "buy", label: "your trial or license" },
+};
+
+export const SETUP_TOTAL = 8;
 
 /** The nearest step from `from` in direction `by` that `passedOver` keeps; `from` when there is none. */
 export function walkSteps(from: Step, by: 1 | -1, passedOver: (step: Step) => boolean): Step {
@@ -90,13 +64,32 @@ const LEFT_KEY = "setup_left_for_later";
 /** Before this, setup remembered only that it reached Buy. */
 const LEGACY_REACHED_BUY = "onboarding_reached_buy";
 
-const isStep = (value: string | null): value is Step => value !== null && (STEP_ORDER as readonly string[]).includes(value);
+/**
+ * Step ids saved by onboarding before the eight-step flow. Each one lands on
+ * the new step that asks for the same thing, or the next real decision when
+ * the old screen was removed.
+ */
+const LEGACY_STEPS: Record<string, Step> = {
+  language: "engine",
+  result: "try",
+  fork: "buy",
+  use: "buy",
+  tour: "buy",
+  trial: "buy",
+  done: "buy",
+};
+
+const stepFor = (value: string | null): Step | null => {
+  if (!value) return null;
+  if ((STEP_ORDER as readonly string[]).includes(value)) return value as Step;
+  return LEGACY_STEPS[value] ?? null;
+};
 
 /** The step setup reopens on, or null when there is nothing to pick up. */
 export function savedResumeStep(): Step | null {
   try {
-    const saved = localStorage.getItem(RESUME_KEY);
-    if (isStep(saved)) return SETUP_STEPS[saved].resume;
+    const saved = stepFor(localStorage.getItem(RESUME_KEY));
+    if (saved) return SETUP_STEPS[saved].resume;
     if (localStorage.getItem(LEGACY_REACHED_BUY)) {
       localStorage.removeItem(LEGACY_REACHED_BUY);
       localStorage.setItem(RESUME_KEY, "buy");

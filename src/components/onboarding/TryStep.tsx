@@ -1,14 +1,18 @@
 import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
-import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, SecondaryButton } from "@/components/onboarding/Frame";
+import { MicrophoneSelection } from "@/components/MicrophoneSelection";
+import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, SecondaryButton, Tag } from "@/components/onboarding/Frame";
 import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import type { PermissionStatus } from "@/components/onboarding/onboardingTypes";
 import { useFirstDictation, type FirstDictation, type useTryAllowance } from "@/components/onboarding/useFirstDictation";
+import { useSettings } from "@/contexts/SettingsContext";
 import { isMacOS } from "@/lib/platform";
-import { MicOff, PencilLine } from "lucide-react";
-import { useState } from "react";
+import type { AppSettings } from "@/types";
+import { invoke } from "@tauri-apps/api/core";
+import { Check, MicOff, PencilLine, RotateCcw } from "lucide-react";
+import { useEffect, useState } from "react";
 
-/** A local model still downloading, for 08b. */
+/** A local model still downloading, for the Almost ready state. */
 export interface TryDownload {
   model: string;
   progress: number | undefined;
@@ -22,7 +26,50 @@ export interface TryDownload {
 
 const mb = (bytes: number) => Math.round(bytes / (1024 * 1024));
 
-/** 08 Try it for real, and 08b Almost ready while the model downloads. */
+function PracticeNote({ children, pasted = false }: { children: React.ReactNode; pasted?: boolean }) {
+  return (
+    <div
+      tabIndex={0}
+      aria-label="Practice note"
+      className="group flex min-h-[150px] flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-sage/40"
+    >
+      <div className="flex h-[34px] shrink-0 items-center gap-2 bg-secondary px-3.5">
+        <PencilLine aria-hidden="true" className="size-[13px] text-muted-foreground" />
+        <span className="flex-1 text-[13px] font-medium text-muted-foreground">Practice note</span>
+        {pasted ? <Tag><Check aria-hidden="true" className="size-3" />Pasted</Tag> : null}
+      </div>
+      <div className="flex flex-1 flex-col items-start gap-1.5 px-[18px] py-4">{children}</div>
+    </div>
+  );
+}
+
+function ListeningWave() {
+  return (
+    <span aria-hidden="true" className="flex h-9 items-center gap-[3px] text-sage">
+      {[5, 13, 8, 18, 11, 22, 9, 15, 6, 17, 10, 20, 8, 13, 5].map((height, index) => (
+        <span key={index} className="w-[3px] animate-pulse rounded-full bg-current" style={{ height, animationDelay: `${index * 70}ms` }} />
+      ))}
+    </span>
+  );
+}
+
+function useElapsed(active: boolean) {
+  const [seconds, setSeconds] = useState(0);
+  const [wasActive, setWasActive] = useState(active);
+  if (wasActive !== active) {
+    setWasActive(active);
+    if (!active) setSeconds(0);
+  }
+  useEffect(() => {
+    if (!active) return;
+    const started = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 250);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return `0:${String(seconds).padStart(2, "0")}`;
+}
+
+/** Step 7: ready, listening, worked, almost-ready and no-sound in one continuous try. */
 export function TryStep({
   tries,
   caps,
@@ -33,6 +80,9 @@ export function TryStep({
   clickToTalk,
   onAllowMicrophone,
   onResult,
+  result = null,
+  onTryAgain,
+  onContinue,
   onSkip,
   paused = false,
 }: {
@@ -47,16 +97,64 @@ export function TryStep({
   clickToTalk: boolean;
   onAllowMicrophone: () => Promise<boolean>;
   onResult: (result: FirstDictation) => void;
+  /** The completed try; when set, this same step is the result screen. */
+  result?: FirstDictation | null;
+  onTryAgain?: () => void;
+  onContinue?: () => void;
   /** Moves on without a dictation of their own. */
   onSkip: () => void;
   /** The shortcut is handed back while something covers the step, such as the report dialog. */
   paused?: boolean;
 }) {
   const [waited, setWaited] = useState(!engineReady);
-  if (!engineReady && !waited) setWaited(true);
+  const [readyBefore, setReadyBefore] = useState(engineReady);
+  if (readyBefore !== engineReady) {
+    setReadyBefore(engineReady);
+    setWaited(!engineReady);
+  }
   const { listening, working, allowance, problem, dismissProblem, start, stop } =
-    useFirstDictation(engineReady && !waited && !paused, holdToTalk, onResult, tries);
+    useFirstDictation(engineReady && !waited && !paused && !result, holdToTalk, onResult, tries);
+  const elapsed = useElapsed(listening || working);
   const micOff = microphone === "denied" || microphone === "restricted";
+  const [screenHolding, setScreenHolding] = useState(false);
+  const beginScreenHold = () => {
+    setScreenHolding(true);
+    void start("click");
+  };
+  const endScreenHold = () => {
+    if (!screenHolding) return;
+    setScreenHolding(false);
+    void stop();
+  };
+  useEffect(() => {
+    if (!screenHolding) return;
+    const keyUp = (event: KeyboardEvent) => {
+      if (event.key === " " || event.key === "Enter") endScreenHold();
+    };
+    window.addEventListener("keyup", keyUp);
+    return () => window.removeEventListener("keyup", keyUp);
+  }, [screenHolding, stop]);
+
+  if (result) {
+    return (
+      <section className="flex w-[620px] flex-col items-center gap-[30px]">
+        <FrameHeading title="That’s it. You’re dictating." line="The words landed in the note. This is what happens in any app." />
+        <PracticeNote pasted>
+          <p className="text-[16px] leading-[1.55] whitespace-pre-wrap text-foreground">{result.typed}</p>
+        </PracticeNote>
+        <PillPreview appIcon={appIcon} wordCount={result.words} state="pasted" scale={1.2} />
+        <div className="flex items-center gap-3.5">
+          {onTryAgain ? (
+            <QuietButton onClick={onTryAgain}>
+              <RotateCcw aria-hidden="true" className="size-[15px]" />
+              Try again
+            </QuietButton>
+          ) : null}
+          <PrimaryButton onClick={onContinue ?? onSkip}>Continue</PrimaryButton>
+        </div>
+      </section>
+    );
+  }
 
   if (waited) {
     const percent = download?.progress === undefined ? (engineReady || download?.verifying ? 100 : 0) : Math.round(download.progress);
@@ -64,13 +162,13 @@ export function TryStep({
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
         <FrameHeading
           title="Almost ready"
-          line={engineReady ? null : download?.error
+          line={download?.error
             ? `${download.model} has to finish downloading before you can try it.`
             : download?.verifying
-            ? `Checking ${download.model}. This happens once, and you can try it the moment it’s done.`
-            : download
-            ? `${download.model} is still downloading. You can try it the moment it’s done.`
-            : "Your engine isn’t connected yet. Go back to choose it again."}
+              ? `Checking ${download.model}. This happens once.`
+              : download
+                ? "You can dictate the moment it is done. This screen moves on by itself."
+                : "Your engine isn’t connected yet. Go back to choose it again."}
         />
         {download ? (
           <div className="flex flex-col gap-3 self-stretch rounded-2xl border border-border bg-card p-6">
@@ -78,7 +176,7 @@ export function TryStep({
               <span className="flex-1 text-base font-semibold text-foreground">{download.model}</span>
               {download.error ? null : (
                 <span className="text-sm text-muted-foreground tabular-nums">
-                  {download.size ? `${mb((download.size * percent) / 100)} of ${mb(download.size)} MB` : `${percent}%`}
+                  {download.size ? `${mb((download.size * percent) / 100)} of ${mb(download.size)} MB · ${percent}%` : `${percent}%`}
                 </span>
               )}
             </div>
@@ -101,13 +199,16 @@ export function TryStep({
             )}
           </div>
         ) : null}
-        <PrimaryButton disabled={!engineReady} onClick={() => setWaited(false)}>Try it</PrimaryButton>
+        <div className="flex items-center gap-3.5">
+          <PrimaryButton disabled={!engineReady} onClick={() => setWaited(false)}>Try it</PrimaryButton>
+          <QuietButton onClick={onSkip}>Skip the practice</QuietButton>
+        </div>
       </section>
     );
   }
 
   if (allowance?.kind === "pending" && !listening) {
-    return <FrameHeading title="Try it for real" line={<span role="status">Checking…</span>} />;
+    return <FrameHeading title="Say your first words" line={<span role="status">Checking…</span>} />;
   }
 
   if (allowance?.kind === "usedUp" && !listening && !working) {
@@ -120,12 +221,44 @@ export function TryStep({
     );
   }
 
+  const noSound = Boolean(problem?.includes("didn’t hear"));
+  if (noSound && !micOff && !listening && !working) {
+    return <NoSound onRetry={() => { dismissProblem(); void start("click"); }} />;
+  }
+
+  if (listening || working) {
+    return (
+      <section className="flex w-[560px] flex-col items-center gap-[30px]">
+        <FrameHeading title={working ? "Writing it down…" : "Listening"} line={working ? "Almost there." : holdToTalk ? "Let go when you’re done." : "Press it again when you’re done."} />
+        <div className="flex flex-col items-center gap-5 rounded-[16px] border border-border bg-card px-10 py-8">
+          <ListeningWave />
+          <p role="status" className="text-[28px] leading-none font-semibold text-foreground tabular-nums">{elapsed}</p>
+          <p className="text-sm text-muted-foreground">{working ? "Transcribing…" : "Listening…"} · Press Esc twice to cancel</p>
+        </div>
+        {clickToTalk && !working ? (
+          holdToTalk ? (
+            <QuietButton
+              onPointerUp={endScreenHold}
+              onPointerCancel={endScreenHold}
+              onPointerLeave={() => { if (screenHolding) endScreenHold(); }}
+            >
+              Release to stop
+            </QuietButton>
+          ) : (
+            <QuietButton onClick={() => void stop()}>Stop and write it down</QuietButton>
+          )
+        ) : null}
+        <PillPreview appIcon={appIcon} state={working ? "transcribing" : "listening"} scale={1.3} />
+      </section>
+    );
+  }
+
   const done = holdToTalk ? "Let go when you’re done." : "Press it again when you’re done.";
   return (
     <section className="flex w-[600px] flex-col items-center gap-[30px]">
       <FrameHeading
-        title="Try it for real"
-        line={`Click into the note, ${holdToTalk ? "hold" : "press"} your shortcut and say anything. Messy is fine. ${done}`}
+        title="Say your first words"
+        line={`Click into the note, ${holdToTalk ? "hold" : "press"} your shortcut and read the line. ${done}`}
       />
       <FrameKeys caps={caps} />
       {micOff ? (
@@ -151,33 +284,24 @@ export function TryStep({
           </SecondaryButton>
         </div>
       ) : null}
-      <div
-        tabIndex={0}
-        aria-label="Try it here"
-        className="group flex h-[150px] flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-sage/40"
-      >
-        <div className="flex h-[34px] shrink-0 items-center gap-2 bg-secondary px-3.5">
-          <PencilLine aria-hidden="true" className="size-[13px] text-muted-foreground" />
-          <span className="text-[13px] font-medium text-muted-foreground">Try it here</span>
-        </div>
-        <div className="flex flex-1 flex-col items-start gap-1.5 px-[18px] py-4">
-          <p role="status" aria-live="polite" className="text-[15px] text-muted-foreground">
-            {working ? "Transcribing…" : listening ? "Listening…" : <span aria-hidden="true" className="block h-5 w-0.5 bg-sage" />}
-          </p>
-        </div>
-      </div>
+      <PracticeNote>
+        <p role="status" aria-live="polite" className="text-[15px] text-muted-foreground">
+          <span aria-hidden="true" className="mr-2 inline-block h-5 w-0.5 translate-y-1 bg-sage" />
+          “Let’s meet Friday at three to plan the launch.”
+        </p>
+      </PracticeNote>
       {clickToTalk && !working && !paused ? (
         holdToTalk ? (
           <QuietButton
             id="try-hold"
-            onPointerDown={() => void start("click")}
-            onPointerUp={() => void stop()}
-            onPointerCancel={() => void stop()}
-            onPointerLeave={() => { if (listening) void stop(); }}
+            onPointerDown={beginScreenHold}
+            onPointerUp={endScreenHold}
+            onPointerCancel={endScreenHold}
+            onPointerLeave={() => { if (screenHolding) endScreenHold(); }}
             onKeyDown={(event) => {
               if ((event.key === " " || event.key === "Enter") && !event.repeat) {
                 event.preventDefault();
-                void start("click");
+                beginScreenHold();
               }
             }}
             onKeyUp={(event) => { if (event.key === " " || event.key === "Enter") void stop(); }}
@@ -188,7 +312,43 @@ export function TryStep({
           <QuietButton onClick={() => void (listening ? stop() : start("click"))}>Or click here to talk</QuietButton>
         )
       ) : null}
-      <PillPreview appIcon={appIcon} state={working ? "transcribing" : "listening"} scale={1.3} />
+    </section>
+  );
+}
+
+function NoSound({ onRetry }: { onRetry: () => void }) {
+  const { settings, refreshSettings, inSaveQueue, adoptSaved } = useSettings();
+  const [saving, setSaving] = useState(false);
+  const choose = async (deviceName: string | undefined) => {
+    const save = async () => {
+      const name = deviceName ?? null;
+      try {
+        await invoke("set_audio_device", { deviceName: name });
+      } catch (error) {
+        const saved = await invoke<AppSettings>("get_settings");
+        if ((saved.selected_microphone ?? null) !== name) throw error;
+      }
+      adoptSaved?.({ selected_microphone: name });
+    };
+    setSaving(true);
+    try {
+      await (inSaveQueue ? inSaveQueue(save) : save());
+      if (!adoptSaved) await refreshSettings();
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section className="flex w-[560px] flex-col items-center gap-[30px]">
+      <FrameHeading title="We didn’t hear anything" line="The mic is on, but no sound reached Voicetypr. Pick the one you are speaking into." />
+      <div className="flex flex-col items-center gap-4 self-stretch rounded-[14px] border border-border bg-card p-5">
+        <Tag>No audio detected</Tag>
+        <label className="flex w-full flex-col gap-2 text-sm font-medium text-foreground">
+          Choose mic
+          <MicrophoneSelection value={settings?.selected_microphone || undefined} disabled={saving} className="h-11 w-full rounded-[10px] px-3.5 text-[15px]" onValueChange={(value) => void choose(value)} />
+        </label>
+      </div>
+      <PrimaryButton onClick={onRetry}>Try again</PrimaryButton>
     </section>
   );
 }

@@ -15,6 +15,7 @@ export function DoneStep({
   onFinish,
   onSeeCapabilities,
   notice,
+  summary,
 }: {
   title: string;
   /** What access they have, before where Voicetypr lives. */
@@ -27,6 +28,8 @@ export function DoneStep({
   onSeeCapabilities: () => void;
   /** Why finishing failed and how to go on. */
   notice?: ReactNode;
+  /** The choices setup ends with: microphone, engine and language, Polish, access. */
+  summary?: [string, string][];
 }) {
   const now = new Date();
   const clock = now.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -52,12 +55,22 @@ export function DoneStep({
         <FrameKeys caps={caps} />
         in any app to dictate.
       </p>
+      {summary ? (
+        <dl className="flex flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card">
+          {summary.map(([name, value]) => (
+            <div key={name} className="flex items-center gap-4 border-b border-border px-5 py-3.5 last:border-b-0">
+              <dt className="w-[150px] text-sm text-muted-foreground">{name}</dt>
+              <dd className="min-w-0 flex-1 text-[15px] font-medium text-foreground">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
       {notice}
       <div className="flex flex-col items-center gap-3">
         <PrimaryButton disabled={saving} onClick={onFinish}>Start using Voicetypr</PrimaryButton>
         <QuietButton className="text-sage hover:text-sage" disabled={saving} onClick={onSeeCapabilities}>
           <Compass aria-hidden="true" className="size-[15px]" />
-          See what Voicetypr can do
+          Open the app guide
         </QuietButton>
       </div>
     </section>

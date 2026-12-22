@@ -1,21 +1,14 @@
-import type { ComponentProps, ReactNode } from "react";
-import { FrameHeading, PrimaryButton, machine } from "@/components/onboarding/Frame";
-import { ReadinessCloudPanel } from "@/components/onboarding/ReadinessCloudPanel";
-import { ReadinessLocalPanel } from "@/components/onboarding/ReadinessLocalPanel";
-import { ReadinessRemotePanel } from "@/components/onboarding/ReadinessRemotePanel";
 import type { SourceType } from "@/components/onboarding/onboardingTypes";
+import { FrameHeading, PrimaryButton } from "@/components/onboarding/Frame";
+import { LanguagePicker } from "@/components/onboarding/LanguagePicker";
+import { ReadinessCloudPanel, type ReadinessCloudPanelProps } from "@/components/onboarding/ReadinessCloudPanel";
+import { ReadinessLocalPanel, type ReadinessLocalPanelProps } from "@/components/onboarding/ReadinessLocalPanel";
+import { ReadinessRemotePanel, type ReadinessRemotePanelProps } from "@/components/onboarding/ReadinessRemotePanel";
+import { getCloudProviderByModel } from "@/lib/cloudProviders";
 import { cn } from "@/lib/utils";
+import type { ReactNode } from "react";
 
-const COPY: Record<SourceType, [string, string]> = {
-  local: [`Choose a model for this ${machine}`, `It runs here, so your audio never leaves this ${machine}.`],
-  cloud: [
-    "Choose a cloud provider",
-    `Your audio goes to the provider you pick. Your key is stored securely on this ${machine} and sent only to them.`,
-  ],
-  remote: ["Use another computer on your network", "Use only on a trusted network. Verify the fingerprint on the other computer before connecting."],
-};
-
-/** 04, 04b and 04c: the engine for the place chosen on 02. */
+/** Step 4: spoken language plus the selected local, cloud or remote voice setup. */
 export function EngineStep({
   sourceType,
   local,
@@ -24,31 +17,70 @@ export function EngineStep({
   warning,
   ready,
   busy,
+  language,
+  onLanguageChange,
   onNext,
 }: {
   sourceType: SourceType;
-  local: ComponentProps<typeof ReadinessLocalPanel>;
-  cloud: ComponentProps<typeof ReadinessCloudPanel>;
-  remote: ComponentProps<typeof ReadinessRemotePanel>;
-  /** A model that doesn't support the chosen language asks before downloading. */
-  warning: ReactNode;
-  /** Whether an engine is chosen; a local model may still be downloading. */
+  local: ReadinessLocalPanelProps;
+  cloud: ReadinessCloudPanelProps;
+  remote: ReadinessRemotePanelProps;
+  warning?: ReactNode;
+  /** False while the chosen source is not yet usable. */
   ready: boolean;
   busy: boolean;
+  language: string;
+  onLanguageChange: (value: string) => void;
   onNext: () => void;
 }) {
-  const [title, line] = COPY[sourceType];
-  const downloading = sourceType === "local" && !local.localReady && !!local.preparing && local.downloadProgress[local.preparing] !== undefined;
+  const downloading = sourceType === "local" && !local.localReady && Object.keys(local.downloadProgress).length > 0;
+  const cloudProvider = cloud.currentModel ? getCloudProviderByModel(cloud.currentModel) : undefined;
+  const cta = downloading
+    ? "Continue while it downloads"
+    : sourceType === "cloud" && ready && cloudProvider
+      ? `Continue with ${cloudProvider.providerName}`
+      : "Continue";
+  const title = sourceType === "local" ? "Set up your voice" : sourceType === "cloud" ? "Connect your cloud provider" : "Use your other computer";
+  const line = sourceType === "local"
+    ? "Pick the language you speak and the model that writes it down."
+    : sourceType === "cloud"
+      ? "Choose the account that transcribes for you. Your key stays in this computer’s keychain."
+      : "Voicetypr sends the sound over your network and the words come back.";
+
+  const languagePart = (
+    <div className="flex min-w-0 flex-1 flex-col gap-3">
+      <div className="flex flex-col gap-1.5">
+        <h3 className="text-[17px] font-semibold text-foreground">You speak</h3>
+        <p className="text-sm text-muted-foreground">Choose the language you dictate most.</p>
+      </div>
+      <LanguagePicker compact language={language} disabled={busy} onLanguageChange={onLanguageChange} />
+    </div>
+  );
+
   return (
-    <section className={cn("flex flex-col items-center", sourceType === "local" ? "w-[640px] gap-[26px]" : "w-[600px] gap-[30px]")}>
+    <section className={cn("flex flex-col items-center gap-[26px]", sourceType === "local" ? "w-[920px]" : "w-[680px]")}>
       <FrameHeading title={title} line={line} />
-      {sourceType === "local" && <ReadinessLocalPanel {...local} />}
-      {sourceType === "cloud" && <ReadinessCloudPanel {...cloud} />}
-      {sourceType === "remote" && <ReadinessRemotePanel {...remote} />}
+      {sourceType === "local" ? (
+        <div className="grid grid-cols-[360px_minmax(0,1fr)] items-start gap-6 self-stretch">
+          {languagePart}
+          <ReadinessLocalPanel {...local} />
+        </div>
+      ) : null}
+      {sourceType === "cloud" ? (
+        <>
+          <div className="flex flex-col gap-3 self-stretch">
+            <div className="flex flex-col gap-1.5">
+              <h3 className="text-[17px] font-semibold text-foreground">Choose a provider</h3>
+              <p className="text-sm text-muted-foreground">Live words appear while you speak; the others finish after you stop.</p>
+            </div>
+            <ReadinessCloudPanel {...cloud} />
+          </div>
+          {languagePart}
+        </>
+      ) : null}
+      {sourceType === "remote" ? <ReadinessRemotePanel {...remote} /> : null}
       {warning}
-      <PrimaryButton disabled={busy || !ready} onClick={onNext}>
-        {downloading ? "Continue while it downloads" : "Continue"}
-      </PrimaryButton>
+      <PrimaryButton disabled={busy || !ready} onClick={onNext}>{cta}</PrimaryButton>
     </section>
   );
 }

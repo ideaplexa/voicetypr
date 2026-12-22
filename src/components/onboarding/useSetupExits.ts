@@ -99,8 +99,7 @@ export function useSetupExits(
     // Keeping what is in force needs it read first.
     canSkip: spec.skip !== undefined && (spec.skip !== "in-force" || flow.applied.known),
     skip,
-    // Done finishes setup; leaving it is offered only when finishing failed.
-    canFinishLater: currentStep !== "done" || flow.stepError !== null,
+    canFinishLater: true,
     finishLater,
     leaving,
     noteText,

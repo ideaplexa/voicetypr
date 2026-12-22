@@ -155,7 +155,7 @@ it("waits for saved settings on resume and retries a failed read without testing
   expect(native.open).not.toHaveBeenCalled();
   expect(native.list).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("Say a few words.")).toBeVisible();
+  expect(await screen.findByText("Say something.")).toBeVisible();
   expect(native.open.mock.calls).toEqual([["USB_input"]]);
   expect(screen.getByRole("combobox")).toHaveTextContent("USB_input");
 });
@@ -184,13 +184,13 @@ it("keeps a newer Windows denial authoritative when an earlier grant arrives lat
   await user.click(screen.getByRole("button", { name: "Open microphone settings" }));
   expect(mocks.invoke).toHaveBeenCalledWith("open_microphone_settings");
   await user.click(screen.getByRole("button", { name: "Skip for now" }));
-  expect(await screen.findByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Choose your voice engine" })).toBeInTheDocument();
 });
 
 it("stops on a denial and waits for the current check when focus returns", async () => {
   setup();
   await screen.findByRole("combobox");
-  expect(await screen.findByText("Say a few words.")).toBeVisible();
+  expect(await screen.findByText("Say something.")).toBeVisible();
   let grant!: (value: string) => void;
   native.permission.mockReturnValueOnce(new Promise<string>((resolve) => { grant = resolve; }));
   await act(async () => { fireEvent.focus(window); });
@@ -218,7 +218,7 @@ it("offers Retry and Windows settings when the default microphone cannot open", 
   native.open.mockRejectedValueOnce(new Error("No input"));
   const user = userEvent.setup();
   setup();
-  expect(await screen.findByText("Could not open this microphone.")).toBeInTheDocument();
+  expect(await screen.findByText("Could not open this microphone")).toBeInTheDocument();
   expect(screen.getByText("Only the system default is listed.")).toBeInTheDocument();
   expect(screen.queryByText(/try another microphone/i)).toBeNull();
   expect(screen.getByRole("meter")).toHaveAttribute("aria-valuenow", "0");
@@ -276,7 +276,7 @@ it("keeps testing the previous selection after save failure and retries the choi
   expect(native.open).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(await screen.findByText("Say a few words.")).toBeVisible();
+  expect(await screen.findByText("Say something.")).toBeVisible();
   expect(screen.getByRole("combobox", { expanded: false })).toHaveTextContent("Desk");
   expect(native.open).toHaveBeenLastCalledWith("Desk");
 });
@@ -330,7 +330,7 @@ it("clears readings on hide and ignores a late device list after reopening", asy
   const user = userEvent.setup();
   const view = setup();
   await screen.findByRole("meter");
-  expect(await screen.findByText("Say a few words.")).toBeVisible();
+  expect(await screen.findByText("Say something.")).toBeVisible();
   act(() => mocks.handlers.get("microphone-test-level")?.({ payload: { session_id: "1", level: 0.1 } }));
   expect(screen.getByText("We can hear you")).toBeInTheDocument();
   act(() => mocks.handlers.get("main-window-visibility-changed")?.({ payload: false }));
@@ -442,7 +442,7 @@ it("never tests a saved input when the list fails", async () => {
 it("requires a new list for a name reselected while the intervening list is pending", async () => {
   native.selected = "USB_input";
   setup();
-  await screen.findByText("Say a few words.");
+  await screen.findByText("Say something.");
   expect(native.open).toHaveBeenCalledExactlyOnceWith("USB_input");
   native.list.mockReturnValueOnce(new Promise(() => {}));
   native.list.mockReturnValueOnce(new Promise(() => {}));
@@ -484,7 +484,7 @@ it("keeps a saved input named default separate from the system default and never
   ] } }));
   const user = userEvent.setup();
   setup();
-  await screen.findByText("Say a few words.");
+  await screen.findByText("Say something.");
   expect(native.open).toHaveBeenCalledExactlyOnceWith("default");
   expect(native.save).not.toHaveBeenCalled();
   await choose(user, "Default (Studio)");

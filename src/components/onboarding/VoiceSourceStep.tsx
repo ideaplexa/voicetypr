@@ -1,15 +1,59 @@
-import { FrameHeading, PrimaryButton, Radio, machine } from "@/components/onboarding/Frame";
+import { FrameHeading, PrimaryButton, Radio, Tag, machine } from "@/components/onboarding/Frame";
 import type { SourceType } from "@/components/onboarding/onboardingTypes";
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { cn } from "@/lib/utils";
-import { Cloud, Laptop, Network, type LucideIcon } from "lucide-react";
+import { ArrowRight, Cloud, Globe, KeyRound, Laptop, Lock, Monitor, Network, Power, WifiOff, type LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
-const CHOICES: { source: SourceType; icon: LucideIcon; title: string; line: string }[] = [
-  { source: "local", icon: Laptop, title: `On this ${machine}`, line: `Speech is recognised on this ${machine}. Works offline once a model is downloaded.` },
-  { source: "cloud", icon: Cloud, title: "Cloud, with your key", line: "Your audio goes to the provider you add a key for." },
-  { source: "remote", icon: Network, title: "Another computer on your network", line: "A Mac or PC running Voicetypr with sharing on." },
-];
+const cloudIds = ["soniox", "deepgram", "muse", "assemblyai", "openai", "groq", "cohere", "gemini"];
 
-/** 02 Where should your voice become text: the three places dictation can run. */
+function Bullet({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+  return (
+    <li className="flex items-center gap-2.5 text-[13.5px] leading-[1.3] text-muted-foreground">
+      <Icon aria-hidden="true" className="size-4 shrink-0 text-sage" />
+      {children}
+    </li>
+  );
+}
+
+function Choice({
+  on,
+  busy,
+  title,
+  recommended,
+  children,
+  onClick,
+}: {
+  on: boolean;
+  busy: boolean;
+  title: string;
+  recommended?: boolean;
+  children: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={on}
+      disabled={busy}
+      onClick={onClick}
+      className={cn(
+        "flex min-h-[262px] w-[292px] flex-col items-stretch gap-4 rounded-[16px] p-[18px] text-left transition-colors",
+        on ? "border-[1.5px] border-sage bg-sage-bg" : "border border-border bg-card hover:bg-accent/60",
+      )}
+    >
+      <span className="flex items-center gap-2.5">
+        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-foreground">{title}</span>
+        {recommended ? <Tag>Recommended</Tag> : null}
+        <Radio on={on} />
+      </span>
+      {children}
+    </button>
+  );
+}
+
+/** Step 3: where transcription runs. */
 export function VoiceSourceStep({
   sourceType,
   busy,
@@ -22,40 +66,59 @@ export function VoiceSourceStep({
   onNext: () => void;
 }) {
   return (
-    <section className="flex w-[600px] flex-col items-center gap-[30px]">
+    <section className="flex w-[920px] flex-col items-center gap-[30px]">
       <FrameHeading
-        title="Where should your voice become text?"
-        line={`Most people start on this ${machine}. You can change this any time in Transcription.`}
+        title="Choose your voice engine"
+        line={`Most people start on this ${machine}. You can change this any time.`}
       />
-      <div role="radiogroup" aria-label="Where your voice becomes text" className="flex flex-col gap-3 self-stretch">
-        {CHOICES.map(({ source, icon: Icon, title, line }) => {
-          const on = sourceType === source;
-          return (
-            <button
-              key={source}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              disabled={busy}
-              onClick={() => onConfirmSource(source)}
-              className={cn(
-                "flex items-center gap-4 rounded-[14px] px-5 py-[18px] text-left",
-                on ? "border-[1.5px] border-sage bg-sage-bg" : "border border-border bg-card hover:bg-accent",
-              )}
-            >
-              <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-[11px]", on ? "bg-card text-sage" : "bg-secondary text-foreground")}>
-                <Icon className="size-5" />
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-1">
-                <span className="text-[16.5px] leading-[1.2] font-semibold text-foreground">{title}</span>
-                <span className="text-sm leading-[1.4] text-muted-foreground">{line}</span>
-              </span>
-              <Radio on={on} />
-            </button>
-          );
-        })}
+      <div role="radiogroup" aria-label="Voice engine" className="flex items-start justify-center gap-4 self-stretch">
+        <Choice on={sourceType === "local"} busy={busy} title={`On this ${machine}`} recommended onClick={() => onConfirmSource("local")}>
+          <span className="flex items-center gap-4 rounded-[12px] border border-border bg-card px-4 py-4">
+            <span className="flex size-10 items-center justify-center rounded-[10px] bg-sage-bg text-sage">
+              <Laptop aria-hidden="true" className="size-5" />
+            </span>
+            <span className="flex flex-col gap-1">
+              <span className="text-[15.5px] font-semibold text-foreground">Parakeet V3</span>
+              <span className="text-sm text-muted-foreground">Fast · 25 languages</span>
+            </span>
+          </span>
+          <ul className="flex flex-col gap-2.5 px-1">
+            <Bullet icon={Lock}>Your audio never leaves this {machine}</Bullet>
+            <Bullet icon={WifiOff}>Works offline after one download</Bullet>
+            <Bullet icon={KeyRound}>No account or key needed</Bullet>
+          </ul>
+        </Choice>
+        <Choice on={sourceType === "cloud"} busy={busy} title="Cloud" onClick={() => onConfirmSource("cloud")}>
+          <span className="grid grid-cols-4 gap-2 rounded-[12px] bg-secondary p-3">
+            {cloudIds.map((id) => <ProviderBrandIcon key={id} providerId={id} size={8} />)}
+          </span>
+          <ul className="flex flex-col gap-2.5 px-1">
+            <Bullet icon={KeyRound}>Uses your own account and key</Bullet>
+            <Bullet icon={Globe}>More languages with some providers</Bullet>
+            <Bullet icon={Cloud}>Audio goes to the one you pick</Bullet>
+          </ul>
+        </Choice>
+        <Choice on={sourceType === "remote"} busy={busy} title="Another computer" onClick={() => onConfirmSource("remote")}>
+          <span className="flex items-center gap-4 rounded-[12px] border border-border bg-card px-4 py-4">
+            <span className="flex size-10 items-center justify-center rounded-[10px] bg-secondary text-foreground">
+              <Network aria-hidden="true" className="size-5" />
+            </span>
+            <span className="flex flex-col gap-1">
+              <span className="text-[15.5px] font-semibold text-foreground">Your other Mac or PC</span>
+              <span className="text-sm text-muted-foreground">On your network</span>
+            </span>
+          </span>
+          <ul className="flex flex-col gap-2.5 px-1">
+            <Bullet icon={Monitor}>Uses a stronger computer</Bullet>
+            <Bullet icon={Lock}>Audio stays on your network</Bullet>
+            <Bullet icon={Power}>Keep Voicetypr open on it</Bullet>
+          </ul>
+        </Choice>
       </div>
-      <PrimaryButton disabled={busy} onClick={onNext}>Continue</PrimaryButton>
+      <PrimaryButton disabled={busy} onClick={onNext}>
+        {sourceType === "local" ? "Continue with Parakeet V3" : "Continue"}
+        <ArrowRight aria-hidden="true" className="size-[15px]" />
+      </PrimaryButton>
     </section>
   );
 }

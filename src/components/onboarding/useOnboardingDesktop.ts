@@ -6,15 +6,12 @@ import { useOnboardingPermissions } from "@/components/onboarding/useOnboardingP
 import { useOnboardingPlace } from "@/components/onboarding/useOnboardingPlace";
 import { useOnboardingShortcut } from "@/components/onboarding/useOnboardingShortcut";
 import { useOnboardingSteps } from "@/components/onboarding/useOnboardingSteps";
-import type { StartingPolishStyle } from "@/components/onboarding/UseStep";
-import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
-import { isMacOS } from "@/lib/platform";
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("onboarding");
+
 export function useOnboardingDesktop({
   onCompletionStart,
   onCompletionError,
@@ -22,12 +19,9 @@ export function useOnboardingDesktop({
   onOpenAnyway,
   modelManagement,
   previewStep,
-  licenseStatus,
 }: OnboardingDesktopProps) {
-  const needsTrial = licenseStatus?.status !== "licensed" && licenseStatus?.status !== "trial";
-  const { updateSettings } = useSettings();
   const preparation = useOfflinePreparation(modelManagement);
-  const steps = useOnboardingSteps({ previewStep, needsTrial });
+  const steps = useOnboardingSteps({ previewStep });
   const completion = useOnboardingCompletion({
     onCompletionStart,
     onCompletionError,
@@ -79,30 +73,20 @@ export function useOnboardingDesktop({
   useEffect(() => {
     startPreparingRef.current = startPreparing;
   });
-  // The on-device engine starts downloading on the model step, where its progress shows.
+  // The on-device engine starts downloading on the voice setup step, where its progress shows.
   useEffect(() => {
     if (currentStep === "engine" && placeFlow.sourceType === "local" && place.sourceRestored)
       startPreparingRef.current();
   }, [currentStep, placeFlow.sourceType, place.sourceRestored, preparation.recommended]);
 
-  /**
-   * `applyNow`: Polish can run here, so the pick becomes the style of the very next dictation.
-   * `keepForOwnProvider`: also keep it as the style a provider of the user's own starts in.
-   */
-  const chooseStartingStyle = async (
-    style: StartingPolishStyle | null,
-    { applyNow, keepForOwnProvider }: { applyNow: boolean; keepForOwnProvider: boolean },
-  ) => {
-    if (style && applyNow)
-      await invoke("update_enhancement_options", { options: { preset: style } });
-    // No pick keeps whatever is saved, so passing through again never erases an earlier pick.
-    if (style && (!applyNow || keepForOwnProvider))
-      await updateSettings({ starting_polish_style: style });
-    steps.advanceAfter("use");
-  };
-
   const handleNext = async () => {
     try {
+      if (currentStep === "source") {
+        if (!(await place.continueSource())) return;
+        steps.advanceAfter("source");
+        return;
+      }
+
       if (currentStep === "engine") {
         if (preparation.savingLanguage) return;
         try {
@@ -112,7 +96,7 @@ export function useOnboardingDesktop({
           }
           await place.leaveSource();
         } catch (error) {
-          log.error(`Leaving the engine step failed (${describeSaveError(error).kind})`);
+          log.error(`Leaving the voice setup step failed (${describeSaveError(error).kind})`);
           steps.setStepError("Voicetypr couldn’t set up where dictation runs.");
           return;
         }
@@ -127,8 +111,6 @@ export function useOnboardingDesktop({
         return;
       }
 
-      if (currentStep === "source" && !(await place.continueSource())) return;
-      if (currentStep === "language" && preparation.savingLanguage) return;
       steps.advanceAfter(currentStep);
     } catch (error) {
       log.error("Failed to advance onboarding:", error);
@@ -138,26 +120,24 @@ export function useOnboardingDesktop({
 
   const handleBack = async () => {
     if (place.hasPendingRemoteNow()) return;
-    // Back only moves: a place picked on Where applies on Continue, never on the way back.
+    // Back only moves: a place picked on the source step applies on Continue, never on the way back.
     if (currentStep === "source") {
       await placeFlow.restorePlace();
       steps.advanceBefore("source");
       return;
     }
-    // A key save or peer selection still on its way from Engine no longer applies.
+    // A key save or peer selection still on its way from voice setup no longer applies.
     if (currentStep === "engine") place.dropPicks();
-    if (currentStep === "use") steps.leaveUse();
     steps.setStepError(null);
     steps.advanceBefore(currentStep);
   };
 
   const canProceed = () => {
     switch (currentStep) {
-      case "language":
       case "engine":
         return !preparation.savingLanguage;
       case "permissions":
-        return !isMacOS || permissionFlow.permissions.microphone.status === "granted";
+        return permissionFlow.permissions.microphone.status === "granted";
       case "shortcut":
         return !shortcut.isEditingHotkey;
       default:
@@ -169,13 +149,10 @@ export function useOnboardingDesktop({
 
   return {
     currentStep,
-    chooseStartingStyle,
     goTo: steps.goTo,
     ...placeFlow,
     preparation,
     after: steps.after,
-    leaveFork: steps.leaveFork,
-    chooseTrial: steps.chooseTrial,
     handleBack,
     handleNext,
     nextDisabled,

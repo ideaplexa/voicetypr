@@ -9,18 +9,20 @@ import { useId, useRef, useState, type FormEvent } from "react";
 
 type Errors = { name?: string; email?: string };
 
-/** 12 Start your 7-day trial: name and email, only after "Start 7-day trial". E1 when Voicetypr can't be reached. */
+/** Start Your Trial: name and email in the final onboarding step, with offline and email-used recovery. */
 export function TrialStep({
   pending,
   onStartTrial,
   onHaveKey,
+  onBuy,
   unreachable,
   onUnreachableChange,
 }: {
   pending: boolean;
   onStartTrial: (name: string, email: string) => Promise<TrialStartError | null>;
   onHaveKey: () => void;
-  /** E1: the last start couldn't reach Voicetypr. Back returns to the form. */
+  onBuy: () => void;
+  /** Offline: the last start couldn't reach Voicetypr. Back returns to the form. */
   unreachable: boolean;
   onUnreachableChange: (unreachable: boolean) => void;
 }) {
@@ -85,21 +87,29 @@ export function TrialStep({
       }}
       className="flex w-[420px] flex-col items-center gap-[26px]"
     >
-      <FrameHeading title="Start your 7-day trial" line="No card. It starts when you click." />
+      <FrameHeading title="Start Your Trial" line="Try everything free for 7 days. No card. It starts when you click." />
       <div className="flex flex-col gap-4 self-stretch">
         {field("name", "Name", nameRef, name, setName, "text", "name")}
         {field("email", "Email", emailRef, email, setEmail, "email", "email")}
       </div>
       <p className="self-stretch text-center text-sm leading-[1.45] text-muted-foreground">We ask so Moinul can reach you. {TRIAL_NOTICE}</p>
-      <PrimaryButton type="submit" className="self-stretch" disabled={pending} aria-busy={pending}>Start trial</PrimaryButton>
+      <PrimaryButton type="submit" className="self-stretch" disabled={pending} aria-busy={pending}>Start 7-day trial</PrimaryButton>
+      <div className="flex items-center gap-4">
+        <SecondaryButton onClick={onBuy}>Buy Voicetypr</SecondaryButton>
+        <SecondaryButton onClick={onHaveKey}>I have a license key</SecondaryButton>
+      </div>
       {problem === "rate_limited" ? (
         <p role="alert" className="text-center text-[13px] text-destructive">Too many attempts, so your trial hasn’t started. Wait a few minutes, then try again.</p>
       ) : null}
       {problem === "email_used" ? (
-        <div role="alert" className="flex flex-col items-center gap-2 text-center text-[13px]">
-          <p className="font-medium text-foreground">This email has already been used for a trial</p>
-          <p className="text-muted-foreground">To keep using Voicetypr, buy a license. If you think this is a mistake, write to support@voicetypr.com.</p>
-          <SecondaryButton className="mt-1" onClick={() => void openExternalLink("https://voicetypr.com/#pricing")}>Buy Voicetypr</SecondaryButton>
+        <div role="alert" className="flex flex-col items-center gap-3 text-center">
+          <p className="text-[20px] font-semibold text-foreground">You’ve already had a trial</p>
+          <p className="text-sm leading-[1.45] text-muted-foreground">This email was used before. Buy a license, enter a key, or use another email.</p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <SecondaryButton onClick={() => void openExternalLink("https://voicetypr.com/#pricing")}>Buy Voicetypr</SecondaryButton>
+            <SecondaryButton onClick={onHaveKey}>I have a license key</SecondaryButton>
+            <SecondaryButton onClick={() => { setProblem(null); emailRef.current?.focus(); }}>Use another email</SecondaryButton>
+          </div>
         </div>
       ) : null}
     </form>

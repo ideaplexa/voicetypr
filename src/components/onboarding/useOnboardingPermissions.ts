@@ -38,7 +38,7 @@ export function useOnboardingPermissions(currentStep: Step) {
       currentStep !== "try" &&
       currentStep !== "permissions" &&
       currentStep !== "shortcut" &&
-      currentStep !== "done"
+      currentStep !== "buy"
     )
       return;
     let cancelled = false;

@@ -10,7 +10,7 @@ import type { AppSettings } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { CircleCheck } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useMicrophoneTest } from "@/components/onboarding/useMicrophoneTest";
+import { useMicrophoneTest, type MicrophoneTestStatus } from "@/components/onboarding/useMicrophoneTest";
 
 async function readInputs() {
   const { mic } = await invoke<QuickOptions>("island_quick_options");
@@ -29,7 +29,7 @@ async function readInputs() {
 type SaveState = { status: "saving" } | { status: "failed"; deviceName?: string } | null;
 
 /** 05 on Windows: the live level, whether we hear you, and the microphone to use. */
-export function MicrophoneCheck({ allowed = true, onOpenSettings }: { allowed?: boolean; onOpenSettings?: () => void }) {
+export function MicrophoneCheck({ allowed = true, embedded = false, onOpenSettings, onStatusChange }: { allowed?: boolean; embedded?: boolean; onOpenSettings?: () => void; onStatusChange?: (status: MicrophoneTestStatus) => void }) {
   const { settings, error, refreshSettings } = useSettings();
   const [retrying, setRetrying] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>(null);
@@ -46,19 +46,21 @@ export function MicrophoneCheck({ allowed = true, onOpenSettings }: { allowed?: 
       </div>
     );
   }
-  return <LiveCheck selected={settings.selected_microphone || undefined} onOpenSettings={onOpenSettings}
-    saveState={saveState} setSaveState={setSaveState} />;
+  return <LiveCheck selected={settings.selected_microphone || undefined} onOpenSettings={onOpenSettings} embedded={embedded}
+    saveState={saveState} setSaveState={setSaveState} onStatusChange={onStatusChange} />;
 }
 
-function LiveCheck({ selected, onOpenSettings, saveState, setSaveState }: {
+function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState, onStatusChange }: {
   selected?: string;
   onOpenSettings?: () => void;
+  embedded: boolean;
   saveState: SaveState;
   setSaveState: (state: SaveState) => void;
+  onStatusChange?: (status: MicrophoneTestStatus) => void;
 }) {
   const { refreshSettings, inSaveQueue, adoptSaved } = useSettings();
   const [inputs, setInputs] = useState<{ attempt: number; selected?: string; choices: Awaited<ReturnType<typeof readInputs>> | null }>();
-  const choicesFor = (attempt: number) => inputs?.attempt === attempt && inputs.selected === selected ? inputs.choices : undefined;
+  const choicesFor = (attempt: number) => inputs && inputs.attempt === attempt && inputs.selected === selected ? inputs.choices : undefined;
   const { level, status, visible, enabled, attempt, retry } = useMicrophoneTest(selected,
     (run) => !isWindows || !selected || choicesFor(run)?.devices.includes(selected) === true,
   );
@@ -76,6 +78,9 @@ function LiveCheck({ selected, onOpenSettings, saveState, setSaveState }: {
     return () => { cancelled = true; };
   }, [attempt, visible, selected]);
   const choices = choicesFor(attempt);
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [onStatusChange, status]);
   const disconnected = choices && !enabled;
   const problem = status === "error" || status === "quiet" || status === "paused";
 
@@ -107,15 +112,17 @@ function LiveCheck({ selected, onOpenSettings, saveState, setSaveState }: {
   };
 
   return (
-    <div className="flex flex-col items-center gap-[22px] self-stretch rounded-2xl border border-border bg-card p-7">
+    <div className={embedded
+      ? "flex flex-col items-center gap-[18px] self-stretch rounded-[12px] bg-secondary px-5 py-4"
+      : "flex flex-col items-center gap-[22px] self-stretch rounded-2xl border border-border bg-card p-7"}>
       {enabled && <LevelBars level={level} size="lg" />}
       {enabled ? <p role="status" className="flex items-center gap-2 text-base font-semibold text-foreground">
         {status === "heard" && visible ? <CircleCheck aria-hidden="true" className="size-[18px] text-sage" /> : null}
         {!visible || status === "paused" ? "Microphone test paused." : status === "opening" ? "Opening microphone…"
           : status === "heard" ? "We can hear you"
-          : status === "quiet" ? "No input yet. Check that your microphone isn’t muted."
-          : status === "error" ? "Could not open this microphone."
-          : "Say a few words."}
+          : status === "quiet" ? "No sound yet"
+          : status === "error" ? "Could not open this microphone"
+          : "Say something."}
       </p> : choices === undefined && visible ? <p role="status">Checking…</p> : null}
       <MicrophoneSelection
         value={selected}

@@ -9,7 +9,19 @@ import { installPreviewPlatform } from "./platform";
 
 const query = new URLSearchParams(location.search);
 // The numbered phases of the previous onboarding still open its nearest step.
-const LEGACY: Record<string, Step> = { "1": "promise", "2": "permissions", "3": "buy", setup: "permissions" };
+const LEGACY: Record<string, Step> = {
+  "1": "promise",
+  "2": "permissions",
+  "3": "buy",
+  setup: "permissions",
+  language: "engine",
+  result: "try",
+  fork: "buy",
+  use: "buy",
+  tour: "buy",
+  trial: "buy",
+  done: "buy",
+};
 const onboardingParam = query.get("onboarding") ?? "";
 const onboardingStep = LEGACY[onboardingParam] ?? STEP_ORDER.find((step) => step === onboardingParam);
 if (onboardingStep) installOnboardingPreview(onboardingStep);

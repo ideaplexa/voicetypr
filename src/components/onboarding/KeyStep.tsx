@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { ArrowUpRight, KeyRound } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
-/** E3 Enter your licence key, E4 when it didn't work. A key that activates goes to Done. */
+/** E3 Enter your license key, E4 when it didn't work. A key that activates goes to Done. */
 export function KeyStep({ onActivate, onBuy }: { onActivate: (key: string) => Promise<string | null>; onBuy: () => void }) {
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -24,7 +24,7 @@ export function KeyStep({ onActivate, onBuy }: { onActivate: (key: string) => Pr
   return (
     <form noValidate onSubmit={(event) => void submit(event)} className="flex w-[440px] flex-col items-center gap-[30px]">
       <IconTile icon={KeyRound} tone="sage" />
-      <FrameHeading title="Enter your licence key" line="Paste the key from your receipt email." />
+      <FrameHeading title="Enter Your License" line="Paste the key from your receipt email." />
       <div className="flex flex-col items-start gap-2 self-stretch">
         <input
           value={key}
@@ -35,7 +35,7 @@ export function KeyStep({ onActivate, onBuy }: { onActivate: (key: string) => Pr
           aria-label="Licence key"
           autoFocus
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? "licence-key-error" : undefined}
+          aria-describedby={error ? "license-key-error" : undefined}
           autoComplete="off"
           spellCheck={false}
           placeholder="VT-XXXX-XXXX-XXXX"
@@ -44,12 +44,12 @@ export function KeyStep({ onActivate, onBuy }: { onActivate: (key: string) => Pr
             error ? "border-[1.5px] border-destructive" : "border-border",
           )}
         />
-        {error ? <p id="licence-key-error" role="alert" className="text-sm text-destructive">{error}</p> : null}
+        {error ? <p id="license-key-error" role="alert" className="text-sm text-destructive">{error}</p> : null}
       </div>
-      <PrimaryButton type="submit" className="self-stretch" disabled={pending || !key.trim()}>Activate</PrimaryButton>
+      <PrimaryButton type="submit" className="self-stretch" disabled={pending || !key.trim()}>Activate Voicetypr</PrimaryButton>
       <QuietButton className="text-sage hover:text-sage" onClick={onBuy}>
         <ArrowUpRight aria-hidden="true" className="size-[15px]" />
-        Buy on voicetypr.com
+        Start a trial instead
       </QuietButton>
     </form>
   );

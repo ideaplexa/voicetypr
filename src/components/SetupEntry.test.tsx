@@ -106,7 +106,7 @@ it("offers a session exit on a stalled read without exposing Buy or reopening it
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(home).not.toHaveBeenCalled();
-    expect(screen.queryByText("Buy now")).toBeNull();
+    expect(screen.queryByText("Buy Voicetypr")).toBeNull();
     expect(commands).not.toContain("get_telemetry_status");
     fireEvent.click(screen.getByRole("button", { name: "Open Voicetypr anyway" }));
     expect(screen.getByText("Home")).toBeInTheDocument();
@@ -117,7 +117,7 @@ it("offers a session exit on a stalled read without exposing Buy or reopening it
     expect(commands).not.toContain("record_onboarding_completed");
     expect(notify).not.toHaveBeenCalled();
     act(() => continueSetup());
-    expect(screen.getByText("Buy now")).toBeInTheDocument();
+    expect(screen.getByText("Buy Voicetypr")).toBeInTheDocument();
   } finally {
     vi.useRealTimers();
   }
