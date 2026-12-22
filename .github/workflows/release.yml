@@ -129,7 +129,7 @@ jobs:
   # ===========================================
   build-macos-aarch64:
     needs: prepare
-    runs-on: depot-macos-26
+    runs-on: macos-26
     timeout-minutes: 180
     steps:
       - name: Checkout

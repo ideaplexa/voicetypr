@@ -1,7 +1,8 @@
 name: Native CI
 
 # Reusable native lanes. Build and test jobs run on literal Depot runner labels
-# (depot-macos-26, depot-windows-2022-16, depot-ubuntu-24.04-8); the tiny
+# (depot-windows-2022-16, depot-ubuntu-24.04-8); macOS stays on GitHub-hosted
+# macos-26 to avoid Depot macOS capacity stalls; the tiny
 # gate jobs stay on GitHub-hosted ubuntu-latest. Callers cannot inject a
 # runner label, matrix, timeout, or checkout ref. The original caller `github`
 # context (event, ref, sha) is retained, so checkout lands on the caller's revision.
@@ -44,7 +45,7 @@ jobs:
   # Both macOS lanes need Swift Parakeet via build.rs, only the bundle needs Local Polish.
   macos-checks:
     if: ${{ inputs.run_macos_checks }}
-    runs-on: depot-macos-26
+    runs-on: macos-26
     timeout-minutes: 150
     steps:
       - &checkout
@@ -165,7 +166,7 @@ jobs:
 
   macos-bundle:
     if: ${{ inputs.run_macos_bundle }}
-    runs-on: depot-macos-26
+    runs-on: macos-26
     timeout-minutes: 150
     steps:
       - *checkout
@@ -638,7 +639,7 @@ jobs:
 
   rust-speech-cpu-macos:
     if: ${{ inputs.run_rust_speech_cpu_only }}
-    runs-on: depot-macos-26
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
