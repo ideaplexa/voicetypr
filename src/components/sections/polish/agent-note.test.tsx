@@ -27,5 +27,41 @@ it("normalizes the exact line once the field is left", () => {
   fireEvent.change(field, { target: { value: " Dictated,\n  please   ask " } });
   fireEvent.blur(field);
   expect(field).toHaveValue("Dictated, please ask");
-  expect(save).toHaveBeenLastCalledWith({ enabled: true, line: "Dictated, please ask" });
+  expect(save).toHaveBeenLastCalledWith({
+    ...defaultWritingSettings.agent_note,
+    enabled: true,
+    line: "Dictated, please ask",
+  });
+});
+
+it("controls frequency, built-in destinations, and specific website targets", async () => {
+  const save = vi.fn();
+  const user = userEvent.setup();
+  render(<Harness onSave={save} />);
+  await user.click(screen.getByRole("switch", { name: "AI-app note" }));
+
+  await user.click(screen.getByRole("button", { name: "Every dictation" }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ frequency: "every_dictation" }));
+
+  await user.click(screen.getByRole("switch", { name: "Use built-in AI apps and sites" }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ use_default_ai_apps: false }));
+
+  const target = screen.getByRole("textbox", { name: "Add AI-app note target" });
+  fireEvent.change(target, { target: { value: "https://www.linear.app/team/issue?x=1" } });
+  fireEvent.keyDown(target, { key: "Enter" });
+  expect(await screen.findByText("linear.app")).toBeTruthy();
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ targets: ["linear.app"] }));
+
+  await user.click(screen.getByRole("button", { name: "Remove linear.app" }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ targets: [] }));
+});
+
+it("offers common websites in the target picker", async () => {
+  const save = vi.fn();
+  const user = userEvent.setup();
+  render(<Harness onSave={save} />);
+  await user.click(screen.getByRole("switch", { name: "AI-app note" }));
+  await user.click(screen.getByRole("button", { name: "Add AI-app note target suggestions" }));
+  await user.click(await screen.findByRole("option", { name: /chatgpt\.com/ }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ targets: ["chatgpt.com"] }));
 });

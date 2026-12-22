@@ -4,7 +4,6 @@ use tauri::{async_runtime::Mutex as AsyncMutex, Manager};
 
 // Import our logging utilities
 use crate::utils::logger::*;
-
 mod agent_loop;
 mod ai;
 mod app_logging;
@@ -136,7 +135,7 @@ use commands::{
     usage_stats::get_usage_stats,
     utils::{export_transcriptions, get_application_icon, save_transcript_file},
     window::*,
-    writing::list_dictionary_packs,
+    writing::{list_dictionary_packs, list_target_apps},
 };
 use whisper::cache::TranscriberCache;
 
@@ -431,6 +430,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::profile::save_profile_file,
             commands::profile::open_profile_file,
             list_dictionary_packs,
+            list_target_apps,
             get_spoken_punctuation_commands,
             list_ai_providers,
             list_provider_models,

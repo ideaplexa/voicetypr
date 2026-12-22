@@ -1,8 +1,11 @@
 //! Ephemeral, generation-owned nearby text. Nothing in this module enters History.
 mod browser_site;
 pub(crate) mod cli;
+
+pub(crate) use browser_site::frontmost_host;
 mod destination;
 mod hint;
+mod hint_site;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "macos")]

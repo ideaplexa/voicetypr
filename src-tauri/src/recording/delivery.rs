@@ -272,24 +272,15 @@ async fn paste(
     telemetry: &mut DictationCompletionGuard,
 ) -> Delivery {
     let agent_note = crate::insertion::agent_note::for_take(generation);
-    let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
-    let text_to_paste =
-        crate::insertion::agent_note::text_for(&agent_note, in_note_app, text, Instant::now())
-            .unwrap_or_else(|| text.to_owned());
-    let replacement = pre_polish.map(|original| {
-        let prefix = text_to_paste.strip_suffix(text).unwrap_or_default();
-        format!("{prefix}{original}")
-    });
-    let tone_app = (text_to_paste == text)
-        .then(|| crate::writing::tone::active_app(app))
-        .flatten();
+    let tone_app = crate::writing::tone::active_app(app);
     let Some(insert) = persist_if_current(state, generation, || {
         crate::commands::text::insert_dictation_text(
             app.clone(),
-            (text_to_paste, replacement),
+            (text.to_owned(), pre_polish.map(str::to_owned)),
             generation,
             polished,
             crate::insertion::send::for_take(generation),
+            agent_note.clone(),
             history,
         )
     }) else {
@@ -297,7 +288,8 @@ async fn paste(
         return Delivery::Discarded;
     };
     let started = Instant::now();
-    let insertion = insert.await;
+    let delivered = insert.await;
+    let insertion = delivered.insertion;
     match insertion.result {
         Ok(Inserted::Held(reason)) => {
             crate::recording::queue::hold_at_paste(app, generation, text.to_owned(), reason);
@@ -305,17 +297,19 @@ async fn paste(
         }
         Ok(Inserted::Posted) => {
             telemetry.native_posted();
-            if let Some(active) = tone_app.filter(|active| {
-                crate::writing::tone::active_key(app).as_deref() == Some(active.key.as_str())
-            }) {
-                crate::writing::tone::remember_insertion(
-                    app,
-                    generation,
-                    active.key,
-                    Some(active.app_name.as_str()),
-                    text,
-                    pre_polish,
-                );
+            if !delivered.note_embedded {
+                if let Some(active) = tone_app.filter(|active| {
+                    crate::writing::tone::active_key(app).as_deref() == Some(active.key.as_str())
+                }) {
+                    crate::writing::tone::remember_insertion(
+                        app,
+                        generation,
+                        active.key,
+                        Some(active.app_name.as_str()),
+                        text,
+                        pre_polish,
+                    );
+                }
             }
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             crate::whisper::eager_final::pasted(generation);
@@ -324,7 +318,7 @@ async fn paste(
                 app,
                 generation,
                 &agent_note,
-                in_note_app,
+                delivered.in_note_app,
                 Instant::now(),
             );
             Delivery::Pasted {

@@ -1,14 +1,14 @@
 //! Bounded, ephemeral browser URL -> category extraction.
 //!
 //! Raw URLs are parsed in memory inside the platform helper and dropped before
-//! returning `Option<AppCategory>`. Only one native worker may be outstanding at
+//! returning a take-scoped host/category pair. Only one native worker may be outstanding at
 //! a time (a timed-out worker retains its lease until it exits).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
-use crate::writing::AppCategory;
+use crate::writing::browser_site::BrowserSite;
 
 static SITE_WORKER: AtomicBool = AtomicBool::new(false);
 
@@ -111,11 +111,11 @@ pub(super) fn spawn_capture(
 
         let field_still_focused =
             crate::recording::queue::field(generation).is_none_or(|field| field.has_focus());
-        if let Some(site_category) = extracted
+        if let Some(site) = extracted
             .filter(|_| field_still_focused && keytrigger::text_key_downs() == key_downs_at_press)
         {
             let state = app.state::<crate::state::AppState>();
-            super::hint::publish_site_category(&state, generation, Some(site_category), || {
+            super::hint::publish_browser_site(&state, generation, &site, || {
                 keytrigger::text_key_downs() != key_downs_at_press
                     || super::hint::secure_input_since(
                         input_at_press,
@@ -134,7 +134,7 @@ fn platform_capture(
     key_downs_at_press: u64,
     deadline: Instant,
     cancelled: &AtomicBool,
-) -> Option<AppCategory> {
+) -> Option<BrowserSite> {
     super::macos::capture_browser_site_category(
         target.pid,
         target.window_id,
@@ -151,7 +151,7 @@ fn platform_capture(
     key_downs_at_press: u64,
     deadline: Instant,
     cancelled: &AtomicBool,
-) -> Option<AppCategory> {
+) -> Option<BrowserSite> {
     windows::capture_browser_site_category(
         target.hwnd,
         target.pid,
@@ -167,8 +167,54 @@ fn platform_capture(
     _key_downs_at_press: u64,
     _deadline: Instant,
     _cancelled: &AtomicBool,
-) -> Option<AppCategory> {
+) -> Option<BrowserSite> {
     None
+}
+
+#[cfg(target_os = "macos")]
+fn current_site() -> Option<BrowserSite> {
+    if keytrigger::backend::secure_input_enabled() {
+        return None;
+    }
+    let _worker = SiteWorker::claim()?;
+    let (pid, window_id) = super::hint::frontmost_pid_and_window()?;
+    let (_, bundle_id) = super::macos_policy::hint_and_bundle_for_process(pid)?;
+    let bundle_id = bundle_id?;
+    super::macos::capture_browser_site_category(
+        pid,
+        window_id?,
+        &bundle_id,
+        keytrigger::text_key_downs(),
+        Instant::now() + super::BUDGET,
+        &AtomicBool::new(false),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn current_site() -> Option<BrowserSite> {
+    if keytrigger::backend::secure_input_enabled() {
+        return None;
+    }
+    let _worker = SiteWorker::claim()?;
+    let (hwnd, pid) = foreground_window_and_pid()?;
+    windows::capture_browser_site_category(
+        hwnd,
+        pid,
+        keytrigger::text_key_downs(),
+        Instant::now() + super::BUDGET,
+        &AtomicBool::new(false),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn current_site() -> Option<BrowserSite> {
+    None
+}
+
+/// Live active-tab host for fail-closed website revalidation. The raw URL is
+/// parsed only inside the platform capture and dropped before this host returns.
+pub(crate) fn frontmost_host() -> Option<String> {
+    current_site().map(|site| site.host)
 }
 
 #[cfg(target_os = "windows")]
@@ -214,7 +260,8 @@ pub(super) fn hint_for_windows_process(pid: u32) -> Option<(crate::writing::Cont
 
 #[cfg(target_os = "windows")]
 mod windows {
-    use super::{is_windows_browser_process_path, AppCategory};
+    use super::is_windows_browser_process_path;
+    use super::BrowserSite;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
     use windows::core::PWSTR;
@@ -285,7 +332,7 @@ mod windows {
         key_downs_at_press: u64,
         deadline: Instant,
         cancelled: &AtomicBool,
-    ) -> Option<AppCategory> {
+    ) -> Option<BrowserSite> {
         if pinned_hwnd == 0
             || pinned_pid == 0
             || keytrigger::text_key_downs() != key_downs_at_press
@@ -396,9 +443,9 @@ mod windows {
                     return None;
                 }
                 let url = String::from_utf16(&bstr).ok()?;
-                let category = crate::writing::browser_site::site_category(&url);
+                let site = crate::writing::browser_site::site_from_url(&url);
                 drop(url);
-                category
+                site
             }
         })
     }

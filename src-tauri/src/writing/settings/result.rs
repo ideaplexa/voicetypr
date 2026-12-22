@@ -88,6 +88,11 @@ pub struct ContextHint {
     // window_title is dropped. Never serialized to history or shown in Debug.
     #[serde(skip)]
     pub matched_projects: Vec<String>,
+    // Verified active-tab host for a browser take. Ephemeral and memory-only:
+    // it exists so explicit website rules can match, and serde(skip) keeps it
+    // out of History, IPC, logs, analytics, and exports.
+    #[serde(skip)]
+    pub browser_host: Option<String>,
     #[serde(default)]
     pub process_path: Option<String>,
     #[serde(default)]

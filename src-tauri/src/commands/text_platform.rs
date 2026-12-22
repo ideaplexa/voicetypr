@@ -5,7 +5,7 @@ use super::*;
 pub(crate) fn press_enter_after_paste(
     app: &tauri::AppHandle,
     outcome: PasteOutcome,
-    wants_enter: bool,
+    send_request: &send::SendRequest,
     in_take_app: bool,
     before: &crate::insertion::voice_keys::BeforePaste,
     current: &dyn Fn() -> Result<(), String>,
@@ -30,17 +30,25 @@ pub(crate) fn press_enter_after_paste(
         voice_keys::perform(crate::writing::VoiceCommand::Send, watching(), &key_ready)
             .map_err(|_| "Enter was not pressed".to_string())
     };
+    let wants_enter = matches!(send_request, send::SendRequest::Enter { .. });
+    let required_domain = match send_request {
+        send::SendRequest::Enter { matched_domain, .. } => matched_domain.as_deref(),
+        _ => None,
+    };
+    let site_matches = |domain: &str| crate::insertion::site_guard::live_matches_blocking(domain);
     send::after_paste(
         outcome,
         wants_enter,
         in_take_app,
         before,
+        required_domain,
         send::Keys {
             current,
             start_app,
             wait: &mut thread::sleep,
             observe: &voice_keys::before_paste,
             watching: &watching,
+            site_matches: &site_matches,
             press_enter: &mut press_enter,
         },
     )

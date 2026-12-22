@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import { AppRulesCard } from "@/components/polish/AppRulesCard";
 import type { AppFormattingRule } from "@/types/writing";
@@ -8,6 +9,18 @@ const rules: AppFormattingRule[] = [
   { app_name: "Slack", preset: "Message", enabled: true, press_enter: false, delivery_mode: "text" },
   { app_name: "Cursor", preset: "Code", enabled: false, press_enter: true, delivery_mode: "text" },
 ];
+
+function StatefulRules({ change }: { change: Parameters<typeof AppRulesCard>[0]["onWritingSettingsChange"] }) {
+  const [current, setCurrent] = useState(rules);
+  return <AppRulesCard
+    rules={current}
+    modeAvailable={() => true}
+    onWritingSettingsChange={(patch) => {
+      if (patch.app_formatting_rules) setCurrent(patch.app_formatting_rules);
+      change(patch);
+    }}
+  />;
+}
 
 function renderRules(change = vi.fn(), overrides: Partial<Parameters<typeof AppRulesCard>[0]> = {}) {
   render(<AppRulesCard
@@ -29,18 +42,21 @@ it("renders compact one-line branded app rows until one is expanded", async () =
   expect(container.querySelector('[data-brand="app-cursor"]')).toBeTruthy();
   expect(screen.getByRole("button", { name: /Slack · Message/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /Cursor · Code · Paused/ })).toBeTruthy();
-  expect(screen.queryByRole("textbox", { name: "App name 1" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "App or website 1" })).toBeNull();
 
   await expand("Slack");
-  expect(screen.getByRole("textbox", { name: "App name 1" })).toHaveValue("Slack");
-  expect(screen.queryByRole("textbox", { name: "App name 2" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "App or website 1" })).toHaveValue("Slack");
+  expect(screen.queryByRole("textbox", { name: "App or website 2" })).toBeNull();
 });
 
 it("retains app editing, style selection, enable and delete behavior inside the expanded row", async () => {
   const change = renderRules();
   const user = userEvent.setup();
   await expand("Slack");
-  fireEvent.change(screen.getByRole("textbox", { name: "App name 1" }), { target: { value: "Mail" } });
+  const target = screen.getByRole("textbox", { name: "App or website 1" });
+  fireEvent.change(target, { target: { value: "Mail" } });
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.blur(target);
   expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], app_name: "Mail" }, rules[1]] });
   await user.click(screen.getByRole("combobox", { name: "Style for Slack" }));
   await user.click(await screen.findByRole("option", { name: "Writing" }));
@@ -86,7 +102,58 @@ it("hides the style picker in audio mode while keeping delivery and Enter contro
   expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], delivery_mode: "text" }] });
 });
 
+
+it("normalizes pasted website URLs in an app rule", async () => {
+  const change = vi.fn();
+  render(<StatefulRules change={change} />);
+  await expand("Slack");
+  const field = screen.getByRole("textbox", { name: "App or website 1" });
+  fireEvent.change(field, { target: { value: "https://www.mail.google.com/mail/u/0/?x=1#inbox" } });
+  fireEvent.blur(field);
+  expect(change).toHaveBeenLastCalledWith({
+    app_formatting_rules: [{ ...rules[0], app_name: "mail.google.com" }, rules[1]],
+  });
+});
+
+it("lets a common website be picked as an app-rule target", async () => {
+  const change = renderRules();
+  const user = userEvent.setup();
+  await expand("Slack");
+  await user.click(screen.getByRole("button", { name: "App or website 1 suggestions" }));
+  await user.click(await screen.findByRole("option", { name: /app\.slack\.com/ }));
+  expect(change).toHaveBeenLastCalledWith({
+    app_formatting_rules: [{ ...rules[0], app_name: "app.slack.com" }, rules[1]],
+  });
+});
+
 it("disables every expanded app-rule control while settings are unavailable", async () => {
   renderRules(vi.fn(), { disabled: true });
   expect(screen.getByRole("button", { name: /Slack · Message/ })).toBeDisabled();
+});
+
+it("keeps website-domain rules on text delivery and explains why clips are unavailable", async () => {
+  const change = vi.fn();
+  render(<AppRulesCard
+    rules={[{ ...rules[0], app_name: "mail.google.com", delivery_mode: "audio_clip" }]}
+    onWritingSettingsChange={change}
+    modeAvailable={() => true}
+  />);
+  await expand("mail.google.com");
+  const delivery = screen.getByRole("group", { name: "Delivery for mail.google.com" });
+  const audio = within(delivery).getByRole("button", { name: "Send audio clip" });
+  expect(audio).toBeDisabled();
+  expect(screen.getByText("Voice clips apply to desktop apps.")).toBeTruthy();
+  await userEvent.setup().click(audio);
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("never persists a half-typed or rejected URL-shaped target", async () => {
+  const change = vi.fn();
+  render(<StatefulRules change={change} />);
+  await expand("Slack");
+  const field = screen.getByRole("textbox", { name: "App or website 1" });
+  fireEvent.change(field, { target: { value: "https://localhost/private?token=example" } });
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.blur(field);
+  expect(change).not.toHaveBeenCalled();
 });

@@ -107,12 +107,21 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                 if app_name.is_empty() {
                     return None;
                 }
+                let domain = super::super::browser_site::normalize_domain_target(app_name);
+                if domain.is_none() && super::super::app_rules::looks_like_url(app_name) {
+                    return None;
+                }
+                let clean_name = domain.clone().unwrap_or_else(|| app_name.to_string());
                 Some(AppFormattingRule {
-                    app_name: app_name.to_string(),
+                    app_name: clean_name,
                     preset: rule.preset,
                     enabled: rule.enabled,
                     press_enter: rule.press_enter,
-                    delivery_mode: rule.delivery_mode,
+                    delivery_mode: if domain.is_some() {
+                        super::types::AppDeliveryMode::Text
+                    } else {
+                        rule.delivery_mode
+                    },
                 })
             })
             .collect(),

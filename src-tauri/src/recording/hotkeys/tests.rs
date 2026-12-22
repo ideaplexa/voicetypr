@@ -28,6 +28,7 @@ mod send_on_stop {
     fn enter(app: &str) -> SendRequest {
         SendRequest::Enter {
             app_name: app.into(),
+            matched_domain: None,
         }
     }
 

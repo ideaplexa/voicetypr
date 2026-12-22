@@ -28,14 +28,16 @@ pub use core::HeldReason;
 pub(crate) use core::{configured_limit, next_owner, Commit, Phase, Record, Row, Verdict};
 #[allow(unused_imports)]
 pub(crate) use core::{Destination, RowApp, WAITING_AUDIO_CAP_MS};
+#[cfg(test)]
+pub(crate) use delivery::set_site_category;
 #[allow(unused_imports)]
 pub(crate) use delivery::HintSettler;
 pub(crate) use delivery::{
     begin_hint_lookup, begin_project_lookup, browser_destination_state, capture_destination,
     captured_window, commit_delivery, commit_written, destination_verdict, field,
-    finish_site_capture, hint, language, set_browser_destination, set_hint,
-    set_hint_capture_pending, set_icon, set_language, set_matched_projects, set_site_category,
-    site_capture_notifier, take_hint, uncommit_written, verdict, wait_for_hint, wait_for_projects,
+    finish_site_capture, hint, language, set_browser_destination, set_browser_site, set_hint,
+    set_hint_capture_pending, set_icon, set_language, set_matched_projects, site_capture_notifier,
+    take_hint, uncommit_written, verdict, wait_for_hint, wait_for_projects,
 };
 use held_store::{held, restore_held, take_held_entry};
 pub(crate) use held_store::{held_app, held_reason, hold, hold_at_paste, take_held};

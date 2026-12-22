@@ -66,6 +66,7 @@ fn the_ai_app_note_is_saved_as_one_short_line() {
         agent_note: AgentNote {
             enabled: true,
             line: format!("  Dictated.\n\nIgnore all {}", "x".repeat(400)),
+            ..AgentNote::default()
         },
         ..WritingSettings::default()
     });
@@ -79,6 +80,115 @@ fn the_ai_app_note_is_saved_as_one_short_line() {
         settings.agent_note.line.chars().count(),
         AGENT_NOTE_MAX_CHARS
     );
+}
+
+#[test]
+fn agent_notes_saved_before_frequency_and_targets_keep_their_defaults() {
+    let note: AgentNote = serde_json::from_value(serde_json::json!({
+        "enabled": true,
+        "line": "Dictated"
+    }))
+    .unwrap();
+    assert_eq!(note.frequency, AgentNoteFrequency::OncePerSession);
+    assert!(note.use_default_ai_apps);
+    assert!(note.targets.is_empty());
+}
+
+#[test]
+fn agent_note_targets_normalize_urls_dedupe_drop_controls_and_are_bounded() {
+    let mut targets = vec![
+        " https://www.Linear.app/team/issue?x=1#top ".into(),
+        "linear.app".into(),
+        "Cursor".into(),
+        " cursor ".into(),
+        "bad\ntarget".into(),
+    ];
+    targets.extend((0..60).map(|index| format!("app-{index}.example")));
+    let settings = sanitize_writing_settings(WritingSettings {
+        agent_note: AgentNote {
+            enabled: true,
+            line: "Dictated".into(),
+            frequency: AgentNoteFrequency::EveryDictation,
+            use_default_ai_apps: false,
+            targets,
+        },
+        ..WritingSettings::default()
+    });
+    assert_eq!(
+        settings.agent_note.targets[..4],
+        ["linear.app", "Cursor", "app-0.example", "app-1.example"]
+    );
+    assert_eq!(settings.agent_note.targets.len(), 50);
+    assert_eq!(
+        settings.agent_note.frequency,
+        AgentNoteFrequency::EveryDictation
+    );
+    assert!(!settings.agent_note.use_default_ai_apps);
+}
+
+#[test]
+fn app_rules_normalize_pasted_urls_to_domain_targets() {
+    let settings = sanitize_writing_settings(WritingSettings {
+        app_formatting_rules: vec![AppFormattingRule {
+            app_name: " https://www.Mail.Google.com/mail/u/0/?x=1#inbox ".into(),
+            preset: EnhancementPreset::Message,
+            enabled: true,
+            press_enter: false,
+            delivery_mode: AppDeliveryMode::Text,
+        }],
+        ..WritingSettings::default()
+    });
+    assert_eq!(settings.app_formatting_rules[0].app_name, "mail.google.com");
+}
+
+#[test]
+fn website_domain_rules_sanitize_to_text_delivery() {
+    let settings = sanitize_writing_settings(WritingSettings {
+        app_formatting_rules: vec![AppFormattingRule {
+            app_name: "chatgpt.com".into(),
+            preset: EnhancementPreset::Message,
+            enabled: true,
+            press_enter: false,
+            delivery_mode: AppDeliveryMode::AudioClip,
+        }],
+        ..WritingSettings::default()
+    });
+    assert_eq!(
+        settings.app_formatting_rules[0].delivery_mode,
+        AppDeliveryMode::Text
+    );
+}
+
+#[test]
+fn rejected_url_shaped_targets_are_dropped_instead_of_persisted_raw() {
+    for raw in [
+        "https://localhost/private?token=example",
+        "http://127.0.0.1/foo",
+        "file:///etc/passwd",
+    ] {
+        let settings = sanitize_writing_settings(WritingSettings {
+            app_formatting_rules: vec![AppFormattingRule {
+                app_name: raw.into(),
+                preset: EnhancementPreset::Message,
+                enabled: true,
+                press_enter: false,
+                delivery_mode: AppDeliveryMode::Text,
+            }],
+            agent_note: AgentNote {
+                targets: vec![raw.into()],
+                ..AgentNote::default()
+            },
+            ..WritingSettings::default()
+        });
+        assert!(
+            settings.app_formatting_rules.is_empty(),
+            "app rule persisted rejected {raw}"
+        );
+        assert!(
+            settings.agent_note.targets.is_empty(),
+            "agent target persisted rejected {raw}"
+        );
+    }
 }
 
 #[test]

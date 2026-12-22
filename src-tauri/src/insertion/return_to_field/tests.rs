@@ -242,7 +242,8 @@ fn a_take_written_into_its_field_never_presses_enter() {
     assert_eq!(
         crate::insertion::send::for_take(pasted),
         SendRequest::Enter {
-            app_name: "Claude".into()
+            app_name: "Claude".into(),
+            matched_domain: None
         }
     );
     // Written straight into its field, it never does.

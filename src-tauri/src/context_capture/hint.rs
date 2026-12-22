@@ -1,4 +1,7 @@
 //! Legacy app hints cannot block the island or drift to a later foreground app.
+pub(super) use super::hint_site::publish_browser_site;
+#[cfg(test)]
+pub(super) use super::hint_site::publish_site_category;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager};
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -159,12 +162,16 @@ pub(super) fn spawn(app: &AppHandle, generation: u64) {
                 None::<String>,
             )
         };
+        let writing_settings = crate::writing::load_writing_settings(&app).unwrap_or_default();
+        let polish_needs_site = crate::writing::polish_enabled(&app).unwrap_or(false)
+            && !crate::writing::has_matching_app_formatting_rule(&writing_settings, Some(&hint));
+        let rules_need_site = writing_settings
+            .app_formatting_rules
+            .iter()
+            .any(|rule| crate::writing::app_rules::domain_target(&rule.app_name).is_some());
         let should_extract_site = site_target.is_some()
             && !crate::recording::headless::is(generation)
-            && crate::writing::polish_enabled(&app).unwrap_or(false)
-            && crate::writing::load_writing_settings(&app)
-                .map(|s| !crate::writing::has_matching_app_formatting_rule(&s, Some(&hint)))
-                .unwrap_or(false);
+            && (polish_needs_site || rules_need_site || note_at_start.needs_browser_site());
         let terminal = crate::writing::classify(&hint) == crate::writing::AppCategory::Terminal;
         let title = hint.window_title.take();
         let state = app.state::<crate::state::AppState>();
@@ -229,30 +236,6 @@ pub(super) fn secure_input_since(
     on_now || now != at_press
 }
 
-/// Publish an ephemeral browser `site_category` under the `pending_start` /
-/// Secure Input publication lock, rejecting stale, stopped, cancelled,
-/// abandoned, or Secure Input-protected takes.
-pub(super) fn publish_site_category(
-    state: &crate::state::AppState,
-    generation: u64,
-    site_category: Option<crate::writing::AppCategory>,
-    secure_input_on: impl FnOnce() -> bool,
-) -> bool {
-    state
-        .pending_start
-        .with_active(state, generation, || {
-            if secure_input_on()
-                || crate::commands::audio::recording_generation_is_stale(generation)
-                || crate::recording::take::abandoned(generation)
-                || state.is_take_cancelled(generation)
-            {
-                return false;
-            }
-            crate::recording::queue::set_site_category(generation, site_category)
-        })
-        .unwrap_or(false)
-}
-
 /// Pin the take's start app, unless Secure Input came on after the lookup.
 /// The check and the pin share the publication lock with Secure Input's clear
 /// (`recording::secure_input::changed`), so a clear never lands between them.
@@ -285,7 +268,7 @@ pub(super) fn frontmost_pid() -> Option<i32> {
 }
 
 #[cfg(target_os = "macos")]
-fn frontmost_pid_and_window() -> Option<(i32, Option<u32>)> {
+pub(super) fn frontmost_pid_and_window() -> Option<(i32, Option<u32>)> {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     objc2::rc::autoreleasepool(|_| {
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
@@ -495,7 +478,8 @@ mod tests {
             assert_eq!(
                 crate::insertion::send::for_take(generation),
                 crate::insertion::send::SendRequest::Enter {
-                    app_name: "Slack".into()
+                    app_name: "Slack".into(),
+                    matched_domain: None
                 }
             );
         }

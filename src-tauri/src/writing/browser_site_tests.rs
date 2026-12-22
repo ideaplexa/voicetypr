@@ -92,6 +92,69 @@ fn explicit_browser_formatting_rule_overrides_site_category_and_suppresses_nudge
 }
 
 #[test]
+fn ephemeral_browser_hosts_drive_specific_rules_and_notes_without_serializing() {
+    let _guard = lifecycle();
+    let take = start_browser_take(chrome_hint(), true, Some(AppCategory::Email));
+    queue::set_browser_site(
+        take.generation(),
+        &crate::writing::browser_site::BrowserSite {
+            host: "mail.google.com".into(),
+            category: Some(AppCategory::Email),
+        },
+    );
+    let rule = |app_name: &str, preset: EnhancementPreset| AppFormattingRule {
+        delivery_mode: crate::writing::AppDeliveryMode::Text,
+        app_name: app_name.into(),
+        preset,
+        enabled: true,
+        press_enter: false,
+    };
+    let settings = WritingSettings {
+        app_formatting_rules: vec![
+            rule("Chrome", EnhancementPreset::Writing),
+            rule("google.com", EnhancementPreset::Message),
+            rule("mail.google.com", EnhancementPreset::Code),
+        ],
+        ..Default::default()
+    };
+
+    let (resolved_hint, config) = app_and_config(
+        Some(take),
+        || None,
+        &settings,
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    let resolved_hint = resolved_hint.expect("pinned browser hint");
+    assert_eq!(config.preset, EnhancementPreset::Code);
+    assert_eq!(
+        resolved_hint.browser_host.as_deref(),
+        Some("mail.google.com")
+    );
+
+    let serialized = serde_json::to_value(&resolved_hint).unwrap();
+    assert!(serialized.get("browser_host").is_none());
+    assert!(serialized.get("window_title").is_none());
+
+    let note = AgentNote {
+        enabled: true,
+        line: "Dictated".into(),
+        use_default_ai_apps: false,
+        targets: vec!["mail.google.com".into()],
+        ..AgentNote::default()
+    };
+    assert_eq!(
+        agent_note::plan_for_test(&note, true, &resolved_hint),
+        NotePlan::Add {
+            app: "google chrome".into(),
+            session: "site:mail.google.com".into(),
+            line: "Dictated".into(),
+            every_dictation: false,
+            matched_domain: Some("mail.google.com".into()),
+        }
+    );
+}
+
+#[test]
 fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_note_history_or_telemetry(
 ) {
     let _guard = lifecycle();
@@ -145,11 +208,13 @@ fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_
     assert_eq!(serialized["context_hint"]["category"], "browser");
     assert!(serialized["context_hint"].get("site_category").is_none());
     assert!(serialized["context_hint"].get("window_title").is_none());
+    assert!(serialized["context_hint"].get("browser_host").is_none());
 
-    // 4. insertion::agent_note does NOT treat Chrome + chatgpt.com as a physical AI app.
+    // 4. insertion::agent_note does not match without the ephemeral verified host.
     let agent_note = AgentNote {
         enabled: true,
         line: "Dictated".into(),
+        ..AgentNote::default()
     };
     assert_eq!(
         agent_note::plan_for_test(&agent_note, false, &resolved_hint),
@@ -163,7 +228,8 @@ fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_
     assert_eq!(
         send::for_take(terminal_site_take.generation()),
         SendRequest::Enter {
-            app_name: "Google Chrome".into()
+            app_name: "Google Chrome".into(),
+            matched_domain: None
         }
     );
     assert!(!send::app_wants_enter(&settings, Some(&resolved_hint)));
@@ -267,4 +333,105 @@ fn pending_initial_hint_keeps_site_pending_true_for_warmup() {
         inputs(EnhancementPreset::CleanDictation),
     );
     assert!(!resolved.site_pending);
+}
+
+fn send_request_in_browser(
+    host: &str,
+    rules: Vec<AppFormattingRule>,
+    shortcut: bool,
+) -> SendRequest {
+    let generation = queue::test_take().generation();
+    queue::set_hint(
+        generation,
+        ContextHint {
+            browser_host: Some(host.into()),
+            ..chrome_hint()
+        },
+    );
+    send::pin_take(generation, rules);
+    if shortcut {
+        send::mark_send_take(generation);
+    }
+    send::for_take(generation)
+}
+
+#[test]
+fn website_and_builtin_ai_enter_requests_carry_the_required_domain() {
+    let _guard = lifecycle();
+    let rule = |app_name: &str| AppFormattingRule {
+        delivery_mode: crate::writing::AppDeliveryMode::Text,
+        app_name: app_name.into(),
+        preset: EnhancementPreset::Message,
+        enabled: true,
+        press_enter: true,
+    };
+    assert_eq!(
+        send_request_in_browser("chatgpt.com", vec![rule("chatgpt.com")], false),
+        SendRequest::Enter {
+            app_name: "Google Chrome".into(),
+            matched_domain: Some("chatgpt.com".into()),
+        }
+    );
+    assert_eq!(
+        send_request_in_browser("chatgpt.com", vec![], true),
+        SendRequest::Enter {
+            app_name: "Google Chrome".into(),
+            matched_domain: Some("chatgpt.com".into()),
+        }
+    );
+}
+
+fn website_enter_after_paste(host: Option<&str>) -> (Option<Result<(), send::SendSkipped>>, u32) {
+    use crate::insertion::voice_keys::{BeforePaste, Focus};
+    use std::cell::Cell;
+    let before = BeforePaste {
+        focus: Some(Focus {
+            process_id: 7,
+            window_id: "1".into(),
+        }),
+        app_name: Some("Google Chrome".into()),
+        key_downs: 40,
+    };
+    let presses = Cell::new(0);
+    let current = || Ok::<(), String>(());
+    let start_app = || true;
+    let observe = || before.clone();
+    let watching = || true;
+    let site_matches = |domain: &str| crate::insertion::site_guard::host_satisfies(domain, host);
+    let mut press_enter = |ready: &dyn Fn() -> Result<(), String>| {
+        ready()?;
+        presses.set(presses.get() + 1);
+        Ok(())
+    };
+    let result = send::after_paste(
+        crate::commands::text::PasteOutcome::Pasted,
+        true,
+        true,
+        &before,
+        Some("chatgpt.com"),
+        send::Keys {
+            current: &current,
+            start_app: &start_app,
+            wait: &mut |_| {},
+            observe: &observe,
+            watching: &watching,
+            site_matches: &site_matches,
+            press_enter: &mut press_enter,
+        },
+    );
+    (result, presses.get())
+}
+
+#[test]
+fn website_scoped_enter_fails_closed_when_the_tab_changes_or_is_unreadable() {
+    assert_eq!(
+        website_enter_after_paste(Some("chatgpt.com")),
+        (Some(Ok(())), 1)
+    );
+    for host in [Some("mail.google.com"), None] {
+        assert_eq!(
+            website_enter_after_paste(host),
+            (Some(Err(send::SendSkipped::FocusChanged)), 0)
+        );
+    }
 }

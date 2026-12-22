@@ -1724,8 +1724,9 @@ describe("EnhancementsSection", () => {
     await waitFor(() => expect(addRule).toBeEnabled());
     await user.click(addRule);
 
-    const appInput = await screen.findByRole("textbox", { name: "App name 1" });
+    const appInput = await screen.findByRole("textbox", { name: "App or website 1" });
     await user.type(appInput, "Slack");
+    await user.keyboard("{Enter}");
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_writing_settings", {
