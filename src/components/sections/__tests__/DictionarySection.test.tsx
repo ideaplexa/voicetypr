@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { DictionarySection } from "../DictionarySection";
 import { EnhancementSettings } from "@/components/EnhancementSettings";
+import { useDictionarySuggestions } from "@/state/dictionarySuggestions";
 import { useWritingSettings } from "@/state/writingSettings";
 import { defaultWritingSettings } from "@/types/writing";
 
@@ -13,6 +14,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 beforeEach(() => {
   vi.clearAllMocks();
   useWritingSettings.setState({ settings: defaultWritingSettings, loaded: false });
+  useDictionarySuggestions.setState({ suggestions: [] });
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "get_writing_settings") return defaultWritingSettings;
     return undefined;
@@ -37,25 +39,33 @@ describe("Dictionary", () => {
     expect(screen.getByRole("tab", { name: "Corrections 0" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Snippets 0" })).toBeInTheDocument();
     expect(screen.getByText("No words yet — add names, brands and jargon so Voicetypr spells them right.")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Word" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Sounds like" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Language" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add word" }));
-    await user.type(screen.getByLabelText("Canonical"), "Voicetypr");
-    await user.type(screen.getByLabelText("Spoken"), "voice typer");
-    await user.type(screen.getByLabelText("Language"), "en");
+    await user.type(screen.getByLabelText("Word"), "Voicetypr");
+    await user.type(screen.getByLabelText("Sounds like"), "voice typer");
+    expect(screen.getByLabelText("Language").tagName).toBe("SELECT");
+    await user.selectOptions(screen.getByLabelText("Language"), "en");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(useWritingSettings.getState().settings.custom_words).toEqual([
       { phrase: "Voicetypr", spoken_form: "voice typer", language: "en", enabled: true },
     ]);
     expect(screen.getByRole("tab", { name: "Words 1" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "voice typer" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "English" })).toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "Search words" }), "missing");
     expect(screen.queryByRole("cell", { name: "Voicetypr" })).not.toBeInTheDocument();
     await user.clear(screen.getByRole("textbox", { name: "Search words" }));
     await user.type(screen.getByRole("textbox", { name: "Search words" }), "voice typer");
     expect(screen.getByRole("cell", { name: "Voicetypr" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Edit row 1" }));
-    await user.clear(screen.getByLabelText("Canonical"));
-    await user.type(screen.getByLabelText("Canonical"), "VoiceTypr");
+    await user.clear(screen.getByLabelText("Word"));
+    await user.type(screen.getByLabelText("Word"), "VoiceTypr");
+    await user.click(screen.getByRole("switch", { name: "Enabled" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(useWritingSettings.getState().settings.custom_words[0]).toMatchObject({ phrase: "VoiceTypr", enabled: false });
+    expect(screen.getByText("Off")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Delete row 1" }));
     expect(useWritingSettings.getState().settings.custom_words).toEqual([]);
     expect(screen.getByRole("tab", { name: "Words 0" })).toBeInTheDocument();
@@ -106,6 +116,24 @@ describe("Dictionary", () => {
     expect(useWritingSettings.getState().settings.snippets).toEqual([]);
   });
 
+
+  it("shows learned corrections as a compact strip with one-click actions", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_writing_settings") return defaultWritingSettings;
+      if (command === "list_dictionary_suggestions") {
+        return [{ id: "suggestion-1", word: "Voicetypr", heard: "voice typer", status: "pending" }];
+      }
+      return undefined;
+    });
+    await ready();
+    const strip = within(await screen.findByRole("region", { name: "Suggested words" }));
+    expect(strip.getByText("Suggested from your edits")).toBeInTheDocument();
+    expect(strip.getByText("“Voicetypr”")).toBeInTheDocument();
+    expect(strip.getByText(/instead of “voice typer”/)).toBeInTheDocument();
+    expect(strip.getByRole("button", { name: "Add Voicetypr to Dictionary" })).toBeInTheDocument();
+    expect(strip.getByRole("button", { name: "Dismiss Voicetypr" })).toBeInTheDocument();
+  });
+
   it("queues rapid Polish app-style and Dictionary edits in order with both in the last save", async () => {
     let releaseFirst: (() => void) | undefined;
     const firstSave = new Promise<void>((resolve) => { releaseFirst = resolve; });
@@ -134,7 +162,7 @@ describe("Dictionary", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add app rule" }));
     fireEvent.change(screen.getByRole("textbox", { name: "App name 1" }), { target: { value: "Slack" } });
     await userEvent.click(screen.getByRole("button", { name: "Add word" }));
-    fireEvent.change(screen.getByLabelText("Canonical"), { target: { value: "Voicetypr" } });
+    fireEvent.change(screen.getByLabelText("Word"), { target: { value: "Voicetypr" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await act(async () => { releaseFirst?.(); });
     await waitFor(() => {
@@ -174,7 +202,8 @@ describe("Industry packs", () => {
     const user = userEvent.setup();
     await ready();
 
-    expect(screen.getByText("Industry packs")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Add a word pack/ }));
+    expect(await screen.findByText("Legal Test Pack")).toBeInTheDocument();
     expect(screen.getByText(/stored on this device/i)).toBeInTheDocument();
     expect(screen.getByText(/always take priority/i)).toBeInTheDocument();
     expect(screen.getByText("Legal Test Pack")).toBeInTheDocument();
@@ -204,7 +233,7 @@ describe("Industry packs", () => {
 
 describe("Dictionary regression cases", () => {
   it.each([
-    ["words", "custom_words", { phrase: "Legacy", language: "d", enabled: true }, "Add word", "Canonical", null],
+    ["words", "custom_words", { phrase: "Legacy", language: "d", enabled: true }, "Add word", "Word", null],
     ["corrections", "replacements", { from: "Legacy", to: "A", language: "d", enabled: true }, "Add rule", "Match", "Replace"],
     ["snippets", "snippets", { trigger: "insert legacy", body: "A", language: "d", enabled: true, preserve_literal: true }, "Add saved text", "Insert", "Text to insert"],
   ] as const)("preserves a legacy invalid %s row while saving another entry", async (kind, key, legacy, addLabel, field, otherField) => {
@@ -232,19 +261,20 @@ describe("Dictionary regression cases", () => {
     const user = userEvent.setup();
     await ready();
     await user.click(screen.getByRole("button", { name: "Edit row 1" }));
-    await user.type(screen.getByLabelText("Spoken"), "alternate");
+    await user.type(screen.getByLabelText("Sounds like"), "alternate");
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("update_writing_settings", {
       settings: expect.objectContaining({ custom_words: [{ ...legacy, spoken_form: "alternate" }] }),
     }));
     await user.click(screen.getByRole("button", { name: "Edit row 1" }));
-    await user.type(screen.getByLabelText("Language"), "x");
+    await user.selectOptions(screen.getByLabelText("Language"), "custom");
+    await user.type(screen.getByLabelText("Custom language"), "x");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it.each([
-    ["words", "custom_words", "Add word", "Canonical", "Alpha", null],
+    ["words", "custom_words", "Add word", "Word", "Alpha", null],
     ["corrections", "replacements", "Add rule", "Match", "Alpha", "Replace"],
     ["snippets", "snippets", "Add saved text", "Insert", "note", "Text to insert"],
   ] as const)("blocks invalid language saves for %s and associates the inline error with the field", async (kind, key, addLabel, field, value, otherField) => {
@@ -254,7 +284,8 @@ describe("Dictionary regression cases", () => {
     await user.click(screen.getByRole("button", { name: addLabel }));
     await user.type(screen.getByLabelText(field), value);
     if (otherField) await user.type(screen.getByLabelText(otherField), "Test");
-    const language = screen.getByLabelText("Language");
+    await user.selectOptions(screen.getByLabelText("Language"), "custom");
+    const language = screen.getByLabelText("Custom language");
     await user.type(language, "d");
     expect(language).toHaveAttribute("aria-invalid", "true");
     expect(language).toHaveAccessibleDescription(/supported language code/);
@@ -272,7 +303,7 @@ describe("Dictionary regression cases", () => {
   });
 
   it.each([
-    ["words", "custom_words", { phrase: "Alpha", enabled: true }, { phrase: "Beta", enabled: true }, "Canonical"],
+    ["words", "custom_words", { phrase: "Alpha", enabled: true }, { phrase: "Beta", enabled: true }, "Word"],
     ["corrections", "replacements", { from: "Alpha", to: "A", enabled: true }, { from: "Beta", to: "B", enabled: true }, "Match"],
     ["snippets", "snippets", { trigger: "insert Alpha", body: "A", enabled: true, preserve_literal: true }, { trigger: "insert Beta", body: "B", enabled: true, preserve_literal: true }, "Insert"],
   ] as const)("keeps %s editing attached to Beta across a rejected delete", async (kind, key, alpha, beta, field) => {
@@ -326,13 +357,13 @@ describe("Dictionary regression cases", () => {
     render(<DictionarySection />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Add word" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Edit row 2" }));
-    expect(screen.getByLabelText("Canonical")).toHaveValue("Beta");
+    expect(screen.getByLabelText("Word")).toHaveValue("Beta");
     act(() => useWritingSettings.setState((state) => ({ settings: { ...state.settings, custom_words: [beta, alpha] } })));
-    expect(screen.queryByLabelText("Canonical")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Word")).not.toBeInTheDocument();
   });
 
   it.each([
-    ["words", "custom_words", { phrase: " Alpha ", enabled: true }, "Canonical", "alpha", /already exists/],
+    ["words", "custom_words", { phrase: " Alpha ", enabled: true }, "Word", "alpha", /already exists/],
     ["corrections", "replacements", { from: " Alpha ", to: "A", enabled: true }, "Match", "alpha", /already exists/],
     ["snippets", "snippets", { trigger: "insert Alpha", body: "A", language: null, enabled: true, preserve_literal: true }, "Insert", "ALPHA", /already exists/],
   ] as const)("rejects normalized duplicate %s entries", async (kind, key, existing, field, value, message) => {
@@ -353,7 +384,7 @@ describe("Dictionary regression cases", () => {
     const user = userEvent.setup();
     await ready();
     await user.click(screen.getByRole("button", { name: "Add word" }));
-    await user.type(screen.getByLabelText("Canonical"), "   ");
+    await user.type(screen.getByLabelText("Word"), "   ");
     expect(screen.getByRole("alert")).toHaveTextContent("Enter a word or phrase.");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
@@ -370,10 +401,9 @@ describe("Dictionary regression cases", () => {
     await user.type(screen.getByLabelText("Insert"), "NOTE");
     await user.type(screen.getByLabelText("Text to insert"), "B");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    await user.type(screen.getByLabelText("Language"), "de");
+    await user.selectOptions(screen.getByLabelText("Language"), "de");
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
-    await user.clear(screen.getByLabelText("Language"));
-    await user.type(screen.getByLabelText("Language"), "en");
+    await user.selectOptions(screen.getByLabelText("Language"), "en");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
@@ -389,11 +419,32 @@ describe("Dictionary regression cases", () => {
   });
 });
 
+it("keeps long word lists above the fold behind a Show all toggle", async () => {
+  const words = Array.from({ length: 9 }, (_, index) => ({
+    phrase: `Word ${index + 1}`,
+    spoken_form: null,
+    language: null,
+    enabled: true,
+  }));
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "get_writing_settings" ? { ...defaultWritingSettings, custom_words: words } : undefined,
+  );
+  const user = userEvent.setup();
+  await ready();
+  expect(screen.getAllByRole("button", { name: /^Edit row / })).toHaveLength(8);
+  expect(screen.queryByText("Word 9")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Show all 9" }));
+  expect(screen.getAllByRole("button", { name: /^Edit row / })).toHaveLength(9);
+  expect(screen.getByText("Word 9")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Show fewer" }));
+  expect(screen.getAllByRole("button", { name: /^Edit row / })).toHaveLength(8);
+});
+
 it("saves a named scope, filters by it and resets usage separately", async () => {
   const user = userEvent.setup();
   await ready();
   await user.click(screen.getByRole("button", { name: "Add word" }));
-  await user.type(screen.getByLabelText("Canonical"), "JEV");
+  await user.type(screen.getByLabelText("Word"), "JEV");
   await user.selectOptions(screen.getByLabelText("Scope"), "app");
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   await user.type(screen.getByLabelText("App name"), " Slack ");
@@ -403,6 +454,8 @@ it("saves a named scope, filters by it and resets usage separately", async () =>
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("7 hits")).toBeInTheDocument();
   expect(useWritingSettings.getState().settings.custom_words[0]?.scope).toEqual({ kind: "app", app_name: "Slack" });
+  expect(within(screen.getByRole("region", { name: "Dictionary" })).getByText("Slack")).toBeInTheDocument();
+  expect(document.querySelector('[data-brand="app-slack"]')).toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("Filter by scope"), "global");
   expect(screen.queryByText("JEV")).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("Filter by scope"), "app:slack");
@@ -415,7 +468,7 @@ it("creates, displays, filters, edits and resets stale project-scoped words", as
   const user = userEvent.setup();
   await ready();
   await user.click(screen.getByRole("button", { name: "Add word" }));
-  await user.type(screen.getByLabelText("Canonical"), "HyperFrames");
+  await user.type(screen.getByLabelText("Word"), "HyperFrames");
   await user.selectOptions(screen.getByLabelText("Scope"), "project");
   expect(screen.getByRole("alert")).toHaveTextContent("Enter a project name.");
   expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();

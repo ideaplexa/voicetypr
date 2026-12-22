@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { AppWindow } from "lucide-react";
 import { useState, useEffect } from "react";
 import { isMacOS } from "@/lib/platform";
+import { AppBrandIcon } from "@/components/icons/BrandMarks";
 
 const appIconRequests = new Map<string, Promise<string | null>>();
 
@@ -17,9 +17,11 @@ function loadApplicationIcon(processPath: string): Promise<string | null> {
 export function RecentRecordingApplicationIcon({
   appName,
   processPath,
+  size = 4,
 }: {
   appName: string;
   processPath?: string;
+  size?: 4 | 7 | 8;
 }) {
   const [icon, setIcon] = useState<string | null>(null);
 
@@ -38,12 +40,12 @@ export function RecentRecordingApplicationIcon({
   return (
     <span
       aria-label={`Application: ${appName}`}
-      className="grid size-4 shrink-0 place-items-center"
+      className={`grid shrink-0 place-items-center ${size === 8 ? "size-8" : size === 7 ? "size-7" : "size-4"}`}
     >
       {icon ? (
-        <img src={icon} alt="" className="size-4 rounded-[4px]" />
+        <img src={icon} alt="" className={`${size === 8 ? "size-8 rounded-[8px]" : size === 7 ? "size-7 rounded-[7px]" : "size-4 rounded-[4px]"}`} />
       ) : (
-        <AppWindow aria-hidden="true" className="size-3.5" />
+        <AppBrandIcon appName={appName} size={size} />
       )}
     </span>
   );

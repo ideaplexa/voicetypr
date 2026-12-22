@@ -1,17 +1,13 @@
-import { useEffect, useId, useMemo, useState } from "react";
-import { useVocabularyUsage, WordBadges, ScopeFields, ScopeFilter } from "@/components/settings/DictionaryScope";
+import { useEffect, useMemo, useState } from "react";
+import { useVocabularyUsage, ScopeFilter } from "@/components/settings/DictionaryScope";
 import { Button } from "@/components/settings/SettingsButton";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/settings/SettingsSwitch";
 import { PageHeader, SettingsPage } from "@/components/settings/settings-ui";
-import { SectionIntro } from "@/components/discovery/SectionIntro";
 import { DictionaryTabs } from "@/components/settings/DictionaryTabs";
 import { DictionarySuggestions } from "@/components/settings/DictionarySuggestions";
-import { IndustryPacks } from "@/components/settings/IndustryPacks";
 import { useDictionarySuggestions } from "@/state/dictionarySuggestions";
 import { useWritingSettings } from "@/state/writingSettings";
-import type { CustomWord, Snippet, TextReplacementRule } from "@/types/writing";
+import type { CustomWord, Snippet, TextReplacementRule, VocabularyUsageEntry } from "@/types/writing";
 import {
   scopeKey,
   dictionaryEntryError,
@@ -21,6 +17,9 @@ import {
   type DictionaryKind,
 } from "@/lib/dictionary-validation";
 import { Lightbulb, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { CorrectionFields, SnippetFields, WordFields } from "@/components/sections/dictionary/DictionaryEntryFields";
+import { dictionaryLanguageLabel, WordScopePill } from "@/components/sections/dictionary/dictionaryDisplay";
+import { WordPackDisclosure } from "@/components/sections/dictionary/WordPackDisclosure";
 
 type DictionaryTab = DictionaryKind;
 type Editor = {
@@ -46,9 +45,14 @@ const emptyCopy: Record<DictionaryTab, string> = {
   snippets: "No snippets yet — save text to insert with a spoken trigger.",
 };
 const columns: Record<DictionaryTab, string[]> = {
-  words: ["Word", "Sounds like", "Language", "Status"],
-  corrections: ["From", "To", "Language", "Status"],
-  snippets: ["Trigger", "Expansion", "Language", "Status"],
+  words: ["Word", "Sounds like", "Language"],
+  corrections: ["From", "To", "Language"],
+  snippets: ["Trigger", "Expansion", "Language"],
+};
+const sectionTitles: Record<DictionaryTab, string> = {
+  words: "Your words",
+  corrections: "Corrections",
+  snippets: "Snippets",
 };
 
 export function DictionarySection() {
@@ -63,6 +67,7 @@ export function DictionarySection() {
     ? "all" : selectedScope;
   const { usage, reset } = useVocabularyUsage(settings.custom_words);
   const [search, setSearch] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const [editing, setEditing] = useState<Editor | null>(null);
   const loadSuggestions = useDictionarySuggestions((state) => state.load);
   useEffect(() => {
@@ -83,6 +88,7 @@ export function DictionarySection() {
   const changeTab = (next: DictionaryTab) => {
     setTab(next);
     setSearch("");
+    setShowAll(false);
     setEditing(null);
   };
   const newEditor = (kind: DictionaryTab, source: DictionaryEntry | null) => {
@@ -153,50 +159,68 @@ export function DictionarySection() {
     const rows =
       tab === "words"
         ? settings.custom_words.map((item, index) => ({
-            item,
+            item: item as DictionaryEntry,
             index,
             values: [
               item.phrase,
               item.spoken_form ?? "",
               item.language ?? "",
+              dictionaryLanguageLabel(item.language),
               item.enabled ? "On" : "Off",
             ],
           }))
         : tab === "corrections"
           ? settings.replacements.map((item, index) => ({
-              item,
+              item: item as DictionaryEntry,
               index,
-              values: [item.from, item.to, item.language ?? "", item.enabled ? "On" : "Off"],
+              values: [item.from, item.to, item.language ?? "", dictionaryLanguageLabel(item.language), item.enabled ? "On" : "Off"],
             }))
           : settings.snippets.map((item, index) => ({
-              item,
+              item: item as DictionaryEntry,
               index,
-              values: [item.trigger, item.body, item.language ?? "", item.enabled ? "On" : "Off"],
+              values: [item.trigger, item.body, item.language ?? "", dictionaryLanguageLabel(item.language), item.enabled ? "On" : "Off"],
             }));
     return rows.filter((row) =>
       (scope === "all" || !("phrase" in row.item) || scopeKey(row.item.scope) === scope) &&
       row.values.some((value) => value.toLocaleLowerCase().includes(normalized)),
     );
   }, [scope, tab, normalized, settings.custom_words, settings.replacements, settings.snippets]);
+  const collapseWords = tab === "words" && normalized.length === 0;
+  const visibleRows = collapseWords && !showAll ? filtered.slice(0, 8) : filtered;
   const label = tab === "words" ? "word" : tab === "corrections" ? "correction" : "snippet";
   const error = activeEditor
     ? dictionaryEntryError(tab, activeEditor.draft, settings, activeEditor.source)
     : null;
+  const searchLabel = `Search ${tab}`;
 
   return (
     <SettingsPage wide className="gap-[18px]">
       <PageHeader
         title="Dictionary"
-        description="Teach Voicetypr your names and words. Works with every engine, with or without Polish."
+        description="Names and words Voicetypr should always get right."
         action={
-          <Button disabled={!loaded} onClick={() => add("words")}>
-            <Plus className="size-4" /> Add word
-          </Button>
+          <>
+            <div className="relative w-full sm:w-[220px]">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                aria-label={searchLabel}
+                placeholder={searchLabel}
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setShowAll(false);
+                  setEditing(null);
+                }}
+                className="h-10 rounded-[10px] bg-card pl-9 text-[12.5px]"
+              />
+            </div>
+            <Button disabled={!loaded} className="h-10" onClick={() => add("words")}>
+              <Plus className="size-4" /> Add word
+            </Button>
+          </>
         }
       />
-      <SectionIntro art="suggestion" line="Fix a word in History and it shows up here as a suggestion." />
-      <DictionarySuggestions />
-      <IndustryPacks settings={settings} loaded={loaded} update={update} />
+      <DictionarySuggestions compact />
       <DictionaryTabs
         value={tab}
         onValueChange={changeTab}
@@ -206,21 +230,8 @@ export function DictionarySection() {
           snippets: settings.snippets.length,
         }}
         toolbar={
-          <div className="flex flex-1 flex-wrap items-center gap-2.5">
-            <div className="relative min-w-40 flex-1 sm:max-w-64">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                aria-label={`Search ${tab}`}
-                placeholder={`Search ${tab}`}
-                value={search}
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                  setEditing(null);
-                }}
-                className="pl-9"
-              />
-            </div>
-            {tab === "words" && <ScopeFilter words={settings.custom_words} value={scope} onChange={(next) => { setScope(next); setEditing(null); }} reset={reset} />}
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-2.5">
+            {tab === "words" && <ScopeFilter words={settings.custom_words} value={scope} onChange={(next) => { setScope(next); setShowAll(false); setEditing(null); }} reset={reset} />}
             {tab !== "words" ? (
               <Button
                 variant="outline"
@@ -238,29 +249,50 @@ export function DictionarySection() {
           aria-label={
             tab === "words" ? "Dictionary" : tab === "corrections" ? "Corrections" : "Snippets"
           }
-          className="overflow-hidden rounded-[14px] border border-border bg-card"
+          className="overflow-hidden rounded-[14px] border border-border bg-card shadow-2xs"
         >
+          <div className="flex items-center gap-3 px-5 pt-4 pb-2">
+            <h2 className="flex-1 text-[15px] font-semibold leading-[normal] text-foreground">
+              {sectionTitles[tab]}
+            </h2>
+            {collapseWords && filtered.length > 8 ? (
+              <button
+                type="button"
+                onClick={() => setShowAll((current) => !current)}
+                className="rounded-[7px] text-[12.5px] font-medium text-sage hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                {showAll ? "Show fewer" : `Show all ${filtered.length}`}
+              </button>
+            ) : null}
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[650px] table-fixed text-left">
-              <thead className="bg-muted text-[11px] uppercase tracking-wide text-muted-foreground">
+              <colgroup>
+                <col className="w-[38%]" />
+                <col />
+                <col className="w-[128px]" />
+                <col className="w-[92px]" />
+              </colgroup>
+              <thead className="border-b border-border text-[11px] font-semibold text-muted-foreground">
                 <tr>
                   {columns[tab].map((column) => (
-                    <th key={column} scope="col" className="px-4 py-[9px] font-medium">
+                    <th key={column} scope="col" className="px-5 py-[7px] font-semibold">
                       {column}
                     </th>
                   ))}
-                  <th scope="col" className="w-24 px-4 py-[9px] font-medium">
-                    Actions
+                  <th scope="col" className="px-3 py-[7px] font-semibold">
+                    <span className="sr-only">Actions</span>
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map(({ item, index, values }) => (
+                {visibleRows.map(({ item, index }) => (
                   <Row
                     key={`${tab}-${entryId(item)}`}
+                    kind={tab}
+                    item={item}
                     index={index}
-                    values={values}
-                    badges={"phrase" in item ? <WordBadges word={item} count={usage.get(item)?.hit_count} /> : null}
+                    usage={usage}
                     languageWarning={!!dictionaryLanguageError(item.language)}
                     editing={activeEditor?.source === item}
                     onEdit={() =>
@@ -316,6 +348,7 @@ export function DictionarySection() {
             </div>
           ) : null}
         </section>
+        <WordPackDisclosure settings={settings} loaded={loaded} update={update} />
         <div className="mt-3 flex items-start gap-2 rounded-[10px] bg-sage-bg px-[14px] py-[10px] text-[12.5px] text-foreground">
           <Lightbulb className="mt-0.5 size-4 shrink-0 text-sage" aria-hidden="true" />
           {tab === "words"
@@ -329,47 +362,69 @@ export function DictionarySection() {
   );
 }
 
+function primaryText(kind: DictionaryTab, item: DictionaryEntry): string {
+  if (kind === "words") return (item as CustomWord).phrase;
+  if (kind === "corrections") return (item as TextReplacementRule).from;
+  return (item as Snippet).trigger;
+}
+
+function secondaryText(kind: DictionaryTab, item: DictionaryEntry): string {
+  if (kind === "words") return (item as CustomWord).spoken_form ?? "";
+  if (kind === "corrections") return (item as TextReplacementRule).to;
+  return (item as Snippet).body;
+}
+
 function Row({
+  kind,
+  item,
   index,
-  values,
-  badges,
+  usage,
   languageWarning,
   editing,
   onEdit,
   onDelete,
 }: {
+  kind: DictionaryTab;
+  item: DictionaryEntry;
   index: number;
-  values: string[];
-  badges: React.ReactNode;
+  usage: Map<CustomWord, VocabularyUsageEntry>;
   languageWarning: boolean;
   editing: boolean;
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const primary = primaryText(kind, item);
+  const secondary = secondaryText(kind, item);
+  const hits = kind === "words" && "phrase" in item ? usage.get(item)?.hit_count : undefined;
   return (
-    <tr className="border-t border-border first:border-t-0">
-      {values.map((value, column) => (
-        <td
-          key={column}
-          className={`truncate px-4 py-[11px] ${column === 0 ? "text-[13px] leading-[normal] font-medium text-foreground" : "text-xs text-muted-foreground"}`}
-          title={value}
-          aria-label={column === 0 && badges ? value : undefined}
-          aria-describedby={column === 0 && badges ? `word-details-${index}` : undefined}
-        >
-          {value || "—"}
-          {column === 0 && badges && <span id={`word-details-${index}`}>{badges}</span>}
-          {column === 2 && languageWarning ? (
-            <span role="status" className="block whitespace-normal text-xs text-destructive">
-              Unsupported language scope; preserved.
-            </span>
+    <tr className="group/row border-t border-border first:border-t-0 hover:bg-muted/45">
+      <td className="truncate px-5 py-[10px] text-[13.5px] leading-[normal] font-medium text-foreground" title={primary} aria-label={primary || "—"}>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate">{primary || "—"}</span>
+          {kind === "words" && "phrase" in item ? <WordScopePill word={item} /> : null}
+          {!item.enabled ? (
+            <span className="rounded-full bg-muted px-[7px] py-[2px] text-[11px] font-medium text-muted-foreground">Off</span>
           ) : null}
-        </td>
-      ))}
+        </span>
+        {hits ? <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">{hits === 1 ? "1 hit" : `${hits} hits`}</span> : null}
+      </td>
+      <td className="truncate px-5 py-[10px] text-[13.5px] text-muted-foreground" title={secondary}>
+        {secondary || "—"}
+      </td>
+      <td className="truncate px-5 py-[10px] text-[12.5px] text-muted-foreground" title={item.language ?? "Any"}>
+        {dictionaryLanguageLabel(item.language)}
+        {languageWarning ? (
+          <span role="status" className="block whitespace-normal text-xs text-destructive">
+            Unsupported language scope; preserved.
+          </span>
+        ) : null}
+      </td>
       <td className="px-2 py-1.5">
-        <div className="flex items-center">
+        <div className="flex items-center justify-end opacity-100 transition-opacity sm:opacity-0 sm:group-hover/row:opacity-100 sm:group-focus-within/row:opacity-100">
           <Button
             size="icon-sm"
             variant="ghost"
+            className="bg-card shadow-2xs"
             aria-label={`Edit row ${index + 1}`}
             aria-expanded={editing}
             onClick={onEdit}
@@ -387,168 +442,5 @@ function Row({
         </div>
       </td>
     </tr>
-  );
-}
-
-function FieldInput({
-  label,
-  value,
-  onChange,
-  placeholder,
-  error,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-  error?: string | null;
-}) {
-  const id = useId();
-  return (
-    <div className="min-w-0 flex-1 text-xs text-muted-foreground">
-      <label htmlFor={id}>{label}</label>
-      <Input
-        id={id}
-        aria-invalid={!!error}
-        aria-describedby={error ? `${id}-error` : undefined}
-        className="mt-1 bg-card text-sm"
-        value={value}
-        placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      {error ? <p id={`${id}-error`} className="mt-1 text-xs text-destructive">{error}</p> : null}
-    </div>
-  );
-}
-function EnabledField({
-  checked,
-  onChange,
-}: {
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <label className="flex items-center gap-2 self-end py-2 text-xs text-muted-foreground">
-      Enabled <Switch checked={checked} onCheckedChange={onChange} />
-    </label>
-  );
-}
-function WordFields({
-  item,
-  index,
-  onChange,
-}: {
-  item: CustomWord;
-  index: number;
-  onChange: (index: number, patch: Partial<CustomWord>) => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-end gap-3">
-      <FieldInput
-        label="Canonical"
-        value={item.phrase}
-        placeholder="Canonical phrase"
-        onChange={(phrase) => onChange(index, { phrase })}
-      />
-      <ScopeFields word={item} onChange={(scope) => onChange(index, { scope })} />
-      <FieldInput
-        label="Spoken"
-        value={item.spoken_form ?? ""}
-        placeholder="Spoken form (optional)"
-        onChange={(spoken_form) => onChange(index, { spoken_form: spoken_form || null })}
-      />
-      <FieldInput
-        label="Language"
-        error={dictionaryLanguageError(item.language)}
-        value={item.language ?? ""}
-        placeholder="Language code (optional, e.g. en)"
-        onChange={(language) => onChange(index, { language: language || null })}
-      />
-      <EnabledField checked={item.enabled} onChange={(enabled) => onChange(index, { enabled })} />
-    </div>
-  );
-}
-function CorrectionFields({
-  item,
-  index,
-  onChange,
-}: {
-  item: TextReplacementRule;
-  index: number;
-  onChange: (index: number, patch: Partial<TextReplacementRule>) => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-end gap-3">
-      <FieldInput
-        label="Match"
-        value={item.from}
-        placeholder="Text to match"
-        onChange={(from) => onChange(index, { from })}
-      />
-      <FieldInput
-        label="Replace"
-        value={item.to}
-        placeholder="Replacement text"
-        onChange={(to) => onChange(index, { to })}
-      />
-      <FieldInput
-        label="Language"
-        error={dictionaryLanguageError(item.language)}
-        value={item.language ?? ""}
-        placeholder="Language code (optional, e.g. en)"
-        onChange={(language) => onChange(index, { language: language || null })}
-      />
-      <EnabledField checked={item.enabled} onChange={(enabled) => onChange(index, { enabled })} />
-    </div>
-  );
-}
-function SnippetFields({
-  item,
-  index,
-  onChange,
-}: {
-  item: Snippet;
-  index: number;
-  onChange: (index: number, patch: Partial<Snippet>) => void;
-}) {
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-end gap-3">
-        <FieldInput
-          label="Insert"
-          value={item.trigger.replace(/^insert\s+/i, "")}
-          placeholder="my signature"
-          onChange={(value) =>
-            onChange(index, { trigger: value.trimStart() ? `insert ${value.trimStart()}` : "" })
-          }
-        />
-        <label className="min-w-0 flex-[2] text-xs text-muted-foreground">
-          Text to insert
-          <Textarea
-            className="mt-1 min-h-20 bg-card text-sm"
-            value={item.body}
-            placeholder="Saved text"
-            onChange={(event) => onChange(index, { body: event.target.value })}
-          />
-        </label>
-        <FieldInput
-          label="Language"
-          error={dictionaryLanguageError(item.language)}
-          value={item.language ?? ""}
-          placeholder="Language code (optional, e.g. en)"
-          onChange={(language) => onChange(index, { language: language || null })}
-        />
-      </div>
-      <div className="flex gap-4">
-        <EnabledField checked={item.enabled} onChange={(enabled) => onChange(index, { enabled })} />
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          Keep text exact{" "}
-          <Switch
-            checked={item.preserve_literal}
-            onCheckedChange={(preserve_literal) => onChange(index, { preserve_literal })}
-          />
-        </label>
-      </div>
-    </div>
   );
 }

@@ -10,7 +10,7 @@ export type AppBrandMarkId =
   | "slack" | "cursor" | "claude" | "mail" | "linear" | "notes" | "vscode" | "terminal"
   | "chrome" | "safari" | "arc" | "browser" | "generic-app";
 
-type MarkSize = 7 | 8;
+type MarkSize = 4 | 7 | 8;
 
 const providerTints: Record<ProviderBrandMarkId, string> = {
   soniox: "#4776e6", deepgram: "#37c58e", muse: "#7c5cff", assemblyai: "#4f6df5",
@@ -228,7 +228,7 @@ function BrandTile({ id, tint, size = 7, className, children }: {
       data-brand={id}
       className={cn(
         "inline-flex shrink-0 items-center justify-center rounded-[8px] border text-foreground shadow-2xs",
-        size === 8 ? "size-8" : "size-7",
+        size === 8 ? "size-8" : size === 4 ? "size-4 rounded-[5px]" : "size-7",
         className,
       )}
       style={{
@@ -236,7 +236,7 @@ function BrandTile({ id, tint, size = 7, className, children }: {
         borderColor: `color-mix(in oklab, ${tint} 22%, var(--border))`,
       }}
     >
-      <svg viewBox="0 0 24 24" className="size-[18px]" fill="none" stroke="currentColor"
+      <svg viewBox="0 0 24 24" className={size === 4 ? "size-3" : "size-[18px]"} fill="none" stroke="currentColor"
         strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" focusable="false">
         {children}
       </svg>

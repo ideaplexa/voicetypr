@@ -116,8 +116,8 @@ export const demoWriting: WritingSettings = {
   indic_output: defaultWritingSettings.indic_output,
   custom_words: [
     { phrase: "Voicetypr", spoken_form: "voice typer", enabled: true },
-    { phrase: "Parakeet", spoken_form: "para keet", enabled: true },
-    { phrase: "Ideaplexa", enabled: true },
+    { phrase: "Parakeet", spoken_form: "para keet", enabled: true, scope: { kind: "app", app_name: "Cursor" } },
+    { phrase: "Ideaplexa", enabled: true, scope: { kind: "project", project_name: "Voicetypr" } },
   ],
   replacements: [
     { from: "voice typer", to: "Voicetypr", enabled: true },
@@ -494,6 +494,8 @@ export function createFixtures(options: PreviewOptions) {
     get_transcription_count: history.length,
     get_writing_settings: writing,
     update_writing_settings: null,
+    get_vocabulary_usage: writing.custom_words.map(() => ({ hit_count: 0, last_used_at: null })),
+    reset_vocabulary_usage: null,
     list_dictionary_packs: demoDictionaryPacks,
     list_dictionary_suggestions: options.empty
       ? []

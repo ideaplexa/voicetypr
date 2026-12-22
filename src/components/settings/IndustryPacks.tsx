@@ -15,10 +15,12 @@ export function IndustryPacks({
   settings,
   loaded,
   update,
+  embedded = false,
 }: {
   settings: WritingSettings;
   loaded: boolean;
   update: (patch: Partial<WritingSettings>) => void;
+  embedded?: boolean;
 }) {
   const [packs, setPacks] = useState<DictionaryPack[] | null>(null);
 
@@ -46,45 +48,58 @@ export function IndustryPacks({
     });
   };
 
+  const rows = packs.map((pack) => {
+    const enabled = settings.enabled_dictionary_packs.includes(pack.id);
+    return (
+      <SettingRow
+        key={pack.id}
+        title={
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>{pack.name}</span>
+            {pack.languages.map((language) => (
+              <span
+                key={language}
+                className="rounded-full bg-muted px-[7px] py-[2px] text-[10px] leading-[normal] font-semibold tracking-[0.3px] text-muted-foreground"
+              >
+                {languageLabel(language)}
+              </span>
+            ))}
+            <span className="text-[11px] font-normal text-muted-foreground">
+              {pack.term_count} terms
+            </span>
+          </span>
+        }
+        description={pack.description}
+        control={
+          <Switch
+            aria-label={`${enabled ? "Disable" : "Enable"} ${pack.name}`}
+            checked={enabled}
+            disabled={!loaded}
+            onCheckedChange={(checked) => toggle(pack, checked)}
+          />
+        }
+      />
+    );
+  });
+
+  if (embedded) {
+    return (
+      <div className="px-5 pb-2">
+        <p className="pt-3 text-xs leading-[normal] text-muted-foreground">
+          Built-in word lists stored on this device. Your words and corrections always take priority.
+        </p>
+        {rows}
+      </div>
+    );
+  }
+
   return (
     <SettingsCard
       compact
       title="Industry packs"
       description="Built-in word lists stored on this device. Your words and corrections always take priority."
     >
-      {packs.map((pack) => {
-        const enabled = settings.enabled_dictionary_packs.includes(pack.id);
-        return (
-          <SettingRow
-            key={pack.id}
-            title={
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span>{pack.name}</span>
-                {pack.languages.map((language) => (
-                  <span
-                    key={language}
-                    className="rounded-full bg-muted px-[7px] py-[2px] text-[10px] leading-[normal] font-semibold tracking-[0.3px] text-muted-foreground"
-                  >
-                    {languageLabel(language)}
-                  </span>
-                ))}
-                <span className="text-[11px] font-normal text-muted-foreground">
-                  {pack.term_count} terms
-                </span>
-              </span>
-            }
-            description={pack.description}
-            control={
-              <Switch
-                aria-label={`${enabled ? "Disable" : "Enable"} ${pack.name}`}
-                checked={enabled}
-                disabled={!loaded}
-                onCheckedChange={(checked) => toggle(pack, checked)}
-              />
-            }
-          />
-        );
-      })}
+      {rows}
     </SettingsCard>
   );
 }

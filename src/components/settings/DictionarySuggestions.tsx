@@ -1,14 +1,58 @@
-import { Sparkles } from "lucide-react";
+import { Sparkles, X } from "lucide-react";
 import { Button } from "@/components/settings/SettingsButton";
 import { useDictionarySuggestions } from "@/state/dictionarySuggestions";
 
 /** Words the user corrected in History, offered for the Dictionary. `only` narrows the list to the given suggestion ids. */
-export function DictionarySuggestions({ only }: { only?: string[] }) {
+export function DictionarySuggestions({ only, compact = false }: { only?: string[]; compact?: boolean }) {
   const suggestions = useDictionarySuggestions((state) => state.suggestions);
   const accept = useDictionarySuggestions((state) => state.accept);
   const dismiss = useDictionarySuggestions((state) => state.dismiss);
   const shown = only ? suggestions.filter((entry) => only.includes(entry.id)) : suggestions;
   if (shown.length === 0) return null;
+  if (compact) {
+    return (
+      <section
+        aria-label="Suggested words"
+        className="rounded-[12px] bg-sage-bg px-4 py-2.5"
+      >
+        <ul className="divide-y divide-sage/10">
+          {shown.map((suggestion, index) => (
+            <li key={suggestion.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5 first:pt-0 last:pb-0">
+              {index === 0 ? (
+                <h2 className="text-[12.5px] font-semibold leading-[normal] text-foreground">
+                  Suggested from your edits
+                </h2>
+              ) : null}
+              <p className="min-w-0 flex-1 truncate text-[12.5px] leading-[normal] text-foreground">
+                <span className="font-medium">“{suggestion.word}”</span>{" "}
+                instead of “{suggestion.heard}”
+                {suggestion.scope?.kind === "app" ? <span className="text-muted-foreground"> · {suggestion.scope.app_name}</span> : null}
+                {suggestion.scope?.kind === "project" ? <span className="text-muted-foreground"> · Project: {suggestion.scope.project_name}</span> : null}
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 border-border bg-card px-3 text-[12px]"
+                aria-label={`Add ${suggestion.word} to Dictionary`}
+                onClick={() => void accept(suggestion)}
+              >
+                Add
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="size-7"
+                aria-label={`Dismiss ${suggestion.word}`}
+                onClick={() => void dismiss(suggestion)}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
   return (
     <section
       aria-label="Suggested words"

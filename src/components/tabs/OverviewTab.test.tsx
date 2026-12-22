@@ -1,9 +1,10 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppSettings } from "@/types";
+import type { AppSettings, TranscriptionHistory } from "@/types";
 import type { KeptRecording } from "@/lib/home-needs";
 import { invoke } from "@tauri-apps/api/core";
+import { takeHistoryInspection } from "@/lib/history-inspection";
 import { OverviewTab } from "./OverviewTab";
 
 const mock = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ const mock = vi.hoisted(() => ({
   kept: [] as KeptRecording[],
   update: { available: null as null | { version: string }, checking: false, install: "idle" as "idle" | "prompting" | "installing" | "restart_pending", restartVersion: null as string | null },
   words: 3,
+  recent: { history: [] as TranscriptionHistory[], totalCount: 0, isLoading: false },
   promptInstall: vi.fn(),
   restartNow: vi.fn(),
   refreshKept: vi.fn(),
@@ -27,11 +29,43 @@ vi.mock("@/contexts/SettingsContext", () => ({ useSettings: () => ({ settings: m
 vi.mock("@/hooks/useKeptRecordings", () => ({ useKeptRecordings: () => ({ kept: mock.kept, refresh: mock.refreshKept }) }));
 vi.mock("@/hooks/useUpdateStatus", () => ({ useUpdateStatus: () => ({ ...mock.update, lastChecked: null, result: "idle", checkNow: vi.fn(), promptInstall: mock.promptInstall, restartNow: mock.restartNow }) }));
 vi.mock("@/state/writingSettings", () => ({ useWritingSettings: (select: (state: unknown) => unknown) => select({ settings: { custom_words: Array.from({ length: mock.words }, () => ({})), replacements: [], snippets: [] }, loaded: true, load: vi.fn() }) }));
+vi.mock("@/hooks/useTranscriptionHistory", () => ({ useTranscriptionHistory: () => mock.recent }));
 vi.mock("@/contexts/ModelManagementContext", () => ({ useDownloadProgress: (select?: (p: Record<string, number>) => unknown) => select ? select(mock.downloadProgress) : mock.downloadProgress }));
 vi.mock("./overview/useActiveRemoteLabel", () => ({ useActiveRemoteLabel: () => null }));
 vi.mock("@/lib/platform", () => ({ get isMacOS() { return mock.mac; } }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async (command: string) => command === "get_ai_settings" ? mock.statusPending ? new Promise(() => {}) : { enabled: mock.polishOn, polishReady: mock.polishOn } : command === "retry_kept_dictation" ? undefined : command === "get_effective_primary_shortcut" ? (() => { const native = mock.settings.hotkey ? null : mock.shortcutBindings.find((binding) => binding.enabled && (binding.action === "hold_to_record" || binding.action === "toggle_recording")); return { binding: native ?? null, hotkey: mock.settings.hotkey || (native ? null : "CommandOrControl+Shift+Space"), mode: native?.action === "hold_to_record" || (!native && mock.settings.recording_mode === "push_to_talk") ? "hold" : "toggle" }; })() : { preset: "CleanDictation" }) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async (command: string) => {
+  if (command === "get_ai_settings") return mock.statusPending ? new Promise(() => {}) : { enabled: mock.polishOn, polishReady: mock.polishOn };
+  if (command === "get_current_recording_state") return { state: "idle" };
+  if (command === "retry_kept_dictation" || command === "discard_kept_dictation" || command === "transcribe_anyway") return undefined;
+  if (command === "get_effective_primary_shortcut") {
+    const native = mock.settings.hotkey ? null : mock.shortcutBindings.find((binding) => binding.enabled && (binding.action === "hold_to_record" || binding.action === "toggle_recording"));
+    return {
+      binding: native ?? null,
+      hotkey: mock.settings.hotkey || (native ? null : "CommandOrControl+Shift+Space"),
+      mode: native?.action === "hold_to_record" || (!native && mock.settings.recording_mode === "push_to_talk") ? "hold" : "toggle",
+    };
+  }
+  return { preset: "CleanDictation" };
+}) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+function dictation(overrides: Partial<TranscriptionHistory>): TranscriptionHistory {
+  return {
+    id: "d1",
+    text: "Let's move the sync to Thursday at three and I'll send the notes before.",
+    timestamp: new Date(Date.now() - 2 * 60_000),
+    model: "parakeet-tdt-0.6b-v3",
+    status: "completed",
+    writing: {
+      source: "desktop_recording",
+      engine: "parakeet",
+      audio_duration_ms: 14_000,
+      ai_applied: true,
+      context_hint: { app_name: "Zed" },
+    },
+    ...overrides,
+  };
+}
 
 beforeEach(() => {
   mock.settings = { hotkey: "Alt+Space", current_model: "parakeet-tdt-0.6b-v3", current_model_engine: "parakeet", speech_language: "en", recording_mode: "push_to_talk", transcription_mode: "live_preview" };
@@ -44,34 +78,31 @@ beforeEach(() => {
   mock.kept = [];
   mock.update = { available: null, checking: false, install: "idle", restartVersion: null };
   mock.words = 3;
+  mock.recent = { history: [], totalCount: 0, isLoading: false };
   mock.promptInstall.mockClear();
   mock.refreshKept.mockClear();
+  vi.mocked(invoke).mockClear();
+  takeHistoryInspection();
 });
 
-describe("Home", () => {
-  it("shows the active local engine, key caps, recording mode and setup chips", async () => {
-    const onNavigate = vi.fn();
-    render(<OverviewTab onNavigate={onNavigate} />);
-    expect(screen.getByText("Ready · Parakeet v3 runs on this Mac")).toHaveClass("text-sage");
-    expect(screen.getByRole("heading", { name: /Press.*and start talking/ })).toBeInTheDocument();
-    expect(screen.getByText("⌥ Space").tagName).toBe("KBD");
-    expect(screen.getByText(/Hold to talk, release to paste/)).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("button", { name: /PolishClean/ })).toBeInTheDocument());
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /EngineParakeet v3/ }));
-    await user.click(screen.getByRole("button", { name: /LanguageEnglish/ }));
-    await user.click(screen.getByRole("button", { name: /PolishClean/ }));
-    await user.click(screen.getByRole("button", { name: /Live previewOn/ }));
-    expect(onNavigate.mock.calls.map(([screenId]) => screenId)).toEqual(["transcription", "transcription", "polish", "transcription"]);
+describe("Home hero", () => {
+  it("shows the real hold-to-talk shortcut as tactile keycaps", () => {
+    render(<OverviewTab />);
+    expect(screen.getByRole("heading", { name: /Hold.+and speak/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("heading", { name: /Hold.+and speak/ })).getByLabelText("⌥ + Space")).toBeInTheDocument();
+    const heading = screen.getByRole("heading", { name: /Hold.+and speak/ });
+    expect(within(heading).getByText("⌥").tagName).toBe("KBD");
+    expect(within(heading).getByText("Space").tagName).toBe("KBD");
+    expect(screen.getByText("Let go and your words appear where your cursor is.")).toBeInTheDocument();
   });
 
-  it("shows cloud readiness and Windows copy", () => {
+  it("uses Press copy and platform keycaps in toggle mode on Windows", () => {
     mock.mac = false;
-    mock.settings = { ...mock.settings, hotkey: "Control+Alt+Space", current_model: "soniox", current_model_engine: "soniox", recording_mode: "toggle" };
+    mock.settings = { ...mock.settings, hotkey: "Control+Alt+Space", recording_mode: "toggle" };
     render(<OverviewTab />);
-    expect(screen.getByText("Ready · Soniox (cloud)")).toBeInTheDocument();
-    expect(screen.getByText("Ctrl + Alt + Space")).toBeInTheDocument();
-    expect(screen.getByText(/Press once to start, again to paste/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Press.+to start and stop/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("heading", { name: /Press.+to start and stop/ })).getByLabelText("Ctrl + Alt + Space")).toBeInTheDocument();
+    expect(screen.getByText("Press again and your words appear where your cursor is.")).toBeInTheDocument();
   });
 
   it("shows the enabled native Hold shortcut and its effective mode despite a stale toggle setting and disabled preferred id", async () => {
@@ -81,10 +112,30 @@ describe("Home", () => {
       { id: "active-native", action: "hold_to_record", shortcut: "", trigger: "hold", enabled: true, allow_risky_combo: false, trigger_kind: "modifier_hold", modifier: { modifier: "alt", side: "right" } },
     ];
     render(<OverviewTab />);
-    expect(await screen.findByText("Right ⌥")).toBeInTheDocument();
-    expect(screen.getByText(/Hold to talk, release to paste/)).toBeInTheDocument();
+    expect((await screen.findAllByText("Right ⌥"))[0]?.tagName).toBe("KBD");
+    expect(screen.getByText("Let go and your words appear where your cursor is.")).toBeInTheDocument();
     expect(screen.queryByText("Left ⌘")).not.toBeInTheDocument();
     expect(screen.queryByText("your recording shortcut")).not.toBeInTheDocument();
+  });
+
+
+  it("surfaces an active model download as a compact hero status without treating it as a problem", async () => {
+    mock.readiness = { ...mock.readiness, canRecord: false, selectedModelAvailable: false };
+    mock.downloadProgress = { "parakeet-tdt-0.6b-v3": 42 };
+    const onNavigate = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<OverviewTab onNavigate={onNavigate} />);
+    const statusButton = screen.getByRole("button", { name: "Downloading Parakeet v3 · 42%" });
+    expect(statusButton).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
+    await user.click(statusButton);
+    expect(onNavigate).toHaveBeenCalledWith("transcription");
+    mock.downloadProgress = {};
+    rerender(<OverviewTab onNavigate={onNavigate} />);
+    expect(screen.queryByRole("button", { name: /Downloading/ })).not.toBeInTheDocument();
+    mock.settings = { ...mock.settings, current_model: "other-model" };
+    rerender(<OverviewTab onNavigate={onNavigate} />);
+    expect(screen.queryByRole("button", { name: /42%/ })).not.toBeInTheDocument();
   });
 
   it.each([{ bindings: [] }, { bindings: [{ id: "onboarding-primary-hold", action: "hold_to_record", shortcut: "", trigger: "hold", enabled: false, allow_risky_combo: false, trigger_kind: "modifier_hold", modifier: { modifier: "alt", side: "right" } }] }])(
@@ -93,10 +144,53 @@ describe("Home", () => {
       mock.settings = { ...mock.settings, hotkey: "", recording_mode: "toggle" };
       mock.shortcutBindings = bindings;
       render(<OverviewTab />);
-      expect((await screen.findByText("⌘ ⇧ Space")).tagName).toBe("KBD");
+      expect((await screen.findAllByLabelText("⌘ + ⇧ + Space"))[0]).toBeInTheDocument();
     },
   );
+});
 
+describe("Recent dictations", () => {
+  it("renders rich rows with brand fallback, polish, relative time, facts and copy feedback", async () => {
+    const item = dictation({});
+    mock.recent = { history: [item], totalCount: 6, isLoading: false };
+    const onNavigate = vi.fn();
+    const user = userEvent.setup();
+    render(<OverviewTab onNavigate={onNavigate} />);
+
+    const section = screen.getByRole("region", { name: "Recent dictations" });
+    expect(within(section).getByText("Zed")).toBeInTheDocument();
+    expect(within(section).getByText("2m ago")).toBeInTheDocument();
+    expect(within(section).getByText("Polished")).toBeInTheDocument();
+    expect(within(section).getByText("14s · 14 words")).toBeInTheDocument();
+    expect(within(section).getByText(item.text)).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "View history" })).toBeInTheDocument();
+    expect(document.querySelector('[data-brand="app-generic-app"]')).toBeInTheDocument();
+
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await user.click(within(section).getByRole("button", { name: "Copy dictation from Zed" }));
+    expect(writeText).toHaveBeenCalledWith(item.text);
+    expect(await within(section).findByRole("button", { name: "Copied dictation from Zed" })).toBeInTheDocument();
+
+    await user.click(within(section).getByRole("button", { name: "Open dictation from Zed in History" }));
+    expect(onNavigate).toHaveBeenCalledWith("history");
+    expect(takeHistoryInspection()).toBe("d1");
+  });
+
+  it("shows a calm empty state when there are no dictations", () => {
+    render(<OverviewTab />);
+    const section = screen.getByRole("region", { name: "Recent dictations" });
+    expect(within(section).getByText("No dictations yet")).toBeInTheDocument();
+    expect(within(section).getByText(/Your latest words will appear here/)).toBeInTheDocument();
+  });
+
+  it("shows skeleton rows while history loads", () => {
+    mock.recent = { history: [], totalCount: 0, isLoading: true };
+    render(<OverviewTab />);
+    expect(screen.getByLabelText("Loading recent dictations")).toBeInTheDocument();
+  });
+});
+
+describe("Home attention and tips", () => {
   it.each([
     ["license", { licenseValid: false, licenseStatus: "expired", canRecord: false }, "License needs attention", "license", undefined],
     ["microphone mac", { hasMicrophonePermission: false, canRecord: false }, "Microphone access needed", undefined, "advanced"],
@@ -146,39 +240,13 @@ describe("Home", () => {
     expect(screen.queryByText("Accessibility access needed")).not.toBeInTheDocument();
   });
 
-  it("uses the selected model's context download state and clears it", async () => {
-    mock.readiness = { ...mock.readiness, canRecord: false, selectedModelAvailable: false };
-    mock.downloadProgress = { "parakeet-tdt-0.6b-v3": 42 };
-    const { rerender } = render(<OverviewTab />);
-    expect(screen.getByRole("button", { name: /Downloading Parakeet v3 · 42%/ })).toBeInTheDocument();
-    mock.downloadProgress = {};
-    rerender(<OverviewTab />);
-    expect(screen.queryByRole("button", { name: /Downloading/ })).not.toBeInTheDocument();
-    mock.settings = { ...mock.settings, current_model: "other-model" };
-    rerender(<OverviewTab />);
-    expect(screen.queryByRole("button", { name: /42%/ })).not.toBeInTheDocument();
-  });
-
-  it("shows only the hero when nothing needs attention", () => {
+  it("keeps the recovery actions integrated without showing extra tips when nothing applies", () => {
     mock.polishOn = true; mock.words = 3;
     render(<OverviewTab />);
-    expect(screen.getByRole("heading", { name: /Press.*and start talking/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Hold.+and speak/ })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Get more out of Voicetypr" })).not.toBeInTheDocument();
-  });
-
-  it("drops Recent, This week and the test dictation from Home", () => {
-    render(<OverviewTab />);
-    expect(screen.queryByText("Recent")).not.toBeInTheDocument();
-    expect(screen.queryByText("This week")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Try a test dictation" })).not.toBeInTheDocument();
-  });
-
-  it("follows the real recording mode in the helper line", () => {
-    mock.settings = { ...mock.settings, recording_mode: "toggle" };
-    render(<OverviewTab />);
-    expect(screen.getByText(/Press once to start, again to paste/)).toBeInTheDocument();
-    expect(screen.queryByText(/Hold to talk/)).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Recent dictations" })).toBeInTheDocument();
   });
 
   it("offers Retry for a kept recording and refreshes afterwards", async () => {
@@ -239,7 +307,6 @@ describe("Home", () => {
     const onNavigate = vi.fn();
     const { unmount } = render(<OverviewTab onNavigate={onNavigate} />);
     const section = await screen.findByRole("region", { name: "Get more out of Voicetypr" });
-    // Polish readiness resolves asynchronously, so its tip lands after the section.
     expect(await within(section).findByText("Turn on Polish")).toBeInTheDocument();
     expect(within(section).getByText("Teach it your words")).toBeInTheDocument();
     const user = userEvent.setup();
@@ -249,23 +316,22 @@ describe("Home", () => {
     unmount();
     mock.polishOn = true; mock.words = 2;
     render(<OverviewTab />);
-    await waitFor(() => expect(screen.getByRole("button", { name: /PolishClean/ })).toBeInTheDocument());
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_ai_settings"));
     expect(screen.queryByText("Turn on Polish")).not.toBeInTheDocument();
     expect(screen.queryByText("Teach it your words")).not.toBeInTheDocument();
   });
 
-  it("never says Polish is off or suggests turning it on before Voicetypr knows whether it will run", async () => {
+  it("never suggests turning Polish on before Voicetypr knows whether it will run", async () => {
     mock.polishOn = false; mock.statusPending = true; mock.words = 0;
     render(<OverviewTab />);
-    expect(await screen.findByRole("button", { name: /PolishChecking…/ })).toBeInTheDocument();
+    expect(await screen.findByText("Teach it your words")).toBeInTheDocument();
     expect(screen.queryByText("Turn on Polish")).not.toBeInTheDocument();
   });
 
-  it("shows Polish off and offers provider setup when no provider is connected", async () => {
+  it("offers provider setup when no Polish provider is connected", async () => {
     mock.polishOn = false; mock.words = 0;
     render(<OverviewTab />);
-    expect(await screen.findByRole("button", { name: /PolishOff/ })).toBeInTheDocument();
-    expect(screen.getByText("Turn on Polish")).toBeInTheDocument();
+    expect(await screen.findByText("Turn on Polish")).toBeInTheDocument();
   });
 
   it("hides a tip's section when only one applies", async () => {

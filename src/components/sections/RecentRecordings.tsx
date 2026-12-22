@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 
 interface RecentRecordingsProps {
   history: TranscriptionHistory[];
+  initialSelectedId?: string | null;
   onTranscribeFile?: () => void;
   hotkey?: string;
   onHistoryUpdate?: () => void;
@@ -26,6 +27,7 @@ interface RecentRecordingsProps {
 
 export function RecentRecordings({
   history,
+  initialSelectedId = null,
   onTranscribeFile,
   hotkey = "Cmd+Shift+Space",
   onHistoryUpdate,
@@ -51,9 +53,16 @@ export function RecentRecordings({
     hasMicrophonePermission: readiness.hasMicrophonePermission,
   });
   const recordings = useRecentRecordings({ history, onHistoryUpdate });
-  const [selectedId, setSelectedId] = useState<string | null>(history[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    initialSelectedId && history.some((item) => item.id === initialSelectedId)
+      ? initialSelectedId
+      : history[0]?.id ?? null,
+  );
   const [previousHistory, setPreviousHistory] = useState(history);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(() =>
+    Boolean(initialSelectedId && history.some((item) => item.id === initialSelectedId)),
+  );
+  const [pendingInspectionId, setPendingInspectionId] = useState(initialSelectedId);
   const containerRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
 
@@ -76,7 +85,11 @@ export function RecentRecordings({
   if (previousHistory !== history) {
     setPreviousHistory(history);
     const newest = history[0];
-    if (newest && !previousHistory.some((item) => item.id === newest.id)) {
+    if (pendingInspectionId && history.some((item) => item.id === pendingInspectionId)) {
+      setSelectedId(pendingInspectionId);
+      setDrawerOpen(true);
+      setPendingInspectionId(null);
+    } else if (newest && !previousHistory.some((item) => item.id === newest.id)) {
       setSelectedId(newest.id);
     } else if (selectedId && !history.some((item) => item.id === selectedId)) {
       setSelectedId(null);
