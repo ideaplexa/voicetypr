@@ -484,6 +484,7 @@ async fn server_error_invalidates_the_stream_without_echoing_private_detail() {
 
     let (_partials, on_partial) = partial_capture();
     let stream = open(stream_config(endpoint, 16_000, 1), on_partial);
+    stream.send_chunk(&[1; 160]).unwrap();
     let error = stream.finalize().await.unwrap_err();
     assert!(matches!(error, SttError::RateLimited));
     let rendered = format!("{error:?}");

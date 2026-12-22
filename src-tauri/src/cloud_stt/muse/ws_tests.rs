@@ -329,6 +329,7 @@ async fn malformed_stream_json_is_a_protocol_error() {
 
     let (_partials, on_partial) = partial_capture();
     let stream = open(config(endpoint, 16_000, 1), on_partial);
+    stream.send_chunk(&[1; 160]).unwrap();
     assert!(matches!(
         stream.finalize().await.unwrap_err(),
         SttError::BadResponse
