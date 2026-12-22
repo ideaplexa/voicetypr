@@ -17,6 +17,8 @@ mod clipboard;
 mod platform;
 #[path = "text_retry.rs"]
 mod retry;
+#[path = "text_spacing.rs"]
+mod spacing;
 
 #[cfg(test)]
 use self::clipboard::run_clipboard_insertion;
@@ -38,6 +40,7 @@ pub(crate) use self::platform::paste_windows;
 use self::platform::try_paste_with_rdev;
 pub(crate) use self::platform::{press_enter_after_paste, try_paste_with_applescript};
 pub(crate) use retry::RetryPaste;
+pub(crate) use spacing::ensure_trailing_sentence_space;
 
 // rdev keyboard simulation (Linux paste only; macOS uses core-graphics, Windows uses Win32 SendInput).
 #[cfg(target_os = "linux")]
@@ -55,81 +58,6 @@ use crate::recording::queue::{Commit, HeldReason};
 use crate::utils::stop_stages::{self, Mark};
 
 static INSERTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Ensure prose ending in sentence punctuation has exactly one trailing space.
-///
-/// This is applied at the insertion boundary only, so stored transcription
-/// history remains clean. Rules:
-/// - `Hello world.` → `Hello world. `
-/// - `Hello world. ` → `Hello world. ` (normalize to one)
-/// - `Hello world` → `Hello world` (no sentence end, no space)
-/// - `https://example.com.` → `https://example.com.` (URL-like, skip)
-/// - `foo@bar.com.` → `foo@bar.com.` (email-like, skip)
-/// - `x = y.` → `x = y.` (code-like, skip)
-/// - `One.\n\nTwo.` → `One.\n\nTwo. ` (paragraphed prose; guards check the last line)
-/// - `One.\nTwo.` → unchanged (single newlines are caller structure)
-pub(crate) fn ensure_trailing_sentence_space(text: &str) -> String {
-    let without_trailing_spaces = text.trim_end_matches(' ');
-    if without_trailing_spaces.is_empty() {
-        return text.to_string();
-    }
-
-    // Preserve explicit structural whitespace. The helper is for ergonomic
-    // sentence spacing, not for rewriting caller-provided newlines/tabs at the
-    // insertion boundary. The one multi-line shape that still gets the space is
-    // paragraphed prose (a blank line between paragraphs, from the shared
-    // formatting stage); its guards then look at the last line only.
-    if without_trailing_spaces.ends_with('\n')
-        || without_trailing_spaces.ends_with('\r')
-        || without_trailing_spaces.ends_with('\t')
-        || without_trailing_spaces.contains('\r')
-    {
-        return text.to_string();
-    }
-    let last_line = match without_trailing_spaces.rfind('\n') {
-        Some(_) if !without_trailing_spaces.contains("\n\n") => return text.to_string(),
-        Some(index) => &without_trailing_spaces[index + 1..],
-        None => without_trailing_spaces,
-    };
-
-    let closing_punctuation = ['"', '\'', '“', '”', '’', ')', ']', '}'];
-    let sentence_end = last_line
-        .chars()
-        .rev()
-        .find(|c| !closing_punctuation.contains(c));
-
-    // Only add space after sentence-ending punctuation, allowing closing
-    // quotes/brackets after the punctuation.
-    if !matches!(sentence_end, Some('.' | '!' | '?' | '।' | '۔')) {
-        return text.to_string();
-    }
-
-    // Detect contexts where a trailing space would be harmful.
-    let semantic_end = last_line.trim_end_matches(|c| closing_punctuation.contains(&c));
-    let before_period = semantic_end.strip_suffix('.').unwrap_or(semantic_end);
-    let looks_like_url = semantic_end.contains("://")
-        || before_period.ends_with(".com")
-        || before_period.ends_with(".org")
-        || before_period.ends_with(".net")
-        || before_period.ends_with(".io")
-        || before_period.ends_with(".dev")
-        || before_period.ends_with(".app");
-    // Email-like: contains @ with no spaces (even if followed by period)
-    let looks_like_email = before_period.contains('@') && !before_period.contains(' ');
-    let looks_like_code = semantic_end.contains('=')
-        || semantic_end.contains("->")
-        || semantic_end.contains("::")
-        || semantic_end.contains('{')
-        || semantic_end.contains('}')
-        || semantic_end.contains(';');
-
-    if looks_like_url || looks_like_email || looks_like_code {
-        return text.to_string();
-    }
-
-    // Preserve exactly one trailing space after the original closing punctuation.
-    format!("{} ", without_trailing_spaces)
-}
 
 /// Why text was not pasted. The paste-outcome card was not shown for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,10 +110,12 @@ pub(crate) async fn paste_outside_take(
         None,
         false,
         SendRequest::Never,
+        crate::insertion::agent_note::NotePlan::Nothing,
         None,
         None,
     )
     .await
+    .insertion
     .result
 }
 
@@ -218,6 +148,12 @@ pub(crate) struct Insertion {
     pub may_have_posted: bool,
 }
 
+pub(crate) struct DictationInsertion {
+    pub insertion: Insertion,
+    pub in_note_app: bool,
+    pub note_embedded: bool,
+}
+
 /// Paste a take's text. Every `Ok` outcome but `Held` was presented as its
 /// paste card; a held take is the caller's to hold and present.
 pub(crate) async fn insert_dictation_text(
@@ -226,24 +162,26 @@ pub(crate) async fn insert_dictation_text(
     generation: u64,
     polished: bool,
     send_request: SendRequest,
+    agent_note: crate::insertion::agent_note::NotePlan,
     history: Option<HistoryLease>,
-) -> Insertion {
-    let insertion = insert_text_with_generation(
+) -> DictationInsertion {
+    let delivered = insert_text_with_generation(
         app.clone(),
         text,
         Some(generation),
         polished,
         send_request,
+        agent_note,
         None,
         history,
     )
     .await;
-    if insertion.result.is_err() {
+    if delivered.insertion.result.is_err() {
         // A permission outcome already owns its 2.5 s timeout. Other errors
         // have no terminal feedback; release the window immediately.
         super::pill_feedback::hide_after_failed_delivery(&app, generation);
     }
-    insertion
+    delivered
 }
 
 pub(crate) async fn insert_retry_text(
@@ -259,28 +197,36 @@ pub(crate) async fn insert_retry_text(
         Some(generation),
         polished,
         SendRequest::Never,
+        crate::insertion::agent_note::NotePlan::Nothing,
         Some(receipt),
         None,
     )
     .await
+    .insertion
     .result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_text_with_generation(
     app: tauri::AppHandle,
     text: (String, Option<String>),
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
+    agent_note: crate::insertion::agent_note::NotePlan,
     retry: Option<RetryPaste>,
     history: Option<HistoryLease>,
-) -> Insertion {
+) -> DictationInsertion {
     let guard = match InsertionGuard::acquire(generation, history).await {
         Ok(guard) => std::sync::Arc::new(guard),
         Err(error) => {
-            return Insertion {
-                result: Err(error),
-                may_have_posted: false,
+            return DictationInsertion {
+                insertion: Insertion {
+                    result: Err(error),
+                    may_have_posted: false,
+                },
+                in_note_app: false,
+                note_embedded: false,
             };
         }
     };
@@ -291,47 +237,59 @@ async fn insert_text_with_generation(
         generation,
         polished,
         send_request,
+        agent_note,
         retry.clone(),
         guard.clone(),
     )
     .await;
     let may_have_posted = guard.posted.load(Ordering::Acquire)
         || retry.as_ref().is_some_and(RetryPaste::may_have_posted);
-    let result = result.map_err(|error| {
-        log::error!("Failed to insert text: {error}");
-        if may_have_posted {
-            return PasteError::Failed;
+    let (result, in_note_app, note_embedded) = match result {
+        Ok((inserted, in_note_app, note_embedded)) => (Ok(inserted), in_note_app, note_embedded),
+        Err(error) => {
+            log::error!("Failed to insert text: {error}");
+            let mapped = if may_have_posted {
+                PasteError::Failed
+            } else {
+                let discarded = retry.as_ref().is_some_and(RetryPaste::cancelled)
+                    || generation.is_some_and(|generation| {
+                        crate::commands::audio::delivery_aborted(
+                            state_app
+                                .state::<crate::AppState>()
+                                .is_take_cancelled(generation),
+                            generation,
+                        )
+                    });
+                if discarded {
+                    PasteError::Discarded
+                } else {
+                    PasteError::Failed
+                }
+            };
+            (Err(mapped), false, false)
         }
-        let discarded = retry.as_ref().is_some_and(RetryPaste::cancelled)
-            || generation.is_some_and(|generation| {
-                crate::commands::audio::delivery_aborted(
-                    state_app
-                        .state::<crate::AppState>()
-                        .is_take_cancelled(generation),
-                    generation,
-                )
-            });
-        if discarded {
-            PasteError::Discarded
-        } else {
-            PasteError::Failed
-        }
-    });
-    Insertion {
-        result,
-        may_have_posted,
+    };
+    DictationInsertion {
+        insertion: Insertion {
+            result,
+            may_have_posted,
+        },
+        in_note_app,
+        note_embedded,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn insert_guarded(
     app: tauri::AppHandle,
     text: (String, Option<String>),
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
+    agent_note: crate::insertion::agent_note::NotePlan,
     retry: Option<RetryPaste>,
     guard: std::sync::Arc<InsertionGuard>,
-) -> Result<Inserted, String> {
+) -> Result<(Inserted, bool, bool), String> {
     let delivery = app
         .state::<crate::AppState>()
         .update_handoff
@@ -368,7 +326,7 @@ async fn insert_guarded(
     let words = text.split_whitespace().count() as u32;
     let outcome_app = app.clone();
     let outcome_app_for_commit = app.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
+    let (outcome, in_note_app, note_embedded) = tokio::task::spawn_blocking(move || {
         let delivery = std::cell::Cell::new(Some(delivery));
         let mark_posted = || {
             if let Some(history) = &guard.history {
@@ -378,12 +336,26 @@ async fn insert_guarded(
             }
             guard.posted.store(true, Ordering::Release);
         };
-        // Apply trailing sentence space only at the insertion boundary,
-        // so stored transcription history remains clean.
-        let insertable_text = ensure_trailing_sentence_space(&text);
-        // Always use clipboard method for reliability and to prevent duplicate insertion
-        // This function handles both copying to clipboard and pasting at cursor
-        let commit = |boundary: &dyn Fn() -> Commit| {
+        let resolve_and_insert = |boundary: &dyn Fn(bool) -> Commit| {
+            // Revalidate the target app and active website inside the blocking
+            // insertion worker — after InsertionGuard, accessibility, and hold
+            // checks — right before writing to the clipboard.
+            let in_note_app = crate::insertion::agent_note::in_delivery_app_blocking(&agent_note);
+            let prefixed = crate::insertion::agent_note::text_for(
+                &agent_note,
+                in_note_app,
+                &text,
+                std::time::Instant::now(),
+            );
+            let note_embedded = prefixed.is_some();
+            let text_to_paste = prefixed.unwrap_or_else(|| text.clone());
+            let replacement = replacement.map(|original| {
+                let prefix = text_to_paste.strip_suffix(&text).unwrap_or_default();
+                format!("{prefix}{original}")
+            });
+            // Apply trailing sentence space only at the insertion boundary,
+            // so stored transcription history remains clean.
+            let insertable_text = ensure_trailing_sentence_space(&text_to_paste);
             let same_window = || {
                 retry_window.is_some() && retry_window == crate::insertion::voice_keys::frontmost()
             };
@@ -391,7 +363,7 @@ async fn insert_guarded(
                 receipt,
                 same_window: &same_window,
             });
-            insert_via_clipboard(
+            let result = insert_via_clipboard(
                 (
                     insertable_text,
                     replacement.map(|s| ensure_trailing_sentence_space(&s)),
@@ -401,8 +373,9 @@ async fn insert_guarded(
                 InsertIntent::Dictation(keep_transcription_in_clipboard),
                 generation,
                 (send_request, target, &mark_posted),
-                boundary,
-            )
+                &|| boundary(note_embedded),
+            )?;
+            Ok::<_, String>((result, in_note_app, note_embedded))
         };
         if let Some(generation) = generation {
             let state = outcome_app_for_commit.state::<crate::AppState>();
@@ -410,9 +383,20 @@ async fn insert_guarded(
                 // An older take whose window already left the front is held
                 // before its text ever touches the clipboard.
                 if let Some(reason) = crate::recording::queue::held_reason(generation, true) {
-                    return Ok(Err(reason));
+                    return Ok((Err(reason), false, false));
                 }
-                commit(&|| crate::recording::queue::commit_delivery(generation))
+                resolve_and_insert(&|note_embedded| {
+                    // Revalidate app & active tab host AFTER clipboard settle,
+                    // right before the paste key posts, so a same-window tab
+                    // switch during settle never receives an AI-app note.
+                    if !crate::insertion::agent_note::boundary_matches_blocking(
+                        note_embedded,
+                        &agent_note,
+                    ) {
+                        return Commit::Hold(HeldReason::NotInFront);
+                    }
+                    crate::recording::queue::commit_delivery(generation)
+                })
             })
             .ok_or_else(|| "Dictation discarded".to_string())?
         } else {
@@ -421,9 +405,9 @@ async fn insert_guarded(
                     && guard.manual_window == crate::insertion::voice_keys::frontmost()
             };
             if !same_window() {
-                return Ok(Err(HeldReason::NotInFront));
+                return Ok((Err(HeldReason::NotInFront), false, false));
             }
-            commit(&|| {
+            resolve_and_insert(&|_| {
                 if same_window() {
                     Commit::Paste
                 } else {
@@ -436,7 +420,7 @@ async fn insert_guarded(
     .map_err(|e| format!("Task failed: {}", e))??;
     let outcome = match outcome {
         Ok(outcome) => outcome,
-        Err(reason) => return Ok(Inserted::Held(reason)),
+        Err(reason) => return Ok((Inserted::Held(reason), in_note_app, note_embedded)),
     };
     crate::outcome::present(
         &outcome_app,
@@ -447,11 +431,15 @@ async fn insert_guarded(
             polished,
         }),
     );
-    Ok(match outcome {
-        PasteOutcome::Pasted => Inserted::Posted,
-        PasteOutcome::LeftInClipboard => Inserted::Copied,
-        PasteOutcome::NoPermission => Inserted::NoPermission,
-    })
+    Ok((
+        match outcome {
+            PasteOutcome::Pasted => Inserted::Posted,
+            PasteOutcome::LeftInClipboard => Inserted::Copied,
+            PasteOutcome::NoPermission => Inserted::NoPermission,
+        },
+        in_note_app,
+        note_embedded,
+    ))
 }
 
 /// Copy plain text to the system clipboard without attempting to paste

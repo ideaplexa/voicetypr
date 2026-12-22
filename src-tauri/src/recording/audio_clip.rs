@@ -43,14 +43,18 @@ const MAX_PINNED_DECISIONS: usize = 64;
 static PINNED_DECISIONS: LazyLock<Mutex<BTreeMap<u64, DeliveryDecision>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-fn desktop_audio_clip_rules(
+fn enabled_desktop_rules(
     settings: &WritingSettings,
 ) -> impl Iterator<Item = &crate::writing::AppFormattingRule> {
     settings.app_formatting_rules.iter().filter(|rule| {
-        rule.enabled
-            && rule.delivery_mode == AppDeliveryMode::AudioClip
-            && crate::writing::app_rules::domain_target(&rule.app_name).is_none()
+        rule.enabled && crate::writing::app_rules::domain_target(&rule.app_name).is_none()
     })
+}
+
+fn desktop_audio_clip_rules(
+    settings: &WritingSettings,
+) -> impl Iterator<Item = &crate::writing::AppFormattingRule> {
+    enabled_desktop_rules(settings).filter(|rule| rule.delivery_mode == AppDeliveryMode::AudioClip)
 }
 
 fn decide_from(settings: &WritingSettings, hint: Option<&ContextHint>) -> DeliveryDecision {
@@ -60,7 +64,8 @@ fn decide_from(settings: &WritingSettings, hint: Option<&ContextHint>) -> Delive
     let Some(hint) = hint else {
         return DeliveryDecision::AudioClipUnknown;
     };
-    if crate::writing::app_rules::strongest_rule(desktop_audio_clip_rules(settings), hint).is_some()
+    if crate::writing::app_rules::strongest_rule(enabled_desktop_rules(settings), hint)
+        .is_some_and(|(rule, _)| rule.delivery_mode == AppDeliveryMode::AudioClip)
     {
         DeliveryDecision::AudioClip
     } else {
@@ -409,6 +414,33 @@ mod tests {
         };
         assert_eq!(
             super::decide_from(&browser_wide, Some(&browser)),
+            super::DeliveryDecision::AudioClip
+        );
+    }
+
+    #[test]
+    fn more_specific_desktop_text_rule_overrides_broader_audio_clip_rule() {
+        let settings = WritingSettings {
+            app_formatting_rules: vec![
+                rule("Google", AppDeliveryMode::AudioClip),
+                rule("Google Chrome", AppDeliveryMode::Text),
+            ],
+            ..WritingSettings::default()
+        };
+        let chrome = ContextHint {
+            app_name: Some("Google Chrome".into()),
+            ..Default::default()
+        };
+        let docs = ContextHint {
+            app_name: Some("Google Docs".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::decide_from(&settings, Some(&chrome)),
+            super::DeliveryDecision::Text
+        );
+        assert_eq!(
+            super::decide_from(&settings, Some(&docs)),
             super::DeliveryDecision::AudioClip
         );
     }

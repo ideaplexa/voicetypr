@@ -7,21 +7,13 @@ pub(crate) fn host_satisfies(required_domain: &str, current_host: Option<&str>) 
     })
 }
 
-/// Read the frontmost browser's active tab now. Native capture is synchronous,
-/// so callers on an async runtime use [`live_matches`].
+/// Read the frontmost browser's active tab now inside the blocking delivery
+/// worker, failing closed when the host cannot be read.
 pub(crate) fn live_matches_blocking(required_domain: &str) -> bool {
     host_satisfies(
         required_domain,
         crate::context_capture::frontmost_host().as_deref(),
     )
-}
-
-/// Bounded asynchronous form for delivery planning before the blocking paste worker.
-pub(crate) async fn live_matches(required_domain: &str) -> bool {
-    let domain = required_domain.to_owned();
-    tokio::task::spawn_blocking(move || live_matches_blocking(&domain))
-        .await
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
