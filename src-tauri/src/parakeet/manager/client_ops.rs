@@ -68,15 +68,35 @@ impl ParakeetManager {
         all(target_os = "windows", target_arch = "x86_64"),
         allow(clippy::needless_return)
     )]
-    fn friendly_spawn_message(_details: &str) -> String {
+    fn friendly_spawn_message(details: &str) -> String {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
+            let _ = details;
             return "Parakeet is unavailable on this Windows system. Try downloading the model again or choose another engine.".to_string();
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         {
-            "macOS blocked a speech component. Reinstall Voicetypr or try another model."
-                .to_string()
+            let lower = details.to_ascii_lowercase();
+            let blocked_by_os = [
+                "quarantine",
+                "gatekeeper",
+                "code sign",
+                "codesign",
+                "notariz",
+                "killed",
+                "permission denied",
+                "operation not permitted",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle));
+            if blocked_by_os {
+                warn!("Parakeet speech engine spawn failed: category=os_blocked");
+                "macOS blocked a speech component. Reinstall Voicetypr or try another model."
+                    .to_string()
+            } else {
+                warn!("Parakeet speech engine spawn failed: category=spawn_failed");
+                "The speech engine couldn't start. Try again or choose another model.".to_string()
+            }
         }
     }
 

@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { Download, Trash2, Wrench, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
-import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/settings/SettingsButton";
 import { SettingsCard, SettingRow } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
@@ -148,13 +147,7 @@ export function LocalLightSetting({
         </SettingsCard>
       );
     }
-    return (
-      <SettingsCard title="Local Light" description="On-device cleanup is being checked.">
-        <div className="flex items-center gap-2 border-t border-border py-3 text-xs text-muted-foreground">
-          <Spinner className="size-3" /> Checking Local Light…
-        </div>
-      </SettingsCard>
-    );
+    return null;
   }
 
   if (!isVisible(status)) return null;

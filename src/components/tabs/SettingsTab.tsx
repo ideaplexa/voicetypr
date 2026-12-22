@@ -211,7 +211,7 @@ function StorageFilesCard({ onNavigate }: { onNavigate?: (screen: ScreenId) => v
         />
       ) : null}
       <SettingsPaneRow
-        title="Models"
+        title="Transcription models"
         description="Downloaded transcription models are managed in Transcription."
         control={
           <Button variant="outline" size="sm" onClick={() => onNavigate?.("transcription")}>

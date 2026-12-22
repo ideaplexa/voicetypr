@@ -480,3 +480,35 @@ async fn runtime_compatibility_observation_updates_cached_health() {
     );
     invalidate_polish_capabilities(CLAUDE_CODE_SPEC.provider_id).await;
 }
+
+#[cfg(unix)]
+#[serial_test::serial]
+#[tokio::test]
+async fn failed_help_probe_leaves_compatibility_unknown_instead_of_outdated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"2.1.354\"; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    invalidate_polish_capabilities(CLAUDE_CODE_SPEC.provider_id).await;
+    let health = probe_cli_health(&script, &CLAUDE_CODE_SPEC).await;
+    assert_eq!(health.version.as_deref(), Some("2.1.354"));
+    assert_eq!(
+        health.compatible, None,
+        "empty/failed --help must stay unknown rather than falsely flagging CLI outdated"
+    );
+    let probe = apply_health(
+        probe_for_resolution(&CLAUDE_CODE_SPEC, &BinaryResolution::Found(script.clone())),
+        &health,
+    );
+    assert_eq!(probe.state, AgentCliProbeState::Ready);
+    invalidate_polish_capabilities(CLAUDE_CODE_SPEC.provider_id).await;
+}

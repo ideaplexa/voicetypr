@@ -223,6 +223,7 @@ async fn record_cli_compatibility(
     epoch: u64,
 ) {
     let existing = cached_health_for(spec, binary_path).await;
+    let was_incompatible = existing.as_ref().and_then(|health| health.compatible) == Some(false);
     let recorded = remember_health(
         spec,
         CachedCliHealth {
@@ -233,7 +234,7 @@ async fn record_cli_compatibility(
         Some(epoch),
     )
     .await;
-    if recorded && !compatible {
+    if recorded && (!compatible || was_incompatible) {
         crate::commands::ai::invalidate_agent_cli_probe_cache(spec.provider_id);
     }
 }
@@ -245,7 +246,7 @@ async fn probe_cli_health(binary_path: &Path, spec: &'static AgentCliSpec) -> Ca
     let health = CachedCliHealth {
         binary_path: binary_path.to_path_buf(),
         version,
-        compatible: Some(compatible_spec(spec, &help).is_some()),
+        compatible: (!help.is_empty()).then(|| compatible_spec(spec, &help).is_some()),
     };
     remember_health(spec, health.clone(), Some(capability_epoch)).await;
     health

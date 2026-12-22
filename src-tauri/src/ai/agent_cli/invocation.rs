@@ -8,8 +8,8 @@ use super::policy::{
 };
 use super::private_input::cold_spawn_and_collect_with_model;
 use super::{
-    discover_capabilities_for_polish, invalidate_hot_spare, list_models, model_cache,
-    record_cli_compatibility, resolve_binary, POLISH_CAPABILITY_EPOCH,
+    cached_health_for, discover_capabilities_for_polish, invalidate_hot_spare, list_models,
+    model_cache, record_cli_compatibility, resolve_binary, POLISH_CAPABILITY_EPOCH,
 };
 use crate::ai::contract::{AiPolishRequest, RequestKind};
 
@@ -113,12 +113,24 @@ impl AgentCliRuntime {
             capability_started.elapsed().as_millis(),
             cached_capabilities
         );
+        if help.is_empty() {
+            return Err(MappedAiProviderError::new(AiProviderError::AgentCli(
+                "Couldn't check the CLI. Try again.".to_string(),
+            )));
+        }
         let Some(invocation_spec) = compatible_spec(spec, &help) else {
             record_cli_compatibility(spec, &binary_path, false, capability_epoch).await;
             return Err(MappedAiProviderError::new(AiProviderError::CliOutdated(
                 spec.update_command,
             )));
         };
+        if cached_health_for(spec, &binary_path)
+            .await
+            .and_then(|health| health.compatible)
+            == Some(false)
+        {
+            record_cli_compatibility(spec, &binary_path, true, capability_epoch).await;
+        }
         let spec = invocation_spec;
 
         let prompt = request.prompt.clone();
