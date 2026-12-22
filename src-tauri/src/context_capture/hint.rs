@@ -268,7 +268,7 @@ pub(super) fn frontmost_pid() -> Option<i32> {
 }
 
 #[cfg(target_os = "macos")]
-fn frontmost_pid_and_window() -> Option<(i32, Option<u32>)> {
+pub(super) fn frontmost_pid_and_window() -> Option<(i32, Option<u32>)> {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     objc2::rc::autoreleasepool(|_| {
         let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
@@ -478,7 +478,8 @@ mod tests {
             assert_eq!(
                 crate::insertion::send::for_take(generation),
                 crate::insertion::send::SendRequest::Enter {
-                    app_name: "Slack".into()
+                    app_name: "Slack".into(),
+                    matched_domain: None
                 }
             );
         }

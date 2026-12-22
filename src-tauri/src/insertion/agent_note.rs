@@ -36,6 +36,8 @@ pub(crate) enum NotePlan {
         session: String,
         line: String,
         every_dictation: bool,
+        /// Website target this note is scoped to; revalidated live before delivery.
+        matched_domain: Option<String>,
     },
     /// The note is off and was never offered: offer it after a good paste
     /// into `app`.
@@ -49,6 +51,13 @@ impl NotePlan {
         match self {
             Self::Add { app, .. } | Self::Offer { app } => Some(app),
             Self::Nothing => None,
+        }
+    }
+
+    fn matched_domain(&self) -> Option<&str> {
+        match self {
+            Self::Add { matched_domain, .. } => matched_domain.as_deref(),
+            _ => None,
         }
     }
 }
@@ -73,15 +82,19 @@ fn is_builtin_ai_destination(take_app: &ContextHint) -> bool {
             == Some(AppCategory::AiApps)
 }
 
-fn matching_target_session(target: &str, take_app: &ContextHint) -> Option<String> {
+fn matching_target_session(
+    target: &str,
+    take_app: &ContextHint,
+) -> Option<(String, Option<String>)> {
     if let Some(domain) = crate::writing::app_rules::domain_target(target) {
         let host = take_app.browser_host.as_deref()?;
         return crate::writing::browser_site::host_matches_domain(host, &domain)
-            .then(|| format!("site:{domain}"));
+            .then(|| (format!("site:{domain}"), Some(domain)));
     }
     crate::writing::app_rules::app_name_target_matches(target, take_app)
         .then(|| app_session_key(take_app))
         .flatten()
+        .map(|session| (session, None))
 }
 
 fn app_session_key(take_app: &ContextHint) -> Option<String> {
@@ -93,7 +106,7 @@ fn app_session_key(take_app: &ContextHint) -> Option<String> {
         .map(|name| format!("app:{}", name.to_lowercase()))
 }
 
-fn matching_session(note: &AgentNote, take_app: &ContextHint) -> Option<String> {
+fn matching_session(note: &AgentNote, take_app: &ContextHint) -> Option<(String, Option<String>)> {
     if note.use_default_ai_apps && is_builtin_ai_destination(take_app) {
         if let Some(host) = take_app.browser_host.as_deref().filter(|_| {
             take_app
@@ -102,9 +115,10 @@ fn matching_session(note: &AgentNote, take_app: &ContextHint) -> Option<String> 
                 .and_then(crate::writing::browser_site::category_for_host)
                 == Some(AppCategory::AiApps)
         }) {
-            return Some(format!("site:{}", host.to_lowercase()));
+            let host = host.to_lowercase();
+            return Some((format!("site:{host}"), Some(host)));
         }
-        return app_session_key(take_app);
+        return app_session_key(take_app).map(|session| (session, None));
     }
     // Website targets are more specific than app targets, so they decide the
     // session identity first when both happen to match.
@@ -130,7 +144,7 @@ fn plan(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
     else {
         return NotePlan::Nothing;
     };
-    let Some(session) = matching_session(note, take_app) else {
+    let Some((session, matched_domain)) = matching_session(note, take_app) else {
         return NotePlan::Nothing;
     };
     if note.enabled {
@@ -139,6 +153,7 @@ fn plan(note: &AgentNote, offered: bool, take_app: &ContextHint) -> NotePlan {
             session,
             line: note.line_or_default().to_string(),
             every_dictation: note.frequency == AgentNoteFrequency::EveryDictation,
+            matched_domain,
         };
     }
     if offered {
@@ -238,8 +253,20 @@ pub(crate) fn in_app(plan: &NotePlan) -> bool {
         .is_some_and(|window| same_app(&window.app_name, app))
 }
 
+/// Physical app check plus live website revalidation for website-scoped notes.
+/// An unreadable active tab fails closed and suppresses only the note.
+pub(crate) async fn in_delivery_app(plan: &NotePlan) -> bool {
+    if !in_app(plan) {
+        return false;
+    }
+    match plan.matched_domain() {
+        Some(domain) => crate::insertion::site_guard::live_matches(domain).await,
+        None => true,
+    }
+}
+
 fn same_app(front: &str, take_app: &str) -> bool {
-    front.trim().to_lowercase() == take_app
+    crate::writing::app_rules::same_app_identity(front, take_app)
 }
 
 /// The text to paste: the dictation, after the line when its frequency allows
@@ -410,6 +437,7 @@ mod tests {
                 session: "site:chatgpt.com".into(),
                 line: "Dictated".into(),
                 every_dictation: false,
+                matched_domain: Some("chatgpt.com".into()),
             }
         );
         assert!(matches!(
@@ -420,6 +448,27 @@ mod tests {
             plan(&note, true, &browser("evilchatgpt.com")),
             NotePlan::Nothing
         );
+    }
+
+    #[test]
+    fn browser_ai_site_notes_carry_a_domain_and_fail_closed_when_it_changes() {
+        let NotePlan::Add {
+            matched_domain: Some(domain),
+            ..
+        } = plan(&on("Dictated"), true, &browser("chatgpt.com"))
+        else {
+            panic!("built-in AI site should produce a website-scoped note");
+        };
+        assert_eq!(domain, "chatgpt.com");
+        assert!(crate::insertion::site_guard::host_satisfies(
+            &domain,
+            Some("chatgpt.com")
+        ));
+        assert!(!crate::insertion::site_guard::host_satisfies(
+            &domain,
+            Some("mail.google.com")
+        ));
+        assert!(!crate::insertion::site_guard::host_satisfies(&domain, None));
     }
 
     #[test]
@@ -463,6 +512,7 @@ mod tests {
             session: "app:claude".into(),
             line: "Dictated".into(),
             every_dictation: true,
+            matched_domain: None,
         };
         let now = Instant::now();
         assert_eq!(
@@ -484,6 +534,7 @@ mod tests {
             session: session.into(),
             line: "Dictated".into(),
             every_dictation: false,
+            matched_domain: None,
         };
         let now = Instant::now();
         assert_eq!(text_for(&plan, false, "Into another app", now), None);
@@ -526,6 +577,7 @@ mod tests {
                 session: "site:chatgpt.com".into(),
                 line: "x".into(),
                 every_dictation: false,
+                matched_domain: Some("chatgpt.com".into()),
             }
         );
         assert_eq!(for_take(generation), NotePlan::Nothing);

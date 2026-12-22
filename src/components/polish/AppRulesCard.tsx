@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import type { EnhancementPreset } from "@/types/ai";
-import type { AppFormattingRule, WritingSettings } from "@/types/writing";
+import { normalizeDomainTarget, type AppFormattingRule, type WritingSettings } from "@/types/writing";
 
 export const APP_RULE_PRESET_LABELS: Record<EnhancementPreset, string> = {
   PersonalDictation: "Original words",
@@ -29,6 +29,34 @@ function emptyRule(): AppFormattingRule {
   };
 }
 
+function RuleTargetPicker({
+  index,
+  value,
+  disabled,
+  onCommit,
+}: {
+  index: number;
+  value: string;
+  disabled?: boolean;
+  onCommit: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  return (
+    <AppOrSitePicker
+      ariaLabel={`App or website ${index + 1}`}
+      value={draft}
+      disabled={disabled}
+      placeholder="App or website"
+      className="min-w-0 flex-1"
+      onChange={setDraft}
+      onCommit={(target) => {
+        setDraft(target);
+        onCommit(target);
+      }}
+    />
+  );
+}
+
 /** Compact progressive disclosure for per-app delivery and style overrides. */
 export function AppRulesCard({
   rules,
@@ -47,6 +75,18 @@ export function AppRulesCard({
     onWritingSettingsChange({
       app_formatting_rules: rules.map((rule, candidate) =>
         candidate === index ? { ...rule, ...patch } : rule,
+      ),
+    });
+  };
+
+  const commitTarget = (index: number, app_name: string) => {
+    if (rules[index]?.app_name === app_name) return;
+    const isWebsite = normalizeDomainTarget(app_name) !== null;
+    onWritingSettingsChange({
+      app_formatting_rules: rules.map((rule, candidate) =>
+        candidate === index
+          ? { ...rule, app_name, delivery_mode: isWebsite ? "text" : rule.delivery_mode }
+          : rule,
       ),
     });
   };
@@ -82,7 +122,9 @@ export function AppRulesCard({
         rules.map((rule, index) => {
           const open = expandedIndex === index;
           const appLabel = rule.app_name.trim() || "New app";
-          const styleLabel = rule.delivery_mode === "audio_clip"
+          const isWebsite = normalizeDomainTarget(rule.app_name) !== null;
+          const deliveryMode = isWebsite ? "text" : rule.delivery_mode;
+          const styleLabel = deliveryMode === "audio_clip"
             ? "Audio clip"
             : APP_RULE_PRESET_LABELS[rule.preset];
           return (
@@ -105,13 +147,12 @@ export function AppRulesCard({
               {open ? (
                 <div className="space-y-3 border-t border-border/70 bg-muted/20 px-4 py-3 sm:px-5">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                    <AppOrSitePicker
-                      ariaLabel={`App or website ${index + 1}`}
+                    <RuleTargetPicker
+                      key={`${index}:${rule.app_name}`}
+                      index={index}
                       value={rule.app_name}
                       disabled={disabled}
-                      placeholder="App or website"
-                      className="min-w-0 flex-1"
-                      onChange={(app_name) => updateRule(index, { app_name })}
+                      onCommit={(app_name) => commitTarget(index, app_name)}
                     />
                     <div className="flex items-center gap-2">
                       <Switch
@@ -137,7 +178,7 @@ export function AppRulesCard({
                       </Button>
                     </div>
                   </div>
-                  {rule.delivery_mode === "text" ? (
+                  {deliveryMode === "text" ? (
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <span className="text-xs font-medium text-muted-foreground">Style</span>
                       <Select
@@ -163,14 +204,15 @@ export function AppRulesCard({
                     <span className="text-xs font-medium text-muted-foreground">Delivery</span>
                     <Segmented
                       label={`Delivery for ${appLabel}`}
-                      value={rule.delivery_mode}
+                      value={deliveryMode}
                       onValueChange={(value) => updateRule(index, { delivery_mode: value as AppFormattingRule["delivery_mode"] })}
                       options={[
                         { value: "text", label: "Dictate text", disabled },
-                        { value: "audio_clip", label: "Send audio clip", disabled },
+                        { value: "audio_clip", label: "Send audio clip", disabled: disabled || isWebsite },
                       ]}
                     />
                   </div>
+                  {isWebsite ? <p className="text-xs text-muted-foreground">Voice clips apply to desktop apps.</p> : null}
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-medium text-muted-foreground">Press Enter after pasting</span>
                     <Switch

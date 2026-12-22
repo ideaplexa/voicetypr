@@ -19,13 +19,28 @@ const COMMON_SITES = [
   "github.com",
 ];
 
-let discoveredAppsPromise: Promise<string[]> | null = null;
+const TARGET_APPS_TTL_MS = 20_000;
+
+let discoveredAppsCache: { fetchedAt: number; names: string[] } | null = null;
+let discoveredAppsInFlight: Promise<string[]> | null = null;
 
 function discoveredApps(): Promise<string[]> {
-  discoveredAppsPromise ??= invoke<unknown>("list_target_apps")
+  const now = Date.now();
+  if (discoveredAppsCache && now - discoveredAppsCache.fetchedAt < TARGET_APPS_TTL_MS) {
+    return Promise.resolve(discoveredAppsCache.names);
+  }
+  if (discoveredAppsInFlight) return discoveredAppsInFlight;
+  discoveredAppsInFlight = invoke<unknown>("list_target_apps")
     .then((value) => (Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : []))
-    .catch(() => []);
-  return discoveredAppsPromise;
+    .then((names) => {
+      discoveredAppsCache = { fetchedAt: Date.now(), names };
+      return names;
+    })
+    .catch(() => [])
+    .finally(() => {
+      discoveredAppsInFlight = null;
+    });
+  return discoveredAppsInFlight;
 }
 
 function unique(values: string[]): string[] {
@@ -50,7 +65,7 @@ export function AppOrSitePicker({
 }: {
   value: string;
   onChange: (value: string) => void;
-  /** Called for Enter or a picked suggestion instead of only updating the draft. */
+  /** Called for blur, Enter or a picked suggestion instead of only updating the draft. */
   onCommit?: (value: string) => void;
   placeholder?: string;
   ariaLabel: string;
@@ -64,7 +79,7 @@ export function AppOrSitePicker({
     if (!open) return;
     let cancelled = false;
     void discoveredApps().then((names) => {
-      if (!cancelled && names.length > 0) setApps(names);
+      if (!cancelled) setApps(names);
     });
     return () => {
       cancelled = true;
@@ -117,10 +132,7 @@ export function AppOrSitePicker({
         placeholder={placeholder}
         className="min-w-0 flex-1"
         onChange={(event) => onChange(event.target.value)}
-        onBlur={() => {
-          const clean = normalizeAppOrSiteTarget(value);
-          if (clean && clean !== value) onChange(clean);
-        }}
+        onBlur={() => commit(value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();

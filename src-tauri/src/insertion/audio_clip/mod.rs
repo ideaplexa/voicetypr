@@ -265,7 +265,9 @@ pub(crate) async fn paste_dictation_clip(
         let wants_enter = matches!(send_request, SendRequest::Enter { .. });
         let before_paste = wants_enter.then(crate::insertion::voice_keys::before_paste);
         let in_take_app = match (&send_request, &before_paste) {
-            (SendRequest::Enter { app_name }, Some(before)) => send::is_take_app(app_name, before),
+            (SendRequest::Enter { app_name, .. }, Some(before)) => {
+                send::is_take_app(app_name, before)
+            }
             _ => false,
         };
         let held_at_key = std::cell::Cell::new(None::<HeldReason>);
@@ -316,7 +318,7 @@ pub(crate) async fn paste_dictation_clip(
                 let sent = crate::commands::text::press_enter_after_paste(
                     app,
                     outcome,
-                    wants_enter,
+                    &send_request,
                     in_take_app,
                     before,
                     &current,

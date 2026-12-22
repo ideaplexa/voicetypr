@@ -142,6 +142,56 @@ fn app_rules_normalize_pasted_urls_to_domain_targets() {
 }
 
 #[test]
+fn website_domain_rules_sanitize_to_text_delivery() {
+    let settings = sanitize_writing_settings(WritingSettings {
+        app_formatting_rules: vec![AppFormattingRule {
+            app_name: "chatgpt.com".into(),
+            preset: EnhancementPreset::Message,
+            enabled: true,
+            press_enter: false,
+            delivery_mode: AppDeliveryMode::AudioClip,
+        }],
+        ..WritingSettings::default()
+    });
+    assert_eq!(
+        settings.app_formatting_rules[0].delivery_mode,
+        AppDeliveryMode::Text
+    );
+}
+
+#[test]
+fn rejected_url_shaped_targets_are_dropped_instead_of_persisted_raw() {
+    for raw in [
+        "https://localhost/private?token=example",
+        "http://127.0.0.1/foo",
+        "file:///etc/passwd",
+    ] {
+        let settings = sanitize_writing_settings(WritingSettings {
+            app_formatting_rules: vec![AppFormattingRule {
+                app_name: raw.into(),
+                preset: EnhancementPreset::Message,
+                enabled: true,
+                press_enter: false,
+                delivery_mode: AppDeliveryMode::Text,
+            }],
+            agent_note: AgentNote {
+                targets: vec![raw.into()],
+                ..AgentNote::default()
+            },
+            ..WritingSettings::default()
+        });
+        assert!(
+            settings.app_formatting_rules.is_empty(),
+            "app rule persisted rejected {raw}"
+        );
+        assert!(
+            settings.agent_note.targets.is_empty(),
+            "agent target persisted rejected {raw}"
+        );
+    }
+}
+
+#[test]
 fn dictionary_languages_accept_empty_and_case_insensitive_supported_codes() {
     for language in [
         None,

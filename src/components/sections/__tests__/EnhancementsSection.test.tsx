@@ -1722,6 +1722,7 @@ describe("EnhancementsSection", () => {
 
     const appInput = await screen.findByRole("textbox", { name: "App or website 1" });
     await user.type(appInput, "Slack");
+    await user.keyboard("{Enter}");
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_writing_settings", {

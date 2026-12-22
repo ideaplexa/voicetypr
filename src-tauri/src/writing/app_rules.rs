@@ -16,6 +16,39 @@ pub(crate) fn domain_target(raw: &str) -> Option<String> {
     normalize_domain_target(raw)
 }
 
+/// Whether free-form target text is URL-shaped. Rejected URL-shaped input must
+/// never fall back to a raw app name: paths, queries and fragments can carry
+/// secrets, and a partial URL is never a stable application identity.
+pub(crate) fn looks_like_url(raw: &str) -> bool {
+    let value = raw.trim();
+    let lower = value.to_ascii_lowercase();
+    value.contains("://")
+        || value.chars().any(|c| matches!(c, '?' | '#' | '/'))
+        || lower.starts_with("http:")
+        || lower.starts_with("https:")
+}
+
+/// Canonical cross-platform app identity for target matching. Windows process
+/// stems (`chrome`, `msedge.exe`) and picker display names (`Google Chrome`,
+/// `Microsoft Edge`) denote the same destination.
+pub(crate) fn canonical_app_identity(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match stem {
+        "chrome" | "google chrome" => "google chrome".into(),
+        "msedge" | "microsoft edge" => "microsoft edge".into(),
+        "firefox" | "mozilla firefox" => "mozilla firefox".into(),
+        "brave" | "brave browser" => "brave browser".into(),
+        "code" | "vscode" | "vs code" | "visual studio code" => "visual studio code".into(),
+        "arc" | "arc browser" => "arc browser".into(),
+        _ => stem.into(),
+    }
+}
+
+pub(crate) fn same_app_identity(left: &str, right: &str) -> bool {
+    canonical_app_identity(left) == canonical_app_identity(right)
+}
+
 /// Match specificity of one rule against the destination. Larger wins; equal
 /// values are ties for the caller's tie-break policy.
 pub(crate) fn rule_match_specificity(
@@ -43,12 +76,8 @@ pub(crate) fn rule_match_specificity(
 /// Agent Note targets. Non-terminal apps use the established substring rule;
 /// terminals require an exact name so a loose row never runs a command.
 pub(crate) fn app_name_target_matches(target: &str, active_app: &ContextHint) -> bool {
-    let target = target.trim().to_ascii_lowercase();
-    let Some(app_name) = active_app
-        .app_name
-        .as_deref()
-        .map(|name| name.trim().to_ascii_lowercase())
-    else {
+    let target = canonical_app_identity(target);
+    let Some(app_name) = active_app.app_name.as_deref().map(canonical_app_identity) else {
         return false;
     };
     if target.is_empty() || app_name.is_empty() {
@@ -131,5 +160,46 @@ mod tests {
             strongest_rule([&chrome, &broad], &app).map(|(rule, _)| rule.app_name.as_str()),
             Some("google.com")
         );
+    }
+
+    #[test]
+    fn picker_identities_match_windows_process_identities() {
+        for (saved, runtime) in [
+            ("Google Chrome", "chrome"),
+            ("Google Chrome", "chrome.exe"),
+            ("Microsoft Edge", "msedge"),
+            ("Microsoft Edge", "msedge.exe"),
+            ("Firefox", "mozilla firefox"),
+            ("VS Code", "code.exe"),
+            ("Arc", "arc browser"),
+        ] {
+            let app = ContextHint {
+                app_name: Some(runtime.into()),
+                ..ContextHint::default()
+            };
+            assert!(
+                app_name_target_matches(saved, &app),
+                "{saved} should match {runtime}"
+            );
+            assert!(same_app_identity(saved, runtime));
+        }
+        assert!(!same_app_identity("Google Chrome", "msedge.exe"));
+    }
+
+    #[test]
+    fn url_shaped_text_is_detected_before_domain_normalization() {
+        for raw in [
+            "https://localhost/private?token=example",
+            "http://127.0.0.1/foo",
+            "file:///etc/passwd",
+            "example.com/path",
+            "example.com?token=1",
+            "example.com#fragment",
+        ] {
+            assert!(looks_like_url(raw), "{raw}");
+        }
+        for raw in ["Slack", "Visual Studio Code", "chatgpt.com"] {
+            assert!(!looks_like_url(raw), "{raw}");
+        }
     }
 }

@@ -272,7 +272,7 @@ async fn paste(
     telemetry: &mut DictationCompletionGuard,
 ) -> Delivery {
     let agent_note = crate::insertion::agent_note::for_take(generation);
-    let in_note_app = crate::insertion::agent_note::in_app(&agent_note);
+    let in_note_app = crate::insertion::agent_note::in_delivery_app(&agent_note).await;
     let text_to_paste =
         crate::insertion::agent_note::text_for(&agent_note, in_note_app, text, Instant::now())
             .unwrap_or_else(|| text.to_owned());

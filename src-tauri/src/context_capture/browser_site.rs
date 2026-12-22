@@ -171,6 +171,52 @@ fn platform_capture(
     None
 }
 
+#[cfg(target_os = "macos")]
+fn current_site() -> Option<BrowserSite> {
+    if keytrigger::backend::secure_input_enabled() {
+        return None;
+    }
+    let _worker = SiteWorker::claim()?;
+    let (pid, window_id) = super::hint::frontmost_pid_and_window()?;
+    let (_, bundle_id) = super::macos_policy::hint_and_bundle_for_process(pid)?;
+    let bundle_id = bundle_id?;
+    super::macos::capture_browser_site_category(
+        pid,
+        window_id?,
+        &bundle_id,
+        keytrigger::text_key_downs(),
+        Instant::now() + super::BUDGET,
+        &AtomicBool::new(false),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn current_site() -> Option<BrowserSite> {
+    if keytrigger::backend::secure_input_enabled() {
+        return None;
+    }
+    let _worker = SiteWorker::claim()?;
+    let (hwnd, pid) = foreground_window_and_pid()?;
+    windows::capture_browser_site_category(
+        hwnd,
+        pid,
+        keytrigger::text_key_downs(),
+        Instant::now() + super::BUDGET,
+        &AtomicBool::new(false),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn current_site() -> Option<BrowserSite> {
+    None
+}
+
+/// Live active-tab host for fail-closed website revalidation. The raw URL is
+/// parsed only inside the platform capture and dropped before this host returns.
+pub(crate) fn frontmost_host() -> Option<String> {
+    current_site().map(|site| site.host)
+}
+
 #[cfg(target_os = "windows")]
 pub(super) fn foreground_window_and_pid() -> Option<(isize, u32)> {
     use ::windows::Win32::UI::WindowsAndMessaging::{
@@ -215,6 +261,7 @@ pub(super) fn hint_for_windows_process(pid: u32) -> Option<(crate::writing::Cont
 #[cfg(target_os = "windows")]
 mod windows {
     use super::is_windows_browser_process_path;
+    use super::BrowserSite;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
     use windows::core::PWSTR;

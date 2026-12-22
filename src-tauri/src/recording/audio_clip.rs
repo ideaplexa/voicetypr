@@ -43,19 +43,24 @@ const MAX_PINNED_DECISIONS: usize = 64;
 static PINNED_DECISIONS: LazyLock<Mutex<BTreeMap<u64, DeliveryDecision>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
+fn desktop_audio_clip_rules(
+    settings: &WritingSettings,
+) -> impl Iterator<Item = &crate::writing::AppFormattingRule> {
+    settings.app_formatting_rules.iter().filter(|rule| {
+        rule.enabled
+            && rule.delivery_mode == AppDeliveryMode::AudioClip
+            && crate::writing::app_rules::domain_target(&rule.app_name).is_none()
+    })
+}
+
 fn decide_from(settings: &WritingSettings, hint: Option<&ContextHint>) -> DeliveryDecision {
-    let has_audio_clip_rule = settings
-        .app_formatting_rules
-        .iter()
-        .any(|rule| rule.enabled && rule.delivery_mode == AppDeliveryMode::AudioClip);
-    if !has_audio_clip_rule {
+    if desktop_audio_clip_rules(settings).next().is_none() {
         return DeliveryDecision::Text;
     }
     let Some(hint) = hint else {
         return DeliveryDecision::AudioClipUnknown;
     };
-    if crate::writing::matching_app_formatting_rule(settings, Some(hint))
-        .is_some_and(|rule| rule.delivery_mode == AppDeliveryMode::AudioClip)
+    if crate::writing::app_rules::strongest_rule(desktop_audio_clip_rules(settings), hint).is_some()
     {
         DeliveryDecision::AudioClip
     } else {
@@ -76,11 +81,7 @@ pub(crate) fn pin_decision<R: tauri::Runtime>(
         DeliveryDecision::Text
     } else {
         let settings = crate::writing::load_writing_settings(app).unwrap_or_default();
-        let has_audio_clip_rule = settings
-            .app_formatting_rules
-            .iter()
-            .any(|rule| rule.enabled && rule.delivery_mode == AppDeliveryMode::AudioClip);
-        if !has_audio_clip_rule {
+        if desktop_audio_clip_rules(&settings).next().is_none() {
             DeliveryDecision::Text
         } else {
             let hint = crate::writing::capture_active_app_context();
@@ -376,6 +377,39 @@ mod tests {
         assert_eq!(
             super::decide_from(&text_only, None),
             super::DeliveryDecision::Text
+        );
+    }
+
+    #[test]
+    fn website_domain_rules_never_route_or_override_audio_clip_delivery() {
+        let browser = ContextHint {
+            app_name: Some("Google Chrome".into()),
+            browser_host: Some("chatgpt.com".into()),
+            ..Default::default()
+        };
+        let domain_only = WritingSettings {
+            app_formatting_rules: vec![rule("chatgpt.com", AppDeliveryMode::AudioClip)],
+            ..WritingSettings::default()
+        };
+        assert_eq!(
+            super::decide_from(&domain_only, Some(&browser)),
+            super::DeliveryDecision::Text
+        );
+        assert_eq!(
+            super::decide_from(&domain_only, None),
+            super::DeliveryDecision::Text
+        );
+
+        let browser_wide = WritingSettings {
+            app_formatting_rules: vec![
+                rule("Google Chrome", AppDeliveryMode::AudioClip),
+                rule("chatgpt.com", AppDeliveryMode::Text),
+            ],
+            ..WritingSettings::default()
+        };
+        assert_eq!(
+            super::decide_from(&browser_wide, Some(&browser)),
+            super::DeliveryDecision::AudioClip
         );
     }
 

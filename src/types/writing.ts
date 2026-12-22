@@ -53,11 +53,21 @@ export const normalizeDomainTarget = (raw: string): string | null => {
   return clean.includes(".") && clean.length <= 253 ? clean : null;
 };
 
+/** Whether free-form target text is URL-shaped and therefore unsafe to keep as a raw app name. */
+export const looksLikeUrl = (raw: string): boolean => {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  return trimmed.includes("://") || /[?#/]/.test(trimmed) || lower.startsWith("http:") || lower.startsWith("https:");
+};
+
 /** Clean a user-selected app or website target without turning app names into domains. */
 export const normalizeAppOrSiteTarget = (raw: string): string => {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  return normalizeDomainTarget(trimmed) ?? Array.from(trimmed).slice(0, 160).join("");
+  const domain = normalizeDomainTarget(trimmed);
+  if (domain) return domain;
+  if (looksLikeUrl(trimmed)) return "";
+  return Array.from(trimmed).slice(0, 160).join("");
 };
 
 export interface AppFormattingRule {
@@ -71,13 +81,16 @@ export interface AppFormattingRule {
   delivery_mode: AppDeliveryMode;
 }
 
-export const normalizeAppFormattingRule = (rule: Partial<AppFormattingRule>): AppFormattingRule => ({
-  app_name: normalizeDomainTarget(rule.app_name ?? "") ?? rule.app_name ?? "",
-  preset: rule.preset ?? "PersonalDictation",
-  enabled: rule.enabled ?? true,
-  press_enter: rule.press_enter ?? false,
-  delivery_mode: rule.delivery_mode === "audio_clip" ? "audio_clip" : "text",
-});
+export const normalizeAppFormattingRule = (rule: Partial<AppFormattingRule>): AppFormattingRule => {
+  const appName = normalizeAppOrSiteTarget(rule.app_name ?? "");
+  return {
+    app_name: appName,
+    preset: rule.preset ?? "PersonalDictation",
+    enabled: rule.enabled ?? true,
+    press_enter: rule.press_enter ?? false,
+    delivery_mode: normalizeDomainTarget(appName) ? "text" : rule.delivery_mode === "audio_clip" ? "audio_clip" : "text",
+  };
+};
 
 export interface TextReplacementRule {
   from: string;

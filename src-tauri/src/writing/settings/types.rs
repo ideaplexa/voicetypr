@@ -223,6 +223,11 @@ impl AgentNote {
                 if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
                     return None;
                 }
+                if super::super::browser_site::normalize_domain_target(trimmed).is_none()
+                    && super::super::app_rules::looks_like_url(trimmed)
+                {
+                    return None;
+                }
                 let clean = super::super::browser_site::normalize_domain_target(trimmed)
                     .unwrap_or_else(|| trimmed.chars().take(160).collect());
                 let key = clean.to_lowercase();

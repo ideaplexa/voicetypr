@@ -138,8 +138,10 @@ fn running_target_apps() -> Vec<String> {
 /// URLs, paths, documents, or contents. Paths stay local to the OS query and
 /// are discarded before the curated fallback list is returned.
 #[tauri::command]
-pub fn list_target_apps() -> Vec<String> {
-    merge_target_apps(running_target_apps())
+pub async fn list_target_apps() -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(|| merge_target_apps(running_target_apps()))
+        .await
+        .map_err(|error| format!("Failed to list running apps: {error}"))
 }
 
 #[cfg(test)]

@@ -53,7 +53,10 @@ it("retains app editing, style selection, enable and delete behavior inside the 
   const change = renderRules();
   const user = userEvent.setup();
   await expand("Slack");
-  fireEvent.change(screen.getByRole("textbox", { name: "App or website 1" }), { target: { value: "Mail" } });
+  const target = screen.getByRole("textbox", { name: "App or website 1" });
+  fireEvent.change(target, { target: { value: "Mail" } });
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.blur(target);
   expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], app_name: "Mail" }, rules[1]] });
   await user.click(screen.getByRole("combobox", { name: "Style for Slack" }));
   await user.click(await screen.findByRole("option", { name: "Writing" }));
@@ -126,4 +129,31 @@ it("lets a common website be picked as an app-rule target", async () => {
 it("disables every expanded app-rule control while settings are unavailable", async () => {
   renderRules(vi.fn(), { disabled: true });
   expect(screen.getByRole("button", { name: /Slack · Message/ })).toBeDisabled();
+});
+
+it("keeps website-domain rules on text delivery and explains why clips are unavailable", async () => {
+  const change = vi.fn();
+  render(<AppRulesCard
+    rules={[{ ...rules[0], app_name: "mail.google.com", delivery_mode: "audio_clip" }]}
+    onWritingSettingsChange={change}
+    modeAvailable={() => true}
+  />);
+  await expand("mail.google.com");
+  const delivery = screen.getByRole("group", { name: "Delivery for mail.google.com" });
+  const audio = within(delivery).getByRole("button", { name: "Send audio clip" });
+  expect(audio).toBeDisabled();
+  expect(screen.getByText("Voice clips apply to desktop apps.")).toBeTruthy();
+  await userEvent.setup().click(audio);
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("never persists a half-typed or rejected URL-shaped target", async () => {
+  const change = vi.fn();
+  render(<StatefulRules change={change} />);
+  await expand("Slack");
+  const field = screen.getByRole("textbox", { name: "App or website 1" });
+  fireEvent.change(field, { target: { value: "https://localhost/private?token=example" } });
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.blur(field);
+  expect(change).not.toHaveBeenCalled();
 });

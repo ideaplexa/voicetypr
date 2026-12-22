@@ -507,7 +507,7 @@ pub(super) fn insert_via_clipboard(
     // Enter goes only into the app the take was started in, judged from the
     // same window snapshot the after-paste checks compare against.
     let in_take_app = match (&send_request, &before_paste) {
-        (SendRequest::Enter { app_name }, Some(before)) => send::is_take_app(app_name, before),
+        (SendRequest::Enter { app_name, .. }, Some(before)) => send::is_take_app(app_name, before),
         _ => false,
     };
 
@@ -589,7 +589,7 @@ pub(super) fn insert_via_clipboard(
             press_enter_after_paste(
                 app,
                 outcome,
-                wants_enter,
+                &send_request,
                 in_take_app,
                 before,
                 &current,
