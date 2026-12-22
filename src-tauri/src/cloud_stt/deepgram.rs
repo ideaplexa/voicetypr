@@ -26,23 +26,9 @@ pub(super) fn is_nova3(model: &str) -> bool {
     model.eq_ignore_ascii_case("nova-3") || model.to_lowercase().starts_with("nova-3-")
 }
 
-/// Without `filler_words=true` Deepgram deletes every "um" and "uh" it hears,
-/// in any language: German "um" ("in order to") is a real word. Outside
-/// English the fillers are kept, so nothing the speaker said goes missing.
-/// English keeps Deepgram's default, which the app's own filler removal also covers.
-pub(super) fn keeps_filler_words(language: Option<&str>) -> bool {
-    language
-        .map(str::trim)
-        .and_then(|lang| lang.split(['-', '_']).next())
-        .is_some_and(|base| !base.is_empty() && !base.eq_ignore_ascii_case("en"))
-}
-
-/// Build the repeatable query params for a `/v1/listen` request. The model,
-/// `smart_format=true` and `mip_opt_out=true` (keeps the audio out of
-/// Deepgram's Model Improvement Program) are always present; `paragraphs`, `diarize` and
-/// `language` are added when requested, and `filler_words=true` for a language
-/// other than English. Vocabulary `keyterm` params are
-/// appended (one per term, in order) only for Nova-3 model ids.
+/// Build `/v1/listen` query params. Model, smart_format, filler_words and
+/// mip_opt_out (excludes the Model Improvement Program) are always present.
+/// Nova-3 keyterms are repeatable and include redact_usage when any are sent.
 fn build_listen_params(
     model: &str,
     language: Option<&str>,
@@ -64,12 +50,13 @@ fn build_listen_params(
     if let Some(lang) = language.map(str::trim).filter(|lang| !lang.is_empty()) {
         params.push(("language", lang.to_string()));
     }
-    if keeps_filler_words(language) {
-        params.push(("filler_words", "true".to_string()));
-    }
+    params.push(("filler_words", "true".to_string()));
     if is_nova3(model) {
         for term in keyterms {
             params.push(("keyterm", term.clone()));
+        }
+        if !keyterms.is_empty() {
+            params.push(("redact_usage", "true".to_string()));
         }
     }
     params
@@ -366,29 +353,27 @@ mod tests {
         assert!(!requests[0].body.is_empty());
         assert_eq!(
             requests[0].url.query(),
-            Some("model=nova-3&smart_format=true&mip_opt_out=true&language=en")
+            Some("model=nova-3&smart_format=true&mip_opt_out=true&language=en&filler_words=true")
         );
     }
 
     #[test]
-    fn listen_params_keep_filler_words_only_outside_english() {
+    fn listen_params_always_keep_filler_words() {
         let has_fillers = |language: Option<&str>| {
             build_listen_params("nova-3", language, &[], false, false)
                 .iter()
                 .any(|(k, v)| *k == "filler_words" && v == "true")
         };
-        for language in ["de", "fr", "es", "it", "pt", "nl", "pl", "de-AT", "pt_BR"] {
-            assert!(has_fillers(Some(language)), "{language} must keep fillers");
+        for language in [
+            Some("de"),
+            Some("en"),
+            Some("en-US"),
+            Some("EN"),
+            Some(""),
+            None,
+        ] {
+            assert!(has_fillers(language), "{language:?} must keep fillers");
         }
-        for language in [Some("en"), Some("en-US"), Some("EN"), Some(""), None] {
-            assert!(
-                !has_fillers(language),
-                "{language:?} keeps Deepgram's default"
-            );
-        }
-        assert!(build_listen_params("nova-3", Some("de"), &[], true, false)
-            .iter()
-            .any(|(k, v)| *k == "filler_words" && v == "true"));
     }
 
     #[tokio::test]
@@ -445,6 +430,10 @@ mod tests {
             .map(|(_, v)| v.to_string())
             .collect();
         assert_eq!(emitted, vec!["shadcn ui".to_string(), "Tauri".to_string()]);
+        assert!(request
+            .url
+            .query_pairs()
+            .any(|(k, v)| k.as_ref() == "redact_usage" && v.as_ref() == "true"));
         // Terms with spaces/slashes are URL-encoded by reqwest but decode back
         // intact, and the model stays Nova-3 with smart_format on.
         let model = request
@@ -490,6 +479,10 @@ mod tests {
             .query_pairs()
             .any(|(k, _)| k.as_ref() == "keyterm");
         assert!(!has_keyterm);
+        assert!(!request
+            .url
+            .query_pairs()
+            .any(|(k, _)| k.as_ref() == "redact_usage"));
         let model = request
             .url
             .query_pairs()
@@ -537,7 +530,9 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         assert_eq!(
             requests[0].url.query(),
-            Some("model=nova-3&smart_format=true&mip_opt_out=true&paragraphs=true&language=en")
+            Some(
+                "model=nova-3&smart_format=true&mip_opt_out=true&paragraphs=true&language=en&filler_words=true"
+            )
         );
     }
 
@@ -649,6 +644,10 @@ mod tests {
             .map(|(_, v)| v.to_string())
             .collect();
         assert_eq!(emitted, vec!["Tauri".to_string()]);
+        assert!(request
+            .url
+            .query_pairs()
+            .any(|(k, v)| k.as_ref() == "redact_usage" && v.as_ref() == "true"));
         let diarize = request
             .url
             .query_pairs()

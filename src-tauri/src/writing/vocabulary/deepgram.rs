@@ -6,14 +6,28 @@ use super::terms::{ranked_vocabulary, strip_control_chars};
 /// Maximum number of `keyterm` query-param values Deepgram Nova-3 accepts in a
 /// single request (see developers.deepgram.com/docs/keyterm).
 const DEEPGRAM_KEYTERM_MAX: usize = 100;
+/// Deepgram rejects requests whose keyterms total more than 500 tokens.
+const DEEPGRAM_KEYTERM_TOKEN_BUDGET: usize = 500;
+
+/// Conservatively estimate Deepgram keyterm tokens. Deepgram tokenizes phrases
+/// on whitespace and punctuation boundaries; counting every alphanumeric run
+/// (and at least one token for a punctuation-only term) keeps unusual casing
+/// and punctuation from slipping past the server-side budget.
+fn keyterm_token_count(term: &str) -> usize {
+    term.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .count()
+        .max(1)
+}
 
 /// Compile the personal dictionary into the flat list of `keyterm` values
 /// Deepgram Nova-3 expects as repeatable query params. Only enabled,
 /// language-matching entries contribute: each phrase is emitted, plus its
 /// spoken form as a separate keyterm (the recognizer reconciles both against
 /// the audio). Terms are control-stripped, deduped case-insensitively, and
-/// capped at [`DEEPGRAM_KEYTERM_MAX`]. Returns an empty vec when the dictionary
-/// holds no matching entries.
+/// capped at [`DEEPGRAM_KEYTERM_MAX`] values, [`DEEPGRAM_KEYTERM_TOKEN_BUDGET`]
+/// estimated tokens, and the conservative URL-byte budget. Returns an empty vec
+/// when the dictionary holds no matching entries.
 pub fn compile_deepgram_keyterms(
     settings: &WritingSettings,
     transcript_language: Option<&str>,
@@ -22,7 +36,8 @@ pub fn compile_deepgram_keyterms(
     let (personal, packs) = ranked.terms.split_at(ranked.personal_count);
     let mut seen = HashSet::new();
     // Leave room for the endpoint and standard parameters in an 8 KiB request line.
-    let mut remaining = 7_500usize;
+    let mut remaining_bytes = 7_500usize;
+    let mut remaining_tokens = DEEPGRAM_KEYTERM_TOKEN_BUDGET;
     let mut out = Vec::new();
     let encoded_len = |term: &str| -> usize {
         "&keyterm=".len()
@@ -37,33 +52,38 @@ pub fn compile_deepgram_keyterms(
                 })
                 .sum::<usize>()
     };
-    let try_push =
-        |raw: &str, seen: &mut HashSet<String>, out: &mut Vec<String>, rem: &mut usize| -> bool {
-            if out.len() >= DEEPGRAM_KEYTERM_MAX {
-                return false;
-            }
-            let term = strip_control_chars(raw).trim().to_owned();
-            if term.is_empty() {
-                return false;
-            }
-            let lower = term.to_lowercase();
-            if seen.contains(&lower) {
-                return false;
-            }
-            let cost = encoded_len(&term);
-            if let Some(left) = rem.checked_sub(cost) {
-                *rem = left;
-                seen.insert(lower);
-                out.push(term);
-                true
-            } else {
-                false
-            }
-        };
+    let try_push = |raw: &str,
+                    seen: &mut HashSet<String>,
+                    out: &mut Vec<String>,
+                    bytes: &mut usize,
+                    tokens: &mut usize|
+     -> bool {
+        if out.len() >= DEEPGRAM_KEYTERM_MAX {
+            return false;
+        }
+        let term = strip_control_chars(raw).trim().to_owned();
+        if term.is_empty() {
+            return false;
+        }
+        let lower = term.to_lowercase();
+        if seen.contains(&lower) {
+            return false;
+        }
+        let byte_cost = encoded_len(&term);
+        let token_cost = keyterm_token_count(&term);
+        if byte_cost > *bytes || token_cost > *tokens {
+            return false;
+        }
+        *bytes -= byte_cost;
+        *tokens -= token_cost;
+        seen.insert(lower);
+        out.push(term);
+        true
+    };
     // Emit each ranked personal term together with its spoken forms as a whole
     // entry so spoken forms stay adjacent and never orphan without their canonical.
     for canonical in personal {
-        if out.len() >= DEEPGRAM_KEYTERM_MAX {
+        if out.len() >= DEEPGRAM_KEYTERM_MAX || remaining_tokens == 0 {
             break;
         }
         let clean_canonical = strip_control_chars(canonical).trim().to_owned();
@@ -85,9 +105,14 @@ pub fn compile_deepgram_keyterms(
                 entry.push((clean_form, lower));
             }
         }
-        let total_cost: usize = entry.iter().map(|(t, _)| encoded_len(t)).sum();
-        if out.len() + entry.len() <= DEEPGRAM_KEYTERM_MAX && total_cost <= remaining {
-            remaining -= total_cost;
+        let total_bytes: usize = entry.iter().map(|(t, _)| encoded_len(t)).sum();
+        let total_tokens: usize = entry.iter().map(|(t, _)| keyterm_token_count(t)).sum();
+        if out.len() + entry.len() <= DEEPGRAM_KEYTERM_MAX
+            && total_bytes <= remaining_bytes
+            && total_tokens <= remaining_tokens
+        {
+            remaining_bytes -= total_bytes;
+            remaining_tokens -= total_tokens;
             for (term, lower) in entry {
                 seen.insert(lower);
                 out.push(term);
@@ -95,10 +120,16 @@ pub fn compile_deepgram_keyterms(
         }
     }
     for pack in packs {
-        if out.len() >= DEEPGRAM_KEYTERM_MAX {
+        if out.len() >= DEEPGRAM_KEYTERM_MAX || remaining_tokens == 0 {
             break;
         }
-        let _ = try_push(pack, &mut seen, &mut out, &mut remaining);
+        let _ = try_push(
+            pack,
+            &mut seen,
+            &mut out,
+            &mut remaining_bytes,
+            &mut remaining_tokens,
+        );
     }
     out
 }

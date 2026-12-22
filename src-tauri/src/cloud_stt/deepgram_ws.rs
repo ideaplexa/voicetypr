@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use super::ws_audio::{drive, Frame};
 use super::ws_session::{self, AudioQueue, StreamHandle};
 use crate::cloud_stt::common::SttError;
-use crate::cloud_stt::deepgram::{is_nova3, keeps_filler_words};
+use crate::cloud_stt::deepgram::is_nova3;
 use crate::cloud_stt::deepgram_rt::{DeepgramRtFolder, DeepgramRtPartial, DeepgramRtResponse};
 
 /// Deepgram realtime WebSocket endpoint — SAME origin as the REST API
@@ -87,12 +87,13 @@ fn build_listen_url(config: &DeepgramStreamConfig) -> Result<reqwest::Url, SttEr
         q.append_pair("interim_results", "true");
         q.append_pair("smart_format", "true");
         q.append_pair("mip_opt_out", "true");
-        if keeps_filler_words(config.language.as_deref()) {
-            q.append_pair("filler_words", "true");
-        }
+        q.append_pair("filler_words", "true");
         if is_nova3(&config.model) {
             for term in &config.keyterms {
                 q.append_pair("keyterm", term);
+            }
+            if !config.keyterms.is_empty() {
+                q.append_pair("redact_usage", "true");
             }
         }
     }
@@ -189,23 +190,24 @@ mod tests {
         assert_eq!(key_of("smart_format").as_deref(), Some("true"));
         assert_eq!(key_of("mip_opt_out").as_deref(), Some("true"));
 
-        // Language omitted when empty/None, and Deepgram's filler default kept.
+        // Language omitted when empty/None; fillers stay server-verbatim.
         assert!(key_of("language").is_none());
-        assert!(key_of("filler_words").is_none());
+        assert_eq!(key_of("filler_words").as_deref(), Some("true"));
+        assert!(key_of("redact_usage").is_none());
 
         // API key is NOT in the URL.
         assert!(!url.as_str().contains("secret-key"));
     }
 
     #[test]
-    fn build_listen_url_keeps_filler_words_outside_english() {
-        let url_for = |language: &str| {
+    fn build_listen_url_always_keeps_filler_words() {
+        let url_for = |language: Option<&str>| {
             build_listen_url(&DeepgramStreamConfig {
                 model: "nova-3".to_string(),
                 api_key: "k".to_string(),
                 sample_rate: 16_000,
                 channels: 1,
-                language: Some(language.to_string()),
+                language: language.map(str::to_string),
                 keyterms: vec![],
             })
             .unwrap()
@@ -215,8 +217,13 @@ mod tests {
                 .find(|(k, _)| k == "filler_words")
                 .map(|(_, v)| v.to_string())
         };
-        assert_eq!(fillers(&url_for("de")).as_deref(), Some("true"));
-        assert_eq!(fillers(&url_for("en")), None);
+        for language in [Some("de"), Some("en"), Some("en-US"), Some(""), None] {
+            assert_eq!(
+                fillers(&url_for(language)).as_deref(),
+                Some("true"),
+                "{language:?} must keep fillers"
+            );
+        }
     }
 
     #[test]
@@ -264,11 +271,40 @@ mod tests {
         );
 
         // Keyterms appended in order, decoded back to their original values (proves
-        // percent-encoding round-trips).
+        // percent-encoding round-trips), and usage redaction follows them.
         assert_eq!(keyterm_vals, vec!["Foo Bar", "baz&qux"]);
+        assert_eq!(
+            pairs
+                .iter()
+                .find(|(k, _)| k == "redact_usage")
+                .map(|(_, v)| v.as_str()),
+            Some("true")
+        );
 
         // API key is NOT in the URL.
         assert!(!url.as_str().contains("&api_key"));
+    }
+
+    #[test]
+    fn build_listen_url_omits_keyterms_and_usage_redaction_for_non_nova3() {
+        let config = DeepgramStreamConfig {
+            model: "nova-2".to_string(),
+            api_key: "k".to_string(),
+            sample_rate: 16_000,
+            channels: 1,
+            language: Some("en".to_string()),
+            keyterms: vec!["Tauri".to_string()],
+        };
+        let url = build_listen_url(&config).unwrap();
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert!(!pairs.iter().any(|(k, _)| k == "keyterm"));
+        assert!(!pairs.iter().any(|(k, _)| k == "redact_usage"));
+        assert!(pairs
+            .iter()
+            .any(|(k, v)| k == "filler_words" && v == "true"));
     }
 
     #[test]
