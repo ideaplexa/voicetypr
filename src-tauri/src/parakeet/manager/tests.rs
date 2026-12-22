@@ -1,5 +1,8 @@
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-use super::{fluid_audio_model_dir, model_files_complete};
+use super::{
+    cohere_pin_install, cohere_update_size, fluid_audio_model_dir, model_files_complete,
+    CoherePinInstall,
+};
 use super::{ParakeetManager, PreloadOutcome};
 use crate::parakeet::models::AVAILABLE_MODELS;
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -200,12 +203,7 @@ fn model_files_complete_accepts_required_files() {
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 #[test]
 fn pinned_coreml_cache_waits_for_the_last_bundle_file() {
-    for (id, encoder) in [
-        ("cohere-transcribe-2-nano-8bit", "cohere_encoder.mlmodelc"),
-        ("cohere-transcribe-2-nano-full", "cohere_encoder.mlmodelc"),
-        ("cohere-transcribe-2-full", "cohere_encoder.mlmodelc"),
-        ("parakeet-ultra", "Encoder.mlmodelc"),
-    ] {
+    for (id, encoder) in [("parakeet-ultra", "Encoder.mlmodelc")] {
         let definition = AVAILABLE_MODELS.iter().find(|m| m.id == id).unwrap();
         let temp = TempDir::new().unwrap();
         let root = temp.path();
@@ -280,6 +278,243 @@ fn nemotron_is_complete_with_either_encoder() {
         }
     }
     assert!(!model_files_complete(&model_dir, definition));
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+const TEST_CURRENT_COHERE_PIN: crate::parakeet::pins::ParakeetModelPin =
+    crate::parakeet::pins::ParakeetModelPin {
+        revision: "test-current-revision",
+        files: &[
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "encoder.bin",
+                size: 7,
+                sha256: "97b0560280ed60a5a1eaa1bc45492543c8a986ad5a25b468c427eb83c3e88191",
+            },
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "vocab.json",
+                size: 13,
+                sha256: "825ca00d92566d9880fc9d3bf4174eaa5bc42bce604a69a757aa2b013c3e4f0e",
+            },
+        ],
+    };
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+const TEST_LEGACY_COHERE_PIN: crate::parakeet::pins::ParakeetModelPin =
+    crate::parakeet::pins::ParakeetModelPin {
+        revision: "test-legacy-revision",
+        files: &[
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "encoder.bin",
+                size: 6,
+                sha256: "c49fea7425fa7f8699897a97c159c6690267d9003bb78c53fafa8fc15c325d84",
+            },
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "vocab.json",
+                size: 12,
+                sha256: "9e601841ef72d16960a4b38ca810a28d94e41f6c5f8371e4a10eab87c985b3a5",
+            },
+        ],
+    };
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn dual_manifest_definition() -> crate::parakeet::models::ParakeetModelDefinition {
+    let mut definition = AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == "cohere-transcribe-2-nano-8bit")
+        .expect("Cohere Nano definition")
+        .clone();
+    definition.pin = Some(TEST_CURRENT_COHERE_PIN);
+    definition.legacy_pin = Some(TEST_LEGACY_COHERE_PIN);
+    definition.estimated_size = 123_456;
+    definition
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn write_test_generation(model_dir: &std::path::Path, generation: &str) {
+    fs::create_dir_all(model_dir).expect("model dir");
+    match generation {
+        "current" => {
+            fs::write(model_dir.join("encoder.bin"), b"current").expect("encoder");
+            fs::write(model_dir.join("vocab.json"), b"current-vocab").expect("vocab");
+        }
+        "legacy" => {
+            fs::write(model_dir.join("encoder.bin"), b"legacy").expect("encoder");
+            fs::write(model_dir.join("vocab.json"), b"legacy-vocab").expect("vocab");
+        }
+        _ => panic!("unknown test generation"),
+    }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn cohere_current_and_legacy_manifests_both_count_as_complete() {
+    let definition = dual_manifest_definition();
+    let temp = TempDir::new().expect("temp dir");
+    let model_dir = temp.path().join("model");
+
+    write_test_generation(&model_dir, "legacy");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Earlier
+    );
+    assert!(model_files_complete(&model_dir, &definition));
+
+    write_test_generation(&model_dir, "current");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Current
+    );
+    assert!(model_files_complete(&model_dir, &definition));
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn cohere_update_size_is_reported_only_for_an_earlier_generation() {
+    let definition = dual_manifest_definition();
+    let temp = TempDir::new().expect("temp dir");
+    let model_dir = temp.path().join("model");
+
+    write_test_generation(&model_dir, "legacy");
+    assert_eq!(cohere_update_size(&model_dir, &definition), Some(20));
+
+    write_test_generation(&model_dir, "current");
+    assert_eq!(cohere_update_size(&model_dir, &definition), None);
+
+    fs::write(model_dir.join("encoder.bin"), b"corrupt").expect("corrupt encoder");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Missing
+    );
+    assert_eq!(cohere_update_size(&model_dir, &definition), None);
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn stale_cohere_revision_marker_does_not_hide_a_valid_install() {
+    let definition = dual_manifest_definition();
+    let temp = TempDir::new().expect("temp dir");
+    let model_dir = temp.path().join("model");
+    write_test_generation(&model_dir, "current");
+
+    fs::write(
+        model_dir.join(".voicetypr-revision"),
+        TEST_LEGACY_COHERE_PIN.revision,
+    )
+    .expect("stale marker");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Current
+    );
+
+    fs::write(model_dir.join(".voicetypr-revision"), b"not-a-revision").expect("corrupt marker");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Current
+    );
+
+    write_test_generation(&model_dir, "legacy");
+    fs::write(
+        model_dir.join(".voicetypr-revision"),
+        TEST_CURRENT_COHERE_PIN.revision,
+    )
+    .expect("wrong-generation marker");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Earlier
+    );
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn same_shape_generations_are_resolved_by_large_file_hashes() {
+    use sha2::{Digest, Sha256};
+
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn pin(
+        revision: &'static str,
+        small_sha256: String,
+        large_sha256: String,
+        large_size: u64,
+    ) -> crate::parakeet::pins::ParakeetModelPin {
+        let files = Box::leak(Box::new([
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "weights.bin",
+                size: large_size,
+                sha256: Box::leak(large_sha256.into_boxed_str()),
+            },
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "vocab.json",
+                size: 6,
+                sha256: Box::leak(small_sha256.into_boxed_str()),
+            },
+        ]));
+        crate::parakeet::pins::ParakeetModelPin { revision, files }
+    }
+
+    let large_size = 4 * 1024 * 1024 + 1;
+    let current_weights = vec![0u8; large_size as usize];
+    let mut legacy_weights = current_weights.clone();
+    *legacy_weights.last_mut().expect("last byte") = 1;
+    let vocab = b"shared";
+    let vocab_sha256 = digest(vocab);
+    let mut definition = dual_manifest_definition();
+    definition.pin = Some(pin(
+        "same-shape-current",
+        vocab_sha256.clone(),
+        digest(&current_weights),
+        large_size,
+    ));
+    definition.legacy_pin = Some(pin(
+        "same-shape-legacy",
+        vocab_sha256,
+        digest(&legacy_weights),
+        large_size,
+    ));
+
+    let temp = TempDir::new().expect("temp dir");
+    let model_dir = temp.path().join("model");
+    fs::create_dir_all(&model_dir).expect("model dir");
+    fs::write(model_dir.join("vocab.json"), vocab).expect("vocab");
+    // A wrong marker must not short-circuit generation resolution; with no
+    // small-file difference, only the large weight digest can resolve it.
+    fs::write(model_dir.join(".voicetypr-revision"), b"not-a-revision").expect("marker");
+
+    fs::write(model_dir.join("weights.bin"), &current_weights).expect("current weights");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Current
+    );
+
+    fs::write(model_dir.join("weights.bin"), &legacy_weights).expect("legacy weights");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Earlier
+    );
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn shipped_cohere_pins_cover_the_exact_catalog_size_and_have_no_legacy_yet() {
+    for definition in AVAILABLE_MODELS
+        .iter()
+        .filter(|model| model.kind.is_cohere())
+    {
+        let pin = definition.pin.expect("active Cohere pin");
+        assert!(
+            definition.legacy_pin.is_none(),
+            "{} legacy pin",
+            definition.id
+        );
+        assert_eq!(
+            pin.files.iter().map(|file| file.size).sum::<u64>(),
+            definition.estimated_size,
+            "{} size",
+            definition.id
+        );
+    }
 }
 
 #[test]

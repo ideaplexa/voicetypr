@@ -2,6 +2,8 @@
 
 use once_cell::sync::Lazy;
 
+use super::pins::{ParakeetModelPin, COHERE_FULL_F16_PIN, COHERE_NANO_F16_PIN, COHERE_NANO_Q8_PIN};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParakeetModelKind {
     TdtV2,
@@ -79,6 +81,10 @@ pub struct ParakeetModelDefinition {
     pub speed_score: u8,
     pub accuracy_score: u8,
     pub files: &'static [ParakeetModelFile],
+    /// Exact current Core ML generation used by macOS Cohere cache checks.
+    pub pin: Option<ParakeetModelPin>,
+    /// Earlier generation that still counts as a complete offline install.
+    pub legacy_pin: Option<ParakeetModelPin>,
     pub estimated_size: u64,
     pub kind: ParakeetModelKind,
     /// If true, this model has additional restrictions beyond the base Apple Silicon requirement.
@@ -212,6 +218,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
                     alternate: None,
                 },
             ],
+            pin: None,
+            legacy_pin: None,
             estimated_size: 500_000_000,
             kind: ParakeetModelKind::TdtV3,
             apple_silicon_only: false,
@@ -251,6 +259,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
                     alternate: None,
                 },
             ],
+            pin: None,
+            legacy_pin: None,
             estimated_size: 632_162_964,
             kind: ParakeetModelKind::TdtUltra,
             apple_silicon_only: false,
@@ -287,6 +297,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
                     alternate: None,
                 },
             ],
+            pin: None,
+            legacy_pin: None,
             estimated_size: 480_000_000,
             kind: ParakeetModelKind::TdtV2,
             apple_silicon_only: true,
@@ -323,6 +335,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
                     alternate: None,
                 },
             ],
+            pin: None,
+            legacy_pin: None,
             estimated_size: 620_000_000,
             kind: ParakeetModelKind::UnifiedEnglish640,
             apple_silicon_only: false,
@@ -369,6 +383,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
                     alternate: None,
                 },
             ],
+            pin: None,
+            legacy_pin: None,
             estimated_size: 665_000_000,
             kind: ParakeetModelKind::NemotronMultilingual1120,
             apple_silicon_only: false,
@@ -384,6 +400,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             speed_score: 7,
             accuracy_score: 10,
             files: COHERE_TRANSCRIBE_2_FILES,
+            pin: Some(COHERE_NANO_Q8_PIN),
+            legacy_pin: None,
             estimated_size: 529_794_507,
             kind: ParakeetModelKind::CohereTranscribe2Nano8bit,
             apple_silicon_only: false,
@@ -399,6 +417,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             speed_score: 7,
             accuracy_score: 10,
             files: COHERE_TRANSCRIBE_2_FILES,
+            pin: Some(COHERE_NANO_F16_PIN),
+            legacy_pin: None,
             estimated_size: 887_044_372,
             kind: ParakeetModelKind::CohereTranscribe2NanoFull,
             apple_silicon_only: false,
@@ -415,6 +435,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             speed_score: 5,
             accuracy_score: 10,
             files: COHERE_TRANSCRIBE_2_FILES,
+            pin: Some(COHERE_FULL_F16_PIN),
+            legacy_pin: None,
             estimated_size: 4_255_175_806,
             kind: ParakeetModelKind::CohereTranscribe2Full,
             apple_silicon_only: false,

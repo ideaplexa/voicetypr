@@ -1,0 +1,543 @@
+import CryptoKit
+import FluidAudio
+import Foundation
+
+/// One byte-exact file in a pinned Cohere Core ML generation.
+struct CoherePinnedFile: Sendable {
+    let size: UInt64
+    let sha256: String
+}
+
+/// A Cohere generation pinned to an immutable Hugging Face revision. `folder`
+/// is the logical install location inside Voicetypr's own FluidAudio model
+/// root; revisions can change without moving an existing install.
+struct CohereModelPin: Sendable {
+    let revision: String
+    let repo: Repo
+    let folder: String
+    let subdirectory: String
+    /// The exact decoder generation named by this manifest. Passing it
+    /// explicitly stops FluidAudio 0.18.8 from probing newer unverified
+    /// decoder files in the same folder.
+    let decoderVariant: CoherePipeline.DecoderVariant
+    let files: [String: CoherePinnedFile]
+
+    var totalBytes: UInt64 {
+        files.values.reduce(0) { $0 + $1.size }
+    }
+
+    var directory: URL {
+        directory(in: CohereModelStore.modelRoot)
+    }
+
+    func directory(in root: URL) -> URL {
+        root.appendingPathComponent(folder, isDirectory: true)
+    }
+}
+
+// Keep these revisions, byte sizes and digests in exact sync with
+// `src-tauri/src/parakeet/pins.rs`; Rust uses its copy only for catalog and
+// update state, while this store remains the load-time authority.
+enum CohereModelPins {
+    static let nanoQ8 = CohereModelPin(
+        revision: "e662d2c9cf781c4a6303f023d99999e8acfcbe87",
+        repo: .cohereTranscribe2NanoCoreml,
+        folder: "cohere-transcribe-2.0-nano/q8",
+        subdirectory: "q8",
+        decoderVariant: .v3,
+        files: [
+            "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad"),
+            "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": CoherePinnedFile(size: 1127, sha256: "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277"),
+            "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": CoherePinnedFile(size: 8727, sha256: "2b0cea92a591f7870656c67c443da500fd7fcaae1cdb9988f09d077533e8cf45"),
+            "cohere_decoder_cache_external_v3.mlmodelc/model.mil": CoherePinnedFile(size: 198499, sha256: "664cb97f69c9385d15f3fec2d14dea3fb67bd0d69fed42cbcc83d88182a34d4f"),
+            "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": CoherePinnedFile(size: 167981120, sha256: "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f"),
+            "cohere_encoder.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "c150fc09c261bf8463ba41155267c03c19dbf2be7312077f32c618e26aee574d"),
+            "cohere_encoder.mlmodelc/coremldata.bin": CoherePinnedFile(size: 540, sha256: "576fc238202d7677759121887a2fc97c904a330cafc08d40dbf77b4d83608769"),
+            "cohere_encoder.mlmodelc/metadata.json": CoherePinnedFile(size: 2869, sha256: "f8514a5765b65fcb6851df62365d1d93b1f2399b587834039532d6e4bf3ee5de"),
+            "cohere_encoder.mlmodelc/model.mil": CoherePinnedFile(size: 1301280, sha256: "2b6bcd7b39131ff3b87268781fdcaa14a8c13cef2fd6cb8b48500e23be20c5b8"),
+            "cohere_encoder.mlmodelc/weights/weight.bin": CoherePinnedFile(size: 359977728, sha256: "6c7432dab450c7ada136c3b7efaceaac68cbddfba32c0cf664b07e79c8229475"),
+            "vocab.json": CoherePinnedFile(size: 322131, sha256: "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076"),
+        ]
+    )
+
+    static let nanoF16 = CohereModelPin(
+        revision: "e662d2c9cf781c4a6303f023d99999e8acfcbe87",
+        repo: .cohereTranscribe2NanoCoreml,
+        folder: "cohere-transcribe-2.0-nano/f16",
+        subdirectory: "f16",
+        decoderVariant: .v3,
+        files: [
+            "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad"),
+            "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": CoherePinnedFile(size: 1127, sha256: "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277"),
+            "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": CoherePinnedFile(size: 8727, sha256: "2b0cea92a591f7870656c67c443da500fd7fcaae1cdb9988f09d077533e8cf45"),
+            "cohere_decoder_cache_external_v3.mlmodelc/model.mil": CoherePinnedFile(size: 198499, sha256: "664cb97f69c9385d15f3fec2d14dea3fb67bd0d69fed42cbcc83d88182a34d4f"),
+            "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": CoherePinnedFile(size: 167981120, sha256: "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f"),
+            "cohere_encoder.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "e32f519b70a7df077ea097ed9d2016338eac53ab55adbb256b5dd23f585281ab"),
+            "cohere_encoder.mlmodelc/coremldata.bin": CoherePinnedFile(size: 540, sha256: "6df4f60d7c53b9ce5b29027eead37fb3408c873b2cfbb16deb66d6dfa1392953"),
+            "cohere_encoder.mlmodelc/metadata.json": CoherePinnedFile(size: 2808, sha256: "059f305dfd76f1c9465e2d614dbe0b213d4c058d7e0a2da5afc855f359ef50b5"),
+            "cohere_encoder.mlmodelc/model.mil": CoherePinnedFile(size: 1180454, sha256: "ad387d47e170583b0210deceb87d271ba9dafb0f47b0878eb094205327950be4"),
+            "cohere_encoder.mlmodelc/weights/weight.bin": CoherePinnedFile(size: 717348480, sha256: "88d469357911f49f30aa93c8cb59515a050823a28b735433aaf465b432f7ce41"),
+            "vocab.json": CoherePinnedFile(size: 322131, sha256: "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076"),
+        ]
+    )
+
+    static let fullF16 = CohereModelPin(
+        revision: "3f6bb6d6f043ce1b3f642a1e879f3aea01ece01c",
+        repo: .cohereTranscribe2Coreml,
+        folder: "cohere-transcribe-2.0/f16",
+        subdirectory: "f16",
+        decoderVariant: .v3,
+        files: [
+            "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "ceee88110bdce7450ccb21e0f7286af986c5acb8f6e7721488776845c14e947f"),
+            "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": CoherePinnedFile(size: 1623, sha256: "d9a0aa9779e24b34c2ea1b26b6dd64aad71794c0f5ae46ddc7e7f212e601555d"),
+            "cohere_decoder_cache_external_v3.mlmodelc/metadata.json": CoherePinnedFile(size: 13820, sha256: "b6129b912736a3bdfe623f6250a867bdf6f195b462bbcbdd73dcc5ca61738fc5"),
+            "cohere_decoder_cache_external_v3.mlmodelc/model.mil": CoherePinnedFile(size: 384935, sha256: "55ba0e3730db1446d0fe64ec5bebc6e747acb13643ef199c10b97399cd9b588e"),
+            "cohere_decoder_cache_external_v3.mlmodelc/weights/weight.bin": CoherePinnedFile(size: 302232128, sha256: "d71006f19f7e9cd97f866df295583a691e7613a2de032f30d108628291e433b0"),
+            "cohere_encoder.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "36d7fd4ffdf65c7ce919526544c90c3f3676b511b2bc64fd28105de67568f1d2"),
+            "cohere_encoder.mlmodelc/coremldata.bin": CoherePinnedFile(size: 540, sha256: "fa871747683994d31cb6458a4a0a3628a33cf24ce6d8dedc61475d2d63d2f1e3"),
+            "cohere_encoder.mlmodelc/metadata.json": CoherePinnedFile(size: 2813, sha256: "f51096fb5eac61672ab66a69614ec5eef7f1b31ce706b42f40f61d44e1df08c9"),
+            "cohere_encoder.mlmodelc/model.mil": CoherePinnedFile(size: 2321010, sha256: "2d40435845772c5c5295200276528a98d0e86517376208648fd9e43792c91953"),
+            "cohere_encoder.mlmodelc/weights/weight.bin": CoherePinnedFile(size: 3949896320, sha256: "60d281eac35b82692881902d0bdb6cb2eeadd0ccd9d56268f69a350f764fac25"),
+            "vocab.json": CoherePinnedFile(size: 322131, sha256: "43439bf10b6818ed8df748a119abd0c8bd8d4d783baf5fa470d3a16903311076"),
+        ]
+    )
+}
+
+enum CohereStoreError: Error, Equatable {
+    case cancelled
+    case network
+    case writeFailed
+    case insufficientDiskSpace
+    case checksumMismatch
+    case ambiguousFiles
+    case installFailed
+}
+
+struct CohereInstalledPin {
+    let pin: CohereModelPin
+    let directory: URL
+    let isLegacy: Bool
+}
+
+/// Transactional filesystem store for Cohere model generations. Downloads are
+/// written to a sibling staging directory, verified and test-loaded there, and
+/// only then swapped into the active directory. Ordinary verification never
+/// mutates or deletes an install.
+enum CohereModelStore {
+    static let revisionMarkerFile = ".voicetypr-revision"
+
+    static var modelRoot: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/FluidAudio/Models/voicetypr", isDirectory: true)
+    }
+
+    /// Returns the newest usable generation without changing anything on disk.
+    /// Either the current or declared legacy manifest is a valid offline install.
+    static func installedPin(
+        current: CohereModelPin,
+        legacy: CohereModelPin?,
+        root: URL = modelRoot
+    ) -> CohereInstalledPin? {
+        let activeDirectory = current.directory(in: root)
+        if verifyManifest(in: activeDirectory, pin: current) {
+            return CohereInstalledPin(pin: current, directory: activeDirectory, isLegacy: false)
+        }
+        guard let legacy else { return nil }
+        let legacyDirectory = legacy.directory(in: root)
+        guard verifyManifest(in: legacyDirectory, pin: legacy) else { return nil }
+        return CohereInstalledPin(pin: legacy, directory: legacyDirectory, isLegacy: true)
+    }
+
+    /// The first pinned file, in path order, that is missing, has the wrong
+    /// byte size, or whose SHA-256 differs. This check is read-only.
+    static func firstMismatch(in directory: URL, pin: CohereModelPin) -> String? {
+        pin.files.keys.sorted().first { path in
+            guard let pinned = pin.files[path] else { return true }
+            return !fileMatches(directory.appendingPathComponent(path), pinned: pinned)
+        }
+    }
+
+    /// Full load-time verification for one pinned generation: every pinned
+    /// file matches byte-for-byte, and no non-hidden top-level model file or
+    /// `.mlmodelc` bundle sits outside that manifest. The extra-entry check is
+    /// load-bearing with FluidAudio 0.18.8, whose loader probes newer encoder
+    /// and decoder bundle names in the same directory. Hidden cache bookkeeping
+    /// (`.fluidaudio-revision`, `.voicetypr-revision`, `.DS_Store`) is not a
+    /// model input and does not make an install ambiguous.
+    static func verifyManifest(in directory: URL, pin: CohereModelPin) -> Bool {
+        firstMismatch(in: directory, pin: pin) == nil
+            && unexpectedTopLevelEntry(in: directory, pin: pin) == nil
+    }
+
+    static func verifyAnyManifest(
+        in directory: URL,
+        current: CohereModelPin,
+        legacy: CohereModelPin?
+    ) -> Bool {
+        if verifyManifest(in: directory, pin: current) { return true }
+        guard let legacy else { return false }
+        return verifyManifest(in: directory, pin: legacy)
+    }
+
+    static func unexpectedTopLevelEntry(in directory: URL, pin: CohereModelPin) -> String? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+            return "<unreadable>"
+        }
+        var allowed = Set<String>()
+        for path in pin.files.keys {
+            if let topLevel = path.split(separator: "/").first {
+                allowed.insert(String(topLevel))
+            }
+        }
+        for entry in entries.sorted() {
+            if entry.hasPrefix(".") || allowed.contains(entry) { continue }
+            return entry
+        }
+        return nil
+    }
+
+    /// Downloads, verifies, test-loads and publishes one generation. The
+    /// active directory is not touched until every pinned file in staging has
+    /// passed size + SHA-256 verification and `load` has succeeded on staging.
+    /// Any failure removes only staging.
+    @MainActor
+    static func install<Loaded>(
+        pin: CohereModelPin,
+        legacy: CohereModelPin? = nil,
+        root: URL = modelRoot,
+        download: (URL, @escaping @Sendable (UInt64, UInt64) -> Void) async throws -> Void,
+        load: (URL) async throws -> Loaded,
+        willLoad: @Sendable () -> Void,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> Loaded {
+        recoverTransactions(for: pin, legacy: legacy, root: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try ensureDiskSpace(for: pin, root: root)
+        let transaction = uniqueSibling(of: pin.directory(in: root), label: "staging")
+        // ModelHub preserves the remote precision subdirectory below its
+        // destination. Keep the same shape inside the transaction: the outer
+        // `<dir>.staging-*` is disposable transaction state, and the inner
+        // directory holds the exact file tree that can be published.
+        // Its leaf is the remote precision subdirectory because ModelHub
+        // writes `<destination>/<subdirectory>/<remote file>`.
+        let staging = transaction.appendingPathComponent(pin.subdirectory, isDirectory: true)
+        do {
+            try await download(staging) { completed, total in
+                guard total > 0 else { return }
+                progress(min(1.0, Double(completed) / Double(total)))
+            }
+            guard firstMismatch(in: staging, pin: pin) == nil else {
+                throw CohereStoreError.checksumMismatch
+            }
+            guard unexpectedTopLevelEntry(in: staging, pin: pin) == nil else {
+                throw CohereStoreError.ambiguousFiles
+            }
+            do {
+                try pin.revision.write(
+                    to: staging.appendingPathComponent(revisionMarkerFile),
+                    atomically: true,
+                    encoding: .utf8
+                )
+            } catch {
+                throw CohereStoreError.writeFailed
+            }
+            willLoad()
+            let loaded = try await load(staging)
+            try publish(staging: staging, pin: pin, root: root)
+            removeIfInsideManagedRoot(transaction, root: root)
+            return loaded
+        } catch is CancellationError {
+            removeIfInsideManagedRoot(transaction, root: root)
+            recoverTransactions(for: pin, legacy: legacy, root: root)
+            throw CohereStoreError.cancelled
+        } catch {
+            removeIfInsideManagedRoot(transaction, root: root)
+            // A failure inside the publish window can leave the previous
+            // install only in `.old-*` (for example if the direct rollback
+            // also failed). Recover it immediately rather than waiting for
+            // the next sidecar start.
+            recoverTransactions(for: pin, legacy: legacy, root: root)
+            throw error
+        }
+    }
+
+    /// Fetches every pinned file at its immutable revision into `staging`.
+    /// `staging` is the inner precision directory inside the transaction, so
+    /// its parent has the repo-root shape ModelHub's subdirectory downloader
+    /// writes into. The pinned manifest filter keeps newly added upstream
+    /// files out of the install until Voicetypr pins them explicitly.
+    static func downloadPinnedFiles(
+        _ pin: CohereModelPin,
+        into staging: URL,
+        progress: @escaping @Sendable (UInt64, UInt64) -> Void
+    ) async throws {
+        let totalBytes = pin.totalBytes
+        let maxFileBytes = pin.files.values.map(\.size).max() ?? 0
+        do {
+            try await ModelHub.download(
+                pin.repo,
+                subdirectory: pin.subdirectory,
+                to: staging.deletingLastPathComponent(),
+                config: DownloadConfig(maxFileBytes: Int64(maxFileBytes), maxTotalBytes: Int64(totalBytes)),
+                progressHandler: { downloadProgress in
+                    guard case .downloading = downloadProgress.phase else { return }
+                    let fraction = max(0.0, min(1.0, downloadProgress.fractionCompleted))
+                    progress(UInt64((Double(totalBytes) * fraction).rounded()), totalBytes)
+                },
+                shouldSkip: { remotePath in
+                    !includesRemotePath(remotePath, in: pin)
+                }
+            )
+        } catch is CancellationError {
+            throw CohereStoreError.cancelled
+        } catch {
+            if (error as? URLError)?.code == .cancelled {
+                throw CohereStoreError.cancelled
+            }
+            if isOutOfSpace(error) {
+                throw CohereStoreError.insufficientDiskSpace
+            }
+            if let downloadError = error as? DownloadError {
+                switch downloadError {
+                case .invalidArtifact, .sizeLimitExceeded:
+                    throw CohereStoreError.checksumMismatch
+                default:
+                    break
+                }
+            }
+            throw CohereStoreError.network
+        }
+    }
+
+    private static func isOutOfSpace(_ error: Error) -> Bool {
+        if case DownloadError.downloadFailed(_, let underlying) = error {
+            return isOutOfSpace(underlying)
+        }
+        let nsError = error as NSError
+        return nsError.code == NSFileWriteOutOfSpaceError
+            || (nsError.domain == NSPOSIXErrorDomain && nsError.code == ENOSPC)
+    }
+
+    private static func includesRemotePath(_ remotePath: String, in pin: CohereModelPin) -> Bool {
+        let prefix = pin.subdirectory + "/"
+        guard remotePath.hasPrefix(prefix) else { return false }
+        let relativePath = String(remotePath.dropFirst(prefix.count))
+        return pin.files.keys.contains { pinnedPath in
+            pinnedPath == relativePath || pinnedPath.hasPrefix(relativePath + "/")
+        }
+    }
+
+    /// Removes an installed model and every transaction artifact belonging to
+    /// either generation. Unlike startup recovery this never restores backups:
+    /// an explicit delete means delete.
+    static func delete(
+        current: CohereModelPin,
+        legacy: CohereModelPin?,
+        root: URL = modelRoot
+    ) {
+        let fileManager = FileManager.default
+        let active = current.directory(in: root)
+        removeIfInsideManagedRoot(active, root: root)
+        removeTransactionArtifacts(for: current, root: root)
+        var parents = [active.deletingLastPathComponent()]
+        if let legacy, legacy.directory(in: root) != active {
+            removeIfInsideManagedRoot(legacy.directory(in: root), root: root)
+            removeTransactionArtifacts(for: legacy, root: root)
+            parents.append(legacy.directory(in: root).deletingLastPathComponent())
+        }
+        for parent in parents {
+            pruneEmptyParents(startingAt: parent, root: root, fileManager: fileManager)
+        }
+    }
+
+    /// Recovers a crash or process kill inside the publish window. Staging is
+    /// always disposable. If the active directory is absent, backups are tried
+    /// newest-first but only a byte-verified current-or-legacy generation is
+    /// restored. Remaining backups are deleted only after that restored active
+    /// tree verifies again; when nothing verifies, every backup is preserved.
+    static func recoverTransactions(
+        for pin: CohereModelPin,
+        legacy: CohereModelPin? = nil,
+        root: URL = modelRoot
+    ) {
+        let fileManager = FileManager.default
+        let active = pin.directory(in: root)
+        let parent = active.deletingLastPathComponent()
+        guard isInsideManagedRoot(active, root: root),
+              let entries = try? fileManager.contentsOfDirectory(atPath: parent.path)
+        else { return }
+
+        let leaf = active.lastPathComponent
+        for entry in entries where entry.hasPrefix("\(leaf).staging-") {
+            removeIfInsideManagedRoot(parent.appendingPathComponent(entry, isDirectory: true), root: root)
+        }
+
+        let backups = transactionEntries(entries, parent: parent, leaf: leaf, label: "old")
+            .sorted { lhs, rhs in
+                if modificationDate(lhs) == modificationDate(rhs) {
+                    return lhs.lastPathComponent > rhs.lastPathComponent
+                }
+                return modificationDate(lhs) > modificationDate(rhs)
+            }
+        if directoryExists(active, fileManager: fileManager) {
+            guard !backups.isEmpty else { return }
+            // Only a verified active install makes backups disposable. If the
+            // active tree is corrupt, ambiguous or unrecognized, preserve the
+            // backup: it may be the last copy of the user's working model.
+            guard verifyAnyManifest(in: active, current: pin, legacy: legacy) else { return }
+            for backup in backups where fileManager.fileExists(atPath: backup.path) {
+                removeIfInsideManagedRoot(backup, root: root)
+            }
+            return
+        }
+        if fileManager.fileExists(atPath: active.path) {
+            // A non-directory at the active location is ambiguous user state;
+            // never delete it or destroy backups around it.
+            return
+        }
+        for backup in backups {
+            guard verifyAnyManifest(in: backup, current: pin, legacy: legacy) else { continue }
+            do {
+                try fileManager.moveItem(at: backup, to: active)
+            } catch {
+                // A failed restore must never turn into deletion: the backup is
+                // the only remaining copy of the previously working model.
+                return
+            }
+            guard verifyAnyManifest(in: active, current: pin, legacy: legacy) else {
+                try? fileManager.moveItem(at: active, to: backup)
+                return
+            }
+            for remaining in backups where remaining != backup && fileManager.fileExists(atPath: remaining.path) {
+                removeIfInsideManagedRoot(remaining, root: root)
+            }
+            return
+        }
+    }
+
+    private static func removeTransactionArtifacts(for pin: CohereModelPin, root: URL) {
+        let fileManager = FileManager.default
+        let active = pin.directory(in: root)
+        let parent = active.deletingLastPathComponent()
+        guard isInsideManagedRoot(active, root: root),
+              let entries = try? fileManager.contentsOfDirectory(atPath: parent.path)
+        else { return }
+        let leaf = active.lastPathComponent
+        for entry in entries
+        where entry.hasPrefix("\(leaf).staging-") || entry.hasPrefix("\(leaf).old-") {
+            removeIfInsideManagedRoot(parent.appendingPathComponent(entry, isDirectory: true), root: root)
+        }
+    }
+
+    private static func directoryExists(_ url: URL, fileManager: FileManager) -> Bool {
+        var isDirectory = ObjCBool(false)
+        return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    private static func transactionEntries(_ entries: [String], parent: URL, leaf: String, label: String) -> [URL] {
+        entries.compactMap { entry in
+            guard entry.hasPrefix("\(leaf).\(label)-") else { return nil }
+            return parent.appendingPathComponent(entry, isDirectory: true)
+        }
+    }
+
+    private static func modificationDate(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+    }
+
+    private static func publish(staging: URL, pin: CohereModelPin, root: URL) throws {
+        let fileManager = FileManager.default
+        let active = pin.directory(in: root)
+        guard isInsideManagedRoot(staging, root: root), isInsideManagedRoot(active, root: root) else {
+            throw CohereStoreError.installFailed
+        }
+        let backup = uniqueSibling(of: active, label: "old")
+        var movedActiveAside = false
+        do {
+            if fileManager.fileExists(atPath: active.path) {
+                try fileManager.moveItem(at: active, to: backup)
+                movedActiveAside = true
+            }
+            do {
+                try fileManager.moveItem(at: staging, to: active)
+            } catch {
+                if movedActiveAside, !fileManager.fileExists(atPath: active.path) {
+                    try? fileManager.moveItem(at: backup, to: active)
+                }
+                throw CohereStoreError.installFailed
+            }
+            if fileManager.fileExists(atPath: backup.path) {
+                removeIfInsideManagedRoot(backup, root: root)
+            }
+        } catch let error as CohereStoreError {
+            throw error
+        } catch {
+            throw CohereStoreError.installFailed
+        }
+    }
+
+    private static func ensureDiskSpace(for pin: CohereModelPin, root: URL) throws {
+        let metadataHeadroom: UInt64 = 64 << 20
+        let required = pin.totalBytes + metadataHeadroom
+        guard let values = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+              let available = values.volumeAvailableCapacityForImportantUsage,
+              available >= 0
+        else { return }
+        guard UInt64(available) >= required else {
+            throw CohereStoreError.insufficientDiskSpace
+        }
+    }
+
+    private static func fileMatches(_ url: URL, pinned: CoherePinnedFile) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd(), size == pinned.size else { return false }
+        try? handle.seek(toOffset: 0)
+        return sha256Hex(handle: handle) == pinned.sha256
+    }
+
+    private static func sha256Hex(handle: FileHandle) -> String? {
+        var hasher = SHA256()
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: 4 << 20)
+            } catch {
+                return nil
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func uniqueSibling(of url: URL, label: String) -> URL {
+        url.deletingLastPathComponent()
+            .appendingPathComponent("\(url.lastPathComponent).\(label)-\(UUID().uuidString.lowercased())", isDirectory: true)
+    }
+
+    private static func pruneEmptyParents(startingAt start: URL, root: URL, fileManager: FileManager) {
+        let rootPath = normalizedPath(root)
+        var parent = start.standardizedFileURL
+        while normalizedPath(parent).hasPrefix(rootPath + "/"),
+              (try? fileManager.contentsOfDirectory(atPath: parent.path).isEmpty) == true
+        {
+            try? fileManager.removeItem(at: parent)
+            parent = parent.deletingLastPathComponent()
+        }
+    }
+
+    private static func removeIfInsideManagedRoot(_ url: URL, root: URL) {
+        guard isInsideManagedRoot(url, root: root) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private static func isInsideManagedRoot(_ url: URL, root: URL) -> Bool {
+        normalizedPath(url).hasPrefix(normalizedPath(root) + "/")
+    }
+
+    private static func normalizedPath(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+}

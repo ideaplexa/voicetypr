@@ -16,7 +16,9 @@ use crate::parakeet::sidecar::{
 };
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-use super::cache::{fluid_audio_model_dir, model_files_complete};
+use super::cache::{cohere_update_size, fluid_audio_model_dir, model_files_complete};
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+use super::recovery::{begin_cohere_download, recover_before_admission};
 use super::{ParakeetManager, ParakeetModelStatus, ParakeetStreamRequest};
 
 impl ParakeetManager {
@@ -90,7 +92,10 @@ impl ParakeetManager {
                         .map(|language| (*language).to_string())
                         .collect(),
                     runtime: "coreml".to_string(),
-                    update_size: None,
+                    update_size: dirs::home_dir().and_then(|home| {
+                        let directory = fluid_audio_model_dir(&home, definition);
+                        cohere_update_size(&directory, definition)
+                    }),
                 })
                 .collect()
         }
@@ -219,6 +224,20 @@ impl ParakeetManager {
             };
 
             let fluid_audio_model_path = fluid_audio_model_dir(&home, definition);
+            // Catalog rendering and every load/stream admission share this
+            // check. A killed update can leave the previous install only in
+            // `.old-*`; recover it here, before the sidecar is asked to load.
+            // While a load/download owns the sidecar, staging may still be
+            // written to, so admission-time recovery stays conservative.
+            if definition.kind.is_cohere() && !self.client.is_loading_model() {
+                if let Err(error) = recover_before_admission(definition) {
+                    log::warn!(
+                        "Cohere transaction recovery failed for {}: {}",
+                        definition.id,
+                        error
+                    );
+                }
+            }
             let complete = model_files_complete(&fluid_audio_model_path, definition);
 
             if complete {
@@ -282,9 +301,22 @@ impl ParakeetManager {
                 eager_unload: Some(false),
             };
 
-            // Send to sidecar and let it handle the download
-            let estimated_size = definition.estimated_size;
+            // Send to sidecar and let it handle the download. Pinned Cohere
+            // generations know their exact byte total; catalog estimates cover
+            // the unpinned models.
+            let estimated_size = definition
+                .pin
+                .map(|pin| pin.files.iter().map(|file| file.size).sum())
+                .unwrap_or(definition.estimated_size);
             let mut last_downloaded = 0;
+            // Keep admission-time recovery closed while this download waits
+            // for the sidecar slot as well as while the child writes. Its
+            // cancel path performs recovery itself after reaping that child.
+            let _download_in_flight = if definition.kind.is_cohere() && definition.pin.is_some() {
+                Some(begin_cohere_download().await)
+            } else {
+                None
+            };
             match self
                 .send_command_with_progress_and_cancel(
                     app,
@@ -307,7 +339,9 @@ impl ParakeetManager {
                         .as_ref()
                         .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
                     {
-                        let _ = self.delete_model(app, model_name).await;
+                        // A cancelled update must never remove the model that
+                        // was already working; the sidecar owns transactional
+                        // staging cleanup, and a completed swap is valid too.
                         return Err("Cancelled by user".to_string());
                     }
 

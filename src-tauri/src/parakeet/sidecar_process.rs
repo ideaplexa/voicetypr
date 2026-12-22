@@ -197,16 +197,45 @@ impl ParakeetSidecar {
                     while !cancel.load(Ordering::Relaxed) {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
-                } => return Err(cancelled_error()),
+                } => {
+                    self.terminate_child_for_cancel(command).await;
+                    return Err(cancelled_error())
+                },
             }
         } else {
             self.write_command(command).await?;
         }
-        self.read_response(progress_callback, cancel_flag).await
+        self.read_response(command, progress_callback, cancel_flag)
+            .await
+    }
+
+    /// Kill and reap the child before any cancellable caller cleans up model
+    /// transactions. Filesystem recovery is safe only once the process that
+    /// was writing staging files cannot write another byte.
+    async fn terminate_child_for_cancel(&mut self, command: &ParakeetCommand) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let _ = child.start_kill();
+        let reaped = match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+            Ok(Ok(_status)) => true,
+            Ok(Err(error)) => {
+                warn!("Failed to reap cancelled Parakeet sidecar: {error}");
+                false
+            }
+            Err(_) => {
+                warn!("Timed out reaping cancelled Parakeet sidecar");
+                false
+            }
+        };
+        if reaped {
+            recover_cancelled_cohere_download(command);
+        }
     }
 
     pub(super) async fn read_response<F: FnMut(f32, Option<&str>)>(
         &mut self,
+        command: &ParakeetCommand,
         mut progress_callback: Option<&mut F>,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<ParakeetResponse, ParakeetError> {
@@ -215,7 +244,7 @@ impl ParakeetSidecar {
                 .as_ref()
                 .is_some_and(|flag| flag.load(Ordering::Relaxed))
             {
-                self.child.take();
+                self.terminate_child_for_cancel(command).await;
                 return Err(ParakeetError::SidecarError {
                     code: "cancelled".to_string(),
                     message: "Cancelled by user".to_string(),
@@ -304,3 +333,18 @@ impl ParakeetSidecar {
         }
     }
 }
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn recover_cancelled_cohere_download(command: &ParakeetCommand) {
+    if let ParakeetCommand::LoadModel {
+        model_id,
+        force_download: Some(true),
+        ..
+    } = command
+    {
+        crate::parakeet::manager::recovery::recover_after_confirmed_download_cancel(model_id);
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn recover_cancelled_cohere_download(_: &ParakeetCommand) {}
