@@ -2,7 +2,7 @@ import type { CommandSkippedReason, SendSkippedReason, PolishSkippedReason, Dict
 import type { IslandIcon } from '@/pill/icons';
 import { deliveryError, deliveryFeedback } from '@/lib/kept-delivery';
 import { elapsed } from '@/pill/copy';
-export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'copy_last_pre_polish' | 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number };
+export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'copy_last_pre_polish' | 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number } | { command: 'copy_text_to_clipboard'; text: string };
 export interface CardAction { label: string; call: CardCommand }
 export interface FeedbackCard { key: string; title: string; sub: string; tone: 'neutral' | 'amber' | 'red'; duration: number | null; expiresAt?: number; liveGeneration?: number; recoveryGeneration?: number; retryFailed?: boolean; micStatus?: { generation: number; resolves: 'new_take' | 'recording' }; glyph?: IslandIcon; closeLabel?: string; actions: CardAction[];
   /** The app tile replaces the glyph (a held take names the app it started in). */
@@ -37,6 +37,11 @@ export function blockedCard(e: DictationBlocked, mac: boolean): FeedbackCard {
   return {...card(`blocked:${e.kind}`,title,sub,e.kind === 'starting_up' ? 3200 : null,e.kind === 'mic_busy' ? 'red' : 'amber',label ? [action(label,e.action)] : []),micStatus:e.kind.startsWith('mic_') ? {generation:e.generation,resolves:'recording'} : undefined,glyph:e.kind.startsWith('mic_') ? 'mic-off' : e.kind==='accessibility_off' ? 'clipboard' : 'bang'};
 }
 export function recoveryCard(e: DictationRecovery, now: number): FeedbackCard {
+  if (e.kind === 'no_audio') return {
+    ...card(`recovery:${e.id}`,'No audio detected','Check your mic or input volume',null,'amber',[action('Choose mic','choose_mic')]),
+    recoveryGeneration:e.generation,glyph:'mic-off',expiresAt:now+e.expires_in_ms,
+    micStatus:{generation:e.generation,resolves:'new_take'},
+  };
   if (e.kind === 'mic_dropped_empty') return {...card(`recovery:${e.id}`,'Mic disconnected · no audio captured'),micStatus:{generation:e.generation,resolves:'new_take'},glyph:'mic-off',expiresAt:now+e.expires_in_ms};
   if (e.source_changed) {
     const actions: CardAction[]=[];
@@ -70,14 +75,14 @@ export function recoveryCard(e: DictationRecovery, now: number): FeedbackCard {
   const titles = {
     cloud_failed: `${e.engine_short} unreachable`, network_offline: 'Network offline',
     model_missing: `${e.engine_short} isn't downloaded`, remote_offline: `${e.engine_short} is offline`,
-    unknown: 'Recording recovered', integrity: 'Recording interrupted', no_speech: 'No speech heard',
+    unknown: 'Recording recovered', integrity: 'Recording interrupted', no_speech: 'No speech heard', no_audio: 'No audio detected',
     engine_timed_out: 'Transcription timed out', engine_failed: 'Transcription failed', key_rejected: `${e.engine_short} rejected the key`, incomplete: 'Recording cut short',
   };
   // A null engine retries with the model that failed.
   const retry: CardAction = {label:'Retry',call:{command:'retry_kept_dictation',id:e.id,engine:null}};
   const alternative: CardAction[] = e.alt_engine_short && e.alt_engine_id ? [{label:`Retry with ${e.alt_engine_short}`,call:{command:'retry_kept_dictation',id:e.id,engine:e.alt_engine_id}}] : [];
   // A failed take's card is its only failure message, so with no other model ready it offers Retry on the source that failed.
-  const actions: CardAction[] = e.retry_ready === false ? [] : e.kind === 'unknown' ? [retry] : e.kind === 'no_speech' ? [{label:'Transcribe anyway',call:{command:'transcribe_anyway',id:e.id}}] : e.kind === 'key_rejected' ? [action('Fix key','open_cloud_keys'), retry] : e.kind === 'engine_timed_out' || e.kind === 'engine_failed' || e.kind === 'incomplete' || !alternative.length ? [retry, ...alternative] : alternative;
+  const actions: CardAction[] = e.retry_ready === false ? [] : e.kind === 'unknown' ? [retry] : e.kind === 'no_speech' ? [{label:'Transcribe anyway',call:{command:'transcribe_anyway',id:e.id}},action('Choose mic','choose_mic')] : e.kind === 'key_rejected' ? [action('Fix key','open_cloud_keys'), retry] : e.kind === 'engine_timed_out' || e.kind === 'engine_failed' || e.kind === 'incomplete' || !alternative.length ? [retry, ...alternative] : alternative;
   if (e.kind === 'incomplete' && e.partial) {
     const ms = e.partial.captured_ms;
     const length = ms === null ? 'Partial recording' : ms < 1000 ? 'Under 1 s saved' : `${elapsed(Math.floor(ms/1000))} saved`;
@@ -140,10 +145,12 @@ export function noteCard(e: DictationNote): FeedbackCard {
       : card(e.kind,e.captured_ms === null ? "Couldn't save all the audio · recording kept" : `Couldn't save all the audio · cut short at ${elapsed(Math.floor(e.captured_ms/1000))}`,'The audio before that is kept. Retry it from Home.',null,'amber');
     case 'mic_silent_live': return {...card(`mic_silent_live:${e.generation}`,'Your mic sent silence — is it muted?','',null,'amber',[action('Choose mic','choose_mic')]),liveGeneration:e.generation};
     case 'mic_silent': return {...card(e.kind,'Your mic sent silence — is it muted?','',5000,'amber',[action('Choose mic','choose_mic')]),micStatus:{generation:e.generation,resolves:'new_take'}};
+    case 'mic_switched': return card(e.kind,'Mic switched','Dictate again when ready',5000,'neutral');
     case 'translate_failed': return card(e.kind,'Translation failed · using original text');
     case 'model_fallback': return card(e.kind,`Using ${e.alt_engine_short} · ${e.engine_short} isn't downloaded`);
     case 'gpu_fallback': return card(e.kind,'GPU unavailable · using the CPU');
     case 'polish_skipped': return card(e.kind,reasons[e.reason]);
+    case 'polish_cli_command': return {...card(e.kind,`${e.auth ? 'Sign in required' : 'Update required'} — run ${e.command}`,'',6500,'amber',[{label:'Copy command',call:{command:'copy_text_to_clipboard',text:e.command}}])};
     case 'command_skipped': return card(e.kind,`Didn't delete · ${commandSkipped[e.reason]}`);
     case 'send_skipped': return card(e.kind,sendSkipped[e.reason],e.reason === 'terminal' ? 'Turn on Enter for it in Polish' : '');
     case 'command_mode': return card(e.kind, {
@@ -155,6 +162,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
       timeout: 'Couldn’t read the selection · try again',
       selection_changed: 'Selection changed · nothing pasted',
       focus_changed: 'Focus changed · nothing pasted',
+      no_audio: 'No audio detected · Your text is unchanged',
       failed: 'Command failed · try again',
     }[e.reason], '', 5000, 'neutral', []);
     case 'agent_note_offer': return card(e.kind,'Tell AI apps this was dictated?','Adds one line you choose, only if you turn it on',10000,'neutral',[action('Show me','open_agent_note')]);

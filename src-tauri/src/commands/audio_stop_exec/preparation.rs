@@ -94,7 +94,7 @@ pub(super) async fn prepare_transcription(input: PreparationInput) -> Preparatio
         let kind = if mic_dropped {
             RecoveryKind::MicDroppedEmpty
         } else {
-            RecoveryKind::NoSpeech
+            RecoveryKind::NoAudio
         };
         keep_silent_in_order(
             &app,

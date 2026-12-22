@@ -259,7 +259,7 @@ async fn kept_in_order(
         &path,
         move |app, path| async move {
             let _completion = completion;
-            if mic_silent {
+            if mic_silent && kind != crate::recording::island::RecoveryKind::NoAudio {
                 let note = crate::outcome::Outcome::Note(crate::outcome::Note::MicSilent);
                 crate::outcome::present(&app, crate::outcome::Scope::take(generation), note);
             }

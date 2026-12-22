@@ -59,9 +59,7 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
                     crate::outcome::present(
                         &app_for_process,
                         crate::outcome::Scope::take(task_generation),
-                        crate::outcome::Outcome::Note(Note::PolishSkipped {
-                            reason: island::polish_reason(error),
-                        }),
+                        crate::outcome::Outcome::Note(island::polish_note(error)),
                     );
                     log::warn!(
                         "AI polish failed with {}; delivering deterministic text",

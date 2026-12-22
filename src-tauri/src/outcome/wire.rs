@@ -204,6 +204,7 @@ fn notify_when_pill_is_off<R: tauri::Runtime>(
                 || !matches!(
                     recovery.kind(),
                     RecoveryKind::NoSpeech
+                        | RecoveryKind::NoAudio
                         | RecoveryKind::MicDroppedEmpty
                         | RecoveryKind::Incomplete
                 ) =>

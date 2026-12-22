@@ -33,7 +33,7 @@ const sendReasons = all<SendSkippedReason>({typed_since:true,focus_changed:true,
 const commandReasons = all<CommandSkippedReason>({nothing_to_delete:true,typed_since:true,focus_changed:true,too_late:true,not_watching:true});
 const polishReasons = all<PolishSkippedReason>({timeout:true,rate_limited:true,network:true,guard:true,changed_number:true,changed_negation:true,changed_language:true,changed_content:true,long_unpunctuated:true,error:true});
 const blockedKinds = all<BlockedKind>({license_check_failed:true,license_verify_required:true,trial_ended:true,trial_not_started:true,no_engine:true,cloud_key_missing:true,cloud_key_rejected:true,soniox_storage_full:true,disk_full:true,mic_permission_denied:true,mic_missing:true,mic_busy:true,accessibility_off:true,starting_up:true});
-const recoveryKinds = all<RecoveryKind>({cloud_failed:true,network_offline:true,model_missing:true,remote_offline:true,unknown:true,no_speech:true,integrity:true,mic_dropped_empty:true,engine_timed_out:true,engine_failed:true,key_rejected:true,incomplete:true});
+const recoveryKinds = all<RecoveryKind>({cloud_failed:true,network_offline:true,model_missing:true,remote_offline:true,unknown:true,no_speech:true,integrity:true,mic_dropped_empty:true,engine_timed_out:true,engine_failed:true,key_rejected:true,incomplete:true,no_audio:true});
 // The longest engine names the pill shows (pill/context.rs engine_short_name).
 const engine = 'Parakeet Unified', alt = 'Whisper Medium';
 const notes: DictationNote[] = [
@@ -43,7 +43,7 @@ const notes: DictationNote[] = [
   ...polishReasons.map((reason):DictationNote => ({generation:1,kind:'polish_skipped',reason})),
   ...commandReasons.map((reason):DictationNote => ({generation:1,kind:'command_skipped',reason})),
   ...sendReasons.map((reason):DictationNote => ({generation:1,kind:'send_skipped',reason})),
-  {generation:1,kind:'agent_note_offer'},
+  {generation:1,kind:'agent_note_offer'},{generation:1,kind:'mic_switched'},
 ];
 const cards: Array<[string,FeedbackCard]> = [
   ...notes.map((e):[string,FeedbackCard] => [`note:${e.kind}${'reason' in e ? `:${e.reason}` : ''}`, noteCard(e)]),

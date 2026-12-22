@@ -386,9 +386,7 @@ pub(super) fn notify_ai_polish_failure(app: &AppHandle, error: &AiProviderError)
     crate::outcome::present(
         app,
         crate::outcome::Scope::take(current_recording_generation()),
-        crate::outcome::Outcome::Note(Note::PolishSkipped {
-            reason: island::polish_reason(error),
-        }),
+        crate::outcome::Outcome::Note(island::polish_note(error)),
     );
 
     if is_ai_auth_error(error) {

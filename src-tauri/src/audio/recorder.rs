@@ -55,6 +55,10 @@ pub struct AudioRecorder {
     last_capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
     end_of_speech: Option<EndOfSpeech>,
     file_feed: Option<Arc<FileFeed>>,
+    /// Sticky for one take once the silence detector has heard voice; reset by
+    /// each start. Read-only outside the callback, so the mid-take mic switch
+    /// can tell a dead-mic take from one that holds real speech.
+    speech_observed: Arc<AtomicBool>,
 }
 
 #[path = "recorder_control.rs"]
@@ -113,6 +117,7 @@ impl AudioRecorder {
             last_capture_metrics: Arc::new(Mutex::new(None)),
             end_of_speech: None,
             file_feed: None,
+            speech_observed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -164,6 +169,7 @@ impl AudioRecorder {
             .last_capture_metrics
             .lock()
             .map_err(|e| format!("Failed to acquire capture metrics lock: {e}"))? = None;
+        self.speech_observed.store(false, Ordering::SeqCst);
 
         let output_path = PathBuf::from(output_path);
         let (stop_tx, stop_rx) = mpsc::channel();
@@ -172,6 +178,7 @@ impl AudioRecorder {
         let stop_tx_clone = stop_tx.clone();
         let last_capture_metrics = self.last_capture_metrics.clone();
         let end_of_speech = self.end_of_speech;
+        let speech_observed = self.speech_observed.clone();
 
         // Create audio level channel (f64 for EBU R128 loudness values)
         let (audio_level_tx, audio_level_rx) = mpsc::sync_channel::<f64>(8);
@@ -200,6 +207,7 @@ impl AudioRecorder {
             let silence_detector = Arc::new(Mutex::new(
                 SilenceDetector::new().with_end_of_speech(end_of_speech),
             ));
+            let speech_observed = speech_observed.clone();
             let capture_metrics = Arc::new(CaptureMetricsAccumulator::new(
                 config.sample_rate().0,
                 config.channels(),
@@ -380,6 +388,7 @@ impl AudioRecorder {
                 let silence_event_tx_clone = silence_event_tx.clone();
                 let silence_detector_clone = silence_detector.clone();
                 let level_meter_clone = level_meter.clone();
+                let speech_observed_rt = speech_observed.clone();
                 let stop_requested_clone = stop_requested.clone();
                 let callback_drained_clone = callback_drained.clone();
                 let stream_tap_rt: Option<StreamTapRt> = stream_tap_rt;
@@ -434,6 +443,9 @@ impl AudioRecorder {
                         if let Ok(mut detector) = silence_detector_clone.try_lock() {
                             if let Some(event) = detector.update(rms) {
                                 let _ = silence_event_tx_clone.try_send(event);
+                            }
+                            if detector.speech_detected() {
+                                speech_observed_rt.store(true, Ordering::Relaxed);
                             }
                         }
 

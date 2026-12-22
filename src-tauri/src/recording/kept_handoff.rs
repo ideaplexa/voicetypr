@@ -307,6 +307,16 @@ async fn handoff_with(
     capture: CaptureRecovery,
     attempted: Option<RetrySelection>,
 ) {
+    if capture.kind == RecoveryKind::NoAudio {
+        if super::queue::is_command(generation) {
+            audio::finalize_in_flight_audio(generation, path);
+            crate::command_mode::note(app, crate::command_mode::Reason::NoAudio);
+        } else {
+            super::storage::remove_finished_audio(path);
+            super::no_audio(app, generation);
+        }
+        return;
+    }
     if super::queue::is_command(generation) {
         audio::finalize_in_flight_audio(generation, path);
         crate::command_mode::note(app, crate::command_mode::Reason::Failed);

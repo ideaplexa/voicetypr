@@ -11,7 +11,7 @@ const blocked: Record<BlockedKind,[IslandAction,string,string]> = {
   no_engine:['open_models','No voice engine set up','Set up'],cloud_key_missing:['open_cloud_keys','Cloud key missing','Fix key'],cloud_key_rejected:['open_cloud_keys','Cloud key rejected','Fix key'],soniox_storage_full:['open_storage','Soniox storage is full','Clean up'],disk_full:['open_settings','Disk is full',''],
   mic_permission_denied:['open_mic_settings','Microphone access is off','Open System Settings'],mic_missing:['choose_mic','No microphone','Choose mic'],mic_busy:['choose_mic','Mic in use by another app','Choose mic'],accessibility_off:['open_accessibility','Allow Accessibility to paste automatically','Open System Settings'],starting_up:['open_models','Getting ready…',''],
 };
-const recoveries: RecoveryKind[]=['cloud_failed','network_offline','model_missing','remote_offline','integrity','no_speech','mic_dropped_empty'];
+const recoveries: RecoveryKind[]=['cloud_failed','network_offline','model_missing','remote_offline','integrity','no_speech','no_audio','mic_dropped_empty'];
 const notes: Array<[DictationNote,string]> = [
   [{generation:1,kind:'mic_dropped',captured_ms:42000},'Mic disconnected · using the 0:42 we got'],
   [{generation:1,kind:'storage_failed'},"Couldn't keep the recording"],
@@ -30,6 +30,9 @@ const notes: Array<[DictationNote,string]> = [
   [{generation:1,kind:'send_skipped',reason:'terminal'},"Not sent · it's a terminal"],
   [{generation:1,kind:'send_skipped',reason:'unknown_app'},"Not sent · couldn't tell the app"],
   [{generation:1,kind:'command_mode',reason:'selection_changed'},'Selection changed · nothing pasted'],
+  [{generation:1,kind:'command_mode',reason:'no_audio'},'No audio detected · Your text is unchanged'],
+  [{generation:1,kind:'polish_cli_command',auth:true,command:'fx login'},'Sign in required — run fx login'],
+  [{generation:1,kind:'polish_cli_command',auth:false,command:'fx update'},'Update required — run fx update'],
   [{generation:1,kind:'agent_note_offer'},"Tell AI apps this was dictated?"],
 ];
 const fixture=(key:string,duration:number|null=1000):FeedbackCard=>({key,title:key,sub:'',tone:'neutral',duration,actions:[]});
@@ -44,10 +47,10 @@ describe('feedback stack rules',()=>{
 });
 describe('complete event copy mapping',()=>{
   it.each(Object.entries(blocked))('maps blocked %s',(kind,[action,title,label])=>{const c=blockedCard({generation:1,kind:kind as BlockedKind,action},true);expect(c.title).toBe(title);expect(c.actions[0]?.label ?? '').toBe(label);expect(c.duration).toBe(kind==='starting_up'?3200:null);expect(c.tone).toBe(kind==='mic_busy'?'red':'amber');});
-  it.each(recoveries)('maps recovery %s',kind=>{const c=recoveryCard({generation:1,id:'clip',kind,engine_short:'Soniox',alt_engine_short:'Parakeet',alt_engine_id:'parakeet-tdt-0.6b-v3',expires_in_ms:30000},10);expect(c.expiresAt).toBe(30010);if(kind==='no_speech'){expect(c.title).toBe('No speech heard');expect(c.sub).toBe('Audio kept for 30 s');expect(c.actions[0].label).toBe('Transcribe anyway');}else if(kind==='mic_dropped_empty'){expect(c.duration).toBe(3500);expect(c.actions).toHaveLength(0);}else{expect(c.title).toContain(' · Recording kept');expect(c.sub).toBe('Temporary audio · Manage in Home');expect(c.actions.map(a=>a.label)).toEqual(['Retry with Parakeet']);}});
+  it.each(recoveries)('maps recovery %s',kind=>{const c=recoveryCard({generation:1,id:'clip',kind,engine_short:'Soniox',alt_engine_short:'Parakeet',alt_engine_id:'parakeet-tdt-0.6b-v3',expires_in_ms:30000},10);expect(c.expiresAt).toBe(30010);if(kind==='no_audio'){expect(c.title).toBe('No audio detected');expect(c.sub).toBe('Check your mic or input volume');expect(c.actions.map(a=>a.label)).toEqual(['Choose mic']);expect(c.actions.some(a=>a.label==='Transcribe anyway')).toBe(false);}else if(kind==='no_speech'){expect(c.title).toBe('No speech heard');expect(c.sub).toBe('Audio kept for 30 s');expect(c.actions[0].label).toBe('Transcribe anyway');}else if(kind==='mic_dropped_empty'){expect(c.duration).toBe(3500);expect(c.actions).toHaveLength(0);}else{expect(c.title).toContain(' · Recording kept');expect(c.sub).toBe('Temporary audio · Manage in Home');expect(c.actions.map(a=>a.label)).toEqual(['Retry with Parakeet']);}});
   it('names a rejected key and offers Fix key, then Retry',()=>{const c=recoveryCard({generation:1,id:'clip',kind:'key_rejected',engine_short:'Soniox',alt_engine_short:'Parakeet',alt_engine_id:'parakeet-tdt-0.6b-v3',expires_in_ms:600_000},0);expect(c.title).toBe('Soniox rejected the key · Recording kept');expect(c.actions.map(a=>a.call)).toEqual([{command:'island_action',action:'open_cloud_keys'},{command:'retry_kept_dictation',id:'clip',engine:null}]);});
   it('gives a restored no-speech clip its real lifetime, not 30 s',()=>{expect(recoveryCard({generation:1,id:'clip',kind:'no_speech',engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:300_000},0).sub).toBe('Temporary audio · Manage in Home');expect(recoveryCard({generation:1,id:'clip',kind:'no_speech',engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:7*24*3600_000},0).sub).toBe('Audio kept up to 7 days · Manage in Home');});
-  it.each(recoveries.filter(k=>!['no_speech','mic_dropped_empty'].includes(k)))('offers Retry on the failed source for %s when no other model is ready',kind=>{expect(recoveryCard({generation:1,id:'clip',kind,engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:1000},0).actions.map(a=>a.call)).toEqual([{command:'retry_kept_dictation',id:'clip',engine:null}]);});
+  it.each(recoveries.filter(k=>!['no_speech','no_audio','mic_dropped_empty'].includes(k)))('offers Retry on the failed source for %s when no other model is ready',kind=>{expect(recoveryCard({generation:1,id:'clip',kind,engine_short:'Whisper',alt_engine_short:null,alt_engine_id:null,expires_in_ms:1000},0).actions.map(a=>a.call)).toEqual([{command:'retry_kept_dictation',id:'clip',engine:null}]);});
   it.each(['integrity','no_speech'] as const)('does not offer %s retry before WAV finalization',kind=>{
     const c=recoveryCard({generation:1,id:'clip',kind,engine_short:'Parakeet',alt_engine_short:'Parakeet',alt_engine_id:'v3',expires_in_ms:30000,retry_ready:false},0);
     expect(c.actions).toEqual([]);expect(c.sub).toBe('Audio is still finishing…');expect(c.closeLabel).toBe('Close, recording kept');
@@ -113,6 +116,16 @@ describe('feedback transport and actions',()=>{
     fireEvent.click(h.get('.act'));
     await h.settle(0);
     expect(h.invoke).toHaveBeenCalledWith('copy_last_pre_polish',{generation:42});
+  });
+  it('copies only the curated CLI command when its action is clicked',async()=>{
+    const h=await mount();
+    h.emit('dictation-note',{generation:1,kind:'polish_cli_command',auth:true,command:'fx login'});
+    await h.settle(500);
+    expect(h.invoke).not.toHaveBeenCalledWith('copy_text_to_clipboard',expect.anything());
+    expect(h.get('.card-title').textContent).toBe('Sign in required — run fx login');
+    fireEvent.click(h.get('.card-actions .act'));
+    await h.settle(0);
+    expect(h.invoke).toHaveBeenCalledWith('copy_text_to_clipboard',{text:'fx login'});
   });
   it('never releases sticky feedback ownership and requests native hide',async()=>{
     const h=await mount();h.emit('dictation-blocked',{generation:1,kind:'mic_missing',action:'choose_mic'});await h.settle(1500);

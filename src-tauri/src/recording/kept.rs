@@ -115,6 +115,28 @@ impl Recovery {
         self.alt_engine_id = alternative.map(|(m, _)| m);
     }
 }
+/// A dead input has no audio worth retaining. The card is still a typed
+/// recovery so it gets one lease-like, expiry-scoped pill surface, but its id
+/// is deliberately absent from the store: there is nothing to transcribe.
+pub(crate) fn no_audio<R: tauri::Runtime>(app: &AppHandle<R>, generation: u64) {
+    let recovery = Recovery {
+        generation,
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: RecoveryKind::NoAudio,
+        engine_short: String::new(),
+        alt_engine_short: None,
+        alt_engine_id: None,
+        expires_in_ms: RecoveryKind::NoAudio.ttl_ms(),
+        retry_ready: false,
+        retry_failed: false,
+        partial: None,
+        unsaved: false,
+        delivery_issue: None,
+        source_changed: false,
+    };
+    emit_recovery(app, &recovery);
+}
+
 fn emit_recovery<R: tauri::Runtime>(app: &AppHandle<R>, recovery: &Recovery) {
     crate::outcome::present(
         app,

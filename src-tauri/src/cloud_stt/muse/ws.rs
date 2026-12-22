@@ -158,15 +158,26 @@ async fn send_audio<W>(
 where
     W: Sink<Message, Error = WsError> + Unpin,
 {
+    let mut hold = super::super::ws_audio::LeadingZeroHold::new();
     loop {
         match control.recv().await {
             Some(super::super::ws_audio::Control::Chunk(samples)) => {
                 let queued = samples.len();
+                if hold.hold(&samples) {
+                    queued_samples.fetch_sub(queued, Ordering::Relaxed);
+                    continue;
+                }
                 let converted = converter.push(&samples);
                 queued_samples.fetch_sub(queued, Ordering::Relaxed);
                 send_pcm(&mut write, &converted?).await?;
             }
             Some(super::super::ws_audio::Control::Finalize) => {
+                if !hold.started() {
+                    // A fully digital-zero take never billed a turn: close
+                    // without end-of-stream so dead-input recovery owns it.
+                    let _ = timeout(Duration::from_secs(1), write.send(Message::Close(None))).await;
+                    return Err(MuseError::Network);
+                }
                 send_pcm(&mut write, &converter.finish()?).await?;
                 send(&mut write, json_frame(&ClientEvent::EndStream)?).await?;
                 return Ok(write);

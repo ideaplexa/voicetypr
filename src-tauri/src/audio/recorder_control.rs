@@ -377,6 +377,12 @@ impl super::AudioRecorder {
             .and_then(|mut guard| guard.take())
     }
 
+    /// Whether the running take has heard voice yet (sticky for the take).
+    /// False either means dead/silent mic so far or no take at all.
+    pub fn speech_observed(&self) -> bool {
+        self.speech_observed.load(Ordering::SeqCst)
+    }
+
     pub fn is_recording(&self) -> bool {
         self.recording_handle
             .lock()

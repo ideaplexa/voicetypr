@@ -249,14 +249,29 @@ pub async fn set_audio_device(app: AppHandle, device_name: Option<String>) -> Re
         .is_recording();
     if recording {
         // The take is cancelled (stop rules unchanged); say so instead of
-        // leaving the island on a capture that no longer exists.
+        // leaving the island on a capture that no longer exists. A take that
+        // has not heard voice yet loses nothing — a dead-mic take the user is
+        // switching away from — so it gets a ready-to-retry cue instead of
+        // the failure notice; restarting capture in place would have to
+        // re-enter the hotkey/generation contract, which a settings command
+        // must not do (invariants 3-4).
         let generation = crate::commands::audio::current_recording_generation();
+        let speech_observed = recorder_state
+            .inner()
+            .0
+            .lock()
+            .map_err(|e| format!("Failed to acquire recorder lock: {}", e))?
+            .speech_observed();
         log::info!("Cancelling the current take because the microphone changed");
         crate::commands::audio::cancel_recording(app.clone()).await?;
         crate::outcome::present(
             &app,
             crate::outcome::Scope::take(generation),
-            crate::outcome::Outcome::TakeEnded(crate::outcome::TakeEnded::MicrophoneChanged),
+            if speech_observed {
+                crate::outcome::Outcome::TakeEnded(crate::outcome::TakeEnded::MicrophoneChanged)
+            } else {
+                crate::outcome::Outcome::Note(crate::recording::island::Note::MicSwitched)
+            },
         );
     }
 

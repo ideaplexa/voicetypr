@@ -437,16 +437,27 @@ where
     W: Sink<Message, Error = WsError> + Unpin,
 {
     let mut pending = Vec::new();
+    let mut hold = super::super::ws_audio::LeadingZeroHold::new();
     loop {
         match control.recv().await {
             Some(Control::Chunk(samples)) => {
                 let queued = samples.len();
+                if hold.hold(&samples) {
+                    queued_samples.fetch_sub(queued, Ordering::Relaxed);
+                    continue;
+                }
                 let converted = converter.push(&samples);
                 queued_samples.fetch_sub(queued, Ordering::Relaxed);
                 pending.extend_from_slice(&converted.map_err(|_| SttError::BadResponse)?);
                 send_full_frames(&mut write, &mut pending).await?;
             }
             Some(Control::Finalize) => {
+                if !hold.started() {
+                    // A fully digital-zero take never billed a turn: close
+                    // without terminating so dead-input recovery owns it.
+                    let _ = timeout(WRITE_TIMEOUT, write.send(Message::Close(None))).await;
+                    return Err(SttError::Network);
+                }
                 let tail = converter.finish().map_err(|_| SttError::BadResponse)?;
                 pending.extend_from_slice(&tail);
                 send_full_frames(&mut write, &mut pending).await?;

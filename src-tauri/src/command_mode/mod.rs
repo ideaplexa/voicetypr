@@ -20,6 +20,7 @@ pub enum Reason {
     Timeout,
     SelectionChanged,
     FocusChanged,
+    NoAudio,
     Failed,
 }
 

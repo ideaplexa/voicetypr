@@ -13,7 +13,10 @@ pub enum RecoveryKind {
     NetworkOffline,
     ModelMissing,
     RemoteOffline,
+    /// Real non-zero input arrived, but no speech was heard with high confidence.
     NoSpeech,
+    /// The mic sent only digital zeroes: perhaps it is muted or disconnected.
+    NoAudio,
     Integrity,
     MicDroppedEmpty,
     /// The local engine ran out of time (often a cold load); the same model can retry.
@@ -28,7 +31,7 @@ pub enum RecoveryKind {
 }
 impl RecoveryKind {
     pub fn ttl_ms(self) -> u64 {
-        if self == Self::NoSpeech {
+        if matches!(self, Self::NoSpeech | Self::NoAudio) {
             30_000
         } else {
             600_000
@@ -37,7 +40,7 @@ impl RecoveryKind {
     /// Whether "save failed recordings" keeps this kind on disk for days. A
     /// take that heard nothing is not a failure, so it stays temporary.
     pub fn saved_with_failed_recordings(self) -> bool {
-        !matches!(self, Self::NoSpeech | Self::MicDroppedEmpty)
+        !matches!(self, Self::NoSpeech | Self::NoAudio | Self::MicDroppedEmpty)
     }
 }
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -125,6 +128,14 @@ pub enum Note {
     PolishSkipped {
         reason: PolishReason,
     },
+    /// A local agent CLI needs sign-in or an update. `command` is Voicetypr's
+    /// static curated command hint, never subprocess output, so the pill may
+    /// show it and copy it on request.
+    PolishCliCommand {
+        /// True: sign-in required; false: CLI update required.
+        auth: bool,
+        command: &'static str,
+    },
     /// "Delete that" did nothing, and why.
     CommandSkipped {
         reason: crate::insertion::voice_keys::SkipReason,
@@ -135,6 +146,9 @@ pub enum Note {
     },
     /// The first good paste into an AI app offers the note for AI apps, once.
     AgentNoteOffer,
+    /// The mic changed mid-take before any voice reached it: nothing was
+    /// lost, the next take already uses the new mic.
+    MicSwitched,
     /// macOS is compiling Parakeet for the Neural Engine; the take waits and is kept.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ParakeetPreparing,
@@ -150,6 +164,26 @@ pub(crate) struct NoteEvent {
 pub fn withdraw_live_mic_silent(app: &AppHandle, generation: u64) {
     crate::commands::pill_feedback::withdraw_live_mic_silent(app, generation);
 }
+/// The pill note for a Polish failure. CLI sign-in/update errors carry their
+/// static curated command so the card can offer to copy it; everything else
+/// stays a content-free reason.
+pub fn polish_note(error: &crate::ai::error::AiProviderError) -> Note {
+    use crate::ai::error::AiProviderError;
+    match error {
+        AiProviderError::CliAuthRequired(command) => Note::PolishCliCommand {
+            auth: true,
+            command,
+        },
+        AiProviderError::CliOutdated(command) => Note::PolishCliCommand {
+            auth: false,
+            command,
+        },
+        _ => Note::PolishSkipped {
+            reason: polish_reason(error),
+        },
+    }
+}
+
 pub fn polish_reason(error: &crate::ai::error::AiProviderError) -> PolishReason {
     use crate::ai::{error::AiProviderError, output_guard::OutputGuardReason};
     match error {

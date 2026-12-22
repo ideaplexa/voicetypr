@@ -8,6 +8,7 @@ fn every_recovery_kind_is_in_the_observability_vocabulary() {
         ModelMissing,
         RemoteOffline,
         NoSpeech,
+        NoAudio,
         Integrity,
         MicDroppedEmpty,
         EngineTimedOut,
@@ -20,7 +21,7 @@ fn every_recovery_kind_is_in_the_observability_vocabulary() {
         match kind {
             Unknown | CloudFailed | NetworkOffline | ModelMissing | RemoteOffline | NoSpeech
             | Integrity | MicDroppedEmpty | EngineTimedOut | EngineFailed | KeyRejected
-            | Incomplete => {}
+            | NoAudio | Incomplete => {}
         }
         let value = serde_json::to_value(kind).unwrap();
         assert!(
@@ -135,6 +136,7 @@ fn polish_failures_and_all_note_shapes_use_closed_codes() {
         },
         Note::AgentNoteOffer,
         Note::ParakeetPreparing,
+        Note::MicSwitched,
     ] {
         let value = serde_json::to_value(NoteEvent {
             generation: 42,

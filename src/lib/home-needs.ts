@@ -77,6 +77,7 @@ function keptReason(clip: KeptRecording): string {
     remote_offline: `${clip.engine_short} couldn't finish it.`,
     integrity: `${clip.engine_short} couldn't finish it.`,
     mic_dropped_empty: `${clip.engine_short} couldn't finish it.`,
+    no_audio: "No audio detected.",
   };
   return reasons[clip.kind ?? "engine_failed"];
 }

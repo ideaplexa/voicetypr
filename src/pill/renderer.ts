@@ -52,7 +52,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   let polished = false, pastedLeft = 2400, pastedSince = 0, copiedGeneration = 0;
   const stack = new StackView(dom.root, {
     wake: () => wake(), changed: () => sync(),
-    call: c => deps.actions.card?.(c) ?? Promise.reject(new Error('Unavailable')),
+    call: c => c.command === 'island_action' && c.action === 'choose_mic' && openMicPick() ? Promise.resolve() : deps.actions.card?.(c) ?? Promise.reject(new Error('Unavailable')),
     announce: s => announce(s), setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, icon: deps.icon,
   });
   const takes = new TakeQueue();
@@ -64,8 +64,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   const crossfade = new Crossfade(dom.surface);
   const layers = new Layers(dom.surface), glyph = new Glyph(dom.canvas), badge = new Badge(dom.badge);
   const W = new Spring(12), H = new Spring(12), R = new Spring(6), IX = new Spring(5), IY = new Spring(5), IS = new Spring(0), GX = new Spring(34), GY = new Spring(4), GW = new Spring(44), HC = new Spring(0, .25, 0);
-  const ITOP = new Spring(26), GTOP = new Spring(38);
-  const POFF = new Spring(0);
+  const ITOP = new Spring(26), GTOP = new Spring(38), POFF = new Spring(0);
   const springs = [W, H, R, IX, IY, IS, GX, GY, GW, HC, ITOP, GTOP, POFF];
   const media = window.matchMedia('(prefers-reduced-motion: reduce)');
   let reduced = deps.staticPreview || media.matches, mode: PillSettings['pill_indicator_mode'] = 'when_recording';
@@ -521,7 +520,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       // Native events are movement-only. A fast sample resets dwell; no later sample means the pointer stopped.
       hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (hovering && machine.state === 'rest' && !pick) { machine.state = 'peek'; sync(); } }, Math.max(0, 450 - (now - slowSince)));
     }
-    else if ((machine.state === 'peek' || pick) && !inside) hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (!hovering) { if (pick?.from === 'start') closePick(); else rest(); } }, 400);
+    else if ((machine.state === 'peek' || pick) && !inside) hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (!hovering) { if (pick?.from === 'start' || machine.recording) closePick(); else rest(); } }, 400);
     stack.pointer(p.x,p.y); rows.pointer(p.x,p.y);
     if (machine.state === 'pasted') {
       if (feedbackTimer !== undefined) { deps.clearTimeout(feedbackTimer);feedbackTimer=undefined;pastedLeft=Math.max(0,pastedLeft-(now-pastedSince)); }
@@ -576,9 +575,10 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     wake(); // Replaced/disabled picker rows invalidate native action targets.
   };
   dom.get<HTMLElement>('.pick-list').onscroll = () => { buttonRects = undefined; wake(); };
-  const openPick = (kind: QuickKind, chip: HTMLElement) => {
-    if (!quick || !deps.actions.quickSet || !['peek', 'start'].includes(machine.state)) return;
-    if (machine.state === 'start' && (kind !== 'polish' || !machine.context.polish.style)) return;
+  const openMicPick = () => !quick || !deps.actions.quickSet || pick || !quickRows(quick, 'mic').length ? false : openPick('mic', machine.state === 'peek' ? dom.get('.peek-mic') : dom.surface);
+  const openPick = (kind: QuickKind, chip: HTMLElement): boolean => {
+    if (!quick || !deps.actions.quickSet || (kind !== 'mic' && !['peek', 'start'].includes(machine.state))) return false;
+    if (machine.state === 'start' && kind !== 'mic' && (kind !== 'polish' || !machine.context.polish.style)) return false;
     if (startTimer !== undefined) { deps.clearTimeout(startTimer); startTimer = undefined; }
     if (hoverTimer !== undefined) { deps.clearTimeout(hoverTimer); hoverTimer = undefined; }
     const rows = quickRows(quick, kind);
@@ -588,7 +588,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     dom.get<HTMLElement>('.pick-error').hidden = true;
     renderPick(); sync();
     // Scroll large lists so the selected row remains visible.
-    dom.get<HTMLElement>('.pick-list').scrollTop = placement.scrollTop;
+    dom.get<HTMLElement>('.pick-list').scrollTop = placement.scrollTop; return true;
   };
   for (const [i, selector] of ['.peek-style', '.peek-engine', '.peek-mic', '.peek-language'].entries()) {
     const chip = dom.get<HTMLButtonElement>(selector); chip.onclick = e => { e.stopPropagation(); openPick(quickKinds[i], chip); };

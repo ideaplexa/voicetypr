@@ -40,6 +40,7 @@ pub const RECOVERY: &[&str] = &[
     "model_missing",
     "remote_offline",
     "no_speech",
+    "no_audio",
     "integrity",
     "mic_dropped_empty",
     "engine_timed_out",

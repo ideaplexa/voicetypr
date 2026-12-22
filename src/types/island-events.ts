@@ -1,7 +1,7 @@
 /** Pill-only recovery contracts. No transcript, audio, path, title or key. */
 export type RecoveryKind =
   | "cloud_failed" | "network_offline" | "model_missing" | "remote_offline"
-  | "unknown" | "no_speech" | "integrity" | "mic_dropped_empty"
+  | "unknown" | "no_speech" | "no_audio" | "integrity" | "mic_dropped_empty"
   | "engine_timed_out" | "engine_failed" | "key_rejected" | "incomplete";
 export type DeliveryIssue = "busy" | "target" | "paste" | "copy" | "unsaved" | "save" | "check" | "check_save" | "transcribe_for_history" | "settings" | "storage";
 export type IslandAction =
@@ -37,11 +37,12 @@ export type DictationNote = { generation: number; queued_take?: boolean } & (
   | { kind: "mic_dropped"; captured_ms: number }
   /** captured_ms: null while the kept audio is not readable yet. */
   | { kind: "disk_full" | "write_failed"; captured_ms: number | null }
-  | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" | "agent_note_offer" }
+  | { kind: "mic_silent" | "mic_silent_live" | "translate_failed" | "storage_failed" | "parakeet_preparing" | "agent_note_offer" | "mic_switched" }
   | { kind: "model_fallback"; engine_short: string; alt_engine_short: string }
   | { kind: "gpu_fallback"; engine_short: string }
   | { kind: "polish_skipped"; reason: PolishSkippedReason }
-  | { kind: "command_mode"; reason: "busy" | "provider" | "secure_or_unsupported" | "unknown" | "too_long" | "timeout" | "selection_changed" | "focus_changed" | "failed" }
+  | { kind: "polish_cli_command"; auth: boolean; command: string }
+  | { kind: "command_mode"; reason: "busy" | "provider" | "secure_or_unsupported" | "unknown" | "too_long" | "timeout" | "selection_changed" | "focus_changed" | "no_audio" | "failed" }
   | { kind: "command_skipped"; reason: CommandSkippedReason }
   | { kind: "send_skipped"; reason: SendSkippedReason }
 );
