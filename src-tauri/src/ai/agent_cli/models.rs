@@ -30,7 +30,7 @@ mod fx;
 mod list_command;
 pub(super) use agy::parse_agy_models;
 pub(super) use fx::parse_fx_models;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use list_command::run_model_list_command;
 pub(super) use list_command::run_model_list_command_with_auth_hint;
 

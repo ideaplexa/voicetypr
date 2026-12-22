@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::path::Path;
 use tokio::process::Command;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::ai::agent_cli) async fn run_model_list_command(
     binary_path: &Path,
     argv: &[&str],
