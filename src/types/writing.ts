@@ -2,6 +2,64 @@ import type { EnhancementPreset } from "@/types/ai";
 
 export type AppDeliveryMode = "text" | "audio_clip";
 
+const MAX_URL_BYTES = 4096;
+
+const hasWhitespaceOrControl = (value: string): boolean =>
+  Array.from(value).some((char) => char.trim() === "" || char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127);
+
+/** Fail-closed authority parser mirroring the Rust host extractor: ASCII DNS names only. */
+const authorityHost = (raw: string): string | null => {
+  if (!raw || raw.length > MAX_URL_BYTES || hasWhitespaceOrControl(raw)) return null;
+  const schemeEnd = raw.indexOf(":");
+  if (schemeEnd <= 0) return null;
+  const scheme = raw.slice(0, schemeEnd);
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*$/.test(scheme)) return null;
+  const lowerScheme = scheme.toLowerCase();
+  if (lowerScheme !== "http" && lowerScheme !== "https") return null;
+  const rest = raw.slice(schemeEnd + 1);
+  if (!rest.startsWith("//")) return null;
+  const afterSlashes = rest.slice(2);
+  const endMatch = afterSlashes.search(/[/?#]/);
+  const authority = afterSlashes.slice(0, endMatch === -1 ? afterSlashes.length : endMatch);
+  if (!authority || authority.includes("\\")) return null;
+  const hostPort = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+  if (!hostPort || hostPort.includes("[") || hostPort.includes("]")) return null;
+  let host = hostPort;
+  const colon = hostPort.indexOf(":");
+  if (colon !== -1) {
+    host = hostPort.slice(0, colon);
+    const port = hostPort.slice(colon + 1);
+    if (!port || port.length > 5 || !/^[0-9]+$/.test(port)) return null;
+  }
+  if (!host || !/^[A-Za-z0-9.-]+$/.test(host)) return null;
+  host = host.replace(/\.$/, "");
+  if (!host || host.startsWith(".") || host.endsWith(".") || host.includes("..")) return null;
+  const lower = host.toLowerCase();
+  if (/^[0-9.]+$/.test(lower)) return null;
+  const labels = lower.split(".");
+  if (labels.some((label) => !label || label.startsWith("-") || label.endsWith("-") || label.startsWith("xn--"))) {
+    return null;
+  }
+  return lower;
+};
+
+/** Normalize a typed bare domain or pasted HTTP(S) URL to its clean lowercase host. */
+export const normalizeDomainTarget = (raw: string): string | null => {
+  const input = raw.trim();
+  if (!input || hasWhitespaceOrControl(input)) return null;
+  const host = authorityHost(input.includes("://") ? input : `https://${input}`);
+  if (!host) return null;
+  const clean = host.replace(/^www\./, "");
+  return clean.includes(".") && clean.length <= 253 ? clean : null;
+};
+
+/** Clean a user-selected app or website target without turning app names into domains. */
+export const normalizeAppOrSiteTarget = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return normalizeDomainTarget(trimmed) ?? Array.from(trimmed).slice(0, 160).join("");
+};
+
 export interface AppFormattingRule {
   app_name: string;
   preset: EnhancementPreset;
@@ -14,7 +72,7 @@ export interface AppFormattingRule {
 }
 
 export const normalizeAppFormattingRule = (rule: Partial<AppFormattingRule>): AppFormattingRule => ({
-  app_name: rule.app_name ?? "",
+  app_name: normalizeDomainTarget(rule.app_name ?? "") ?? rule.app_name ?? "",
   preset: rule.preset ?? "PersonalDictation",
   enabled: rule.enabled ?? true,
   press_enter: rule.press_enter ?? false,
@@ -90,14 +148,40 @@ export interface WritingSettings {
   agent_note: AgentNote;
 }
 
-/** The opt-in line that may open a dictation into an AI app. */
+export type AgentNoteFrequency = "once_per_session" | "every_dictation";
+
+/** The opt-in line that may open a dictation into an AI app or website. */
 export interface AgentNote {
   enabled: boolean;
   line: string;
+  frequency: AgentNoteFrequency;
+  use_default_ai_apps: boolean;
+  targets: string[];
 }
 
 export const DEFAULT_AGENT_NOTE_LINE =
   "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me.";
+
+export const normalizeAgentNote = (note?: Partial<AgentNote>): AgentNote => {
+  const seen = new Set<string>();
+  const targets = (note?.targets ?? [])
+    .map(normalizeAppOrSiteTarget)
+    .filter((target) => {
+      if (!target) return false;
+      const key = target.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 50);
+  return {
+    enabled: note?.enabled ?? false,
+    line: note?.line ?? DEFAULT_AGENT_NOTE_LINE,
+    frequency: note?.frequency === "every_dictation" ? "every_dictation" : "once_per_session",
+    use_default_ai_apps: note?.use_default_ai_apps ?? true,
+    targets,
+  };
+};
 
 /** The line exactly as it will be added: one line, at most 200 characters, never empty. */
 export const agentNoteLine = (line: string): string =>
@@ -139,7 +223,7 @@ export const defaultWritingSettings: WritingSettings = {
   app_formatting_rules: [],
   spoken_punctuation: false,
   editing_commands: false,
-  agent_note: { enabled: false, line: DEFAULT_AGENT_NOTE_LINE },
+  agent_note: normalizeAgentNote(),
 };
 
 // Only known fields are merged, so old persisted settings that still carry a
@@ -165,5 +249,5 @@ export const mergeWritingSettings = (
   ),
   spoken_punctuation: partial.spoken_punctuation ?? defaultWritingSettings.spoken_punctuation,
   editing_commands: partial.editing_commands ?? defaultWritingSettings.editing_commands,
-  agent_note: { ...defaultWritingSettings.agent_note, ...partial.agent_note },
+  agent_note: normalizeAgentNote(partial.agent_note),
 });

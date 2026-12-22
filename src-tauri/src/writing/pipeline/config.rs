@@ -107,16 +107,9 @@ pub(crate) fn matching_app_formatting_rule<'a>(
     settings: &'a WritingSettings,
     active_app: Option<&ContextHint>,
 ) -> Option<&'a AppFormattingRule> {
-    let app_name = active_app?.app_name.as_deref()?.trim();
-    if app_name.is_empty() {
-        return None;
-    }
-
-    let normalized_app_name = app_name.to_ascii_lowercase();
-    enabled_app_rules(settings).find(|rule| {
-        let rule_app_name = rule.app_name.trim().to_ascii_lowercase();
-        normalized_app_name.contains(&rule_app_name)
-    })
+    let active_app = active_app?;
+    crate::writing::app_rules::strongest_rule(enabled_app_rules(settings), active_app)
+        .map(|(rule, _)| rule)
 }
 
 fn matching_app_formatting_preset(

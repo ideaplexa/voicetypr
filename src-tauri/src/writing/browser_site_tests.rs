@@ -92,6 +92,68 @@ fn explicit_browser_formatting_rule_overrides_site_category_and_suppresses_nudge
 }
 
 #[test]
+fn ephemeral_browser_hosts_drive_specific_rules_and_notes_without_serializing() {
+    let _guard = lifecycle();
+    let take = start_browser_take(chrome_hint(), true, Some(AppCategory::Email));
+    queue::set_browser_site(
+        take.generation(),
+        &crate::writing::browser_site::BrowserSite {
+            host: "mail.google.com".into(),
+            category: Some(AppCategory::Email),
+        },
+    );
+    let rule = |app_name: &str, preset: EnhancementPreset| AppFormattingRule {
+        delivery_mode: crate::writing::AppDeliveryMode::Text,
+        app_name: app_name.into(),
+        preset,
+        enabled: true,
+        press_enter: false,
+    };
+    let settings = WritingSettings {
+        app_formatting_rules: vec![
+            rule("Chrome", EnhancementPreset::Writing),
+            rule("google.com", EnhancementPreset::Message),
+            rule("mail.google.com", EnhancementPreset::Code),
+        ],
+        ..Default::default()
+    };
+
+    let (resolved_hint, config) = app_and_config(
+        Some(take),
+        || None,
+        &settings,
+        inputs(EnhancementPreset::CleanDictation),
+    );
+    let resolved_hint = resolved_hint.expect("pinned browser hint");
+    assert_eq!(config.preset, EnhancementPreset::Code);
+    assert_eq!(
+        resolved_hint.browser_host.as_deref(),
+        Some("mail.google.com")
+    );
+
+    let serialized = serde_json::to_value(&resolved_hint).unwrap();
+    assert!(serialized.get("browser_host").is_none());
+    assert!(serialized.get("window_title").is_none());
+
+    let note = AgentNote {
+        enabled: true,
+        line: "Dictated".into(),
+        use_default_ai_apps: false,
+        targets: vec!["mail.google.com".into()],
+        ..AgentNote::default()
+    };
+    assert_eq!(
+        agent_note::plan_for_test(&note, true, &resolved_hint),
+        NotePlan::Add {
+            app: "google chrome".into(),
+            session: "site:mail.google.com".into(),
+            line: "Dictated".into(),
+            every_dictation: false,
+        }
+    );
+}
+
+#[test]
 fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_note_history_or_telemetry(
 ) {
     let _guard = lifecycle();
@@ -144,11 +206,13 @@ fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_
     assert_eq!(serialized["context_hint"]["category"], "browser");
     assert!(serialized["context_hint"].get("site_category").is_none());
     assert!(serialized["context_hint"].get("window_title").is_none());
+    assert!(serialized["context_hint"].get("browser_host").is_none());
 
-    // 4. insertion::agent_note does NOT treat Chrome + chatgpt.com as a physical AI app.
+    // 4. insertion::agent_note does not match without the ephemeral verified host.
     let agent_note = AgentNote {
         enabled: true,
         line: "Dictated".into(),
+        ..AgentNote::default()
     };
     assert_eq!(
         agent_note::plan_for_test(&agent_note, false, &resolved_hint),

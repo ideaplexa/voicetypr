@@ -238,6 +238,9 @@ pub(crate) fn set_browser_destination(generation: u64, is_browser: bool, site_pe
             r.destination.site_capture_pending = is_browser && site_pending;
             if !is_browser {
                 r.destination.site_category = None;
+                if let Some(hint) = r.hint.as_mut() {
+                    hint.browser_host = None;
+                }
             }
         }
     });
@@ -246,6 +249,7 @@ pub(crate) fn set_browser_destination(generation: u64, is_browser: bool, site_pe
     }
 }
 
+#[cfg(test)]
 pub(crate) fn set_site_category(
     generation: u64,
     category: Option<crate::writing::AppCategory>,
@@ -258,6 +262,34 @@ pub(crate) fn set_site_category(
         {
             r.destination.site_category = category;
             r.destination.site_capture_pending = false;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    site_capture_notifier().notify_waiters();
+    updated
+}
+
+/// Publish the verified ephemeral browser host together with its coarse site
+/// category. The host is written only into the in-memory take hint and is
+/// dropped with that hint; it is never serialized or logged.
+pub(crate) fn set_browser_site(
+    generation: u64,
+    site: &crate::writing::browser_site::BrowserSite,
+) -> bool {
+    let updated = with_record(generation, |r| {
+        if r.hint.is_some()
+            && r.destination.browser_destination
+            && !r.cancelled
+            && r.phase != Phase::Settled
+        {
+            r.destination.site_category = site.category;
+            r.destination.site_capture_pending = false;
+            if let Some(hint) = r.hint.as_mut() {
+                hint.browser_host = Some(site.host.clone());
+            }
             true
         } else {
             false

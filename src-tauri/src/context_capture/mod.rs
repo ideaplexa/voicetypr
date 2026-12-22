@@ -3,6 +3,7 @@ mod browser_site;
 pub(crate) mod cli;
 mod destination;
 mod hint;
+mod hint_site;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "macos")]

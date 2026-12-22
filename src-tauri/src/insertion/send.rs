@@ -174,44 +174,27 @@ pub(crate) fn has_start_app(generation: u64) -> bool {
     crate::writing::take_app(crate::recording::take::TakeId::new(generation), || None).is_some()
 }
 
-/// Whether the rows ask for Enter in this app. The most specific row decides,
-/// on or off: the longest row name that occurs in the app's name, so a row
-/// naming the app exactly always wins. A terminal counts only a row naming it
-/// exactly, so a row meant for another app never runs a command.
+/// Whether the rows ask for Enter in this app or website. The most specific
+/// row decides, on or off; equal-specificity rows must all ask for Enter.
 pub(crate) fn app_wants_enter(settings: &WritingSettings, app: Option<&ContextHint>) -> bool {
     let Some(app) = app else {
         return false;
     };
-    let Some(app_name) = app
-        .app_name
-        .as_deref()
-        .map(|name| name.trim().to_lowercase())
-    else {
-        return false;
-    };
-    let rule_name = |rule: &AppFormattingRule| rule.app_name.trim().to_lowercase();
-    let rules = settings
+    let matching: Vec<_> = settings
         .app_formatting_rules
         .iter()
-        .filter(|rule| !rule_name(rule).is_empty());
-    let terminal = crate::writing::classify(app) == AppCategory::Terminal;
-    let matching: Vec<_> = rules
-        .filter(|rule| {
-            let name = rule_name(rule);
-            if terminal {
-                name == app_name
-            } else {
-                app_name.contains(&name)
-            }
+        .filter_map(|rule| {
+            crate::writing::app_rules::rule_match_specificity(rule, app)
+                .map(|specificity| (rule, specificity))
         })
         .collect();
-    let Some(longest) = matching.iter().map(|rule| rule_name(rule).len()).max() else {
+    let Some(longest) = matching.iter().map(|(_, specificity)| *specificity).max() else {
         return false;
     };
     matching
         .iter()
-        .filter(|rule| rule_name(rule).len() == longest)
-        .all(|rule| rule.press_enter)
+        .filter(|(_, specificity)| *specificity == longest)
+        .all(|(rule, _)| rule.press_enter)
 }
 
 /// Whether the window that will take the paste belongs to the take's app.

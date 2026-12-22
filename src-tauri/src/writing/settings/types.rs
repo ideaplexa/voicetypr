@@ -157,16 +157,36 @@ pub const DEFAULT_AGENT_NOTE: &str =
     "Dictated by voice, so a few words may be mis-heard. If something looks off, ask me.";
 pub(super) const AGENT_NOTE_MAX_CHARS: usize = 200;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentNoteFrequency {
+    /// First dictation after 30 quiet minutes in each matching destination.
+    #[default]
+    OncePerSession,
+    /// Every dictation in a matching destination.
+    EveryDictation,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentNote {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_agent_note_line")]
     pub line: String,
+    #[serde(default)]
+    pub frequency: AgentNoteFrequency,
+    #[serde(default = "default_use_default_ai_apps")]
+    pub use_default_ai_apps: bool,
+    #[serde(default)]
+    pub targets: Vec<String>,
 }
 
 fn default_agent_note_line() -> String {
     DEFAULT_AGENT_NOTE.to_string()
+}
+
+fn default_use_default_ai_apps() -> bool {
+    true
 }
 
 impl Default for AgentNote {
@@ -174,6 +194,9 @@ impl Default for AgentNote {
         Self {
             enabled: false,
             line: default_agent_note_line(),
+            frequency: AgentNoteFrequency::default(),
+            use_default_ai_apps: true,
+            targets: Vec::new(),
         }
     }
 }
@@ -188,11 +211,31 @@ impl AgentNote {
     }
 
     /// One line, trimmed and capped, so a note can never grow into a prompt.
+    /// Targets are clean app names or normalized domains, deduplicated and bounded.
     pub(super) fn sanitized(self) -> Self {
         let line = self.line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut seen = std::collections::HashSet::new();
+        let targets = self
+            .targets
+            .into_iter()
+            .filter_map(|target| {
+                let trimmed = target.trim();
+                if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                    return None;
+                }
+                let clean = super::super::browser_site::normalize_domain_target(trimmed)
+                    .unwrap_or_else(|| trimmed.chars().take(160).collect());
+                let key = clean.to_lowercase();
+                seen.insert(key).then_some(clean)
+            })
+            .take(50)
+            .collect();
         Self {
             enabled: self.enabled,
             line: line.chars().take(AGENT_NOTE_MAX_CHARS).collect(),
+            frequency: self.frequency,
+            use_default_ai_apps: self.use_default_ai_apps,
+            targets,
         }
     }
 }

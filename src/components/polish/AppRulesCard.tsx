@@ -1,9 +1,9 @@
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { AppBrandIcon } from "@/components/icons/BrandMarks";
+import { AppOrSitePicker } from "@/components/polish/AppOrSitePicker";
 import { Segmented } from "@/components/settings/settings-ui";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
@@ -62,7 +62,7 @@ export function AppRulesCard({
         <div className="min-w-0 flex-1">
           <h2 className="text-[13.5px] font-semibold text-foreground">App rules</h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Use a different style or send a voice clip in specific apps.
+            Use a different style or send a voice clip in specific apps or websites.
           </p>
         </div>
         <Button type="button" size="sm" variant="ghost" aria-label="Add app rule" disabled={disabled} onClick={addRule}>
@@ -105,13 +105,13 @@ export function AppRulesCard({
               {open ? (
                 <div className="space-y-3 border-t border-border/70 bg-muted/20 px-4 py-3 sm:px-5">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                    <Input
-                      aria-label={`App name ${index + 1}`}
+                    <AppOrSitePicker
+                      ariaLabel={`App or website ${index + 1}`}
                       value={rule.app_name}
                       disabled={disabled}
-                      placeholder="App name"
+                      placeholder="App or website"
                       className="min-w-0 flex-1"
-                      onChange={(event) => updateRule(index, { app_name: event.target.value })}
+                      onChange={(app_name) => updateRule(index, { app_name })}
                     />
                     <div className="flex items-center gap-2">
                       <Switch

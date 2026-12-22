@@ -17,6 +17,15 @@ pub(crate) struct BrowserDestinationState {
     pub(crate) site_pending: bool,
 }
 
+/// The verified active-tab destination, extracted in memory for one take.
+/// The host is never logged or persisted; it lives only in the take-scoped
+/// queue/hint long enough to evaluate explicit website rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BrowserSite {
+    pub(crate) host: String,
+    pub(crate) category: Option<AppCategory>,
+}
+
 /// Closed exact-host lookup table. Subdomains never inherit from parent hosts.
 const SITES: &[(&str, AppCategory)] = &[
     // AiApps
@@ -31,6 +40,7 @@ const SITES: &[(&str, AppCategory)] = &[
     ("copilot.microsoft.com", AppCategory::AiApps),
     ("grok.com", AppCategory::AiApps),
     ("chat.deepseek.com", AppCategory::AiApps),
+    ("t3.chat", AppCategory::AiApps),
     // Email
     ("mail.google.com", AppCategory::Email),
     ("outlook.live.com", AppCategory::Email),
@@ -80,7 +90,7 @@ const SITES: &[(&str, AppCategory)] = &[
 
 /// Fail-closed RFC authority host parser. Extracts and validates only the
 /// lowercased ASCII DNS host for `http`/`https` URLs.
-fn host_of(url: &str) -> Option<String> {
+pub(crate) fn host_of(url: &str) -> Option<String> {
     if url.len() > MAX_URL_BYTES
         || url.bytes().any(|b| b < 0x21 || b == 0x7f)
         || url.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -147,12 +157,56 @@ fn host_of(url: &str) -> Option<String> {
     Some(lower)
 }
 
-/// Classify a browser tab URL into an [`AppCategory`] without exposing the URL or host.
-pub(crate) fn site_category(url: &str) -> Option<AppCategory> {
-    let host = host_of(url)?;
+/// Normalize a user-entered website target: either a bare domain or a pasted
+/// HTTP(S) URL. The clean output is a lowercase ASCII DNS host without scheme,
+/// credentials, port, path, query, fragment, or a leading `www.`.
+pub(crate) fn normalize_domain_target(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let host = if raw.contains("://") {
+        host_of(raw)?
+    } else {
+        host_of(&format!("https://{raw}"))?
+    };
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    (host.contains('.') && host.len() <= 253).then_some(host)
+}
+
+/// Whether an ephemeral browser host is exactly a website target or one of its
+/// subdomains. The boundary check means `evilchatgpt.com` never matches
+/// `chatgpt.com`.
+pub(crate) fn host_matches_domain(host: &str, target: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let target = target.trim().trim_end_matches('.').to_ascii_lowercase();
+    !host.is_empty()
+        && !target.is_empty()
+        && (host == target
+            || (host.len() > target.len()
+                && host.ends_with(&target)
+                && host.as_bytes()[host.len() - target.len() - 1] == b'.'))
+}
+
+/// Classify an already extracted lowercase host without exposing it.
+pub(crate) fn category_for_host(host: &str) -> Option<AppCategory> {
     SITES
         .iter()
         .find_map(|&(known, category)| (known == host).then_some(category))
+}
+
+/// Extract the ephemeral site destination from a browser tab URL. The raw URL
+/// is dropped by the caller immediately after this in-memory parse.
+pub(crate) fn site_from_url(url: &str) -> Option<BrowserSite> {
+    let host = host_of(url)?;
+    let category = category_for_host(&host);
+    Some(BrowserSite { host, category })
+}
+
+/// Classify a browser tab URL into an [`AppCategory`] without exposing the URL or host.
+#[cfg(test)]
+pub(crate) fn site_category(url: &str) -> Option<AppCategory> {
+    site_from_url(url).and_then(|site| site.category)
 }
 
 /// Shared Polish category resolver used by both the writing pipeline and
@@ -182,6 +236,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn website_targets_normalize_urls_and_never_match_across_domain_boundaries() {
+        assert_eq!(
+            normalize_domain_target("https://www.ChatGPT.com/c/abc?x=1#top"),
+            Some("chatgpt.com".into())
+        );
+        assert_eq!(
+            normalize_domain_target("mail.google.com/mail/u/0"),
+            Some("mail.google.com".into())
+        );
+        assert_eq!(
+            normalize_domain_target("linear.app"),
+            Some("linear.app".into())
+        );
+        assert_eq!(normalize_domain_target("Visual Studio Code"), None);
+        assert_eq!(normalize_domain_target("https://localhost:3000"), None);
+        assert!(host_matches_domain("foo.chatgpt.com", "chatgpt.com"));
+        assert!(!host_matches_domain("evilchatgpt.com", "chatgpt.com"));
+        assert!(!host_matches_domain("chatgpt.com.evil", "chatgpt.com"));
+    }
+
+    #[test]
+    fn unknown_hosts_are_still_ephemeral_destinations_without_a_category() {
+        let site = site_from_url("https://t3.chat/thread/abc?x=1").expect("valid host");
+        assert_eq!(site.host, "t3.chat");
+        assert_eq!(site.category, Some(AppCategory::AiApps));
+        let unknown = site_from_url("https://example.com/path").expect("valid host");
+        assert_eq!(unknown.host, "example.com");
+        assert_eq!(unknown.category, None);
+    }
+
+    #[test]
     fn allowlisted_hosts_resolve_exact_categories_with_case_port_and_root_dot() {
         let cases = [
             // AiApps
@@ -196,6 +281,7 @@ mod tests {
             ("copilot.microsoft.com", AppCategory::AiApps),
             ("grok.com", AppCategory::AiApps),
             ("chat.deepseek.com", AppCategory::AiApps),
+            ("t3.chat", AppCategory::AiApps),
             // Email
             ("mail.google.com", AppCategory::Email),
             ("outlook.live.com", AppCategory::Email),

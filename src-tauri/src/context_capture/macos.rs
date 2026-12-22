@@ -627,7 +627,7 @@ pub(super) fn capture_browser_site_category(
     key_downs_at_press: u64,
     deadline: Instant,
     cancelled: &AtomicBool,
-) -> Option<crate::writing::AppCategory> {
+) -> Option<crate::writing::browser_site::BrowserSite> {
     if pinned_pid <= 0
         || pinned_window_id == 0
         || !super::browser_site::is_macos_browser_bundle(pinned_bundle)
@@ -747,9 +747,9 @@ pub(super) fn capture_browser_site_category(
         return None;
     }
 
-    let category = crate::writing::browser_site::site_category(&url);
+    let site = crate::writing::browser_site::site_from_url(&url);
     drop(url);
-    category
+    site
 }
 
 #[cfg(test)]

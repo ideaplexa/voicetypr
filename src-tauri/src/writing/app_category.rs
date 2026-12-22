@@ -19,6 +19,8 @@ const AI_APPS: &[&str] = &[
     "conductor",
     "windsurf",
     "t3 chat",
+    "t3 code",
+    "antigravity",
     "lm studio",
     "ollama",
     "msty",

@@ -107,8 +107,10 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                 if app_name.is_empty() {
                     return None;
                 }
+                let clean_name = super::super::browser_site::normalize_domain_target(app_name)
+                    .unwrap_or_else(|| app_name.to_string());
                 Some(AppFormattingRule {
-                    app_name: app_name.to_string(),
+                    app_name: clean_name,
                     preset: rule.preset,
                     enabled: rule.enabled,
                     press_enter: rule.press_enter,

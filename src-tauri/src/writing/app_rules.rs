@@ -1,0 +1,135 @@
+//! Shared matching for explicit app-or-website formatting rules.
+//!
+//! Website targets are matched only against the take-scoped ephemeral browser
+//! host. Raw URLs are never present here: rule targets are normalized when
+//! settings are saved, and the browser host is extracted in memory and dropped
+//! with the take.
+
+use super::browser_site::{host_matches_domain, normalize_domain_target};
+use super::{classify, AppCategory, AppFormattingRule, ContextHint};
+
+/// Domain matches always outrank app-name matches: a rule for
+/// `mail.google.com` is more specific than one for `Google Chrome`.
+const DOMAIN_MATCH_BASE: usize = 1 << 16;
+
+pub(crate) fn domain_target(raw: &str) -> Option<String> {
+    normalize_domain_target(raw)
+}
+
+/// Match specificity of one rule against the destination. Larger wins; equal
+/// values are ties for the caller's tie-break policy.
+pub(crate) fn rule_match_specificity(
+    rule: &AppFormattingRule,
+    active_app: &ContextHint,
+) -> Option<usize> {
+    let target = rule.app_name.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+
+    if let Some(domain) = domain_target(&target) {
+        let host = active_app.browser_host.as_deref()?;
+        if !host_matches_domain(host, &domain) {
+            return None;
+        }
+        let exact = usize::from(host.trim_end_matches('.').eq_ignore_ascii_case(&domain));
+        return Some(DOMAIN_MATCH_BASE + domain.len() * 2 + exact);
+    }
+
+    app_name_target_matches(&target, active_app).then_some(target.len())
+}
+
+/// Case-insensitive app-name target matching shared by formatting rules and
+/// Agent Note targets. Non-terminal apps use the established substring rule;
+/// terminals require an exact name so a loose row never runs a command.
+pub(crate) fn app_name_target_matches(target: &str, active_app: &ContextHint) -> bool {
+    let target = target.trim().to_ascii_lowercase();
+    let Some(app_name) = active_app
+        .app_name
+        .as_deref()
+        .map(|name| name.trim().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    if target.is_empty() || app_name.is_empty() {
+        return false;
+    }
+    if classify(active_app) == AppCategory::Terminal {
+        app_name == target
+    } else {
+        app_name.contains(&target)
+    }
+}
+
+/// The first strongest matching rule. Ties keep settings order; callers that
+/// need tie semantics use [`rule_match_specificity`] directly.
+pub(crate) fn strongest_rule<'a, I>(
+    rules: I,
+    active_app: &ContextHint,
+) -> Option<(&'a AppFormattingRule, usize)>
+where
+    I: IntoIterator<Item = &'a AppFormattingRule>,
+{
+    let mut strongest = None;
+    for rule in rules {
+        let Some(specificity) = rule_match_specificity(rule, active_app) else {
+            continue;
+        };
+        if strongest
+            .as_ref()
+            .is_none_or(|(_, best)| specificity > *best)
+        {
+            strongest = Some((rule, specificity));
+        }
+    }
+    strongest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::prompts::EnhancementPreset;
+
+    fn rule(name: &str) -> AppFormattingRule {
+        AppFormattingRule {
+            app_name: name.into(),
+            preset: EnhancementPreset::Message,
+            enabled: true,
+            press_enter: false,
+            delivery_mode: crate::writing::AppDeliveryMode::Text,
+        }
+    }
+
+    fn browser(host: &str) -> ContextHint {
+        ContextHint {
+            app_name: Some("Google Chrome".into()),
+            browser_host: Some(host.into()),
+            ..ContextHint::default()
+        }
+    }
+
+    #[test]
+    fn a_domain_matches_exactly_and_on_a_dot_boundary_only() {
+        let rule = rule("chatgpt.com");
+        assert!(rule_match_specificity(&rule, &browser("chatgpt.com")).is_some());
+        assert!(rule_match_specificity(&rule, &browser("foo.chatgpt.com")).is_some());
+        assert!(rule_match_specificity(&rule, &browser("evilchatgpt.com")).is_none());
+        assert!(rule_match_specificity(&rule, &browser("chatgpt.com.evil")).is_none());
+    }
+
+    #[test]
+    fn domain_rules_outrank_browser_app_rules_and_longer_domains_win() {
+        let chrome = rule("Chrome");
+        let broad = rule("google.com");
+        let exact = rule("mail.google.com");
+        let app = browser("mail.google.com");
+        assert_eq!(
+            strongest_rule([&chrome, &broad, &exact], &app).map(|(rule, _)| rule.app_name.as_str()),
+            Some("mail.google.com")
+        );
+        assert_eq!(
+            strongest_rule([&chrome, &broad], &app).map(|(rule, _)| rule.app_name.as_str()),
+            Some("google.com")
+        );
+    }
+}

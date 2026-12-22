@@ -1,4 +1,5 @@
 mod app_category;
+pub(crate) mod app_rules;
 pub(crate) mod browser_site;
 #[cfg(test)]
 mod browser_site_tests;
@@ -43,10 +44,10 @@ pub use pipeline::{
 #[allow(unused_imports)]
 pub use settings::{
     load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
-    AiExecutionMetadata, AppDeliveryMode, AppFormattingRule, AppliedWritingOperation, ContextHint,
-    CustomWord, Snippet, TermScope, TermSource, TextReplacementRule, WritingError,
-    WritingOperationKind, WritingProfile, WritingResult, WritingSettings, WritingStageTimings,
-    WritingWarning, DEFAULT_AGENT_NOTE,
+    AgentNoteFrequency, AiExecutionMetadata, AppDeliveryMode, AppFormattingRule,
+    AppliedWritingOperation, ContextHint, CustomWord, Snippet, TermScope, TermSource,
+    TextReplacementRule, WritingError, WritingOperationKind, WritingProfile, WritingResult,
+    WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,
 };
 pub(crate) use vocabulary::{cloud_prompt, effective_vocabulary_terms};
 #[allow(unused_imports)]
