@@ -86,6 +86,7 @@ export function AgentProviderRow({
   const {
     hasKey,
     isSelected,
+    hasSelectedProviderModel,
     selectedModel,
     needsLatestModel,
     modelPickerGroups,
@@ -99,6 +100,7 @@ export function AgentProviderRow({
     polishStats,
     latencyChipCopy,
   } = model;
+  const autoDefaultOnSelect = !isSelected && !hasSelectedProviderModel;
 
   return (
     <div
@@ -117,7 +119,7 @@ export function AgentProviderRow({
         ) {
           return;
         }
-        void onSelectModel(provider.id, selectedModel, { autoDefault: !isSelected });
+        void onSelectModel(provider.id, selectedModel, { autoDefault: autoDefaultOnSelect });
       }}
       onKeyDown={(event) => {
         if (!hasKey || needsLatestModel) return;
@@ -126,7 +128,7 @@ export function AgentProviderRow({
           return;
         }
         event.preventDefault();
-        void onSelectModel(provider.id, selectedModel, { autoDefault: !isSelected });
+        void onSelectModel(provider.id, selectedModel, { autoDefault: autoDefaultOnSelect });
       }}
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">

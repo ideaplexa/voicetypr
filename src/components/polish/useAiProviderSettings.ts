@@ -16,8 +16,7 @@ import { getApiKey, hasApiKey, removeApiKey, saveApiKey } from "@/utils/keyring"
 import { getErrorMessage } from "@/utils/error";
 import { createLogger } from "@/lib/logger";
 import {
-  CLAUDE_CODE_MODELS,
-  fallbackAgentCliDefault,
+  displayModelsForProvider,
   getAgentCliProbeState,
   isAgentCliProvider,
   isAgentCliReady,
@@ -85,6 +84,7 @@ export function useAiProviderSettings({
   const [agentCliStatus, setAgentCliStatus] = useState<Record<string, AgentCliProbe>>({});
   const [agentCliProbing, setAgentCliProbing] = useState<Record<string, boolean>>({});
   const agentCliProbingRef = useRef<Map<string, object>>(new Map());
+  const providerSelectionGenRef = useRef(0);
 
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
   const [showOpenAIConfig, setShowOpenAIConfig] = useState(false);
@@ -384,18 +384,8 @@ export function useAiProviderSettings({
   useNativeFastModeUnavailable(setAISettings);
 
   const getDisplayModels = useCallback(
-    (providerId: string): AIProviderModel[] => {
-      const models = getModels(providerId);
-      if (isAgentCliReady(agentCliStatus[providerId]) && models.length === 0) {
-        if (providerId === "claude-code") {
-          return CLAUDE_CODE_MODELS;
-        }
-        if (isAgentCliProvider(providerId)) {
-          return [fallbackAgentCliDefault(providerId)];
-        }
-      }
-      return models;
-    },
+    (providerId: string): AIProviderModel[] =>
+      displayModelsForProvider(providerId, getModels(providerId), agentCliStatus[providerId]),
     [agentCliStatus, getModels],
   );
 
@@ -582,20 +572,27 @@ export function useAiProviderSettings({
     providerId: string, modelId: string,
     options?: { autoDefault?: boolean },
   ) => {
+    const selectionGen = ++providerSelectionGenRef.current;
+    const selectionIsCurrent = () => providerSelectionGenRef.current === selectionGen;
     try {
       const hasKey = providerApiKeys[providerId];
       const shouldEnable = hasKey ? aiSettings.enabled : false;
       if (options?.autoDefault && !modelId && isAgentCliProvider(providerId)) {
+        if (!selectionIsCurrent()) return;
         const recommended = await resolveFastRecommendedModel(providerId, getDisplayModels, fetchModels);
+        if (!selectionIsCurrent()) return;
         modelId = recommended?.id ?? "";
       }
 
+      if (!selectionIsCurrent()) return;
       await invoke("update_ai_settings", {
         enabled: shouldEnable,
         provider: providerId,
         model: modelId,
       });
+      if (!selectionIsCurrent()) return;
       const persistedReasoning = shouldEnable ? await fetchPersistedNativeReasoning(providerId) : undefined;
+      if (!selectionIsCurrent()) return;
 
       setAISettings((prev) => {
         const nextModelsByProvider = { ...prev.modelsByProvider };
@@ -616,6 +613,7 @@ export function useAiProviderSettings({
       onModelSelected();
       if (shouldEnable) {
         await onEnabledModelSelected();
+        if (!selectionIsCurrent()) return;
       }
 
       toast.success("Model selected");

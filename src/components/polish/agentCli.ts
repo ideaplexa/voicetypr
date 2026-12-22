@@ -94,6 +94,17 @@ const fallbackAgentCliDefault = (_providerId: string): AIProviderModel => ({
 export const isAgentCliProvider = (providerId: string): boolean =>
   (AGENT_CLI_PROVIDER_IDS as readonly string[]).includes(providerId);
 
+/** Models shown in the picker, with a runnable fallback while CLI discovery is empty. */
+export const displayModelsForProvider = (
+  providerId: string,
+  models: AIProviderModel[],
+  probe?: AgentCliProbe,
+): AIProviderModel[] => {
+  if (!isAgentCliReady(probe) || models.length > 0) return models;
+  if (providerId === "claude-code") return CLAUDE_CODE_MODELS;
+  return isAgentCliProvider(providerId) ? [fallbackAgentCliDefault(providerId)] : models;
+};
+
 export const CLI_DEFAULT_MODEL_VALUE = "__voicetypr_cli_default__";
 
 export const toModelSelectValue = (modelId: string) =>

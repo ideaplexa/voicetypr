@@ -245,7 +245,7 @@ pub(super) async fn run_isolated_command_until(
         None => tokio::spawn(drain_bounded(stderr, max_capture_bytes)),
     });
 
-    if let Some(input) = stdin_bytes {
+    let stdin_interrupted = if let Some(input) = stdin_bytes {
         let mut stdin = match child.inner().stdin.take() {
             Some(stdin) => stdin,
             None => {
@@ -256,25 +256,62 @@ pub(super) async fn run_isolated_command_until(
                 )));
             }
         };
-        match tokio::time::timeout_at(deadline, stdin.write_all(input)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                drop(stdin);
+        enum StdinWriteOutcome {
+            Written,
+            Interrupted { result: bool, diagnostic: bool },
+            Failed(std::io::Error),
+            TimedOut,
+        }
+        // A large payload can fill the stdin pipe while a CLI prints an
+        // authentication prompt without reading stdin. Do not let that write
+        // hide the terminal diagnostic until the whole run deadline.
+        let write_outcome = tokio::select! {
+            biased;
+            _ = diagnostic_ready.notified() => StdinWriteOutcome::Interrupted {
+                result: false,
+                diagnostic: true,
+            },
+            _ = result_ready.notified() => StdinWriteOutcome::Interrupted {
+                result: true,
+                diagnostic: false,
+            },
+            result = tokio::time::timeout_at(deadline, stdin.write_all(input)) => match result {
+                Ok(Ok(())) => StdinWriteOutcome::Written,
+                Ok(Err(error)) => StdinWriteOutcome::Failed(error),
+                Err(_) => StdinWriteOutcome::TimedOut,
+            },
+        };
+        // Explicitly close stdin so providers waiting for EOF flush promptly.
+        drop(stdin);
+        let mut interrupted_result = false;
+        let mut interrupted_diagnostic = false;
+        match write_outcome {
+            StdinWriteOutcome::Written => {}
+            StdinWriteOutcome::Interrupted { result, diagnostic } => {
+                interrupted_result = result;
+                interrupted_diagnostic = diagnostic;
+            }
+            StdinWriteOutcome::Failed(error) => {
                 kill_and_reap(&mut child, stdout_task.take(), stderr_task.take()).await;
                 return Err(ProcessFailure::Io(error));
             }
-            Err(_) => {
-                drop(stdin);
+            StdinWriteOutcome::TimedOut => {
                 kill_and_reap(&mut child, stdout_task.take(), stderr_task.take()).await;
                 return Err(ProcessFailure::Timeout);
             }
         }
-        // Explicitly close stdin so providers waiting for EOF flush promptly.
-        drop(stdin);
-    }
+        (interrupted_result, interrupted_diagnostic)
+    } else {
+        (false, false)
+    };
 
-    let mut result_before_exit = false;
-    let mut diagnostic_before_exit = false;
+    let mut result_before_exit = stdin_interrupted.0;
+    let mut diagnostic_before_exit = stdin_interrupted.1;
+    if result_before_exit || diagnostic_before_exit {
+        // The stream already proved no useful output can follow; do not wait
+        // for a child that is still blocking the rest of its stdin payload.
+        let _ = child.start_kill();
+    }
     tokio::select! {
         biased;
         _ = child.wait() => {}

@@ -85,6 +85,8 @@ export interface ProviderRowViewModel {
   agentCliRefreshing: boolean;
   hasKey: boolean;
   isSelected: boolean;
+  /** True once this provider has an explicit selection, including the blank CLI default. */
+  hasSelectedProviderModel: boolean;
   selectedModel: string;
   /** pi/omp have no model Polish can run, so the user chooses one of the latest. */
   needsLatestModel: boolean;
@@ -244,6 +246,7 @@ export function buildProviderRowViewModel(props: ProviderRowProps): ProviderRowV
     agentCliRefreshing,
     hasKey,
     isSelected,
+    hasSelectedProviderModel,
     selectedModel,
     needsLatestModel,
     modelSelectValue,

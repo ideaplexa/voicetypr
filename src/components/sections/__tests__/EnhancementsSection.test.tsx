@@ -913,7 +913,7 @@ describe("EnhancementsSection", () => {
     };
     aiSettingsResponse = {
       ...baseAISettings,
-      modelsByProvider: { "claude-code": "" },
+      modelsByProvider: {},
     };
     const user = userEvent.setup();
     renderWithProviders();

@@ -89,6 +89,18 @@ fn unknown_language_infers_english_only_when_function_words_lead_uniquely() {
         format_for_transcription("Das ist um 5 Uhr", &german, None, stage, &[]),
         None
     );
+    let ambiguous_german = transcription("Er war in Berlin um acht.");
+    assert_eq!(
+        format_for_transcription(
+            "Er war in Berlin um acht.",
+            &ambiguous_german,
+            None,
+            stage,
+            &[]
+        ),
+        None,
+        "cross-language words must not license English filler removal"
+    );
 }
 
 #[test]

@@ -244,25 +244,91 @@ pub(crate) fn protected_terms(
     super::vocabulary::case_protected_vocabulary_terms(settings, transcript_language)
 }
 
-/// Auto-detecting engines can leave the language unknown. Only then, use
-/// distinct English function words as a conservative routing signal: English
-/// must lead alone with at least two hits, so German or Dutch prose sharing a
-/// few short words is never formatted as English.
+/// Lowercase alphanumeric tokens for unknown-language inference. Apostrophes
+/// stay inside contractions so "i'm" and "let's" are stronger evidence than
+/// short words shared across European languages.
+fn inference_words(text: &str) -> Vec<String> {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    text.to_lowercase()
+        .replace('\u{2019}', "'")
+        .nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .map(|word| word.trim_matches('\'').to_string())
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .collect()
+}
+
+/// Auto-detecting engines can leave the language unknown. Only then infer
+/// English from unambiguous evidence: at least two distinct English-only
+/// function or contraction markers and no competing German, French, Spanish,
+/// Italian, Portuguese, Dutch or Polish function-word cue. Shared short words
+/// such as German "war"/"in" must never count toward English.
 fn inferred_english_language<'a>(text: &str, language: Option<&'a str>) -> Option<&'a str> {
+    const STRICT_ENGLISH_MARKERS: &str = "the that this these those there their they them what \
+        when where which who whom whose why how with without within from about because before \
+        after through would could should not have has having be been being did doing done \
+        don't doesn't didn't can't cannot won't isn't aren't wasn't weren't i'm i've i'll i'd \
+        you're you've you'll you'd we're we've we'll we'd they're they've they'll they'd it's \
+        that's there's what's let's";
+    const NON_ENGLISH_INFERENCE_CUES: &str = concat!(
+        "der die und das ist nicht ein eine zu den von mit sich des auf für im dem auch es ",
+        "werden wird sind aus bei oder nach wie einen einer wurde kann ",
+        "le la les et des est une du que qui dans pour pas sur au il plus par sont ce avec se ou ",
+        "mais aux cette leur été ont ",
+        "el la los las y que en es del por con una un para se su al lo como más pero sus son fue ",
+        "ha este esta también muy hay entre ",
+        "il la di che e è un una per del della sono non con si gli le nel da al dei delle anche ",
+        "più alla come questo ha ma degli ",
+        "o a os as de que e não do da dos das em um uma para com no na por se como ao à foi são ",
+        "também ser seu sua mais pelo pela ele ela isso esse essa muito nos ou ",
+        "de het een en van is dat op te in zijn niet met voor die er aan ook als door worden ",
+        "wordt bij naar om dan maar kan dit hun ",
+        "i w na się z nie do to że jest jak po od przez dla są ale co tak może oraz który ",
+        "która które ich jego był była było przy jako jej tym tego czy lub także już tylko ze ",
+        "we został została można bardzo ",
+        // Frequent false friends and German words absent from the compact list above.
+        "war in an is was hat will man so um am er"
+    );
+    static STRICT_ENGLISH: std::sync::LazyLock<std::collections::BTreeSet<String>> =
+        std::sync::LazyLock::new(|| {
+            inference_words(STRICT_ENGLISH_MARKERS)
+                .into_iter()
+                .collect()
+        });
+    static NON_ENGLISH: std::sync::LazyLock<std::collections::BTreeSet<String>> =
+        std::sync::LazyLock::new(|| {
+            inference_words(NON_ENGLISH_INFERENCE_CUES)
+                .into_iter()
+                .collect()
+        });
     if language.is_some_and(|language| !language.trim().is_empty()) {
         return language;
     }
-    let scores = transcript_text::guard::distinct_function_word_scores_for_routing(text);
-    let english = scores
+    let lower = text.trim_start().to_lowercase();
+    let leading_um_filler = ["um", "umm"].iter().any(|filler| {
+        lower
+            .strip_prefix(filler)
+            .is_some_and(|rest| rest.trim_start().starts_with(','))
+    });
+    let tokens = inference_words(text);
+    let skip_first_um = leading_um_filler
+        && tokens
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "um" | "umm"));
+    let words: std::collections::BTreeSet<String> = tokens
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !(*index == 0 && skip_first_um))
+        .map(|(_, word)| word)
+        .collect();
+    let english_only = words
         .iter()
-        .find(|(code, _)| *code == "en")
-        .map(|(_, score)| *score)
-        .unwrap_or_default();
-    let uniquely_leading = english >= 2
-        && scores
-            .iter()
-            .all(|(code, score)| *code == "en" || *score < english);
-    uniquely_leading.then_some("en")
+        .filter(|word| STRICT_ENGLISH.contains(*word))
+        .count();
+    let competing = words.iter().any(|word| NON_ENGLISH.contains(word));
+    (english_only >= 2 && !competing).then_some("en")
 }
 
 /// Runs the stage for one transcription. Returns the formatted text only when it

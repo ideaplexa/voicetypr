@@ -57,6 +57,44 @@ async fn stderr_overflow_stays_a_bounded_diagnostic() {
     assert_eq!(capture.complete_stdout().unwrap(), b"done");
 }
 
+#[cfg(unix)]
+fn stdout_requests_auth(bytes: &[u8]) -> bool {
+    bytes
+        .windows(b"OAuth login required".len())
+        .any(|window| window == b"OAuth login required")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn progressive_auth_detection_interrupts_a_blocked_stdin_write() {
+    let mut command = Command::new("/bin/sh");
+    command.args([
+        "-c",
+        "printf 'OAuth login required at https://example.invalid\n'; sleep 30",
+    ]);
+    let payload = vec![b'x'; 1024 * 1024];
+    let started = std::time::Instant::now();
+
+    let capture = run_isolated_command_until(
+        command,
+        Some(&payload),
+        Duration::from_secs(3),
+        MAX_CAPTURE_BYTES,
+        None,
+        Some(stdout_requests_auth),
+        None,
+    )
+    .await
+    .expect("auth prompt capture");
+
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "auth detection must not wait for the blocked stdin writer or timeout"
+    );
+    assert!(stdout_requests_auth(&capture.stdout));
+    assert!(!capture.status.success());
+}
+
 #[test]
 fn cli_error_sanitization_is_bounded_and_strips_control_sequences() {
     let raw = format!("\u{1b}[31m{}\nnext", "x".repeat(500));

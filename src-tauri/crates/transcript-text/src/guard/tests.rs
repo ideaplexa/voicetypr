@@ -266,6 +266,9 @@ fn hedge_exceptions_do_not_excuse_substantive_losses_or_inventions() {
         ("i need something tomorrow", "I need tomorrow."),
         ("the right answer matters", "The answer matters."),
         ("the things matter", "The matter."),
+        ("Turn right.", "Turn."),
+        ("He is the right man.", "He is the right."),
+        ("bring the things", "Bring."),
     ] {
         assert_eq!(
             check(said, written),
@@ -297,6 +300,51 @@ fn only_standalone_questions_use_answer_detection() {
         Author::Hosted,
     )
     .is_ok());
+}
+
+#[test]
+fn a_multi_sentence_take_may_not_answer_its_final_question() {
+    assert_eq!(
+        check_with_terms(
+            "We need approval. Can we ship?",
+            "We need approval. Yeah, we can ship.",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Err(OutputGuardReason::Answered)
+    );
+    assert_eq!(
+        check_with_terms(
+            "We need approval. Can we ship?",
+            "We need approval. Yes. Can we ship?",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Err(OutputGuardReason::Answered)
+    );
+    assert_eq!(
+        check_with_terms(
+            "Why? That's nonsense, let's try again.",
+            "Why? That's nonsense. Let's try again.",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check_with_terms(
+            "We need approval. Can you just send it?",
+            "We need approval. Can you send it?",
+            false,
+            "",
+            Author::Hosted,
+        ),
+        Ok(()),
+        "ordinary cleanup may drop a spoken hedge without being mistaken for an answer"
+    );
 }
 
 #[test]
