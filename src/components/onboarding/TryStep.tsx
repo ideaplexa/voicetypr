@@ -319,21 +319,25 @@ export function TryStep({
 function NoSound({ onRetry }: { onRetry: () => void }) {
   const { settings, refreshSettings, inSaveQueue, adoptSaved } = useSettings();
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const choose = async (deviceName: string | undefined) => {
     const save = async () => {
       const name = deviceName ?? null;
       try {
         await invoke("set_audio_device", { deviceName: name });
-      } catch (error) {
+      } catch (err) {
         const saved = await invoke<AppSettings>("get_settings");
-        if ((saved.selected_microphone ?? null) !== name) throw error;
+        if ((saved.selected_microphone ?? null) !== name) throw err;
       }
       adoptSaved?.({ selected_microphone: name });
     };
     setSaving(true);
+    setError(null);
     try {
       await (inSaveQueue ? inSaveQueue(save) : save());
       if (!adoptSaved) await refreshSettings();
+    } catch {
+      setError("Could not switch microphone. Try again.");
     } finally {
       setSaving(false);
     }
@@ -347,6 +351,7 @@ function NoSound({ onRetry }: { onRetry: () => void }) {
           Choose mic
           <MicrophoneSelection value={settings?.selected_microphone || undefined} disabled={saving} className="h-11 w-full rounded-[10px] px-3.5 text-[15px]" onValueChange={(value) => void choose(value)} />
         </label>
+        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       </div>
       <PrimaryButton onClick={onRetry}>Try again</PrimaryButton>
     </section>

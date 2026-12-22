@@ -81,6 +81,20 @@ export function LicenseStep({
     );
   }
 
+  if (enteringKey && !hasAccess) {
+    return (
+      <KeyStep
+        backLabel={licenseStatus?.status === "expired" ? "Back" : "Start a trial instead"}
+        onBuy={() => setEnteringKey(false)}
+        onActivate={async (key) => {
+          const error = await (onActivateLicense?.(key) ?? Promise.resolve("License activation is unavailable"));
+          if (error === null) setUnlocked("licensed");
+          return error;
+        }}
+      />
+    );
+  }
+
   if (licenseStatus?.status === "expired" && !hasAccess) {
     return <TrialEndedStep onBuy={buy} onHaveKey={() => setEnteringKey(true)} />;
   }
@@ -108,19 +122,6 @@ export function LicenseStep({
         />
         <DoneConsent checked={telemetryChecked} disabled={telemetryDisabled} onChange={onTelemetryChange} />
       </div>
-    );
-  }
-
-  if (enteringKey) {
-    return (
-      <KeyStep
-        onBuy={() => setEnteringKey(false)}
-        onActivate={async (key) => {
-          const error = await (onActivateLicense?.(key) ?? Promise.resolve("License activation is unavailable"));
-          if (error === null) setUnlocked("licensed");
-          return error;
-        }}
-      />
     );
   }
 

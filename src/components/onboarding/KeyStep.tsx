@@ -5,7 +5,15 @@ import { ArrowUpRight, KeyRound } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 /** E3 Enter your license key, E4 when it didn't work. A key that activates goes to Done. */
-export function KeyStep({ onActivate, onBuy }: { onActivate: (key: string) => Promise<string | null>; onBuy: () => void }) {
+export function KeyStep({
+  onActivate,
+  onBuy,
+  backLabel = "Start a trial instead",
+}: {
+  onActivate: (key: string) => Promise<string | null>;
+  onBuy: () => void;
+  backLabel?: string;
+}) {
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -49,7 +57,7 @@ export function KeyStep({ onActivate, onBuy }: { onActivate: (key: string) => Pr
       <PrimaryButton type="submit" className="self-stretch" disabled={pending || !key.trim()}>Activate Voicetypr</PrimaryButton>
       <QuietButton className="text-sage hover:text-sage" onClick={onBuy}>
         <ArrowUpRight aria-hidden="true" className="size-[15px]" />
-        Start a trial instead
+        {backLabel}
       </QuietButton>
     </form>
   );

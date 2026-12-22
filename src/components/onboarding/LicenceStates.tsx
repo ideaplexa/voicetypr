@@ -67,7 +67,17 @@ export function TrialEndedStep({ onBuy, onHaveKey }: { onBuy: () => void; onHave
 }
 
 /** E1: Start trial couldn't reach Voicetypr, so no trial started. */
-export function TrialUnreachableStep({ pending, onTryAgain, onHaveKey }: { pending: boolean; onTryAgain: () => void; onHaveKey: () => void }) {
+export function TrialUnreachableStep({
+  pending,
+  onTryAgain,
+  onHaveKey,
+  onBack,
+}: {
+  pending: boolean;
+  onTryAgain: () => void;
+  onHaveKey: () => void;
+  onBack?: () => void;
+}) {
   return (
     <State
       width="w-[460px]"
@@ -79,7 +89,10 @@ export function TrialUnreachableStep({ pending, onTryAgain, onHaveKey }: { pendi
         <RotateCcw aria-hidden="true" className="size-4" />
         Try again
       </PrimaryButton>
-      <HaveKey onClick={onHaveKey} />
+      <div className="flex flex-col items-center gap-2">
+        <HaveKey onClick={onHaveKey} />
+        {onBack ? <QuietButton onClick={onBack}>Edit details</QuietButton> : null}
+      </div>
     </State>
   );
 }

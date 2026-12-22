@@ -35,11 +35,14 @@ const model = (name: string, display: string, engine: string, downloaded: boolea
   ...extra,
 });
 
-function Setup({ complete, licenseStatus, onStartTrial, onActivateLicense }: {
+function Setup({ complete, onOpenAnyway, licenseStatus, licenseCheckFailed, onStartTrial, onActivateLicense, onRecheckLicense }: {
   complete: (screen?: ScreenId) => void;
+  onOpenAnyway?: () => void;
   licenseStatus?: LicenseStatus | null;
+  licenseCheckFailed?: boolean;
   onStartTrial?: (name: string, email: string) => Promise<TrialStartError | null>;
   onActivateLicense?: (key: string) => Promise<string | null>;
+  onRecheckLicense?: () => Promise<void>;
 }) {
   const { settings } = useSettings();
   const models = useModelManagement({ showToasts: false });
@@ -48,19 +51,27 @@ function Setup({ complete, licenseStatus, onStartTrial, onActivateLicense }: {
     <OnboardingDesktop
       modelManagement={models}
       licenseStatus={licenseStatus}
+      licenseCheckFailed={licenseCheckFailed}
       onComplete={complete}
+      onOpenAnyway={onOpenAnyway}
       onStartTrial={onStartTrial}
       onActivateLicense={onActivateLicense}
+      onRecheckLicense={onRecheckLicense}
     />
   );
 }
 
 function launch(options: {
   localReady?: boolean;
+  micGranted?: boolean;
+  accessibilityGranted?: boolean;
   licenseStatus?: LicenseStatus | null;
+  licenseCheckFailed?: boolean;
   remote?: boolean;
+  failCompletionSave?: boolean;
   onStartTrial?: (name: string, email: string) => Promise<TrialStartError | null>;
   onActivateLicense?: (key: string) => Promise<string | null>;
+  onRecheckLicense?: () => Promise<void>;
 } = {}) {
   const localReady = options.localReady !== false;
   const settings: Record<string, unknown> = {
@@ -108,9 +119,14 @@ function launch(options: {
     switch (command) {
       case "get_settings":
         return { ...settings };
-      case "save_settings":
-        Object.assign(settings, (args?.settings ?? {}) as Record<string, unknown>);
+      case "save_settings": {
+        const next = (args?.settings ?? {}) as Record<string, unknown>;
+        if (options.failCompletionSave && next.onboarding_completed === true) {
+          throw new Error("disk full");
+        }
+        Object.assign(settings, next);
         return null;
+      }
       case "get_model_status":
         return { models: Object.values(voiceModels).map((item) => ({ ...item })) };
       case "download_model":
@@ -121,9 +137,9 @@ function launch(options: {
       case "apply_dictation_place":
         return { failed: null, peer: activeRemote, cloud: false, model: settings.current_model, engine: settings.current_model_engine };
       case "get_microphone_permission_status":
-        return "granted";
+        return options.micGranted === false ? "not_determined" : "granted";
       case "check_accessibility_permission":
-        return true;
+        return options.accessibilityGranted !== false;
       case "open_microphone_settings":
       case "open_accessibility_settings":
         return null;
@@ -228,17 +244,21 @@ function launch(options: {
   });
 
   const complete = vi.fn();
+  const openAnyway = vi.fn();
   render(
     <SettingsProvider>
       <Setup
         complete={complete}
+        onOpenAnyway={openAnyway}
         licenseStatus={options.licenseStatus}
+        licenseCheckFailed={options.licenseCheckFailed}
         onStartTrial={options.onStartTrial}
         onActivateLicense={options.onActivateLicense}
+        onRecheckLicense={options.onRecheckLicense}
       />
     </SettingsProvider>,
   );
-  return { settings, voiceModels, ai, keys, commands, unexpected, downloads, complete, remoteServer };
+  return { settings, voiceModels, ai, keys, commands, unexpected, downloads, complete, openAnyway, remoteServer };
 }
 
 const click = async (user: User, name: string | RegExp) =>
@@ -437,4 +457,86 @@ it("resumes on a saved new-format step and Finish later leaves through Home", as
   await waitFor(() => expect(harness.complete).toHaveBeenCalledWith("home"));
   expect(setupLeftForLater()).toBe("shortcut");
   expect(harness.unexpected).toEqual([]);
+});
+
+it("lets expired-trial users open the license key form, go back, and activate a key", async () => {
+  rememberResumeStep("buy");
+  const user = userEvent.setup();
+  const activate = vi.fn(async () => null as string | null);
+  const harness = launch({ licenseStatus: { status: "expired" }, onActivateLicense: activate });
+  expect(await screen.findByRole("heading", { name: "Your free week is over" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "I have a license key" }));
+  expect(await screen.findByRole("heading", { name: "Enter Your License" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await screen.findByRole("heading", { name: "Your free week is over" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "I have a license key" }));
+  await user.type(await screen.findByLabelText("Licence key"), "VT-EXPIRED-KEY");
+  await user.click(screen.getByRole("button", { name: "Activate Voicetypr" }));
+  expect(await screen.findByRole("heading", { name: "You’re Ready" })).toBeInTheDocument();
+  expect(activate).toHaveBeenCalledWith("VT-EXPIRED-KEY");
+  expect(harness.unexpected).toEqual([]);
+});
+
+it("shows Recheck when license check fails and lets offline trial users return to edit details", async () => {
+  rememberResumeStep("buy");
+  const user = userEvent.setup();
+  const recheck = vi.fn(async () => undefined);
+  launch({ licenseStatus: null, licenseCheckFailed: true, onRecheckLicense: recheck });
+  expect(await screen.findByRole("heading", { name: "Couldn’t check your licence" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Your free week is over" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Recheck" }));
+  expect(recheck).toHaveBeenCalledTimes(1);
+
+  const startTrial = vi.fn(async () => "trial_unreachable" as TrialStartError);
+  launch({ licenseStatus: null, onStartTrial: startTrial });
+  const nameInputs = await screen.findAllByLabelText("Name");
+  const emailInputs = screen.getAllByLabelText("Email");
+  await user.type(nameInputs[nameInputs.length - 1]!, "Ada");
+  await user.type(emailInputs[emailInputs.length - 1]!, "ada@example.com");
+  const startButtons = screen.getAllByRole("button", { name: "Start 7-day trial" });
+  await user.click(startButtons[startButtons.length - 1]!);
+  expect(await screen.findByRole("heading", { name: "Can’t Reach Voicetypr" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Edit details" }));
+  expect(await screen.findByRole("heading", { name: "Start Your Trial" })).toBeInTheDocument();
+});
+
+it("keeps Skip Accessibility disabled until macOS microphone permission is granted", async () => {
+  const user = userEvent.setup();
+  launch({ micGranted: false, accessibilityGranted: false });
+  await click(user, "Get started");
+  await screen.findByRole("heading", { name: /let voicetypr hear you/i });
+  expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /skip accessibility/i })).toBeDisabled();
+});
+
+it("shows the remote server name in the Step 8 summary instead of a stale local model", async () => {
+  const user = userEvent.setup();
+  const harness = launch({ remote: true, licenseStatus: { status: "licensed", license_type: "pro" } });
+  await click(user, "Get started");
+  await click(user, /^continue/i);
+  await screen.findByRole("heading", { name: "Choose your voice engine" });
+  await user.click(screen.getByRole("radio", { name: /^another computer/i }));
+  await click(user, /^continue$/i);
+  await user.click(await screen.findByRole("button", { name: /^use$/i }));
+  await screen.findByText("In use");
+  await click(user, /^continue$/i);
+  await click(user, /^continue$/i);
+  await click(user, "Skip for now");
+  await click(user, "Skip for now");
+  expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  expect(screen.getByText(/Studio Mac · English/)).toBeInTheDocument();
+  expect(screen.queryByText(/Parakeet V3 · English/)).not.toBeInTheDocument();
+  expect(harness.unexpected).toEqual([]);
+});
+
+it("persists telemetry consent and offers Open Voicetypr anyway when completion save fails", async () => {
+  rememberResumeStep("buy");
+  const user = userEvent.setup();
+  const harness = launch({ licenseStatus: { status: "licensed", license_type: "pro" }, failCompletionSave: true });
+  expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Start using Voicetypr" }));
+  const openAnyway = await screen.findByRole("button", { name: "Open Voicetypr anyway" });
+  await user.click(openAnyway);
+  await waitFor(() => expect(harness.openAnyway).toHaveBeenCalledTimes(1));
+  expect(harness.commands.some(([command]) => command === "set_telemetry_consent")).toBe(true);
 });

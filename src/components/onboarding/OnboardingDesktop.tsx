@@ -149,9 +149,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
 
   const currentModel = settings?.current_model ? local.models[settings.current_model] : undefined;
   const languageLabel = languages.find((item) => item.value === preparation.language)?.label ?? preparation.language;
+  const voiceEngineLabel = sourceType === "remote"
+    ? (flow.remote.remoteServers.find((server) => server.id === flow.remote.activeRemoteServerId)?.name || "Another computer")
+    : (currentModel?.display_name ?? (sourceType === "cloud" ? "Cloud" : "Not chosen yet"));
   const summary: [string, string][] = [
     ["Microphone", settings?.selected_microphone || "System default"],
-    ["Voice engine", `${currentModel?.display_name ?? (sourceType === "remote" ? "Another computer" : sourceType === "cloud" ? "Cloud" : "Not chosen yet")} · ${languageLabel}`],
+    ["Voice engine", `${voiceEngineLabel} · ${languageLabel}`],
     ["Polish", polishProvider ?? "Off"],
   ];
 

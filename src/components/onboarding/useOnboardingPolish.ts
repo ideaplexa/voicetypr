@@ -5,7 +5,7 @@ import type { AgentCliProbe, AiProvider, AIProviderModel } from "@/types/provide
 import { getErrorMessage } from "@/utils/error";
 import { hasApiKey, saveApiKey } from "@/utils/keyring";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 const log = createLogger("onboarding");
 
@@ -52,8 +52,18 @@ export function useOnboardingPolish(active: boolean) {
   const [loading, setLoading] = useState(true);
   const [using, setUsing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const listed = await invoke<AiProvider[]>("list_ai_providers").catch(() => []);
       const listedIds = new Set(listed.map((provider) => provider.id));
@@ -94,9 +104,10 @@ export function useOnboardingPolish(active: boolean) {
           };
         }),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setProviders(rows);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -145,7 +156,15 @@ export function useOnboardingPolish(active: boolean) {
     } catch (connectError) {
       const message = getErrorMessage(connectError, "Voicetypr couldn’t connect Polish.");
       log.error("Connecting Polish in onboarding failed:", connectError);
-      setError(message.includes("API key") || message.includes("Paste") ? message : "That connection did not work. Check it and try again.");
+      setError(
+        message.includes("API key") ||
+          message.includes("Paste") ||
+          message.includes("couldn’t load") ||
+          message.includes("is not ready") ||
+          message.includes("Choose a provider")
+          ? message
+          : "That connection did not work. Check it and try again.",
+      );
       return false;
     } finally {
       setUsing(null);

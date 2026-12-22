@@ -100,7 +100,7 @@ export function SetupStep({
           <PrimaryButton disabled={nextDisabled || saving || micTrouble} onClick={onNext}>Continue</PrimaryButton>
           {micTrouble ? <QuietButton disabled={saving} onClick={onNext}>Continue anyway</QuietButton> : null}
           {permissions.accessibility.status === "granted" ? null : (
-            <QuietButton disabled={saving} onClick={onSkipAccessibility}>Skip Accessibility, I’ll paste myself</QuietButton>
+            <QuietButton disabled={nextDisabled || saving} onClick={onSkipAccessibility}>Skip Accessibility, I’ll paste myself</QuietButton>
           )}
         </div>
       </section>

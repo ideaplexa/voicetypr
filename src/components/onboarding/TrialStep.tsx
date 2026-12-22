@@ -51,7 +51,14 @@ export function TrialStep({
   };
 
   if (unreachable) {
-    return <TrialUnreachableStep pending={pending} onTryAgain={() => void start()} onHaveKey={onHaveKey} />;
+    return (
+      <TrialUnreachableStep
+        pending={pending}
+        onTryAgain={() => void start()}
+        onHaveKey={onHaveKey}
+        onBack={() => onUnreachableChange(false)}
+      />
+    );
   }
 
   const field = (key: keyof Errors, label: string, ref: typeof nameRef, value: string, set: (value: string) => void, type: string, autoComplete: string) => (

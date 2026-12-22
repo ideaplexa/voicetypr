@@ -82,7 +82,7 @@ const LEGACY_STEPS: Record<string, Step> = {
 const stepFor = (value: string | null): Step | null => {
   if (!value) return null;
   if ((STEP_ORDER as readonly string[]).includes(value)) return value as Step;
-  return LEGACY_STEPS[value] ?? null;
+  return Object.prototype.hasOwnProperty.call(LEGACY_STEPS, value) ? LEGACY_STEPS[value] : null;
 };
 
 /** The step setup reopens on, or null when there is nothing to pick up. */

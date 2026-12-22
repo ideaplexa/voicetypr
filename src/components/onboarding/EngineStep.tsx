@@ -33,7 +33,15 @@ export function EngineStep({
   onLanguageChange: (value: string) => void;
   onNext: () => void;
 }) {
-  const downloading = sourceType === "local" && !local.localReady && Object.keys(local.downloadProgress).length > 0;
+  const activeLocal = local.preparing ?? local.currentModel ?? local.recommendedModel;
+  const downloading =
+    sourceType === "local" &&
+    !local.localReady &&
+    Boolean(
+      activeLocal &&
+        !local.downloadErrors[activeLocal] &&
+        (activeLocal in local.downloadProgress || local.verifyingModels.has(activeLocal)),
+    );
   const cloudProvider = cloud.currentModel ? getCloudProviderByModel(cloud.currentModel) : undefined;
   const cta = downloading
     ? "Continue while it downloads"
