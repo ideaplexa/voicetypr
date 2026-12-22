@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,6 +64,10 @@ function renderModels(sourceFilter: SourceFilter) {
   );
 }
 
+async function expandAdvanced() {
+  await userEvent.click(screen.getByRole("button", { name: /Advanced/ }));
+}
+
 describe("ModelsSection local performance cards", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -75,20 +80,22 @@ describe("ModelsSection local performance cards", () => {
     });
   });
 
-  it("shows both local performance cards on the local tab", () => {
+  it("hides both local performance cards behind the collapsed Advanced disclosure", () => {
     renderModels("local");
 
-    expect(screen.getByTestId("whisper-speed-card")).toBeInTheDocument();
-    expect(screen.getByTestId("transcription-performance-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("whisper-speed-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("transcription-performance-card")).not.toBeInTheDocument();
   });
 
-  it.each(["cloud", "remote"] as const)(
-    "keeps both local performance cards off the %s tab",
-    (sourceFilter) => {
+  it.each(["local", "cloud", "remote"] as const)(
+    "reveals both local performance cards inside Advanced on the %s tab while a local model is in use",
+    async (sourceFilter) => {
       renderModels(sourceFilter);
 
-      expect(screen.queryByTestId("whisper-speed-card")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("transcription-performance-card")).not.toBeInTheDocument();
+      await expandAdvanced();
+
+      expect(screen.getByTestId("whisper-speed-card")).toBeInTheDocument();
+      expect(screen.getByTestId("transcription-performance-card")).toBeInTheDocument();
     },
   );
 });

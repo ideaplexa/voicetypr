@@ -185,13 +185,13 @@ describe("Transcription source cards", () => {
     const user = userEvent.setup();
     const props = renderModels();
     expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Soniox v6 · Key added")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Live · File")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Another computer" }));
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByText("No remote Voicetyprs configured")).toBeInTheDocument();
-    expect(screen.queryByText("Soniox v6 · Key added")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "On this Mac" }));
-    expect(screen.getByRole("button", { name: "On this Mac" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("Soniox v6 · Live · File")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "This Mac" }));
+    expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Cloud" }));
     expect(screen.getByRole("radio", { name: "Use OpenAI" })).toHaveAttribute("aria-checked", "true");
     expect(props.onSelect).not.toHaveBeenCalled();
@@ -202,15 +202,14 @@ describe("Transcription source cards", () => {
     renderModels();
     expect(screen.getByText("In use: GPT Transcribe · Cloud")).toBeInTheDocument();
     const cloudCard = screen.getByRole("button", { name: "Cloud" });
-    expect(cloudCard).toHaveClass("ring-sage");
-    expect(cloudCard).toHaveTextContent("In use");
-    await user.click(screen.getByRole("button", { name: "On this Mac" }));
+    expect(cloudCard.querySelector(".bg-sage")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "This Mac" }));
     expect(screen.getByText("In use: GPT Transcribe · Cloud")).toBeInTheDocument();
-    const localCard = screen.getByRole("button", { name: "On this Mac" });
+    const localCard = screen.getByRole("button", { name: "This Mac" });
     expect(localCard).toHaveAttribute("aria-pressed", "true");
-    expect(localCard).not.toHaveClass("ring-sage");
-    expect(localCard).not.toHaveTextContent("In use");
-    expect(cloudCard).toHaveClass("ring-sage");
+    expect(localCard.querySelector(".bg-sage")).toBeNull();
+    expect(cloudCard).toHaveAttribute("aria-pressed", "false");
+    expect(cloudCard.querySelector(".bg-sage")).not.toBeNull();
   });
 
   it("moves through provider radios with arrows and keeps actions in the tab order", async () => {
@@ -244,6 +243,7 @@ describe("Transcription source cards", () => {
     await user.keyboard("{ArrowDown}");
     expect(base).toHaveFocus();
     await waitFor(() => expect(props.onSelect).toHaveBeenCalledWith("base"));
+    await user.click(screen.getByRole("button", { name: /All models/ }));
     expect(screen.getByRole("button", { name: "Download" })).not.toHaveAttribute("tabindex", "-1");
   });
 
@@ -279,7 +279,7 @@ describe("Transcription source cards", () => {
     try {
       render(<ControlledSources currentModel="tiny" initialFilter="cloud" />);
       expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByText("Soniox v6 · Key added")).toBeInTheDocument();
+      expect(screen.getByText("Soniox v6 · Live · File")).toBeInTheDocument();
       expect(errorSpy.mock.calls.flat().some((arg) => typeof arg === "string" && arg.includes("Cannot update a component"))).toBe(false);
     } finally {
       errorSpy.mockRestore();
@@ -334,7 +334,7 @@ describe("Transcription source cards", () => {
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("No remote Voicetyprs configured")).toBeInTheDocument();
     rerender(<ControlledSources currentModel="tiny" />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "On this Mac" })).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true"));
   });
 
   it("shows curated model labels and a picker only when a provider has choices", () => {
@@ -345,8 +345,8 @@ describe("Transcription source cards", () => {
         ["groq", groq],
       ],
     });
-    expect(screen.getByText("GPT Transcribe · Key added")).toBeInTheDocument();
-    expect(screen.getByText("Soniox v6 · Key added")).toBeInTheDocument();
+    expect(screen.getByText("GPT Transcribe · After you stop · File")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Live · File")).toBeInTheDocument();
     expect(
       screen.getByRole("combobox", { name: "Groq transcription model" }),
     ).toBeInTheDocument();

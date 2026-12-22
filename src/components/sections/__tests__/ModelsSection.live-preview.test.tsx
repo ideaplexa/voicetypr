@@ -116,6 +116,11 @@ function renderSection() {
   return render(<ModelsSection {...baseProps} />);
 }
 
+async function expandAdvanced() {
+  const trigger = screen.queryByRole("button", { name: /Advanced/ });
+  if (trigger) await userEvent.click(trigger);
+}
+
 describe("ModelsSection per-model options", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -159,6 +164,7 @@ describe("ModelsSection per-model options", () => {
     activeRemoteServer = "remote-1";
     mockSettings = { ...mockSettings, current_model: "small.en", current_model_engine: "whisper", speech_language: "ja" };
     renderSection();
+    await expandAdvanced();
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Another computer"));
     await userEvent.click(await screen.findByTestId("language-selection"));
     expect(mocks.updateSettings).toHaveBeenCalledWith({ speech_language: "ja" }, { publishAfterSave: true });
@@ -171,6 +177,7 @@ describe("ModelsSection per-model options", () => {
     mockSettings = { ...mockSettings, current_model: "deepgram", current_model_engine: "deepgram", transcription_mode: mode };
     mockCapabilities = makeCapabilities(true);
     render(<ModelsSection {...baseProps} models={[["deepgram", deepgram]]} currentModel="deepgram" />);
+    await expandAdvanced();
     const paragraphs = await screen.findByRole("switch", { name: "Paragraphs at long pauses" });
     if (mode === "live_preview") {
       expect(paragraphs).toHaveAttribute("aria-disabled", "true");
@@ -190,15 +197,19 @@ describe("ModelsSection per-model options", () => {
       models={[...baseProps.models, [pendingModel.name, pendingModel]]}
       downloadProgress={phase === "downloading" ? { [pendingModel.name]: 42 } : {}}
       verifyingModels={new Set(phase === "verifying" ? [pendingModel.name] : [])} />);
+    await userEvent.click(screen.getByRole("button", { name: /All models/ }));
+    await expandAdvanced();
     await screen.findByTestId("model-options");
     const options = screen.getByTestId("model-options");
     expect(screen.getByText(phase === "downloading" ? "Downloading 42%" : "Verifying")).toBeInTheDocument();
     expect(within(options).queryByText(/Downloading|Verifying/)).not.toBeInTheDocument();
-    expect(within(options).getByTestId("language-selection")).toBeInTheDocument();
+    expect(within(options).queryByTestId("language-selection")).not.toBeInTheDocument();
+    expect(screen.getByTestId("language-selection")).toBeInTheDocument();
   });
 
   it("removes the old bottom Spoken language and Live preview cards", async () => {
     renderSection();
+    await expandAdvanced();
     await screen.findByTestId("model-options");
     expect(screen.queryByRole("heading", { name: "Spoken language" })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Live preview" })).not.toBeInTheDocument();
@@ -206,6 +217,7 @@ describe("ModelsSection per-model options", () => {
 
   it("hides Real-time words when the model does not stream", async () => {
     renderSection();
+    await expandAdvanced();
     await screen.findByTestId("model-options");
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_active_stream_capabilities", undefined));
     expect(screen.queryByRole("switch", { name: "Real-time words" })).not.toBeInTheDocument();
@@ -214,6 +226,7 @@ describe("ModelsSection per-model options", () => {
   it("shows Real-time words under the selected model when it streams", async () => {
     mockCapabilities = makeCapabilities(true);
     renderSection();
+    await expandAdvanced();
 
     expect(await screen.findByRole("switch", { name: "Real-time words" })).toBeEnabled();
     expect(screen.getByTestId("language-selection")).toHaveTextContent("every language");
@@ -222,6 +235,7 @@ describe("ModelsSection per-model options", () => {
 
   it("shows paragraph and filler options by engine and language", async () => {
     renderSection();
+    await expandAdvanced();
     expect(await screen.findByRole("switch", { name: "Paragraphs at long pauses" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Remove filler words" })).toBeInTheDocument();
   });
@@ -229,6 +243,7 @@ describe("ModelsSection per-model options", () => {
   it("hides filler removal for a non-English spoken language", async () => {
     mockSettings = { ...mockSettings, speech_language: "ja" };
     renderSection();
+    await expandAdvanced();
     await screen.findByRole("switch", { name: "Paragraphs at long pauses" });
     expect(screen.queryByRole("switch", { name: "Remove filler words" })).not.toBeInTheDocument();
   });
@@ -237,6 +252,7 @@ describe("ModelsSection per-model options", () => {
     const unified: ModelInfo = { ...parakeetModel, name: "parakeet-unified-640ms", supported_languages: ["en"] };
     mockSettings = { ...mockSettings, current_model: unified.name };
     render(<ModelsSection {...baseProps} models={[[unified.name, unified]]} currentModel={unified.name} />);
+    await expandAdvanced();
     await screen.findByTestId("model-options");
     expect(screen.queryByText("English only")).not.toBeInTheDocument();
     expect(screen.getByTestId("language-selection")).toHaveTextContent("every language");
@@ -246,6 +262,7 @@ describe("ModelsSection per-model options", () => {
 
   it("saves the paragraph and filler switches", async () => {
     renderSection();
+    await expandAdvanced();
     await userEvent.click(await screen.findByRole("switch", { name: "Remove filler words" }));
     expect(mocks.updateSettings).toHaveBeenCalledWith({ transcript_remove_fillers: false });
     await userEvent.click(screen.getByRole("switch", { name: "Paragraphs at long pauses" }));
@@ -254,6 +271,7 @@ describe("ModelsSection per-model options", () => {
 
   it("mentions Polish only when Polish is on", async () => {
     renderSection();
+    await expandAdvanced();
     await screen.findByTestId("model-options");
     expect(screen.queryByText("Polish already handles this.")).not.toBeInTheDocument();
   });
@@ -261,12 +279,14 @@ describe("ModelsSection per-model options", () => {
   it("shows the Polish note when Polish is on", async () => {
     polishOn = true;
     renderSection();
+    await expandAdvanced();
     expect(await screen.findByText("Polish already handles this.")).toBeInTheDocument();
   });
 
   it("activates live preview through the rollback-safe backend command", async () => {
     mockCapabilities = makeCapabilities(true);
     renderSection();
+    await expandAdvanced();
 
     await userEvent.click(await screen.findByRole("switch", { name: "Real-time words" }));
 
@@ -282,6 +302,7 @@ describe("ModelsSection per-model options", () => {
     mockCapabilities = makeCapabilities(true);
     activateLivePreviewError = new Error("warmup failed");
     renderSection();
+    await expandAdvanced();
 
     await userEvent.click(await screen.findByRole("switch", { name: "Real-time words" }));
 
@@ -296,6 +317,7 @@ describe("ModelsSection per-model options", () => {
     mockSettings = { ...mockSettings, transcription_mode: "live_preview" };
     mockCapabilities = makeCapabilities(true);
     renderSection();
+    await expandAdvanced();
 
     await userEvent.click(await screen.findByRole("switch", { name: "Real-time words" }));
 

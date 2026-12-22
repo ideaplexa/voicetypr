@@ -52,7 +52,6 @@ function list(
         currentModel={model.name}
         activeRemoteServer={null}
         clearActiveRemote={vi.fn()}
-        selectedOptions={<p>Model options</p>}
       />
     </RadioGroup>,
   );
@@ -62,9 +61,7 @@ function list(
 describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows the download size of each export", () => {
     list(v3);
-    expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).toHaveAttribute(
-      "data-disabled",
-    );
+    expect(screen.queryByRole("radio", { name: "Use Parakeet V3" })).not.toBeInTheDocument();
     expect(screen.getByText("25 languages · 948 MB")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     expect(screen.queryByText(/Update available/)).not.toBeInTheDocument();
@@ -86,10 +83,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
 
   it("keeps the installed model selected while the update downloads", () => {
     list({ ...v3, downloaded: true, update_size: 948_100_165 }, { progress: 40 });
-    expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).not.toHaveAttribute(
-      "data-disabled",
-    );
-    expect(screen.getByText("Model options")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).toBeInTheDocument();
     expect(screen.getByText(/Downloading 40%/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel Parakeet V3 download" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();

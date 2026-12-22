@@ -161,7 +161,7 @@ describe("Transcription languages", () => {
     expect(saved.speech_language).toBe("en");
     expect(onSelect).not.toHaveBeenCalled();
     expect(onDownload).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "On this Mac" }));
+    await userEvent.click(screen.getByRole("button", { name: "This Mac" }));
     expect(await dictationTrigger()).toHaveTextContent("English");
     expect(screen.queryByTestId("language-notice")).not.toBeInTheDocument();
   });
@@ -186,9 +186,11 @@ describe("Transcription languages", () => {
     expect(within(notice).queryByRole("button", { name: "See cloud models" })).not.toBeInTheDocument();
   });
 
-  it("T1 hides both language rows in the in-use model for one spoken language", async () => {
+  it("T1 keeps the dictation picker in the header for one spoken language, never inside the model options", async () => {
     saved = { ...saved, spoken_languages: ["en"] };
     render(show());
+    expect(await dictationTrigger()).toHaveTextContent("English");
+    await userEvent.click(screen.getByRole("button", { name: /Advanced/ }));
     const options = await screen.findByTestId("model-options");
     expect(within(options).queryByText("Dictating in")).not.toBeInTheDocument();
     expect(within(options).queryByText("Language")).not.toBeInTheDocument();
@@ -220,11 +222,13 @@ describe("Transcription languages", () => {
   it("T4 changes the recommendation wording for one and several languages", async () => {
     saved = { ...saved, spoken_languages: ["en"] };
     const view = render(show());
-    expect(await screen.findByText("Recommended for English: Parakeet V2")).toBeInTheDocument();
+    expect(await screen.findByText("Recommended for English")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Use Parakeet V2 (English)" })).toBeInTheDocument();
     view.unmount();
     saved = { ...saved, spoken_languages: ["en", "de", "pl"] };
     render(show());
-    expect(await screen.findByText("Recommended for your languages: Parakeet V3")).toBeInTheDocument();
+    expect(await screen.findByText("Recommended for your languages")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).toBeChecked();
   });
 
   it("T5 explains a switch and Undo restores both the model and language", async () => {

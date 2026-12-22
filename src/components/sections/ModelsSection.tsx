@@ -1,8 +1,6 @@
 import { useTauriEvent } from "@/hooks/useTauriEvent";
-import { RadioGroup } from "@base-ui/react/radio-group";
 import { invoke } from "@tauri-apps/api/core";
-import { ChoiceCard, SettingRow, SettingsCard, SettingsPage } from "@/components/settings/settings-ui";
-import { SonioxStorageCard } from "@/components/SonioxStorageCard";
+import { SettingsPage } from "@/components/settings/settings-ui";
 import { LanguageSelection } from "@/components/LanguageSelection";
 import { SpokenLanguagesSelection } from "@/components/SpokenLanguagesSelection";
 import { useSettings } from "@/contexts/SettingsContext";
@@ -11,18 +9,23 @@ import { isCloudModel, isLocalModel } from "@/types";
 import { friendlyModelError } from "@/lib/friendlyErrors";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
 import { resolveCloudModelLabel } from "@/lib/cloudProviders";
-import { AlertCircle, Cloud, Laptop, Network } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/settings/SettingsButton";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { ChevronDown } from "lucide-react";
 import { getErrorMessage } from "@/utils/error";
 import { useEffect, useRef, useState } from "react";
-import { CloudApiKeyModal } from "./models/CloudProvidersBlock";
-import { CloudModelCard } from "./models/CloudModelCard";
-import { LocalModelsList, localModelSize } from "@/components/sections/models/LocalModelsList";
+import { ActiveSourceCard, type ActiveSourceStatus } from "./models/ActiveSourceCard";
+import { cloudCapabilityLabel } from "./models/cloudCapabilities";
+import { CloudApiKeyModal, CloudProvidersPanel } from "./models/CloudProvidersBlock";
+import { LocalModelsPanel } from "./models/LocalModelsPanel";
+import { localModelSize } from "@/components/sections/models/LocalModelsList";
 import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
 import { ModelOptions } from "./models/ModelOptions";
 import { ModelsSourcesHeader } from "./models/ModelsSourcesHeader";
 import { RemoteServersBlock } from "./models/RemoteServersBlock";
+import { SourceTabs } from "./models/SourceTabs";
 import { WhisperSpeedCard } from "./models/WhisperSpeedCard";
 import { TranscriptionPerformanceCard } from "./recording/TranscriptionPerformanceCard";
 import type { ModelsSectionProps, SourceFilter } from "./models/types";
@@ -108,36 +111,12 @@ export function ModelsSection({
   const providers = models
     .filter(([, model]) => isCloudModel(model))
     .sort(([a], [b]) => Number(b === currentModel) - Number(a === currentModel));
-  const sourceCards = [
-    {
-      value: "local" as const,
-      label: isMacOS ? "On this Mac" : "On this PC",
-      description: "Private and offline. No account, no cost per minute.",
-      tag: "Recommended",
-      icon: Laptop,
-    },
-    {
-      value: "cloud" as const,
-      label: "Cloud",
-      description: "Soniox, Deepgram and more with your own API key.",
-      tag: providers.some(([, model]) => model.downloaded && !model.requires_setup)
-        ? "Key added"
-        : "Needs a key",
-      icon: Cloud,
-    },
-    {
-      value: "remote" as const,
-      label: "Another computer",
-      description: "Use a stronger Voicetypr on your network.",
-      tag: "Local network",
-      icon: Network,
-    },
-  ];
+
+  const activeServer = remotes.activeRemoteServer
+    ? remotes.remoteServers.find((item) => item.id === remotes.activeRemoteServer)
+    : undefined;
   const activeSourceName = remotes.activeRemoteServer
-    ? (() => {
-        const server = remotes.remoteServers.find((item) => item.id === remotes.activeRemoteServer);
-        return server?.name || getModelDisplayName(server?.model) || "Another computer";
-      })()
+    ? activeServer?.name || getModelDisplayName(activeServer?.model) || "Another computer"
     : selectedModel && isCloudModel(selectedModel)
       ? resolveCloudModelLabel(selectedModel) ||
         getModelDisplayName(currentModel, Object.fromEntries(models)) ||
@@ -152,7 +131,12 @@ export function ModelsSection({
       : localInUse && modelLoading.failed === currentModel
         ? "failed"
         : "ready";
-  const activeSourceFamily = sourceCards.find((source) => source.value === trackedSource)?.label;
+  const familyLabels: Record<SourceFilter, string> = {
+    local: `On this ${machineName()}`,
+    cloud: "Cloud",
+    remote: "Another computer",
+  };
+  const activeSourceFamily = familyLabels[trackedSource];
   // On a local model every language is offered: picking one this model can't do
   // switches to a downloaded model that can (with Undo), or offers the download.
   const onDevice =
@@ -286,40 +270,103 @@ export function ModelsSection({
     if (isLocal(name)) setPendingSelect(name);
     void remotes.clearActiveRemote().then(() => select(name));
   }
-  const selectedOptions = (
-    <ModelOptions
-      engine={language.currentEngine}
-      modelName={language.currentModelName}
-      languageValue={held?.language ?? language.languageValue}
-      activeLanguage={language.languageValue}
-      spokenLanguages={language.spokenLanguages}
-      isEnglishOnlyModel={language.isEnglishOnlyModel}
-      supportedLanguages={pickerLanguages}
-      onLanguageChange={(value) => void chooseLanguage(value)}
-      notice={notice ? <LanguageNoticeCard kind={notice.kind} notice={notice.value} /> : null}
-    />
-  );
+
   const problem = languageProblem ?? (selectProblem ? { title: `Couldn't ${selectProblem.load ? "load" : "switch to"} ${modelLabel(selectProblem.model)}`, reason: selectProblem.reason } : null);
+
+  const sourceStatus: ActiveSourceStatus = remotes.sourceChoiceRequired
+    ? "choose"
+    : currentLoad === "loading"
+      ? "loading"
+      : currentLoad === "failed"
+        ? "failed"
+        : "ready";
+  const statusLine = remotes.sourceChoiceRequired
+    ? "Couldn’t read network settings. Choose a model for this session."
+    : currentLoad === "loading"
+      ? `Loading ${activeSourceName}…`
+      : currentLoad === "failed"
+        ? `Not loaded: ${activeSourceName}`
+        : activeSourceName === activeSourceFamily
+          ? `In use: ${activeSourceName}`
+          : `In use: ${activeSourceName} · ${activeSourceFamily}`;
+  const activeFacts = remotes.sourceChoiceRequired
+    ? "Pick what transcribes for this session."
+    : remotes.activeRemoteServer
+      ? [activeServer?.model ? modelLabel(activeServer.model) : null, "On your local network"]
+          .filter(Boolean)
+          .join(" · ")
+      : selectedModel && isCloudModel(selectedModel)
+        ? `${cloudCapabilityLabel(selectedModel.engine)} · Audio leaves this ${machineName()}`
+        : `${(selectedModel?.speed_score ?? 0) >= 8 ? "Fast · " : ""}Works offline on this ${machineName()}`;
+
+  const tabs: readonly { value: SourceFilter; label: string; inUse: boolean }[] = [
+    { value: "local", label: isMacOS ? "This Mac" : "This PC", inUse: !remotes.sourceChoiceRequired && trackedSource === "local" },
+    { value: "cloud", label: "Cloud", inUse: !remotes.sourceChoiceRequired && trackedSource === "cloud" },
+    { value: "remote", label: "Another computer", inUse: !remotes.sourceChoiceRequired && trackedSource === "remote" },
+  ];
+
+  const recommendationHeading = recommendation
+    ? language.spokenLanguages.length === 1
+      ? `Recommended for ${languageName(language.spokenLanguages[0])}`
+      : "Recommended for your languages"
+    : null;
+
+  const showAdvanced = !remotes.activeRemoteServer;
+
   return (
     <>
       <SettingsPage>
         <ModelsSourcesHeader />
-        <section className="rounded-[14px] border border-border bg-card px-[18px] py-2">
-          <SettingRow
-            title="Languages you speak"
-            description="Voicetypr recommends the models that can transcribe all of them."
-            control={<SpokenLanguagesSelection value={language.spokenLanguages} locked={language.languageValue} disabled={!language.settings} saving={spokenSaveInFlight} onValueChange={(value) => void saveSpoken(value)} />}
+        <div className="grid overflow-hidden rounded-[14px] border border-border bg-card sm:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+          <ActiveSourceCard
+            status={sourceStatus}
+            name={activeSourceName}
+            facts={activeFacts}
+            statusLine={statusLine}
           />
-        </section>
-        <p className="text-sm font-medium text-foreground" role="status">
-          {remotes.sourceChoiceRequired
-            ? "Couldn’t read network settings. Choose a model for this session."
-            : `${currentLoad === "loading"
-              ? `Loading ${activeSourceName}…`
-              : currentLoad === "failed"
-                ? `Not loaded: ${activeSourceName}`
-                : `In use: ${activeSourceName}`} · ${activeSourceFamily}`}
-        </p>
+          <section
+            aria-label="Spoken language"
+            className="flex min-w-0 flex-col justify-center gap-2 border-t border-border px-[18px] py-3.5 sm:border-t-0 sm:border-l"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[13px] font-medium leading-[normal] text-foreground">
+                  Spoken language
+                </p>
+                <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
+                  The language you're speaking now.
+                </p>
+              </div>
+              <LanguageSelection
+                className="h-auto w-auto min-w-[100px] rounded-[10px] bg-muted/40 px-2.5 py-2 text-[13px] leading-[normal]"
+                label="Dictating in"
+                value={held?.language ?? language.languageValue}
+                supportedLanguages={pickerLanguages}
+                priorityLanguages={language.spokenLanguages}
+                disabled={!language.settings}
+                onValueChange={(value) => void chooseLanguage(value)}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3 border-t border-border pt-2">
+              <div className="min-w-0">
+                <p className="text-[13px] font-medium leading-[normal] text-foreground">
+                  Languages you speak
+                </p>
+                <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
+                  Voicetypr recommends the models that cover all of them.
+                </p>
+              </div>
+              <SpokenLanguagesSelection
+                value={language.spokenLanguages}
+                locked={language.languageValue}
+                disabled={!language.settings}
+                saving={spokenSaveInFlight}
+                onValueChange={(value) => void saveSpoken(value)}
+              />
+            </div>
+          </section>
+        </div>
+        {notice ? <LanguageNoticeCard kind={notice.kind} notice={notice.value} /> : null}
         {problem ? (
           <Alert data-testid="model-select-problem">
             <AlertCircle className="text-warn" />
@@ -332,119 +379,76 @@ export function ModelsSection({
             </AlertDescription>
           </Alert>
         ) : null}
-        <div className="grid gap-3 sm:grid-cols-3" aria-label="Transcription sources">
-          {sourceCards.map((source) => (
-            <ChoiceCard
-              key={source.value}
-              {...source}
-              tag={!remotes.sourceChoiceRequired && source.value === trackedSource ? "In use" : source.tag}
-              active={!remotes.sourceChoiceRequired && source.value === trackedSource}
-              selected={sourceFilter === source.value}
-              onSelect={() => setSourceFilter(source.value)}
-            />
-          ))}
-        </div>
+        <SourceTabs
+          value={sourceFilter}
+          tabs={tabs}
+          onValueChange={(value) => setSourceFilter(value)}
+        />
         {sourceFilter === "local" ? (
-          <SettingsCard
-            title="Model"
-            action={recommendation ? (
-              <span className="text-xs text-muted-foreground">
-                Recommended for {language.spokenLanguages.length === 1 ? languageName(language.spokenLanguages[0]) : "your languages"}: {recommendation.label}
-              </span>
-            ) : null}
-            className="!p-0 overflow-hidden [&>div:first-child]:px-4 [&>div:first-child]:py-3 [&>div:first-child]:border-b [&>div:first-child]:border-border [&>div:last-child]:mt-0"
-          >
-            <RadioGroup
-              aria-label="Local models"
-              value={trackedSource === "local" ? (activeModel ?? "") : ""}
-              onValueChange={selectModel}
-            >
-              <LocalModelsList
-                models={local}
-                downloadProgress={downloadProgress}
-                downloadPhases={downloadPhases}
-                verifyingModels={verifyingModels}
-                downloadErrors={downloadErrors}
-                onDownload={onDownload}
-                onDelete={onDelete}
-                onCancelDownload={onCancelDownload}
-                onRepair={onRepair}
-                onSelect={onSelect}
-                currentModel={activeModel}
-                loadingModel={loadingModel}
-                failedModel={modelLoading.failed}
-                activeRemoteServer={remotes.activeRemoteServer}
-                clearActiveRemote={remotes.clearActiveRemote}
-                selectedOptions={selectedOptions}
-                dictationLanguage={held?.language ?? language.languageValue}
-              />
-            </RadioGroup>
-            {local.length === 0 && (
-              <p className="px-4 pb-4 text-sm text-muted-foreground">
-                {isLoading ? "Loading models…" : "No local models available."}
-              </p>
-            )}
-          </SettingsCard>
+          <LocalModelsPanel
+            models={local}
+            recommendation={recommendation}
+            recommendationHeading={recommendationHeading}
+            value={trackedSource === "local" ? (activeModel ?? "") : ""}
+            onValueChange={selectModel}
+            downloadProgress={downloadProgress}
+            downloadPhases={downloadPhases}
+            verifyingModels={verifyingModels}
+            downloadErrors={downloadErrors}
+            onDownload={onDownload}
+            onDelete={onDelete}
+            onCancelDownload={onCancelDownload}
+            onRepair={onRepair}
+            onSelect={onSelect}
+            currentModel={activeModel}
+            activeRemoteServer={remotes.activeRemoteServer}
+            clearActiveRemote={remotes.clearActiveRemote}
+            loadingModel={loadingModel}
+            failedModel={modelLoading.failed}
+            dictationLanguage={held?.language ?? language.languageValue}
+            isLoading={isLoading}
+          />
         ) : null}
         {sourceFilter === "cloud" ? (
-          <SettingsCard
-            title="Cloud providers"
-            description="Your own API key connects each provider. Dictionary words and corrections may be sent as context; snippets are not sent."
-            className="!p-0 overflow-hidden [&>div:first-child]:px-4 [&>div:first-child]:py-3 [&>div:first-child]:border-b [&>div:first-child]:border-border [&>div:last-child]:mt-0"
-          >
-            <RadioGroup
-              className="divide-y divide-border"
-              aria-label="Cloud providers"
-              value={trackedSource === "cloud" ? (activeModel ?? "") : ""}
-              onValueChange={selectModel}
-            >
-              {providers.map(([name, model]) => (
-                <CloudModelCard
-                  key={name}
-                  name={name}
-                  model={model}
-                  currentModel={activeModel}
-                  activeRemoteServer={remotes.activeRemoteServer}
-                  onSelect={onSelect}
-                  clearActiveRemote={remotes.clearActiveRemote}
-                  openCloudModal={cloud.openCloudModal}
-                  onDisconnect={cloud.handleCloudDisconnect}
-                  onModelChange={cloud.handleCloudModelChange}
-                  selectedOptions={selectedOptions}
-                />
-              ))}
-            </RadioGroup>
-            {providers.length === 0 && (
-              <p className="px-4 pb-4 text-sm text-muted-foreground">
-                No cloud providers available.
-              </p>
-            )}
-          </SettingsCard>
+          <CloudProvidersPanel
+            providers={providers}
+            value={trackedSource === "cloud" ? (activeModel ?? "") : ""}
+            onValueChange={selectModel}
+            currentModel={activeModel}
+            activeRemoteServer={remotes.activeRemoteServer}
+            onSelect={onSelect}
+            clearActiveRemote={remotes.clearActiveRemote}
+            cloud={cloud}
+          />
         ) : null}
         <RemoteServersBlock remotes={remotes} visible={sourceFilter === "remote"} />
-        {sourceFilter === "remote" && remotes.activeRemoteServer && language.spokenLanguages.length > 1 ? (
-          <SettingsCard
-            title="Dictating in"
-            description="The language you're speaking now."
-          >
-            <LanguageSelection
-              value={language.languageValue}
-              label="Dictating in"
-              priorityLanguages={language.spokenLanguages}
-              onValueChange={(value) => void chooseLanguage(value)}
-            />
-          </SettingsCard>
+        {showAdvanced ? (
+          <Collapsible className="overflow-hidden rounded-[14px] border border-border bg-card">
+            <CollapsibleTrigger className="group flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/50">
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13.5px] font-medium text-foreground">Advanced</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  Real-time words, paragraphs, and performance for the model in use.
+                </span>
+              </span>
+              <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" aria-hidden />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="border-t border-border/70 px-4 pb-4">
+              <ModelOptions
+                engine={language.currentEngine}
+                modelName={language.currentModelName}
+                activeLanguage={language.languageValue}
+                isEnglishOnlyModel={language.isEnglishOnlyModel}
+              />
+              <div className="mt-3 flex flex-col gap-3">
+                {language.currentEngine === "whisper" && trackedSource === "local" ? (
+                  <WhisperSpeedCard />
+                ) : null}
+                {trackedSource === "local" ? <TranscriptionPerformanceCard /> : null}
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         ) : null}
-        {sourceFilter === "local" && language.currentEngine === "whisper" ? (
-          <WhisperSpeedCard />
-        ) : null}
-        {sourceFilter === "cloud" &&
-        providers.some(
-          ([name, model]) => name === "soniox" && model.downloaded && !model.requires_setup,
-        ) ? (
-          <SonioxStorageCard />
-        ) : null}
-        {sourceFilter === "local" ? <TranscriptionPerformanceCard /> : null}
       </SettingsPage>
       <CloudApiKeyModal cloud={cloud} />
     </>

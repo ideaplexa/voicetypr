@@ -1,7 +1,7 @@
 import { ApiKeyModal } from "@/components/ApiKeyModal";
 import { SonioxStorageCard } from "@/components/SonioxStorageCard";
-import { SettingsCard } from "@/components/settings/settings-ui";
-import { Cloud } from "lucide-react";
+import { isMacOS } from "@/lib/platform";
+import { RadioGroup } from "@base-ui/react/radio-group";
 import { CloudModelCard } from "./CloudModelCard";
 import type { CloudProvidersApi } from "./useCloudProviders";
 import type { ModelEntry } from "./types";
@@ -14,53 +14,36 @@ export interface CloudCardBindings {
   cloud: CloudProvidersApi;
 }
 
-interface CloudModelGridProps extends CloudCardBindings {
-  models: ModelEntry[];
+interface CloudProvidersPanelProps extends CloudCardBindings {
+  providers: ModelEntry[];
+  /** RadioGroup value: the active cloud model, or "" while another family is in use. */
+  value: string;
+  onValueChange: (model: string) => void;
 }
 
-function CloudModelGrid({
-  models,
-  currentModel,
-  activeRemoteServer,
-  onSelect,
-  clearActiveRemote,
-  cloud,
-}: CloudModelGridProps) {
+/** The Cloud tab: every provider with its real brand, model, and honest delivery. */
+export function CloudProvidersPanel({
+  providers,
+  value,
+  onValueChange,
+  ...bindings
+}: CloudProvidersPanelProps) {
   return (
-    <div className="grid gap-3">
-      {models.map(([name, model]) => (
-        <CloudModelCard
-          key={name}
-          name={name}
-          model={model}
-          currentModel={currentModel}
-          activeRemoteServer={activeRemoteServer}
-          onSelect={onSelect}
-          clearActiveRemote={clearActiveRemote}
-          openCloudModal={cloud.openCloudModal}
-          onDisconnect={cloud.handleCloudDisconnect}
-          onModelChange={cloud.handleCloudModelChange}
-        />
-      ))}
-    </div>
-  );
-}
-
-interface CloudProvidersBlockProps extends CloudCardBindings {
-  readyCloudModels: ModelEntry[];
-}
-
-export function CloudProvidersBlock({ readyCloudModels, ...bindings }: CloudProvidersBlockProps) {
-  if (readyCloudModels.length === 0) return null;
-
-  return (
-    <SettingsCard
-      icon={Cloud}
-      title={`Cloud transcription (${readyCloudModels.length})`}
-      description="Connected providers that can transcribe without a local model. When selected, Voicetypr may send Dictionary words, names, and corrections as transcription context to improve recognition; snippets are not sent."
-    >
-      <div className="mt-4 grid gap-3">
-        {readyCloudModels.map(([name, model]) => (
+    <section className="flex flex-col gap-3">
+      <header>
+        <h2 className="text-[15px] font-semibold text-foreground">Cloud providers</h2>
+        <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
+          Uses your own account. Audio leaves this {isMacOS ? "Mac" : "PC"}. Dictionary words and
+          corrections may be sent as transcription context; snippets are not sent.
+        </p>
+      </header>
+      <RadioGroup
+        aria-label="Cloud providers"
+        value={value}
+        onValueChange={onValueChange}
+        className="divide-y divide-border overflow-hidden rounded-[14px] border border-border bg-card"
+      >
+        {providers.map(([name, model]) => (
           <CloudModelCard
             key={name}
             name={name}
@@ -74,19 +57,15 @@ export function CloudProvidersBlock({ readyCloudModels, ...bindings }: CloudProv
             onModelChange={bindings.cloud.handleCloudModelChange}
           />
         ))}
-      </div>
-      {readyCloudModels.some(([name]) => name === "soniox") && <SonioxStorageCard />}
-    </SettingsCard>
+        {providers.length === 0 ? (
+          <p className="px-4 py-3 text-sm text-muted-foreground">No cloud providers available.</p>
+        ) : null}
+      </RadioGroup>
+      {providers.some(([name, model]) => name === "soniox" && model.downloaded && !model.requires_setup) ? (
+        <SonioxStorageCard />
+      ) : null}
+    </section>
   );
-}
-
-interface CloudSetupGridProps extends CloudCardBindings {
-  setupCloudModels: ModelEntry[];
-}
-
-export function CloudSetupGrid({ setupCloudModels, ...bindings }: CloudSetupGridProps) {
-  if (setupCloudModels.length === 0) return null;
-  return <CloudModelGrid models={setupCloudModels} {...bindings} />;
 }
 
 export function CloudApiKeyModal({ cloud }: { cloud: CloudProvidersApi }) {

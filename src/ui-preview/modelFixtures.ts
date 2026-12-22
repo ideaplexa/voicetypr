@@ -41,16 +41,17 @@ export const demoModels: ModelInfo[] = [
     // As the Parakeet catalog lists them (parakeet/models.rs); Whisper sends none.
     ...(engine === "parakeet" ? { supported_languages: [...PARAKEET_LANGUAGES[name]] } : {}),
   })),
+  // Curated API models mirror the backend catalogs in src-tauri/src/cloud_stt/mod.rs.
   ...([
-    ["soniox", "Soniox"],
-    ["deepgram", "Deepgram"],
-    ["openai", "OpenAI"],
-    ["groq", "Groq"],
-    ["cohere", "Cohere"],
-    ["gemini", "Gemini"],
-    ["muse", "Meta Muse"],
-    ["assemblyai", "AssemblyAI"],
-  ] as const).map(([engine, display_name]): ModelInfo => ({
+    ["soniox", "Soniox", [["stt-async-v6", "Soniox v6"]]],
+    ["deepgram", "Deepgram", [["nova-3", "Nova 3"], ["nova-2", "Nova 2"]]],
+    ["openai", "OpenAI", [["gpt-transcribe", "GPT Transcribe"]]],
+    ["groq", "Groq", [["whisper-large-v3-turbo", "Whisper Large v3 Turbo"], ["whisper-large-v3", "Whisper Large v3"]]],
+    ["cohere", "Cohere", [["cohere-transcribe-2.0", "Cohere Transcribe 2"], ["cohere-transcribe-2.0-nano", "Cohere Transcribe 2 Nano"]]],
+    ["gemini", "Gemini", [["gemini-transcribe-1", "Gemini Transcribe 1"]]],
+    ["muse", "Meta Muse", [["muse-voice-transcribe-1.0", "Muse Voice Transcribe 1.0"]]],
+    ["assemblyai", "AssemblyAI", [["universal-3-pro", "Universal-3 Pro"], ["universal-2", "Universal-2"]]],
+  ] as const).map(([engine, display_name, models]): ModelInfo => ({
     name: engine,
     display_name,
     engine,
@@ -58,5 +59,6 @@ export const demoModels: ModelInfo[] = [
     recommended: false,
     downloaded: engine === "soniox",
     requires_setup: engine !== "soniox",
+    available_models: models.map(([id, modelName]) => ({ id, display_name: modelName })),
   })),
 ];

@@ -211,7 +211,6 @@ describe("ModelsSection: a language the selected model can't do", () => {
   it("drops the notice once another model is selected", async () => {
     pendingSwitch = toV3;
     renderOn(v2);
-    await screen.findByTestId("model-options");
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_engine_switch", undefined));
     expect(screen.queryByTestId("engine-switch-notice")).not.toBeInTheDocument();
   });

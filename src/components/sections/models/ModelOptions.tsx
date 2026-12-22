@@ -1,4 +1,3 @@
-import { LanguageSelection } from "@/components/LanguageSelection";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettings } from "@/contexts/SettingsContext";
@@ -53,26 +52,16 @@ function usePolishOn(): boolean {
 interface ModelOptionsProps {
   engine: SpeechModelEngine;
   modelName: string;
-  languageValue: string;
   activeLanguage: string;
-  spokenLanguages: readonly string[];
   isEnglishOnlyModel: boolean;
-  supportedLanguages?: readonly string[];
-  onLanguageChange: (value: string) => void;
-  notice?: ReactNode;
 }
 
 /** Options for the selected model, shown only where the model supports them. */
 export function ModelOptions({
   engine,
   modelName,
-  languageValue,
   activeLanguage,
-  spokenLanguages,
   isEnglishOnlyModel,
-  supportedLanguages,
-  onLanguageChange,
-  notice,
 }: ModelOptionsProps) {
   const { settings, updateSettings } = useSettings();
   const realtime = useRealtimeWords(engine, modelName);
@@ -92,28 +81,8 @@ export function ModelOptions({
   };
 
   return (
-    <div
-      data-testid="model-options"
-      className="col-span-full pl-7"
-    >
-      {notice}
-      <div className="relative divide-y divide-sage/15 border-t border-sage/15 before:absolute before:-left-7 before:top-[-1px] before:w-7 before:border-t before:border-sage/15">
-      {spokenLanguages.length > 1 ? (
-        <OptionRow
-          title="Dictating in"
-          description="The language you're speaking now."
-          control={
-            <LanguageSelection
-              className="h-auto w-auto min-w-[100px] rounded-[10px] bg-muted/40 px-2.5 py-2 text-[13px] leading-[normal]"
-              label="Dictating in"
-              value={languageValue}
-              supportedLanguages={supportedLanguages}
-              priorityLanguages={spokenLanguages}
-              onValueChange={(value) => void onLanguageChange(value)}
-            />
-          }
-        />
-      ) : null}
+    <div data-testid="model-options">
+      <div className="relative divide-y divide-border">
       {realtime.streams ? (
         <OptionRow
           title="Real-time words"
