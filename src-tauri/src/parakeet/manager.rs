@@ -25,6 +25,8 @@ mod lifecycle;
 #[cfg(target_os = "macos")]
 mod light;
 mod nano;
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub(crate) mod recovery;
 mod transcription;
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 mod warm;

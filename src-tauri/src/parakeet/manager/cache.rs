@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -20,9 +21,13 @@ pub(super) enum CoherePinInstall {
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-pub(super) fn fluid_audio_model_dir(home: &Path, definition: &ParakeetModelDefinition) -> PathBuf {
+pub(crate) fn fluid_audio_models_root(home: &Path) -> PathBuf {
     home.join("Library/Application Support/FluidAudio/Models")
-        .join(definition.cache_subdir)
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+pub(super) fn fluid_audio_model_dir(home: &Path, definition: &ParakeetModelDefinition) -> PathBuf {
+    fluid_audio_models_root(home).join(definition.cache_subdir)
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
@@ -68,16 +73,52 @@ pub(super) fn cohere_pin_install(
     let Some(pin) = definition.pin else {
         return CoherePinInstall::Missing;
     };
-    if pin_matches(model_dir, pin) {
+    let resolve_large_files = definition
+        .legacy_pin
+        .is_some_and(|legacy| needs_large_file_resolution(pin, legacy));
+    if pin_matches(model_dir, pin, resolve_large_files) {
         return CoherePinInstall::Current;
     }
     if definition
         .legacy_pin
-        .is_some_and(|legacy| pin_matches(model_dir, legacy))
+        .is_some_and(|legacy| pin_matches(model_dir, legacy, resolve_large_files))
     {
         return CoherePinInstall::Earlier;
     }
     CoherePinInstall::Missing
+}
+
+/// Whether two generations have the same file layout and sizes, differ only
+/// in large-file digests, and therefore cannot be resolved by the catalog's
+/// small-file hash pass. This stays false for every different-size or
+/// different-small-file generation, so ordinary catalog refreshes never read
+/// multi-hundred-megabyte weights.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn needs_large_file_resolution(pin: ParakeetModelPin, legacy: ParakeetModelPin) -> bool {
+    if pin.files.len() != legacy.files.len() {
+        return false;
+    }
+    let mut large_digest_differs = false;
+    for file in pin.files {
+        let Some(other) = legacy
+            .files
+            .iter()
+            .find(|other| other.filename == file.filename)
+        else {
+            return false;
+        };
+        if file.size != other.size {
+            return false;
+        }
+        if file.sha256 == other.sha256 {
+            continue;
+        }
+        if file.size <= CATALOG_HASH_MAX_BYTES {
+            return false;
+        }
+        large_digest_differs = true;
+    }
+    large_digest_differs
 }
 
 /// Bytes offered when the directory holds only an earlier verified generation.
@@ -99,31 +140,94 @@ pub(super) fn cohere_update_size(
         .map(|pin| pin.files.iter().map(|file| file.size).sum())
 }
 
+/// A non-hidden top-level entry outside the pinned tree. FluidAudio 0.18.8
+/// probes newer encoder and decoder bundles by name, so an unverified sibling
+/// bundle is load-bearing even when every pinned file is intact. Hidden cache
+/// bookkeeping such as `.fluidaudio-revision` and `.voicetypr-revision` is not
+/// a model input and does not make the directory ambiguous.
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-fn pin_matches(model_dir: &Path, pin: ParakeetModelPin) -> bool {
-    if let Ok(marker) = std::fs::read_to_string(model_dir.join(COHERE_REVISION_MARKER)) {
-        if marker.trim() != pin.revision {
-            return false;
+pub(crate) fn cohere_unexpected_top_level_entry(
+    model_dir: &Path,
+    pin: ParakeetModelPin,
+) -> Option<String> {
+    let entries = std::fs::read_dir(model_dir).ok()?;
+    let mut allowed = Vec::with_capacity(pin.files.len());
+    for file in pin.files {
+        if let Some(top_level) = file.filename.split('/').next() {
+            if !allowed.contains(&top_level) {
+                allowed.push(top_level);
+            }
         }
     }
-    pin.files
-        .iter()
-        .all(|file| pinned_file_matches(&model_dir.join(file.filename), file))
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || allowed.iter().any(|allowed| *allowed == name) {
+            continue;
+        }
+        return Some(name);
+    }
+    None
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-fn pinned_file_matches(path: &Path, file: &crate::parakeet::pins::ParakeetPinnedFile) -> bool {
+fn pin_matches(model_dir: &Path, pin: ParakeetModelPin, hash_large_files: bool) -> bool {
+    if cohere_unexpected_top_level_entry(model_dir, pin).is_some() {
+        return false;
+    }
+    let shape_matches = pin
+        .files
+        .iter()
+        .all(|file| pinned_file_shape_matches(&model_dir.join(file.filename), file));
+    // The revision marker is only a positive fast path for the catalog. A
+    // missing or stale marker never vetoes byte evidence: small and key files
+    // are then hashed. Large weights stay size-exact except when two declared
+    // generations need their digests to resolve which one is installed.
+    if std::fs::read_to_string(model_dir.join(COHERE_REVISION_MARKER))
+        .is_ok_and(|marker| marker.trim() == pin.revision)
+        && shape_matches
+    {
+        return true;
+    }
+    pin.files
+        .iter()
+        .all(|file| pinned_file_matches(&model_dir.join(file.filename), file, hash_large_files))
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn pinned_file_shape_matches(
+    path: &Path,
+    file: &crate::parakeet::pins::ParakeetPinnedFile,
+) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn pinned_file_matches(
+    path: &Path,
+    file: &crate::parakeet::pins::ParakeetPinnedFile,
+    hash_large_files: bool,
+) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
     };
     if !metadata.is_file() || metadata.len() != file.size {
         return false;
     }
-    if file.size > CATALOG_HASH_MAX_BYTES {
+    if file.size > CATALOG_HASH_MAX_BYTES && !hash_large_files {
         return true;
     }
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(mut open) = std::fs::File::open(path) else {
         return false;
     };
-    hex::encode(Sha256::digest(bytes)) == file.sha256
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        match open.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hash.update(&buffer[..read]),
+            Err(_) => return false,
+        }
+    }
+    hex::encode(hash.finalize()) == file.sha256
 }

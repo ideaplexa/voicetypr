@@ -246,7 +246,7 @@ impl ParakeetClient {
         }
         let response = timed_request(
             command,
-            sidecar.read_response(None::<&mut fn(f32, Option<&str>)>, None),
+            sidecar.read_response(command, None::<&mut fn(f32, Option<&str>)>, None),
         )
         .await;
         slot.armed = !matches!(response, Ok(_) | Err(ParakeetError::SidecarError { .. }));

@@ -37,6 +37,11 @@ enum CohereStoreHarness {
         try await successfulSwapPublishesStagedInstall(root: root)
         try interruptedSwapRecoveryRestoresBackup(root: root)
         try recoveryNeverDiscardsABackupBehindAnUnverifiedActiveTree(root: root)
+        try recoveryRestoresValidOlderBackupAfterCorruptNewerBackup(root: root)
+        try recoveryPreservesAllBackupsWhenNoneVerify(root: root)
+        try rogueNewerBundleIsRejectedWithoutDeletion(root: root)
+        try await stagedRogueBundleIsRejectedWithoutDeletion(root: root)
+        try shippedPinsNameTheirExplicitDecoder()
         try dualManifestAcceptsLegacyGeneration(root: root)
         try deleteRemovesGenerationsAndArtifacts(root: root)
     }
@@ -259,6 +264,123 @@ enum CohereStoreHarness {
         try require(!FileManager.default.fileExists(atPath: backup.path), "recovery kept backup debris behind a verified active tree")
     }
 
+    /// A corrupt newer backup must not displace a valid older backup. Recovery
+    /// skips the corrupt candidate, restores the verified older candidate, and
+    /// only then sweeps the corrupt leftover.
+    private static func recoveryRestoresValidOlderBackupAfterCorruptNewerBackup(root: URL) throws {
+        let generation = makeGeneration(label: "verified-backup-order")
+        let active = generation.current.directory(in: root)
+        let parent = active.deletingLastPathComponent()
+        let corruptNewer = parent.appendingPathComponent("\(active.lastPathComponent).old-corrupt-newer", isDirectory: true)
+        let validOlder = parent.appendingPathComponent("\(active.lastPathComponent).old-valid-older", isDirectory: true)
+        try writePayloads(corrupted(generation.currentPayloads), to: corruptNewer)
+        try writePayloads(generation.legacyPayloads, to: validOlder)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date()],
+            ofItemAtPath: corruptNewer.path
+        )
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -60)],
+            ofItemAtPath: validOlder.path
+        )
+
+        CohereModelStore.recoverTransactions(for: generation.current, legacy: generation.legacy, root: root)
+
+        try require((try readTree(active)) == generation.legacyPayloads, "corrupt newer backup displaced the valid older backup")
+        try require(!FileManager.default.fileExists(atPath: corruptNewer.path), "verified restore did not sweep the corrupt backup")
+        try require(!FileManager.default.fileExists(atPath: validOlder.path), "restored backup was left behind as debris")
+    }
+
+    /// If no backup byte-verifies, recovery must fail closed and preserve every
+    /// backup instead of deleting the user's last possible copies.
+    private static func recoveryPreservesAllBackupsWhenNoneVerify(root: URL) throws {
+        let generation = makeGeneration(label: "no-verified-backup")
+        let active = generation.current.directory(in: root)
+        let backup = active.deletingLastPathComponent()
+            .appendingPathComponent("\(active.lastPathComponent).old-corrupt-only", isDirectory: true)
+        try writePayloads(corrupted(generation.currentPayloads), to: backup)
+        let before = try readTree(backup)
+
+        CohereModelStore.recoverTransactions(for: generation.current, root: root)
+
+        try require(!FileManager.default.fileExists(atPath: active.path), "recovery restored an unverified backup")
+        try require((try readTree(backup)) == before, "recovery changed or deleted the only corrupt backup")
+    }
+
+    /// A verified legacy install plus a rogue newer encoder bundle is ambiguous:
+    /// FluidAudio 0.18.8 probes that bundle, so load admission must reject the
+    /// directory without deleting or changing any of the user's files.
+    private static func rogueNewerBundleIsRejectedWithoutDeletion(root: URL) throws {
+        let generation = makeGeneration(label: "rogue-bundle")
+        let active = generation.current.directory(in: root)
+        try writePayloads(generation.legacyPayloads, to: active)
+        try writePayloads(
+            ["cohere_encoder_v3.mlmodelc/weights/weight.bin": Data("rogue-encoder".utf8)],
+            to: active
+        )
+        let before = try readTree(active)
+
+        let installed = CohereModelStore.installedPin(
+            current: generation.current,
+            legacy: generation.legacy,
+            root: root
+        )
+
+        try require(installed == nil, "ambiguous rogue encoder bundle was admitted")
+        try require(
+            CohereModelStore.unexpectedTopLevelEntry(in: active, pin: generation.legacy) == "cohere_encoder_v3.mlmodelc",
+            "rogue newer encoder bundle was not identified as ambiguous"
+        )
+        try require((try readTree(active)) == before, "ambiguous admission check changed files")
+    }
+
+    /// The same ambiguity check applies to freshly staged bytes before the
+    /// publish step: a rogue extra bundle fails closed and never enters active.
+    private static func stagedRogueBundleIsRejectedWithoutDeletion(root: URL) async throws {
+        let generation = makeGeneration(label: "staged-rogue-bundle")
+        let active = generation.current.directory(in: root)
+        try writePayloads(generation.legacyPayloads, to: active)
+        let before = try readTree(active)
+
+        do {
+            let _: String = try await CohereModelStore.install(
+                pin: generation.current,
+                root: root,
+                download: { staging, _ in
+                    try writePayloads(generation.currentPayloads, to: staging)
+                    try writePayloads(
+                        ["cohere_encoder_v3.mlmodelc/weights/weight.bin": Data("rogue-encoder".utf8)],
+                        to: staging
+                    )
+                },
+                load: { _ in
+                    throw HarnessFailure(message: "ambiguous staging tree reached the load stage")
+                },
+                willLoad: {},
+                progress: { _ in }
+            )
+            throw HarnessFailure(message: "ambiguous staging tree unexpectedly installed")
+        } catch CohereStoreError.ambiguousFiles {
+            // Expected fail-closed rejection.
+        }
+
+        try require((try readTree(active)) == before, "ambiguous staged install changed the previous install")
+        try require(transactionArtifacts(active).isEmpty, "ambiguous staged install left transaction artifacts")
+    }
+
+    /// The explicit decoder passed to FluidAudio must be the decoder bundle
+    /// whose bytes the same pin verifies; otherwise the loader and manifest
+    /// can drift apart on the next pin flip.
+    private static func shippedPinsNameTheirExplicitDecoder() throws {
+        for pin in [CohereModelPins.nanoQ8, CohereModelPins.nanoF16, CohereModelPins.fullF16] {
+            let pinnedDecoder = pin.decoderVariant.compiledFileName + "/"
+            try require(
+                pin.files.keys.contains { $0.hasPrefix(pinnedDecoder) },
+                "explicit decoder variant is not present in its pinned manifest"
+            )
+        }
+    }
+
     /// Either generation is a complete offline install; the older one is reported as legacy.
     private static func dualManifestAcceptsLegacyGeneration(root: URL) throws {
         let generation = makeGeneration(label: "dual")
@@ -283,6 +405,7 @@ enum CohereStoreHarness {
             repo: generation.legacy.repo,
             folder: "harness/delete-legacy/model",
             subdirectory: generation.legacy.subdirectory,
+            decoderVariant: generation.legacy.decoderVariant,
             files: generation.legacy.files
         )
         let active = generation.current.directory(in: root)
@@ -341,6 +464,7 @@ enum CohereStoreHarness {
             repo: .cohereTranscribe2NanoCoreml,
             folder: folder,
             subdirectory: "q8",
+            decoderVariant: .v3,
             files: files
         )
     }

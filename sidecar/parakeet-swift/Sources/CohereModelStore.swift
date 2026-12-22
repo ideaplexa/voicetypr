@@ -16,6 +16,10 @@ struct CohereModelPin: Sendable {
     let repo: Repo
     let folder: String
     let subdirectory: String
+    /// The exact decoder generation named by this manifest. Passing it
+    /// explicitly stops FluidAudio 0.18.8 from probing newer unverified
+    /// decoder files in the same folder.
+    let decoderVariant: CoherePipeline.DecoderVariant
     let files: [String: CoherePinnedFile]
 
     var totalBytes: UInt64 {
@@ -40,6 +44,7 @@ enum CohereModelPins {
         repo: .cohereTranscribe2NanoCoreml,
         folder: "cohere-transcribe-2.0-nano/q8",
         subdirectory: "q8",
+        decoderVariant: .v3,
         files: [
             "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad"),
             "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": CoherePinnedFile(size: 1127, sha256: "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277"),
@@ -60,6 +65,7 @@ enum CohereModelPins {
         repo: .cohereTranscribe2NanoCoreml,
         folder: "cohere-transcribe-2.0-nano/f16",
         subdirectory: "f16",
+        decoderVariant: .v3,
         files: [
             "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "59e1059c7766ca10b1bb9117628781d57bbce5109e99dd43a8bef008ddcc62ad"),
             "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": CoherePinnedFile(size: 1127, sha256: "4aee9019bf9be03b38543480feb7a76e01a415762bd96474f8f2f591705dd277"),
@@ -80,6 +86,7 @@ enum CohereModelPins {
         repo: .cohereTranscribe2Coreml,
         folder: "cohere-transcribe-2.0/f16",
         subdirectory: "f16",
+        decoderVariant: .v3,
         files: [
             "cohere_decoder_cache_external_v3.mlmodelc/analytics/coremldata.bin": CoherePinnedFile(size: 243, sha256: "ceee88110bdce7450ccb21e0f7286af986c5acb8f6e7721488776845c14e947f"),
             "cohere_decoder_cache_external_v3.mlmodelc/coremldata.bin": CoherePinnedFile(size: 1623, sha256: "d9a0aa9779e24b34c2ea1b26b6dd64aad71794c0f5ae46ddc7e7f212e601555d"),
@@ -102,6 +109,7 @@ enum CohereStoreError: Error, Equatable {
     case writeFailed
     case insufficientDiskSpace
     case checksumMismatch
+    case ambiguousFiles
     case installFailed
 }
 
@@ -131,12 +139,12 @@ enum CohereModelStore {
         root: URL = modelRoot
     ) -> CohereInstalledPin? {
         let activeDirectory = current.directory(in: root)
-        if firstMismatch(in: activeDirectory, pin: current) == nil {
+        if verifyManifest(in: activeDirectory, pin: current) {
             return CohereInstalledPin(pin: current, directory: activeDirectory, isLegacy: false)
         }
         guard let legacy else { return nil }
         let legacyDirectory = legacy.directory(in: root)
-        guard firstMismatch(in: legacyDirectory, pin: legacy) == nil else { return nil }
+        guard verifyManifest(in: legacyDirectory, pin: legacy) else { return nil }
         return CohereInstalledPin(pin: legacy, directory: legacyDirectory, isLegacy: true)
     }
 
@@ -149,6 +157,45 @@ enum CohereModelStore {
         }
     }
 
+    /// Full load-time verification for one pinned generation: every pinned
+    /// file matches byte-for-byte, and no non-hidden top-level model file or
+    /// `.mlmodelc` bundle sits outside that manifest. The extra-entry check is
+    /// load-bearing with FluidAudio 0.18.8, whose loader probes newer encoder
+    /// and decoder bundle names in the same directory. Hidden cache bookkeeping
+    /// (`.fluidaudio-revision`, `.voicetypr-revision`, `.DS_Store`) is not a
+    /// model input and does not make an install ambiguous.
+    static func verifyManifest(in directory: URL, pin: CohereModelPin) -> Bool {
+        firstMismatch(in: directory, pin: pin) == nil
+            && unexpectedTopLevelEntry(in: directory, pin: pin) == nil
+    }
+
+    static func verifyAnyManifest(
+        in directory: URL,
+        current: CohereModelPin,
+        legacy: CohereModelPin?
+    ) -> Bool {
+        if verifyManifest(in: directory, pin: current) { return true }
+        guard let legacy else { return false }
+        return verifyManifest(in: directory, pin: legacy)
+    }
+
+    static func unexpectedTopLevelEntry(in directory: URL, pin: CohereModelPin) -> String? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+            return "<unreadable>"
+        }
+        var allowed = Set<String>()
+        for path in pin.files.keys {
+            if let topLevel = path.split(separator: "/").first {
+                allowed.insert(String(topLevel))
+            }
+        }
+        for entry in entries.sorted() {
+            if entry.hasPrefix(".") || allowed.contains(entry) { continue }
+            return entry
+        }
+        return nil
+    }
+
     /// Downloads, verifies, test-loads and publishes one generation. The
     /// active directory is not touched until every pinned file in staging has
     /// passed size + SHA-256 verification and `load` has succeeded on staging.
@@ -156,13 +203,14 @@ enum CohereModelStore {
     @MainActor
     static func install<Loaded>(
         pin: CohereModelPin,
+        legacy: CohereModelPin? = nil,
         root: URL = modelRoot,
         download: (URL, @escaping @Sendable (UInt64, UInt64) -> Void) async throws -> Void,
         load: (URL) async throws -> Loaded,
         willLoad: @Sendable () -> Void,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> Loaded {
-        recoverTransactions(for: pin, root: root)
+        recoverTransactions(for: pin, legacy: legacy, root: root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try ensureDiskSpace(for: pin, root: root)
         let transaction = uniqueSibling(of: pin.directory(in: root), label: "staging")
@@ -181,6 +229,9 @@ enum CohereModelStore {
             guard firstMismatch(in: staging, pin: pin) == nil else {
                 throw CohereStoreError.checksumMismatch
             }
+            guard unexpectedTopLevelEntry(in: staging, pin: pin) == nil else {
+                throw CohereStoreError.ambiguousFiles
+            }
             do {
                 try pin.revision.write(
                     to: staging.appendingPathComponent(revisionMarkerFile),
@@ -197,7 +248,7 @@ enum CohereModelStore {
             return loaded
         } catch is CancellationError {
             removeIfInsideManagedRoot(transaction, root: root)
-            recoverTransactions(for: pin, root: root)
+            recoverTransactions(for: pin, legacy: legacy, root: root)
             throw CohereStoreError.cancelled
         } catch {
             removeIfInsideManagedRoot(transaction, root: root)
@@ -205,7 +256,7 @@ enum CohereModelStore {
             // install only in `.old-*` (for example if the direct rollback
             // also failed). Recover it immediately rather than waiting for
             // the next sidecar start.
-            recoverTransactions(for: pin, root: root)
+            recoverTransactions(for: pin, legacy: legacy, root: root)
             throw error
         }
     }
@@ -300,10 +351,15 @@ enum CohereModelStore {
     }
 
     /// Recovers a crash or process kill inside the publish window. Staging is
-    /// always disposable. If the active directory is absent and a backup made
-    /// it into `.old-*`, the backup is restored; completed swaps merely have
-    /// their backups swept.
-    static func recoverTransactions(for pin: CohereModelPin, root: URL = modelRoot) {
+    /// always disposable. If the active directory is absent, backups are tried
+    /// newest-first but only a byte-verified current-or-legacy generation is
+    /// restored. Remaining backups are deleted only after that restored active
+    /// tree verifies again; when nothing verifies, every backup is preserved.
+    static func recoverTransactions(
+        for pin: CohereModelPin,
+        legacy: CohereModelPin? = nil,
+        root: URL = modelRoot
+    ) {
         let fileManager = FileManager.default
         let active = pin.directory(in: root)
         let parent = active.deletingLastPathComponent()
@@ -318,29 +374,44 @@ enum CohereModelStore {
 
         let backups = transactionEntries(entries, parent: parent, leaf: leaf, label: "old")
             .sorted { lhs, rhs in
-                modificationDate(lhs) > modificationDate(rhs)
+                if modificationDate(lhs) == modificationDate(rhs) {
+                    return lhs.lastPathComponent > rhs.lastPathComponent
+                }
+                return modificationDate(lhs) > modificationDate(rhs)
             }
         if directoryExists(active, fileManager: fileManager) {
             guard !backups.isEmpty else { return }
             // Only a verified active install makes backups disposable. If the
-            // active tree is corrupt or unrecognized, preserve the backup: it
-            // may be the last copy of the user's previously working model.
-            guard firstMismatch(in: active, pin: pin) == nil else { return }
+            // active tree is corrupt, ambiguous or unrecognized, preserve the
+            // backup: it may be the last copy of the user's working model.
+            guard verifyAnyManifest(in: active, current: pin, legacy: legacy) else { return }
             for backup in backups where fileManager.fileExists(atPath: backup.path) {
                 removeIfInsideManagedRoot(backup, root: root)
             }
             return
         }
-        guard let backup = backups.first else { return }
-        do {
-            try fileManager.moveItem(at: backup, to: active)
-        } catch {
-            // A failed restore must never turn into deletion: the backup is
-            // the only remaining copy of the previously working model.
+        if fileManager.fileExists(atPath: active.path) {
+            // A non-directory at the active location is ambiguous user state;
+            // never delete it or destroy backups around it.
             return
         }
-        for backup in backups.dropFirst() where fileManager.fileExists(atPath: backup.path) {
-            removeIfInsideManagedRoot(backup, root: root)
+        for backup in backups {
+            guard verifyAnyManifest(in: backup, current: pin, legacy: legacy) else { continue }
+            do {
+                try fileManager.moveItem(at: backup, to: active)
+            } catch {
+                // A failed restore must never turn into deletion: the backup is
+                // the only remaining copy of the previously working model.
+                return
+            }
+            guard verifyAnyManifest(in: active, current: pin, legacy: legacy) else {
+                try? fileManager.moveItem(at: active, to: backup)
+                return
+            }
+            for remaining in backups where remaining != backup && fileManager.fileExists(atPath: remaining.path) {
+                removeIfInsideManagedRoot(remaining, root: root)
+            }
+            return
         }
     }
 

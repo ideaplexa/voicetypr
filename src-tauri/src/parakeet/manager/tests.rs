@@ -390,16 +390,8 @@ fn cohere_update_size_is_reported_only_for_an_earlier_generation() {
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 #[test]
-fn cohere_revision_marker_distinguishes_same_shape_generations() {
-    let mut definition = dual_manifest_definition();
-    definition.pin = Some(crate::parakeet::pins::ParakeetModelPin {
-        revision: TEST_CURRENT_COHERE_PIN.revision,
-        files: TEST_CURRENT_COHERE_PIN.files,
-    });
-    definition.legacy_pin = Some(crate::parakeet::pins::ParakeetModelPin {
-        revision: TEST_LEGACY_COHERE_PIN.revision,
-        files: TEST_CURRENT_COHERE_PIN.files,
-    });
+fn stale_cohere_revision_marker_does_not_hide_a_valid_install() {
+    let definition = dual_manifest_definition();
     let temp = TempDir::new().expect("temp dir");
     let model_dir = temp.path().join("model");
     write_test_generation(&model_dir, "current");
@@ -408,20 +400,98 @@ fn cohere_revision_marker_distinguishes_same_shape_generations() {
         model_dir.join(".voicetypr-revision"),
         TEST_LEGACY_COHERE_PIN.revision,
     )
-    .expect("legacy marker");
+    .expect("stale marker");
     assert_eq!(
         cohere_pin_install(&model_dir, &definition),
-        CoherePinInstall::Earlier
+        CoherePinInstall::Current
     );
 
+    fs::write(model_dir.join(".voicetypr-revision"), b"not-a-revision").expect("corrupt marker");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Current
+    );
+
+    write_test_generation(&model_dir, "legacy");
     fs::write(
         model_dir.join(".voicetypr-revision"),
         TEST_CURRENT_COHERE_PIN.revision,
     )
-    .expect("current marker");
+    .expect("wrong-generation marker");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Earlier
+    );
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn same_shape_generations_are_resolved_by_large_file_hashes() {
+    use sha2::{Digest, Sha256};
+
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn pin(
+        revision: &'static str,
+        small_sha256: String,
+        large_sha256: String,
+        large_size: u64,
+    ) -> crate::parakeet::pins::ParakeetModelPin {
+        let files = Box::leak(Box::new([
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "weights.bin",
+                size: large_size,
+                sha256: Box::leak(large_sha256.into_boxed_str()),
+            },
+            crate::parakeet::pins::ParakeetPinnedFile {
+                filename: "vocab.json",
+                size: 6,
+                sha256: Box::leak(small_sha256.into_boxed_str()),
+            },
+        ]));
+        crate::parakeet::pins::ParakeetModelPin { revision, files }
+    }
+
+    let large_size = 4 * 1024 * 1024 + 1;
+    let current_weights = vec![0u8; large_size as usize];
+    let mut legacy_weights = current_weights.clone();
+    *legacy_weights.last_mut().expect("last byte") = 1;
+    let vocab = b"shared";
+    let vocab_sha256 = digest(vocab);
+    let mut definition = dual_manifest_definition();
+    definition.pin = Some(pin(
+        "same-shape-current",
+        vocab_sha256.clone(),
+        digest(&current_weights),
+        large_size,
+    ));
+    definition.legacy_pin = Some(pin(
+        "same-shape-legacy",
+        vocab_sha256,
+        digest(&legacy_weights),
+        large_size,
+    ));
+
+    let temp = TempDir::new().expect("temp dir");
+    let model_dir = temp.path().join("model");
+    fs::create_dir_all(&model_dir).expect("model dir");
+    fs::write(model_dir.join("vocab.json"), vocab).expect("vocab");
+    // A wrong marker must not short-circuit generation resolution; with no
+    // small-file difference, only the large weight digest can resolve it.
+    fs::write(model_dir.join(".voicetypr-revision"), b"not-a-revision").expect("marker");
+
+    fs::write(model_dir.join("weights.bin"), &current_weights).expect("current weights");
     assert_eq!(
         cohere_pin_install(&model_dir, &definition),
         CoherePinInstall::Current
+    );
+
+    fs::write(model_dir.join("weights.bin"), &legacy_weights).expect("legacy weights");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Earlier
     );
 }
 

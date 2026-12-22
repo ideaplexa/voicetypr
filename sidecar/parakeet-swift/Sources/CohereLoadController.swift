@@ -13,6 +13,7 @@ extension ParakeetSidecar {
             if forceDownload {
                 loaded = try await CohereModelStore.install(
                     pin: pin,
+                    legacy: model.legacyPin,
                     download: { staging, fileProgress in
                         try await withLibraryStdoutRedirected {
                             try await CohereModelStore.downloadPinnedFiles(pin, into: staging, progress: fileProgress)
@@ -25,6 +26,7 @@ extension ParakeetSidecar {
                                 decoderDir: staging,
                                 vocabDir: staging,
                                 model: model.fluidModel,
+                                decoderVariant: pin.decoderVariant,
                                 wordTimestamps: false
                             )
                         }
@@ -43,10 +45,13 @@ extension ParakeetSidecar {
                 guard let installed = CohereModelStore.installedPin(current: pin, legacy: model.legacyPin) else {
                     let hasFiles = FileManager.default.fileExists(atPath: pin.directory.path)
                     if hasFiles {
+                        let ambiguous = CohereModelStore.unexpectedTopLevelEntry(in: pin.directory, pin: pin) != nil
                         log("❌ \(model.displayName) files do not match their pinned generation; leaving them untouched")
                         sendError(
-                            "model_checksum_mismatch",
-                            message: "\(model.displayName) does not match its expected files. The existing files were left untouched; download it again to repair the installation.",
+                            ambiguous ? "model_ambiguous_files" : "model_checksum_mismatch",
+                            message: ambiguous
+                                ? "\(model.displayName) contains files outside its verified generation. The existing files were left untouched; download it again to repair the installation."
+                                : "\(model.displayName) does not match its expected files. The existing files were left untouched; download it again to repair the installation.",
                             encoder: encoder
                         )
                     } else {
@@ -64,6 +69,7 @@ extension ParakeetSidecar {
                         decoderDir: installed.directory,
                         vocabDir: installed.directory,
                         model: model.fluidModel,
+                        decoderVariant: installed.pin.decoderVariant,
                         wordTimestamps: false
                     )
                 }
@@ -79,6 +85,9 @@ extension ParakeetSidecar {
             case .checksumMismatch:
                 code = "model_checksum_mismatch"
                 message = "The downloaded model files did not match their expected checksums. Any existing installation was left untouched; try the download again."
+            case .ambiguousFiles:
+                code = "model_ambiguous_files"
+                message = "The model folder contains files outside the verified generation. Any existing installation was left untouched; download it again to repair the installation."
             case .insufficientDiskSpace:
                 code = "model_download_failed"
                 message = "There is not enough free disk space to download \(model.displayName). Any existing installation was left untouched."

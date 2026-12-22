@@ -1942,10 +1942,7 @@ struct ParakeetSidecar {
             LightTagger.runCacheHarness(weights: CommandLine.arguments[index + 1])
         }
         for model in CohereLocalModel.allCases {
-            CohereModelStore.recoverTransactions(for: model.pin)
-            if let legacyPin = model.legacyPin {
-                CohereModelStore.recoverTransactions(for: legacyPin)
-            }
+            CohereModelStore.recoverTransactions(for: model.pin, legacy: model.legacyPin)
         }
         LightTagger.sweepCompiledCopies(in: LightTagger.compiledCacheRoots(), current: nil)
         if CommandLine.arguments.contains("--decode-ahead-token-harness") {
