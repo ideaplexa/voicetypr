@@ -28,7 +28,7 @@ pub(super) fn is_nova3(model: &str) -> bool {
 
 /// Build `/v1/listen` query params. Model, smart_format, filler_words and
 /// mip_opt_out (excludes the Model Improvement Program) are always present.
-/// Nova-3 keyterms are repeatable and include redact_usage when any are sent.
+/// Nova-3 keyterms are repeatable when any are provided.
 fn build_listen_params(
     model: &str,
     language: Option<&str>,
@@ -54,9 +54,6 @@ fn build_listen_params(
     if is_nova3(model) {
         for term in keyterms {
             params.push(("keyterm", term.clone()));
-        }
-        if !keyterms.is_empty() {
-            params.push(("redact_usage", "true".to_string()));
         }
     }
     params
@@ -430,10 +427,10 @@ mod tests {
             .map(|(_, v)| v.to_string())
             .collect();
         assert_eq!(emitted, vec!["shadcn ui".to_string(), "Tauri".to_string()]);
-        assert!(request
+        assert!(!request
             .url
             .query_pairs()
-            .any(|(k, v)| k.as_ref() == "redact_usage" && v.as_ref() == "true"));
+            .any(|(k, _)| k.as_ref() == "redact_usage"));
         // Terms with spaces/slashes are URL-encoded by reqwest but decode back
         // intact, and the model stays Nova-3 with smart_format on.
         let model = request
@@ -644,10 +641,10 @@ mod tests {
             .map(|(_, v)| v.to_string())
             .collect();
         assert_eq!(emitted, vec!["Tauri".to_string()]);
-        assert!(request
+        assert!(!request
             .url
             .query_pairs()
-            .any(|(k, v)| k.as_ref() == "redact_usage" && v.as_ref() == "true"));
+            .any(|(k, _)| k.as_ref() == "redact_usage"));
         let diarize = request
             .url
             .query_pairs()

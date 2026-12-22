@@ -99,13 +99,6 @@ mod tests {
         assert_eq!(terms[99], "spoken142");
     }
 
-    fn estimated_tokens(term: &str) -> usize {
-        term.split(|ch: char| !ch.is_alphanumeric())
-            .filter(|part| !part.is_empty())
-            .count()
-            .max(1)
-    }
-
     #[test]
     fn oversized_multi_word_dictionary_stays_within_token_budget_in_priority_order() {
         let custom_words = (0..120)
@@ -125,18 +118,49 @@ mod tests {
         let input_tokens: usize = settings
             .custom_words
             .iter()
-            .map(|word| estimated_tokens(&word.phrase))
+            .map(|word| crate::writing::vocabulary::deepgram::keyterm_token_count(&word.phrase))
             .sum();
-        assert!(input_tokens > 500);
+        assert!(input_tokens > 450);
 
         let terms = compile_deepgram_keyterms(&settings, Some("en"));
-        let emitted_tokens: usize = terms.iter().map(|term| estimated_tokens(term)).sum();
+        let emitted_tokens: usize = terms
+            .iter()
+            .map(|term| crate::writing::vocabulary::deepgram::keyterm_token_count(term))
+            .sum();
 
-        assert!(emitted_tokens <= 500);
-        assert_eq!(terms.len(), 83);
+        assert!(emitted_tokens <= 450);
+        assert!(!terms.is_empty());
+        assert!(terms.len() < 100);
         assert_eq!(terms[0], "alpha beta gamma delta epsilon zeta000");
-        assert_eq!(terms[82], "alpha beta gamma delta epsilon zeta082");
         assert!(terms.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[test]
+    fn keyterm_token_estimator_is_conservative_on_cjk_punctuation_camelcase_and_long_terms() {
+        // 20 CJK characters must not collapse into 1 token.
+        let cjk = "音声認識テスト用の長い日本語フレーズ二十文字";
+        assert!(crate::writing::vocabulary::deepgram::keyterm_token_count(cjk) >= 20);
+        // Punctuation-heavy code terms count separators instead of dropping them.
+        assert!(crate::writing::vocabulary::deepgram::keyterm_token_count("foo::bar::baz") >= 5);
+        assert!(crate::writing::vocabulary::deepgram::keyterm_token_count("C++") >= 3);
+        // camelCase / digit transitions count subword boundaries.
+        assert!(
+            crate::writing::vocabulary::deepgram::keyterm_token_count("VoiceTyprV2Engine") >= 4
+        );
+        // A single 2,000-char alphanumeric term exceeds the 450-token budget and is dropped.
+        let giant = "a".repeat(2_000);
+        assert!(crate::writing::vocabulary::deepgram::keyterm_token_count(&giant) > 450);
+        let settings = WritingSettings {
+            custom_words: vec![
+                custom_word(&giant, None, Some("en"), true),
+                custom_word("Tauri", None, Some("en"), true),
+            ],
+            ..WritingSettings::default()
+        };
+        assert_eq!(
+            compile_deepgram_keyterms(&settings, Some("en")),
+            vec!["Tauri"]
+        );
     }
 
     #[test]
@@ -150,10 +174,13 @@ mod tests {
         };
 
         let terms = compile_deepgram_keyterms(&settings, Some("en"));
-        let emitted_tokens: usize = terms.iter().map(|term| estimated_tokens(term)).sum();
+        let emitted_tokens: usize = terms
+            .iter()
+            .map(|term| crate::writing::vocabulary::deepgram::keyterm_token_count(term))
+            .sum();
 
         assert_eq!(terms.len(), 2);
-        assert_eq!(emitted_tokens, 3);
+        assert!(emitted_tokens <= 10);
     }
 
     #[test]

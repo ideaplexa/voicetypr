@@ -92,9 +92,6 @@ fn build_listen_url(config: &DeepgramStreamConfig) -> Result<reqwest::Url, SttEr
             for term in &config.keyterms {
                 q.append_pair("keyterm", term);
             }
-            if !config.keyterms.is_empty() {
-                q.append_pair("redact_usage", "true");
-            }
         }
     }
     Ok(url)
@@ -271,15 +268,9 @@ mod tests {
         );
 
         // Keyterms appended in order, decoded back to their original values (proves
-        // percent-encoding round-trips), and usage redaction follows them.
+        // percent-encoding round-trips), without unverified cloud redact_usage param.
         assert_eq!(keyterm_vals, vec!["Foo Bar", "baz&qux"]);
-        assert_eq!(
-            pairs
-                .iter()
-                .find(|(k, _)| k == "redact_usage")
-                .map(|(_, v)| v.as_str()),
-            Some("true")
-        );
+        assert!(!pairs.iter().any(|(k, _)| k == "redact_usage"));
 
         // API key is NOT in the URL.
         assert!(!url.as_str().contains("&api_key"));

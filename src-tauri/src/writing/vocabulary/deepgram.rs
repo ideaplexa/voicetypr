@@ -7,17 +7,64 @@ use super::terms::{ranked_vocabulary, strip_control_chars};
 /// single request (see developers.deepgram.com/docs/keyterm).
 const DEEPGRAM_KEYTERM_MAX: usize = 100;
 /// Deepgram rejects requests whose keyterms total more than 500 tokens.
-const DEEPGRAM_KEYTERM_TOKEN_BUDGET: usize = 500;
+/// Keep a 50-token safety margin below the hard 500-token ceiling so
+/// conservative subword estimation never trips a 400 Bad Request.
+const DEEPGRAM_KEYTERM_TOKEN_BUDGET: usize = 450;
 
-/// Conservatively estimate Deepgram keyterm tokens. Deepgram tokenizes phrases
-/// on whitespace and punctuation boundaries; counting every alphanumeric run
-/// (and at least one token for a punctuation-only term) keeps unusual casing
-/// and punctuation from slipping past the server-side budget.
-fn keyterm_token_count(term: &str) -> usize {
-    term.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .count()
-        .max(1)
+/// Conservatively estimate Deepgram keyterm subword tokens:
+/// - Non-ASCII characters (CJK, accented/non-Latin scripts) count as 2 tokens each.
+/// - ASCII alphanumeric runs count `max(ceil(len / 4), camel/digit transitions)`.
+/// - Each ASCII non-whitespace punctuation character counts as 1 token.
+///
+/// Always returns at least 1 so non-empty terms always consume budget.
+pub(super) fn keyterm_token_count(term: &str) -> usize {
+    let mut total = 0usize;
+    let mut ascii_run_len = 0usize;
+    let mut ascii_segments = 0usize;
+    let mut prev_ascii: Option<char> = None;
+
+    let flush_ascii =
+        |len: &mut usize, segments: &mut usize, prev: &mut Option<char>, out: &mut usize| {
+            if *len > 0 {
+                *out += (*len).div_ceil(4).max(*segments);
+                *len = 0;
+                *segments = 0;
+                *prev = None;
+            }
+        };
+
+    for ch in term.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ascii_run_len == 0 {
+                ascii_segments = 1;
+            } else if let Some(prev) = prev_ascii {
+                let boundary = (prev.is_ascii_lowercase() && ch.is_ascii_uppercase())
+                    || (prev.is_ascii_alphabetic() != ch.is_ascii_alphabetic());
+                if boundary {
+                    ascii_segments += 1;
+                }
+            }
+            ascii_run_len += 1;
+            prev_ascii = Some(ch);
+        } else {
+            flush_ascii(
+                &mut ascii_run_len,
+                &mut ascii_segments,
+                &mut prev_ascii,
+                &mut total,
+            );
+            if !ch.is_whitespace() {
+                total += if ch.is_ascii() { 1 } else { 2 };
+            }
+        }
+    }
+    flush_ascii(
+        &mut ascii_run_len,
+        &mut ascii_segments,
+        &mut prev_ascii,
+        &mut total,
+    );
+    total.max(1)
 }
 
 /// Compile the personal dictionary into the flat list of `keyterm` values
