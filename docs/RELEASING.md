@@ -60,7 +60,7 @@
 ## Releasing
 
 - `release.yml` (manual dispatch): `channel` stable|beta, `release_type`
-  current|patch|minor|major, `beta_number`, `dry_run`.
+  current|patch|minor|major, `beta_number`, `dry_run`, `macos_intel_runner`.
   - Every dispatch, including `dry_run`, requires one completed successful
     `ci.yml` run with successful jobs `changes`, `workflow`, `frontend`,
     `native / build-macos`, and `native / build-windows`. The gate first looks
@@ -115,6 +115,14 @@
     On Windows, rfd enables TaskDialog cancellation; Escape returns `IDCANCEL`,
     mapped through tauri-plugin-dialog to the cancel caption, never Update.
   - Both macOS DMGs are separately notarized, stapled and Gatekeeper-checked before upload, including in dry runs.
+  - Intel macOS is a cross-compile pilot: `macos_intel_runner` defaults to
+    `macos-15` (Apple Silicon cross-compiling `x86_64-apple-darwin`) and keeps
+    `macos-15-intel` as the one-click native fallback. The cross lane rejects
+    non-thin-`x86_64` Mach-O output, Homebrew/Cellar dynamic references,
+    deployment targets other than macOS 14.0, AVX-512 code above baseline, and
+    missing hardened-runtime/microphone signing before DMG notarization. A
+    signed cross-built artifact still requires real-Intel execution smoke
+    before the pilot is trusted; Rosetta verification is not Intel-hardware proof.
 - `update-beta-channel.yml` updates the rolling `beta` prerelease manifest when
   a release is published (the public URL is CDN-cached for a few minutes).
   Updater endpoints (`commands/updater.rs`): stable

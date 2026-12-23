@@ -26,6 +26,26 @@ fi
 status=0
 for bin in "$@"; do
   if [ ! -f "$bin" ]; then echo "::error::Binary not found: $bin"; exit 1; fi
+
+  # Mach-O noiseless failure mode: an arm64 slice disassembles cleanly and has
+  # zero x86 zmm registers, so architecture admission must happen before objdump.
+  macho_gate=false
+  if [ "$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
+    macho_gate=true
+  elif command -v lipo >/dev/null 2>&1 && lipo -archs "$bin" >/dev/null 2>&1; then
+    macho_gate=true
+  fi
+  if [ "$macho_gate" = true ]; then
+    if ! archs=$(lipo -archs "$bin" 2>/dev/null); then
+      echo "::error::$bin is not a thin x86_64 Mach-O binary"
+      exit 1
+    fi
+    if [ "$archs" != "x86_64" ]; then
+      echo "::error::$bin is not a thin x86_64 Mach-O binary (lipo -archs: $archs)"
+      exit 1
+    fi
+  fi
+
   if ! counts=$("$objdump" -d --no-show-raw-insn "$bin" | awk '/^[0-9a-f]+ <.*>:/ { fn = $2 } /^ *[0-9a-f]+:/ { n++ } /%zmm/ { if (fn ~ /avx512/) d++; else z++ } END { print n + 0, z + 0, d + 0 }'); then
     echo "::error::llvm-objdump failed on $bin"; exit 1
   fi
