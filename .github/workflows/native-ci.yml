@@ -42,7 +42,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Both macOS lanes need Swift Parakeet via build.rs, only the bundle needs Local Polish.
+  # All macOS lanes need Swift Parakeet via build.rs; only the bundle needs Local Polish.
   macos-checks:
     if: ${{ inputs.run_macos_checks }}
     runs-on: macos-15
@@ -115,6 +115,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
+          env-vars: GGML CMAKE
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
 
@@ -123,8 +124,19 @@ jobs:
         working-directory: src-tauri
         run: |
           set -euo pipefail
+          compile_start=$(date +%s)
+          cargo test --workspace --locked --no-run --message-format=json-render-diagnostics |
+            awk -v receipt="$RUNNER_TEMP/workspace-tests-compile.jsonl" '/^{"reason":/ { print > receipt; next } { print }'
+          compile_seconds=$(( $(date +%s) - compile_start ))
+          execution_start=$(date +%s)
           cargo test --workspace --locked --message-format=json-render-diagnostics |
             awk -v receipt="$RUNNER_TEMP/workspace-tests.jsonl" '/^{"reason":/ { print > receipt; next } { print }'
+          execution_seconds=$(( $(date +%s) - execution_start ))
+          {
+            echo '### macOS Rust test timing'
+            echo "- Compilation (cargo test --no-run): ${compile_seconds}s"
+            echo "- Execution (cargo test): ${execution_seconds}s"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Whisper eager CPU fixture parity
         env:
@@ -134,32 +146,6 @@ jobs:
           MODEL_URL: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin
           MODEL_SHA256: 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
         run: bash scripts/check-whisper-eager-fixture.sh "$RUNNER_TEMP/workspace-tests.jsonl"
-
-      - name: Cache the RC check model and clips
-        uses: actions/cache@v5
-        with:
-          path: |
-            ${{ runner.temp }}/rc-check/ggml-base.en.bin
-            ${{ runner.temp }}/rc-check/clips
-          key: rc-check-base-en-a03779c8-${{ hashFiles('scripts/rc-check/clips.json') }}
-
-      # The CLI test route (scripts/rc-check): a debug build under its own
-      # identifier plays public LibriSpeech clips as the microphone through the
-      # real dictation path, back to back and one take over 60 s. Fails on a
-      # stage over bounds.ci.json, a History row, or a changed clipboard.
-      - name: RC check rows, headless
-        timeout-minutes: 30
-        run: bash scripts/rc-check/ci.sh
-
-      # Fault rows (MOI-1745): a full disk at open, 15 s into a 115 s take, at
-      # finalize and at the History write with logs failing too. Fails on more
-      # than one terminal outcome, the wrong audio kept, a next take without
-      # text, or a kept take that cannot be retried after ten minutes.
-      - name: RC fault rows, headless
-        timeout-minutes: 45
-        env:
-          RC_CHECK_SKIP_BUILD: '1'
-        run: bash scripts/rc-check/ci.sh faults
 
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
@@ -187,6 +173,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
+          env-vars: GGML CMAKE
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
 
@@ -203,6 +190,26 @@ jobs:
 
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
+
+      - name: Capture Nano Metal toolchain cache key
+        id: cohere-worker-toolchain
+        run: |
+          hash=$(
+            {
+              xcodebuild -version
+              xcrun --sdk macosx --show-sdk-build-version
+              clang --version
+              cmake --version | head -1
+              rustc --version
+            } | shasum -a 256 | cut -d ' ' -f1
+          )
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Nano Metal worker Cargo target
+        uses: actions/cache@v5
+        with:
+          path: tools/cohere-speech-runtime/target
+          key: cohere-metal-worker-v2-${{ runner.os }}-${{ runner.arch }}-aarch64-apple-darwin-tc-${{ steps.cohere-worker-toolchain.outputs.hash }}-rust-${{ hashFiles('rust-toolchain.toml', 'tools/cohere-speech-runtime/Cargo.toml', 'tools/cohere-speech-runtime/Cargo.lock') }}-source-${{ hashFiles('tools/cohere-speech-runtime/build.sh', 'tools/cohere-speech-runtime/build.rs', 'tools/cohere-speech-runtime/src/**', 'tools/cohere-speech-runtime/worker/**', 'tools/cohere-speech-runtime/native/**', 'tools/cohere-speech-runtime/include/**', 'tools/cohere-speech-runtime/tests/**') }}
 
       - name: Build and test the Nano Metal worker
         run: |
@@ -234,14 +241,63 @@ jobs:
           path: src-tauri/target/release/voicetypr
           retention-days: 30
 
+  macos-rc:
+    if: ${{ inputs.run_macos_checks }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - *swift-toolchain
+      - *swift-version
+      - *swift-cache
+      - *node
+      - *pnpm
+      - *rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          prefix-key: v0-rust-whisper-eager-v1
+          env-vars: GGML CMAKE
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
+          workspaces: src-tauri
+
+      - *install
+
+      - name: Cache the RC check model and clips
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/rc-check/ggml-base.en.bin
+            ${{ runner.temp }}/rc-check/clips
+          key: rc-check-base-en-a03779c8-${{ hashFiles('scripts/rc-check/clips.json') }}
+
+      # The CLI test route (scripts/rc-check): a debug build under its own
+      # identifier plays public LibriSpeech clips as the microphone through the
+      # real dictation path, back to back and one take over 60 s. Fails on a
+      # stage over bounds.ci.json, a History row, or a changed clipboard.
+      - name: RC check rows, headless
+        timeout-minutes: 30
+        run: bash scripts/rc-check/ci.sh
+
+      # Fault rows (MOI-1745): a full disk at open, 15 s into a 115 s take, at
+      # finalize and at the History write with logs failing too. Fails on more
+      # than one terminal outcome, the wrong audio kept, a next take without
+      # text, or a kept take that cannot be retried after ten minutes.
+      - name: RC fault rows, headless
+        timeout-minutes: 45
+        env:
+          RC_CHECK_SKIP_BUILD: '1'
+        run: bash scripts/rc-check/ci.sh faults
+
   # Keep the release gate names. The input-aware condition skips the gate on any
   # failed or unacquired enabled child, so runner-capacity sees only the actual failures.
   build-macos:
-    needs: [macos-checks, macos-bundle]
+    needs: [macos-checks, macos-rc, macos-bundle]
     if: >-
       ${{ !cancelled() &&
       (inputs.run_macos_checks || inputs.run_macos_bundle) &&
-      (!inputs.run_macos_checks || needs.macos-checks.result == 'success') &&
+      (!inputs.run_macos_checks || (needs.macos-checks.result == 'success' && needs.macos-rc.result == 'success')) &&
       (!inputs.run_macos_bundle || needs.macos-bundle.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

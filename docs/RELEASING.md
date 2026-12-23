@@ -5,23 +5,31 @@
 - `ci.yml` runs change classification and workflow lint in parallel. Frontend
   starts after classification. Native CI starts after classification and
   workflow validation, alongside frontend. Draft PRs skip native CI.
-- `native-ci.yml` runs five independent jobs. macOS and Windows each have
-  a workspace test and Clippy job and a release build and packaging job.
-  Windows also runs the Haswell SDE transcription smoke in a separate job.
-  The two Ubuntu gates `build-macos` and `build-windows` require every job on
-  their platform to succeed. A missing runner skips its gate so the original
-  failure remains visible to runner-capacity. Labelled return probes download
-  the Windows preview after the Windows gate passes.
+- `native-ci.yml` runs six independent release-lane jobs. macOS has a
+  workspace test and Clippy job (`macos-checks`), a parallel headless RC
+  regression job (`macos-rc`, enabled by the same `run_macos_checks` input), and
+  a release build and packaging job (`macos-bundle`). Windows has a workspace
+  test and Clippy job and a release build and packaging job, plus the Haswell
+  SDE transcription smoke. The two Ubuntu gates `build-macos` and
+  `build-windows` require every job on their platform to succeed; `build-macos`
+  requires both `macos-checks` and `macos-rc` when macOS checks are enabled.
+  A missing runner skips its gate so the original failure remains visible to
+  runner-capacity. Labelled return probes download the Windows preview after
+  the Windows gate passes.
 - The macOS Whisper fixture and Windows ORT fixture reuse the same job's
-  Cargo-reported workspace test binaries. Windows runs unit and integration
-  executables through `run-tests.ps1`, which embeds the Common Controls
-  manifest in temporary copies. The separate `windows-check.yml` workflow
-  remains available for faster Windows feedback.
+  Cargo-reported workspace test binaries. `macos-checks` compiles the test
+  harnesses once with `cargo test --no-run`, then executes them, and writes the
+  compilation/execution timing split to the job summary without changing the
+  JSON compiler-artifact receipt. `macos-rc` owns the RC model/clip cache and
+  the headless check and fault rows, including the full elapsed-time recovery
+  retry. Windows runs unit and integration executables through `run-tests.ps1`,
+  which embeds the Common Controls manifest in temporary copies. The separate
+  `windows-check.yml` workflow remains available for faster Windows feedback.
 - Runner capacity: GitHub cancels a hosted job it cannot give a runner within
   about 15 minutes ("not acquired by Runner", no steps). After every run whose
   native jobs were due, CI's `runner-capacity` job names each failed job in the
   run summary as runner capacity or a real failure. It does not go by the
-  native job's result: with one native job cancelled unacquired and the other
+  native job's result: with one native job cancelled unacquired and another
   passed, GitHub reports that result as neither failure nor cancelled. Its step
   never fails the run. If every failure was runner capacity, it
   dispatches `ci-runner-retry.yml`, which waits for the run to finish and
@@ -36,23 +44,39 @@
   checksum and recheck the compiler settings on hits. The bundle checks the
   staged binary for AVX-512. Haswell always uses the pinned Vulkan loader.
   Release builds do not consume the CI sidecar binary cache.
+- Cache boundaries are deliberate. The Local Polish CI helper key covers the
+  checked-in `sidecar/local-polish` inputs, `.github/actions/local-polish`,
+  the cache schema version and the runner platform/image; unrelated
+  `native-ci.yml` or `release.yml` edits do not invalidate it. Exact hits still
+  reverify the cached bytes and runtime checks, while release builds always
+  build fresh from the pinned, hash-verified source archive. The Nano Metal
+  worker cache is scoped to `tools/cohere-speech-runtime/target` and keyed by
+  that tool's manifests, lockfile, build script and source trees plus the Rust
+  and Xcode/Swift toolchains and `aarch64-apple-darwin`; the whisper.cpp
+  upstream is not cached and is materialized and hash-verified by `build.sh`
+  on every run. Caching never skips the worker build command, format, Clippy,
+  tests, architecture, ready-handshake or NOTICE comparisons.
 
 ## Releasing
 
 - `release.yml` (manual dispatch): `channel` stable|beta, `release_type`
   current|patch|minor|major, `beta_number`, `dry_run`.
   - Every dispatch, including `dry_run`, requires one completed successful
-    `ci.yml` run on the exact dispatched commit with successful jobs `changes`,
-    `workflow`, `frontend`, `native / build-macos`, and
-    `native / build-windows`. A workflow success with skipped application or
-    native jobs is not enough. The gate uses the default `GITHUB_TOKEN` with
-    `actions: read` and `contents: read`; there is no override.
-    `native-ci.yml` supplies the two native gates; `windows-check.yml`
-    is optional and does not replace the full Windows installer lane. CI runs
-    on pushes to main, `hotfix/**` and `release/**` and on pull requests into
-    them; dispatch CI manually for any other branch and wait for all required
-    jobs to succeed before dispatching release.
-    If the commit changes, rerun CI for the new SHA.
+    `ci.yml` run with successful jobs `changes`, `workflow`, `frontend`,
+    `native / build-macos`, and `native / build-windows`. The gate first looks
+    for that run on the exact dispatched commit, ignoring pull-request runs.
+    If none exists, it also accepts a successful push or manual-dispatch CI run
+    on a different commit whose root tree exactly matches the dispatched
+    commit's tree (the gate reads the run commit back and compares the tree
+    again). A workflow success with skipped application or native jobs is not
+    enough. The gate uses the default `GITHUB_TOKEN` with `actions: read` and
+    `contents: read`; there is no override. `native-ci.yml` supplies the two
+    native gates; `windows-check.yml` is optional and does not replace the
+    full Windows installer lane. CI runs on pushes to main, `hotfix/**` and
+    `release/**` and on pull requests into them; dispatch CI manually for any
+    other branch and wait for all required jobs to succeed before dispatching
+    release. If the tree changes, rerun CI; a new commit with the same tree
+    can use the matching-tree fallback, while exact-SHA CI remains the direct path.
   - Stable pushes the version bump and tag to the dispatched branch (`main` or
     `hotfix/*`); beta pushes only the tag, leaving the branch unchanged.
   - The release is created as a **draft**; publishing is a separate,
