@@ -3,12 +3,47 @@ import FluidAudio
 import Foundation
 import os
 
+/// Process-wide admission for Cohere Core ML inference. Core ML model state is
+/// shared by preview sessions and authoritative transcriptions, so at most one
+/// prediction may be inside it at once. Preview passes never wait here: when a
+/// cancelled session's uncooperative prediction outlives teardown, later
+/// preview passes skip until audio arrives again. Authoritative transcription
+/// waits for the one holder to leave.
+actor CohereInferenceGate {
+    private var busy = false
+
+    func tryAcquire() -> Bool {
+        guard !busy else { return false }
+        busy = true
+        return true
+    }
+
+    func acquire() async throws {
+        while !tryAcquire() {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func release() {
+        busy = false
+    }
+
+    func isBusy() -> Bool {
+        busy
+    }
+}
+
 /// Tentative-only live preview for Cohere Transcribe 2 Nano. The preview is
 /// deliberately not authoritative: it has no committed prefix, emits only
 /// unconfirmed text, and Stop/Cancel never starts a final preview decode.
 actor CoherePreviewSession {
     typealias Transcriber = ([Float]) async throws -> String
-    typealias PartialEmitter = (String, Bool) -> Void
+    typealias PartialEmitter = @Sendable (String, Bool) -> Void
+
+    private struct TerminationState {
+        var requested = false
+        var generation: UInt64 = 0
+    }
 
     static let sampleRate = 16_000
     static let minimumNewSamples = 12_000 // 0.75 s at 16 kHz.
@@ -16,26 +51,32 @@ actor CoherePreviewSession {
 
     private var pcm: [Float] = []
     private var newSamplesSincePassStart = 0
-    private var emissionGeneration: UInt64 = 0
     private var terminal = false
     private var inFlight = false
     private var decodeTask: Task<Void, Never>?
 
     private let transcribe: Transcriber
     private let emitPartial: PartialEmitter
+    private let inferenceGate: CohereInferenceGate
     private let converter = AudioConverter()
-    private let terminationState = OSAllocatedUnfairLock(initialState: false)
+    private let terminationState = OSAllocatedUnfairLock(initialState: TerminationState())
 
-    init(transcriber: @escaping Transcriber, emitPartial: @escaping PartialEmitter) {
+    init(
+        transcriber: @escaping Transcriber,
+        emitPartial: @escaping PartialEmitter,
+        inferenceGate: CohereInferenceGate
+    ) {
         self.transcribe = transcriber
         self.emitPartial = emitPartial
+        self.inferenceGate = inferenceGate
     }
 
     init(
         pipeline: CoherePipeline,
         models: CoherePipeline.LoadedModels,
         language: CohereAsrConfig.Language?,
-        encoder: JSONEncoder
+        encoder: JSONEncoder,
+        inferenceGate: CohereInferenceGate
     ) {
         self.init(
             transcriber: { samples in
@@ -54,7 +95,8 @@ actor CoherePreviewSession {
                     StreamPartialResponse(text: text, isConfirmed: isConfirmed, confidence: 0.0),
                     encoder: encoder
                 )
-            }
+            },
+            inferenceGate: inferenceGate
         )
     }
 
@@ -92,7 +134,7 @@ actor CoherePreviewSession {
               pcm.count >= Self.minimumNewSamples else { return }
         inFlight = true
         newSamplesSincePassStart = 0
-        let generation = emissionGeneration
+        let generation = terminationState.withLock { $0.generation }
         let snapshot = pcm
         decodeTask = Task {
             await self.runPass(snapshot: snapshot, generation: generation)
@@ -100,11 +142,14 @@ actor CoherePreviewSession {
     }
 
     private var terminationRequested: Bool {
-        terminationState.withLock { $0 }
+        terminationState.withLock { $0.requested }
     }
 
     private func isLive(generation: UInt64) -> Bool {
-        !terminal && !terminationRequested && emissionGeneration == generation
+        guard !terminal else { return false }
+        return terminationState.withLock { state in
+            !state.requested && state.generation == generation
+        }
     }
 
     private func runPass(snapshot: [Float], generation: UInt64) async {
@@ -112,22 +157,50 @@ actor CoherePreviewSession {
             completePass(generation: generation)
             return
         }
+        guard await inferenceGate.tryAcquire() else {
+            // Another preview or the authoritative transcription owns Core ML.
+            // Drop this pass; newer audio starts the next one instead of
+            // queueing overlapping predictions.
+            completePass(generation: generation)
+            return
+        }
+        var text: String?
+        var transcriptionError: (any Error)?
         do {
-            let text = try await transcribe(snapshot)
-            guard isLive(generation: generation), !Task.isCancelled else {
-                completePass(generation: generation)
-                return
-            }
-            let tentative = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !tentative.isEmpty {
-                emitPartial(tentative, false)
-            }
+            text = try await transcribe(snapshot)
         } catch {
+            transcriptionError = error
+        }
+        await inferenceGate.release()
+
+        if let transcriptionError {
             if isLive(generation: generation), !Task.isCancelled {
-                log("⚠️ cohere_preview: transcribe failed: \((error as NSError).domain) code: \((error as NSError).code)")
+                log("⚠️ cohere_preview: transcribe failed: \((transcriptionError as NSError).domain) code: \((transcriptionError as NSError).code)")
             }
+            completePass(generation: generation)
+            return
+        }
+        guard let text, isLive(generation: generation), !Task.isCancelled else {
+            completePass(generation: generation)
+            return
+        }
+        let tentative = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tentative.isEmpty {
+            emitTentativeIfLive(tentative, generation: generation)
         }
         completePass(generation: generation)
+    }
+
+    /// The termination request and the protocol emission share one synchronous
+    /// lock. Once that request wins the lock, no partial from this session can
+    /// begin its check-and-write afterward; a partial already writing finishes
+    /// first, so termination never returns ahead of a torn write.
+    private func emitTentativeIfLive(_ tentative: String, generation: UInt64) {
+        guard !terminal else { return }
+        terminationState.withLock { state in
+            guard !state.requested, state.generation == generation else { return }
+            emitPartial(tentative, false)
+        }
     }
 
     private func completePass(generation: UInt64) {
@@ -141,7 +214,11 @@ actor CoherePreviewSession {
     /// is cancelled cooperatively and awaited only up to a short bound; any
     /// outliving inference is generation-fenced and can never emit.
     nonisolated func requestTermination() {
-        terminationState.withLock { $0 = true }
+        terminationState.withLock { state in
+            guard !state.requested else { return }
+            state.requested = true
+            state.generation &+= 1
+        }
     }
 
     nonisolated func finish() async {
@@ -157,7 +234,6 @@ actor CoherePreviewSession {
     private func terminate() async {
         guard !terminal else { return }
         terminal = true
-        emissionGeneration &+= 1
         decodeTask?.cancel()
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(750))
         while inFlight, ContinuousClock.now < deadline, !Task.isCancelled {
@@ -175,6 +251,29 @@ actor CoherePreviewSession {
 
 @MainActor
 extension ParakeetSidecar {
+    /// Runs authoritative Cohere inference only after any active preview is
+    /// terminal and the process-wide Core ML slot is free. The release runs on
+    /// both outcomes so a failed transcription cannot poison later sessions.
+    static func withAuthoritativeCohereInference<T>(
+        gate: CohereInferenceGate = cohereInferenceGate,
+        operation: @MainActor () async throws -> T
+    ) async throws -> T {
+        if let session = activeStreamSession,
+           case .coherePreview(let previewSession) = session.engine
+        {
+            await previewSession.cancel()
+        }
+        try await gate.acquire()
+        do {
+            let value = try await operation()
+            await gate.release()
+            return value
+        } catch {
+            await gate.release()
+            throw error
+        }
+    }
+
     /// Starts a Nano preview stream or cleanly declines it. The install-generation
     /// gate lives here so a legacy v3 Nano can still dictate final-only without
     /// failing the take.
@@ -206,7 +305,8 @@ extension ParakeetSidecar {
             pipeline: pipeline,
             models: models,
             language: language,
-            encoder: encoder
+            encoder: encoder,
+            inferenceGate: cohereInferenceGate
         )
         activeStreamSession = ActiveStreamSession(
             engine: .coherePreview(preview),
@@ -276,6 +376,10 @@ enum CoherePreviewHarness {
 
         func maxActiveCount() -> Int {
             maxActive
+        }
+
+        func activeCount() -> Int {
+            active
         }
     }
 
@@ -348,7 +452,8 @@ enum CoherePreviewHarness {
             let recorder = Recorder()
             let session = CoherePreviewSession(
                 transcriber: blockingTranscriber(control, text: "preview"),
-                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } }
+                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } },
+                inferenceGate: CohereInferenceGate()
             )
             await feed(session, seconds: 0.8)
             let started = await waitUntil { await control.callCount() == 1 }
@@ -378,7 +483,8 @@ enum CoherePreviewHarness {
             let cjk = "  こんにちは、世界！  "
             let session = CoherePreviewSession(
                 transcriber: blockingTranscriber(control, text: cjk, blockFirstCall: false),
-                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } }
+                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } },
+                inferenceGate: CohereInferenceGate()
             )
             await feed(session, seconds: 0.8)
             let emitted = await waitUntil { await !recorder.snapshot().isEmpty }
@@ -396,7 +502,8 @@ enum CoherePreviewHarness {
             let recorder = Recorder()
             let session = CoherePreviewSession(
                 transcriber: blockingTranscriber(control, text: "stale", cooperativeCancel: false),
-                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } }
+                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } },
+                inferenceGate: CohereInferenceGate()
             )
             await feed(session, seconds: 0.8)
             _ = await waitUntil { await control.callCount() == 1 }
@@ -423,7 +530,8 @@ enum CoherePreviewHarness {
             let recorder = Recorder()
             let session = CoherePreviewSession(
                 transcriber: blockingTranscriber(control, text: "only preview", blockFirstCall: false),
-                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } }
+                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } },
+                inferenceGate: CohereInferenceGate()
             )
             await feed(session, seconds: 0.8)
             _ = await waitUntil { await control.callCount() == 1 }
@@ -443,7 +551,8 @@ enum CoherePreviewHarness {
             let firstRecorder = Recorder()
             let first = CoherePreviewSession(
                 transcriber: blockingTranscriber(firstControl, text: "stale from first", cooperativeCancel: false),
-                emitPartial: { text, confirmed in Task { await firstRecorder.record(text, confirmed: confirmed) } }
+                emitPartial: { text, confirmed in Task { await firstRecorder.record(text, confirmed: confirmed) } },
+                inferenceGate: CohereInferenceGate()
             )
             await feed(first, seconds: 0.8)
             _ = await waitUntil { await firstControl.callCount() == 1 }
@@ -454,7 +563,8 @@ enum CoherePreviewHarness {
             let secondRecorder = Recorder()
             let second = CoherePreviewSession(
                 transcriber: blockingTranscriber(secondControl, text: "fresh second", blockFirstCall: false),
-                emitPartial: { text, confirmed in Task { await secondRecorder.record(text, confirmed: confirmed) } }
+                emitPartial: { text, confirmed in Task { await secondRecorder.record(text, confirmed: confirmed) } },
+                inferenceGate: CohereInferenceGate()
             )
             await feed(second, seconds: 0.8)
             _ = await waitUntil { await !secondRecorder.snapshot().isEmpty }
@@ -475,13 +585,142 @@ enum CoherePreviewHarness {
                   && !CoherePreviewSession.supports(.cohere(.nanoFull), isLegacy: true)
                   && !CoherePreviewSession.supports(.cohere(.full), isLegacy: false))
 
+        // Cross-session passes share one Core ML slot. While the first
+        // session's uncooperative prediction outlives the 750 ms teardown
+        // bound, the next session's pass is dropped instead of overlapping;
+        // once the holder exits, fresh audio can decode normally.
+        do {
+            let control = Control()
+            let sharedGate = CohereInferenceGate()
+            let firstRecorder = Recorder()
+            let first = CoherePreviewSession(
+                transcriber: blockingTranscriber(control, text: "stale shared", cooperativeCancel: false),
+                emitPartial: { text, confirmed in Task { await firstRecorder.record(text, confirmed: confirmed) } },
+                inferenceGate: sharedGate
+            )
+            await feed(first, seconds: 0.8)
+            let firstStarted = await waitUntil { await control.callCount() == 1 }
+            await first.cancel()
+
+            let secondRecorder = Recorder()
+            let second = CoherePreviewSession(
+                transcriber: blockingTranscriber(control, text: "fresh shared", blockFirstCall: false),
+                emitPartial: { text, confirmed in Task { await secondRecorder.record(text, confirmed: confirmed) } },
+                inferenceGate: sharedGate
+            )
+            await feed(second, seconds: 0.8)
+            try? await Task.sleep(for: .milliseconds(100))
+            let callsWhileFirstBlocked = await control.callCount()
+            await control.openGate()
+            let firstExited = await waitUntil { await control.activeCount() == 0 }
+            let gateReleased = await waitUntil {
+                let busy = await sharedGate.isBusy()
+                return !busy
+            }
+            await feed(second, seconds: 0.8)
+            let secondRan = await waitUntil { await control.callCount() == 2 }
+            let secondEmitted = await waitUntil { await !secondRecorder.snapshot().isEmpty }
+            let maxActive = await control.maxActiveCount()
+            let firstEmissions = await firstRecorder.snapshot()
+            let secondEmissions = await secondRecorder.snapshot()
+            check("shared_inference_gate_prevents_cross_session_overlap",
+                  firstStarted && callsWhileFirstBlocked == 1 && firstExited && gateReleased
+                      && secondRan && secondEmitted && maxActive == 1 && firstEmissions.isEmpty
+                      && secondEmissions.count == 1 && secondEmissions[0].0 == "fresh shared",
+                  detail: "started=\(firstStarted) callsWhileBlocked=\(callsWhileFirstBlocked) firstExited=\(firstExited) gateReleased=\(gateReleased) maxActive=\(maxActive) first=\(firstEmissions.count) second=\(String(reflecting: secondEmissions))")
+            await second.cancel()
+        }
+
+        // Authoritative Cohere transcription uses the same slot. It waits for
+        // the outliving preview prediction and enters Core ML only after that
+        // prediction has fully exited.
+        do {
+            let control = Control()
+            let sharedGate = CohereInferenceGate()
+            let recorder = Recorder()
+            let preview = CoherePreviewSession(
+                transcriber: blockingTranscriber(control, text: "stale before authoritative", cooperativeCancel: false),
+                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } },
+                inferenceGate: sharedGate
+            )
+            await feed(preview, seconds: 0.8)
+            let previewStarted = await waitUntil { await control.callCount() == 1 }
+            await preview.cancel()
+
+            let authoritativeTask = Task {
+                try await ParakeetSidecar.withAuthoritativeCohereInference(gate: sharedGate) {
+                    try await blockingTranscriber(control, text: "authoritative", blockFirstCall: false)([])
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            let callsWhilePreviewBlocked = await control.callCount()
+            await control.openGate()
+            let authoritativeResult = try? await authoritativeTask.value
+            let calls = await control.callCount()
+            let maxActive = await control.maxActiveCount()
+            let emissions = await recorder.snapshot()
+            check("authoritative_transcription_waits_for_lingering_preview_inference",
+                  previewStarted && callsWhilePreviewBlocked == 1 && calls == 2
+                      && maxActive == 1 && authoritativeResult == "authoritative" && emissions.isEmpty,
+                  detail: "started=\(previewStarted) callsWhileBlocked=\(callsWhilePreviewBlocked) calls=\(calls) maxActive=\(maxActive) result=\(String(reflecting: authoritativeResult))")
+        }
+
+        // A partial already inside its check-and-write critical section owns
+        // the same synchronous lock as termination. Cancel cannot return in the
+        // middle of that write, and after it returns no further partial exists.
+        do {
+            let control = Control()
+            let sharedGate = CohereInferenceGate()
+            let emitStarted = OSAllocatedUnfairLock(initialState: false)
+            let finishEmit = DispatchSemaphore(value: 0)
+            let emittedCount = OSAllocatedUnfairLock(initialState: 0)
+            let emitFinished = OSAllocatedUnfairLock(initialState: false)
+            let emitFinishedWhenCancelFinished = OSAllocatedUnfairLock(initialState: false)
+            let cancelStarted = OSAllocatedUnfairLock(initialState: false)
+            let cancelFinished = OSAllocatedUnfairLock(initialState: false)
+            let session = CoherePreviewSession(
+                transcriber: blockingTranscriber(control, text: "racing partial", blockFirstCall: false),
+                emitPartial: { _, _ in
+                    emitStarted.withLock { $0 = true }
+                    finishEmit.wait()
+                    emittedCount.withLock { $0 += 1 }
+                    emitFinished.withLock { $0 = true }
+                },
+                inferenceGate: sharedGate
+            )
+            await feed(session, seconds: 0.8)
+            let emitBegan = await waitUntil { emitStarted.withLock { $0 } }
+            let cancelTask = Task {
+                cancelStarted.withLock { $0 = true }
+                await session.cancel()
+                emitFinishedWhenCancelFinished.withLock { $0 = emitFinished.withLock { $0 } }
+                cancelFinished.withLock { $0 = true }
+            }
+            let cancellationStarted = await waitUntil { cancelStarted.withLock { $0 } }
+            // Outlast the 750 ms teardown bound while the emission still owns
+            // the lock. A terminating implementation that only fences after
+            // terminate() would already have returned here; the fixed lock
+            // ordering cannot even finish requesting termination yet.
+            try? await Task.sleep(for: .milliseconds(900))
+            let finishedWhileEmitBlocked = cancelFinished.withLock { $0 }
+            finishEmit.signal()
+            await cancelTask.value
+            let emissionsAfterCancel = emittedCount.withLock { $0 }
+            let emitFinishedBeforeCancel = emitFinishedWhenCancelFinished.withLock { $0 }
+            check("terminate_cannot_interleave_check_and_emit",
+                  emitBegan && cancellationStarted && !finishedWhileEmitBlocked
+                      && emissionsAfterCancel == 1 && emitFinishedBeforeCancel,
+                  detail: "emitBegan=\(emitBegan) cancellationStarted=\(cancellationStarted) finishedWhileBlocked=\(finishedWhileEmitBlocked) emissions=\(emissionsAfterCancel) emitFinishedBeforeCancel=\(emitFinishedBeforeCancel)")
+        }
+
         // Preview memory stays bounded to the rolling 20 s window.
         do {
             let control = Control()
             let recorder = Recorder()
             let session = CoherePreviewSession(
                 transcriber: blockingTranscriber(control, text: "bounded", blockFirstCall: false),
-                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } }
+                emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } },
+                inferenceGate: CohereInferenceGate()
             )
             await feed(session, seconds: 21.0)
             let count = await session.bufferedSampleCountForHarness()

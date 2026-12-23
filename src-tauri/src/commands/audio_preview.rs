@@ -87,11 +87,13 @@ pub(super) fn parakeet_preview_sink_eligible(
     streaming_tap_enabled: bool,
     streaming_engine_enabled: bool,
     live_preview_mode: bool,
+    headless: bool,
     config: &RecordingConfig,
 ) -> bool {
     streaming_tap_enabled
         && streaming_engine_enabled
         && live_preview_mode
+        && !headless
         && cfg!(target_os = "macos")
         && config.current_engine == "parakeet"
         && !config.current_model.is_empty()
@@ -166,6 +168,7 @@ pub(super) fn build_parakeet_stream_sink_factory(
         streaming_tap_enabled,
         streaming_engine_enabled,
         live_preview_mode,
+        crate::recording::headless::is(recording_generation),
         config,
     ) {
         return None;

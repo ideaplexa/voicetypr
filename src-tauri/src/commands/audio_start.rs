@@ -76,6 +76,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
                 .unwrap_or(false)
         };
         let command = crate::recording::queue::is_command(generation);
+        let headless = crate::recording::headless::is(generation);
         // Pin one authoritative delivery decision for this generation BEFORE
         // any streaming tap, realtime cloud socket (Soniox/Deepgram/Muse), LAN
         // stream, or eager recognizer is constructed.
@@ -83,6 +84,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
         let audio_clip = decision.suppresses_recognition();
         let live = !command
             && !audio_clip
+            && !headless
             && store
                 .as_ref()
                 .and_then(|s| s.get("transcription_mode"))
@@ -94,7 +96,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
         if enabled(crate::audio::tail_shadow::STORE_FLAG) {
             crate::audio::tail_shadow::arm(generation);
         }
-        if enabled("pause_media_during_recording") && !crate::recording::headless::is(generation) {
+        if enabled("pause_media_during_recording") && !headless {
             MEDIA_CONTROLLER.pause_if_playing();
         } else {
             // An overlapping retired stop cannot resume after this take owns

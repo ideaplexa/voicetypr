@@ -1910,6 +1910,10 @@ enum DecodeAheadTokenNormalizationHarness {
 @MainActor
 @main
 struct ParakeetSidecar {
+    /// One process-wide Cohere Core ML inference slot shared by every preview
+    /// session and authoritative transcription.
+    static let cohereInferenceGate = CohereInferenceGate()
+
     static func main() async {
         // Swift initializes globals lazily. Capture protocol stdout before a
         // first load/download command redirects it for native-library logging.
@@ -2651,13 +2655,15 @@ struct ParakeetSidecar {
                 }
                 let samples = try AudioConverter().resampleAudioFile(fileURL)
                 let cohereLanguage = voiceTyprLanguageCode(language).flatMap(CohereAsrConfig.Language.init(rawValue:))
-                let result = try await withLibraryStdoutRedirected {
-                    try await pipeline.transcribeLong(
-                        audio: samples,
-                        models: models,
-                        language: cohereLanguage,
-                        chunking: cohereLanguage == nil ? .pauseAligned() : .automatic
-                    )
+                let result = try await withAuthoritativeCohereInference {
+                    try await withLibraryStdoutRedirected {
+                        try await pipeline.transcribeLong(
+                            audio: samples,
+                            models: models,
+                            language: cohereLanguage,
+                            chunking: cohereLanguage == nil ? .pauseAligned() : .automatic
+                        )
+                    }
                 }
                 finalText = result.text
                 duration = Float(samples.count) / 16_000

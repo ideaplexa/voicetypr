@@ -37,7 +37,8 @@ pub(super) fn spawn(
     // cancelled: dropping a sidecar request mid-flight retires the child.
     #[cfg(target_os = "macos")]
     if config.current_engine == "parakeet"
-        && !(state.recording_live_preview.load(AtomicOrdering::SeqCst)
+        && !(!crate::recording::headless::is(generation)
+            && state.recording_live_preview.load(AtomicOrdering::SeqCst)
             && super::preview::parakeet_stream_engine_for_app(app, &config.current_model).is_some())
     {
         let app = app.clone();

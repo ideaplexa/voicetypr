@@ -1551,7 +1551,7 @@ fn parakeet_stream_sink_factory_skips_regular_mode_with_dev_flags() {
     // select SlidingWindow — which bakes chunk tokens permanently into a
     // garbled preview. This assertion fails without the fix.
     assert!(
-        !parakeet_preview_sink_eligible(true, true, false, &config),
+        !parakeet_preview_sink_eligible(true, true, false, false, &config),
         "Parakeet preview must be ineligible in regular mode even with dev flags"
     );
 
@@ -1559,21 +1559,37 @@ fn parakeet_stream_sink_factory_skips_regular_mode_with_dev_flags() {
     // (decode-ahead preview path preserved); the Windows ONNX backend is
     // final-only, so it stays ineligible there.
     assert_eq!(
-        parakeet_preview_sink_eligible(true, true, true, &config),
+        parakeet_preview_sink_eligible(true, true, true, false, &config),
         cfg!(target_os = "macos"),
         "Parakeet preview eligibility in live-preview mode"
     );
 
     // Guard still honors the other terms regardless of live-preview mode.
     assert!(
-        !parakeet_preview_sink_eligible(true, true, true, &empty_model_config()),
+        !parakeet_preview_sink_eligible(true, true, true, false, &empty_model_config()),
         "Parakeet preview must be ineligible when no model is loaded"
     );
     let mut wrong_engine = parakeet_recording_config();
     wrong_engine.current_engine = "whisper".to_string();
     assert!(
-        !parakeet_preview_sink_eligible(true, true, true, &wrong_engine),
+        !parakeet_preview_sink_eligible(true, true, true, false, &wrong_engine),
         "Parakeet preview must be ineligible for a non-parakeet engine"
+    );
+}
+
+#[test]
+fn headless_nano_take_is_ineligible_for_live_preview() {
+    let mut config = parakeet_recording_config();
+    config.current_model = "cohere-transcribe-2-nano-8bit".to_string();
+
+    assert!(
+        !parakeet_preview_sink_eligible(true, true, true, true, &config),
+        "a headless Nano take must never admit the live-preview sink"
+    );
+    assert_eq!(
+        parakeet_preview_sink_eligible(true, true, true, false, &config),
+        cfg!(target_os = "macos"),
+        "the same Nano configuration remains eligible for a desk-side take on macOS"
     );
 }
 

@@ -34,7 +34,7 @@ const ultra: ModelInfo = {
 
 function list(
   model: ModelInfo,
-  state: { progress?: number; error?: string; verifying?: boolean } = {},
+  state: { progress?: number; error?: string; verifying?: boolean; nanoMetalPilot?: boolean } = {},
 ) {
   const onDownload = vi.fn();
   render(
@@ -52,6 +52,7 @@ function list(
         currentModel={model.name}
         activeRemoteServer={null}
         clearActiveRemote={vi.fn()}
+        nanoMetalPilot={state.nanoMetalPilot ?? false}
       />
     </RadioGroup>,
   );
@@ -166,6 +167,18 @@ describe("local delivery labels", () => {
   it("labels the full-precision Nano row as live", () => {
     list({ ...cohere, name: "cohere-transcribe-2-nano-full" });
     expect(screen.getByText("14 languages · 846 MB · Live")).toBeInTheDocument();
+  });
+
+  it("labels a legacy Nano install as after you stop", () => {
+    list({ ...cohere, update_size: 887_095_296 });
+    expect(screen.getByText("14 languages · 846 MB · After you stop")).toBeInTheDocument();
+    expect(screen.queryByText("14 languages · 846 MB · Live")).not.toBeInTheDocument();
+  });
+
+  it("labels Nano as after you stop while the Nano Metal pilot serves", () => {
+    list(cohere, { nanoMetalPilot: true });
+    expect(screen.getByText("14 languages · 846 MB · After you stop")).toBeInTheDocument();
+    expect(screen.queryByText("14 languages · 846 MB · Live")).not.toBeInTheDocument();
   });
 
   it("keeps local Cohere Transcribe Full rows after you stop", () => {

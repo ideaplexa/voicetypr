@@ -71,6 +71,7 @@ export function LocalModelRow({
   activeRemoteServer,
   dictationLanguage,
   detailPrefix,
+  nanoMetalPilot,
 }: LocalModelRowProps) {
   const displayName = getModelDisplayName(name, { [name]: model });
   const progress = downloadProgress[name];
@@ -93,7 +94,7 @@ export function LocalModelRow({
     !selected && dictationLanguage && supported?.length && !supported.includes(dictationLanguage);
   const facts = incompatible
     ? `Can't transcribe ${languageName(dictationLanguage)}`
-    : `${localLanguageCoverage(name, model)} · ${size} · ${localDeliveryLabel(name, model)}`;
+    : `${localLanguageCoverage(name, model)} · ${size} · ${localDeliveryLabel(name, model, { nanoMetalPilot })}`;
   const detail = detailPrefix ? `${detailPrefix} ${facts}` : facts;
 
   const radioText = selected
