@@ -12,7 +12,7 @@ const WEIGHTS: &str = "r3-q8.gguf";
 const LICENCE: &str = "LICENSE";
 const MODIFIED: &str = "MODIFIED-WEIGHTS.txt";
 const RUNTIME: &str = "b1b770d90d94cad9e9ea5b993bdbc383a522fb28";
-const PROMPT_SHA256: &str = "cf092f4027d6c349a0c57f449491317d0b4366aac671faa79c37b68a0e7c77e5";
+const PROMPT_SHA256: &str = "af70c90430ea1f0b8b54fbf119ef8886bb17fca36fefd3f3992ec3457230b331";
 const LICENCE_SHA256: &str = "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c";
 const RELEASE: &str = include_str!("../../models/local-polish/artifact.json");
 

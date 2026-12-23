@@ -794,16 +794,11 @@ describe("EnhancementsSection", () => {
     await expandDisclosure(user, "Offline dictation tools");
     const offline = within(screen.getByRole("button", { name: /Offline dictation tools/i }).closest("div")!.parentElement! as HTMLElement);
     const punctuation = offline.getByRole("switch", { name: "Spoken punctuation" });
-    const commands = offline.getByRole("switch", { name: "Voice commands" });
-    await waitFor(() => expect(commands).not.toHaveAttribute("aria-disabled", "true"));
     expect(offline.queryByRole("table")).not.toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("get_spoken_punctuation_commands");
 
-    const voiceReference = offline.getByRole("button", { name: "Show voice commands" });
-    await user.click(voiceReference);
-    expect(within(offline.getByRole("table")).getByText("delete that")).toBeInTheDocument();
-    await user.click(voiceReference);
-    expect(offline.queryByRole("table")).not.toBeInTheDocument();
+    // Voice commands & editing has one switch, in Recording.
+    expect(offline.queryByRole("switch", { name: /Voice commands/ })).not.toBeInTheDocument();
 
     const punctuationReference = offline.getByRole("button", { name: "Show commands" });
     await user.click(punctuationReference);
@@ -813,11 +808,8 @@ describe("EnhancementsSection", () => {
 
     await user.click(punctuation);
     await waitFor(() => expect(punctuation).toBeChecked());
-    await user.click(commands);
-    await waitFor(() => expect(commands).toBeChecked());
     expect(useWritingSettings.getState().settings).toMatchObject({
       spoken_punctuation: true,
-      editing_commands: true,
     });
   });
 

@@ -567,3 +567,57 @@ mod behavior_tests {
         assert!(EnhancementPreset::CleanDictation.requires_ai_formatting());
     }
 }
+
+#[cfg(test)]
+mod disfluency_policy {
+    use crate::ai::polish::assemble_prompt_parts;
+    use crate::ai::prompts::{known_terms, EnhancementOptions, EnhancementPreset};
+    use transcript_text::disfluency::{DisfluencyPolicy, ENGLISH_HESITATIONS};
+
+    fn prompt(policy: DisfluencyPolicy, keep_words: bool) -> (String, usize) {
+        let assembled = assemble_prompt_parts(
+            &EnhancementOptions {
+                preset: EnhancementPreset::CleanDictation,
+            },
+            Some("en"),
+            Some("en"),
+            Some("Voicetypr, parse_args"),
+            Some("app hint"),
+            keep_words,
+        )
+        .with_disfluency_policy(policy);
+        (assembled.prompt, assembled.cache_prefix_len)
+    }
+
+    #[test]
+    fn remove_drops_hesitations_and_keeps_reactions() {
+        let (text, _) = prompt(DisfluencyPolicy::RemoveHesitations, false);
+        assert!(text.contains("Remove involuntary hesitations"));
+        for word in ENGLISH_HESITATIONS.iter().filter(|word| word.len() == 2) {
+            assert!(text.contains(&format!("\"{word}\"")), "{word}");
+        }
+        for word in ["haha", "hehe", "hmm", "mm", "oh", "wow", "[laughter]"] {
+            assert!(text.contains(word), "{word}");
+        }
+        assert!(!text.contains("turned filler removal off"));
+    }
+
+    #[test]
+    fn keep_replaces_the_removal_rule_inside_the_cached_prefix() {
+        for keep_words in [false, true] {
+            let (text, prefix_len) = prompt(DisfluencyPolicy::Keep, keep_words);
+            assert!(!text.contains("Remove involuntary hesitations"));
+            assert!(text.contains("Keep every filler and hesitation"));
+            assert!(text[..prefix_len].ends_with("above to remove them."));
+            assert_eq!(&text[prefix_len..], "\n\napp hint");
+            assert_eq!(known_terms(&text), "Voicetypr, parse_args");
+        }
+    }
+
+    #[test]
+    fn keep_my_words_still_carries_dictionary_terms() {
+        let (text, _) = prompt(DisfluencyPolicy::RemoveHesitations, true);
+        assert_eq!(known_terms(&text), "Voicetypr, parse_args");
+        assert!(text.contains(crate::ai::keep_words::INSTRUCTION));
+    }
+}

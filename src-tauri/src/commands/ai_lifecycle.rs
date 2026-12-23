@@ -346,7 +346,8 @@ pub(crate) async fn prefetch(app: AppHandle, expected_generation: u64) {
         category.as_deref(),
         crate::ai::keep_words::read(&app),
     )
-    .with_spoken_punctuation(writing.spoken_punctuation);
+    .with_spoken_punctuation(writing.spoken_punctuation)
+    .with_disfluency_policy(crate::ai::polish::disfluency_policy(&app));
     let Ok(runtime) = super::ai::prepare_polish_runtime(&app, &ai.provider, &ai.model) else {
         return;
     };

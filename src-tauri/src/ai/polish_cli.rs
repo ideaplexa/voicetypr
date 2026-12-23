@@ -197,8 +197,11 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
         .as_deref()
         .map(|path| read_reference(path, provider == super::providers::PROVIDER_CUSTOM))
         .transpose()?;
+    let disfluency = transcript_text::DisfluencyPolicy::from_remove_fillers(
+        crate::commands::settings::transcript_remove_fillers(&store),
+    );
     let result = if !options.preset.requires_ai_formatting()
-        || super::skip::should_skip(&text, options.preset, args.language.as_deref())
+        || super::skip::should_skip(&text, options.preset, args.language.as_deref(), disfluency)
     {
         PolishOutput {
             output: text,
@@ -224,6 +227,7 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
             context.as_deref(),
             hint.as_deref(),
             super::keep_words::enabled(store.get("polish_keep_words").as_ref(), args.keep_words),
+            disfluency,
             reference,
         )
         .await

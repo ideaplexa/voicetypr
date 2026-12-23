@@ -157,13 +157,15 @@ fn fix_round_punctuated_corrections_never_skip() {
         assert!(!super::skip::should_skip(
             text,
             super::prompts::EnhancementPreset::CleanDictation,
-            Some("en")
+            Some("en"),
+            transcript_text::DisfluencyPolicy::RemoveHesitations
         ));
     }
     assert!(super::skip::should_skip(
         "Nobody knows.",
         super::prompts::EnhancementPreset::CleanDictation,
-        Some("en")
+        Some("en"),
+        transcript_text::DisfluencyPolicy::RemoveHesitations
     ));
 }
 

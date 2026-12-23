@@ -1,8 +1,8 @@
 //! Cohere Transcribe cloud STT via `/v2/audio/transcriptions`.
 //!
-//! Cohere requires an explicit `language` form field; we default to `en` when
-//! the caller does not supply one. Transcribe 2 also accepts `auto`, but the
-//! app's language setting has no auto value, so it is never sent. The
+//! Cohere requires an explicit `language` form field. When the caller has none,
+//! Transcribe 2 models get `auto` (Cohere detects the language); older models
+//! do not accept it and get `en`. The
 //! `transcript_mode` field stays at Cohere's default, `verbatim`: cleaning
 //! the text is Polish's job and the writing guards expect the spoken words.
 
@@ -50,12 +50,7 @@ pub(super) async fn transcribe_at(
         .unwrap_or("audio.wav")
         .to_string();
 
-    // Cohere requires a language; default to English when unspecified.
-    let lang = language
-        .map(str::trim)
-        .filter(|lang| !lang.is_empty())
-        .unwrap_or("en")
-        .to_string();
+    let lang = language_field(model, language);
     let url = format!("{}/v2/audio/transcriptions", base_url);
 
     let client = common::http_client();
@@ -91,9 +86,19 @@ pub(super) async fn transcribe_at(
     .await
 }
 
+/// docs.cohere.com/reference/create-audio-transcription: `language` is
+/// required, and `auto` is supported by Transcribe 2 and newer only.
+fn language_field(model: &str, language: Option<&str>) -> String {
+    match language.map(str::trim) {
+        Some(language) if !language.is_empty() && language != "auto" => language.to_string(),
+        _ if model.starts_with("cohere-transcribe-2.0") => "auto".to_string(),
+        _ => "en".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{common, transcribe_at};
+    use super::{common, language_field, transcribe_at};
     use std::io::Write;
     use tempfile::NamedTempFile;
     use wiremock::matchers::{header, method, path};
@@ -140,10 +145,22 @@ mod tests {
         assert!(content_type.starts_with("multipart/form-data; boundary="));
         let body = String::from_utf8_lossy(&requests[0].body);
         assert!(body.contains("name=\"language\""));
-        assert!(body.contains("\r\n\r\nen\r\n"));
+        assert!(body.contains("\r\n\r\nauto\r\n"));
+        assert!(!body.contains("\r\n\r\nen\r\n"));
         assert!(body.contains("name=\"model\""));
         assert!(body.contains("\r\n\r\ncohere-transcribe-2.0\r\n"));
-        assert!(!body.contains("auto"));
+    }
+
+    #[test]
+    fn an_unset_language_is_detected_not_forced_to_english() {
+        for language in [None, Some(""), Some("  "), Some("auto")] {
+            for model in ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"] {
+                assert_eq!(language_field(model, language), "auto");
+            }
+            // Cohere's first-generation models reject `auto`.
+            assert_eq!(language_field("cohere-transcribe-03-2026", language), "en");
+        }
+        assert_eq!(language_field("cohere-transcribe-2.0", Some(" fr ")), "fr");
     }
 
     #[tokio::test]

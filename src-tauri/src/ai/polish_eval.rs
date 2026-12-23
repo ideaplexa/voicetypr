@@ -493,6 +493,7 @@ pub(crate) async fn run_live(app: &tauri::AppHandle, args: EvalArgs) -> EvalResu
                     context.as_deref(),
                     hint.as_deref(),
                     super::keep_words::read(app),
+                    super::polish::disfluency_policy(app),
                     None,
                 )
                 .await;
@@ -561,7 +562,6 @@ pub(crate) async fn run_live(app: &tauri::AppHandle, args: EvalArgs) -> EvalResu
     }
     write_cards(&args.out, &cards)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -184,22 +184,12 @@ async fn prepare_speculation(
     let whisper_style_hint_sent = settings_snapshot.current_model_engine == "whisper"
         && crate::writing::compile_whisper_initial_prompt_for_settings(&writing, engine_language)
             .is_some_and(|prompt| prompt.starts_with(crate::writing::WHISPER_STYLE_HINT));
-    let cleaned = crate::writing::sanitize_transcript(committed, whisper_style_hint_sent);
-    let punctuated = writing
-        .spoken_punctuation
-        .then(|| {
-            crate::writing::apply_spoken_punctuation(
-                cleaned.as_ref(),
-                transcript_language.as_deref(),
-            )
-        })
-        .flatten();
-    let mut operations = Vec::new();
-    let library = crate::writing::apply_library_rules(
-        punctuated.as_deref().unwrap_or(cleaned.as_ref()),
-        &writing,
+    let library = crate::writing::run_deterministic_stages(
+        committed,
+        whisper_style_hint_sent,
         transcript_language.as_deref(),
-        &mut operations,
+        &writing,
+        &mut Vec::new(),
     );
     if library.literal_locked
         || covered_bytes > library.text.len()
@@ -252,6 +242,7 @@ async fn prepare_speculation(
         keep_words,
     )
     .with_spoken_punctuation(writing.spoken_punctuation)
+    .with_disfluency_policy(crate::ai::polish::disfluency_policy(app))
     .with_learned_register(tone.as_deref(), !keep_words);
     let fingerprint = ConfigFingerprint::new(ConfigFingerprintInput {
         provider: &runtime.provider,

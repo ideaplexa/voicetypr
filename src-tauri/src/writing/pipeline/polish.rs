@@ -155,8 +155,6 @@ pub(super) fn run_format_stage(
         FormatStageSettings {
             paragraphs: crate::commands::settings::read_transcript_paragraphs(app),
             remove_fillers: crate::commands::settings::read_transcript_remove_fillers(app),
-            editing_commands: settings.editing_commands,
-            spoken_punctuation: settings.spoken_punctuation,
         },
         &protected_terms(settings, language),
     );

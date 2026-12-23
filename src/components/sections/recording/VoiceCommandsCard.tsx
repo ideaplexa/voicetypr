@@ -6,6 +6,13 @@ import { Switch } from "@/components/settings/SettingsSwitch";
 import { isMacOS } from "@/lib/platform";
 import { useWritingSettings } from "@/state/writingSettings";
 
+const INLINE_EDITS: [say: string, does: string][] = [
+  ["scratch that", "Removes what you just said, back to the start of the sentence"],
+  ["delete last word", "Removes the word before it"],
+  ["delete last sentence", "Removes the sentence before it"],
+  ["new line, new paragraph", "Adds the break"],
+];
+
 const COMMANDS: [say: string, does: string][] = [
   ["new line", "Starts a new line"],
   ["new paragraph", "Starts a new paragraph"],
@@ -14,6 +21,28 @@ const COMMANDS: [say: string, does: string][] = [
   ["select all", "Selects everything in the field"],
   ["send", `Presses ${isMacOS ? "Return" : "Enter"} to send`],
 ];
+
+function CommandTable({ caption, rows }: { caption: string; rows: [say: string, does: string][] }) {
+  return (
+    <table className="mb-3 mt-1 w-full text-left text-xs">
+      <caption className="pb-1 text-left font-medium">{caption}</caption>
+      <thead className="text-muted-foreground">
+        <tr>
+          <th className="py-1 pr-3 font-medium">Say</th>
+          <th className="py-1 font-medium">Does</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([say, does]) => (
+          <tr key={say} className="border-t border-border/60 align-top">
+            <td className="py-1.5 pr-3">{say}</td>
+            <td className="py-1.5 text-muted-foreground">{does}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
 
 export function VoiceCommandsCard() {
   const settings = useWritingSettings((state) => state.settings);
@@ -28,12 +57,12 @@ export function VoiceCommandsCard() {
   return (
     <SettingsCard
       compact
-      title="Voice commands"
-      description="Say “new line”, “undo that” or “send” on its own. Works with or without Polish."
+      title="Voice commands & editing"
+      description="Say a command on its own, or fix a sentence as you go with “scratch that”. Works with or without Polish."
       className="px-5 py-2"
       action={
         <Switch
-          aria-label="Voice commands"
+          aria-label="Voice commands & editing"
           checked={settings.editing_commands}
           disabled={!loaded}
           onCheckedChange={(editing_commands) => update({ editing_commands })}
@@ -46,22 +75,11 @@ export function VoiceCommandsCard() {
           <ChevronDown className="size-3.5" aria-hidden />
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <table className="mb-3 mt-1 w-full text-left text-xs">
-            <thead className="text-muted-foreground">
-              <tr>
-                <th className="py-1 pr-3 font-medium">Say</th>
-                <th className="py-1 font-medium">Does</th>
-              </tr>
-            </thead>
-            <tbody>
-              {COMMANDS.map(([say, does]) => (
-                <tr key={say} className="border-t border-border/60 align-top">
-                  <td className="py-1.5 pr-3">{say}</td>
-                  <td className="py-1.5 text-muted-foreground">{does}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <CommandTable caption="On their own" rows={COMMANDS} />
+          <CommandTable caption="Inside a sentence" rows={INLINE_EDITS} />
+          <p className="mb-3 text-xs text-muted-foreground">
+            Say “literal” first to type the words instead, for example “literal send”.
+          </p>
         </CollapsibleContent>
       </Collapsible>
     </SettingsCard>

@@ -7,10 +7,8 @@ use crate::ai::prompts::EnhancementPreset;
 use crate::recording::take::TakeId;
 use crate::transcription::{TranscriptionResult, TranscriptionTask};
 use crate::writing::{
-    apply_final_restoration_guard, apply_library_rules, apply_spoken_punctuation,
-    sanitize_transcript, sanitize_writing_settings, should_run_format_stage,
-    AppliedWritingOperation, WritingError, WritingOperationKind, WritingProfile, WritingResult,
-    WritingStageTimings,
+    apply_final_restoration_guard, sanitize_writing_settings, should_run_format_stage,
+    WritingError, WritingProfile, WritingResult, WritingStageTimings,
 };
 
 use super::config::{
@@ -18,6 +16,7 @@ use super::config::{
     effective_transcript_language, read_pipeline_config_inputs, resolve_output_language,
     WritingPipelineOverrides,
 };
+use super::deterministic::run_deterministic_stages;
 use super::polish::{
     record_output_language_transform_fallback, resolve_smart_formatting_outcome, run_format_stage,
     run_smart_formatting, SmartFormattingRequest,
@@ -142,32 +141,11 @@ async fn process_transcription_with_options(
     let mut applied_operations = Vec::new();
     let mut warnings = Vec::new();
     let deterministic_start = Instant::now();
-    let cleaned_text = sanitize_transcript(
+    let library_result = run_deterministic_stages(
         &transcription.raw_text,
         transcription.whisper_style_hint_sent,
-    );
-    if cleaned_text.as_ref() != transcription.raw_text {
-        applied_operations.push(AppliedWritingOperation {
-            kind: WritingOperationKind::TranscriptCleanup,
-            detail: "Applied transcript cleanup".to_string(),
-        });
-    }
-    let spoken_punctuation_text = settings
-        .spoken_punctuation
-        .then(|| apply_spoken_punctuation(cleaned_text.as_ref(), transcript_language.as_deref()))
-        .flatten();
-    if spoken_punctuation_text.is_some() {
-        applied_operations.push(AppliedWritingOperation {
-            kind: WritingOperationKind::VoiceCommand,
-            detail: "Applied spoken punctuation".to_string(),
-        });
-    }
-    let library_result = apply_library_rules(
-        spoken_punctuation_text
-            .as_deref()
-            .unwrap_or(cleaned_text.as_ref()),
-        &settings,
         transcript_language.as_deref(),
+        &settings,
         &mut applied_operations,
     );
     let deterministic_ms = deterministic_start
@@ -260,7 +238,10 @@ async fn process_transcription_with_options(
         ));
     }
 
-    let should_run_ai = can_run_ai_formatting && !library_result.literal_locked;
+    // An editing command can take back everything said; there is nothing to polish.
+    let should_run_ai = can_run_ai_formatting
+        && !library_result.literal_locked
+        && !library_result.text.trim().is_empty();
     let own = crate::writing::indic::own_provider(
         should_run_ai,
         pipeline_config.builtin_polish,

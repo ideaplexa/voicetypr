@@ -1,10 +1,12 @@
 //! Conservative no-op detector; uncertainty always runs Polish.
 use super::prompts::EnhancementPreset;
+use transcript_text::disfluency::{is_protected_reaction, DisfluencyPolicy, ENGLISH_HESITATIONS};
 
 pub fn should_skip(
     input: &str,
     preset: EnhancementPreset,
     transcript_language: Option<&str>,
+    disfluency: DisfluencyPolicy,
 ) -> bool {
     let english = transcript_language.is_some_and(|language| {
         language
@@ -38,12 +40,10 @@ pub fn should_skip(
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|w| !w.is_empty())
         .collect();
-    if words.iter().any(|w| {
-        [
-            "no", "um", "uh", "er", "ah", "erm", "hmm", "like", "sorry", "rather", "actually",
-        ]
-        .contains(w)
-    }) {
+    if words
+        .iter()
+        .any(|w| disfluency.removes(w) || ["no", "like", "sorry", "rather", "actually"].contains(w))
+    {
         return false;
     }
     for marker in [
@@ -61,7 +61,15 @@ pub fn should_skip(
     }
     // All adjacent repeated n-grams, including single words and punctuation variants.
     for size in 1..=words.len() / 2 {
-        if words.windows(size * 2).any(|w| w[..size] == w[size..]) {
+        // A repeated reaction ("haha haha"), or a kept hesitation, is meant.
+        let meant = |word: &&str| {
+            is_protected_reaction(word)
+                || disfluency == DisfluencyPolicy::Keep && ENGLISH_HESITATIONS.contains(word)
+        };
+        if words
+            .windows(size * 2)
+            .any(|w| w[..size] == w[size..] && !w.iter().all(meant))
+        {
             return false;
         }
     }
@@ -71,6 +79,28 @@ pub fn should_skip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const REMOVE: DisfluencyPolicy = DisfluencyPolicy::RemoveHesitations;
+
+    #[test]
+    fn filler_policy_and_reactions_decide_whether_fillers_force_polish() {
+        let skip = |input, policy| {
+            should_skip(input, EnhancementPreset::CleanDictation, Some("en"), policy)
+        };
+        for input in [
+            "Um, hello.",
+            "Uh hello.",
+            "Er, hello.",
+            "Hello um um there.",
+        ] {
+            assert!(!skip(input, REMOVE), "{input}");
+            assert!(skip(input, DisfluencyPolicy::Keep), "{input}");
+        }
+        for input in ["Hmm, nice.", "Oh wow.", "Haha haha that works.", "Mm, ah."] {
+            assert!(skip(input, REMOVE), "{input}");
+            assert!(skip(input, DisfluencyPolicy::Keep), "{input}");
+        }
+    }
     #[test]
     fn only_english_transcripts_can_skip_polish() {
         for language in [
@@ -86,19 +116,22 @@ mod tests {
             assert!(!should_skip(
                 "Ähm, wir kommen.",
                 EnhancementPreset::CleanDictation,
-                language
+                language,
+                REMOVE
             ));
             assert!(!should_skip(
                 "Ready.",
                 EnhancementPreset::CleanDictation,
-                language
+                language,
+                REMOVE
             ));
         }
         for language in ["en", "en-US", "en_GB", " EN "] {
             assert!(should_skip(
                 "Ready.",
                 EnhancementPreset::CleanDictation,
-                Some(language)
+                Some(language),
+                REMOVE
             ));
         }
     }
@@ -121,18 +154,19 @@ mod tests {
             assert!(!should_skip(
                 input,
                 EnhancementPreset::CleanDictation,
-                Some("en")
+                Some("en"),
+                REMOVE
             ));
         }
         for preset in [EnhancementPreset::Writing, EnhancementPreset::Code] {
-            assert!(!should_skip("Ready.", preset, Some("en")));
+            assert!(!should_skip("Ready.", preset, Some("en"), REMOVE));
         }
         for preset in [
             EnhancementPreset::CleanDictation,
             EnhancementPreset::Message,
             EnhancementPreset::Notes,
         ] {
-            assert!(should_skip("Ready.", preset, Some("en")));
+            assert!(should_skip("Ready.", preset, Some("en"), REMOVE));
             let thirty = format!(
                 "Ready {}.",
                 (0..29)
@@ -140,8 +174,13 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(" ")
             );
-            assert!(should_skip(&thirty, preset, Some("en")));
-            assert!(!should_skip(&format!("Ready {thirty}"), preset, Some("en")));
+            assert!(should_skip(&thirty, preset, Some("en"), REMOVE));
+            assert!(!should_skip(
+                &format!("Ready {thirty}"),
+                preset,
+                Some("en"),
+                REMOVE
+            ));
         }
     }
 }
