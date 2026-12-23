@@ -2,7 +2,11 @@
   "artifact_revision": "19e1fa90618826b2c669585e7176ed130631de23",
   "runtime_commit": "b1b770d90d94cad9e9ea5b993bdbc383a522fb28",
   "prompt_sha256": "cf092f4027d6c349a0c57f449491317d0b4366aac671faa79c37b68a0e7c77e5",
-  "source": null,
+  "source": {
+    "host": "https://huggingface.co",
+    "repository": "ideaplexa/lfm25-350m-r3-q8-gguf",
+    "revision": "1f91e1cd0384d0a8370fe551be7a766e34bc48de"
+  },
   "files": [
     {
       "name": "r3-q8.gguf",

@@ -34,14 +34,13 @@ fn windows_catalog_lists_v3_at_its_download_size_and_ultra_once_published() {
     assert_eq!(models[0].languages.len(), 25);
     assert!(models[0].recommended);
     assert!(models[0].files.is_empty());
-    // Today's istupakov export until ours is published, then ours.
-    assert!([670_479_942, 948_100_165].contains(&V3.size()));
+    assert_eq!(V3.size(), 948_100_165);
     assert_eq!(models[0].estimated_size, V3.size());
-    assert_eq!(
-        models[0].repo_id,
-        V3.current().unwrap().published.repository
-    );
-    assert_eq!(models.len(), if ULTRA.is_available() { 2 } else { 1 });
+    assert_eq!(models[0].repo_id, "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8");
+    assert!(ULTRA.is_available());
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[1].id, "parakeet-ultra");
+    assert_eq!(models[1].repo_id, "ideaplexa/parakeet-ultra-onnx-u8");
     assert!(catalog_for_platform("windows", "aarch64").is_empty());
     assert!(catalog_for_platform("linux", "x86_64").is_empty());
     assert_eq!(
