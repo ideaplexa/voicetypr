@@ -497,6 +497,74 @@ fn same_shape_generations_are_resolved_by_large_file_hashes() {
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 #[test]
+fn same_size_corrupt_cross_kv_weight_is_rejected_with_and_without_revision_marker() {
+    use sha2::{Digest, Sha256};
+
+    fn digest(bytes: &[u8]) -> &'static str {
+        Box::leak(format!("{:x}", Sha256::digest(bytes)).into_boxed_str())
+    }
+
+    // Exceeds CATALOG_HASH_MAX_BYTES (4 MiB) to exercise the large-file path.
+    let cross_kv_size = 4 * 1024 * 1024 + 64;
+    let valid_cross_kv = vec![0x42u8; cross_kv_size as usize];
+    let mut corrupt_cross_kv = valid_cross_kv.clone();
+    *corrupt_cross_kv.last_mut().expect("last byte") ^= 0xFF;
+    let vocab = b"vocab";
+
+    let files = Box::leak(Box::new([
+        crate::parakeet::pins::ParakeetPinnedFile {
+            filename: "cohere_cross_kv.mlmodelc/weights/weight.bin",
+            size: cross_kv_size,
+            sha256: digest(&valid_cross_kv),
+        },
+        crate::parakeet::pins::ParakeetPinnedFile {
+            filename: "vocab.json",
+            size: vocab.len() as u64,
+            sha256: digest(vocab),
+        },
+    ]));
+    let mut definition = dual_manifest_definition();
+    definition.pin = Some(crate::parakeet::pins::ParakeetModelPin {
+        revision: "v5-cross-kv-rev",
+        files,
+    });
+    definition.legacy_pin = None;
+
+    let temp = TempDir::new().expect("temp dir");
+    let model_dir = temp.path().join("model");
+    let cross_kv_path = model_dir.join("cohere_cross_kv.mlmodelc/weights/weight.bin");
+    fs::create_dir_all(cross_kv_path.parent().expect("parent")).expect("dirs");
+    fs::write(model_dir.join("vocab.json"), vocab).expect("vocab");
+    fs::write(&cross_kv_path, &valid_cross_kv).expect("valid cross kv");
+
+    // Valid install passes both without and with a matching revision marker.
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Current
+    );
+    fs::write(model_dir.join(".voicetypr-revision"), b"v5-cross-kv-rev").expect("marker");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Current
+    );
+
+    // Same-size corruption of cross_kv fails WITH a matching revision marker...
+    fs::write(&cross_kv_path, &corrupt_cross_kv).expect("corrupt cross kv");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Missing
+    );
+
+    // ...and also fails WITHOUT any revision marker.
+    fs::remove_file(model_dir.join(".voicetypr-revision")).expect("remove marker");
+    assert_eq!(
+        cohere_pin_install(&model_dir, &definition),
+        CoherePinInstall::Missing
+    );
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
 fn shipped_cohere_pins_cover_the_exact_catalog_size_and_nano_legacy_generation() {
     for definition in AVAILABLE_MODELS
         .iter()

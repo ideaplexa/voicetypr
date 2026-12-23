@@ -170,6 +170,15 @@ pub(crate) fn cohere_unexpected_top_level_entry(
     Ok(None)
 }
 
+/// Small-to-medium required v5 bundle weights that must always be SHA-256
+/// verified in catalog checks (even above the 4 MiB threshold or with a
+/// matching revision marker) so Rust never reports a same-size corrupted
+/// cross-KV dependency as downloaded when Swift will reject it on load.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn must_hash_file(file: &crate::parakeet::pins::ParakeetPinnedFile) -> bool {
+    file.filename == "cohere_cross_kv.mlmodelc/weights/weight.bin"
+}
+
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 fn pin_matches(model_dir: &Path, pin: ParakeetModelPin, hash_large_files: bool) -> bool {
     if !matches!(cohere_unexpected_top_level_entry(model_dir, pin), Ok(None)) {
@@ -181,13 +190,18 @@ fn pin_matches(model_dir: &Path, pin: ParakeetModelPin, hash_large_files: bool) 
         .all(|file| pinned_file_shape_matches(&model_dir.join(file.filename), file));
     // The revision marker is only a positive fast path for the catalog. A
     // missing or stale marker never vetoes byte evidence: small and key files
-    // are then hashed. Large weights stay size-exact except when two declared
-    // generations need their digests to resolve which one is installed.
+    // are then hashed. Required cross-KV weights are always hashed even when
+    // the marker matches. Large weights stay size-exact except when two
+    // declared generations need their digests to resolve which one is installed.
     if std::fs::read_to_string(model_dir.join(COHERE_REVISION_MARKER))
         .is_ok_and(|marker| marker.trim() == pin.revision)
         && shape_matches
     {
-        return true;
+        return pin
+            .files
+            .iter()
+            .filter(|file| must_hash_file(file))
+            .all(|file| pinned_file_matches(&model_dir.join(file.filename), file, true));
     }
     pin.files
         .iter()
@@ -215,7 +229,7 @@ fn pinned_file_matches(
     if !metadata.is_file() || metadata.len() != file.size {
         return false;
     }
-    if file.size > CATALOG_HASH_MAX_BYTES && !hash_large_files {
+    if file.size > CATALOG_HASH_MAX_BYTES && !hash_large_files && !must_hash_file(file) {
         return true;
     }
     let Ok(mut open) = std::fs::File::open(path) else {
