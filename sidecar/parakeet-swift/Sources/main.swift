@@ -551,11 +551,15 @@ enum CohereLocalModel: String, CaseIterable {
         }
     }
 
-    /// The previous generation accepted as a complete offline install. This
-    /// slice keeps the active pins unchanged, so no legacy generation exists
-    /// yet; the dual-manifest path is exercised by the store harness and is
-    /// ready for the next pin flip.
-    var legacyPin: CohereModelPin? { nil }
+    /// The previous generation accepted as a complete offline install.
+    /// Full 2.0 has not changed pins yet, so only the Nano models have one.
+    var legacyPin: CohereModelPin? {
+        switch self {
+        case .nano8bit: return CohereModelPins.nanoQ8Legacy
+        case .nanoFull: return CohereModelPins.nanoF16Legacy
+        case .full: return nil
+        }
+    }
 }
 
 enum SupportedModel: Hashable {

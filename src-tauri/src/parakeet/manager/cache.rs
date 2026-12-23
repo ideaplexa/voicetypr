@@ -122,8 +122,8 @@ fn needs_large_file_resolution(pin: ParakeetModelPin, legacy: ParakeetModelPin) 
 }
 
 /// Bytes offered when the directory holds only an earlier verified generation.
-/// Until a legacy pin is declared there is nothing to update from, so macOS
-/// keeps reporting `None` exactly as before this slice.
+/// Models without a declared legacy pin have nothing to update from and keep
+/// reporting `None`.
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 pub(super) fn cohere_update_size(
     model_dir: &Path,

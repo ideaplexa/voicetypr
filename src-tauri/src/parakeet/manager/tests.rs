@@ -497,23 +497,51 @@ fn same_shape_generations_are_resolved_by_large_file_hashes() {
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 #[test]
-fn shipped_cohere_pins_cover_the_exact_catalog_size_and_have_no_legacy_yet() {
+fn shipped_cohere_pins_cover_the_exact_catalog_size_and_nano_legacy_generation() {
     for definition in AVAILABLE_MODELS
         .iter()
         .filter(|model| model.kind.is_cohere())
     {
         let pin = definition.pin.expect("active Cohere pin");
-        assert!(
-            definition.legacy_pin.is_none(),
-            "{} legacy pin",
-            definition.id
-        );
         assert_eq!(
             pin.files.iter().map(|file| file.size).sum::<u64>(),
             definition.estimated_size,
             "{} size",
             definition.id
         );
+
+        match definition.id {
+            "cohere-transcribe-2-nano-8bit" => {
+                assert_eq!(pin.revision, "e7abe35295a4d6e7cea3d8c81655f7223f10b31f");
+                assert_eq!(pin.files.len(), 22);
+                assert_eq!(definition.estimated_size, 509_944_000);
+                let legacy = definition.legacy_pin.expect("Nano Q8 legacy pin");
+                assert_eq!(legacy.revision, "e662d2c9cf781c4a6303f023d99999e8acfcbe87");
+                assert_eq!(legacy.files.len(), 11);
+                assert_eq!(
+                    legacy.files.iter().map(|file| file.size).sum::<u64>(),
+                    529_794_507
+                );
+            }
+            "cohere-transcribe-2-nano-full" => {
+                assert_eq!(pin.revision, "e7abe35295a4d6e7cea3d8c81655f7223f10b31f");
+                assert_eq!(pin.files.len(), 22);
+                assert_eq!(definition.estimated_size, 942_521_796);
+                let legacy = definition.legacy_pin.expect("Nano F16 legacy pin");
+                assert_eq!(legacy.revision, "e662d2c9cf781c4a6303f023d99999e8acfcbe87");
+                assert_eq!(legacy.files.len(), 11);
+                assert_eq!(
+                    legacy.files.iter().map(|file| file.size).sum::<u64>(),
+                    887_044_372
+                );
+            }
+            "cohere-transcribe-2-full" => {
+                assert_eq!(pin.revision, "3f6bb6d6f043ce1b3f642a1e879f3aea01ece01c");
+                assert_eq!(pin.files.len(), 11);
+                assert!(definition.legacy_pin.is_none(), "Full 2.0 legacy pin");
+            }
+            id => panic!("unexpected Cohere model: {id}"),
+        }
     }
 }
 
