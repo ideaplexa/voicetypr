@@ -15,10 +15,10 @@ fn main() {
             let sidecar_dir = std::path::Path::new("../sidecar/parakeet-swift");
             let build_script = sidecar_dir.join("build.sh");
             let dist_dir = sidecar_dir.join("dist");
-            let target_triple = std::env::var("TARGET")
-                .unwrap_or_else(|_| "aarch64-apple-darwin".to_string());
+            let target_triple =
+                std::env::var("TARGET").unwrap_or_else(|_| "aarch64-apple-darwin".to_string());
 
-            if build_script.exists() {
+            if build_script.is_file() {
                 println!("Building Swift Parakeet sidecar...");
 
                 // Ensure dist directory exists
@@ -49,7 +49,7 @@ fn main() {
                             let binary_name = format!("parakeet-sidecar-{}", target_triple);
                             let binary_path = dist_dir.join(&binary_name);
 
-                            if binary_path.exists() {
+                            if binary_path.is_file() {
                                 println!(
                                     "Parakeet sidecar binary verified at: {}",
                                     binary_path.display()
@@ -67,7 +67,10 @@ fn main() {
                     }
                 }
             } else {
-                println!("cargo:warning=Swift build script not found, skipping sidecar build");
+                panic!(
+                    "Swift sidecar build script missing: {}",
+                    build_script.display()
+                );
             }
 
             // Tell Cargo to re-run if Swift sources change

@@ -76,13 +76,16 @@ test('release Intel verification gates every packaged Mach-O binary before DMG n
     'machos=("$app"/Contents/MacOS/*)',
     'archs=$(lipo -archs "$bin" 2>/dev/null)',
     '[ "$archs" != "x86_64" ]',
-    '/opt/homebrew/|/usr/local/Cellar/',
+    'libs=$(otool -L "$bin")\n',
+    "grep -E '(/opt/homebrew/|/usr/local/(Cellar|opt|lib)/)' <<< \"$libs\"",
+    'load_cmds=$(otool -l "$bin")\n',
     'LC_BUILD_VERSION',
-    'minos 14\\.0',
+    '[ "$minos" != "14.0" ]',
     'bash scripts/check-cpu-baseline.sh "$main" "$sidecar"',
     'codesign --verify --deep --strict "$app"',
     'flags=0x10000(runtime)',
-    'com.apple.security.device.audio-input',
+    "plutil -extract 'com\\.apple\\.security\\.device\\.audio-input' raw -expect bool",
+    '[ "$mic" = "true" ]',
   ]) {
     assert.ok(gate.includes(expected), `verification gate misses ${expected}`);
   }
@@ -107,9 +110,12 @@ test('Parakeet build script is target-aware and fail-closed', () => {
     'ACTUAL_ARCH=$(lipo -archs "$OUTPUT_PATH" 2>/dev/null || true)',
     'payload.get("type") == "status"',
     '.type == "status"',
+    "jq -s -e 'length == 1 and",
+    'python3 or jq is required',
   ]) {
     assert.ok(buildSh.includes(expected), `build.sh misses ${expected}`);
   }
+  assert.ok(!buildSh.includes('grep -Eq \'"type"'), 'no grep fallback for the status response');
   assert.equal((buildSh.match(/--triple "\$SWIFT_TRIPLE"/g) || []).length, 2, 'swift build and --show-bin-path both use --triple');
   assert.ok(buildSh.includes('STAMP_PATH="$OUTPUT_PATH.build"'));
   assert.ok(buildSh.includes('ln -sf "$(basename "$OUTPUT_PATH")" "$SYMLINK_PATH"'));
@@ -119,14 +125,22 @@ test('Rust build script propagates the Cargo target and panics when the sidecar 
   for (const expected of [
     'std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")',
     '#[cfg(target_os = "macos")]',
-    'let target_triple = std::env::var("TARGET")',
     '.arg("--target")',
     '.arg(&target_triple)',
-    'panic!(\n                                    "Expected Parakeet sidecar binary missing after successful build: {}"',
   ]) {
     assert.ok(buildRs.includes(expected), `build.rs misses ${expected}`);
   }
+  for (const pattern of [
+    /let target_triple =\s*std::env::var\("TARGET"\)/,
+    /build_script\s*\.is_file\(\)/,
+    /binary_path\s*\.is_file\(\)/,
+    /panic!\(\s*"Swift sidecar build script missing: \{\}"/,
+    /panic!\(\s*"Expected Parakeet sidecar binary missing after successful build: \{\}"/,
+  ]) {
+    assert.match(buildRs, pattern);
+  }
   assert.ok(!buildRs.includes('cargo:warning=Warning: Expected binary not found'));
+  assert.ok(!buildRs.includes('cargo:warning=Swift build script not found'));
 });
 
 test('CPU baseline rejects non-thin-x86_64 Mach-O binaries before disassembly', () => {

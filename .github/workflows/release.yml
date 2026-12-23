@@ -526,11 +526,15 @@ jobs:
               echo "::error::$bin is not a thin x86_64 Mach-O executable (lipo -archs: $archs)"
               exit 1
             fi
-            if otool -L "$bin" | grep -E '/opt/homebrew/|/usr/local/Cellar/'; then
-              echo "::error::$bin links a Homebrew or Cellar dependency"
+            # Capture first: inside an `if` pipeline a failing otool would pass the gate.
+            libs=$(otool -L "$bin")
+            if grep -E '(/opt/homebrew/|/usr/local/(Cellar|opt|lib)/)' <<< "$libs"; then
+              echo "::error::$bin links a Homebrew or /usr/local dependency"
               exit 1
             fi
-            if ! otool -l "$bin" | awk '/LC_BUILD_VERSION/ { build=1 } build && /minos 14\.0/ { found=1 } END { exit !found }'; then
+            load_cmds=$(otool -l "$bin")
+            minos=$(awk '/LC_BUILD_VERSION/ { build=1 } build && $1 == "minos" { print $2 }' <<< "$load_cmds")
+            if [ "$minos" != "14.0" ]; then
               echo "::error::$bin does not preserve the macOS 14.0 deployment target (LC_BUILD_VERSION minos 14.0)"
               exit 1
             fi
@@ -542,7 +546,8 @@ jobs:
           app_sig=$(codesign -dv "$main" 2>&1)
           grep -q 'flags=0x10000(runtime)' <<< "$app_sig" || { echo "::error::voicetypr lacks the hardened runtime"; exit 1; }
           app_ent=$(codesign -d --entitlements - --xml "$main" 2>/dev/null)
-          grep -q 'com.apple.security.device.audio-input' <<< "$app_ent" || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
+          mic=$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw -expect bool -o - - <<< "$app_ent") || mic=missing
+          [ "$mic" = "true" ] || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
 
       - name: Notarize and verify DMG
         env:

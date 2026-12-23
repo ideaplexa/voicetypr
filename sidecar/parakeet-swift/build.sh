@@ -165,6 +165,12 @@ if [ "$IF_STALE" = true ] && sidecar_is_current; then
     exit 0
 fi
 
+# The protocol smoke below needs a real JSON parser; fail before compiling.
+if ! command -v python3 >/dev/null 2>&1 && ! command -v jq >/dev/null 2>&1; then
+    echo "❌ python3 or jq is required to verify the sidecar's JSON status response" >&2
+    exit 1
+fi
+
 # Keep Swift scratch space on this volume instead of the system disk.
 export TMPDIR="$TMP_DIR"
 mkdir -p "$TMPDIR"
@@ -217,11 +223,8 @@ except Exception:
 sys.exit(0 if isinstance(payload, dict) and payload.get("type") == "status" else 1)' >/dev/null 2>&1
         return
     fi
-    if command -v jq >/dev/null 2>&1; then
-        printf '%s' "$response" | jq -e 'type == "object" and .type == "status"' >/dev/null 2>&1
-        return
-    fi
-    grep -Eq '"type"[[:space:]]*:[[:space:]]*"status"' <<< "$response"
+    # -s: exactly one document, so a later "status" cannot hide earlier output.
+    printf '%s' "$response" | jq -s -e 'length == 1 and (.[0] | type == "object" and .type == "status")' >/dev/null 2>&1
 }
 
 # Verify binary architecture before executing it. The output must be one thin

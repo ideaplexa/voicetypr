@@ -36,7 +36,11 @@ mkdir -p "$dir"
 {
   printf '%s\n' '#!/bin/sh'
   printf '# voicetypr-test-arch: %s\n' "$arch"
-  printf '%s\n' "echo '{\"type\":\"$type\",\"config\":\"$cfg\"}'"
+  if [ -n "$FAKE_SIDECAR_OUTPUT" ]; then
+    printf "echo '%s'\n" "$FAKE_SIDECAR_OUTPUT"
+  else
+    printf '%s\n' "echo '{\"type\":\"$type\",\"config\":\"$cfg\"}'"
+  fi
 } > "$dir/ParakeetSidecar"
 chmod +x "$dir/ParakeetSidecar"
 `;
@@ -83,6 +87,7 @@ function sidecarPackage() {
   delete baseEnv.PARAKEET_SWIFT_SCRATCH;
   delete baseEnv.PARAKEET_TARGET_TRIPLE;
   delete baseEnv.FAKE_SIDECAR_TYPE;
+  delete baseEnv.FAKE_SIDECAR_OUTPUT;
   const run = (...args) => execFileSync("bash", ["build.sh", ...args], { cwd: pkg, env: baseEnv, encoding: "utf8" });
   const runWithEnv = (env, ...args) => execFileSync("bash", ["build.sh", ...args], {
     cwd: pkg,
@@ -220,4 +225,50 @@ test("the protocol smoke requires type status, not merely any type field", (t) =
   const result = s.runFailureWithEnv({ FAKE_SIDECAR_TYPE: "ready" }, "release");
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Binary verification failed/);
+});
+
+// A PATH holding only the fakes and the named real tools, to control which JSON
+// parser build.sh can find.
+function onlyTools(s, ...parsers) {
+  const dir = path.join(s.root, `tools-${parsers.join("-") || "none"}`);
+  fs.mkdirSync(dir);
+  const tools = ["bash", "sh", "dirname", "sed", "head", "mkdir", "cp", "cmp", "chmod", "ln", "basename", "shasum", "cut", "cat", "find", "du", "ls", ...parsers];
+  for (const tool of tools) {
+    const real = execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
+    fs.writeFileSync(path.join(dir, tool), `#!/bin/sh\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  }
+  return `${path.join(s.root, "bin")}${path.delimiter}${dir}`;
+}
+
+const BAD_STATUS_OUTPUTS = [
+  '{"type":"error"} {"type":"status"}',
+  '{"type":"status"} {"type":"status"}',
+  'noise {"type":"status"}',
+  '{"type":"status"',
+];
+
+for (const parser of ["python3", "jq"]) {
+  test(`the protocol smoke accepts exactly one status object (${parser})`, (t) => {
+    if (spawnSync("sh", ["-c", `command -v ${parser}`]).status !== 0) return t.skip(`${parser} not installed`);
+    const s = sidecarPackage();
+    t.after(() => fs.rmSync(s.root, { recursive: true, force: true }));
+    const PATH = onlyTools(s, parser);
+
+    s.runWithEnv({ PATH }, "release");
+    for (const output of BAD_STATUS_OUTPUTS) {
+      const result = s.runFailureWithEnv({ PATH, FAKE_SIDECAR_OUTPUT: output }, "release");
+      assert.notEqual(result.status, 0, output);
+      assert.match(result.stderr, /Binary verification failed/, output);
+    }
+  });
+}
+
+test("a missing JSON parser fails closed before compiling", (t) => {
+  const s = sidecarPackage();
+  t.after(() => fs.rmSync(s.root, { recursive: true, force: true }));
+
+  const result = s.runFailureWithEnv({ PATH: onlyTools(s) }, "release");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /python3 or jq is required/);
+  assert.deepEqual(s.builds(), []);
 });
