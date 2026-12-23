@@ -275,7 +275,8 @@ jobs:
           jq -e '.type == "ready" and .backend == "metal"' <<< "$("$worker" < /dev/null | head -1)"
           cmp tools/cohere-speech-runtime/NOTICE "$app/Contents/Resources/_up_/tools/cohere-speech-runtime/NOTICE"
           app_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/voicetypr" 2>/dev/null)
-          grep -q 'com.apple.security.device.audio-input' <<< "$app_ent" || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
+          mic=$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw -expect bool -o - - <<< "$app_ent") || mic=missing
+          [ "$mic" = "true" ] || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
           cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
           node sidecar/local-polish/installer-size.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
 
