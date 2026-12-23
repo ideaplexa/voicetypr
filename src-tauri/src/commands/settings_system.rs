@@ -207,26 +207,47 @@ pub async fn update_tray_menu_with_generation(
         return Ok(());
     }
 
-    // Update the tray menu
-    if let Some(tray) = app.tray_by_id("main") {
-        log::debug!(
-            "⏱️ [TRAY TIMING] Setting tray menu...{} (+{}ms)",
-            gen_info,
-            start_time.elapsed().as_millis()
-        );
-        tray.set_menu(Some(new_menu.clone()))
-            .map_err(|e| format!("Failed to set tray menu: {}", e))?;
-        crate::menu::runtime::install(&new_menu);
-        log::debug!(
-            "⏱️ [TRAY TIMING] Tray menu set{} - total: {}ms",
-            gen_info,
-            start_time.elapsed().as_millis()
-        );
-    } else {
-        log::warn!("Tray icon not found");
-    }
+    // Marshal tray lookup, menu replacement, runtime install, and TrayIcon drop
+    // onto the main UI thread: `tray-icon` holds a non-atomic `Rc<RefCell<...>>`
+    // that must never be cloned or dropped from async worker threads.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let main_app = app.clone();
+    let menu_for_main = new_menu;
+    app.run_on_main_thread(move || {
+        if my_generation.is_some_and(|my_gen| my_gen < current_tray_menu_generation())
+            || generation != current_tray_menu_generation()
+        {
+            let _ = tx.send(Ok(()));
+            return;
+        }
+        let result = if let Some(tray) = main_app.tray_by_id("main") {
+            log::debug!(
+                "⏱️ [TRAY TIMING] Setting tray menu...{} (+{}ms)",
+                gen_info,
+                start_time.elapsed().as_millis()
+            );
+            match tray.set_menu(Some(menu_for_main.clone())) {
+                Ok(()) => {
+                    crate::menu::runtime::install(&menu_for_main);
+                    log::debug!(
+                        "⏱️ [TRAY TIMING] Tray menu set{} - total: {}ms",
+                        gen_info,
+                        start_time.elapsed().as_millis()
+                    );
+                    Ok(())
+                }
+                Err(e) => Err(format!("Failed to set tray menu: {}", e)),
+            }
+        } else {
+            log::warn!("Tray icon not found");
+            Ok(())
+        };
+        let _ = tx.send(result);
+    })
+    .map_err(|e| format!("Failed to schedule tray menu update: {}", e))?;
 
-    Ok(())
+    rx.await
+        .map_err(|_| "Tray menu update ended before returning a result".to_string())?
 }
 
 /// Set the selected microphone device

@@ -43,13 +43,17 @@ struct TrayRecovery {
     builder: TrayBuilder,
 }
 
+// `tray-icon` stores its inner handle in a non-atomic `Rc<RefCell<...>>`, while
+// Tauri's `AppHandle::tray_by_id` clones that handle on the calling thread.
+// Keep every `tray_by_id("main")` call strictly on the main UI thread; off-thread
+// presence checks must read `TrayStatusState` instead.
+pub(crate) fn tray_is_available(app: &tauri::AppHandle) -> bool {
+    app.try_state::<tray_status::TrayStatusState>()
+        .is_some_and(|state| state.snapshot().available)
+}
+
 fn current_tray_status(app: &tauri::AppHandle) -> tray_status::TrayStatus {
-    let state = app.state::<tray_status::TrayStatusState>();
-    if app.tray_by_id("main").is_some() {
-        state.record_present()
-    } else {
-        state.snapshot()
-    }
+    app.state::<tray_status::TrayStatusState>().snapshot()
 }
 
 fn attempt_tray_creation(
@@ -113,8 +117,8 @@ fn schedule_deferred_tray_recovery(app: tauri::AppHandle, builder: TrayBuilder) 
         for delay_secs in tray_status::DEFERRED_TRAY_RETRY_DELAYS_SECS {
             tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
 
-            if app.tray_by_id("main").is_some() {
-                let status = app.state::<tray_status::TrayStatusState>().record_present();
+            if tray_is_available(&app) {
+                let status = current_tray_status(&app);
                 let _ = app.emit("tray-status-changed", &status);
                 return;
             }
@@ -152,7 +156,7 @@ pub(crate) fn get_tray_status(app: tauri::AppHandle) -> tray_status::TrayStatus 
 pub(crate) async fn retry_tray_creation(
     app: tauri::AppHandle,
 ) -> Result<tray_status::TrayStatus, String> {
-    if app.tray_by_id("main").is_some() {
+    if tray_is_available(&app) {
         return Ok(current_tray_status(&app));
     }
 
