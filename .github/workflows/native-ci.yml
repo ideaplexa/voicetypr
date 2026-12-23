@@ -191,13 +191,25 @@ jobs:
       - name: Build Tauri (release)
         run: cd src-tauri && cargo build --release
 
+      - name: Capture Nano Metal toolchain cache key
+        id: cohere-worker-toolchain
+        run: |
+          hash=$(
+            {
+              xcodebuild -version
+              xcrun --sdk macosx --show-sdk-build-version
+              clang --version
+              cmake --version | head -1
+              rustc --version
+            } | shasum -a 256 | cut -d ' ' -f1
+          )
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Cache Nano Metal worker Cargo target
         uses: actions/cache@v5
         with:
           path: tools/cohere-speech-runtime/target
-          key: cohere-metal-worker-v1-${{ runner.os }}-${{ runner.arch }}-aarch64-apple-darwin-swift-${{ steps.swift-toolchain.outputs.hash }}-rust-${{ hashFiles('rust-toolchain.toml', 'tools/cohere-speech-runtime/Cargo.toml', 'tools/cohere-speech-runtime/Cargo.lock') }}-source-${{ hashFiles('tools/cohere-speech-runtime/build.sh', 'tools/cohere-speech-runtime/build.rs', 'tools/cohere-speech-runtime/src/**', 'tools/cohere-speech-runtime/worker/**', 'tools/cohere-speech-runtime/native/**', 'tools/cohere-speech-runtime/include/**', 'tools/cohere-speech-runtime/tests/**') }}
-          restore-keys: |
-            cohere-metal-worker-v1-${{ runner.os }}-${{ runner.arch }}-aarch64-apple-darwin-swift-${{ steps.swift-toolchain.outputs.hash }}-rust-${{ hashFiles('rust-toolchain.toml', 'tools/cohere-speech-runtime/Cargo.toml', 'tools/cohere-speech-runtime/Cargo.lock') }}-source-
+          key: cohere-metal-worker-v2-${{ runner.os }}-${{ runner.arch }}-aarch64-apple-darwin-tc-${{ steps.cohere-worker-toolchain.outputs.hash }}-rust-${{ hashFiles('rust-toolchain.toml', 'tools/cohere-speech-runtime/Cargo.toml', 'tools/cohere-speech-runtime/Cargo.lock') }}-source-${{ hashFiles('tools/cohere-speech-runtime/build.sh', 'tools/cohere-speech-runtime/build.rs', 'tools/cohere-speech-runtime/src/**', 'tools/cohere-speech-runtime/worker/**', 'tools/cohere-speech-runtime/native/**', 'tools/cohere-speech-runtime/include/**', 'tools/cohere-speech-runtime/tests/**') }}
 
       - name: Build and test the Nano Metal worker
         run: |

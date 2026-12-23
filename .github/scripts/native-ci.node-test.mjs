@@ -148,15 +148,30 @@ test('macos-rc runs only the long RC rows in parallel with the full macOS setup'
   assert.ok(read('../../scripts/rc-check/rc-check.mjs').includes('args["retry-wait-minutes"] ?? 10.5'));
 });
 
-test('Nano Metal worker cache is scoped to its Cargo target and never skips verification', () => {
+test('Nano Metal worker cache is exact-keyed to toolchain + sources and never skips verification', () => {
   const bundle = job('macos-bundle');
+  const tc = bundle.indexOf('name: Capture Nano Metal toolchain cache key');
   const start = bundle.indexOf('name: Cache Nano Metal worker Cargo target');
   const build = bundle.indexOf('name: Build and test the Nano Metal worker');
-  assert.ok(start >= 0 && build > start, 'worker cache restores before the worker build');
+  assert.ok(tc >= 0 && start > tc && build > start, 'toolchain hash and worker cache restore before the worker build');
+  const toolchainStep = bundle.slice(tc, start);
+  for (const probe of [
+    'xcodebuild -version',
+    'xcrun --sdk macosx --show-sdk-build-version',
+    'clang --version',
+    'cmake --version',
+    'rustc --version',
+  ]) {
+    assert.ok(toolchainStep.includes(probe), `worker toolchain key misses ${probe}`);
+  }
   const cache = bundle.slice(start, build);
   assert.ok(cache.includes('uses: actions/cache@v5'));
   assert.ok(cache.includes('path: tools/cohere-speech-runtime/target'));
   assert.ok(!cache.includes('.upstream'));
+  assert.ok(
+    !cache.includes('restore-keys:'),
+    'worker cache must be exact-key only so stale CMakeCache/upstream options are never restored across source changes',
+  );
   for (const input of [
     'rust-toolchain.toml',
     'tools/cohere-speech-runtime/Cargo.toml',
@@ -168,7 +183,7 @@ test('Nano Metal worker cache is scoped to its Cargo target and never skips veri
     'tools/cohere-speech-runtime/native/**',
     'tools/cohere-speech-runtime/include/**',
     'tools/cohere-speech-runtime/tests/**',
-    'steps.swift-toolchain.outputs.hash',
+    'steps.cohere-worker-toolchain.outputs.hash',
     'aarch64-apple-darwin',
   ]) {
     assert.ok(cache.includes(input), `worker cache key misses ${input}`);
