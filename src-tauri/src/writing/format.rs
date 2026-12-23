@@ -30,7 +30,6 @@ pub const PARAGRAPH_MIN_WORDS_BETWEEN_BREAKS: usize = 40;
 /// A break is skipped when fewer words than this would follow it.
 pub const PARAGRAPH_MIN_TAIL_WORDS: usize = 6;
 
-const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "erm", "er"];
 // A word said twice in a row is collapsed only when it is on this closed list:
 // function words whose double carries nothing in English, so one copy says it
 // all. Articles ("the the", "an an"), the pronoun "I" and subject pronouns
@@ -91,12 +90,6 @@ pub struct FormatOptions<'a> {
     pub language: &'a str,
     pub paragraphs: bool,
     pub remove_fillers: bool,
-    /// Opt-in inline editing commands ("scratch that", "delete last word", etc.).
-    pub editing_commands: bool,
-    /// True when `spoken_punctuation` already ran upstream, so inline
-    /// `"new line"` / `"new paragraph"` (and their `"literal ..."` escapes)
-    /// are not double-applied.
-    pub spoken_punctuation: bool,
     /// The engine already produces its own casing (Parakeet, Soniox, Deepgram):
     /// sentence-start capitals and "i" are left to it.
     pub engine_casing_native: bool,
@@ -226,8 +219,6 @@ pub fn engine_has_native_casing(engine: &str) -> bool {
 pub(crate) struct FormatStageSettings {
     pub paragraphs: bool,
     pub remove_fillers: bool,
-    pub editing_commands: bool,
-    pub spoken_punctuation: bool,
 }
 
 /// The stage runs only for deterministic output: never for a literal snippet
@@ -351,8 +342,6 @@ pub(crate) fn format_for_transcription(
             language: inferred_english_language(text, language).unwrap_or(""),
             paragraphs: stage.paragraphs,
             remove_fillers: stage.remove_fillers,
-            editing_commands: stage.editing_commands,
-            spoken_punctuation: stage.spoken_punctuation,
             engine_casing_native: engine_has_native_casing(&transcription.engine),
             audio_duration_ms: audio_duration_ms(transcription),
             protected_terms: protected,
@@ -365,6 +354,24 @@ pub(crate) fn format_for_transcription(
     attempt.unwrap_or(None)
 }
 
+/// Opt-in inline editing commands ("scratch that", "delete last word", ...).
+/// The pipeline runs them once, before Polish or the format stage, so a take
+/// reads the same with Polish on or off. Running them twice would execute an
+/// escaped "literal scratch that". `None` means nothing changed.
+pub(crate) fn apply_editing_commands(text: &str, settings: &WritingSettings) -> Option<String> {
+    if !settings.editing_commands {
+        return None;
+    }
+    let result = transcript_text::apply_inline_edits_with_options(
+        text,
+        transcript_text::InlineEditOptions {
+            // Spoken punctuation, when on, already owns the line breaks.
+            apply_line_breaks: !settings.spoken_punctuation,
+        },
+    );
+    result.changed().then_some(result.text)
+}
+
 /// Formats `text`. Returns the input unchanged ([`Cow::Borrowed`]) when no rule applies.
 pub fn format_transcript<'a>(
     text: &'a str,
@@ -375,38 +382,13 @@ pub fn format_transcript<'a>(
         return Cow::Borrowed(text);
     }
 
-    let inline_result = if opts.editing_commands {
-        let res = transcript_text::apply_inline_edits_with_options(
-            text,
-            transcript_text::InlineEditOptions {
-                apply_line_breaks: !opts.spoken_punctuation,
-            },
-        );
-        res.changed().then_some(res)
-    } else {
-        None
-    };
-    let working = inline_result
-        .as_ref()
-        .map(|res| res.text.as_str())
-        .unwrap_or(text);
-    let inline_changed = inline_result.is_some();
-    if working.trim().is_empty() {
-        return if inline_changed {
-            Cow::Owned(String::new())
-        } else {
-            Cow::Borrowed(text)
-        };
-    }
-
     // Paragraph breaks from pauses only apply to engine text without its own breaks
     // and whose word offsets still match the transcription.
-    let single_line = !working.contains('\n');
-    let active_pauses = if inline_changed { &[] } else { pauses };
-    let mut out = String::with_capacity(working.len() + 8);
+    let single_line = !text.contains('\n');
+    let mut out = String::with_capacity(text.len() + 8);
     let mut at_sentence_start = true;
     let mut code_fence = None;
-    for (index, line) in working.split('\n').enumerate() {
+    for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             out.push('\n');
         }
@@ -442,15 +424,14 @@ pub fn format_transcript<'a>(
         }
         let normalized =
             transcript_text::normalize_transcript_spacing_for_language(line, Some(opts.language));
-        let hints = if single_line { active_pauses } else { &[] };
+        let hints = if single_line { pauses } else { &[] };
         let (formatted, next_at_start) = format_line(&normalized, at_sentence_start, hints, opts);
         out.push_str(&formatted);
         at_sentence_start = next_at_start;
     }
 
-    // Never turn a take into nothing via filler stripping (a lone "um" stays as spoken),
-    // unless an explicit inline edit removed all spoken content.
-    if (!inline_changed && out.trim().is_empty()) || out == text {
+    // Never turn a take into nothing via filler stripping (a lone "um" stays as spoken).
+    if out.trim().is_empty() || out == text {
         return Cow::Borrowed(text);
     }
     Cow::Owned(out)

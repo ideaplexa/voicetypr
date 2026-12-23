@@ -247,140 +247,57 @@ fn lone_punctuation_tokens_survive() {
     assert_eq!(fmt("one - two. three", &en()), "One - two. Three");
 }
 
+fn editing(editing_commands: bool, spoken_punctuation: bool) -> WritingSettings {
+    WritingSettings {
+        editing_commands,
+        spoken_punctuation,
+        ..WritingSettings::default()
+    }
+}
+
 #[test]
 fn inline_edits_are_gated_by_editing_commands() {
     let sample = "send the draft to Alex scratch that send it to Sam";
-    let whisper = transcription(sample);
+    assert_eq!(apply_editing_commands(sample, &editing(false, false)), None);
 
-    let disabled = FormatStageSettings {
-        paragraphs: true,
-        remove_fillers: false,
-        editing_commands: false,
-        spoken_punctuation: false,
-    };
-    assert_eq!(
-        format_for_transcription(sample, &whisper, Some("en"), disabled, &[]),
-        Some("Send the draft to Alex scratch that send it to Sam".to_string())
-    );
-
-    let enabled = FormatStageSettings {
-        editing_commands: true,
-        ..disabled
-    };
-    assert_eq!(
-        format_for_transcription(sample, &whisper, Some("en"), enabled, &[]),
-        Some("Send it to Sam".to_string())
-    );
-
-    assert_eq!(
-        format_for_transcription(
+    let on = editing(true, false);
+    for (said, written) in [
+        (sample, "send it to Sam"),
+        (
             "we should ship Tuesday. Wait, scratch that, ship Thursday",
-            &transcription("we should ship Tuesday. Wait, scratch that, ship Thursday"),
-            Some("en"),
-            enabled,
-            &[],
+            "we should ship Tuesday. ship Thursday",
         ),
-        Some("We should ship Tuesday. Ship Thursday".to_string())
-    );
-    assert_eq!(
-        format_for_transcription(
-            "first point is speed. delete last sentence",
-            &transcription("first point is speed. delete last sentence"),
-            Some("en"),
-            enabled,
-            &[],
+        ("first point is speed. delete last sentence", ""),
+        ("hello world delete last word", "hello"),
+        ("line one new line line two", "line one\nline two"),
+        ("para one new paragraph para two", "para one\n\npara two"),
+        (
+            "line one literal new line line two",
+            "line one new line line two",
         ),
-        Some(String::new())
-    );
-    assert_eq!(
-        format_for_transcription(
-            "hello world delete last word",
-            &transcription("hello world delete last word"),
-            Some("en"),
-            enabled,
-            &[],
-        ),
-        Some("Hello".to_string())
-    );
+    ] {
+        assert_eq!(apply_editing_commands(said, &on).as_deref(), Some(written));
+    }
+    assert_eq!(apply_editing_commands("scratch that", &on), None);
 }
 
 #[test]
 fn inline_edits_compose_safely_with_spoken_punctuation() {
-    use crate::writing::{apply_spoken_punctuation, classify_utterance, Utterance, VoiceCommand};
+    use crate::writing::{classify_utterance, run_deterministic_stages, Utterance, VoiceCommand};
 
-    // Without spoken_punctuation, inline editing handles new line / new paragraph
-    // and literal escapes deterministically.
-    let edits_only = FormatStageSettings {
-        paragraphs: true,
-        remove_fillers: false,
-        editing_commands: true,
-        spoken_punctuation: false,
-    };
+    let both = editing(true, true);
+    let run = |said| run_deterministic_stages(said, false, Some("en"), &both, &mut Vec::new()).text;
+    // Spoken punctuation owns the breaks and the escape; "scratch that" still runs.
     assert_eq!(
-        format_for_transcription(
-            "line one new line line two",
-            &transcription("line one new line line two"),
-            Some("en"),
-            edits_only,
-            &[],
-        ),
-        Some("Line one\nline two".to_string())
+        run("line one literal new line line two"),
+        "line one new line line two"
     );
     assert_eq!(
-        format_for_transcription(
-            "para one new paragraph para two",
-            &transcription("para one new paragraph para two"),
-            Some("en"),
-            edits_only,
-            &[],
-        ),
-        Some("Para one\n\npara two".to_string())
-    );
-    assert_eq!(
-        format_for_transcription(
-            "line one literal new line line two",
-            &transcription("line one literal new line line two"),
-            Some("en"),
-            edits_only,
-            &[],
-        ),
-        Some("Line one new line line two".to_string())
+        run("line one new line line two scratch that line three"),
+        "line one\nline three"
     );
 
-    // With spoken_punctuation enabled upstream, format.rs does not double-apply
-    // or re-convert a literal-escaped "new line", while still running "scratch that".
-    let both = FormatStageSettings {
-        paragraphs: true,
-        remove_fillers: false,
-        editing_commands: true,
-        spoken_punctuation: true,
-    };
-    let literal_newline = "line one literal new line line two";
-    let after_sp = apply_spoken_punctuation(literal_newline, Some("en"))
-        .unwrap_or_else(|| literal_newline.to_string());
-    assert_eq!(after_sp, "line one new line line two");
-    assert_eq!(
-        format_for_transcription(&after_sp, &transcription(&after_sp), Some("en"), both, &[],),
-        Some("Line one new line line two".to_string())
-    );
-
-    let mixed = "line one new line line two scratch that line three";
-    let after_sp_mixed =
-        apply_spoken_punctuation(mixed, Some("en")).unwrap_or_else(|| mixed.to_string());
-    assert_eq!(after_sp_mixed, "line one\nline two scratch that line three");
-    assert_eq!(
-        format_for_transcription(
-            &after_sp_mixed,
-            &transcription(&after_sp_mixed),
-            Some("en"),
-            both,
-            &[],
-        ),
-        Some("Line one\nline three".to_string())
-    );
-
-    // Standalone whole-utterance commands are still owned by voice_commands,
-    // and literal-escaped standalone commands stay verbatim through format.rs.
+    // Standalone whole-utterance commands are still owned by voice_commands.
     assert_eq!(
         classify_utterance("scratch that", Some("en"), true),
         Utterance::Command(VoiceCommand::DeleteThat)
@@ -388,15 +305,5 @@ fn inline_edits_compose_safely_with_spoken_punctuation() {
     assert_eq!(
         classify_utterance("literal scratch that", Some("en"), false),
         Utterance::Literal("scratch that".to_string())
-    );
-    assert_eq!(
-        format_for_transcription(
-            "scratch that",
-            &transcription("scratch that"),
-            Some("en"),
-            edits_only,
-            &[],
-        ),
-        Some("Scratch that".to_string())
     );
 }

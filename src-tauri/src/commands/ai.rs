@@ -357,13 +357,14 @@ pub async fn polish_text_typed(
         selected_ai_provider_and_model(app).map_err(AiPolishAttemptError::unattributed)?;
     let keep_words = crate::ai::keep_words::read(app);
     let tone_guidance = crate::writing::tone::prompt_guidance(app, tone_app_name, keep_words);
+    let disfluency = crate::ai::polish::disfluency_policy(app);
     // Zero-wait: already-clean text needs no model call. The caller decides
     // eligibility (no translation pending); unknown/non-English transcripts always run.
     if tone_guidance.is_none()
         && !needs_output_language_transform
         && indic.is_none()
         && !spoken_punctuation
-        && crate::ai::skip::should_skip(text, options.preset, transcript_language)
+        && crate::ai::skip::should_skip(text, options.preset, transcript_language, disfluency)
     {
         crate::observability::update(generation, "polish_skip_used", serde_json::json!(true));
         return Ok(crate::ai::contract::AiPolishResult {
@@ -383,6 +384,7 @@ pub async fn polish_text_typed(
         keep_words,
     )
     .with_spoken_punctuation(spoken_punctuation)
+    .with_disfluency_policy(disfluency)
     .with_learned_register(tone_guidance.as_deref(), !keep_words);
     let runtime = prepare_polish_runtime(app, &provider, &model).inspect_err(|error| {
         let provider = crate::telemetry::PROVIDERS

@@ -14,7 +14,6 @@ import { PolishDisclosure } from "@/components/polish/PolishDisclosure";
 import { PolishEmptyState } from "@/components/polish/PolishEmptyState";
 import { ProviderSetupDialog } from "@/components/polish/ProviderSetupDialog";
 import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
-import { VoiceCommandsField } from "@/components/polish/VoiceCommandsField";
 import {
   AGENT_CLI_DEFAULT_LABEL,
   defaultAgentCliReasoning,
@@ -242,7 +241,7 @@ export function EnhancementsSection() {
   const offlineToolsDisclosure = (
     <PolishDisclosure
       title="Offline dictation tools"
-      subtitle="Spoken punctuation, voice commands, on-device cleanup"
+      subtitle="Spoken punctuation, on-device cleanup"
       keepMounted
     >
       <div className="space-y-3 pt-3">
@@ -250,11 +249,6 @@ export function EnhancementsSection() {
           enabled={writingSettings.spoken_punctuation}
           disabled={!settingsLoaded}
           onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
-        />
-        <VoiceCommandsField
-          enabled={writingSettings.editing_commands}
-          disabled={!settingsLoaded}
-          onChange={(editing_commands) => handleWritingSettingsChange({ editing_commands })}
         />
         {localLightControl}
       </div>

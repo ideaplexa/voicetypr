@@ -222,6 +222,6 @@ fn own_polish_only_and_prompt_precedence() {
         );
         let changed = apply_indic_output_rules(prompt, rule.as_ref());
         assert!(changed.contains("Romanize"));
-        assert_eq!(known_terms(&changed), if keep { "" } else { "GitHub" });
+        assert_eq!(known_terms(&changed), "GitHub");
     }
 }

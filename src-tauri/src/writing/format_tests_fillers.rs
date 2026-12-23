@@ -284,3 +284,14 @@ fn a_take_of_only_fillers_is_kept() {
     assert_eq!(fmt("Um.", &fillers()), "Um.");
     assert_eq!(fmt("uh, um", &fillers()), "uh, um");
 }
+
+#[test]
+fn filler_removal_drops_hesitations_and_never_reactions() {
+    let said = "um haha er hmm that was uh mm oh wow";
+    assert_eq!(fmt(said, &fillers()), "Haha hmm that was mm oh wow");
+    let keep = FormatOptions {
+        remove_fillers: false,
+        ..fillers()
+    };
+    assert_eq!(fmt(said, &keep), said);
+}

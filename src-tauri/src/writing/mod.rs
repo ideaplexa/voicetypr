@@ -63,13 +63,14 @@ pub use vocabulary::{
 pub(crate) use corrections::{corrected_words, CorrectedWord};
 #[allow(unused_imports)]
 pub(crate) use format::{
-    format_for_transcription, protected_terms, should_run_format_stage, FormatStageSettings,
+    apply_editing_commands, format_for_transcription, protected_terms, should_run_format_stage,
+    FormatStageSettings,
 };
 #[allow(unused_imports)]
 pub(crate) use library_rules::{
-    apply_final_restoration_guard, apply_library_rules, sanitize_transcript,
+    apply_final_restoration_guard, apply_library_rules, sanitize_transcript, LibraryRulesResult,
 };
-pub(crate) use pipeline::effective_transcript_language;
+pub(crate) use pipeline::{effective_transcript_language, run_deterministic_stages};
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
     has_matching_app_formatting_rule, job_pipeline_config_with_overrides, language_scope_matches,

@@ -16,7 +16,7 @@ pub(crate) fn read<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
 pub(crate) const INSTRUCTION: &str =
     "\n\nKeep my words takes priority over all grammar, style and context instructions. \
 Fix only punctuation, capitals, spacing, filler words, false starts and stutters. \
-Never reword, reorder, summarise or restyle. Keep the speaker's wording, \
+Never reword, reorder, summarise or restyle. Spelling a known term exactly as listed is not rewording. Keep the speaker's wording, \
 word order, scripts and digits. The selected style chooses only the format. Explicitly requested output-language translation still applies.";
 
 pub(crate) fn format_instruction(preset: EnhancementPreset) -> &'static str {
@@ -100,7 +100,7 @@ mod tests {
             assert!(!prompt.contains("Stronger words"));
             assert!(!prompt.contains("Lead with the main point"));
             assert!(!prompt.contains("translate it into"));
-            assert!(!prompt.contains("private term"));
+            assert_eq!(super::super::prompts::known_terms(&prompt), "private term");
         }
     }
 }

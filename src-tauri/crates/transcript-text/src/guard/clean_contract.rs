@@ -18,7 +18,7 @@ struct SpeechRules {
 const RULES: &[SpeechRules] = &[
     SpeechRules {
         language: "en",
-        fillers: &["um", "umm", "uh", "uhh", "erm"],
+        fillers: crate::disfluency::ENGLISH_HESITATIONS,
         restart_words: &["please", "check", "send", "open", "start"],
         small_numbers: &[
             "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",

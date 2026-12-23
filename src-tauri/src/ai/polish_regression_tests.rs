@@ -104,6 +104,7 @@ fn golden_english_skip_list_requires_no_changes() {
                 &case.input,
                 case.style.preset(),
                 None,
+                transcript_text::DisfluencyPolicy::RemoveHesitations
             ));
         }
         // Most fictional corpus cases predate language metadata. Replay their
@@ -113,6 +114,7 @@ fn golden_english_skip_list_requires_no_changes() {
             &case.input,
             case.style.preset(),
             Some(case.language.as_deref().unwrap_or("en")),
+            transcript_text::DisfluencyPolicy::RemoveHesitations,
         ) {
             assert!(
                 polish_score::score(case, &case.input).passed,

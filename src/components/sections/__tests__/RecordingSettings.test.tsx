@@ -192,7 +192,7 @@ describe("Recording screen", () => {
       "Mode",
       "Microphone",
       "Pill",
-      "Voice commands",
+      "Voice commands & editing",
       "After dictation",
       "Paste automatically",
       "Keep in clipboard",
@@ -335,7 +335,7 @@ describe("Recording screen", () => {
 
   it("persists the voice commands toggle through the real writing settings path", async () => {
     render(<RecordingSettings />);
-    const toggle = await screen.findByRole("switch", { name: "Voice commands" });
+    const toggle = await screen.findByRole("switch", { name: "Voice commands & editing" });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toHaveAttribute("aria-checked", "false");
     fireEvent.click(toggle);

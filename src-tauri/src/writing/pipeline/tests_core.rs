@@ -362,3 +362,38 @@ fn test_resolve_smart_formatting_outcome_falls_back_without_translation() {
     assert_eq!(warnings[0].code, "ai_formatting_failed");
     assert!(warnings[0].message.contains("timed out"));
 }
+
+#[test]
+fn scratch_that_reads_the_same_with_polish_off_and_on() {
+    let said = "send the draft to Alex scratch that send it to Sam";
+    let take = english_result(said);
+    let settings = WritingSettings {
+        editing_commands: true,
+        ..WritingSettings::default()
+    };
+    let mut operations = Vec::new();
+    // The one text both branches start from.
+    let library = crate::writing::run_deterministic_stages(
+        &take.raw_text,
+        false,
+        Some("en"),
+        &settings,
+        &mut operations,
+    );
+    // Polish on: this is the request text, and the text a rejected reply falls back from.
+    assert_eq!(library.text, "send it to Sam");
+    assert!(operations
+        .iter()
+        .any(|op| op.detail == "Applied editing commands"));
+    // Polish off (and Polish failed): the format stage on that same text.
+    assert_eq!(format_with_fillers(&library.text, true), "Send it to Sam");
+
+    let off = crate::writing::run_deterministic_stages(
+        &take.raw_text,
+        false,
+        Some("en"),
+        &WritingSettings::default(),
+        &mut Vec::new(),
+    );
+    assert_eq!(off.text, said);
+}

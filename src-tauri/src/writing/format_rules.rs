@@ -1,8 +1,10 @@
 use super::{
-    has_alnum, FormatOptions, PauseHint, ABBREVIATIONS, CLOSING_PUNCTUATION, FILLERS,
-    GERMAN_ABBREVIATIONS, OPENING_PUNCTUATION, PARAGRAPH_MIN_AUDIO_MS, PARAGRAPH_MIN_GAP_MS,
-    PARAGRAPH_MIN_TAIL_WORDS, PARAGRAPH_MIN_WORDS, PARAGRAPH_MIN_WORDS_BETWEEN_BREAKS, STUTTERS,
+    has_alnum, FormatOptions, PauseHint, ABBREVIATIONS, CLOSING_PUNCTUATION, GERMAN_ABBREVIATIONS,
+    OPENING_PUNCTUATION, PARAGRAPH_MIN_AUDIO_MS, PARAGRAPH_MIN_GAP_MS, PARAGRAPH_MIN_TAIL_WORDS,
+    PARAGRAPH_MIN_WORDS, PARAGRAPH_MIN_WORDS_BETWEEN_BREAKS, STUTTERS,
 };
+
+use transcript_text::DisfluencyPolicy;
 
 #[derive(Debug, Clone)]
 pub(super) struct Token {
@@ -271,7 +273,7 @@ pub(super) fn capitalize_tokens(
 // --- fillers and stutters ---------------------------------------------------
 
 fn is_filler(core: &str, trail: &str, sentence_start: bool, word_follows: bool) -> bool {
-    if FILLERS.contains(&core) {
+    if DisfluencyPolicy::RemoveHesitations.removes(core) {
         return true;
     }
     // ASR often sentence-cases a hesitation that opens a sentence ("Um,", "Uh.",
