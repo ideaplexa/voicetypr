@@ -1,6 +1,5 @@
 //! AssemblyAI v2 upload/create/poll transcription and key validation.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -21,7 +20,6 @@ const LABEL: &str = "AssemblyAI";
 const MAX_AUDIO_BYTES: usize = 2_200_000_000;
 const POLL_TIMEOUT: Duration = Duration::from_secs(120);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(3);
-const KEYTERM_LIMIT: usize = 100;
 
 fn authorization(key: &str) -> Result<HeaderValue, common::SttError> {
     let mut value = HeaderValue::from_str(key).map_err(|_| common::SttError::Auth)?;
@@ -132,28 +130,12 @@ async fn transcribe_impl(
     diarize: bool,
 ) -> Result<CloudTranscript, common::SttError> {
     let keyterms = vocabulary
-        .map(|settings| {
-            sanitize_keyterms(crate::writing::effective_vocabulary_terms(
-                settings, language,
-            ))
-        })
+        .map(|settings| crate::writing::compile_assemblyai_rest_keyterms(settings, language, model))
         .unwrap_or_default();
     transcribe_at(
         base_url, api_key, model, audio_path, language, &keyterms, diarize,
     )
     .await
-}
-
-pub(super) fn sanitize_keyterms(terms: Vec<String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    terms
-        .iter()
-        .map(|term| term.trim())
-        .filter(|term| !term.is_empty())
-        .filter(|term| seen.insert(term.to_lowercase()))
-        .take(KEYTERM_LIMIT)
-        .map(str::to_owned)
-        .collect()
 }
 
 fn speech_models(model: &str) -> Vec<&'static str> {
@@ -203,6 +185,8 @@ struct CreateTranscriptRequest<'a> {
     keyterms_prompt: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     speaker_labels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disfluencies: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +395,10 @@ pub(super) async fn transcribe_at(
         language_detection: language.is_none().then_some(true),
         keyterms_prompt: keyterms,
         speaker_labels: diarize.then_some(true),
+        // Keep server-side filler words verbatim, matching Deepgram's
+        // `filler_words=true` and realtime streaming. Voicetypr's writing
+        // pipeline owns filler removal instead of the engine silently doing it.
+        disfluencies: Some(true),
     };
     let id = create_transcript(&client, base_url, api_key, &payload).await?;
     let result = poll_transcript(&client, base_url, api_key, &id).await;

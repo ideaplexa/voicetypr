@@ -38,7 +38,7 @@ describe("resolveCloudModelLabel", () => {
     expect(getModelDisplayName("muse")).toBe("Meta Muse (Cloud)");
     expect(getModelDisplayName("muse-voice-transcribe-1.0")).toBe("Muse Voice Transcribe 1.0");
     expect(getModelDisplayName("assemblyai")).toBe("AssemblyAI (Cloud)");
-    expect(getModelDisplayName("universal-3-pro")).toBe("Universal-3 Pro");
+    expect(getModelDisplayName("assemblyai-stt-3-7")).toBe("AssemblyAI 3.7");
     expect(getModelDisplayName("universal-2")).toBe("Universal-2");
   });
 

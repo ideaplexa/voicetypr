@@ -69,7 +69,7 @@ const cloudProviderDefinitions = [
     id: "assemblyai",
     displayName: "AssemblyAI",
     providerName: "AssemblyAI",
-    description: "Cloud speech transcription via AssemblyAI Universal",
+    description: "Cloud speech transcription via AssemblyAI",
     docsUrl: "https://app.assemblyai.com",
   },
 ] as const satisfies ReadonlyArray<

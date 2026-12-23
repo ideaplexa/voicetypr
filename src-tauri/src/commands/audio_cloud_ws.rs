@@ -247,10 +247,9 @@ pub(super) fn muse_stream_sink_eligible(
         && has_key
 }
 
-/// Pure eligibility gate for AssemblyAI realtime WS.
-/// AssemblyAI's v3 realtime models (`u3-rt-pro` and `universal-streaming-multilingual`)
-/// only cover six languages; all other languages (and `"auto"` / unspecified)
-/// route through AssemblyAI REST, which supports 99 languages + language detection.
+/// Pure eligibility gate for AssemblyAI realtime WS. Its 3.7 realtime models
+/// cover 32 languages and natively detect/code-switch when no single language
+/// is selected; unsupported languages route through broader REST.
 pub(super) fn assemblyai_stream_sink_eligible(
     streaming_tap_enabled: bool,
     streaming_engine_enabled: bool,
@@ -262,10 +261,9 @@ pub(super) fn assemblyai_stream_sink_eligible(
         && config.current_engine == "assemblyai"
         && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
         && has_key
-        && matches!(
-            config.speech_language.trim().to_ascii_lowercase().as_str(),
-            "en" | "es" | "de" | "fr" | "pt" | "it"
-        )
+        && (crate::cloud_stt::assemblyai::uses_streaming_language_detection(
+            &config.speech_language,
+        ) || crate::cloud_stt::assemblyai::supports_streaming_language(&config.speech_language))
 }
 
 pub(super) fn factory(
@@ -398,6 +396,18 @@ pub(super) fn factory(
                 )
             }
             CloudProvider::AssemblyAi => {
+                let keyterms = settings
+                    .as_ref()
+                    .map(|settings| {
+                        crate::writing::compile_assemblyai_ws_keyterms(
+                            settings,
+                            language.as_deref(),
+                        )
+                    })
+                    .unwrap_or_default();
+                let stream_language = language
+                    .as_deref()
+                    .and_then(crate::cloud_stt::assemblyai::normalize_streaming_language);
                 if !may_open() {
                     return None;
                 }
@@ -408,6 +418,8 @@ pub(super) fn factory(
                         model: provider.selected_model(&app).id.to_string(),
                         sample_rate,
                         channels,
+                        language: stream_language,
+                        keyterms,
                     },
                     partial,
                 )

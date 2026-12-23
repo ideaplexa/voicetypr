@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     handshake::client::Request,
     http::{header::AUTHORIZATION, HeaderValue},
-    protocol::{frame::coding::CloseCode, WebSocketConfig},
+    protocol::{CloseFrame, WebSocketConfig},
     Error as WsError, Message,
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -25,14 +25,17 @@ use crate::cloud_stt::pcm16::Mono16Input;
 use crate::cloud_stt::ws_audio::Control;
 use crate::cloud_stt::ws_session::{self, AudioQueue, StreamHandle};
 
-use super::{DEFAULT_MODEL, DEFAULT_WS_ENDPOINT, UNIVERSAL_2_RT_MODEL, UNIVERSAL_3_RT_MODEL};
+use super::{
+    ASSEMBLYAI_37_RT_AGENT_MODEL, ASSEMBLYAI_37_RT_MODEL, DEFAULT_MODEL, DEFAULT_WS_ENDPOINT,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+// AssemblyAI accepts 20–1000 ms chunks and recommends 50–100 ms; pad short tails to 50 ms.
 const FRAME_SAMPLES: usize = 1_600; // 100 ms at 16 kHz mono.
-const MIN_FRAME_SAMPLES: usize = 800; // AssemblyAI rejects tails under 50 ms.
+const MIN_FRAME_SAMPLES: usize = 800;
 
 /// Connection parameters. The API key is used only in the upgrade header and
 /// is never logged or placed in the URL.
@@ -43,6 +46,8 @@ pub(crate) struct AssemblyAiStreamConfig {
     pub model: String,
     pub sample_rate: u32,
     pub channels: u16,
+    pub language: Option<String>,
+    pub keyterms: Vec<String>,
 }
 
 /// Connect on the tap worker; recording can enqueue bounded audio immediately.
@@ -62,19 +67,31 @@ async fn run(
 ) -> Result<String, SttError> {
     let converter =
         Mono16Input::new(config.sample_rate, config.channels).map_err(|_| SttError::BadResponse)?;
-    let request = upgrade_request(config.endpoint.as_deref(), &config.api_key, &config.model)?;
+    let request = upgrade_request(
+        config.endpoint.as_deref(),
+        &config.api_key,
+        &config.model,
+        config.language.as_deref(),
+    )?;
     let stream = connect_bounded(request).await?;
     let expected_model = rt_model(&config.model);
-    let stream = handshake(stream, expected_model).await?;
+    let mut stream = handshake(stream, expected_model).await?;
+    if !config.keyterms.is_empty() {
+        let configuration = serde_json::json!({
+            "type": "UpdateConfiguration",
+            "keyterms_prompt": config.keyterms,
+        });
+        send_text(&mut stream, &configuration.to_string()).await?;
+    }
     let (write, read) = stream.split();
     run_connected_parts(write, read, audio, converter, on_partial).await
 }
 
 pub(super) fn rt_model(model: &str) -> &'static str {
     if model == DEFAULT_MODEL {
-        UNIVERSAL_3_RT_MODEL
+        ASSEMBLYAI_37_RT_AGENT_MODEL
     } else {
-        UNIVERSAL_2_RT_MODEL
+        ASSEMBLYAI_37_RT_MODEL
     }
 }
 
@@ -82,6 +99,7 @@ pub(super) fn ws_url(
     endpoint: Option<&str>,
     model: &str,
     key: &str,
+    language: Option<&str>,
 ) -> Result<reqwest::Url, SttError> {
     if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_whitespace) {
         return Err(SttError::Auth);
@@ -102,14 +120,29 @@ pub(super) fn ws_url(
         let mut query = url.query_pairs_mut();
         query.append_pair("sample_rate", "16000");
         query.append_pair("encoding", "pcm_s16le");
-        query.append_pair("format_turns", "true");
         query.append_pair("speech_model", rt_model(model));
+        if let Some(language) = language
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+        {
+            if !super::uses_streaming_language_detection(language) {
+                let language =
+                    super::normalize_streaming_language(language).ok_or(SttError::BadResponse)?;
+                let codes = serde_json::json!([language]).to_string();
+                query.append_pair("language_codes", &codes);
+            }
+        }
     }
     Ok(url)
 }
 
-fn upgrade_request(endpoint: Option<&str>, key: &str, model: &str) -> Result<Request, SttError> {
-    let url = ws_url(endpoint, model, key)?;
+fn upgrade_request(
+    endpoint: Option<&str>,
+    key: &str,
+    model: &str,
+    language: Option<&str>,
+) -> Result<Request, SttError> {
+    let url = ws_url(endpoint, model, key, language)?;
     let mut request = url
         .as_str()
         .into_client_request()
@@ -187,14 +220,13 @@ where
                     let value: serde_json::Value =
                         serde_json::from_str(&body).map_err(|_| SttError::BadResponse)?;
                     if value.get("type").and_then(|v| v.as_str()) == Some("Begin") {
-                        if let Some(applied) = value
+                        let applied = value
                             .get("configuration")
                             .and_then(|configuration| configuration.get("model"))
                             .and_then(|model| model.as_str())
-                        {
-                            if applied != expected_model {
-                                return Err(SttError::ModelUnavailable);
-                            }
+                            .ok_or(SttError::BadResponse)?;
+                        if applied != expected_model {
+                            return Err(SttError::ModelUnavailable);
                         }
                         return Ok(stream);
                     }
@@ -204,7 +236,7 @@ where
                     return Err(SttError::BadResponse);
                 }
                 Message::Ping(_) | Message::Pong(_) => {}
-                Message::Close(Some(frame)) => return Err(close_error(frame.code)),
+                Message::Close(Some(frame)) => return Err(close_error(&frame)),
                 _ => return Err(SttError::BadResponse),
             }
         }
@@ -223,21 +255,37 @@ fn server_error(value: &serde_json::Value) -> SttError {
         .get("error_code")
         .and_then(|v| v.as_u64())
         .unwrap_or_default() as u16;
-    classify_assemblyai_error(code)
+    let message = value.get("error").and_then(|error| {
+        error
+            .as_str()
+            .or_else(|| error.get("message").and_then(|message| message.as_str()))
+    });
+    classify_assemblyai_error(code, message)
 }
 
-fn classify_assemblyai_error(code: u16) -> SttError {
+pub(super) fn classify_assemblyai_error(code: u16, message: Option<&str>) -> SttError {
     match code {
-        1008 | 4001 => SttError::Auth,
+        1008 => {
+            if message.is_some_and(|message| {
+                message
+                    .to_lowercase()
+                    .contains("too many concurrent sessions")
+            }) {
+                SttError::RateLimited
+            } else {
+                SttError::Auth
+            }
+        }
+        4001 => SttError::Auth,
         3009 | 4029 | 4102 => SttError::RateLimited,
         4002 | 4003 => SttError::ModelUnavailable,
-        1013 | 3005 => SttError::Server,
+        1011 | 1013 | 3005 => SttError::Server,
         _ => SttError::Network,
     }
 }
 
-fn close_error(code: CloseCode) -> SttError {
-    classify_assemblyai_error(u16::from(code))
+fn close_error(frame: &CloseFrame) -> SttError {
+    classify_assemblyai_error(u16::from(frame.code), Some(frame.reason.as_str()))
 }
 
 #[derive(Default)]
@@ -412,7 +460,7 @@ where
                 }
                 // Any socket close before an explicit `Termination` message is
                 // premature — fail closed so stop falls back to batch REST.
-                Some(Ok(Message::Close(Some(frame)))) => return Err(close_error(frame.code)),
+                Some(Ok(Message::Close(Some(frame)))) => return Err(close_error(&frame)),
                 Some(Ok(Message::Close(None))) | None => return Err(SttError::Network),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(_)) => return Err(SttError::BadResponse),
@@ -504,7 +552,7 @@ where
     .map_err(map_ws_error)
 }
 
-async fn send_text<W>(write: &mut W, text: &'static str) -> Result<(), SttError>
+async fn send_text<W>(write: &mut W, text: &str) -> Result<(), SttError>
 where
     W: Sink<Message, Error = WsError> + Unpin,
 {
