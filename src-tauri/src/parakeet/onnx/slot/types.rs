@@ -1,3 +1,5 @@
+use voicetypr_speech::engine::{EngineSlot, LocalEngineModel};
+
 use super::super::own_v3::BiasList;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,4 +29,27 @@ pub trait Model: Send + 'static {
     ) -> Result<Output, String> {
         self.transcribe_chunk(samples)
     }
+}
+
+/// A [`Model`] as the portable engine slot holds it.
+pub struct Hosted<M>(pub(super) M);
+
+impl<M: Model> LocalEngineModel for Hosted<M> {
+    type Output = Output;
+
+    fn decode(
+        &mut self,
+        samples: &[f32],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Output, String> {
+        self.0.transcribe_chunk_with_cancel(samples, cancelled)
+    }
+}
+
+/// Admission for one transcription on the loaded model. A publish of that
+/// model waits until every admitted take has finished.
+pub type Admitted<M> = voicetypr_speech::engine::Admitted<Hosted<M>>;
+
+pub struct Slot<M> {
+    pub(super) engine: EngineSlot<Hosted<M>>,
 }

@@ -1,9 +1,13 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use super::super::own_v3::BiasList;
 use super::super::{chunking, unknown_token};
+use crate::transcription::engine_clock;
+use voicetypr_speech::engine::LocalEngineModel;
+
+use super::lifecycle::message;
 use super::{Admitted, Model, Output, Slot};
 
 impl<M: Model> Slot<M> {
@@ -13,31 +17,20 @@ impl<M: Model> Slot<M> {
         samples: Vec<f32>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Output, String> {
-        let core = Arc::clone(&self.core);
-        let Admitted { take, generation } = self.admit_loaded(None, &cancel)?;
-        let clock = crate::transcription::engine_clock::current();
+        let admitted = self.engine.admit_current(&cancel).map_err(message)?;
+        let clock = engine_clock::current();
         tokio::task::spawn_blocking(move || {
-            let _take = take;
-            let cancelled = || {
-                cancel.load(Ordering::SeqCst)
-                    || core.shutdown_started.load(Ordering::SeqCst)
-                    || core.cancel_worker.load(Ordering::SeqCst)
-                    || !core.admitting.load(Ordering::SeqCst)
-                    || core.generation.load(Ordering::SeqCst) != generation
-            };
-            let mut state = lock_for_transcription(&core.state, clock.as_ref(), cancelled)?;
-            if cancelled() {
-                return Err("Transcription cancelled".into());
-            }
-            let model = state.model.as_mut().ok_or("Parakeet model is not loaded")?;
+            let cancelled = || admitted.is_cancelled(&cancel);
+            // Waiting for another transcription pauses the request's engine clock.
+            let mut model = engine_clock::queue_blocking(clock.as_ref(), || admitted.lock(&cancel))
+                .map_err(message)?;
             let mut text = Vec::new();
             let mut words = Vec::new();
             for chunk in chunking::split(&samples) {
                 if cancelled() {
                     return Err("Transcription cancelled".into());
                 }
-                let result = model
-                    .transcribe_chunk_with_cancel(&samples[chunk.start..chunk.end], &cancelled);
+                let result = model.decode(&samples[chunk.start..chunk.end], &cancelled);
                 // Also reject the last chunk if cancellation arrived during inference.
                 if cancelled() {
                     return Err("Transcription cancelled".into());
@@ -92,11 +85,8 @@ impl<M: Model> Slot<M> {
         vocabulary: Option<Arc<BiasList>>,
         describe: impl FnOnce(&M) -> T + Send + 'static,
     ) -> Result<(Output, f32, T), String> {
-        let core = Arc::clone(&self.core);
-        let Admitted { take, generation } = admitted;
-        let clock = crate::transcription::engine_clock::current();
+        let clock = engine_clock::current();
         tokio::task::spawn_blocking(move || {
-            let _take = take;
             let mut reader = hound::WavReader::open(path)
                 .map_err(|_| "Cannot read the audio file for Parakeet transcription".to_string())?;
             let spec = reader.spec();
@@ -107,19 +97,11 @@ impl<M: Model> Slot<M> {
             {
                 return Err("Parakeet requires normalized 16 kHz mono audio".into());
             }
-            let cancelled = || {
-                cancel.load(Ordering::SeqCst)
-                    || core.shutdown_started.load(Ordering::SeqCst)
-                    || core.cancel_worker.load(Ordering::SeqCst)
-                    || !core.admitting.load(Ordering::SeqCst)
-                    || core.generation.load(Ordering::SeqCst) != generation
-            };
-            let mut state = lock_for_transcription(&core.state, clock.as_ref(), cancelled)?;
-            if cancelled() {
-                return Err("Transcription cancelled".into());
-            }
-            let model = state.model.as_mut().ok_or("Parakeet model is not loaded")?;
-            model.use_vocabulary(vocabulary.as_deref());
+            let cancelled = || admitted.is_cancelled(&cancel);
+            // Waiting for another transcription pauses the request's engine clock.
+            let mut model = engine_clock::queue_blocking(clock.as_ref(), || admitted.lock(&cancel))
+                .map_err(message)?;
+            model.0.use_vocabulary(vocabulary.as_deref());
             let mut text = Vec::new();
             let mut words = Vec::new();
             let mut sample_count = 0usize;
@@ -133,8 +115,7 @@ impl<M: Model> Slot<M> {
                 if cancelled() {
                     return Err("Transcription cancelled".into());
                 }
-                let result = model
-                    .transcribe_chunk_with_cancel(&window[chunk.start..chunk.end], &cancelled)?;
+                let result = model.decode(&window[chunk.start..chunk.end], &cancelled)?;
                 let result = unknown_token::without_unknown_tokens(result);
                 if cancelled() {
                     return Err("Transcription cancelled".into());
@@ -201,32 +182,10 @@ impl<M: Model> Slot<M> {
                     words,
                 },
                 sample_count as f32 / chunking::SAMPLE_RATE as f32,
-                describe(model),
+                describe(&model.0),
             ))
         })
         .await
         .map_err(|_| "Parakeet worker stopped unexpectedly".to_string())?
     }
-}
-
-/// Takes the model for one transcription. Waiting while another
-/// transcription holds it pauses the request's engine clock and gives up on
-/// cancel.
-fn lock_for_transcription<'a, S>(
-    state: &'a Mutex<S>,
-    clock: Option<&crate::transcription::engine_clock::EngineClock>,
-    cancelled: impl Fn() -> bool,
-) -> Result<MutexGuard<'a, S>, String> {
-    crate::transcription::engine_clock::queue_blocking(clock, || loop {
-        match state.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
-            Err(TryLockError::WouldBlock) => {
-                if cancelled() {
-                    return Err("Transcription cancelled".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-    })
 }
