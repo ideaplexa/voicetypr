@@ -18,6 +18,9 @@ pub(super) fn probe(
     if super::super::hint::frontmost_pid() != Some(pid) {
         return None;
     }
+    if candidate == PolishDestination::Shell {
+        return Some(candidate);
+    }
     candidate.with_live_agent(live_agent(pid, deadline, cancelled))
 }
 

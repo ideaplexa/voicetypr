@@ -5,22 +5,64 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum PolishDestination {
     AgentPrompt,
+    Shell,
+}
+
+/// What the focused terminal is running, judged from its title. `Unknown`
+/// (multiplexers, ssh, bare app or directory titles) is the absence of a
+/// [`PolishDestination`] on the take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerminalKind {
+    Agent,
+    Shell,
+    Unknown,
 }
 
 impl PolishDestination {
     // Drop the title before the process walk. Only the closed candidate
     // survives to be vetoed by a completed negative lookup.
+    //
+    // Process evidence only ever vetoes. The walk covers every tab of the
+    // terminal app, so finding an agent can't show the focused tab runs it:
+    // it must never turn a shell or unknown title into an agent.
     pub(crate) fn with_live_agent(self, live: Option<bool>) -> Option<Self> {
-        (live != Some(false)).then_some(self)
+        (self == Self::Shell || live != Some(false)).then_some(self)
     }
 }
 
+/// CLI agent binaries. A test keeps this a superset of the Polish providers'
+/// binaries in `ai/agent_cli/policy/specs.rs`.
+const AGENT_EXECUTABLES: &[&str] = &[
+    "claude", "codex", "opencode", "aider", "gemini", "amp", "pi", "agy", "fx", "omp",
+];
+
+/// Product names that agents use as titles but not as binary names.
+const AGENT_TITLES: &[&str] = &["claude code", "gemini cli", "t3 code", "t3-code"];
+
+/// Short names that are also hosts or tools, so `name: …` proves nothing.
+const AMBIGUOUS_BEFORE_COLON: &[&str] = &["amp", "fx", "pi"];
+
+const SHELLS: &[&str] = &[
+    "bash",
+    "zsh",
+    "fish",
+    "sh",
+    "dash",
+    "ksh",
+    "tcsh",
+    "csh",
+    "nu",
+    "pwsh",
+    "powershell",
+    "windows powershell",
+    "cmd",
+    "command prompt",
+];
+
 pub(crate) fn agent_executable(name: &str) -> bool {
-    [
-        "claude", "codex", "opencode", "aider", "gemini", "amp", "pi",
-    ]
-    .iter()
-    .any(|agent| name.eq_ignore_ascii_case(agent))
+    AGENT_EXECUTABLES
+        .iter()
+        .any(|agent| name.eq_ignore_ascii_case(agent))
 }
 
 /// Runtime interpreters that commonly host CLI agents (e.g. Claude Code, Gemini
@@ -37,18 +79,93 @@ pub(crate) fn agent_runtime_executable(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Claude Code's idle marker or a braille spinner frame, followed by a task.
+fn has_task_marker(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    matches!(chars.next(), Some('✳' | '\u{2801}'..='\u{28ff}')) && !chars.as_str().trim().is_empty()
+}
+
+fn is_agent_label(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    let named = |name: &str| agent_executable(name) || AGENT_TITLES.contains(&name);
+    named(&lower)
+        || lower
+            .split_once(": ")
+            .is_some_and(|(name, _)| named(name) && !AMBIGUOUS_BEFORE_COLON.contains(&name))
+}
+
+fn is_shell_label(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    let label = lower.strip_prefix("administrator: ").unwrap_or(&lower);
+    // Windows consoles title themselves with the executable's full path.
+    let label = match label.strip_suffix(".exe") {
+        Some(path) => path.rsplit('\\').next().unwrap_or(path),
+        // A leading dash marks a login shell.
+        None => label.strip_prefix('-').unwrap_or(label),
+    };
+    SHELLS.contains(&label)
+}
+
+fn is_window_size(segment: &str) -> bool {
+    segment.split_once(['×', 'x']).is_some_and(|(cols, rows)| {
+        [cols, rows]
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+pub(crate) fn classify_terminal_title(title: &str) -> TerminalKind {
+    if title.chars().count() > 128 {
+        return TerminalKind::Unknown;
+    }
+    let mut segments = vec![title.trim()];
+    for separator in [" — ", " – ", " - ", " | "] {
+        segments = segments
+            .iter()
+            .flat_map(|segment| segment.split(separator))
+            .map(str::trim)
+            .collect();
+    }
+    if segments.iter().any(|segment| has_task_marker(segment)) {
+        return TerminalKind::Agent;
+    }
+    // macOS Terminal titles read `directory — process ◂ child — 80×24`. The
+    // directory is not evidence; the process is the first word of its segment.
+    let sized = segments.len() > 2 && segments.last().is_some_and(|s| is_window_size(s));
+    if sized {
+        segments.pop();
+        segments.remove(0);
+        for segment in &mut segments {
+            *segment = segment.split_whitespace().next().unwrap_or_default();
+        }
+    }
+    // A shell segment outranks an agent name: `claude — -zsh` is a directory.
+    if segments.iter().any(|segment| is_shell_label(segment)) {
+        return TerminalKind::Shell;
+    }
+    // Only a leading label counts. A name further along, in a path or behind
+    // an editor, is not evidence about the focused tab.
+    let candidates = if sized { segments.len() } else { 1 };
+    if segments
+        .iter()
+        .take(candidates)
+        .any(|segment| is_agent_label(segment))
+    {
+        return TerminalKind::Agent;
+    }
+    TerminalKind::Unknown
+}
+
+/// The destination to publish for a focused terminal title; `None` is unknown.
 pub(crate) fn detect_terminal_agent(
     title: Option<&str>,
     live_agent_descendant: Option<bool>,
 ) -> Option<PolishDestination> {
-    // Match the entire label. A token in a cwd, filename, or command isn't
-    // evidence about the active tab, even with an agent in a sibling tab.
-    let title = title.filter(|s| s.len() <= 128)?.trim();
-    let label = title.strip_prefix('✳').unwrap_or(title).trim_start();
-    (agent_executable(label)
-        || label.eq_ignore_ascii_case("Claude Code")
-        || label.eq_ignore_ascii_case("Gemini CLI"))
-    .then_some(PolishDestination::AgentPrompt)?
+    match classify_terminal_title(title?) {
+        TerminalKind::Agent => Some(PolishDestination::AgentPrompt),
+        TerminalKind::Shell => Some(PolishDestination::Shell),
+        TerminalKind::Unknown => None,
+    }?
     .with_live_agent(live_agent_descendant)
 }
 
@@ -56,6 +173,7 @@ pub(crate) fn detect_terminal_agent(
 mod tests {
     use super::*;
     use crate::ai::prompts::EnhancementPreset;
+    use crate::writing::app_category::UNKNOWN_TERMINAL_HINT;
     use crate::writing::{
         category_prompt_hint, classify, resolve_pipeline_config, AppCategory, AppFormattingRule,
         ContextHint, PipelineAiState, WritingSettings,
@@ -74,6 +192,17 @@ mod tests {
             "Gemini CLI",
             "amp",
             "pi",
+            "agy",
+            "fx",
+            "omp",
+            "t3-code",
+            "✳ Fix login bug",
+            "⠋ Working...",
+            "claude — Fix login",
+            "codex — auth",
+            "codex: refactor",
+            "repo — claude ◂ node — 80×24",
+            "repo — ✳ Fix login bug — claude — 80×24",
         ] {
             for live in [None, Some(true)] {
                 assert_eq!(
@@ -101,14 +230,57 @@ mod tests {
                 "cat gemini",
                 "ssh prod",
                 "tmux",
+                "Ghostty",
+                "Terminal",
+                "iTerm2",
+                "⠋",
+                "pi: ~/repo",
+                "fx data.json",
+                "vim - claude",
+                "claude.md - nvim",
+                "moin@host: ~/claude",
+                "claude — vim notes — 80×24",
+            ] {
+                assert_eq!(
+                    classify_terminal_title(title),
+                    TerminalKind::Unknown,
+                    "{title}"
+                );
+                assert_eq!(detect_terminal_agent(Some(title), live), None, "{title}");
+            }
+            // A shell stays a shell whatever the other tabs are running.
+            for title in [
                 "zsh",
+                "-zsh",
                 "bash",
                 "fish",
                 "pwsh",
                 "cmd.exe",
+                "zsh — ~/repo",
+                "claude — -zsh",
+                "claude — -zsh — 80×24",
+                "Administrator: Windows PowerShell",
+                r"C:\Windows\System32\cmd.exe",
             ] {
-                assert_eq!(detect_terminal_agent(Some(title), live), None, "{title}");
+                assert_eq!(
+                    detect_terminal_agent(Some(title), live),
+                    Some(PolishDestination::Shell),
+                    "{title}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn every_polish_provider_binary_is_a_known_terminal_agent() {
+        let specs = include_str!("../ai/agent_cli/policy/specs.rs");
+        let binaries: Vec<_> = specs
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("binary: \"")?.split('"').next())
+            .collect();
+        assert!(binaries.len() >= 7, "{binaries:?}");
+        for binary in binaries {
+            assert!(agent_executable(binary), "{binary}");
         }
     }
 
@@ -133,6 +305,11 @@ mod tests {
             )
         };
         let settings = WritingSettings::default();
+        assert!(resolve(&hint, &settings)
+            .prompt_guidance()
+            .unwrap()
+            .ends_with(UNKNOWN_TERMINAL_HINT));
+        hint.polish_destination = Some(PolishDestination::Shell);
         assert!(resolve(&hint, &settings)
             .prompt_guidance()
             .unwrap()

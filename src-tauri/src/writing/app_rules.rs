@@ -7,6 +7,14 @@
 
 use super::browser_site::{host_matches_domain, normalize_domain_target};
 use super::{classify, AppCategory, AppFormattingRule, ContextHint};
+use crate::ai::prompts::EnhancementPreset;
+
+/// Whether a rule's style replaces the automatic destination guidance.
+/// Clean is what a new rule starts with and shapes nothing about the
+/// destination, so an Enter or audio-clip rule left on it inherits.
+pub(crate) fn overrides_destination(preset: EnhancementPreset) -> bool {
+    preset != EnhancementPreset::CleanDictation
+}
 
 /// Domain matches always outrank app-name matches: a rule for
 /// `mail.google.com` is more specific than one for `Google Chrome`.
@@ -117,7 +125,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::prompts::EnhancementPreset;
 
     fn rule(name: &str) -> AppFormattingRule {
         AppFormattingRule {
@@ -134,6 +141,15 @@ mod tests {
             app_name: Some("Google Chrome".into()),
             browser_host: Some(host.into()),
             ..ContextHint::default()
+        }
+    }
+
+    #[test]
+    fn only_a_chosen_style_overrides_the_destination() {
+        use EnhancementPreset::*;
+        assert!(!overrides_destination(CleanDictation));
+        for preset in [PersonalDictation, Writing, Notes, Message, Code] {
+            assert!(overrides_destination(preset), "{preset:?}");
         }
     }
 
