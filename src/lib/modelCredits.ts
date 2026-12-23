@@ -82,4 +82,4 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
 ];
 
 export const MODEL_CREDITS_CHANGES =
-  "Voicetypr downloads converted copies of the Parakeet, Nemotron and Cohere Transcribe 2 models: Core ML builds from FluidInference on Mac, and an ONNX build of Parakeet V3 from istupakov on Windows, some of them quantized. Nothing else is changed.";
+  "Voicetypr downloads converted copies of the Parakeet, Nemotron and Cohere Transcribe 2 models: Core ML builds from FluidInference on Mac, and ONNX builds of Parakeet V3 and Parakeet Ultra converted and quantized by IdeaPlexa on Windows. Earlier Windows installations of Parakeet V3 from istupakov are still supported. Nothing else is changed.";

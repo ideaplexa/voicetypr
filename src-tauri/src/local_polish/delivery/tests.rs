@@ -77,7 +77,10 @@ async fn no_transactions(delivery: &LocalPolishDelivery) {
 #[test]
 fn release_manifest_pins_weights_runtime_prompt_and_license() {
     let pin = ReleaseManifest::parse(RELEASE).unwrap();
-    assert!(pin.source.is_none());
+    let source = pin.source.as_ref().expect("Local Polish is published");
+    assert_eq!(source.host, "https://huggingface.co");
+    assert_eq!(source.repository, "ideaplexa/lfm25-350m-r3-q8-gguf");
+    assert_eq!(source.revision, "1f91e1cd0384d0a8370fe551be7a766e34bc48de");
     assert_eq!(pin.runtime_commit, RUNTIME);
     assert_eq!(
         pin.prompt_sha256,
@@ -122,7 +125,11 @@ fn release_model_has_license_and_modified_weight_notice() {
 #[tokio::test]
 async fn local_polish_manifest_revision_and_hash_required() {
     let root = TempDir::new().unwrap();
-    let unpublished = Arc::new(LocalPolishDelivery::new(root.path()).unwrap());
+    let mut unpublished_manifest = release();
+    unpublished_manifest["source"] = Value::Null;
+    let unpublished = Arc::new(
+        LocalPolishDelivery::from_manifest(root.path(), static_json(unpublished_manifest)).unwrap(),
+    );
     unpublished.set_admitted(true);
     assert_eq!(
         unpublished.install_or_repair().await,
