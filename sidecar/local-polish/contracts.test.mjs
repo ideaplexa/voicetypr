@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { archiveUrl, checkOverlay, checkPackaging, sha256, verifyArchive } from './contracts.mjs';
-import { cacheKey, verifyCachedBytes } from './cache.mjs';
+import { buildIdentity, buildInputs, cacheKey, verifyCachedBytes } from './cache.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const read = (file) => readFileSync(resolve(root, '../..', file), 'utf8');
@@ -50,7 +51,7 @@ test('archive URL uses the full commit, not mutable tag; only pinned bytes pass'
 
 test('cache identity changes with either pin, build inputs, or runner platform/image', () => {
   const inputs = [['build.mjs', 'build-hash'], ['parent-watch.cpp', 'watch-hash']];
-  const platform = { os: 'darwin', arch: 'arm64', image: 'macos-26', imageVersion: '1' };
+  const platform = { os: 'darwin', arch: 'arm64', runnerOS: 'macOS', runnerArch: 'ARM64', image: 'macos-15', imageVersion: '1' };
   const key = cacheKey(pin, inputs, platform);
   assert.equal(key, cacheKey(pin, inputs, platform));
   for (const changed of [{ ...pin, commit: 'a'.repeat(40) }, { ...pin, archiveSha256: 'b'.repeat(64) }]) {
@@ -60,6 +61,81 @@ test('cache identity changes with either pin, build inputs, or runner platform/i
   assert.notEqual(key, cacheKey(pin, [inputs[0], ['parent-watch.cpp', 'changed']], platform));
   for (const field of Object.keys(platform)) {
     assert.notEqual(key, cacheKey(pin, inputs, { ...platform, [field]: 'changed' }));
+  }
+});
+
+function localPolishIdentityFixture() {
+  const repositoryRoot = mkdtempSync(join(tmpdir(), 'local-polish-identity-'));
+  const rootDir = join(repositoryRoot, 'local-polish');
+  const generated = new Set(['.build', 'dist']);
+  cpSync(root, rootDir, {
+    recursive: true,
+    filter: (source) => {
+      const first = relative(root, source).split(sep)[0];
+      return first === '' || !generated.has(first);
+    },
+  });
+  const actionDirectory = join(repositoryRoot, '.github/actions/local-polish');
+  mkdirSync(actionDirectory, { recursive: true });
+  copyFileSync(resolve(root, '../../.github/actions/local-polish/action.yml'), join(actionDirectory, 'action.yml'));
+  mkdirSync(join(repositoryRoot, '.github/workflows'), { recursive: true });
+  for (const workflow of ['native-ci.yml', 'release.yml']) {
+    writeFileSync(join(repositoryRoot, '.github/workflows', workflow), 'original workflow bytes\n');
+  }
+  return { repositoryRoot, rootDir };
+}
+
+const identityPlatform = {
+  os: 'darwin', arch: 'arm64', runnerOS: 'macOS', runnerArch: 'ARM64', image: 'macos-15', imageVersion: '1',
+};
+const fixtureIdentity = (fixture, platform = identityPlatform) => buildIdentity({
+  rootDir: fixture.rootDir,
+  repositoryRoot: fixture.repositoryRoot,
+  env: {},
+  platform,
+});
+
+test('build identity ignores workflow edits but tracks source, build, action and platform inputs', () => {
+  const unchanged = localPolishIdentityFixture();
+  try {
+    const key = fixtureIdentity(unchanged);
+    assert.match(key, /^local-polish-v2-/);
+    assert.ok(buildInputs(unchanged.rootDir).every(([name]) => name.startsWith('sidecar/local-polish/')));
+    for (const workflow of ['native-ci.yml', 'release.yml']) {
+      writeFileSync(join(unchanged.repositoryRoot, '.github/workflows', workflow), 'unrelated workflow edit\n');
+    }
+    assert.equal(fixtureIdentity(unchanged), key);
+  } finally {
+    rmSync(unchanged.repositoryRoot, { recursive: true, force: true });
+  }
+
+  const mutations = [
+    ['source.json', (fixture) => writeFileSync(join(fixture.rootDir, 'source.json'), JSON.stringify({ ...pin, archiveSha256: 'c'.repeat(64) }))],
+    ['build.mjs', (fixture) => writeFileSync(join(fixture.rootDir, 'build.mjs'), `${readFileSync(join(fixture.rootDir, 'build.mjs'), 'utf8')}\n// build input changed\n`)],
+    ['action.yml', (fixture) => writeFileSync(join(fixture.repositoryRoot, '.github/actions/local-polish/action.yml'), 'changed action\n')],
+  ];
+  for (const [name, mutate] of mutations) {
+    const fixture = localPolishIdentityFixture();
+    try {
+      const key = fixtureIdentity(fixture);
+      mutate(fixture);
+      assert.notEqual(fixtureIdentity(fixture), key, `${name} must invalidate the cache`);
+    } finally {
+      rmSync(fixture.repositoryRoot, { recursive: true, force: true });
+    }
+  }
+
+  for (const field of Object.keys(identityPlatform)) {
+    const fixture = localPolishIdentityFixture();
+    try {
+      assert.notEqual(
+        fixtureIdentity(fixture, { ...identityPlatform, [field]: 'changed' }),
+        fixtureIdentity(fixture),
+        `${field} must invalidate the cache`,
+      );
+    } finally {
+      rmSync(fixture.repositoryRoot, { recursive: true, force: true });
+    }
   }
 });
 
@@ -85,6 +161,8 @@ test('native CI uses exact caches and revalidates; releases never consume CI hel
   const release = read('.github/workflows/release.yml');
   assert.doesNotMatch(release, /uses: \.\/\.github\/actions\/local-polish|build.mjs --cached|path: sidecar\/local-polish\/dist/);
   assert.equal((release.match(/run: node sidecar\/local-polish\/build.mjs\n/g) ?? []).length, 2);
+  const cache = read('sidecar/local-polish/cache.mjs');
+  assert.doesNotMatch(cache, /\.github\/workflows\/(native-ci|release)\.yml/);
   const build = read('sidecar/local-polish/build.mjs');
   assert.ok(build.indexOf('verifyArchive(archive, pin)') < build.indexOf("run('tar'"));
   assert.match(build, /verifyCachedBytes\([\s\S]*?verify\(binary\)/);

@@ -43,6 +43,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
       'macos-15',
       [
         ['macos-checks', 'run_macos_checks'],
+        ['macos-rc', 'run_macos_checks'],
         ['macos-bundle', 'run_macos_bundle'],
       ],
     ],
@@ -62,14 +63,18 @@ test('release gates depend on enabled lanes and propagate only their success', (
     assert.match(gate, /runs-on: ubuntu-latest/);
     assert.doesNotMatch(gate, /^    name:|continue-on-error:/m);
 
-    const enabledExpression = lanes.map(([, input]) => `inputs.${input}`).join(' || ');
+    const enabledExpression = [...new Set(lanes.map(([, input]) => `inputs.${input}`))].join(' || ');
     assert.ok(gate.includes(`(${enabledExpression})`), `${platform} enabled-lane expression`);
+    const requirements = platform === 'macos'
+      ? [
+        "(!inputs.run_macos_checks || (needs.macos-checks.result == 'success' && needs.macos-rc.result == 'success'))",
+        "(!inputs.run_macos_bundle || needs.macos-bundle.result == 'success')",
+      ]
+      : lanes.map(([lane, input]) => `(!inputs.${input} || needs.${lane}.result == 'success')`);
+    for (const requirement of requirements) {
+      assert.ok(gate.includes(requirement), `${platform} gate requirement: ${requirement}`);
+    }
     for (const [lane, input] of lanes) {
-      assert.ok(
-        gate.includes(`(!inputs.${input} || needs.${lane}.result == 'success')`),
-        `${platform} propagates ${lane}`,
-      );
-
       const child = job(lane);
       assert.ok(child.includes(`if: \${{ inputs.${input} }}`));
       assert.ok(child.includes(`runs-on: ${runner}`));
@@ -82,7 +87,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
       'if: >-\n' +
         '      ${{ !cancelled() &&\n' +
         '      (inputs.run_macos_checks || inputs.run_macos_bundle) &&\n' +
-        "      (!inputs.run_macos_checks || needs.macos-checks.result == 'success') &&\n" +
+        "      (!inputs.run_macos_checks || (needs.macos-checks.result == 'success' && needs.macos-rc.result == 'success')) &&\n" +
         "      (!inputs.run_macos_bundle || needs.macos-bundle.result == 'success') }}",
     ),
   );
@@ -101,6 +106,84 @@ test('release gates depend on enabled lanes and propagate only their success', (
   assert.ok(job('return-probe-rows').includes('runs-on: depot-windows-2022-16'));
   assert.match(job('windows-bundle'), /name: ci-windows-x64-preview[\s\S]*name: ci-windows-x64-nsis/);
   assert.match(job('macos-bundle'), /name: ci-macos-aarch64-preview/);
+});
+
+test('macos-rc runs only the long RC rows in parallel with the full macOS setup', () => {
+  const checks = job('macos-checks');
+  const rc = job('macos-rc');
+  for (const absent of ['Cache the RC check model and clips', 'RC check rows, headless', 'RC fault rows, headless']) {
+    assert.ok(!checks.includes(absent), `macos-checks still owns ${absent}`);
+  }
+  for (const present of ['Rust tests', 'Whisper eager CPU fixture parity', 'Clippy']) {
+    assert.ok(checks.includes(`name: ${present}`), `macos-checks keeps ${present}`);
+  }
+  assert.ok(checks.includes('cargo test --workspace --locked --no-run --message-format=json-render-diagnostics'));
+  assert.ok(checks.includes('workspace-tests-compile.jsonl'));
+  assert.ok(checks.includes('workspace-tests.jsonl'));
+  assert.ok(checks.includes('### macOS Rust test timing'));
+  assert.ok(checks.indexOf('--no-run') < checks.indexOf('workspace-tests.jsonl'));
+
+  assert.ok(rc.includes('timeout-minutes: 90'));
+  for (const setup of [
+    '- *checkout',
+    '- *swift-toolchain',
+    '- *swift-version',
+    '- *swift-cache',
+    '- *node',
+    '- *pnpm',
+    '- *rust',
+    '- *install',
+  ]) {
+    assert.ok(rc.includes(setup), `macos-rc misses ${setup}`);
+  }
+  assert.ok(rc.includes('uses: Swatinem/rust-cache@'));
+  assert.ok(rc.includes('prefix-key: v0-rust-whisper-eager-v1'));
+  assert.ok(rc.includes('env-vars: GGML CMAKE'));
+  assert.ok(rc.includes('key: rc-check-base-en-a03779c8-${{ hashFiles(\'scripts/rc-check/clips.json\') }}'));
+  assert.ok(rc.includes('run: bash scripts/rc-check/ci.sh\n'));
+  assert.ok(rc.includes('RC_CHECK_SKIP_BUILD: \'1\''));
+  assert.ok(rc.includes('run: bash scripts/rc-check/ci.sh faults'));
+  assert.ok(rc.indexOf('- *install') < rc.indexOf('Cache the RC check model and clips'));
+  assert.ok(rc.indexOf('RC check rows, headless') < rc.indexOf('RC fault rows, headless'));
+  assert.ok(read('../../scripts/rc-check/rc-check.mjs').includes('args["retry-wait-minutes"] ?? 10.5'));
+});
+
+test('Nano Metal worker cache is scoped to its Cargo target and never skips verification', () => {
+  const bundle = job('macos-bundle');
+  const start = bundle.indexOf('name: Cache Nano Metal worker Cargo target');
+  const build = bundle.indexOf('name: Build and test the Nano Metal worker');
+  assert.ok(start >= 0 && build > start, 'worker cache restores before the worker build');
+  const cache = bundle.slice(start, build);
+  assert.ok(cache.includes('uses: actions/cache@v5'));
+  assert.ok(cache.includes('path: tools/cohere-speech-runtime/target'));
+  assert.ok(!cache.includes('.upstream'));
+  for (const input of [
+    'rust-toolchain.toml',
+    'tools/cohere-speech-runtime/Cargo.toml',
+    'tools/cohere-speech-runtime/Cargo.lock',
+    'tools/cohere-speech-runtime/build.sh',
+    'tools/cohere-speech-runtime/build.rs',
+    'tools/cohere-speech-runtime/src/**',
+    'tools/cohere-speech-runtime/worker/**',
+    'tools/cohere-speech-runtime/native/**',
+    'tools/cohere-speech-runtime/include/**',
+    'tools/cohere-speech-runtime/tests/**',
+    'steps.swift-toolchain.outputs.hash',
+    'aarch64-apple-darwin',
+  ]) {
+    assert.ok(cache.includes(input), `worker cache key misses ${input}`);
+  }
+  for (const command of [
+    'bash tools/cohere-speech-runtime/build.sh',
+    'cargo fmt --check --manifest-path tools/cohere-speech-runtime/Cargo.toml',
+    'cargo clippy "${worker[@]}" --all-targets -- -D warnings',
+    'cargo test "${worker[@]}"',
+    'lipo -archs "$worker" | grep -qx arm64',
+    'cmp tools/cohere-speech-runtime/NOTICE src-tauri/target/release/bundle/macos/Voicetypr.app/Contents/Resources/_up_/tools/cohere-speech-runtime/NOTICE',
+  ]) {
+    assert.ok(bundle.includes(command), `macos-bundle no longer verifies: ${command}`);
+  }
+  assert.ok(bundle.includes('jq -e \'.type == "ready" and .backend == "metal"\''));
 });
 
 test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
