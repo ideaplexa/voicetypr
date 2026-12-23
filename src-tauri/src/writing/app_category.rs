@@ -260,6 +260,10 @@ pub fn category_prompt_hint(category: AppCategory) -> Option<&'static str> {
     }
 }
 
+/// Replaces the Terminal nudge when nothing shows whether a shell or an agent
+/// is reading: exact where it is technical, never rewritten into a command.
+pub(crate) const UNKNOWN_TERMINAL_HINT: &str = "This is a terminal, and the text may be a command or a plain sentence. Keep commands, flags, file paths, identifiers and casing exactly as spoken. Keep sentences as sentences; do not turn them into shell commands. Do not add a trailing period to a command.";
+
 /// Human-readable label for a category (e.g. for the history badge).
 pub fn category_label(category: AppCategory) -> &'static str {
     match category {

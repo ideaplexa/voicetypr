@@ -11,10 +11,12 @@ use crate::commands::settings::{
 use crate::recording::take::TakeId;
 use crate::transcription::TranscriptionResult;
 use crate::whisper::languages::is_language_supported;
+use crate::writing::app_category::UNKNOWN_TERMINAL_HINT;
+use crate::writing::app_rules::overrides_destination;
 use crate::writing::{
     category_label, category_prompt_hint, classify, load_writing_settings,
-    sanitize_writing_settings, AppCategory, AppFormattingRule, ContextHint, WritingProfile,
-    WritingSettings,
+    sanitize_writing_settings, AppCategory, AppFormattingRule, ContextHint, PolishDestination,
+    WritingProfile, WritingSettings,
 };
 
 fn enabled_app_rules(settings: &WritingSettings) -> impl Iterator<Item = &AppFormattingRule> {
@@ -76,7 +78,7 @@ pub struct EffectiveConfig {
     /// provider. It is never evidence that cloud or CLI Polish can run.
     pub local_light_ready: bool,
     pub category_hint: Option<AppCategory>,
-    pub polish_destination: Option<crate::writing::PolishDestination>,
+    pub polish_destination: Option<PolishDestination>,
     pub(crate) physical_category_hint: Option<AppCategory>,
     pub(crate) site_pending: bool,
 }
@@ -84,12 +86,13 @@ pub struct EffectiveConfig {
 impl EffectiveConfig {
     pub(crate) fn prompt_guidance(&self) -> Option<String> {
         let category = match (self.category_hint?, self.polish_destination) {
-            (AppCategory::Terminal, Some(crate::writing::PolishDestination::AgentPrompt)) => {
-                AppCategory::AiApps
-            }
+            (AppCategory::Terminal, Some(PolishDestination::AgentPrompt)) => AppCategory::AiApps,
             (category, _) => category,
         };
-        let hint = category_prompt_hint(category)?;
+        let hint = match (category, self.polish_destination) {
+            (AppCategory::Terminal, None) => UNKNOWN_TERMINAL_HINT,
+            _ => category_prompt_hint(category)?,
+        };
         Some(format!(
             "You are dictating into a {} context. {hint}",
             category_label(category)
@@ -119,11 +122,13 @@ fn matching_app_formatting_preset(
     matching_app_formatting_rule(settings, active_app).map(|rule| rule.preset)
 }
 
+/// Whether the matching rule's style replaces the automatic guidance, which
+/// makes looking up the browser's site for Polish pointless.
 pub(crate) fn has_matching_app_formatting_rule(
     settings: &WritingSettings,
     active_app: Option<&ContextHint>,
 ) -> bool {
-    matching_app_formatting_preset(settings, active_app).is_some()
+    matching_app_formatting_preset(settings, active_app).is_some_and(overrides_destination)
 }
 
 pub fn resolve_pipeline_config(
@@ -161,21 +166,18 @@ fn resolve_pipeline_config_with_destination(
             || (local_light_ready && preset == EnhancementPreset::CleanDictation)
     };
     let matched_rule = matching_app_formatting_preset(settings, active_app);
-    // Explicit per-app rule wins: suppress the auto category nudge based on
-    // the raw rule match, not the AI-filtered preset, so a matching rule still
-    // wins (and suppresses the nudge) even when AI is unavailable.
-    let has_matching_rule = matched_rule.is_some();
-    let physical_category_hint = if has_matching_rule {
+    // A rule's chosen style replaces the auto category nudge; other rules
+    // inherit it. Judged on the raw rule, not the AI-filtered preset, so the
+    // choice still wins when AI is unavailable.
+    let style_override = matched_rule.is_some_and(overrides_destination);
+    let physical_category_hint = if style_override {
         None
     } else {
         active_app.map(classify)
     };
-    let category_hint = crate::writing::browser_site::resolve_polish_category(
-        has_matching_rule,
-        active_app,
-        browser,
-    );
-    let site_pending = !has_matching_rule && browser.site_pending;
+    let category_hint =
+        crate::writing::browser_site::resolve_polish_category(style_override, active_app, browser);
+    let site_pending = !style_override && browser.site_pending;
     let app_preset = matched_rule.filter(|preset| preset_available(*preset));
     let mut preset = app_preset.unwrap_or(global_preset);
 
@@ -469,4 +471,105 @@ pub(crate) fn capture_app_with_pid() -> Option<(u64, ContextHint)> {
             ..Default::default()
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::writing::browser_site::BrowserDestinationState;
+    use crate::writing::AppDeliveryMode;
+
+    fn rule(app_name: &str, preset: EnhancementPreset) -> AppFormattingRule {
+        AppFormattingRule {
+            app_name: app_name.into(),
+            preset,
+            enabled: true,
+            press_enter: true,
+            delivery_mode: AppDeliveryMode::Text,
+        }
+    }
+
+    fn resolve(rules: Vec<AppFormattingRule>, app: &ContextHint) -> EffectiveConfig {
+        let settings = WritingSettings {
+            app_formatting_rules: rules,
+            ..Default::default()
+        };
+        // The browser's verified site, as a take on chatgpt.com carries it.
+        let browser = BrowserDestinationState {
+            is_browser: app.browser_host.is_some(),
+            site_category: app.browser_host.as_ref().map(|_| AppCategory::AiApps),
+            site_pending: false,
+        };
+        resolve_pipeline_config_with_destination(
+            &settings,
+            EnhancementPreset::CleanDictation,
+            FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
+            Some(app),
+            browser,
+            PipelineAiState::from_validated_ai_enabled(true),
+        )
+    }
+
+    fn destinations() -> [(&'static str, ContextHint); 3] {
+        let app = |name: &str| ContextHint {
+            app_name: Some(name.into()),
+            ..Default::default()
+        };
+        [
+            ("Claude", app("Claude")),
+            (
+                "chatgpt.com",
+                ContextHint {
+                    browser_host: Some("chatgpt.com".into()),
+                    ..app("Google Chrome")
+                },
+            ),
+            (
+                "Ghostty",
+                ContextHint {
+                    polish_destination: Some(PolishDestination::AgentPrompt),
+                    ..app("Ghostty")
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn enter_only_rules_keep_ai_prompt_guidance() {
+        let expected = category_prompt_hint(AppCategory::AiApps).unwrap();
+        for (target, app) in destinations() {
+            for enabled in [true, false] {
+                let enter_only = AppFormattingRule {
+                    enabled,
+                    ..rule(target, EnhancementPreset::CleanDictation)
+                };
+                let guidance = resolve(vec![enter_only], &app).prompt_guidance();
+                assert!(guidance.is_some_and(|g| g.ends_with(expected)), "{target}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_chosen_style_replaces_the_automatic_guidance() {
+        for (target, app) in destinations() {
+            let config = resolve(vec![rule(target, EnhancementPreset::Message)], &app);
+            assert_eq!(config.preset, EnhancementPreset::Message, "{target}");
+            assert_eq!(config.prompt_guidance(), None, "{target}");
+            assert_eq!(config.polish_destination, None, "{target}");
+        }
+    }
+
+    #[test]
+    fn a_website_rule_decides_over_a_browser_rule() {
+        let [_, (_, site), _] = destinations();
+        let config = resolve(
+            vec![
+                rule("Google Chrome", EnhancementPreset::Message),
+                rule("chatgpt.com", EnhancementPreset::CleanDictation),
+            ],
+            &site,
+        );
+        assert_eq!(config.preset, EnhancementPreset::CleanDictation);
+        assert_eq!(config.category_hint, Some(AppCategory::AiApps));
+    }
 }

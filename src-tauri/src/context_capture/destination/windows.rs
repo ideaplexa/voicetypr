@@ -16,6 +16,9 @@ pub(super) fn probe(
 ) -> Option<PolishDestination> {
     let candidate = detect_terminal_agent(title.as_deref(), None)?;
     drop(title);
+    if candidate == PolishDestination::Shell {
+        return Some(candidate);
+    }
     let pid = u32::try_from(pid).ok().filter(|pid| *pid != 0)?;
     candidate.with_live_agent(live_agent(pid, deadline))
 }
