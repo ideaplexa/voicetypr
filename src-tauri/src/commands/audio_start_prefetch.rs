@@ -38,7 +38,7 @@ pub(super) fn spawn(
     #[cfg(target_os = "macos")]
     if config.current_engine == "parakeet"
         && !(state.recording_live_preview.load(AtomicOrdering::SeqCst)
-            && crate::parakeet::models::model_streams(&config.current_model))
+            && super::preview::parakeet_stream_engine_for_app(app, &config.current_model).is_some())
     {
         let app = app.clone();
         state.pending_start.with_active(&state, generation, || {

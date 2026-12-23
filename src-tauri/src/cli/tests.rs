@@ -269,6 +269,15 @@ fn stream_bench_auto_selects_native_model_engines() {
         resolve_stream_bench_engine("parakeet-tdt-0.6b-v3", "auto").unwrap(),
         ParakeetStreamEngine::DecodeAhead
     );
+    assert_eq!(
+        resolve_stream_bench_engine("cohere-transcribe-2-nano-8bit", "auto").unwrap(),
+        ParakeetStreamEngine::CoherePreview
+    );
+    assert!(resolve_stream_bench_engine("cohere-transcribe-2-full", "auto").is_err());
+    assert_eq!(
+        resolve_stream_bench_engine("cohere-transcribe-2-nano-full", "cohere_preview").unwrap(),
+        ParakeetStreamEngine::CoherePreview
+    );
 }
 
 #[test]

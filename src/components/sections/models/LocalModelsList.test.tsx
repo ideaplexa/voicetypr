@@ -158,8 +158,18 @@ describe("local delivery labels", () => {
     expect(screen.getByText("25 languages · 904 MB · Live")).toBeInTheDocument();
   });
 
-  it("labels local Cohere Transcribe rows as after you stop", () => {
+  it("labels local Cohere Transcribe Nano rows as live", () => {
     list(cohere);
+    expect(screen.getByText("14 languages · 846 MB · Live")).toBeInTheDocument();
+  });
+
+  it("labels the full-precision Nano row as live", () => {
+    list({ ...cohere, name: "cohere-transcribe-2-nano-full" });
+    expect(screen.getByText("14 languages · 846 MB · Live")).toBeInTheDocument();
+  });
+
+  it("keeps local Cohere Transcribe Full rows after you stop", () => {
+    list({ ...cohere, name: "cohere-transcribe-2-full", display_name: "Cohere Transcribe 2 (full)" });
     expect(screen.getByText("14 languages · 846 MB · After you stop")).toBeInTheDocument();
   });
 });

@@ -1,4 +1,5 @@
 use super::*;
+use crate::remote::stream;
 use crate::{
     remote::{
         client,
@@ -64,6 +65,15 @@ impl ServerContext for Host {
         Ok(result("authoritative"))
     }
 }
+#[test]
+fn lan_streaming_does_not_advertise_cohere_preview_models() {
+    for suffix in ["nano-8bit", "nano-full", "full"] {
+        let model = format!("cohere-transcribe-2-{suffix}");
+        assert!(!stream::supported("parakeet", &model, true));
+    }
+    assert!(stream::supported("parakeet", "parakeet-tdt-0.6b-v3", true));
+}
+
 fn result(text: &str) -> TranscriptionResult {
     let job = TranscriptionJob::from_legacy_settings(
         TranscriptionSource::RemoteServer,

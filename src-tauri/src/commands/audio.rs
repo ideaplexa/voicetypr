@@ -91,7 +91,10 @@ use preview::{
     build_parakeet_stream_sink_factory, build_whisper_stream_sink_factory, emit_stream_event,
 };
 #[cfg(test)]
-use preview::{parakeet_preview_sink_eligible, parakeet_stream_engine_for_model};
+use preview::{
+    parakeet_preview_sink_eligible, parakeet_stream_engine_for_install,
+    parakeet_stream_engine_for_model,
+};
 #[path = "audio_config.rs"]
 mod config;
 #[path = "audio_history.rs"]

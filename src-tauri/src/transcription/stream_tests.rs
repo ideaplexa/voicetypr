@@ -102,6 +102,25 @@ fn error_event_is_terminal_and_closes_the_gate() {
 }
 
 #[test]
+fn tentative_only_partial_revisions_are_admitted_and_stale_revisions_rejected() {
+    let session_id = 41;
+    let mut gate = StreamSessionGate::new(session_id);
+    let tentative = |revision| TranscriptionStreamEvent::Partial {
+        session_id,
+        revision,
+        committed: String::new(),
+        tentative: "こんにちは、世界！".to_string(),
+    };
+
+    assert_eq!(gate.admit(&tentative(1)), Admit::Accept);
+    assert_eq!(gate.admit(&tentative(2)), Admit::Accept);
+    assert_eq!(gate.admit(&tentative(2)), Admit::StaleRevision);
+    assert_eq!(gate.admit(&tentative(1)), Admit::StaleRevision);
+    assert_eq!(gate.admit(&final_event(session_id, 3)), Admit::Accept);
+    assert_eq!(gate.admit(&tentative(4)), Admit::Closed);
+}
+
+#[test]
 fn committed_monotonicity_accepts_growth_and_rejects_shrink_or_rewrite() {
     assert!(StreamSessionGate::assert_committed_monotonic("", "hello"));
     assert!(StreamSessionGate::assert_committed_monotonic(
@@ -215,6 +234,16 @@ fn capability_shape_for_every_current_engine() {
         },
     );
 
+    assert_eq!(
+        EngineStreamCapabilities::COHERE_NANO_PREVIEW,
+        EngineStreamCapabilities {
+            supports_streaming: true,
+            supports_committed_prefix: false,
+            supports_tentative_tail: true,
+            supports_endpointing: false,
+            final_only: false,
+        }
+    );
     assert!(EngineStreamCapabilities::for_engine(ProviderEngine::Remote).supports_streaming);
     let final_only_engines = [
         ProviderEngine::Openai,

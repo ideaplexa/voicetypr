@@ -156,11 +156,16 @@ impl ParakeetClient {
                                         message: message.clone(),
                                     }));
                                 }
+                                let decline = code == "stream_preview_unavailable";
                                 if let Some(tx) = final_tx.take() {
                                     let _ = tx.send(Err(ParakeetError::SidecarError { code, message }));
                                 }
-                                let _ = sidecar;
-                                Self::clear_sidecar(&mut guard);
+                                // A capability decline answers the open request without
+                                // invalidating the loaded model or the batch sidecar.
+                                if !decline {
+                                    let _ = sidecar;
+                                    Self::clear_sidecar(&mut guard);
+                                }
                                 return;
                             }
                             Ok(_) => {}

@@ -1,6 +1,10 @@
 import Foundation
 import FluidAudio
 
+/// Whether the currently loaded Cohere install is the declared legacy generation.
+/// Legacy Nano stays dictation-capable but must decline live preview.
+@MainActor var cohereLoadedIsLegacy = false
+
 extension ParakeetSidecar {
     /// Downloads (when asked) and loads a Cohere model. Ordinary loads are
     /// strictly non-destructive: a checksum or generation mismatch is reported
@@ -10,6 +14,7 @@ extension ParakeetSidecar {
         let pin = model.pin
         do {
             let loaded: CoherePipeline.LoadedModels
+            var loadedIsLegacy = false
             if forceDownload {
                 loaded = try await CohereModelStore.install(
                     pin: pin,
@@ -63,6 +68,7 @@ extension ParakeetSidecar {
                     }
                     return false
                 }
+                loadedIsLegacy = installed.isLegacy
                 loaded = try await withLibraryStdoutRedirected {
                     try await CoherePipeline.loadModels(
                         encoderDir: installed.directory,
@@ -76,6 +82,7 @@ extension ParakeetSidecar {
             }
             coherePipeline = CoherePipeline()
             cohereModels = loaded
+            cohereLoadedIsLegacy = loadedIsLegacy
             isModelLoaded = true
             return true
         } catch let storeError as CohereStoreError {

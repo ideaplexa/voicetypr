@@ -51,8 +51,18 @@ async fn active_model_capabilities(
     }
     if engine == ProviderEngine::Parakeet {
         let settings = crate::commands::settings::get_settings(app.clone()).await?;
-        if !crate::parakeet::models::model_streams(&settings.current_model) {
+        let model = settings.current_model.as_str();
+        if !crate::parakeet::models::model_supports_live_preview(model) {
             return Ok(EngineStreamCapabilities::FINAL_ONLY);
+        }
+        if cfg!(target_os = "macos") && crate::parakeet::models::is_cohere_nano_model(model) {
+            let Some(manager) = app.try_state::<ParakeetManager>() else {
+                return Ok(EngineStreamCapabilities::FINAL_ONLY);
+            };
+            if manager.cohere_install_is_legacy(model) || manager.nano_metal_serves(app, model) {
+                return Ok(EngineStreamCapabilities::FINAL_ONLY);
+            }
+            return Ok(EngineStreamCapabilities::COHERE_NANO_PREVIEW);
         }
     }
     Ok(EngineStreamCapabilities::for_engine(engine))

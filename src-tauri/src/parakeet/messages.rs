@@ -196,13 +196,17 @@ pub enum ParakeetStreamEngine {
     /// timestamp so boundary-cut words stay revisable. Phase-1 / bench-only: the
     /// capability flip that selects it lives in Phase 2.
     DecodeAhead,
+    CoherePreview,
     UnifiedEnglish,
     NemotronMultilingual,
 }
 
 impl ParakeetStreamEngine {
     pub fn accepts_language_hint(self) -> bool {
-        matches!(self, Self::DecodeAhead | Self::NemotronMultilingual)
+        matches!(
+            self,
+            Self::DecodeAhead | Self::NemotronMultilingual | Self::CoherePreview
+        )
     }
 }
 
@@ -421,7 +425,6 @@ pub struct ParakeetSpeakerSegment {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn transcribe_command_serializes_custom_vocabulary_when_present() {
         let command = ParakeetCommand::Transcribe {
@@ -454,7 +457,6 @@ mod tests {
         assert_eq!(value["custom_vocabulary"][0]["aliases"][0], "voice typer");
         assert!(value["custom_vocabulary"][1].get("aliases").is_none());
     }
-
     #[test]
     fn transcribe_command_omits_empty_custom_vocabulary() {
         let command = ParakeetCommand::Transcribe {
@@ -489,7 +491,6 @@ mod tests {
             config: None,
             warm: false,
         };
-
         use ParakeetStreamEngine::*;
         for (model, engine) in [
             ("parakeet-tdt-0.6b-v3", DecodeAhead),
@@ -505,7 +506,6 @@ mod tests {
         }
         assert!(!UnifiedEnglish.accepts_language_hint());
     }
-
     #[test]
     fn ctc_download_command_serializes_snake_case_type() {
         let value = serde_json::to_value(ParakeetCommand::DownloadCtcModels {}).unwrap();
@@ -660,13 +660,13 @@ mod tests {
 
     #[test]
     fn native_stream_engines_use_sidecar_wire_names() {
-        assert_eq!(
-            serde_json::to_value(ParakeetStreamEngine::UnifiedEnglish).unwrap(),
-            "unified_english"
-        );
-        assert_eq!(
-            serde_json::to_value(ParakeetStreamEngine::NemotronMultilingual).unwrap(),
-            "nemotron_multilingual"
-        );
+        use ParakeetStreamEngine::*;
+        for (engine, wire) in [
+            (UnifiedEnglish, "unified_english"),
+            (NemotronMultilingual, "nemotron_multilingual"),
+            (CoherePreview, "cohere_preview"),
+        ] {
+            assert_eq!(serde_json::to_value(engine).unwrap(), wire);
+        }
     }
 }

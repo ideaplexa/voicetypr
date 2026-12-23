@@ -6,11 +6,11 @@ use super::{
     build_translation_failed_history_metadata, build_writing_history_metadata,
     classify_polish_outcome, consume_pending_stop_after_start, decide_start_readiness,
     emit_recording_too_short_feedback, finalize_in_flight_audio, is_ai_auth_error,
-    is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_model,
-    persist_if_current, plan_desktop_writing_success, queue_stop_during_start,
-    recording_generation_is_stale, recording_license_state, recording_started_cue_eligible,
-    set_in_flight_transcription_audio, silence_event_runs_in_state, silence_timeout_disposition,
-    stop_should_reset_to_idle, sync_retranscription_failure_metadata,
+    is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_install,
+    parakeet_stream_engine_for_model, persist_if_current, plan_desktop_writing_success,
+    queue_stop_during_start, recording_generation_is_stale, recording_license_state,
+    recording_started_cue_eligible, set_in_flight_transcription_audio, silence_event_runs_in_state,
+    silence_timeout_disposition, stop_should_reset_to_idle, sync_retranscription_failure_metadata,
     take_in_flight_transcription_audio, transcript_ready_cue_eligible, RecordingConfig,
     RecordingLicenseState, SilenceDetectorEvent, SilenceTimeoutDisposition, StartReadinessDecision,
     StopInFlightGuard, TranscriptionFailure, TranscriptionStatus,
@@ -1600,10 +1600,42 @@ fn parakeet_models_route_to_their_streaming_engines() {
     for model in [
         "cohere-transcribe-2-nano-8bit",
         "cohere-transcribe-2-nano-full",
-        "cohere-transcribe-2-full",
     ] {
-        assert_eq!(parakeet_stream_engine_for_model(model), None);
+        assert_eq!(
+            parakeet_stream_engine_for_model(model),
+            Some(ParakeetStreamEngine::CoherePreview)
+        );
     }
+    assert_eq!(
+        parakeet_stream_engine_for_model("cohere-transcribe-2-full"),
+        None
+    );
+}
+
+#[test]
+fn cohere_nano_preview_declines_for_legacy_install_or_metal_pilot() {
+    use crate::parakeet::messages::ParakeetStreamEngine;
+
+    for model in [
+        "cohere-transcribe-2-nano-8bit",
+        "cohere-transcribe-2-nano-full",
+    ] {
+        assert_eq!(
+            parakeet_stream_engine_for_install(model, false, false),
+            Some(ParakeetStreamEngine::CoherePreview)
+        );
+        assert_eq!(parakeet_stream_engine_for_install(model, true, false), None);
+        assert_eq!(parakeet_stream_engine_for_install(model, false, true), None);
+    }
+    assert_eq!(
+        parakeet_stream_engine_for_install("cohere-transcribe-2-full", false, false),
+        None
+    );
+    // The Metal-pilot exclusion is Cohere-specific and must not disable TDT preview.
+    assert_eq!(
+        parakeet_stream_engine_for_install("parakeet-tdt-0.6b-v3", false, true),
+        Some(ParakeetStreamEngine::DecodeAhead)
+    );
 }
 
 /// RecordingConfig with an empty model — exercises the `!model.is_empty()`

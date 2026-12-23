@@ -594,8 +594,8 @@ enum SupportedModel: Hashable {
             return engine == "unified_english"
         case .nemotronMultilingual1120:
             return engine == "nemotron_multilingual"
-        case .cohere:
-            return false
+        case .cohere(let model):
+            return engine == "cohere_preview" && model != .full
         }
     }
 }
@@ -631,6 +631,7 @@ final class ActiveStreamSession {
         case slidingWindow(SlidingWindowAsrManager)
         case eou(StreamingEouAsrManager)
         case decodeAhead(DecodeAheadAsrSession)
+        case coherePreview(CoherePreviewSession)
         case unified(StreamingUnifiedAsrManager)
         case nemotronMultilingual(StreamingNemotronMultilingualAsrManager)
     }
@@ -1940,6 +1941,10 @@ struct ParakeetSidecar {
             await CohereStoreHarness.run()
             return
         }
+        if CommandLine.arguments.contains("--cohere-preview-harness") {
+            await CoherePreviewHarness.run()
+            return
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--light-cache-harness"),
             CommandLine.arguments.count > index + 1
         {
@@ -2519,6 +2524,7 @@ struct ParakeetSidecar {
         nemotronMultilingualManager = nil
         coherePipeline = nil
         cohereModels = nil
+        cohereLoadedIsLegacy = false
         isModelLoaded = false
         loadedModelVersion = nil
         loadedModel = nil
@@ -3234,6 +3240,14 @@ struct ParakeetSidecar {
                 activeStreamSession = session
                 sendResponse(StreamStartedResponse(), encoder: encoder)
 
+            case "cohere_preview":
+                startCoherePreviewStream(
+                    command: command,
+                    sampleRate: sampleRate,
+                    channels: channels,
+                    encoder: encoder
+                )
+
             case "decode_ahead":
                 guard let sharedManager = asrManager else {
                     sendError("model_not_loaded", message: "Parakeet engine is not initialized for decode_ahead streaming", encoder: encoder)
@@ -3349,6 +3363,8 @@ struct ParakeetSidecar {
             }
         case .decodeAhead(let decodeSession):
             await session.enqueueDecodeAheadChunk(buffer, decodeSession: decodeSession)
+        case .coherePreview(let previewSession):
+            await previewSession.ingestSamples(buffer)
         case .unified(let manager):
             do {
                 try await manager.appendAudio(buffer)
@@ -3394,6 +3410,10 @@ struct ParakeetSidecar {
             }
             return
         }
+        if case .coherePreview(let previewSession) = session.engine {
+            finalizeCoherePreviewStream(session: session, previewSession: previewSession, encoder: encoder)
+            return
+        }
         activeStreamSession = nil
 
         do {
@@ -3413,8 +3433,8 @@ struct ParakeetSidecar {
                     throw error
                 }
                 await manager.reset()
-            case .decodeAhead:
-                return // Handled by the cancellable task above.
+            case .decodeAhead, .coherePreview:
+                return // Handled by the cancellable tasks above.
             case .unified(let manager):
                 finalText = try await manager.finish()
             case .nemotronMultilingual(let manager):
@@ -3449,6 +3469,8 @@ struct ParakeetSidecar {
                 }
             case .decodeAhead(let decodeSession):
                 await session.cancelDecodeAheadImmediately(decodeSession)
+            case .coherePreview(let previewSession):
+                await previewSession.cancel()
             case .unified(let manager):
                 try await manager.reset()
             case .nemotronMultilingual(let manager):
