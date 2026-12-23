@@ -261,6 +261,9 @@ extension ParakeetSidecar {
         if let session = activeStreamSession,
            case .coherePreview(let previewSession) = session.engine
         {
+            session.finalizationCancelled = true
+            session.finalizationTask?.cancel()
+            activeStreamSession = nil
             await previewSession.cancel()
         }
         try await gate.acquire()
@@ -631,9 +634,11 @@ enum CoherePreviewHarness {
             await second.cancel()
         }
 
-        // Authoritative Cohere transcription uses the same slot. It waits for
-        // the outliving preview prediction and enters Core ML only after that
-        // prediction has fully exited.
+        // Authoritative Cohere transcription preempts an active Cohere preview
+        // session directly through the protocol admission gate (not rejected as
+        // stream_busy), cancels and clears activeStreamSession itself, waits for
+        // the lingering preview prediction to exit, and enters Core ML only after
+        // the slot is free.
         do {
             let control = Control()
             let sharedGate = CohereInferenceGate()
@@ -643,9 +648,23 @@ enum CoherePreviewHarness {
                 emitPartial: { text, confirmed in Task { await recorder.record(text, confirmed: confirmed) } },
                 inferenceGate: sharedGate
             )
+            let (transcribeAllowed, unloadBlocked, startBlocked) = await MainActor.run {
+                let active = ActiveStreamSession(
+                    engine: .coherePreview(preview),
+                    sampleRate: 16_000,
+                    channels: 1,
+                    encoder: JSONEncoder()
+                )
+                activeStreamSession = active
+                return (
+                    !ParakeetSidecar.isHeavyCommandBlockedDuringStream("transcribe", activeSession: active),
+                    ParakeetSidecar.isHeavyCommandBlockedDuringStream("unload_model", activeSession: active),
+                    ParakeetSidecar.isHeavyCommandBlockedDuringStream("start_stream", activeSession: active)
+                )
+            }
+
             await feed(preview, seconds: 0.8)
             let previewStarted = await waitUntil { await control.callCount() == 1 }
-            await preview.cancel()
 
             let authoritativeTask = Task {
                 try await ParakeetSidecar.withAuthoritativeCohereInference(gate: sharedGate) {
@@ -653,16 +672,19 @@ enum CoherePreviewHarness {
                 }
             }
             try? await Task.sleep(for: .milliseconds(100))
+            let sessionCleared = await MainActor.run { activeStreamSession == nil }
             let callsWhilePreviewBlocked = await control.callCount()
             await control.openGate()
             let authoritativeResult = try? await authoritativeTask.value
+            await MainActor.run { activeStreamSession = nil }
             let calls = await control.callCount()
             let maxActive = await control.maxActiveCount()
             let emissions = await recorder.snapshot()
-            check("authoritative_transcription_waits_for_lingering_preview_inference",
-                  previewStarted && callsWhilePreviewBlocked == 1 && calls == 2
+            check("authoritative_transcription_preempts_active_preview_and_waits_for_gate",
+                  transcribeAllowed && unloadBlocked && startBlocked && previewStarted
+                      && sessionCleared && callsWhilePreviewBlocked == 1 && calls == 2
                       && maxActive == 1 && authoritativeResult == "authoritative" && emissions.isEmpty,
-                  detail: "started=\(previewStarted) callsWhileBlocked=\(callsWhilePreviewBlocked) calls=\(calls) maxActive=\(maxActive) result=\(String(reflecting: authoritativeResult))")
+                  detail: "allow=\(transcribeAllowed) unload=\(unloadBlocked) start=\(startBlocked) started=\(previewStarted) cleared=\(sessionCleared) callsWhileBlocked=\(callsWhilePreviewBlocked) calls=\(calls) maxActive=\(maxActive) result=\(String(reflecting: authoritativeResult))")
         }
 
         // A partial already inside its check-and-write critical section owns

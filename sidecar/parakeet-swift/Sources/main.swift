@@ -2001,7 +2001,9 @@ struct ParakeetSidecar {
                 }
 
                 let commandType = json["type"] as? String
-                if activeStreamSession != nil && isHeavyCommandBlockedDuringStream(commandType) {
+                if let active = activeStreamSession,
+                   isHeavyCommandBlockedDuringStream(commandType, activeSession: active)
+                {
                     sendError("stream_busy", message: "Parakeet streaming session is active; finish or cancel it before running this command", encoder: encoder)
                     continue
                 }
@@ -2905,7 +2907,16 @@ struct ParakeetSidecar {
         }
     }
 
-    static func isHeavyCommandBlockedDuringStream(_ commandType: String?) -> Bool {
+    static func isHeavyCommandBlockedDuringStream(
+        _ commandType: String?,
+        activeSession: ActiveStreamSession? = nil
+    ) -> Bool {
+        if commandType == "transcribe",
+           let activeSession,
+           case .coherePreview = activeSession.engine
+        {
+            return false
+        }
         switch commandType {
         case "load_model", "download_model", "unload_model", "delete_model", "transcribe", "download_ctc_models", "download_eou_model", "warmup", "warmup_eou", "diarize", "start_stream":
             return true
