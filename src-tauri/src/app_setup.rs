@@ -647,7 +647,7 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &tauri::WindowE
             // Close-to-tray ONLY when a tray icon exists. If tray creation
             // failed at startup, prevent_close + hide would strand the app as a
             // background process with no way back -> let the close proceed (quit).
-            if window.app_handle().tray_by_id("main").is_some() {
+            if crate::app_tray::tray_is_available(window.app_handle()) {
                 api.prevent_close();
                 if hide_main_window(window.app_handle()) {
                     log::info!("Main window hidden instead of closed");

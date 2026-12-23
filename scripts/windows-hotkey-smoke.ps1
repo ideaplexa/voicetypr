@@ -18,11 +18,13 @@ $ErrorActionPreference = 'Stop'
 
 $script:appPid = $null
 $script:appProcess = $null
+$script:appStarted = $null
 $script:panicBefore = 0
 function Stop-App {
     if ($script:appPid) { Stop-Process -Id $script:appPid -Force -ErrorAction SilentlyContinue }
     $script:appPid = $null
     $script:appProcess = $null
+    $script:appStarted = $null
     Start-Sleep -Seconds 2
 }
 
@@ -258,6 +260,37 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
         $code = if ($exited) { '0x{0:X8}' -f $p.ExitCode } else { 'running' }
         $panic = (Get-LogCount 'Application panic') -gt $script:panicBefore
         Write-Host ("app diagnostics: exited {0}, code {1}, panic {2}" -f $exited, $code, $panic)
+        if ($exited -and $script:appStarted) {
+            try {
+                $filter = @{
+                    LogName      = 'Application'
+                    ProviderName = 'Application Error'
+                    Id           = 1000
+                    StartTime    = $script:appStarted
+                }
+                :poll for ($i = 0; $i -lt 12; $i++) {
+                    foreach ($event in (Get-WinEvent -FilterHashtable $filter `
+                        -ErrorAction SilentlyContinue -WarningAction SilentlyContinue)) {
+                        $d = @{}
+                        foreach ($field in ([xml]$event.ToXml()).Event.EventData.Data) {
+                            $d[$field.GetAttribute('Name')] = $field.InnerText
+                        }
+                        if ($d.AppName -ne 'voicetypr.exe' -or
+                            ($d.ProcessId -as [uint32]) -ne $ProcessId) { continue }
+                        if ($d.ModuleName -match '\A[A-Za-z0-9_.-]{1,128}\z' -and
+                            $d.ModuleVersion -match '\A[0-9.]{1,40}\z' -and
+                            $d.ExceptionCode -match '\A(?:0x)?[0-9a-f]{8}\z' -and
+                            $d.FaultingOffset -match '\A(?:0x)?[0-9a-f]{1,16}\z') {
+                            Write-Host ('app crash event: module={0} version={1} exception={2} offset={3}' -f
+                                $d.ModuleName, $d.ModuleVersion,
+                                $d.ExceptionCode, $d.FaultingOffset)
+                            break poll
+                        }
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
+            } catch {}
+        }
     }
     $fgPid = [HotkeySmoke]::ForegroundPid()
     $fgName = '-'
@@ -278,6 +311,7 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
 function Start-App {
     $engineBefore = Get-LogCount 'keytrigger: native trigger engine started'
     $script:panicBefore = Get-LogCount 'Application panic'
+    $script:appStarted = Get-Date
     $app = Start-Process -FilePath $ExePath -PassThru
     $script:appPid = $app.Id
     $script:appProcess = $app

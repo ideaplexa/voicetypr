@@ -55,7 +55,7 @@ pub(crate) fn hide_main_window(app: &tauri::AppHandle) -> bool {
     // If the system tray failed to create (e.g. the Windows shell notification
     // area wasn't ready at startup), hiding the window would leave the app
     // running with no way to bring it back. Keep the window visible instead.
-    if app.tray_by_id("main").is_none() {
+    if !crate::app_tray::tray_is_available(app) {
         log::warn!("No tray icon present; keeping main window visible instead of hiding to tray");
         return false;
     }
