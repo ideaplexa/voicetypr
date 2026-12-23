@@ -73,7 +73,11 @@ export function ModelOptions({
   const paragraphsUnavailable = engine === "deepgram" && settings?.transcription_mode === "live_preview";
   const showFillers = supportsFillerRemoval(activeLanguage, isEnglishOnlyModel);
 
-  const save = (patch: { transcript_paragraphs?: boolean; transcript_remove_fillers?: boolean }) => {
+  const save = (patch: {
+    transcript_paragraphs?: boolean;
+    transcript_remove_fillers?: boolean;
+    gemini_native_cleanup?: boolean;
+  }) => {
     void updateSettings(patch).catch((error) => {
       log.error("Failed to update transcript option:", error);
       toast.error("Failed to update setting");
@@ -107,7 +111,9 @@ export function ModelOptions({
           description={
             paragraphsUnavailable
               ? "Deepgram paragraphs need Real-time words off."
-              : "Starts a new paragraph when you pause on long dictations"
+              : engine === "deepgram"
+                ? "New paragraph at long pauses. Turn off to get Deepgram text sooner."
+                : "Starts a new paragraph when you pause on long dictations"
           }
           control={
             <Switch
@@ -131,6 +137,24 @@ export function ModelOptions({
               checked={showFillers && (settings?.transcript_remove_fillers ?? true)}
               disabled={!showFillers}
               onCheckedChange={(checked) => save({ transcript_remove_fillers: checked })}
+            />
+          }
+        />
+      ) : null}
+      {engine === "gemini" ? (
+        <OptionRow
+          title="Gemini cleanup"
+          description={
+            polishOn
+              ? "Gemini cleans up your speech itself. Polish is also on, so text is cleaned twice; one is enough."
+              : "Gemini cleans up your speech itself. Off keeps your words as spoken."
+          }
+          control={
+            <Switch
+              id={`${baseId}-gemini-cleanup`}
+              aria-label="Gemini cleanup"
+              checked={settings?.gemini_native_cleanup ?? false}
+              onCheckedChange={(checked) => save({ gemini_native_cleanup: checked })}
             />
           }
         />

@@ -292,3 +292,23 @@ fn assemblyai_stream_sink_eligibility_covers_the_32_streaming_languages() {
         assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
     }
 }
+
+#[test]
+fn deepgram_streams_regular_dictation_unless_paragraphs_need_the_upload_path() {
+    let config = RecordingConfig {
+        current_engine: "deepgram".into(),
+        ..muse_recording_config()
+    };
+    let eligible = |live_preview, paragraphs| {
+        deepgram_stream_sink_eligible(true, true, &config, true, live_preview, paragraphs)
+    };
+    assert!(eligible(false, false));
+    assert!(!eligible(false, true));
+    assert!(eligible(true, true));
+    assert!(!deepgram_stream_sink_eligible(
+        true, true, &config, false, false, false
+    ));
+    assert!(!deepgram_stream_sink_eligible(
+        false, true, &config, true, false, false
+    ));
+}

@@ -105,6 +105,7 @@ settings_patch_fields! {
     transcription_mode: String,
     transcript_paragraphs: bool,
     transcript_remove_fillers: bool,
+    gemini_native_cleanup: bool,
     update_channel: String,
 }
 

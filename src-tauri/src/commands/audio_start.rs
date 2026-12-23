@@ -179,7 +179,7 @@ pub(super) fn construct(
             let realtime = !setup.preview.audio_clip
                 && matches!(
                     config.current_engine.as_str(),
-                    "soniox" | "muse" | "assemblyai"
+                    "soniox" | "deepgram" | "muse" | "assemblyai"
                 )
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
                 && direct;

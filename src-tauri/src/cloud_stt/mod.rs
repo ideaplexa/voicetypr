@@ -24,6 +24,7 @@ pub(crate) mod ws_session;
 // in commands::audio (plan 043).
 pub(crate) mod deepgram_rt;
 pub(crate) mod deepgram_ws;
+pub(crate) use deepgram::is_nova3 as is_deepgram_nova3;
 pub(crate) mod muse;
 pub(crate) mod soniox_rt;
 pub(crate) mod soniox_ws;
@@ -429,6 +430,7 @@ impl CloudProvider {
                     audio_path,
                     language,
                     Some(vocabulary),
+                    crate::commands::settings::read_gemini_native_cleanup(app),
                 ))
                 .await
             }

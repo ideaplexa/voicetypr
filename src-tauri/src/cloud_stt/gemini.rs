@@ -182,15 +182,13 @@ pub(crate) async fn transcribe(
     let audio = read_audio(path).await?;
     let vocabulary = sanitize_vocabulary(config.vocabulary);
     let instruction = instruction(config, &vocabulary);
-    let native_config = matches!(config.model, DEFAULT_MODEL | "gemini-3.5-transcribe").then_some(
-        GenerationConfig {
-            audio_transcription_config: AudioTranscriptionConfig {
-                mode: if config.cleanup { "SMART" } else { "VERBATIM" },
-                language_codes: config.language.map(|language| [language]),
-                custom_vocabulary: &vocabulary,
-            },
+    let native_config = has_native_cleanup(config.model).then_some(GenerationConfig {
+        audio_transcription_config: AudioTranscriptionConfig {
+            mode: if config.cleanup { "SMART" } else { "VERBATIM" },
+            language_codes: config.language.map(|language| [language]),
+            custom_vocabulary: &vocabulary,
         },
-    );
+    });
     let body = serde_json::to_vec(&Request {
         contents: [Content {
             parts: [
@@ -223,6 +221,11 @@ pub(crate) async fn transcribe(
         body.extend_from_slice(&chunk);
     }
     parse_transcript(&body)
+}
+
+/// Models that accept the native transcription config (vocabulary, mode).
+pub(crate) fn has_native_cleanup(model: &str) -> bool {
+    matches!(model, DEFAULT_MODEL | "gemini-3.5-transcribe")
 }
 
 fn base_endpoint(base_url: &str) -> Result<(Url, bool), GeminiError> {
@@ -303,16 +306,21 @@ async fn validate_key_at(base_url: &str, api_key: &str) -> Result<(), GeminiErro
     check_status(response.status())
 }
 
-/// Transcribe through the cloud-provider catalog adapter. Gemini's cleanup is
-/// kept off because Voicetypr's writing pipeline owns post-processing.
+/// Transcribe through the cloud-provider catalog adapter. Gemini's cleanup stays
+/// off unless the user opted in: Voicetypr's writing pipeline owns
+/// post-processing.
 pub(super) async fn transcribe_typed(
     api_key: &str,
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
     vocabulary: Option<&crate::writing::WritingSettings>,
+    cleanup: bool,
 ) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
-    transcribe_typed_at(BASE_URL, api_key, model, audio_path, language, vocabulary).await
+    transcribe_typed_at(
+        BASE_URL, api_key, model, audio_path, language, vocabulary, cleanup,
+    )
+    .await
 }
 
 pub(super) async fn transcribe_typed_at(
@@ -322,6 +330,7 @@ pub(super) async fn transcribe_typed_at(
     audio_path: &Path,
     language: Option<&str>,
     vocabulary: Option<&crate::writing::WritingSettings>,
+    cleanup: bool,
 ) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
     common::check_submission()?;
     let vocabulary = vocabulary
@@ -332,7 +341,7 @@ pub(super) async fn transcribe_typed_at(
         base_url,
         language,
         vocabulary: &vocabulary,
-        cleanup: false,
+        cleanup,
         timeout: Duration::from_secs(30 * 60),
     };
     let text = transcribe(audio_path, api_key, &config)

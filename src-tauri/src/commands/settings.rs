@@ -26,8 +26,9 @@ pub use settings_schema::{
 #[allow(unused_imports)]
 pub(crate) use settings_schema::{
     migrate_whisper_speed_mode_default_on, normalize_island_start_details,
-    read_transcript_paragraphs, read_transcript_remove_fillers, read_whisper_speed_mode,
-    resolve_pill_indicator_mode, transcript_remove_fillers, WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
+    read_gemini_native_cleanup, read_transcript_paragraphs, read_transcript_remove_fillers,
+    read_whisper_speed_mode, resolve_pill_indicator_mode, transcript_remove_fillers,
+    WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
 };
 use settings_schema::{
     normalize_settings_mode, resolve_pill_indicator_style, update_channel_to_persist,

@@ -1,0 +1,10 @@
+{
+  "soniox": "live_words",
+  "openai": "after_you_stop",
+  "groq": "after_you_stop",
+  "deepgram": "live_words",
+  "cohere": "after_you_stop",
+  "gemini": "after_you_stop",
+  "muse": "live_turns",
+  "assemblyai": "live_words"
+}

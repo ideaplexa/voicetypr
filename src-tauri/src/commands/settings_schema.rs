@@ -137,6 +137,9 @@ pub struct Settings {
     // Shared local formatting stage: drop English fillers (um, uh) and obvious stutters.
     #[serde(default = "default_true")]
     pub transcript_remove_fillers: bool,
+    // Opt-in: let Gemini clean up speech itself (SMART) instead of VERBATIM.
+    #[serde(default)]
+    pub gemini_native_cleanup: bool,
     // Direct-install updater channel: "stable" | "beta"
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
@@ -200,6 +203,7 @@ impl Default for Settings {
             transcription_mode: TRANSCRIPTION_MODE_REGULAR.to_string(),
             transcript_paragraphs: true,
             transcript_remove_fillers: true,
+            gemini_native_cleanup: false,
             update_channel: default_update_channel(),
             first_week: FirstWeekProgress::default(),
         }
@@ -301,6 +305,15 @@ pub(crate) fn read_transcript_remove_fillers(app: &AppHandle) -> bool {
     app.store("settings")
         .map(|store| transcript_remove_fillers(&store))
         .unwrap_or(true)
+}
+
+/// Off unless the user opted in.
+pub(crate) fn read_gemini_native_cleanup(app: &AppHandle) -> bool {
+    app.store("settings")
+        .ok()
+        .and_then(|store| store.get("gemini_native_cleanup"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
 }
 
 /// On when never saved; a saved value, including false, is kept.

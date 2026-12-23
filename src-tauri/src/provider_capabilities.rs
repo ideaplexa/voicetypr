@@ -4,6 +4,9 @@
 //! catalog, or formatting-LLM provider data. Context byte limits intentionally live in
 //! `writing.rs`'s `ProviderContextTarget`, not here.
 
+mod resolve;
+pub use resolve::{resolve, DeliveryMode, PrivacyFact, ResolvedCapability, VocabularyStrategy};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderEngine {
     Whisper,

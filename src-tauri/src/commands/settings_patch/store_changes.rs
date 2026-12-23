@@ -314,6 +314,14 @@ impl SettingsPatch {
             );
         }
 
+        if self.gemini_native_cleanup.is_some() {
+            set(
+                &mut changes,
+                "gemini_native_cleanup",
+                settings.gemini_native_cleanup,
+            );
+        }
+
         if self.update_channel.is_some() {
             let requested = UpdateChannel::from_stored(Some(&settings.update_channel));
             match update_channel_to_persist(
