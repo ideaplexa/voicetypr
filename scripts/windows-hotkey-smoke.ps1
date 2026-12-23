@@ -260,36 +260,66 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
         $code = if ($exited) { '0x{0:X8}' -f $p.ExitCode } else { 'running' }
         $panic = (Get-LogCount 'Application panic') -gt $script:panicBefore
         Write-Host ("app diagnostics: exited {0}, code {1}, panic {2}" -f $exited, $code, $panic)
+        $wv2 = '-'
+        try {
+            $reg = Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+            if ($reg -and $reg.pv -match '\A[0-9.]{1,40}\z') { $wv2 = $reg.pv }
+        } catch {}
+        Write-Host ("stages: webview2={0} pill_created={1} pill_shown={2} avail_none={3} avail_ok={4} startup_done={5}" -f `
+            $wv2, `
+            (Test-LogLine 'Startup: pill window pre-created hidden'), `
+            (Test-LogLine "Startup: Showing pill because mode is 'always'"), `
+            (Test-LogLine 'No speech recognition engines are ready'), `
+            (Test-LogLine 'At least one speech recognition engine is ready'), `
+            (Test-LogLine 'Startup checks COMPLETED'))
         if ($exited -and $script:appStarted) {
+            $foundEvent = $false
             try {
                 $filter = @{
                     LogName      = 'Application'
                     ProviderName = 'Application Error'
                     Id           = 1000
-                    StartTime    = $script:appStarted
+                    StartTime    = $script:appStarted.AddSeconds(-2)
                 }
                 :poll for ($i = 0; $i -lt 12; $i++) {
                     foreach ($event in (Get-WinEvent -FilterHashtable $filter `
                         -ErrorAction SilentlyContinue -WarningAction SilentlyContinue)) {
-                        $d = @{}
-                        foreach ($field in ([xml]$event.ToXml()).Event.EventData.Data) {
-                            $d[$field.GetAttribute('Name')] = $field.InnerText
-                        }
-                        if ($d.AppName -ne 'voicetypr.exe' -or
-                            ($d.ProcessId -as [uint32]) -ne $ProcessId) { continue }
-                        if ($d.ModuleName -match '\A[A-Za-z0-9_.-]{1,128}\z' -and
-                            $d.ModuleVersion -match '\A[0-9.]{1,40}\z' -and
-                            $d.ExceptionCode -match '\A(?:0x)?[0-9a-f]{8}\z' -and
-                            $d.FaultingOffset -match '\A(?:0x)?[0-9a-f]{1,16}\z') {
-                            Write-Host ('app crash event: module={0} version={1} exception={2} offset={3}' -f
-                                $d.ModuleName, $d.ModuleVersion,
-                                $d.ExceptionCode, $d.FaultingOffset)
+                        $props = $event.Properties
+                        if (-not $props -or $props.Count -lt 9) { continue }
+                        $appName = [string]$props[0].Value
+                        if ($appName -ne 'voicetypr.exe') { continue }
+                        $mod = [string]$props[3].Value
+                        $ver = [string]$props[4].Value
+                        $exc = [string]$props[6].Value
+                        $off = [string]$props[7].Value
+                        if ($mod -match '\A[A-Za-z0-9_.-]{1,128}\z' -and
+                            $ver -match '\A[0-9.]{1,40}\z' -and
+                            $exc -match '\A(?:0x)?[0-9a-fA-F]{8}\z' -and
+                            $off -match '\A(?:0x)?[0-9a-fA-F]{1,16}\z') {
+                            Write-Host ('app crash event: module={0} version={1} exception={2} offset={3}' -f $mod, $ver, $exc, $off)
+                            $foundEvent = $true
                             break poll
                         }
                     }
                     Start-Sleep -Milliseconds 500
                 }
-            } catch {}
+            } catch {
+                Write-Host 'app crash event: query_error'
+            }
+            if (-not $foundEvent) { Write-Host 'app crash event: none' }
+
+            # Controlled diagnostic probe on failure only: does pill_indicator_mode=never avoid the crash?
+            try {
+                Set-Seed ($comboSeed + @{ pill_indicator_mode = 'never' })
+                $probe = Start-Process -FilePath $ExePath -PassThru
+                [void]$probe.Handle
+                $probeExited = $probe.WaitForExit(8000)
+                $probeCode = if ($probeExited) { '0x{0:X8}' -f $probe.ExitCode } else { 'running' }
+                Write-Host ("pill-never probe: exited {0}, code {1}" -f $probeExited, $probeCode)
+                if (-not $probeExited) { Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue }
+            } catch {
+                Write-Host 'pill-never probe: error'
+            }
         }
     }
     $fgPid = [HotkeySmoke]::ForegroundPid()
