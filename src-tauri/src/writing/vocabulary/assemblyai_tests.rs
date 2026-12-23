@@ -195,4 +195,40 @@ mod tests {
             assert_eq!(pair[1], format!("term{suffix} spoken"));
         }
     }
+
+    #[test]
+    fn rest_keyterms_clamp_to_universal_2_budget_when_fallback_may_run() {
+        let custom_words = (0..250)
+            .map(|index| custom_word(&format!("alpha{index} beta{index}"), None, None, true))
+            .collect();
+        let settings = WritingSettings {
+            custom_words,
+            ..WritingSettings::default()
+        };
+
+        // Explicit 3.7 language gets the 1,000-word budget.
+        assert_eq!(
+            compile_assemblyai_rest_keyterms(&settings, Some("en"), DEFAULT_MODEL).len(),
+            250
+        );
+        // Non-3.7 languages (e.g. Bengali, Polish) and auto/unknown clamp to
+        // Universal-2's 200-word budget because `[assemblyai-stt-3-7, universal-2]`
+        // can execute on Universal-2.
+        for language in [Some("bn"), Some("pl"), None] {
+            let terms = compile_assemblyai_rest_keyterms(&settings, language, DEFAULT_MODEL);
+            assert_eq!(terms.len(), 100, "language={language:?}");
+            assert_eq!(
+                terms
+                    .iter()
+                    .map(|term| term.split_whitespace().count())
+                    .sum::<usize>(),
+                200
+            );
+        }
+        // Unknown model IDs also fall back conservatively to 200 words.
+        assert_eq!(
+            compile_assemblyai_rest_keyterms(&settings, Some("en"), "unknown-model").len(),
+            100
+        );
+    }
 }

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::super::WritingSettings;
 use super::terms::{ranked_vocabulary, strip_control_chars};
-use crate::cloud_stt::assemblyai::{DEFAULT_MODEL, UNIVERSAL_2_MODEL};
+use crate::cloud_stt::assemblyai::{supports_streaming_language, DEFAULT_MODEL};
 
 /// AssemblyAI realtime accepts at most 100 keyterms, each no more than
 /// 50 characters. Overlong terms are dropped whole rather than truncated.
@@ -167,15 +167,22 @@ pub fn compile_assemblyai_ws_keyterms(
 /// Compile AssemblyAI batch `keyterms_prompt` values for the selected model.
 /// Phrases over six words are dropped whole, and every whitespace-separated
 /// word in every phrase counts against the model's total word budget.
+///
+/// Default AssemblyAI 3.7 batch requests include `universal-2` as a fallback
+/// for languages outside the 32 covered by 3.7 (or auto-detect), so the higher
+/// 1,000-word budget is used only when the language is explicitly one of those
+/// 32; otherwise we clamp to Universal-2's 200-word cap.
 pub fn compile_assemblyai_rest_keyterms(
     settings: &WritingSettings,
     transcript_language: Option<&str>,
     model: &str,
 ) -> Vec<String> {
-    let word_budget = match model.trim() {
-        UNIVERSAL_2_MODEL => UNIVERSAL_2_REST_KEYTERM_WORD_BUDGET,
-        DEFAULT_MODEL => ASSEMBLYAI_37_REST_KEYTERM_WORD_BUDGET,
-        _ => ASSEMBLYAI_37_REST_KEYTERM_WORD_BUDGET,
+    let word_budget = if model.trim() == DEFAULT_MODEL
+        && transcript_language.is_some_and(supports_streaming_language)
+    {
+        ASSEMBLYAI_37_REST_KEYTERM_WORD_BUDGET
+    } else {
+        UNIVERSAL_2_REST_KEYTERM_WORD_BUDGET
     };
     compile_keyterms(
         settings,
