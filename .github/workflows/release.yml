@@ -29,6 +29,14 @@ on:
         required: false
         default: false
         type: boolean
+      macos_intel_runner:
+        description: 'Runner for build-macos-x86_64 (macos-15 cross-compile, or macos-15-intel native fallback)'
+        required: false
+        default: macos-15
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
 
 env:
   CARGO_TERM_COLOR: always
@@ -360,13 +368,25 @@ jobs:
   # ===========================================
   build-macos-x86_64:
     needs: prepare
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.macos_intel_runner || 'macos-15' }}
     timeout-minutes: 180
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      OPUS_NO_PKG: '1'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Preflight Rosetta 2 for x86_64 verification
+        if: runner.arch == 'ARM64'
+        run: |
+          if ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            echo "::error::Rosetta 2 is required on macos-15 to verify the cross-compiled x86_64 Parakeet sidecar"
+            echo "::error::Install Rosetta 2 in the runner image or select macos-15-intel for a native Intel build"
+            exit 1
+          fi
 
       - name: Set GGML CPU baseline
         uses: ./.github/actions/ggml-cpu-baseline
@@ -389,24 +409,37 @@ jobs:
               | sort -V \
               | tail -1
           )
+          rustflags="--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1"
           if [ -n "$clang_runtime" ]; then
+            if ! lipo -archs "$clang_runtime" | tr ' ' '\n' | grep -qx x86_64; then
+              echo "::error::compiler-rt archive $clang_runtime lacks an x86_64 slice"
+              exit 1
+            fi
             echo "Linking compiler-rt archive: $clang_runtime"
-            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1 -C link-arg=$clang_runtime" >> "$GITHUB_ENV"
+            rustflags="$rustflags -C link-arg=$clang_runtime"
           else
             echo "No libclang_rt.osx.a in $xcode; continuing without explicit compiler-rt."
           fi
+          echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }$rustflags" >> "$GITHUB_ENV"
 
       - name: Capture Swift toolchain cache key
         id: swift-toolchain
-        run: echo "hash=$(swift --version | shasum -a 256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+        run: |
+          hash=$({
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            xcrun --sdk macosx --show-sdk-build-version
+            swift --version
+          } | shasum -a 256 | cut -d ' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
 
       - name: Cache Swift Parakeet build
         uses: actions/cache@v5
         with:
           path: sidecar/parakeet-swift/.build
-          key: parakeet-swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.hash }}-${{ hashFiles('sidecar/parakeet-swift/Package.swift', 'sidecar/parakeet-swift/Package.resolved', 'sidecar/parakeet-swift/build.sh', 'sidecar/parakeet-swift/Sources/**') }}
+          key: parakeet-swift-${{ runner.os }}-x86_64-apple-darwin-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.hash }}-${{ hashFiles('sidecar/parakeet-swift/Package.swift', 'sidecar/parakeet-swift/Package.resolved', 'sidecar/parakeet-swift/build.sh', 'sidecar/parakeet-swift/Sources/**') }}
           restore-keys: |
-            parakeet-swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.hash }}-
+            parakeet-swift-${{ runner.os }}-x86_64-apple-darwin-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.hash }}-
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -426,7 +459,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          prefix-key: v0-rust-whisper-eager-v1
+          prefix-key: v0-rust-whisper-eager-v1-x86_64
           # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
           env-vars: GGML CMAKE
           workspaces: src-tauri
@@ -463,9 +496,58 @@ jobs:
           TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
           pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
-      - name: Check CPU baseline (no AVX-512 code)
+      - name: Verify x86_64 bundle before notarization
         shell: bash
-        run: bash scripts/check-cpu-baseline.sh src-tauri/target/x86_64-apple-darwin/release/voicetypr
+        run: |
+          set -euo pipefail
+          app=src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Voicetypr.app
+          main="$app/Contents/MacOS/voicetypr"
+          sidecar="$app/Contents/MacOS/parakeet-sidecar"
+          for required in "$main" "$sidecar"; do
+            if [ ! -f "$required" ]; then
+              echo "::error::Required bundled executable missing: $required"
+              exit 1
+            fi
+          done
+
+          shopt -s nullglob
+          machos=("$app"/Contents/MacOS/*)
+          if [ "${#machos[@]}" -eq 0 ]; then
+            echo "::error::No executables found in $app/Contents/MacOS"
+            exit 1
+          fi
+          for bin in "${machos[@]}"; do
+            [ -f "$bin" ] || continue
+            if ! archs=$(lipo -archs "$bin" 2>/dev/null); then
+              echo "::error::$bin is not a Mach-O executable"
+              exit 1
+            fi
+            if [ "$archs" != "x86_64" ]; then
+              echo "::error::$bin is not a thin x86_64 Mach-O executable (lipo -archs: $archs)"
+              exit 1
+            fi
+            # Capture first: inside an `if` pipeline a failing otool would pass the gate.
+            libs=$(otool -L "$bin")
+            if grep -E '(/opt/homebrew/|/usr/local/(Cellar|opt|lib)/)' <<< "$libs"; then
+              echo "::error::$bin links a Homebrew or /usr/local dependency"
+              exit 1
+            fi
+            load_cmds=$(otool -l "$bin")
+            minos=$(awk '/LC_BUILD_VERSION/ { build=1 } build && $1 == "minos" { print $2 }' <<< "$load_cmds")
+            if [ "$minos" != "14.0" ]; then
+              echo "::error::$bin does not preserve the macOS 14.0 deployment target (LC_BUILD_VERSION minos 14.0)"
+              exit 1
+            fi
+            echo "verified thin x86_64 macOS 14.0 executable: ${bin##*/}"
+          done
+
+          bash scripts/check-cpu-baseline.sh "$main" "$sidecar"
+          codesign --verify --deep --strict "$app"
+          app_sig=$(codesign -dv "$main" 2>&1)
+          grep -q 'flags=0x10000(runtime)' <<< "$app_sig" || { echo "::error::voicetypr lacks the hardened runtime"; exit 1; }
+          app_ent=$(codesign -d --entitlements - --xml "$main" 2>/dev/null)
+          mic=$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw -expect bool -o - - <<< "$app_ent") || mic=missing
+          [ "$mic" = "true" ] || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
 
       - name: Notarize and verify DMG
         env:

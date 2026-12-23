@@ -331,7 +331,10 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
     const source = fs.readFileSync(path.join(repo, ".github/workflows", file), "utf8").replace(/\r\n/g, "\n");
     for (const job of source.split(/(?=^  [\w-]+:)/m)) {
       if (/^  rust-speech-cpu-macos:/.test(job)) continue;
-      if (!/runs-on:\s*(?:depot-)?macos-/.test(job) || !job.includes("uses: Swatinem/rust-cache@")) continue;
+      // release.yml's Intel pilot selects its macOS runner through a validated
+      // workflow-dispatch choice rather than a literal runs-on label.
+      const macosRunner = /runs-on:\s*(?:depot-)?macos-/.test(job) || job.startsWith("  build-macos-x86_64:\n");
+      if (!macosRunner || !job.includes("uses: Swatinem/rust-cache@")) continue;
       jobs += 1;
       const cache = job.match(/uses: Swatinem\/rust-cache@[^\n]*\n\s+with:\n([\s\S]*?)(?=\n      -|$)/)?.[1];
       assert.match(cache ?? "", /prefix-key: v0-rust-whisper-eager-v1/);
@@ -343,6 +346,12 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
       const overrides = effective.split("\n").filter((line) => /echo "RUSTFLAGS=/.test(line));
       assert.ok(overrides.length > 0);
       for (const line of overrides) {
+        // The Intel cross lane builds RUSTFLAGS in a shell variable so it can
+        // append compiler-rt conditionally; validate the cfg seed there.
+        if (line.includes("$rustflags")) {
+          assert.match(effective, /rustflags="--cfg voicetypr_vad_cpu_only_v1 --cfg voicetypr_whisper_eager_v1"/);
+          continue;
+        }
         assert.match(line, /--cfg voicetypr_vad_cpu_only_v1/);
         assert.match(line, /--cfg voicetypr_whisper_eager_v1/);
       }

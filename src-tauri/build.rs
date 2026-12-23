@@ -6,70 +6,79 @@ fn main() {
     // Set the deployment target to match our minimum system version
     println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET=14.0");
 
-    // Build Swift Parakeet sidecar on macOS
+    // Build Swift Parakeet sidecar when the Rust target is macOS. The outer cfg
+    // keeps this build script compilable on non-macOS hosts; the runtime target
+    // check prevents a macOS host cross-compiling another OS from building it.
     #[cfg(target_os = "macos")]
     {
-        let sidecar_dir = std::path::Path::new("../sidecar/parakeet-swift");
-        let build_script = sidecar_dir.join("build.sh");
-        let dist_dir = sidecar_dir.join("dist");
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+            let sidecar_dir = std::path::Path::new("../sidecar/parakeet-swift");
+            let build_script = sidecar_dir.join("build.sh");
+            let dist_dir = sidecar_dir.join("dist");
+            let target_triple =
+                std::env::var("TARGET").unwrap_or_else(|_| "aarch64-apple-darwin".to_string());
 
-        if build_script.exists() {
-            println!("Building Swift Parakeet sidecar...");
+            if build_script.is_file() {
+                println!("Building Swift Parakeet sidecar...");
 
-            // Ensure dist directory exists
-            std::fs::create_dir_all(&dist_dir).ok();
+                // Ensure dist directory exists
+                std::fs::create_dir_all(&dist_dir).ok();
 
-            let output = Command::new("bash")
-                .arg("build.sh")
-                .arg("release")
-                .arg("--if-stale")
-                .current_dir(sidecar_dir)
-                .output();
+                let output = Command::new("bash")
+                    .arg("build.sh")
+                    .arg("release")
+                    .arg("--if-stale")
+                    .arg("--target")
+                    .arg(&target_triple)
+                    .current_dir(sidecar_dir)
+                    .output();
 
-            match output {
-                Ok(output) => {
-                    if !output.status.success() {
-                        panic!(
-                            "Swift sidecar build failed ({}).\n--- swift build stdout ---\n{}\n--- swift build stderr ---\n{}",
-                            output.status,
-                            String::from_utf8_lossy(&output.stdout),
-                            String::from_utf8_lossy(&output.stderr)
-                        );
-                    } else {
-                        println!("Swift sidecar built successfully");
-
-                        // Verify the binary exists
-                        let target_triple = std::env::var("TARGET")
-                            .unwrap_or_else(|_| "aarch64-apple-darwin".to_string());
-                        let binary_name = format!("parakeet-sidecar-{}", target_triple);
-                        let binary_path = dist_dir.join(&binary_name);
-
-                        if binary_path.exists() {
-                            println!(
-                                "Parakeet sidecar binary verified at: {}",
-                                binary_path.display()
+                match output {
+                    Ok(output) => {
+                        if !output.status.success() {
+                            panic!(
+                                "Swift sidecar build failed ({}).\n--- swift build stdout ---\n{}\n--- swift build stderr ---\n{}",
+                                output.status,
+                                String::from_utf8_lossy(&output.stdout),
+                                String::from_utf8_lossy(&output.stderr)
                             );
                         } else {
-                            println!(
-                                "cargo:warning=Warning: Expected binary not found at {}",
-                                binary_path.display()
-                            );
+                            println!("Swift sidecar built successfully");
+
+                            // Verify the binary exists
+                            let binary_name = format!("parakeet-sidecar-{}", target_triple);
+                            let binary_path = dist_dir.join(&binary_name);
+
+                            if binary_path.is_file() {
+                                println!(
+                                    "Parakeet sidecar binary verified at: {}",
+                                    binary_path.display()
+                                );
+                            } else {
+                                panic!(
+                                    "Expected Parakeet sidecar binary missing after successful build: {}",
+                                    binary_path.display()
+                                );
+                            }
                         }
                     }
+                    Err(e) => {
+                        panic!("Failed to run Swift build script: {}", e);
+                    }
                 }
-                Err(e) => {
-                    panic!("Failed to run Swift build script: {}", e);
-                }
+            } else {
+                panic!(
+                    "Swift sidecar build script missing: {}",
+                    build_script.display()
+                );
             }
-        } else {
-            println!("cargo:warning=Swift build script not found, skipping sidecar build");
-        }
 
-        // Tell Cargo to re-run if Swift sources change
-        println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/Sources");
-        println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/Package.swift");
-        println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/Package.resolved");
-        println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/build.sh");
+            // Tell Cargo to re-run if Swift sources change
+            println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/Sources");
+            println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/Package.swift");
+            println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/Package.resolved");
+            println!("cargo:rerun-if-changed=../sidecar/parakeet-swift/build.sh");
+        }
     }
 
     if std::env::var("VOICETYPR_REQUIRE_VULKAN_SIDECAR").as_deref() == Ok("1") {
