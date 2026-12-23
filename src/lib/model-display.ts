@@ -19,7 +19,7 @@ const KNOWN_MODEL_DISPLAY_NAMES: Record<string, string> = {
   muse: "Meta Muse (Cloud)",
   "muse-voice-transcribe-1.0": "Muse Voice Transcribe 1.0",
   assemblyai: "AssemblyAI (Cloud)",
-  "universal-3-pro": "Universal-3 Pro",
+  "assemblyai-stt-3-7": "AssemblyAI 3.7",
   "universal-2": "Universal-2",
 };
 

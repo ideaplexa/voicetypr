@@ -95,7 +95,8 @@ async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano
             serde_json::json!({
                 "cohere": saved,
                 "soniox": "stt-async-v5",
-                "gemini": "gemini-3.5-transcribe"
+                "gemini": "gemini-3.5-transcribe",
+                "assemblyai": "universal-3-pro"
             }),
         );
         crate::commands::settings::persist_generic_settings(&store)
@@ -108,7 +109,8 @@ async fn settings_save_moves_a_saved_cohere_model_to_transcribe_2_and_keeps_nano
             serde_json::json!({
                 "cohere": expected,
                 "soniox": "stt-async-v6",
-                "gemini": "gemini-transcribe-1"
+                "gemini": "gemini-transcribe-1",
+                "assemblyai": "assemblyai-stt-3-7"
             })
         );
     }
@@ -320,7 +322,7 @@ fn catalog_contains_only_the_curated_models() {
             .map(|m| (m.id, m.display_name))
             .collect::<Vec<_>>(),
         vec![
-            ("universal-3-pro", "Universal-3 Pro"),
+            ("assemblyai-stt-3-7", "AssemblyAI 3.7"),
             ("universal-2", "Universal-2"),
         ]
     );
@@ -364,6 +366,13 @@ fn lookup_accepts_only_exact_catalog_ids() {
             .model_by_id("universal-2")
             .map(|m| m.id),
         Some("universal-2")
+    );
+    assert_eq!(
+        CloudProvider::AssemblyAi
+            .model_by_id("universal-3-pro")
+            .map(|m| m.id),
+        Some("assemblyai-stt-3-7"),
+        "the retired REST model resolves to its 3.7 successor"
     );
     assert_eq!(CloudProvider::AssemblyAi.model_by_id("universal-3"), None);
 }

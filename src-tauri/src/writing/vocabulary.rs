@@ -1,6 +1,7 @@
 use super::format;
 use super::vocabulary_scope;
 
+mod assemblyai;
 mod deepgram;
 mod openai;
 mod parakeet;
@@ -8,6 +9,7 @@ mod prompts;
 mod soniox;
 mod terms;
 
+pub use assemblyai::{compile_assemblyai_rest_keyterms, compile_assemblyai_ws_keyterms};
 pub use deepgram::compile_deepgram_keyterms;
 pub use openai::compile_openai_keywords;
 pub use parakeet::{
@@ -24,6 +26,8 @@ pub use prompts::{
 pub use soniox::{compile_soniox_context, SonioxContext, SonioxContextField};
 pub(crate) use terms::{case_protected_vocabulary_terms, effective_vocabulary_terms};
 
+#[cfg(test)]
+mod assemblyai_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]

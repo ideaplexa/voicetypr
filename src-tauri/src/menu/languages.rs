@@ -10,7 +10,7 @@ const NOVA_2: &str = "bg ca zh cs da nl en et fi fr de el hi hu id it ja ko lv l
 const NOVA_3: &str = "af ar hy as be bn bs bg ca zh hr cs da nl en et fi fr ka de el gu he hi hu id it ja kn kk ko lv lt mk ms mr mn ne no ps fa pl pt pa ro ru sr sk sl es sv tl ta te th tr uk ur vi";
 const GEMINI: &str = "af am ar hy as az be bn bs bg my yue ca km hr cs da nl en et fa fi fr gl ka de el gu ha he hi hu is id it ja kn kk ko lv ln lt mk ms ml mt zh mr mn ne no pl pt pa ro ru sr sd sk sl es sw sv tg te th tr uk uz vi";
 const MUSE: &str = "ar bn nl en fr de he hi id it ja kn ko ms zh mr pl pt es tl ta te th tr vi";
-// Universal-2's 99 base language codes. Universal-3 Pro requests always
+// Universal-2's 99 base language codes. AssemblyAI 3.7 requests always
 // include Universal-2 as their fallback, so both curated models have this reach.
 const ASSEMBLYAI: &str = "en es fr de it pt nl af sq am ar hy as az ba eu be bn bs br bg my ca zh hr cs da et fo fi gl ka el gu ht ha haw he hi hu is id ja jw kn kk km ko lo la lv ln lt lb mk mg ms ml mt mi mr mn ne no nn oc pa ps fa pl ro ru sa sr sn sd si sk sl so su sw sv tl tg ta tt te th bo tr tk uk ur uz vi cy yi yo";
 fn codes(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<&'static str> {

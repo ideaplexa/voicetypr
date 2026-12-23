@@ -93,7 +93,7 @@ const deepgram = cloud("deepgram", "Deepgram", [
 ]);
 const muse = cloud("muse", "Meta Muse", [{ id: "muse-voice-transcribe-1.0", display_name: "Muse Voice Transcribe 1.0" }]);
 const assemblyai = cloud("assemblyai", "AssemblyAI", [
-  { id: "universal-3-pro", display_name: "Universal-3 Pro" },
+  { id: "assemblyai-stt-3-7", display_name: "AssemblyAI 3.7" },
   { id: "universal-2", display_name: "Universal-2" },
 ]);
 const openai = cloud("openai", "OpenAI", [{ id: "gpt-transcribe", display_name: "GPT Transcribe" }]);
@@ -184,7 +184,7 @@ describe("Transcription page redesign", () => {
     expect(within(group).getByText("Soniox v6 · Live · File")).toBeInTheDocument();
     expect(within(group).getByText("Muse Voice Transcribe 1.0 · Live · File")).toBeInTheDocument();
     expect(within(group).getAllByText(/Live · File/)).toHaveLength(3);
-    expect(within(group).getByText("Live in 6 languages · File")).toBeInTheDocument();
+    expect(within(group).getByText("Live in 32 languages · File")).toBeInTheDocument();
     // Final-only providers transcribe after you stop.
     expect(within(group).getByText("GPT Transcribe · After you stop · File")).toBeInTheDocument();
     expect(within(group).getByText("Cohere Transcribe 2 · After you stop · File")).toBeInTheDocument();

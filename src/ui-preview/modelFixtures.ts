@@ -50,7 +50,7 @@ export const demoModels: ModelInfo[] = [
     ["cohere", "Cohere", [["cohere-transcribe-2.0", "Cohere Transcribe 2"], ["cohere-transcribe-2.0-nano", "Cohere Transcribe 2 Nano"]]],
     ["gemini", "Gemini", [["gemini-transcribe-1", "Gemini Transcribe 1"]]],
     ["muse", "Meta Muse", [["muse-voice-transcribe-1.0", "Muse Voice Transcribe 1.0"]]],
-    ["assemblyai", "AssemblyAI", [["universal-3-pro", "Universal-3 Pro"], ["universal-2", "Universal-2"]]],
+    ["assemblyai", "AssemblyAI", [["assemblyai-stt-3-7", "AssemblyAI 3.7"], ["universal-2", "Universal-2"]]],
   ] as const).map(([engine, display_name, models]): ModelInfo => ({
     name: engine,
     display_name,

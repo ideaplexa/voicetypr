@@ -1,6 +1,9 @@
-use super::rest::{sanitize_keyterms, transcribe_at, validate_key_at};
+use super::rest::{transcribe_at, validate_key_at};
 use super::ws::{open, rt_model, ws_url, AssemblyAiStreamConfig};
-use super::{DEFAULT_MODEL, UNIVERSAL_2_MODEL, UNIVERSAL_2_RT_MODEL, UNIVERSAL_3_RT_MODEL};
+use super::{
+    ASSEMBLYAI_37_RT_AGENT_MODEL, ASSEMBLYAI_37_RT_MODEL, DEFAULT_MODEL, STREAMING_LANGUAGES,
+    UNIVERSAL_2_MODEL,
+};
 use crate::cloud_stt::common::SttError;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -131,6 +134,7 @@ async fn rest_flow_uploads_submits_polls_diarizes_and_deletes() {
     assert!(create.get("language_detection").is_none());
     assert_eq!(create["keyterms_prompt"], json!(keyterms));
     assert_eq!(create["speaker_labels"], true);
+    assert_eq!(create["disfluencies"], true);
     assert!(!create.to_string().contains(KEY));
     server.verify().await;
 }
@@ -170,6 +174,7 @@ async fn universal_2_requests_only_universal_2_and_language_detection() {
     assert!(create.get("language_code").is_none());
     assert!(create.get("keyterms_prompt").is_none());
     assert!(create.get("speaker_labels").is_none());
+    assert_eq!(create["disfluencies"], true);
 }
 
 #[tokio::test]
@@ -233,40 +238,54 @@ async fn transcript_job_error_fails_and_still_deletes_the_record() {
 }
 
 #[test]
-fn keyterms_are_trimmed_deduped_and_capped_at_one_hundred() {
-    let mut terms = vec![
-        "  Voicetypr  ".to_string(),
-        "voicetypr".to_string(),
-        "".to_string(),
-        "AssemblyAI".to_string(),
-    ];
-    terms.extend((0..150).map(|n| format!("term {n}")));
-    let sanitized = sanitize_keyterms(terms);
-    assert_eq!(sanitized.len(), 100);
-    assert_eq!(sanitized[0], "Voicetypr");
-    assert_eq!(sanitized[1], "AssemblyAI");
-    assert_eq!(
-        sanitized.iter().filter(|term| *term == "voicetypr").count(),
-        0
-    );
-}
-
-#[test]
-fn realtime_model_and_endpoint_rules_match_the_streaming_contract() {
-    assert_eq!(rt_model(DEFAULT_MODEL), UNIVERSAL_3_RT_MODEL);
-    assert_eq!(rt_model(UNIVERSAL_2_MODEL), UNIVERSAL_2_RT_MODEL);
-    let url = ws_url(None, DEFAULT_MODEL, KEY).unwrap();
+fn realtime_model_language_and_endpoint_rules_match_the_streaming_contract() {
+    assert_eq!(STREAMING_LANGUAGES.len(), 32);
+    assert_eq!(rt_model(DEFAULT_MODEL), ASSEMBLYAI_37_RT_AGENT_MODEL);
+    assert_eq!(rt_model(UNIVERSAL_2_MODEL), ASSEMBLYAI_37_RT_MODEL);
+    let url = ws_url(None, DEFAULT_MODEL, KEY, Some(" en-US ")).unwrap();
     let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
     assert_eq!(pairs.get("sample_rate").map(String::as_str), Some("16000"));
     assert_eq!(pairs.get("encoding").map(String::as_str), Some("pcm_s16le"));
-    assert_eq!(pairs.get("format_turns").map(String::as_str), Some("true"));
+    assert!(!pairs.contains_key("format_turns"));
     assert_eq!(
         pairs.get("speech_model").map(String::as_str),
-        Some(UNIVERSAL_3_RT_MODEL)
+        Some(ASSEMBLYAI_37_RT_AGENT_MODEL)
+    );
+    assert_eq!(
+        pairs.get("language_codes").map(String::as_str),
+        Some(r#"["en"]"#)
     );
     assert!(!url.as_str().contains(KEY));
-    assert!(ws_url(Some("ws://example.com/v3/ws"), DEFAULT_MODEL, KEY).is_err());
-    assert!(ws_url(Some("wss://example.com/v3/ws"), DEFAULT_MODEL, KEY).is_ok());
+    for (language, supported) in [
+        ("en", true),
+        ("yue", true),
+        ("zh-Hans", true),
+        ("nn", true),
+        ("bn", false),
+        ("pl", false),
+        ("uk", false),
+        ("id", false),
+        ("cs", false),
+        ("el", false),
+    ] {
+        assert_eq!(
+            super::supports_streaming_language(language),
+            supported,
+            "{language}"
+        );
+    }
+    assert!(ws_url(None, DEFAULT_MODEL, KEY, Some("bn")).is_err());
+    for language in ["", "auto", "multilingual"] {
+        assert!(
+            ws_url(None, DEFAULT_MODEL, KEY, Some(language))
+                .unwrap()
+                .query_pairs()
+                .all(|(key, _)| key != "language_codes"),
+            "{language} must use native language detection"
+        );
+    }
+    assert!(ws_url(Some("ws://example.com/v3/ws"), DEFAULT_MODEL, KEY, None).is_err());
+    assert!(ws_url(Some("wss://example.com/v3/ws"), DEFAULT_MODEL, KEY, None).is_ok());
 }
 
 type PartialEvents = Arc<Mutex<Vec<(String, String)>>>;
@@ -286,6 +305,8 @@ fn stream_config(endpoint: String, sample_rate: u32, channels: u16) -> AssemblyA
         model: DEFAULT_MODEL.to_string(),
         sample_rate,
         channels,
+        language: None,
+        keyterms: vec![],
     }
 }
 
@@ -307,10 +328,11 @@ async fn mock_ws(listener: TcpListener) -> WebSocketStream<TcpStream> {
         let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(pairs.get("sample_rate").map(String::as_str), Some("16000"));
         assert_eq!(pairs.get("encoding").map(String::as_str), Some("pcm_s16le"));
-        assert_eq!(pairs.get("format_turns").map(String::as_str), Some("true"));
+        assert!(!pairs.contains_key("format_turns"));
+        assert!(!pairs.contains_key("language_codes"));
         assert_eq!(
             pairs.get("speech_model").map(String::as_str),
-            Some(UNIVERSAL_3_RT_MODEL)
+            Some(ASSEMBLYAI_37_RT_AGENT_MODEL)
         );
         assert!(!request.uri().to_string().contains(KEY));
         Ok(response)
@@ -336,7 +358,7 @@ fn turn(order: u64, transcript: &str, end: bool, formatted: bool) -> Value {
 async fn send_begin(socket: &mut WebSocketStream<TcpStream>) {
     reply(
         socket,
-        json!({"type":"Begin","id":"session","expires_at":1}),
+        json!({"type":"Begin","id":"session","expires_at":1,"configuration":{"model":ASSEMBLYAI_37_RT_AGENT_MODEL}}),
     )
     .await;
 }
@@ -485,6 +507,134 @@ async fn server_error_invalidates_the_stream_without_echoing_private_detail() {
     let (_partials, on_partial) = partial_capture();
     let stream = open(stream_config(endpoint, 16_000, 1), on_partial);
     stream.send_chunk(&[1; 160]).unwrap();
+    let error = stream.finalize().await.unwrap_err();
+    assert!(matches!(error, SttError::RateLimited));
+    let rendered = format!("{error:?}");
+    assert!(!rendered.contains(KEY));
+    assert!(!rendered.contains("private detail"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn keyterms_update_configuration_precedes_audio_and_language_uses_one_code() {
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut socket = accept_hdr_async(tcp, |request: &Request, response: Response| {
+            assert_eq!(request.headers()[AUTHORIZATION].to_str().unwrap(), KEY);
+            let url = reqwest::Url::parse(&format!(
+                "ws://localhost{}",
+                request.uri().path_and_query().unwrap()
+            ))
+            .unwrap();
+            let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+            assert_eq!(
+                pairs.get("speech_model").map(String::as_str),
+                Some(ASSEMBLYAI_37_RT_AGENT_MODEL)
+            );
+            assert_eq!(
+                pairs.get("language_codes").map(String::as_str),
+                Some(r#"["es"]"#)
+            );
+            assert!(!pairs.contains_key("format_turns"));
+            assert!(!request.uri().to_string().contains(KEY));
+            assert!(!request.uri().to_string().contains("Voicetypr"));
+            Ok(response)
+        })
+        .await
+        .unwrap();
+        send_begin(&mut socket).await;
+
+        let update = socket.next().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(update.to_text().unwrap()).unwrap(),
+            json!({"type":"UpdateConfiguration","keyterms_prompt":["Voicetypr","AssemblyAI"]})
+        );
+        let audio = socket.next().await.unwrap().unwrap();
+        assert!(audio.is_binary());
+        assert_eq!(audio.into_data().len(), 1_600);
+        let end = socket.next().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(end.to_text().unwrap()).unwrap(),
+            json!({"type":"Terminate"})
+        );
+        reply(
+            &mut socket,
+            json!({"type":"Termination","audio_duration_seconds":0,"session_duration_seconds":0}),
+        )
+        .await;
+    });
+
+    let (_partials, on_partial) = partial_capture();
+    let mut config = stream_config(endpoint, 16_000, 1);
+    config.language = Some("es-ES".to_string());
+    config.keyterms = vec!["Voicetypr".to_string(), "AssemblyAI".to_string()];
+    let stream = open(config, on_partial);
+    stream.send_chunk(&[1; 160]).unwrap();
+    assert_eq!(stream.finalize().await.unwrap(), "");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn begin_with_an_unexpected_applied_model_fails_closed() {
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let mut socket = mock_ws(listener).await;
+        reply(
+            &mut socket,
+            json!({"type":"Begin","id":"session","expires_at":1,"configuration":{"model":ASSEMBLYAI_37_RT_MODEL}}),
+        )
+        .await;
+        let _ = socket.next().await;
+    });
+
+    let (_partials, on_partial) = partial_capture();
+    let stream = open(stream_config(endpoint, 16_000, 1), on_partial);
+    assert!(matches!(
+        stream.finalize().await.unwrap_err(),
+        SttError::ModelUnavailable
+    ));
+    server.await.unwrap();
+}
+
+#[test]
+fn close_and_error_codes_classify_1008_by_message_and_1011_as_server() {
+    assert!(matches!(
+        super::ws::classify_assemblyai_error(1008, Some("Too many concurrent sessions")),
+        SttError::RateLimited
+    ));
+    assert!(matches!(
+        super::ws::classify_assemblyai_error(1008, Some("invalid API key")),
+        SttError::Auth
+    ));
+    assert!(matches!(
+        super::ws::classify_assemblyai_error(1008, None),
+        SttError::Auth
+    ));
+    assert!(matches!(
+        super::ws::classify_assemblyai_error(1011, None),
+        SttError::Server
+    ));
+}
+
+#[tokio::test]
+async fn close_1008_reason_is_inspected_in_memory_without_echoing_it() {
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let mut socket = mock_ws(listener).await;
+        send_begin(&mut socket).await;
+        socket
+            .send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Policy,
+                reason: format!("private detail: too many concurrent sessions {KEY}").into(),
+            })))
+            .await
+            .unwrap();
+        let _ = socket.next().await;
+    });
+
+    let (_partials, on_partial) = partial_capture();
+    let stream = open(stream_config(endpoint, 16_000, 1), on_partial);
     let error = stream.finalize().await.unwrap_err();
     assert!(matches!(error, SttError::RateLimited));
     let rendered = format!("{error:?}");

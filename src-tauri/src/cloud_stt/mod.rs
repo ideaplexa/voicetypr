@@ -131,8 +131,8 @@ const MUSE_MODELS: &[CloudSttModel] = &[CloudSttModel {
 
 const ASSEMBLYAI_MODELS: &[CloudSttModel] = &[
     CloudSttModel {
-        id: "universal-3-pro",
-        display_name: "Universal-3 Pro",
+        id: "assemblyai-stt-3-7",
+        display_name: "AssemblyAI 3.7",
     },
     CloudSttModel {
         id: "universal-2",
@@ -143,7 +143,8 @@ const ASSEMBLYAI_MODELS: &[CloudSttModel] = &[
 /// Saved API model ids that now run as their successor. Soniox retired v5;
 /// Cohere recommends Transcribe 2 over its first-generation model, which was
 /// the only Cohere entry this app offered (docs.cohere.com/docs/transcribe);
-/// Gemini's preview id was renamed for the curated Transcribe 1 release.
+/// Gemini's preview id was renamed for the curated Transcribe 1 release;
+/// AssemblyAI superseded Universal-3 Pro with AssemblyAI 3.7.
 const MODEL_SUCCESSORS: &[(CloudProvider, &str, &str)] = &[
     (CloudProvider::Soniox, "stt-async-v5", "stt-async-v6"),
     (
@@ -155,6 +156,11 @@ const MODEL_SUCCESSORS: &[(CloudProvider, &str, &str)] = &[
         CloudProvider::Gemini,
         "gemini-3.5-transcribe",
         "gemini-transcribe-1",
+    ),
+    (
+        CloudProvider::AssemblyAi,
+        "universal-3-pro",
+        "assemblyai-stt-3-7",
     ),
 ];
 

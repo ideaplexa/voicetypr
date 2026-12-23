@@ -250,9 +250,9 @@ fn muse_stream_sink_eligibility_mirrors_soniox() {
 }
 
 #[test]
-fn assemblyai_stream_sink_eligibility_mirrors_soniox_and_muse() {
+fn assemblyai_stream_sink_eligibility_covers_the_32_streaming_languages() {
     let mut config = muse_recording_config();
-    config.current_model = "universal-3-pro".to_string();
+    config.current_model = "assemblyai-stt-3-7".to_string();
     config.current_engine = "assemblyai".to_string();
     assert!(assemblyai_stream_sink_eligible(true, true, &config, true));
     assert!(!assemblyai_stream_sink_eligible(true, true, &config, false));
@@ -263,18 +263,26 @@ fn assemblyai_stream_sink_eligibility_mirrors_soniox_and_muse() {
     assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
 
     config.transcription_task = "transcribe".to_string();
-    for lang in ["en", "es", "de", "fr", "pt", "it", " EN "] {
+    for lang in crate::cloud_stt::assemblyai::STREAMING_LANGUAGES {
         config.speech_language = lang.to_string();
         assert!(
             assemblyai_stream_sink_eligible(true, true, &config, true),
             "expected AssemblyAI streaming for supported language {lang:?}"
         );
     }
-    for lang in ["bn", "ja", "hi", "auto", ""] {
+    for lang in [" EN ", "es-ES", "zh_Hans", "", "auto", "multilingual"] {
+        config.speech_language = lang.to_string();
+        assert!(
+            assemblyai_stream_sink_eligible(true, true, &config, true),
+            "expected AssemblyAI streaming for normalized/empty language {lang:?}"
+        );
+    }
+
+    for lang in ["bn", "pl", "uk", "id", "cs", "el"] {
         config.speech_language = lang.to_string();
         assert!(
             !assemblyai_stream_sink_eligible(true, true, &config, true),
-            "expected AssemblyAI REST fallback for unsupported/auto language {lang:?}"
+            "expected AssemblyAI REST fallback for unsupported language {lang:?}"
         );
     }
 
