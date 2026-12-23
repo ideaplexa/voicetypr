@@ -96,6 +96,25 @@ test('release Intel verification gates every packaged Mach-O binary before DMG n
   }
 });
 
+test('release Apple Silicon lane requires a true boolean microphone entitlement', () => {
+  const job = releaseJob('build-macos-aarch64');
+
+  assert.ok(
+    job.includes(
+      "mic=$(plutil -extract 'com\\.apple\\.security\\.device\\.audio-input' raw -expect bool -o - - <<< \"$app_ent\") || mic=missing\n",
+    ),
+  );
+  assert.ok(job.includes('[ "$mic" = "true" ] || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }'));
+  assert.ok(!/grep[^\n]*device\.audio-input/.test(job), 'key presence alone must not pass the gate');
+});
+
+test('CI runs the Parakeet sidecar build tests', () => {
+  const workflow = ci.split(/(?=^  [\w-]+:)/m).find((part) => part.startsWith('  workflow:\n'));
+  assert.ok(workflow, 'Missing CI job workflow');
+  assert.match(workflow, /run: node --test scripts\/\*\.test\.cjs /);
+  assert.ok(fs.existsSync(new URL('../../scripts/parakeet-sidecar-build.test.cjs', import.meta.url)));
+});
+
 test('Parakeet build script is target-aware and fail-closed', () => {
   for (const expected of [
     '--target)',

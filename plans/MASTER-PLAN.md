@@ -7,6 +7,11 @@ history: its validation numbers, live-preview research and evidence index are
 still valid reference, its ordering is not. Numbered plans stay valid unless
 [Older plans](#older-plans) says otherwise.
 
+**Reordered 2026-12-23** by the founder: [Priority order](#priority-order)
+replaces the phase order. Phase numbers stay as stable IDs so existing
+references keep working; the phase sections below keep their original scope and
+evidence.
+
 ## North star
 
 > Speak messily → get the text you meant, in the right shape for where the
@@ -31,7 +36,9 @@ sets (Phase 1), never on vendor benchmarks or synthetic clips:
    the product. Recognition is an input to it.
 2. **Private and professional on Mac and Windows.** Local engines work offline;
    nothing is logged that identifies what the user said or where.
-3. **Languages others do badly**, Bangla and the other Indic languages first.
+3. **Languages others do badly**, Bangla and the other Indic languages first
+   (still a goal; since 2026-12-23 it follows core product excellence, see
+   Priority 4).
 4. **The voice layer for any AI agent**, not tied to one vendor.
 
 We do not compete on being free. There is a trial, then the user pays.
@@ -55,6 +62,13 @@ We do not compete on being free. There is a trial, then the user pays.
 8. Refactors are separate from behaviour changes. Do not grow the oversized
    files listed in `docs/ARCHITECTURE.md`.
 
+### Feature Consolidation Principle
+
+One user intent, one effective execution plan, one accountable owner: merge
+overlapping controls instead of stacking toggles. Cleanup settings, rules and
+voice commands that act on the same words resolve to one plan, decided in one
+place.
+
 ## Packaging and pricing (founder decisions)
 
 - **Trial.** Starts only when the user clicks "Start trial", after their first
@@ -72,37 +86,109 @@ We do not compete on being free. There is a trial, then the user pays.
 - Not VC-backed: default managed engines must be cheap per hour; premium
   engines cost more credits.
 
+## Priority order
+
+Set by the founder on 2026-12-23. Work is picked from the highest priority that
+has something ready.
+
+### Already shipped (through v2.2.0-beta.7)
+
+- Cohere Transcribe 2 Nano live preview, and transactional model updates (v5).
+- AssemblyAI 3.7 (streaming and REST), OpenAI `keywords[]` vocabulary,
+  Deepgram keyterms within a 500-token budget.
+- Published Hugging Face weights wired in: Windows Parakeet V3 and Ultra, and
+  the Labs Local Polish model.
+- Windows tray fix (`Rc` handle kept on the main thread).
+
+Merged on `main` after beta.7 (CI only): the parallel `macos-rc` lane and the
+Intel x86_64 cross-compile pilot on `macos-15`. The release form of the pilot
+has not yet produced a release.
+
+### Priority 1 — Polish Intelligence and Feature Consolidation
+
+The core product magic. Phases 1 and 3, with the research side of Phase 8.
+
+- Unify overlapping cleanup, rules and voice commands (see the
+  [Feature Consolidation Principle](#feature-consolidation-principle)).
+- Expression-safe disfluency policy: remove fillers and false starts without
+  removing the speaker's expression.
+- Destination-aware 4-field profiles.
+- Terminal-agent prompt detection.
+- Learned per-app tone.
+- Decider/Router research: a multi-head `mmBERT-small` against a model of 0.8B
+  or under. Earlier notes:
+  [Decider and small models](../docs/reports/2026-11-13-decider-and-small-models-for-polish.md).
+- Real-speech scoreboard (Phase 1), which judges all of the above.
+
+The 2.2 betas already hold first versions of expression preservation,
+terminal-agent routing and per-app tone learned from feedback. What is left is
+consolidating them and measuring them on real speech.
+
+### Priority 2 — Real-Time Engines and Our Own Cross-Platform Local Runtime
+
+macOS, Windows, iOS and Android. Phase 4 except the Indic track, on the clean
+core of Phase 2.
+
+- One Rust provider capability matrix, with granular per-provider controls.
+- Live streaming across the major cloud providers: Deepgram for regular
+  dictation, Gemini Live, OpenAI Realtime.
+- One Rust speech core (`voicetypr-speech`, `rust-speech-cpu`,
+  `cohere-speech-runtime`) with thin hardware backends: Metal/CoreML/ANE;
+  AVX2/VNNI/ONNX Runtime/Vulkan; Android NEON.
+
+### Priority 3 — Live Voice Editing and Agent Layer
+
+Phase 6.
+
+- Instant, undoable inline editing ("scratch that", "new line") inside a
+  dictation. Today's optional voice commands act only on a whole dictation.
+- Command Mode hotkey.
+- Project-aware agent vocabulary, plus MCP and hooks.
+
+### Priority 4 — Indic Track
+
+Phase 4.3 and the [Indic track](#indic-track). It follows core product
+excellence.
+
+### Priority 5 — Accounts, Value-First Trial, Sync and Plus
+
+Phase 5. The click-to-start 7-day trial shipped in 2.1.0; accounts, sync and
+Plus have not.
+
+### Priority 6 — Mobile and Watch
+
+Phase 7. Priority 2 still keeps the speech core portable to iOS and Android.
+
 ## Phase map
 
-| Phase | Goal | Ships as | Needs first | Status |
+| Priority | Phase | Goal | Needs first | Status |
 |---|---|---|---|---|
-| 0 | 2.1 stable that we trust | 2.1.0, before 2027-01-15 | — | In progress (beta.8 merged, beta.9 open) |
-| 1 | A scoreboard on real speech | Internal | Founder recordings | Partly built |
-| 2 | Clean core, CLI-first | 2.2 betas | Phase 0 branch cut | Not started |
-| 3 | Polish that understands intent, place and tone | 2.2 | 1, 2 | Partly built |
-| 4 | Engines and languages (Gemini, Muse, Indic) | 2.2–2.3 | 1; wiring needs 2 | Not started |
-| 5 | Accounts, onboarding, trial, sync, Plus | 2.2–2.3 | Backend track | Not started |
-| 6 | Voice commands and agents | 2.3 | 2 | Not started |
-| 7 | Mobile (Expo, iOS + Android) and watch | Mobile 1.0 | 2, 5 | Not started |
-| 8 | Our own small Polish model | Separate beta | 1, 3, 4 | Plan only ([084](084-local-polish-model.md)) |
+| Done | 0 | 2.1 stable that we trust | — | 2.1.0 released |
+| 1 | 1 | A scoreboard on real speech | Founder recordings | Partly built |
+| 1 | 3 | Polish that understands intent, place and tone | 1 | Partly built |
+| 1 (research) | 8 | Our own small Polish model | 1, 3 | Plan only ([084](084-local-polish-model.md)); Labs build published |
+| 2 (enabler) | 2 | Clean core, CLI-first | — | Partly built (`voicetypr-speech`, `transcript-text` crates) |
+| 2 | 4 | Engines and own local runtime (without 4.3) | 1; wiring needs 2 | Partly built |
+| 3 | 6 | Live voice editing and agents | 2 | Partly built (whole-dictation commands) |
+| 4 | 4.3 | Indic track | 1 | Not started |
+| 5 | 5 | Accounts, onboarding, trial, sync, Plus | Backend track | Partly built (setup, click-to-start trial) |
+| 6 | 7 | Mobile (Expo, iOS + Android) and watch | 2, 5 | Not started |
 
 ```mermaid
 flowchart LR
-  P0[0 Ship 2.1 stable] --> P2[2 Clean core]
-  P1[1 Scoreboard] --> P3[3 Polish]
-  P2 --> P3
-  P1 --> P4[4 Engines and languages]
-  P2 --> P4
-  BE[Backend: accounts, trial, credit proxy] --> P5[5 Onboarding, trial, sync, Plus]
-  P2 --> P6[6 Commands and agents]
-  P2 --> P7[7 Mobile and watch]
-  P5 --> P7
-  P1 --> P8[8 Own small model]
-  P3 --> P8
-  P4 --> P8
+  P1[P1 Polish + scoreboard] --> P2[P2 Engines + local runtime]
+  P2 --> P3[P3 Voice editing + agents]
+  P3 --> P4[P4 Indic]
+  P4 --> P5[P5 Accounts, trial, sync, Plus]
+  P5 --> P6[P6 Mobile + watch]
 ```
 
+The arrows show priority, not hard dependencies; those are in the table.
+
 ### Tracks that can run at the same time
+
+As planned on 2026-11-12, before 2.1 shipped; kept as history. The
+worktree-per-slice rules under the table still apply.
 
 | Track | Work | Can start | Collides with |
 |---|---|---|---|
