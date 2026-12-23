@@ -79,10 +79,16 @@ pub(crate) fn agent_runtime_executable(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Claude Code's idle marker or a braille spinner frame, followed by a task.
+/// Title prefixes of agent CLIs: Claude Code's star glyphs and title spinner
+/// (`⠂⠐`), and the dot spinner frames. Other braille is meter or sparkline art.
+const TASK_MARKERS: &[char] = &[
+    '✳', '✻', '✽', '✶', '✢', '⠂', '⠐', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
+];
+
+/// A task marker followed by a task.
 fn has_task_marker(segment: &str) -> bool {
     let mut chars = segment.chars();
-    matches!(chars.next(), Some('✳' | '\u{2801}'..='\u{28ff}')) && !chars.as_str().trim().is_empty()
+    chars.next().is_some_and(|c| TASK_MARKERS.contains(&c)) && !chars.as_str().trim().is_empty()
 }
 
 fn is_agent_label(segment: &str) -> bool {
@@ -97,13 +103,16 @@ fn is_agent_label(segment: &str) -> bool {
 fn is_shell_label(segment: &str) -> bool {
     let lower = segment.to_ascii_lowercase();
     let label = lower.strip_prefix("administrator: ").unwrap_or(&lower);
-    // Windows consoles title themselves with the executable's full path.
-    let label = match label.strip_suffix(".exe") {
-        Some(path) => path.rsplit('\\').next().unwrap_or(path),
-        // A leading dash marks a login shell.
-        None => label.strip_prefix('-').unwrap_or(label),
+    // Consoles may title themselves with the executable's full path. A
+    // relative path is left whole: a task such as `fix src/sh` is not a shell.
+    let label = if label.starts_with('/') || label.ends_with(".exe") {
+        label.rsplit(['/', '\\']).next().unwrap_or(label)
+    } else {
+        label
     };
-    SHELLS.contains(&label)
+    let label = label.strip_suffix(".exe").unwrap_or(label);
+    // A leading dash marks a login shell.
+    SHELLS.contains(&label.strip_prefix('-').unwrap_or(label))
 }
 
 fn is_window_size(segment: &str) -> bool {
@@ -118,30 +127,33 @@ pub(crate) fn classify_terminal_title(title: &str) -> TerminalKind {
     if title.chars().count() > 128 {
         return TerminalKind::Unknown;
     }
-    let mut segments = vec![title.trim()];
-    for separator in [" — ", " – ", " - ", " | "] {
-        segments = segments
-            .iter()
-            .flat_map(|segment| segment.split(separator))
-            .map(str::trim)
-            .collect();
-    }
-    if segments.iter().any(|segment| has_task_marker(segment)) {
-        return TerminalKind::Agent;
-    }
-    // macOS Terminal titles read `directory — process ◂ child — 80×24`. The
-    // directory is not evidence; the process is the first word of its segment.
+    // macOS Terminal titles read `directory — process ◂ parent — 80×24`, so
+    // the em-dash structure is read before any other separator.
+    let mut segments: Vec<_> = title.trim().split(" — ").map(str::trim).collect();
     let sized = segments.len() > 2 && segments.last().is_some_and(|s| is_window_size(s));
     if sized {
+        // The directory is not evidence. A process is matched whole, so that
+        // `fx data.json` or `vim - claude` proves nothing.
         segments.pop();
         segments.remove(0);
         for segment in &mut segments {
-            *segment = segment.split_whitespace().next().unwrap_or_default();
+            *segment = segment.split('◂').next().unwrap_or_default().trim();
+        }
+    } else {
+        for separator in [" – ", " - ", " | "] {
+            segments = segments
+                .iter()
+                .flat_map(|segment| segment.split(separator))
+                .map(str::trim)
+                .collect();
         }
     }
     // A shell segment outranks an agent name: `claude — -zsh` is a directory.
     if segments.iter().any(|segment| is_shell_label(segment)) {
         return TerminalKind::Shell;
+    }
+    if segments.iter().any(|segment| has_task_marker(segment)) {
+        return TerminalKind::Agent;
     }
     // Only a leading label counts. A name further along, in a path or behind
     // an editor, is not evidence about the focused tab.
@@ -203,6 +215,9 @@ mod tests {
             "codex: refactor",
             "repo — claude ◂ node — 80×24",
             "repo — ✳ Fix login bug — claude — 80×24",
+            "repo — T3 Code — 80×24",
+            "⠂ Fix login bug",
+            "⠐ Fix login bug",
         ] {
             for live in [None, Some(true)] {
                 assert_eq!(
@@ -240,6 +255,14 @@ mod tests {
                 "claude.md - nvim",
                 "moin@host: ~/claude",
                 "claude — vim notes — 80×24",
+                "⣿ 42%",
+                "repo — fx data.json — 80×24",
+                "repo — fx data.json ◂ node — 80×24",
+                "repo — pi server.py — 80×24",
+                "repo — amp dev — 80×24",
+                "repo — vim - claude — 80×24",
+                "repo — notes | aider — 80×24",
+                "✳ notes — vim — 80×24",
             ] {
                 assert_eq!(
                     classify_terminal_title(title),
@@ -261,6 +284,12 @@ mod tests {
                 "claude — -zsh — 80×24",
                 "Administrator: Windows PowerShell",
                 r"C:\Windows\System32\cmd.exe",
+                "/bin/zsh",
+                "/usr/bin/bash",
+                "/opt/homebrew/bin/fish",
+                "⠋ Building... — zsh",
+                "✳ notes — -zsh — 80×24",
+                "⣿ 42% — zsh",
             ] {
                 assert_eq!(
                     detect_terminal_agent(Some(title), live),
@@ -274,7 +303,8 @@ mod tests {
     #[test]
     fn every_polish_provider_binary_is_a_known_terminal_agent() {
         let specs = include_str!("../ai/agent_cli/policy/specs.rs");
-        let binaries: Vec<_> = specs
+        // Unique names: `opencode` has two specs and must not count twice.
+        let binaries: std::collections::BTreeSet<_> = specs
             .lines()
             .filter_map(|line| line.trim().strip_prefix("binary: \"")?.split('"').next())
             .collect();
