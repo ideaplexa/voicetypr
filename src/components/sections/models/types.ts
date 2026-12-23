@@ -56,4 +56,6 @@ export interface LocalModelActions {
   activeRemoteServer: string | null;
   clearActiveRemote: () => Promise<void>;
   speedModeRecommended?: boolean;
+  /** Hidden Nano Metal pilot state; while it serves Nano, Core ML live preview is closed. */
+  nanoMetalPilot?: boolean;
 }

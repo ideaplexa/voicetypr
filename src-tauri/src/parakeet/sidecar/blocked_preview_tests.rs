@@ -67,6 +67,33 @@ async fn preview_report_requires_a_confirmed_drain_and_uses_the_applied_hint() {
 }
 
 #[tokio::test]
+async fn preview_capability_decline_keeps_the_batch_sidecar_alive() {
+    let client = ParakeetClient::new("unused");
+    let opened = client
+        .open_stream_with(start_command(), None, |_| {}, async {
+            child(r#"read -r line; echo '{"type":"error","code":"stream_preview_unavailable","message":"legacy install"}'
+            read -r line; echo '{"type":"status"}'"#)
+        })
+        .await;
+    assert!(matches!(
+        opened,
+        Err(ParakeetError::SidecarError { code, .. }) if code == "stream_preview_unavailable"
+    ));
+    let next = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.send_holding_slot(
+            &ParakeetCommand::Status {},
+            None,
+            |_, _| {},
+            || async { panic!("capability decline retired the batch child") },
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(next, Ok(ParakeetResponse::Status { .. })));
+}
+
+#[tokio::test]
 async fn stopped_warm_cannot_resume_a_queued_or_partial_write() {
     use tokio::io::AsyncReadExt;
     for partial in [false, true] {

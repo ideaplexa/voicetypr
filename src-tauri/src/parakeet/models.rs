@@ -30,18 +30,44 @@ impl ParakeetModelKind {
         )
     }
 
+    /// Whether this is a compact Cohere Transcribe Core ML export.
+    pub fn is_cohere_nano(self) -> bool {
+        matches!(
+            self,
+            Self::CohereTranscribe2Nano8bit | Self::CohereTranscribe2NanoFull
+        )
+    }
+
     /// Whether the sidecar can decode this model while the user speaks.
     pub fn has_streaming_decode(self) -> bool {
-        !self.is_cohere()
+        !self.is_cohere() || self.is_cohere_nano()
     }
 }
 
-/// Whether a catalog model streams; ids outside the catalog keep the engine's answer.
-pub fn model_streams(id: &str) -> bool {
+/// Whether a catalog model can feed the desktop live preview. Unknown ids keep
+/// the engine's historical answer, as `model_streams` does.
+pub fn model_supports_live_preview(id: &str) -> bool {
     AVAILABLE_MODELS
         .iter()
         .find(|model| model.id == id)
         .is_none_or(|model| model.kind.has_streaming_decode())
+}
+
+/// Whether a catalog model is eligible for LAN full-duplex streaming. Cohere's
+/// local Nano preview is deliberately excluded: remote streaming has no
+/// tentative-only transport contract for it.
+pub fn model_streams(id: &str) -> bool {
+    AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == id)
+        .is_none_or(|model| model.kind.has_streaming_decode() && !model.kind.is_cohere())
+}
+
+pub fn is_cohere_nano_model(id: &str) -> bool {
+    AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == id)
+        .is_some_and(|model| model.kind.is_cohere_nano())
 }
 
 /// The languages Cohere Transcribe 2 transcribes (its model card).
@@ -451,7 +477,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             display_name: "Cohere Transcribe 2 Nano (8-bit)",
             repo_id: "FluidInference/cohere-transcribe-2.0-nano-coreml",
             cache_subdir: "voicetypr/cohere-transcribe-2.0-nano/q8",
-            description: "Cohere's compact multilingual model, 8-bit, no live preview",
+            description: "Cohere's compact multilingual model, 8-bit, tentative live preview",
             languages: COHERE_TRANSCRIBE_2_LANGUAGES,
             recommended: false,
             speed_score: 7,
@@ -468,7 +494,8 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             display_name: "Cohere Transcribe 2 Nano (full)",
             repo_id: "FluidInference/cohere-transcribe-2.0-nano-coreml",
             cache_subdir: "voicetypr/cohere-transcribe-2.0-nano/f16",
-            description: "Cohere's compact multilingual model, full precision, no live preview",
+            description:
+                "Cohere's compact multilingual model, full precision, tentative live preview",
             languages: COHERE_TRANSCRIBE_2_LANGUAGES,
             recommended: false,
             speed_score: 7,

@@ -126,6 +126,16 @@ impl EngineStreamCapabilities {
         final_only: false,
     };
     pub const COHERE: Self = Self::FINAL_ONLY;
+    // Local Cohere Transcribe 2 Nano live preview: repeated whole-window decodes
+    // produce only a tentative tail. There is deliberately no committed prefix and
+    // no endpointing; the complete-WAV batch decode remains authoritative.
+    pub const COHERE_NANO_PREVIEW: Self = Self {
+        supports_streaming: true,
+        supports_committed_prefix: false,
+        supports_tentative_tail: true,
+        supports_endpointing: false,
+        final_only: false,
+    };
     // Muse realtime WebSocket (Slice 10): endpointed turns become an append-only
     // committed prefix. Muse has no tentative token stream, so the tail stays empty.
     // Result-authoritative: WS-final is the pasted text, batch WAV upload is fallback.

@@ -594,8 +594,8 @@ enum SupportedModel: Hashable {
             return engine == "unified_english"
         case .nemotronMultilingual1120:
             return engine == "nemotron_multilingual"
-        case .cohere:
-            return false
+        case .cohere(let model):
+            return engine == "cohere_preview" && model != .full
         }
     }
 }
@@ -631,6 +631,7 @@ final class ActiveStreamSession {
         case slidingWindow(SlidingWindowAsrManager)
         case eou(StreamingEouAsrManager)
         case decodeAhead(DecodeAheadAsrSession)
+        case coherePreview(CoherePreviewSession)
         case unified(StreamingUnifiedAsrManager)
         case nemotronMultilingual(StreamingNemotronMultilingualAsrManager)
     }
@@ -1909,6 +1910,10 @@ enum DecodeAheadTokenNormalizationHarness {
 @MainActor
 @main
 struct ParakeetSidecar {
+    /// One process-wide Cohere Core ML inference slot shared by every preview
+    /// session and authoritative transcription.
+    static let cohereInferenceGate = CohereInferenceGate()
+
     static func main() async {
         // Swift initializes globals lazily. Capture protocol stdout before a
         // first load/download command redirects it for native-library logging.
@@ -1938,6 +1943,10 @@ struct ParakeetSidecar {
         }
         if CommandLine.arguments.contains("--cohere-store-harness") {
             await CohereStoreHarness.run()
+            return
+        }
+        if CommandLine.arguments.contains("--cohere-preview-harness") {
+            await CoherePreviewHarness.run()
             return
         }
         if let index = CommandLine.arguments.firstIndex(of: "--light-cache-harness"),
@@ -1992,7 +2001,9 @@ struct ParakeetSidecar {
                 }
 
                 let commandType = json["type"] as? String
-                if activeStreamSession != nil && isHeavyCommandBlockedDuringStream(commandType) {
+                if let active = activeStreamSession,
+                   isHeavyCommandBlockedDuringStream(commandType, activeSession: active)
+                {
                     sendError("stream_busy", message: "Parakeet streaming session is active; finish or cancel it before running this command", encoder: encoder)
                     continue
                 }
@@ -2519,6 +2530,7 @@ struct ParakeetSidecar {
         nemotronMultilingualManager = nil
         coherePipeline = nil
         cohereModels = nil
+        cohereLoadedIsLegacy = false
         isModelLoaded = false
         loadedModelVersion = nil
         loadedModel = nil
@@ -2645,13 +2657,15 @@ struct ParakeetSidecar {
                 }
                 let samples = try AudioConverter().resampleAudioFile(fileURL)
                 let cohereLanguage = voiceTyprLanguageCode(language).flatMap(CohereAsrConfig.Language.init(rawValue:))
-                let result = try await withLibraryStdoutRedirected {
-                    try await pipeline.transcribeLong(
-                        audio: samples,
-                        models: models,
-                        language: cohereLanguage,
-                        chunking: cohereLanguage == nil ? .pauseAligned() : .automatic
-                    )
+                let result = try await withAuthoritativeCohereInference {
+                    try await withLibraryStdoutRedirected {
+                        try await pipeline.transcribeLong(
+                            audio: samples,
+                            models: models,
+                            language: cohereLanguage,
+                            chunking: cohereLanguage == nil ? .pauseAligned() : .automatic
+                        )
+                    }
                 }
                 finalText = result.text
                 duration = Float(samples.count) / 16_000
@@ -2893,7 +2907,16 @@ struct ParakeetSidecar {
         }
     }
 
-    static func isHeavyCommandBlockedDuringStream(_ commandType: String?) -> Bool {
+    static func isHeavyCommandBlockedDuringStream(
+        _ commandType: String?,
+        activeSession: ActiveStreamSession? = nil
+    ) -> Bool {
+        if commandType == "transcribe",
+           let activeSession,
+           case .coherePreview = activeSession.engine
+        {
+            return false
+        }
         switch commandType {
         case "load_model", "download_model", "unload_model", "delete_model", "transcribe", "download_ctc_models", "download_eou_model", "warmup", "warmup_eou", "diarize", "start_stream":
             return true
@@ -3234,6 +3257,14 @@ struct ParakeetSidecar {
                 activeStreamSession = session
                 sendResponse(StreamStartedResponse(), encoder: encoder)
 
+            case "cohere_preview":
+                startCoherePreviewStream(
+                    command: command,
+                    sampleRate: sampleRate,
+                    channels: channels,
+                    encoder: encoder
+                )
+
             case "decode_ahead":
                 guard let sharedManager = asrManager else {
                     sendError("model_not_loaded", message: "Parakeet engine is not initialized for decode_ahead streaming", encoder: encoder)
@@ -3349,6 +3380,8 @@ struct ParakeetSidecar {
             }
         case .decodeAhead(let decodeSession):
             await session.enqueueDecodeAheadChunk(buffer, decodeSession: decodeSession)
+        case .coherePreview(let previewSession):
+            await previewSession.ingestSamples(buffer)
         case .unified(let manager):
             do {
                 try await manager.appendAudio(buffer)
@@ -3394,6 +3427,10 @@ struct ParakeetSidecar {
             }
             return
         }
+        if case .coherePreview(let previewSession) = session.engine {
+            finalizeCoherePreviewStream(session: session, previewSession: previewSession, encoder: encoder)
+            return
+        }
         activeStreamSession = nil
 
         do {
@@ -3413,8 +3450,8 @@ struct ParakeetSidecar {
                     throw error
                 }
                 await manager.reset()
-            case .decodeAhead:
-                return // Handled by the cancellable task above.
+            case .decodeAhead, .coherePreview:
+                return // Handled by the cancellable tasks above.
             case .unified(let manager):
                 finalText = try await manager.finish()
             case .nemotronMultilingual(let manager):
@@ -3449,6 +3486,8 @@ struct ParakeetSidecar {
                 }
             case .decodeAhead(let decodeSession):
                 await session.cancelDecodeAheadImmediately(decodeSession)
+            case .coherePreview(let previewSession):
+                await previewSession.cancel()
             case .unified(let manager):
                 try await manager.reset()
             case .nemotronMultilingual(let manager):

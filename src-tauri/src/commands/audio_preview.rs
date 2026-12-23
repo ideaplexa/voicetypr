@@ -87,30 +87,73 @@ pub(super) fn parakeet_preview_sink_eligible(
     streaming_tap_enabled: bool,
     streaming_engine_enabled: bool,
     live_preview_mode: bool,
+    headless: bool,
     config: &RecordingConfig,
 ) -> bool {
     streaming_tap_enabled
         && streaming_engine_enabled
         && live_preview_mode
+        && !headless
         && cfg!(target_os = "macos")
         && config.current_engine == "parakeet"
         && !config.current_model.is_empty()
 }
 
 /// The live-preview engine for a sidecar model; `None` for a model that has
-/// no streaming decode (Cohere Transcribe 2), which then dictates without one.
+/// no streaming decode (Cohere Transcribe 2 Full), which then dictates without one.
 /// TDT uses decode-ahead because FluidAudio's EOU path is still unreliable.
 /// Native streaming models use their own stateful managers and built-in
-/// punctuation/capitalization.
+/// punctuation/capitalization. Cohere Nano uses its tentative-only repeated-window
+/// preview; its complete-WAV batch decode stays authoritative.
 pub(super) fn parakeet_stream_engine_for_model(model_name: &str) -> Option<ParakeetStreamEngine> {
-    if !crate::parakeet::models::model_streams(model_name) {
+    if !crate::parakeet::models::model_supports_live_preview(model_name) {
         return None;
     }
     Some(match model_name {
+        "cohere-transcribe-2-nano-8bit" | "cohere-transcribe-2-nano-full" => {
+            ParakeetStreamEngine::CoherePreview
+        }
         "parakeet-unified-640ms" => ParakeetStreamEngine::UnifiedEnglish,
         "nemotron-multilingual-1120ms" => ParakeetStreamEngine::NemotronMultilingual,
         _ => ParakeetStreamEngine::DecodeAhead,
     })
+}
+
+/// Install-dependent preview admission. A legacy Nano install lacks the fixed
+/// decoder generation, and the Nano Metal pilot owns the model when it serves,
+/// so either one cleanly declines the Core ML preview stream.
+pub(super) fn parakeet_stream_engine_for_install(
+    model_name: &str,
+    cohere_install_is_legacy: bool,
+    nano_metal_serves: bool,
+) -> Option<ParakeetStreamEngine> {
+    let engine = parakeet_stream_engine_for_model(model_name)?;
+    if engine == ParakeetStreamEngine::CoherePreview
+        && (cohere_install_is_legacy || nano_metal_serves)
+    {
+        return None;
+    }
+    Some(engine)
+}
+
+/// The preview engine this install can actually serve right now. Nano's
+/// legacy-install and Metal-pilot gates are dynamic, so recording warmup and
+/// the preview factory must share this answer rather than the catalog-only one.
+pub(super) fn parakeet_stream_engine_for_app(
+    app: &AppHandle,
+    model_name: &str,
+) -> Option<ParakeetStreamEngine> {
+    let (cohere_install_is_legacy, nano_metal_serves) =
+        if crate::parakeet::models::is_cohere_nano_model(model_name) {
+            let manager = app.try_state::<ParakeetManager>()?;
+            (
+                manager.cohere_install_is_legacy(model_name),
+                manager.nano_metal_serves(app, model_name),
+            )
+        } else {
+            (false, false)
+        };
+    parakeet_stream_engine_for_install(model_name, cohere_install_is_legacy, nano_metal_serves)
 }
 
 pub(super) fn build_parakeet_stream_sink_factory(
@@ -125,11 +168,12 @@ pub(super) fn build_parakeet_stream_sink_factory(
         streaming_tap_enabled,
         streaming_engine_enabled,
         live_preview_mode,
+        crate::recording::headless::is(recording_generation),
         config,
     ) {
         return None;
     }
-    let stream_engine = parakeet_stream_engine_for_model(&config.current_model)?;
+    let stream_engine = parakeet_stream_engine_for_app(app, &config.current_model)?;
 
     let app = app.clone();
     let model_name = config.current_model.clone();

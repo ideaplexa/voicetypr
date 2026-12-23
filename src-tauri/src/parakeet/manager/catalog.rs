@@ -16,7 +16,10 @@ use crate::parakeet::sidecar::{
 };
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-use super::cache::{cohere_update_size, fluid_audio_model_dir, model_files_complete};
+use super::cache::{
+    cohere_pin_install, cohere_update_size, fluid_audio_model_dir, model_files_complete,
+    CoherePinInstall,
+};
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use super::recovery::{begin_cohere_download, recover_before_admission};
 use super::{ParakeetManager, ParakeetModelStatus, ParakeetStreamRequest};
@@ -204,6 +207,28 @@ impl ParakeetManager {
             model.installed(&self.onnx_root())
                 != crate::parakeet::onnx::download::Installed::Missing
         })
+    }
+
+    /// Whether the installed Cohere bytes are the declared earlier generation.
+    /// Legacy Nano installs stay dictation-capable but must decline live preview.
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    pub(crate) fn cohere_install_is_legacy(&self, model_name: &str) -> bool {
+        let Some(definition) = self.get_model_definition(model_name) else {
+            return false;
+        };
+        if !definition.kind.is_cohere() {
+            return false;
+        }
+        let Some(home) = dirs::home_dir() else {
+            return false;
+        };
+        cohere_pin_install(&fluid_audio_model_dir(&home, definition), definition)
+            == CoherePinInstall::Earlier
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) fn cohere_install_is_legacy(&self, _model_name: &str) -> bool {
+        false
     }
 
     /// Check if a Parakeet model is available.

@@ -274,6 +274,12 @@ pub(super) fn resolve_stream_bench_engine(
         "auto" => match model {
             "parakeet-unified-640ms" => Ok(ParakeetStreamEngine::UnifiedEnglish),
             "nemotron-multilingual-1120ms" => Ok(ParakeetStreamEngine::NemotronMultilingual),
+            "cohere-transcribe-2-nano-8bit" | "cohere-transcribe-2-nano-full" => {
+                Ok(ParakeetStreamEngine::CoherePreview)
+            }
+            "cohere-transcribe-2-full" => {
+                Err("Cohere Transcribe 2 Full has no live-preview stream".into())
+            }
             _ => Ok(ParakeetStreamEngine::DecodeAhead),
         },
         "sliding_window" => Ok(ParakeetStreamEngine::SlidingWindow),
@@ -281,6 +287,7 @@ pub(super) fn resolve_stream_bench_engine(
         "decode_ahead" => Ok(ParakeetStreamEngine::DecodeAhead),
         "unified_english" => Ok(ParakeetStreamEngine::UnifiedEnglish),
         "nemotron_multilingual" => Ok(ParakeetStreamEngine::NemotronMultilingual),
+        "cohere_preview" => Ok(ParakeetStreamEngine::CoherePreview),
         other => Err(format!("Unsupported stream engine: {other}")),
     }
 }

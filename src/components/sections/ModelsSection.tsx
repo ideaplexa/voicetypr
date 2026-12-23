@@ -54,7 +54,7 @@ export function ModelsSection({
   onSelect,
   refreshModels,
 }: ModelsSectionProps) {
-  const { refreshSettings } = useSettings();
+  const { refreshSettings, settings } = useSettings();
   const selectedModel = models.find(([name]) => name === currentModel)?.[1];
   const remotes = useRemoteServers();
   const activeModel = remotes.sourceChoiceRequired ? undefined : currentModel;
@@ -406,6 +406,7 @@ export function ModelsSection({
             loadingModel={loadingModel}
             failedModel={modelLoading.failed}
             dictationLanguage={held?.language ?? language.languageValue}
+            nanoMetalPilot={settings?.labs_own_nano_metal ?? false}
             isLoading={isLoading}
           />
         ) : null}

@@ -48,6 +48,7 @@ enum Case {
     DiskFullAtOpen,
     DiskAdmission,
     IncompleteInQueue,
+    HeadlessNanoPreview,
 }
 
 fn isolated(name: &str, case: Case) {
@@ -145,6 +146,58 @@ async fn disk_admission(app: &tauri::App<MockRuntime>, root: &std::path::Path) {
         desktop_unknown,
         Err("Capture storage unavailable".to_string())
     );
+}
+
+#[test]
+fn headless_nano_take_never_admits_live_preview() {
+    isolated(
+        "headless_nano_take_never_admits_live_preview",
+        Case::HeadlessNanoPreview,
+    );
+}
+
+async fn headless_nano_preview(app: &tauri::App<MockRuntime>) {
+    let settings = app.store("settings").unwrap();
+    settings.set("transcription_mode", serde_json::json!("live_preview"));
+    settings.set("streaming_tap_enabled", serde_json::json!(true));
+    settings.set("streaming_engine_enabled", serde_json::json!(true));
+    let _armed = crate::recording::headless::arm(crate::recording::headless::Spec {
+        feed: crate::audio::file_feed::FileFeed::new(vec![0.0; 4]),
+        engine: Some("parakeet".into()),
+        model: Some("cohere-transcribe-2-nano-8bit".into()),
+        stall_ms: None,
+        faults: crate::recording::headless::Faults::default(),
+        persist: false,
+    })
+    .unwrap();
+    let state = app.state::<AppState>();
+    let (generation, _) = state
+        .pending_start
+        .claim(
+            &state,
+            StartSource::FileTake,
+            secure_input::StartPermit::capture(app.handle()),
+        )
+        .unwrap()
+        .publish(app.handle())
+        .unwrap()
+        .unwrap();
+    assert!(crate::recording::headless::is(generation));
+
+    let preview = start_cleanup::prepare(app.handle(), generation)
+        .expect("the published headless start still owns preparation");
+    assert!(
+        !preview.live,
+        "headless preparation must not admit live preview"
+    );
+    assert!(
+        !state.recording_live_preview.load(AtomicOrdering::SeqCst),
+        "headless preparation must leave ordinary batch warmup eligible"
+    );
+
+    start_cleanup::abort_start(app.handle(), None, generation).unwrap();
+    crate::recording::headless::settled(generation);
+    assert!(crate::recording::headless::release(generation).is_some());
 }
 
 #[test]
@@ -405,6 +458,9 @@ async fn run(case: Case) {
     if matches!(case, Case::IncompleteInQueue) {
         return incomplete_in_queue(&app, root.path()).await;
     }
+    if matches!(case, Case::HeadlessNanoPreview) {
+        return headless_nano_preview(&app).await;
+    }
     // A real filesystem error, without filling the disk or changing permissions:
     // captures cannot be a directory because a regular file occupies its name.
     std::fs::write(root.path().join("captures"), b"not a directory").unwrap();
@@ -421,7 +477,10 @@ async fn run(case: Case) {
         shown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         state.esc_pressed_once.store(true, AtomicOrdering::SeqCst);
         match case {
-            Case::DiskAdmission | Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
+            Case::DiskAdmission
+            | Case::DiskFullAtOpen
+            | Case::IncompleteInQueue
+            | Case::HeadlessNanoPreview => unreachable!(),
             Case::ActiveError => {}
             Case::Interrupted => {
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -499,7 +558,10 @@ async fn run(case: Case) {
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
     assert!(state.pending_stop_requested.lock().unwrap().is_none());
     match case {
-        Case::DiskAdmission | Case::DiskFullAtOpen | Case::IncompleteInQueue => unreachable!(),
+        Case::DiskAdmission
+        | Case::DiskFullAtOpen
+        | Case::IncompleteInQueue
+        | Case::HeadlessNanoPreview => unreachable!(),
         Case::Interrupted => {
             assert_eq!(result, Ok(false));
             assert_eq!(state.get_current_state(), RecordingState::Idle);

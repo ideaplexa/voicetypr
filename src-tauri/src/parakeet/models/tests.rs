@@ -94,7 +94,11 @@ fn cohere_rows_match_the_sidecar_folders_and_are_not_recommended() {
         assert_eq!(model.cache_subdir, folder);
         assert!(!model.recommended);
         assert!(model.kind.is_cohere());
-        assert!(!model.kind.has_streaming_decode());
+        let nano = model.kind.is_cohere_nano();
+        assert_eq!(model.kind.has_streaming_decode(), nano);
+        assert_eq!(super::model_supports_live_preview(model.id), nano);
+        // Even though Nano can feed the desktop preview, LAN streaming keeps its
+        // committed-prefix/full-duplex contract and must not advertise Cohere.
         assert!(!super::model_streams(model.id));
         assert_eq!(model.languages.len(), 14);
 
@@ -125,6 +129,23 @@ fn cohere_rows_match_the_sidecar_folders_and_are_not_recommended() {
     assert_eq!(full.accuracy_score, 10);
     assert_eq!(full.estimated_size, 4_255_175_806);
     assert!(!full.apple_silicon_only);
+
+    for (id, description) in [
+        (
+            "cohere-transcribe-2-nano-8bit",
+            "Cohere's compact multilingual model, 8-bit, tentative live preview",
+        ),
+        (
+            "cohere-transcribe-2-nano-full",
+            "Cohere's compact multilingual model, full precision, tentative live preview",
+        ),
+    ] {
+        let nano = AVAILABLE_MODELS
+            .iter()
+            .find(|model| model.id == id)
+            .expect(id);
+        assert_eq!(nano.description, description);
+    }
 }
 
 #[test]

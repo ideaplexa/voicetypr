@@ -6,11 +6,11 @@ use super::{
     build_translation_failed_history_metadata, build_writing_history_metadata,
     classify_polish_outcome, consume_pending_stop_after_start, decide_start_readiness,
     emit_recording_too_short_feedback, finalize_in_flight_audio, is_ai_auth_error,
-    is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_model,
-    persist_if_current, plan_desktop_writing_success, queue_stop_during_start,
-    recording_generation_is_stale, recording_license_state, recording_started_cue_eligible,
-    set_in_flight_transcription_audio, silence_event_runs_in_state, silence_timeout_disposition,
-    stop_should_reset_to_idle, sync_retranscription_failure_metadata,
+    is_non_speech_transcript, parakeet_preview_sink_eligible, parakeet_stream_engine_for_install,
+    parakeet_stream_engine_for_model, persist_if_current, plan_desktop_writing_success,
+    queue_stop_during_start, recording_generation_is_stale, recording_license_state,
+    recording_started_cue_eligible, set_in_flight_transcription_audio, silence_event_runs_in_state,
+    silence_timeout_disposition, stop_should_reset_to_idle, sync_retranscription_failure_metadata,
     take_in_flight_transcription_audio, transcript_ready_cue_eligible, RecordingConfig,
     RecordingLicenseState, SilenceDetectorEvent, SilenceTimeoutDisposition, StartReadinessDecision,
     StopInFlightGuard, TranscriptionFailure, TranscriptionStatus,
@@ -1551,7 +1551,7 @@ fn parakeet_stream_sink_factory_skips_regular_mode_with_dev_flags() {
     // select SlidingWindow — which bakes chunk tokens permanently into a
     // garbled preview. This assertion fails without the fix.
     assert!(
-        !parakeet_preview_sink_eligible(true, true, false, &config),
+        !parakeet_preview_sink_eligible(true, true, false, false, &config),
         "Parakeet preview must be ineligible in regular mode even with dev flags"
     );
 
@@ -1559,21 +1559,37 @@ fn parakeet_stream_sink_factory_skips_regular_mode_with_dev_flags() {
     // (decode-ahead preview path preserved); the Windows ONNX backend is
     // final-only, so it stays ineligible there.
     assert_eq!(
-        parakeet_preview_sink_eligible(true, true, true, &config),
+        parakeet_preview_sink_eligible(true, true, true, false, &config),
         cfg!(target_os = "macos"),
         "Parakeet preview eligibility in live-preview mode"
     );
 
     // Guard still honors the other terms regardless of live-preview mode.
     assert!(
-        !parakeet_preview_sink_eligible(true, true, true, &empty_model_config()),
+        !parakeet_preview_sink_eligible(true, true, true, false, &empty_model_config()),
         "Parakeet preview must be ineligible when no model is loaded"
     );
     let mut wrong_engine = parakeet_recording_config();
     wrong_engine.current_engine = "whisper".to_string();
     assert!(
-        !parakeet_preview_sink_eligible(true, true, true, &wrong_engine),
+        !parakeet_preview_sink_eligible(true, true, true, false, &wrong_engine),
         "Parakeet preview must be ineligible for a non-parakeet engine"
+    );
+}
+
+#[test]
+fn headless_nano_take_is_ineligible_for_live_preview() {
+    let mut config = parakeet_recording_config();
+    config.current_model = "cohere-transcribe-2-nano-8bit".to_string();
+
+    assert!(
+        !parakeet_preview_sink_eligible(true, true, true, true, &config),
+        "a headless Nano take must never admit the live-preview sink"
+    );
+    assert_eq!(
+        parakeet_preview_sink_eligible(true, true, true, false, &config),
+        cfg!(target_os = "macos"),
+        "the same Nano configuration remains eligible for a desk-side take on macOS"
     );
 }
 
@@ -1600,10 +1616,42 @@ fn parakeet_models_route_to_their_streaming_engines() {
     for model in [
         "cohere-transcribe-2-nano-8bit",
         "cohere-transcribe-2-nano-full",
-        "cohere-transcribe-2-full",
     ] {
-        assert_eq!(parakeet_stream_engine_for_model(model), None);
+        assert_eq!(
+            parakeet_stream_engine_for_model(model),
+            Some(ParakeetStreamEngine::CoherePreview)
+        );
     }
+    assert_eq!(
+        parakeet_stream_engine_for_model("cohere-transcribe-2-full"),
+        None
+    );
+}
+
+#[test]
+fn cohere_nano_preview_declines_for_legacy_install_or_metal_pilot() {
+    use crate::parakeet::messages::ParakeetStreamEngine;
+
+    for model in [
+        "cohere-transcribe-2-nano-8bit",
+        "cohere-transcribe-2-nano-full",
+    ] {
+        assert_eq!(
+            parakeet_stream_engine_for_install(model, false, false),
+            Some(ParakeetStreamEngine::CoherePreview)
+        );
+        assert_eq!(parakeet_stream_engine_for_install(model, true, false), None);
+        assert_eq!(parakeet_stream_engine_for_install(model, false, true), None);
+    }
+    assert_eq!(
+        parakeet_stream_engine_for_install("cohere-transcribe-2-full", false, false),
+        None
+    );
+    // The Metal-pilot exclusion is Cohere-specific and must not disable TDT preview.
+    assert_eq!(
+        parakeet_stream_engine_for_install("parakeet-tdt-0.6b-v3", false, true),
+        Some(ParakeetStreamEngine::DecodeAhead)
+    );
 }
 
 /// RecordingConfig with an empty model — exercises the `!model.is_empty()`
