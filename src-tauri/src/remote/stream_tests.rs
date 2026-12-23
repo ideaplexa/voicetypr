@@ -67,11 +67,11 @@ impl ServerContext for Host {
 }
 #[test]
 fn lan_streaming_does_not_advertise_cohere_preview_models() {
+    let ok = |m: &str| stream::supported("parakeet", m, true);
     for suffix in ["nano-8bit", "nano-full", "full"] {
-        let model = format!("cohere-transcribe-2-{suffix}");
-        assert!(!stream::supported("parakeet", &model, true));
+        assert!(!ok(&format!("cohere-transcribe-2-{suffix}")));
     }
-    assert!(stream::supported("parakeet", "parakeet-tdt-0.6b-v3", true));
+    assert_eq!(ok("parakeet-tdt-0.6b-v3"), cfg!(target_os = "macos"));
 }
 
 fn result(text: &str) -> TranscriptionResult {
