@@ -30,6 +30,8 @@ enum CohereStoreHarness {
         defer { try? FileManager.default.removeItem(at: root) }
 
         try ordinaryMismatchPreservesFiles(root: root)
+        try corruptCrossKvIsRejected(root: root)
+        try await freshInstallPublishesNewGeneration(root: root)
         try await downloadFailurePreservesPreviousInstall(root: root)
         try await checksumFailurePreservesPreviousInstall(root: root)
         try await loadFailurePreservesPreviousInstall(root: root)
@@ -42,6 +44,7 @@ enum CohereStoreHarness {
         try rogueNewerBundleIsRejectedWithoutDeletion(root: root)
         try await stagedRogueBundleIsRejectedWithoutDeletion(root: root)
         try shippedPinsNameTheirExplicitDecoder()
+        try shippedNanoPinsMatchTheHotfixManifest()
         try dualManifestAcceptsLegacyGeneration(root: root)
         try deleteRemovesGenerationsAndArtifacts(root: root)
     }
@@ -59,6 +62,84 @@ enum CohereStoreHarness {
         try require(installed == nil, "ordinary mismatch was accepted as installed")
         try require(FileManager.default.fileExists(atPath: corruptedFile.path), "ordinary mismatch deleted a file")
         try require((try Data(contentsOf: corruptedFile)) == before, "ordinary mismatch changed a file")
+    }
+
+    /// `cohere_cross_kv` is a required input of the v5 decoder generation. A
+    /// byte-corrupt copy must fail closed instead of reaching Core ML.
+    private static func corruptCrossKvIsRejected(root: URL) throws {
+        let generation = makeGeneration(label: "crosskv-corrupt")
+        var payloads = generation.currentPayloads
+        let crossKv = "cohere_cross_kv.mlmodelc/weights/weight.bin"
+        payloads[crossKv] = Data("crosskv-current".utf8)
+        let current = pin(
+            revision: "crosskv-current",
+            folder: generation.current.folder,
+            payloads: payloads
+        )
+        let active = current.directory(in: root)
+        var corrupt = payloads
+        corrupt[crossKv] = Data("crosskv-corrupt".utf8)
+        try writePayloads(corrupt, to: active)
+        let before = try readTree(active)
+
+        let installed = CohereModelStore.installedPin(current: current, legacy: nil, root: root)
+
+        try require(installed == nil, "corrupt cross-K/V was accepted as installed")
+        try require(CohereModelStore.firstMismatch(in: active, pin: current) == crossKv, "corrupt cross-K/V was not identified")
+        try require((try readTree(active)) == before, "corrupt cross-K/V check changed files")
+    }
+
+    /// A first-time install has no legacy tree to preserve; the verified and
+    /// load-tested staging tree becomes active directly. Exercise both shipped
+    /// v5 decoder variants, since their cross-K/V input is load-bearing.
+    private static func freshInstallPublishesNewGeneration(root: URL) async throws {
+        let cases: [(String, CoherePipeline.DecoderVariant, String)] = [
+            ("q8", .v5Int8, "cohere_decoder_cache_external_v5_int8.mlmodelc"),
+            ("f16", .v5, "cohere_decoder_cache_external_v5.mlmodelc"),
+        ]
+        for (label, decoderVariant, decoderBundle) in cases {
+            let currentPayloads = v5Payloads(contents: "fresh-current-\(label)", decoderBundle: decoderBundle)
+            let legacyPayloads = payloads(contents: "fresh-legacy-\(label)")
+            let folder = "harness/fresh-install-\(label)/model"
+            let current = pin(
+                revision: "fresh-current-\(label)",
+                folder: folder,
+                payloads: currentPayloads,
+                decoderVariant: decoderVariant
+            )
+            let legacy = pin(
+                revision: "fresh-legacy-\(label)",
+                folder: folder,
+                payloads: legacyPayloads
+            )
+            let active = current.directory(in: root)
+            try require(!FileManager.default.fileExists(atPath: active.path), "fresh install unexpectedly had an active tree")
+            try require(current.decoderVariant.compiledFileName == decoderBundle, "fresh install pin names the wrong v5 decoder")
+
+            let loaded: String = try await CohereModelStore.install(
+                pin: current,
+                legacy: legacy,
+                root: root,
+                download: { staging, progress in
+                    try writePayloads(currentPayloads, to: staging)
+                    progress(current.totalBytes, current.totalBytes)
+                },
+                load: { staging in
+                    try require(treeContains(try readTree(staging), currentPayloads), "fresh load did not see staging")
+                    try require(current.decoderVariant.compiledFileName == decoderBundle, "fresh load dropped the explicit v5 decoder")
+                    return "loaded-fresh-\(label)"
+                },
+                willLoad: {},
+                progress: { _ in }
+            )
+
+            try require(loaded == "loaded-fresh-\(label)", "fresh install returned the wrong value")
+            try require(treeContains(try readTree(active), currentPayloads), "fresh install did not publish staging")
+            let installed = CohereModelStore.installedPin(current: current, legacy: legacy, root: root)
+            try require(installed?.isLegacy == false, "fresh install resolved as legacy")
+            try require(installed?.pin.revision == current.revision, "fresh install resolved the wrong revision")
+            try require(installed?.pin.decoderVariant.compiledFileName == decoderBundle, "fresh install resolved the wrong decoder variant")
+        }
     }
 
     /// A failed staged download is rejected and the working legacy install is untouched.
@@ -372,13 +453,70 @@ enum CohereStoreHarness {
     /// whose bytes the same pin verifies; otherwise the loader and manifest
     /// can drift apart on the next pin flip.
     private static func shippedPinsNameTheirExplicitDecoder() throws {
-        for pin in [CohereModelPins.nanoQ8, CohereModelPins.nanoF16, CohereModelPins.fullF16] {
+        for pin in [
+            CohereModelPins.nanoQ8,
+            CohereModelPins.nanoF16,
+            CohereModelPins.nanoQ8Legacy,
+            CohereModelPins.nanoF16Legacy,
+            CohereModelPins.fullF16,
+        ] {
             let pinnedDecoder = pin.decoderVariant.compiledFileName + "/"
             try require(
                 pin.files.keys.contains { $0.hasPrefix(pinnedDecoder) },
                 "explicit decoder variant is not present in its pinned manifest"
             )
         }
+    }
+
+    /// The hotfix moves both Nano precisions to the same immutable revision,
+    /// with the v5 decoder, cross-K/V input and pre-staged alignment files.
+    /// Legacy v3 stays complete for offline installs but is never the active pin.
+    private static func shippedNanoPinsMatchTheHotfixManifest() throws {
+        for pin in [CohereModelPins.nanoQ8, CohereModelPins.nanoF16] {
+            try require(pin.revision == "e7abe35295a4d6e7cea3d8c81655f7223f10b31f", "active Nano pin revision drifted")
+            try require(pin.files.count == 22, "active Nano pin file count drifted")
+            try require(pin.files.keys.contains("alignment_tokenizer.json"), "active Nano pin lost the alignment tokenizer")
+            try require(pin.files.keys.contains { $0.hasPrefix("cohere_alignment_head.mlmodelc/") }, "active Nano pin lost the alignment head")
+            try require(pin.files.keys.contains { $0.hasPrefix("cohere_cross_kv.mlmodelc/") }, "active Nano pin lost cross-K/V")
+        }
+        try require(CohereModelPins.nanoQ8.totalBytes == 509_944_000, "Nano Q8 active size drifted")
+        try require(CohereModelPins.nanoF16.totalBytes == 942_521_796, "Nano F16 active size drifted")
+        try require(
+            CohereModelPins.nanoQ8.decoderVariant.compiledFileName == "cohere_decoder_cache_external_v5_int8.mlmodelc",
+            "Nano Q8 does not explicitly load the v5 INT8 decoder"
+        )
+        try require(
+            CohereModelPins.nanoF16.decoderVariant.compiledFileName == "cohere_decoder_cache_external_v5.mlmodelc",
+            "Nano F16 does not explicitly load the v5 decoder"
+        )
+
+        for pin in [CohereModelPins.nanoQ8Legacy, CohereModelPins.nanoF16Legacy] {
+            try require(pin.revision == "e662d2c9cf781c4a6303f023d99999e8acfcbe87", "legacy Nano pin revision drifted")
+            try require(pin.files.count == 11, "legacy Nano pin file count drifted")
+            try require(
+                pin.decoderVariant.compiledFileName == "cohere_decoder_cache_external_v3.mlmodelc",
+                "legacy Nano pin does not explicitly load the v3 decoder"
+            )
+            try require(!pin.files.keys.contains { $0.hasPrefix("cohere_cross_kv.mlmodelc/") }, "legacy Nano pin gained cross-K/V")
+        }
+        try require(CohereModelPins.nanoQ8Legacy.totalBytes == 529_794_507, "Nano Q8 legacy size drifted")
+        try require(CohereModelPins.nanoF16Legacy.totalBytes == 887_044_372, "Nano F16 legacy size drifted")
+        try require(
+            CohereLocalModel.nano8bit.pin.decoderVariant.compiledFileName == "cohere_decoder_cache_external_v5_int8.mlmodelc",
+            "Nano Q8 model mapping lost the v5 INT8 decoder"
+        )
+        try require(
+            CohereLocalModel.nanoFull.pin.decoderVariant.compiledFileName == "cohere_decoder_cache_external_v5.mlmodelc",
+            "Nano F16 model mapping lost the v5 decoder"
+        )
+        for model in [CohereLocalModel.nano8bit, CohereLocalModel.nanoFull] {
+            try require(
+                model.legacyPin?.decoderVariant.compiledFileName == "cohere_decoder_cache_external_v3.mlmodelc",
+                "\(model.rawValue) legacy mapping does not load the v3 decoder"
+            )
+        }
+        try require(CohereModelPins.fullF16.revision == "3f6bb6d6f043ce1b3f642a1e879f3aea01ece01c", "Full 2.0 pin changed in the Nano hotfix")
+        try require(CohereModelPins.fullF16.totalBytes == 4_255_175_806, "Full 2.0 size drifted")
     }
 
     /// Either generation is a complete offline install; the older one is reported as legacy.
@@ -452,7 +590,23 @@ enum CohereStoreHarness {
         ]
     }
 
-    private static func pin(revision: String, folder: String, payloads: [String: Data]) -> CohereModelPin {
+    private static func v5Payloads(contents: String, decoderBundle: String) -> [String: Data] {
+        [
+            "cohere_encoder_v3.mlmodelc/weights/weight.bin": Data("\(contents)-encoder".utf8),
+            "\(decoderBundle)/weights/weight.bin": Data("\(contents)-decoder".utf8),
+            "cohere_cross_kv.mlmodelc/weights/weight.bin": Data("\(contents)-crosskv".utf8),
+            "cohere_alignment_head.mlmodelc/weights/weight.bin": Data("\(contents)-alignment".utf8),
+            "alignment_tokenizer.json": Data("\(contents)-alignment-tokenizer".utf8),
+            "vocab.json": Data("\(contents)-vocab".utf8),
+        ]
+    }
+
+    private static func pin(
+        revision: String,
+        folder: String,
+        payloads: [String: Data],
+        decoderVariant: CoherePipeline.DecoderVariant = .v3
+    ) -> CohereModelPin {
         let files = payloads.mapValues { data in
             CoherePinnedFile(
                 size: UInt64(data.count),
@@ -464,7 +618,7 @@ enum CohereStoreHarness {
             repo: .cohereTranscribe2NanoCoreml,
             folder: folder,
             subdirectory: "q8",
-            decoderVariant: .v3,
+            decoderVariant: decoderVariant,
             files: files
         )
     }
@@ -494,7 +648,6 @@ enum CohereStoreHarness {
         }
         return tree
     }
-
 
     private static func treeContains(_ tree: [String: Data], _ expected: [String: Data]) -> Bool {
         expected.allSatisfy { path, data in tree[path] == data }
