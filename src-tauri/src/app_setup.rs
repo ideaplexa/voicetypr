@@ -644,16 +644,16 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &tauri::WindowE
             audio::mic_test::stop_all();
             recording::onboarding_try::focus_changed(false);
             trigger::capture_hold::release_capture_hold(window.app_handle());
-            // Close-to-tray ONLY when a tray icon exists. If tray creation
-            // failed at startup, prevent_close + hide would strand the app as a
-            // background process with no way back -> let the close proceed (quit).
+            // Close-to-tray ONLY when a tray icon exists; otherwise request exit
+            // explicitly so a pre-created hidden pill window cannot strand the app.
             if crate::app_tray::tray_is_available(window.app_handle()) {
                 api.prevent_close();
                 if hide_main_window(window.app_handle()) {
                     log::info!("Main window hidden instead of closed");
                 }
             } else {
-                log::warn!("No tray icon; allowing main window to close (quit) instead of hiding");
+                log::warn!("No tray icon; requesting exit on main window close instead of hiding");
+                window.app_handle().exit(0);
             }
         }
     }
