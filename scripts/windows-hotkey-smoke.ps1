@@ -17,9 +17,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $script:appPid = $null
+$script:appProcess = $null
+$script:panicBefore = 0
 function Stop-App {
     if ($script:appPid) { Stop-Process -Id $script:appPid -Force -ErrorAction SilentlyContinue }
     $script:appPid = $null
+    $script:appProcess = $null
     Start-Sleep -Seconds 2
 }
 
@@ -248,6 +251,14 @@ function Set-Focus([uint32]$ProcessId) {
 # Explains a focus failure: who holds the foreground and the state of each of
 # our top-level windows. Handles, flags and a process name only, never titles.
 function Write-FocusDiagnostics([uint32]$ProcessId) {
+    $p = $script:appProcess
+    if ($p -and $p.Id -eq $ProcessId) {
+        $p.Refresh()
+        $exited = $p.WaitForExit(250)
+        $code = if ($exited) { '0x{0:X8}' -f $p.ExitCode } else { 'running' }
+        $panic = (Get-LogCount 'Application panic') -gt $script:panicBefore
+        Write-Host ("app diagnostics: exited {0}, code {1}, panic {2}" -f $exited, $code, $panic)
+    }
     $fgPid = [HotkeySmoke]::ForegroundPid()
     $fgName = '-'
     if ($fgPid) {
@@ -266,8 +277,11 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
 # Launches the app on a fresh log count and brings its main window to the front.
 function Start-App {
     $engineBefore = Get-LogCount 'keytrigger: native trigger engine started'
+    $script:panicBefore = Get-LogCount 'Application panic'
     $app = Start-Process -FilePath $ExePath -PassThru
     $script:appPid = $app.Id
+    $script:appProcess = $app
+    [void]$app.Handle
     if (-not (Wait-Until { (Get-LogCount 'keytrigger: native trigger engine started') -gt $engineBefore } 90)) {
         throw 'FAIL: trigger engine did not start'
     }
