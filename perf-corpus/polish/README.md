@@ -96,7 +96,20 @@ Keep private real-speech sets in `perf-corpus/polish/local/` (ignored). The
 committed labels were written alongside the candidate's rules, so its score on
 them is in-sample and not evidence for shipping it.
 
-With `--fixture` as well, both reports are written.
+Unlabelled real speech needs no golden fields: a line may be
+`{"text": "...", "language": "en", "style": "clean"}` (`input` or `transcript`
+work too; `style` defaults to `clean`; other fields are ignored). Set
+`language`, or every take counts as non-English. These rows, and golden cases
+without `safe_to_skip`, get a lexical skip rate only: no precision or recall,
+and the app also runs Polish for reasons this cannot see (learned tone,
+translation, Indic output, spoken punctuation, cleanup before the decision).
+
+The report, also printed to stdout, attributes `baseline_skip_rs` misses per
+blocker (first, any and sole), and shows the skip rate at 30, 60, 100 and no
+word limit, plus word-count buckets. Raise a limit on the `sole` numbers.
+
+With `--fixture` as well, both reports are written; the set must then be golden
+cases only.
 
 ## CLI
 

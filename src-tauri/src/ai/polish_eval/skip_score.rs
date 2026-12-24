@@ -1,12 +1,12 @@
 //! Offline shadow benchmark of skip policies against `safe_to_skip` labels.
-//! Nothing here affects the app; reports carry counts and case ids only.
+//! Nothing here affects the app; `skip_report` loads the rows and writes reports.
 use crate::ai::{polish_score::GoldenCase, prompts::EnhancementPreset, skip};
 use serde::Serialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::collections::BTreeMap;
 use transcript_text::disfluency::{is_protected_reaction, DisfluencyPolicy};
 
 /// Takes are scored with "Remove filler words" on, the app's default.
-const POLICY: DisfluencyPolicy = DisfluencyPolicy::RemoveHesitations;
+pub(super) const POLICY: DisfluencyPolicy = DisfluencyPolicy::RemoveHesitations;
 
 type Decider = fn(&str, EnhancementPreset, Option<&str>) -> bool;
 const DECIDERS: [(&str, Decider); 2] = [
@@ -115,15 +115,15 @@ fn candidate(input: &str, preset: EnhancementPreset, language: Option<&str>) -> 
 }
 
 #[derive(Default, Serialize)]
-struct Matrix {
-    labeled_count: usize,
-    tp: usize,
-    fp: usize,
-    tn: usize,
-    fn_count: usize,
-    skip_precision: Option<f64>,
-    skip_recall: Option<f64>,
-    false_skip_rate: Option<f64>,
+pub(super) struct Matrix {
+    pub(super) labeled_count: usize,
+    pub(super) tp: usize,
+    pub(super) fp: usize,
+    pub(super) tn: usize,
+    pub(super) fn_count: usize,
+    pub(super) skip_precision: Option<f64>,
+    pub(super) skip_recall: Option<f64>,
+    pub(super) false_skip_rate: Option<f64>,
 }
 impl Matrix {
     fn add(&mut self, safe: bool, skipped: bool) {
@@ -142,21 +142,21 @@ impl Matrix {
 }
 
 #[derive(Serialize)]
-struct PolicyScore {
-    policy: &'static str,
-    overall: Matrix,
-    per_language: BTreeMap<String, Matrix>,
-    false_skip_ids: Vec<String>,
-    missed_skip_ids: Vec<String>,
+pub(super) struct PolicyScore {
+    pub(super) policy: &'static str,
+    pub(super) overall: Matrix,
+    pub(super) per_language: BTreeMap<String, Matrix>,
+    pub(super) false_skip_ids: Vec<String>,
+    pub(super) missed_skip_ids: Vec<String>,
 }
 
 #[derive(Serialize)]
-struct Report {
-    case_count: usize,
-    unlabeled_count: usize,
+pub(super) struct Report {
+    pub(super) case_count: usize,
+    pub(super) unlabeled_count: usize,
     /// Labelled cases whose style never calls Polish: not a skip decision.
-    polish_disabled_count: usize,
-    policies: Vec<PolicyScore>,
+    pub(super) polish_disabled_count: usize,
+    pub(super) policies: Vec<PolicyScore>,
 }
 
 /// Only a language-shaped code becomes a report key, never free text.
@@ -173,7 +173,7 @@ fn language_key(language: Option<&str>) -> String {
     }
 }
 
-fn evaluate(golden: &[GoldenCase]) -> Report {
+pub(super) fn evaluate(golden: &[GoldenCase]) -> Report {
     let labeled: Vec<_> = golden
         .iter()
         .filter_map(|case| case.safe_to_skip.map(|safe| (case, safe)))
@@ -216,57 +216,6 @@ fn evaluate(golden: &[GoldenCase]) -> Report {
         polish_disabled_count: disabled.len(),
         policies,
     }
-}
-
-fn markdown(report: &Report) -> String {
-    let percent = |rate: Option<f64>| {
-        rate.map(|r| format!("{:.1}%", r * 100.0))
-            .unwrap_or_else(|| "N/A".into())
-    };
-    let mut md = format!(
-        "# Polish skip shadow\n\nCases {}, unlabelled {}, Polish disabled {}.\n\n| Policy | Language | Labelled | TP | FP | TN | FN | Precision | Recall | False skip |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
-        report.case_count, report.unlabeled_count, report.polish_disabled_count
-    );
-    for score in &report.policies {
-        let rows = std::iter::once(("all", &score.overall))
-            .chain(score.per_language.iter().map(|(l, m)| (l.as_str(), m)));
-        for (language, m) in rows {
-            md.push_str(&format!(
-                "| {} | {language} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
-                score.policy,
-                m.labeled_count,
-                m.tp,
-                m.fp,
-                m.tn,
-                m.fn_count,
-                percent(m.skip_precision),
-                percent(m.skip_recall),
-                percent(m.false_skip_rate)
-            ));
-        }
-    }
-    for score in &report.policies {
-        md.push_str(&format!(
-            "\n## {}\n\nFalse skips: {}\n\nMissed skips: {}\n",
-            score.policy,
-            score.false_skip_ids.join(", "),
-            score.missed_skip_ids.join(", ")
-        ));
-    }
-    md
-}
-
-pub(super) fn write_report(out: &Path, golden: &[GoldenCase]) -> super::EvalResult<()> {
-    let report = evaluate(golden);
-    fs::create_dir_all(out).map_err(|_| "Cannot create scorecard directory")?;
-    fs::write(
-        out.join("skip-shadow.json"),
-        serde_json::to_vec_pretty(&report)?,
-    )
-    .map_err(|_| "Cannot write skip report JSON")?;
-    fs::write(out.join("skip-shadow.md"), markdown(&report))
-        .map_err(|_| "Cannot write skip report Markdown")?;
-    Ok(())
 }
 
 #[cfg(test)]
