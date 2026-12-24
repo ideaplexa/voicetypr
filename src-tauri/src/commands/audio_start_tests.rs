@@ -244,7 +244,7 @@ async fn incomplete_in_queue(app: &tauri::App<MockRuntime>, root: &std::path::Pa
     wav.finalize().unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let provider = crate::cloud_stt::CloudProvider::Soniox;
-    CLOUD_WS_FINAL.lock().unwrap().insert(b, (provider, rx));
+    CLOUD_WS_FINAL.insert(b, provider, rx);
     tx.send(Ok("prefix".into())).unwrap();
     let error = "Writer thread failed to finalize within timeout";
     let stopped = kept::judge_stopped_capture(
