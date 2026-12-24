@@ -99,6 +99,9 @@ export function caseErrors(item) {
       need(item.expect !== null && typeof item.expect === "object" && !Array.isArray(item.expect), "polish needs expect");
       need(item.expected === undefined, "polish uses expect, not expected");
       need(isText(item.polish?.style), "polish needs polish.style");
+      if (item.polish?.safe_to_skip !== undefined) {
+        need(typeof item.polish.safe_to_skip === "boolean", "polish.safe_to_skip must be boolean");
+      }
       break;
     case "polish_guard":
       need(isText(item.input) && isText(item.candidate), "polish_guard needs input and candidate");

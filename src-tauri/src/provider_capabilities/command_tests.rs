@@ -44,6 +44,7 @@ fn every_provider_has_a_stable_wire_shape() {
         ("gemini", "after_you_stop", "terms", true, "unknown", false),
         ("assemblyai", "live_words", "terms", false, "upload_delete_attempted", false),
         ("muse", "live_turns", "terms", false, "unknown", false),
+        ("remote", "live_preview", "none", false, "unknown", false),
     ];
     for (engine, delivery, vocabulary, native_cleanup, privacy, paragraphs_dropped) in cases {
         assert_eq!(
@@ -126,10 +127,17 @@ fn missing_model_and_language_come_from_settings() {
     )
     .unwrap();
     assert_eq!(asked.as_deref(), Some("base.en"));
-    // A cloud engine saves its provider id as the current model.
+    // A cloud engine saves its provider id as the current model (case-insensitive).
+    assert!(answer(Request {
+        engine: "Gemini",
+        model: Some("Gemini"),
+        language: Some(" EN "),
+        ..Request::default()
+    })
+    .is_ok());
     assert!(answer(Request {
         engine: "gemini",
-        model: Some("gemini"),
+        language: Some("en-US"),
         ..Request::default()
     })
     .is_ok());
@@ -150,6 +158,10 @@ fn rejects_unknown_engine_model_and_language() {
     assert_eq!(error("", None, None), "Unknown transcription engine");
     assert_eq!(
         error("openai", Some("not-a-model"), None),
+        "Unknown model for this provider"
+    );
+    assert_eq!(
+        error("soniox", Some("not-a-model"), None),
         "Unknown model for this provider"
     );
     assert_eq!(

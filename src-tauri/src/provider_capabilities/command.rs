@@ -56,29 +56,39 @@ fn describe(
         .filter(|model| !model.is_empty());
     let model = match CloudProvider::from_id(engine.as_str()) {
         // Settings store the provider id as the current model of a cloud engine.
-        Some(provider) => match named.filter(|model| *model != engine.as_str()) {
-            Some(model) => {
-                let id = provider.canonical_model_id(model);
-                if !provider.available_models().iter().any(|m| m.id == id) {
-                    return Err("Unknown model for this provider".to_string());
-                }
-                id
+        Some(provider) => {
+            match named.filter(|model| !model.eq_ignore_ascii_case(engine.as_str())) {
+                Some(model) => provider
+                    .model_by_id(model)
+                    .map(|m| m.id)
+                    .ok_or_else(|| "Unknown model for this provider".to_string())?,
+                None => selected_cloud_model(provider),
             }
-            None => selected_cloud_model(provider),
-        },
+        }
         None => named.unwrap_or(if saved.engine == engine.as_str() {
             saved.model
         } else {
             ""
         }),
     };
-    let language = match request.language {
-        Some(code) if code == "auto" || crate::whisper::languages::is_language_supported(code) => {
-            code
+    let normalized_language = match request.language {
+        Some(raw) => {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if trimmed == "auto" || crate::whisper::languages::is_language_supported(&trimmed) {
+                Some(trimmed)
+            } else if let Some((base, _)) = trimmed.split_once(['-', '_']) {
+                if crate::whisper::languages::is_language_supported(base) {
+                    Some(base.to_string())
+                } else {
+                    return Err("Unsupported language".to_string());
+                }
+            } else {
+                return Err("Unsupported language".to_string());
+            }
         }
-        Some(_) => return Err("Unsupported language".to_string()),
-        None => saved.language,
+        None => None,
     };
+    let language = normalized_language.as_deref().unwrap_or(saved.language);
 
     let install = install(engine, model);
     let capability = resolve(engine, model, Some(language), os, install.parakeet_backend);
