@@ -18,6 +18,7 @@ use crate::cloud_stt::{
 };
 
 const MAX_VOCAB_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_WAV_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Args, Debug)]
 pub(super) struct GeminiArgs {
@@ -158,6 +159,10 @@ async fn run_live(args: &GeminiArgs, key: String, vocabulary: &str) -> Result<()
 }
 
 fn read_wav(path: &Path) -> Result<(Vec<i16>, u32, u16), Box<dyn Error>> {
+    let metadata = std::fs::metadata(path).map_err(|_| "Could not read the WAV file.")?;
+    if !metadata.is_file() || metadata.len() > MAX_WAV_FILE_BYTES {
+        return Err("Expected a WAV file of at most 128 MiB.".into());
+    }
     let mut reader = hound::WavReader::open(path).map_err(|_| "Could not open the WAV file.")?;
     let spec = reader.spec();
     if spec.sample_format != hound::SampleFormat::Int

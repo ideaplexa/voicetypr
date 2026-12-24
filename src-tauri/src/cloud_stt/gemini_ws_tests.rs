@@ -130,7 +130,9 @@ async fn setup_is_verbatim_manual_vad_and_nothing_precedes_setup_complete() {
         setup
     });
     let mut config = config(&endpoint, 16_000, 1);
-    config.languages = ["auto", " bn-BD ", "en", ""].map(String::from).to_vec();
+    config.languages = ["auto", " bn-BD ", "en", "EN", "no_such", ""]
+        .map(String::from)
+        .to_vec();
     config.vocabulary = [" Voice\u{202e}typr ", "voicetypr", "  "]
         .map(String::from)
         .to_vec();
@@ -157,12 +159,118 @@ fn setup_omits_empty_hints_and_does_not_double_prefix_the_model() {
     let mut config = GeminiStreamConfig::new(KEY.to_string(), 16_000, 1);
     config.model = "models/other".to_string();
     config.languages = vec!["AUTO".to_string()];
-    let body: Value = serde_json::from_str(setup(&config).to_text().unwrap()).unwrap();
+    let body: Value = serde_json::from_str(setup(&config).unwrap().to_text().unwrap()).unwrap();
     assert_eq!(body["setup"]["model"], "models/other");
     assert_eq!(
         body["setup"]["inputAudioTranscription"],
         json!({"mode":"VERBATIM"})
     );
+}
+
+#[tokio::test]
+async fn invalid_models_fail_before_connecting() {
+    let (listener, endpoint) = listener().await;
+    for model in ["", "models/", "models/models/x", "a/b", "a?b"] {
+        let mut config = config(&endpoint, 16_000, 1);
+        config.model = model.to_string();
+        let (stream, _) = start(config);
+        let error = stream.finalize().await.unwrap_err();
+        assert!(
+            matches!(error, SttError::BadResponse),
+            "{model:?} {error:?}"
+        );
+    }
+    assert!(timeout(Duration::from_millis(100), listener.accept())
+        .await
+        .is_err());
+}
+
+#[test]
+fn segments_join_with_exactly_one_space() {
+    for (before, next, expected) in [
+        ("", " one", "one"),
+        ("one", "two", " two"),
+        ("one ", " two", "two"),
+        ("one", " two", " two"),
+        ("one", ".", "."),
+    ] {
+        assert_eq!(joined(before, next), expected, "{before:?} {next:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_emptied_interim_does_not_fail_a_completed_take() {
+    let cleared = json!({"serverContent":{
+        "interimInputTranscription":{"text":""},"turnComplete":true}});
+    let omitted = json!({"serverContent":{
+        "interimInputTranscription":{},"turnComplete":true}});
+    for frames in [
+        vec![interim("uh"), final_text("hello"), cleared.clone()],
+        vec![final_text("hello"), interim("uh"), cleared],
+        vec![final_text("hello"), interim("uh"), interim("  "), omitted],
+    ] {
+        let (listener, endpoint) = listener().await;
+        let server = tokio::spawn(async move {
+            let mut socket = accept_ready(listener).await;
+            read_activity(&mut socket).await;
+            for frame in frames {
+                reply(&mut socket, frame).await;
+            }
+            drain(&mut socket).await;
+        });
+        let (stream, partials) = start(config(&endpoint, 16_000, 1));
+        stream.send_chunk(&[1; 160]).unwrap();
+        assert_eq!(stream.finalize().await.unwrap(), "hello");
+        server.await.unwrap();
+        assert_eq!(
+            partials.lock().unwrap().last().unwrap(),
+            &("hello".to_string(), String::new())
+        );
+    }
+}
+
+/// A tiny pipe the server stops reading, so `activityEnd` stays half written
+/// while a completion arrives.
+#[tokio::test]
+async fn completion_during_the_activity_end_write_does_not_count() {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    let (client, server) = tokio::io::duplex(16);
+    let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+    let mut config = GeminiStreamConfig::new(KEY.to_string(), 16_000, 1);
+    config.finalize_timeout = Duration::from_millis(400);
+    config.post_complete_grace = Duration::from_millis(20);
+    let partials = Partials::default();
+    let seen = partials.clone();
+    let stream = ws_session::spawn(16_000, 1, |audio| async move {
+        let converter = MonoPcmInput::new(16_000, 1, 16_000).unwrap();
+        run_connected(client, audio, converter, &config, move |c, t| {
+            seen.lock().unwrap().push((c, t))
+        })
+        .await
+    });
+    stream.send_chunk(&[1; CHUNK_SAMPLES]).unwrap();
+    let serve = async {
+        for _ in ["activityStart", "audio"] {
+            server.next().await.unwrap().unwrap();
+        }
+        // Let the client block writing `activityEnd`.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for frame in [turn_complete(), final_text("early")] {
+            server.send(Message::text(frame.to_string())).await.unwrap();
+        }
+        while partials.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let end = server.next().await.unwrap().unwrap();
+        assert!(end.to_text().unwrap().contains("activityEnd"));
+        while let Some(Ok(_)) = server.next().await {}
+    };
+    let (result, ()) = tokio::join!(stream.finalize(), async {
+        timeout(Duration::from_secs(2), serve).await.unwrap()
+    });
+    assert!(matches!(result, Err(SttError::Timeout)), "{result:?}");
 }
 
 #[tokio::test]
@@ -399,6 +507,10 @@ fn production_url_carries_no_key_and_overrides_must_be_loopback() {
         "ws://example.com/live",
         "wss://127.0.0.1/live",
         "http://127.0.0.1/live",
+        "ws://127.0.0.1/live?key=x",
+        "ws://user@127.0.0.1/live",
+        "ws://:pass@127.0.0.1/live",
+        "ws://127.0.0.1/live#part",
     ] {
         assert!(endpoint_url(Some(endpoint)).is_err());
     }

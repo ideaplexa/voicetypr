@@ -3,15 +3,16 @@
 //! Isolated: only the CLI probe calls this. The desktop app stays REST-only for
 //! Gemini until a live-key smoke confirms header auth and event ordering.
 //!
-//! The provider task converts device audio to 16 kHz mono, brackets it with
-//! `activityStart`/`activityEnd` and accepts text only after `activityEnd` was
-//! written and the server reported the turn complete. `inputTranscription` is
-//! unordered against that signal, so a short grace window collects late text.
-//! Anything else is an error, so a caller's REST-on-WAV fallback owns the take.
+//! The provider task converts device audio to 16 kHz mono and brackets it with
+//! `activityStart`/`activityEnd`. Text accumulates as it arrives, but a take
+//! resolves only if a turn completion is read after `activityEnd` finished
+//! writing. `inputTranscription` is unordered against that signal, so a short
+//! grace window collects late text. Anything else is an error, so a caller's
+//! REST-on-WAV fallback owns the take.
 //!
 //! Errors and logs never carry the key, transcript or vendor error text.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -29,7 +30,7 @@ use tokio_tungstenite::tungstenite::{
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::common::{classify_status, samples_to_le_bytes, SttError};
-use super::gemini::sanitize_vocabulary;
+use super::gemini::{is_language_hint, sanitize_vocabulary, valid_model};
 use super::pcm16::MonoPcmInput;
 use super::ws_audio::{Control, LeadingZeroHold};
 use super::ws_session::{self, AudioQueue, StreamHandle};
@@ -100,8 +101,9 @@ async fn run(
     // Reject a bad capture shape before opening a billable socket.
     let converter = MonoPcmInput::new(config.sample_rate, config.channels, SAMPLE_RATE)
         .map_err(|_| SttError::BadResponse)?;
+    let setup = setup(&config)?;
     let mut stream = connect(&config).await?;
-    send(&mut stream, setup(&config)).await?;
+    send(&mut stream, setup).await?;
     timeout(SETUP_TIMEOUT, await_setup(&mut stream))
         .await
         .map_err(|_| SttError::Timeout)??;
@@ -119,7 +121,11 @@ fn endpoint_url(endpoint: Option<&str>) -> Result<reqwest::Url, SttError> {
                 .ok()
         })
         .is_some_and(|address| address.is_loopback());
-    if endpoint.is_some() && !(url.scheme() == "ws" && loopback) {
+    let bare = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if endpoint.is_some() && !(url.scheme() == "ws" && loopback && bare) {
         return Err(SttError::BadResponse);
     }
     Ok(url)
@@ -166,16 +172,25 @@ fn status_error(status: u16) -> SttError {
     }
 }
 
-fn setup(config: &GeminiStreamConfig) -> Message {
+fn setup(config: &GeminiStreamConfig) -> Result<Message, SttError> {
     let model = config.model.trim();
-    let model = format!("models/{}", model.strip_prefix("models/").unwrap_or(model));
+    let model = model.strip_prefix("models/").unwrap_or(model);
+    if !valid_model(model) {
+        return Err(SttError::BadResponse);
+    }
+    let model = format!("models/{model}");
     let mut transcription = json!({ "mode": "VERBATIM" });
-    let languages: Vec<&str> = config
-        .languages
-        .iter()
-        .map(|language| language.trim())
-        .filter(|language| !language.is_empty() && !language.eq_ignore_ascii_case("auto"))
-        .collect();
+    let mut languages: Vec<&str> = Vec::new();
+    for language in config.languages.iter().map(|language| language.trim()) {
+        if is_language_hint(language)
+            && !language.eq_ignore_ascii_case("auto")
+            && !languages
+                .iter()
+                .any(|kept| kept.eq_ignore_ascii_case(language))
+        {
+            languages.push(language);
+        }
+    }
     if !languages.is_empty() {
         transcription["languageCodes"] = json!(languages);
     }
@@ -183,7 +198,7 @@ fn setup(config: &GeminiStreamConfig) -> Message {
     if !vocabulary.is_empty() {
         transcription["customVocabulary"] = json!(vocabulary);
     }
-    Message::text(
+    Ok(Message::text(
         json!({ "setup": {
             "model": model,
             "generationConfig": { "responseModalities": ["TEXT"] },
@@ -191,7 +206,7 @@ fn setup(config: &GeminiStreamConfig) -> Message {
             "inputAudioTranscription": transcription,
         }})
         .to_string(),
-    )
+    ))
 }
 
 #[derive(Deserialize)]
@@ -264,34 +279,29 @@ struct Transcript {
 impl Transcript {
     /// True when the preview changed.
     fn accept(&mut self, content: ServerContent) -> Result<bool, SttError> {
-        let text = |t: Option<Transcription>| {
-            t.and_then(|t| t.text)
-                .filter(|text| !text.trim().is_empty())
-        };
         let mut changed = false;
-        if let Some(segment) = text(content.input_transcription) {
-            let separator = separator(&self.committed, &segment);
-            let segment = if self.committed.is_empty() {
-                segment.trim_start()
-            } else {
-                &segment
-            };
-            if self.committed.len() + separator.len() + segment.len() > MAX_TRANSCRIPT_BYTES {
+        if let Some(segment) = content
+            .input_transcription
+            .and_then(|t| t.text)
+            .filter(|text| !text.trim().is_empty())
+        {
+            let suffix = joined(&self.committed, &segment);
+            if self.committed.len() + suffix.len() > MAX_TRANSCRIPT_BYTES {
                 return Err(SttError::BadResponse);
             }
-            self.committed.push_str(separator);
-            self.committed.push_str(segment);
+            self.committed.push_str(&suffix);
             self.tentative.clear();
             changed = true;
         }
-        if let Some(interim) = text(content.interim_input_transcription) {
+        // Present but empty (proto JSON may omit `text`) withdraws the interim.
+        if let Some(interim) = content.interim_input_transcription {
+            let text = interim.text.unwrap_or_default();
             // The pill draws the two spans back to back.
-            let mut next = separator(&self.committed, &interim).to_string();
-            next.push_str(if self.committed.is_empty() {
-                interim.trim_start()
+            let next = if text.trim().is_empty() {
+                String::new()
             } else {
-                &interim
-            });
+                joined(&self.committed, &text)
+            };
             changed |= next != self.tentative;
             self.tentative = next;
         }
@@ -308,14 +318,17 @@ impl Transcript {
     }
 }
 
-/// A space only where neither segment brought one and the next is not punctuation.
-fn separator(before: &str, next: &str) -> &'static str {
-    let spaced = before.ends_with(char::is_whitespace) || next.starts_with(char::is_whitespace);
+/// `next` as it reads after `before`: one space where neither side brought one
+/// and `next` is not punctuation, never a doubled one.
+fn joined(before: &str, next: &str) -> String {
+    if before.is_empty() || before.ends_with(char::is_whitespace) {
+        return next.trim_start().to_string();
+    }
     let punctuation = next.starts_with(['.', ',', '!', '?', ';', ':', '।', '。', '，', '？', '！']);
-    if before.is_empty() || spaced || punctuation {
-        ""
+    if punctuation || next.starts_with(char::is_whitespace) {
+        next.to_string()
     } else {
-        " "
+        format!(" {next}")
     }
 }
 
@@ -330,14 +343,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let (mut write, mut read) = stream.split();
-    let end_started = AtomicBool::new(false);
-    let sender = send_audio(
-        &mut write,
-        audio.control,
-        &audio.queued_samples,
-        converter,
-        &end_started,
-    );
+    let sender = send_audio(&mut write, audio.control, &audio.queued_samples, converter);
     tokio::pin!(sender);
     let mut end_written = false;
     let mut turn_complete = false;
@@ -352,6 +358,12 @@ where
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 return if in_grace { transcript.resolve() } else { Err(SttError::Timeout) };
             }
+            // Ahead of the reader, so a reply to `activityEnd` is never read first.
+            sent = &mut sender, if !end_written => {
+                sent?;
+                end_written = true;
+                deadline = Some(Instant::now() + config.finalize_timeout);
+            }
             incoming = read.next() => match incoming {
                 // A hang-up after completion cannot retract the turn.
                 None | Some(Err(_) | Ok(Message::Close(_))) => {
@@ -361,19 +373,14 @@ where
                     let Some(content) = parse(message)?.and_then(|m| m.server_content) else {
                         continue;
                     };
-                    // Completion only counts once our `activityEnd` is going out.
-                    turn_complete |= end_started.load(Ordering::Relaxed)
-                        && (content.turn_complete || content.generation_complete);
+                    // Completion only counts once our `activityEnd` is written.
+                    turn_complete |=
+                        end_written && (content.turn_complete || content.generation_complete);
                     if transcript.accept(content)? {
                         on_partial(transcript.committed.clone(), transcript.tentative.clone());
                     }
                 }
             },
-            sent = &mut sender, if !end_written => {
-                sent?;
-                end_written = true;
-                deadline = Some(Instant::now() + config.finalize_timeout);
-            }
         }
         if end_written && turn_complete && !in_grace {
             in_grace = true;
@@ -389,7 +396,6 @@ async fn send_audio<W>(
     mut control: mpsc::Receiver<Control>,
     queued_samples: &AtomicUsize,
     mut converter: MonoPcmInput,
-    end_started: &AtomicBool,
 ) -> Result<(), SttError>
 where
     W: Sink<Message, Error = WsError> + Unpin,
@@ -421,7 +427,6 @@ where
                 for chunk in pending.chunks(CHUNK_SAMPLES) {
                     send(write, audio_frame(chunk)).await?;
                 }
-                end_started.store(true, Ordering::Relaxed);
                 return send(write, activity("activityEnd")).await;
             }
             // A take with no speech sent: close and report it as empty.
