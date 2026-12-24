@@ -49,8 +49,17 @@ describe("Gemini cleanup option", () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({ gemini_native_cleanup: true });
   });
 
-  it("warns about double cleanup when Polish is on", async () => {
+  it("does not warn when only Polish is on", async () => {
     mocks.polishOn = true;
+    renderOptions("gemini");
+    // Shown once the Polish state has loaded, so the absence below is real.
+    expect(await screen.findByText("Polish already handles this.")).toBeInTheDocument();
+    expect(screen.queryByText(/cleaned twice/)).not.toBeInTheDocument();
+  });
+
+  it("warns about double cleanup when Polish and Gemini cleanup are both on", async () => {
+    mocks.polishOn = true;
+    mocks.settings = { gemini_native_cleanup: true };
     renderOptions("gemini");
     expect(await screen.findByText(/cleaned twice/)).toBeInTheDocument();
   });

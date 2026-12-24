@@ -11,10 +11,10 @@ fn english(engine: E, model: &str) -> (DeliveryMode, VocabularyStrategy, bool, P
 
 #[test]
 fn resolves_delivery_vocabulary_cleanup_and_privacy_per_model() {
-    use PrivacyFact::{DeletedAfter30Days, ModelImprovementOptOut, Unknown, UploadDeleteAttempted};
+    use PrivacyFact::{ModelImprovementOptOut, Unknown, UploadDeleteAttempted};
     #[rustfmt::skip]
     let cases = [
-        (E::Soniox, "stt-async-v6", (LiveWords, V::Structured, false, DeletedAfter30Days)),
+        (E::Soniox, "stt-async-v6", (LiveWords, V::Structured, false, UploadDeleteAttempted)),
         (E::Deepgram, "nova-3", (LiveWords, V::Terms, false, ModelImprovementOptOut)),
         (E::Deepgram, "nova-2", (LiveWords, V::None, false, ModelImprovementOptOut)),
         (E::AssemblyAi, "assemblyai-stt-3-7", (LiveWords, V::Terms, false, UploadDeleteAttempted)),

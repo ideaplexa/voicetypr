@@ -145,9 +145,9 @@ export function ModelOptions({
         <OptionRow
           title="Gemini cleanup"
           description={
-            polishOn
+            polishOn && settings?.gemini_native_cleanup === true
               ? "Gemini cleans up your speech itself. Polish is also on, so text is cleaned twice; one is enough."
-              : "Gemini cleans up your speech itself. Off keeps your words as spoken."
+              : "Let Gemini clean up filler words and punctuation directly."
           }
           control={
             <Switch

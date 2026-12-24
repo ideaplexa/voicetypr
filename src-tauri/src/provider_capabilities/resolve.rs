@@ -40,11 +40,11 @@ pub enum VocabularyStrategy {
 pub enum PrivacyFact {
     /// Every request opts out of model improvement (Deepgram `mip_opt_out`).
     ModelImprovementOptOut,
-    /// An uploaded file's transcript gets a delete request (AssemblyAI); the
-    /// realtime path has no stored transcript to delete.
+    /// After an upload flow, Voicetypr sends an explicit `DELETE` for what it
+    /// stored: the transcript (AssemblyAI), or the file and the async
+    /// transcription record, with a cleanup backlog for leftovers (Soniox).
+    /// An attempt, not a guarantee. Realtime streaming uploads no file.
     UploadDeleteAttempted,
-    /// The provider deletes async files and records after 30 days (Soniox).
-    DeletedAfter30Days,
     Unknown,
 }
 
@@ -72,8 +72,9 @@ pub fn resolve(
             && crate::cloud_stt::gemini::has_native_cleanup(model),
         privacy: match engine {
             ProviderEngine::Deepgram => PrivacyFact::ModelImprovementOptOut,
-            ProviderEngine::AssemblyAi => PrivacyFact::UploadDeleteAttempted,
-            ProviderEngine::Soniox => PrivacyFact::DeletedAfter30Days,
+            ProviderEngine::AssemblyAi | ProviderEngine::Soniox => {
+                PrivacyFact::UploadDeleteAttempted
+            }
             _ => PrivacyFact::Unknown,
         },
     }
