@@ -123,6 +123,42 @@ describe("Gemini cleanup option", () => {
   });
 });
 
+describe("OpenAI live streaming opt-in", () => {
+  const name = "Live streaming (gpt-live-transcribe)";
+
+  beforeEach(() => {
+    mocks.settings = {};
+    mocks.updateSettings.mockReset().mockResolvedValue(undefined);
+    mocks.invoke.mockReset().mockResolvedValue(null);
+  });
+
+  it("is off by default and states the price difference", () => {
+    renderOptions("openai");
+    expect(screen.getByRole("switch", { name })).not.toBeChecked();
+    expect(screen.getByText(/\$0\.017\/min instead of \$0\.0045\/min/)).toBeInTheDocument();
+  });
+
+  it("saves the opt-in, then asks again whether Real-time words is offered", async () => {
+    renderOptions("openai");
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("get_active_stream_capabilities"),
+    );
+    mocks.invoke.mockImplementation(async (command: unknown) =>
+      command === "get_active_stream_capabilities"
+        ? { capabilities: { supports_streaming: true } }
+        : null,
+    );
+    await userEvent.click(screen.getByRole("switch", { name }));
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ openai_realtime_streaming: true });
+    expect(await screen.findByRole("switch", { name: "Real-time words" })).not.toBeChecked();
+  });
+
+  it("is offered for OpenAI only", () => {
+    renderOptions("gemini");
+    expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
+  });
+});
+
 describe("cloud delivery labels", () => {
   it("says Muse delivers turns, not live words", () => {
     expect(cloudCapabilityLabel("muse")).toBe("Live turns · File");

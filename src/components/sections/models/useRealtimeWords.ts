@@ -76,5 +76,6 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
     isActivating,
     realtimeOn: streams && transcriptionMode === "live_preview",
     setRealtime,
+    refresh: refreshCapabilities,
   };
 }

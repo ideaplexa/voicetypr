@@ -215,6 +215,7 @@ export interface AppSettings {
   transcript_paragraphs?: boolean; // default true: paragraph breaks on long takes
   transcript_remove_fillers?: boolean; // default true: drop English um/uh and stutters
   gemini_native_cleanup?: boolean; // default false: Gemini SMART mode instead of VERBATIM
+  openai_realtime_streaming?: boolean; // default false: OpenAI's live model bills above upload
   // First-week cards on Home: day 0 is not started, 8 is finished (commands/first_week.rs)
   first_week?: FirstWeekProgress;
 }

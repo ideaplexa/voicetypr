@@ -106,16 +106,33 @@ export function ModelOptions({
     transcript_paragraphs?: boolean;
     transcript_remove_fillers?: boolean;
     gemini_native_cleanup?: boolean;
-  }) => {
-    void updateSettings(patch).catch((error) => {
+    openai_realtime_streaming?: boolean;
+  }) =>
+    updateSettings(patch).catch((error) => {
       log.error("Failed to update transcript option:", error);
       toast.error("Failed to update setting");
     });
-  };
 
   return (
     <div data-testid="model-options">
       <div className="relative divide-y divide-border">
+      {engine === "openai" ? (
+        <OptionRow
+          title="Live streaming (gpt-live-transcribe)"
+          description="Words appear while you speak when Real-time words is on. Uses OpenAI's Realtime API at $0.017/min instead of $0.0045/min, and uploads as usual if disconnected."
+          control={
+            <Switch
+              id={`${baseId}-openai-live`}
+              aria-label="Live streaming (gpt-live-transcribe)"
+              checked={settings?.openai_realtime_streaming ?? false}
+              onCheckedChange={(checked) =>
+                // Real-time words is offered only once the opt-in is saved.
+                void save({ openai_realtime_streaming: checked }).then(realtime.refresh)
+              }
+            />
+          }
+        />
+      ) : null}
       {realtime.streams ? (
         <OptionRow
           title="Real-time words"
@@ -152,7 +169,7 @@ export function ModelOptions({
               aria-label="Paragraphs at long pauses"
               checked={settings?.transcript_paragraphs ?? true}
               disabled={paragraphsUnavailable}
-              onCheckedChange={(checked) => save({ transcript_paragraphs: checked })}
+              onCheckedChange={(checked) => void save({ transcript_paragraphs: checked })}
             />
           }
         />
@@ -168,7 +185,7 @@ export function ModelOptions({
             label="Cleanup"
             value={cleanup}
             onValueChange={(value) => {
-              if (isCleanup(value)) save(CLEANUP_PATCHES[value]);
+              if (isCleanup(value)) void save(CLEANUP_PATCHES[value]);
             }}
             options={[
               { value: "off", label: "Off" },
@@ -189,7 +206,7 @@ export function ModelOptions({
               aria-label="Remove filler words"
               checked={showFillers && (settings?.transcript_remove_fillers ?? true)}
               disabled={!showFillers}
-              onCheckedChange={(checked) => save({ transcript_remove_fillers: checked })}
+              onCheckedChange={(checked) => void save({ transcript_remove_fillers: checked })}
             />
           }
         />
@@ -207,7 +224,7 @@ export function ModelOptions({
               id={`${baseId}-gemini-cleanup`}
               aria-label="Gemini cleanup"
               checked={settings?.gemini_native_cleanup ?? false}
-              onCheckedChange={(checked) => save({ gemini_native_cleanup: checked })}
+              onCheckedChange={(checked) => void save({ gemini_native_cleanup: checked })}
             />
           }
         />

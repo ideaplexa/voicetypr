@@ -52,6 +52,8 @@ pub(super) struct PreviewSettings {
     pub engine: bool,
     pub live: bool,
     pub audio_clip: bool,
+    /// This take may bill OpenAI's live model.
+    pub openai_live: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub eager_final: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -108,6 +110,10 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             engine: live || !command && !audio_clip && enabled("streaming_engine_enabled"),
             live,
             audio_clip,
+            openai_live: crate::cloud_stt::CloudProvider::openai_live(
+                enabled(crate::commands::settings::OPENAI_REALTIME_STREAMING_KEY),
+                live,
+            ),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             eager_final: !audio_clip && enabled(crate::whisper::eager_final::STORE_FLAG),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -176,14 +182,17 @@ pub(super) fn construct(
                     .route
                     .at_capture(&config.current_engine, &config.current_model),
             );
+            let cloud_realtime = crate::cloud_stt::CloudProvider::realtime(
+                &config.current_engine,
+                setup.preview.openai_live,
+            )
+            .is_some();
             let realtime = !setup.preview.audio_clip
-                && matches!(
-                    config.current_engine.as_str(),
-                    "soniox" | "deepgram" | "muse" | "assemblyai"
-                )
+                && cloud_realtime
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
                 && direct;
             let supported = !direct
+                || cloud_realtime
                 || crate::transcription::stream::EngineStreamCapabilities::for_engine(
                     ProviderEngine::from_engine_str(&config.current_engine)
                         .unwrap_or(ProviderEngine::Remote),
@@ -218,12 +227,13 @@ pub(super) fn construct(
                         setup.preview.live,
                         setup.generation,
                     ),
-                    "soniox" | "deepgram" | "muse" | "assemblyai" => cloud_ws::factory(
+                    _ if cloud_realtime => cloud_ws::factory(
                         app,
                         config,
                         tap,
                         engine,
                         setup.preview.live,
+                        setup.preview.openai_live,
                         setup.generation,
                     ),
                     _ => None,

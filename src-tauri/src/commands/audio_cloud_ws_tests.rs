@@ -312,3 +312,113 @@ fn deepgram_streams_regular_dictation_unless_paragraphs_need_the_upload_path() {
         false, true, &config, true, false, false
     ));
 }
+
+// ── One provider seam + the OpenAI live opt-in ───────────────────────
+
+fn openai_recording_config() -> RecordingConfig {
+    RecordingConfig {
+        current_model: "openai".into(),
+        current_engine: "openai".into(),
+        ..muse_recording_config()
+    }
+}
+
+/// The seam and the static stream capabilities are two views of one list.
+#[test]
+fn openai_realtime_opt_in_is_the_only_difference_from_the_static_capabilities() {
+    use crate::transcription::stream::EngineStreamCapabilities;
+    for &provider in CloudProvider::ALL {
+        let engine =
+            crate::provider_capabilities::ProviderEngine::from_engine_str(provider.id()).unwrap();
+        let streams = EngineStreamCapabilities::for_engine(engine).supports_streaming;
+        assert_eq!(
+            CloudProvider::realtime(provider.id(), false).is_some(),
+            streams,
+            "{provider:?}"
+        );
+        assert_eq!(
+            CloudProvider::realtime(provider.id(), true).is_some(),
+            streams || provider == CloudProvider::Openai,
+            "{provider:?}"
+        );
+        assert_eq!(
+            provider.can_stream(),
+            CloudProvider::realtime(provider.id(), true).is_some()
+        );
+    }
+    assert_eq!(CloudProvider::realtime("whisper", true), None);
+}
+
+#[test]
+fn openai_realtime_needs_the_saved_opt_in_and_real_time_words() {
+    let config = openai_recording_config();
+    for (opted_in, live_preview, streams) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let live = CloudProvider::openai_live(opted_in, live_preview);
+        assert_eq!(
+            CloudProvider::realtime("openai", live).is_some(),
+            streams,
+            "opted_in={opted_in} live_preview={live_preview}"
+        );
+        assert_eq!(
+            openai_stream_sink_eligible(true, true, &config, true, live),
+            streams
+        );
+    }
+    assert!(!openai_stream_sink_eligible(
+        true, true, &config, false, true
+    ));
+    assert!(!openai_stream_sink_eligible(
+        false, true, &config, true, true
+    ));
+    assert!(!openai_stream_sink_eligible(
+        true, false, &config, true, true
+    ));
+    let translate = RecordingConfig {
+        transcription_task: "translate".into(),
+        ..config
+    };
+    assert!(!openai_stream_sink_eligible(
+        true, true, &translate, true, true
+    ));
+}
+
+#[test]
+fn openai_realtime_rest_fallback_never_sends_the_live_model() {
+    let model = CloudProvider::Openai.resolve_model_id(Some(openai_ws::DEFAULT_MODEL));
+    assert_eq!(model, "gpt-transcribe");
+    assert_eq!(CloudProvider::Openai.default_model().id, "gpt-transcribe");
+}
+
+#[tokio::test]
+async fn openai_realtime_final_is_authoritative_only_when_clean_and_complete() {
+    let _guard = CLOUD_WS_FINAL_GUARD.lock().await;
+    let cases = [
+        (Ok("live words".to_string()), 0, Some("live words")),
+        (Ok("live words".to_string()), 1, None),
+        (Ok("  ".to_string()), 0, None),
+        (Err(SttError::Network), 0, None),
+        (Err(SttError::Timeout), 0, None),
+    ];
+    for (index, (result, dropped_frames, expected)) in cases.into_iter().enumerate() {
+        let generation = 901 + index as u64;
+        let mut outcome = StreamOutcome {
+            session_id: generation,
+            revision: Arc::new(AtomicU64::new(0)),
+            show_preview: false,
+            final_tx: Some(register(generation, CloudProvider::Openai)),
+        };
+        outcome.finalize_result(result, dropped_frames, |_| {});
+        assert_eq!(
+            take_cloud_ws_final(generation, CloudProvider::Openai)
+                .await
+                .as_deref(),
+            expected,
+            "case {index}"
+        );
+    }
+}

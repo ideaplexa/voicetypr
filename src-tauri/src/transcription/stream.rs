@@ -114,6 +114,15 @@ impl EngineStreamCapabilities {
         final_only: false,
     };
     pub const OPENAI: Self = Self::FINAL_ONLY;
+    // OpenAI realtime transcription, only for users who opted in: completed items
+    // form the committed prefix, deltas the tail; server VAD is off.
+    pub const OPENAI_LIVE: Self = Self {
+        supports_streaming: true,
+        supports_committed_prefix: true,
+        supports_tentative_tail: true,
+        supports_endpointing: false,
+        final_only: false,
+    };
     pub const GROQ: Self = Self::FINAL_ONLY;
     // Deepgram realtime WebSocket (plan 044): committed prefix + tentative tail +
     // native endpointing (speech_final). Result-authoritative: WS-final is the

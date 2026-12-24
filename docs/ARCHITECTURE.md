@@ -233,7 +233,8 @@ take (tray, state events; the hotkey stops it like any recording).
 | Nemotron multilingual | Swift sidecar | native streaming | |
 | Soniox | cloud | realtime WS (`stt-rt-v6`) | WS final authoritative; REST `stt-async-v6` fallback |
 | Deepgram | cloud | realtime WS | same authority model as Soniox |
-| OpenAI, Groq, Cohere | cloud | final only | |
+| OpenAI | cloud | final only; opt-in realtime WS (`gpt-live-transcribe`) | streams only with `openai_realtime_streaming` and Real-time words (it bills higher); REST `gpt-transcribe` by default and as fallback |
+| Groq, Cohere | cloud | final only | |
 | Remote (LAN) | another Voicetypr (strong host, weak client) | final only | local network only |
 
 Windows Parakeet uses `parakeet/onnx/` with the official Microsoft CPU
@@ -250,9 +251,11 @@ Contract (`transcription/stream.rs`): `EngineStreamCapabilities::for_engine`;
 events on `transcription-stream` (`Started/Partial/Final/Cancelled/Error`).
 `StreamSessionGate` rejects stale sessions and non-increasing revisions, closes
 after a terminal event, and the committed prefix only grows
-(`assert_committed_monotonic`). The pasted text is the batch result, except
-Soniox/Deepgram, where a complete WS final (via `CLOUD_WS_FINAL`, keyed by
-recording generation, invalidated by dropped frames) is authoritative.
+(`assert_committed_monotonic`). Which cloud providers a take may stream to is
+decided only by `CloudProvider::realtime` (`commands/audio_cloud_ws.rs`). The
+pasted text is the batch result, except for those providers, where a complete WS
+final (via `CLOUD_WS_FINAL`, keyed by recording generation, invalidated by
+dropped frames) is authoritative.
 
 ## Settings
 

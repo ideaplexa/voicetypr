@@ -358,3 +358,36 @@ fn renamed_key_migration_rides_with_a_patch_without_touching_unrelated_keys() {
     assert_eq!(operation(&changes, "show_pill_indicator"), Some(&None));
     assert!(operation(&changes, "writing_settings").is_none());
 }
+
+#[test]
+fn openai_realtime_streaming_defaults_off_and_round_trips() {
+    let (app, _root) = mock_app();
+    let store = app.store("settings").unwrap();
+    assert!(!Settings::default().openai_realtime_streaming);
+    assert!(!crate::settings_store::snapshot(app.handle(), &store).openai_realtime_streaming);
+    assert!(!crate::commands::settings::read_openai_realtime_streaming(
+        app.handle()
+    ));
+    let mut old = serde_json::to_value(Settings::default()).unwrap();
+    old.as_object_mut()
+        .unwrap()
+        .remove("openai_realtime_streaming");
+    let restored: Settings = serde_json::from_value(old).unwrap();
+    assert!(!restored.openai_realtime_streaming);
+
+    let enabled = Settings {
+        openai_realtime_streaming: true,
+        ..Settings::default()
+    };
+    let keys = vec!["openai_realtime_streaming".to_string()];
+    let patch = SettingsPatch::from_settings(&enabled, Some(&keys));
+    let mut effective = Settings::default();
+    patch.apply_to(&mut effective);
+    let changes = patch.store_changes(&store, &effective, &PatchWriteContext::quick());
+    assert_eq!(changes.len(), 1);
+    super::apply_store_changes(&store, changes);
+    assert!(crate::settings_store::snapshot(app.handle(), &store).openai_realtime_streaming);
+    assert!(crate::commands::settings::read_openai_realtime_streaming(
+        app.handle()
+    ));
+}

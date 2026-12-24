@@ -3,8 +3,8 @@
 use super::{emit_stream_event, route, RecordingConfig, TRANSCRIPTION_TASK_TRANSCRIBE};
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
 use crate::cloud_stt::{
-    assemblyai::ws as assemblyai_ws, common::SttError, deepgram_ws, muse::ws as muse_ws, soniox_ws,
-    ws_session, CloudProvider,
+    assemblyai::ws as assemblyai_ws, common::SttError, deepgram_ws, muse::ws as muse_ws, openai_ws,
+    soniox_ws, ws_session, CloudProvider,
 };
 use crate::transcription::stream::{StreamSessionGate, TranscriptionStreamEvent};
 use once_cell::sync::Lazy;
@@ -12,6 +12,31 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
 use tokio::sync::oneshot;
+
+impl CloudProvider {
+    /// The one list of cloud providers a recording may stream to. OpenAI's live
+    /// model bills far above its upload model, so it streams only when the take
+    /// is `openai_live` (see [`openai_live`](Self::openai_live)).
+    pub(crate) fn realtime(engine: &str, openai_live: bool) -> Option<Self> {
+        let provider = Self::from_id(engine)?;
+        let streams = match provider {
+            Self::Soniox | Self::Deepgram | Self::Muse | Self::AssemblyAi => true,
+            Self::Openai => openai_live,
+            Self::Groq | Self::Cohere | Self::Gemini => false,
+        };
+        streams.then_some(provider)
+    }
+
+    /// Both the saved opt-in and Real-time words are needed.
+    pub(crate) fn openai_live(opted_in: bool, live_preview: bool) -> bool {
+        opted_in && live_preview
+    }
+
+    /// Whether a take of this provider can have left a WS final to collect.
+    pub(crate) fn can_stream(self) -> bool {
+        Self::realtime(self.id(), true).is_some()
+    }
+}
 
 /// Generation-keyed handoff of the cloud WS-final text from the (detached)
 /// stream-tap worker to the transcription task. The tap worker resolves the oneshot
@@ -39,8 +64,8 @@ fn register(generation: u64, provider: CloudProvider) -> oneshot::Sender<Result<
 /// await it, bounded by 4s (covers the sink's 3s WS drain + scheduling slack). Returns
 /// the authoritative text only when the WS path produced non-empty text; every other
 /// outcome (no entry, WS error, empty text, timeout) returns `None` so the caller
-/// falls back to REST-on-WAV. Engine-agnostic: Soniox, Deepgram, Muse, and AssemblyAI
-/// register their WS-final here (at most ONE cloud WS factory registers per recording).
+/// falls back to REST-on-WAV. Engine-agnostic: every [`CloudProvider::realtime`]
+/// provider registers its WS-final here (at most ONE cloud WS factory registers per recording).
 ///
 /// Removes ONLY this generation's entry — a delayed older task can never
 /// consume-and-discard a newer recording's receiver (Codex 043b finding); pruning of
@@ -266,6 +291,23 @@ pub(super) fn deepgram_stream_sink_eligible(
         && (live_preview || !paragraphs)
 }
 
+/// Pure eligibility gate for OpenAI realtime WS. `openai_live` carries the
+/// saved opt-in and Real-time words for this take.
+pub(super) fn openai_stream_sink_eligible(
+    streaming_tap_enabled: bool,
+    streaming_engine_enabled: bool,
+    config: &RecordingConfig,
+    has_key: bool,
+    openai_live: bool,
+) -> bool {
+    streaming_tap_enabled
+        && streaming_engine_enabled
+        && config.current_engine == "openai"
+        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
+        && has_key
+        && openai_live
+}
+
 /// Pure eligibility gate for AssemblyAI realtime WS. Its 3.7 realtime models
 /// cover 32 languages and natively detect/code-switch when no single language
 /// is selected; unsupported languages route through broader REST.
@@ -291,15 +333,10 @@ pub(super) fn factory(
     tap: bool,
     engine: bool,
     preview: bool,
+    openai_live: bool,
     generation: u64,
 ) -> Option<StreamTapSinkFactory> {
-    let provider = match config.current_engine.as_str() {
-        "soniox" => CloudProvider::Soniox,
-        "deepgram" => CloudProvider::Deepgram,
-        "muse" => CloudProvider::Muse,
-        "assemblyai" => CloudProvider::AssemblyAi,
-        _ => return None,
-    };
+    let provider = CloudProvider::realtime(&config.current_engine, openai_live)?;
     let api_key = crate::secure_store::secure_get(app, provider.key_name())
         .ok()
         .flatten()?;
@@ -327,6 +364,12 @@ pub(super) fn factory(
     }
     if provider == CloudProvider::AssemblyAi
         && !assemblyai_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
+    {
+        return None;
+    }
+
+    if provider == CloudProvider::Openai
+        && !openai_stream_sink_eligible(tap, engine, config, !api_key.is_empty(), openai_live)
     {
         return None;
     }
@@ -425,6 +468,21 @@ pub(super) fn factory(
                     },
                     partial,
                 )
+            }
+            CloudProvider::Openai => {
+                let keywords = settings
+                    .as_ref()
+                    .map(|settings| {
+                        crate::writing::compile_openai_keywords(settings, language.as_deref())
+                    })
+                    .unwrap_or_default();
+                if !may_open() {
+                    return None;
+                }
+                let mut stream = openai_ws::OpenAiStreamConfig::new(api_key, sample_rate, channels);
+                stream.languages = language.into_iter().collect();
+                stream.keywords = keywords;
+                openai_ws::open(stream, partial)
             }
             CloudProvider::AssemblyAi => {
                 let keyterms = settings

@@ -453,6 +453,7 @@ pub(crate) fn replacement_settings(current: &Settings, portable: &PortableSettin
         allow_cli_dictation: current.allow_cli_dictation,
         allow_agent_audio_access: current.allow_agent_audio_access,
         gemini_native_cleanup: current.gemini_native_cleanup,
+        openai_realtime_streaming: current.openai_realtime_streaming,
         telemetry_enabled: current.telemetry_enabled,
         builtin_polish_enabled: current.builtin_polish_enabled,
         labs_local_polish_enabled: current.labs_local_polish_enabled,

@@ -31,6 +31,7 @@ struct Saved<'a> {
     language: &'a str,
     paragraphs: bool,
     live_preview: bool,
+    openai_realtime_streaming: bool,
 }
 
 /// What only this install can tell about the chosen model.
@@ -93,7 +94,12 @@ fn describe(
     let install = install(engine, model);
     let capability = resolve(engine, model, Some(language), os, install.parakeet_backend);
     let live_preview = request.live_preview.unwrap_or(saved.live_preview);
-    let effective_delivery = if live_preview && !install.preview_blocked {
+    // The static answer stays upload-only; OpenAI streams by opt-in alone.
+    let opted_in = engine == ProviderEngine::Openai
+        && CloudProvider::openai_live(saved.openai_realtime_streaming, live_preview);
+    let effective_delivery = if opted_in {
+        DeliveryMode::LiveWords
+    } else if live_preview && !install.preview_blocked {
         capability.delivery
     } else {
         DeliveryMode::AfterYouStop
@@ -180,6 +186,7 @@ pub fn resolve_provider_capability(
             paragraphs: settings.transcript_paragraphs,
             live_preview: settings.transcription_mode
                 == crate::commands::settings::TRANSCRIPTION_MODE_LIVE_PREVIEW,
+            openai_realtime_streaming: settings.openai_realtime_streaming,
         },
         std::env::consts::OS,
         |provider| provider.selected_model(&app).id,
