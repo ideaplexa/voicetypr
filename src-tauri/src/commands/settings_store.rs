@@ -268,6 +268,10 @@ pub(crate) fn snapshot<R: tauri::Runtime>(
             .get("transcript_remove_fillers")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| Settings::default().transcript_remove_fillers),
+        gemini_native_cleanup: store
+            .get("gemini_native_cleanup")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         update_channel: UpdateChannel::from_preference(
             stored_update_channel.as_deref(),
             stored_update_channel_explicit,

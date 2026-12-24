@@ -247,6 +247,25 @@ pub(super) fn muse_stream_sink_eligible(
         && has_key
 }
 
+/// Pure eligibility gate for Deepgram realtime WS. Paragraphs exist only on
+/// Deepgram's upload path, so regular dictation keeps that path while the
+/// paragraph option is on. Live preview always streams.
+pub(super) fn deepgram_stream_sink_eligible(
+    streaming_tap_enabled: bool,
+    streaming_engine_enabled: bool,
+    config: &RecordingConfig,
+    has_key: bool,
+    live_preview: bool,
+    paragraphs: bool,
+) -> bool {
+    streaming_tap_enabled
+        && streaming_engine_enabled
+        && config.current_engine == "deepgram"
+        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
+        && has_key
+        && (live_preview || !paragraphs)
+}
+
 /// Pure eligibility gate for AssemblyAI realtime WS. Its 3.7 realtime models
 /// cover 32 languages and natively detect/code-switch when no single language
 /// is selected; unsupported languages route through broader REST.
@@ -276,7 +295,7 @@ pub(super) fn factory(
 ) -> Option<StreamTapSinkFactory> {
     let provider = match config.current_engine.as_str() {
         "soniox" => CloudProvider::Soniox,
-        "deepgram" if tap && engine && preview => CloudProvider::Deepgram,
+        "deepgram" => CloudProvider::Deepgram,
         "muse" => CloudProvider::Muse,
         "assemblyai" => CloudProvider::AssemblyAi,
         _ => return None,
@@ -286,6 +305,18 @@ pub(super) fn factory(
         .flatten()?;
     if provider == CloudProvider::Soniox
         && !soniox_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
+    {
+        return None;
+    }
+    if provider == CloudProvider::Deepgram
+        && !deepgram_stream_sink_eligible(
+            tap,
+            engine,
+            config,
+            !api_key.is_empty(),
+            preview,
+            crate::commands::settings::read_transcript_paragraphs(app),
+        )
     {
         return None;
     }

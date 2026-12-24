@@ -179,7 +179,7 @@ pub(super) fn construct(
             let realtime = !setup.preview.audio_clip
                 && matches!(
                     config.current_engine.as_str(),
-                    "soniox" | "muse" | "assemblyai"
+                    "soniox" | "deepgram" | "muse" | "assemblyai"
                 )
                 && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
                 && direct;
@@ -189,8 +189,10 @@ pub(super) fn construct(
                         .unwrap_or(ProviderEngine::Remote),
                 )
                 .supports_streaming;
-            let tap =
-                !setup.preview.audio_clip && direct && (setup.preview.tap || realtime) && supported;
+            let streamable = !setup.preview.audio_clip && direct && supported;
+            // What factories may use. A realtime provider keeps the tap below
+            // only if its factory actually accepts this take.
+            let tap = streamable && (setup.preview.tap || realtime);
             let engine =
                 !setup.preview.audio_clip && (setup.preview.engine || realtime) && supported;
             let factory = if setup.preview.audio_clip {
@@ -227,7 +229,7 @@ pub(super) fn construct(
                     _ => None,
                 }
             };
-            let tap = tap || factory.is_some();
+            let tap = streamable && setup.preview.tap || factory.is_some();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             let (tap, factory) = {
                 let eager = (!setup.preview.audio_clip

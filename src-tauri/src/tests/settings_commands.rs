@@ -194,10 +194,10 @@ mod tests {
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
             update_channel: "stable".to_string(),
-            first_week: Default::default(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
             auto_router_v2_reroute_enabled: false,
+            ..Default::default()
         };
 
         // Test serialization
@@ -304,10 +304,10 @@ mod tests {
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
-            first_week: Default::default(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
             auto_router_v2_reroute_enabled: false,
+            ..Default::default()
         };
 
         let cloned = settings.clone();
@@ -1189,10 +1189,10 @@ mod tests {
             transcript_paragraphs: true,
             transcript_remove_fillers: false,
             update_channel: "beta".to_string(),
-            first_week: Default::default(),
             allow_cli_dictation: false,
             allow_agent_audio_access: false,
             auto_router_v2_reroute_enabled: false,
+            ..Default::default()
         };
 
         let json = serde_json::to_string(&original).unwrap();
