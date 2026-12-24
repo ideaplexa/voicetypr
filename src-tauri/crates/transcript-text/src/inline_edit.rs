@@ -3,6 +3,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+mod phrases;
+pub use phrases::{words_contain_phrase, InlineEditPhraseKind};
+
 /// Kind of inline editing command applied during continuous dictation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InlineEditCommand {
@@ -101,9 +104,10 @@ impl MatchedKind {
 }
 
 static COMMAND_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)(?P<literal>literal(?:[ \t]*,[ \t]*|[ \t]+))?(?P<cmd>scratch[ \t]+the[ \t]+last[ \t]+sentence|scratch[ \t]+that|delete[ \t]+the[ \t]+last[ \t]+sentence|delete[ \t]+last[ \t]+sentence|remove[ \t]+the[ \t]+last[ \t]+sentence|remove[ \t]+last[ \t]+sentence|delete[ \t]+the[ \t]+last[ \t]+word|delete[ \t]+last[ \t]+word|delete[ \t]+that[ \t]+word|new[ \t]+paragraph|new[ \t]+line)",
-    )
+    Regex::new(&format!(
+        r"(?i)(?P<literal>literal(?:[ \t]*,[ \t]*|[ \t]+))?(?P<cmd>{})",
+        phrases::command_alternation()
+    ))
     .expect("inline edit regex must compile")
 });
 

@@ -542,6 +542,7 @@ fn speculative_outcomes_update_chunks_coverage_and_error_disablement() {
         super::worker::SpeculativeOutcome::Completed {
             chunk: chunk("Raw sentence.", "Polished sentence.", fp),
             covered_bytes: 42,
+            epoch: 0,
         },
     );
     crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {

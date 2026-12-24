@@ -9,6 +9,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ai::context_reference::ContextReference;
 use crate::ai::prompts::EnhancementPreset;
+use crate::ai::repair_cues::{contains_any_phrase, has_repair_wait, word_tokens};
+use transcript_text::InlineEditPhraseKind;
 
 pub(crate) const MIN_CHUNK_CHARS: usize = 80;
 pub(crate) const MIN_TRAILING_CHARS: usize = 20;
@@ -36,6 +38,8 @@ pub(crate) struct TakeSentenceCache {
     in_flight: bool,
     attempted: bool,
     disabled: bool,
+    /// Bumped on invalidation so an older request cannot publish its chunk.
+    epoch: u64,
 }
 
 impl TakeSentenceCache {
@@ -313,9 +317,10 @@ fn word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
 }
 
+/// Whether `tail` may take back something already said. Line breaks are
+/// forward formatting, so they are deliberately not cues.
 pub(crate) fn has_back_reference_cue(tail: &str) -> bool {
     const CUES: &[&str] = &[
-        "scratch that",
         "never mind",
         "nevermind",
         "actually",
@@ -324,19 +329,18 @@ pub(crate) fn has_back_reference_cue(tail: &str) -> bool {
         "forget that",
         "change that",
         "make that",
+        "undo that",
+        "delete that",
         "instead",
         "correction",
         "i mean",
         "no wait",
     ];
     let lower = tail.to_lowercase();
-    CUES.iter().any(|cue| {
-        lower.match_indices(cue).any(|(index, _)| {
-            let before = lower[..index].chars().next_back();
-            let after = lower[index + cue.len()..].chars().next();
-            before.is_none_or(|ch| !word_char(ch)) && after.is_none_or(|ch| !word_char(ch))
-        })
-    })
+    let words = word_tokens(&lower);
+    contains_any_phrase(&words, CUES)
+        || InlineEditPhraseKind::Deleting.found_in(&words)
+        || has_repair_wait(&lower)
 }
 
 fn leading_whitespace_len(text: &str) -> usize {
@@ -558,6 +562,7 @@ pub(crate) fn take_cached_prefix<'a>(
     }
 }
 
+mod cache_continuity;
 mod stop;
 mod worker;
 
