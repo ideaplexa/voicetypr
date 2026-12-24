@@ -389,3 +389,18 @@ test('stop-stage label admits the Windows bundle and runs its preview with app-l
   }
   assert.doesNotMatch(rows, /[A-Za-z]:[\\/](?!\/)/);
 });
+
+test('PRs skip the 10.5-min faultDisk sleep while pushes, schedules, dispatches and full-ci keep it', () => {
+  const expectedExpr =
+    "RC_CHECK_RETRY_WAIT_MINUTES: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '0' || '' }}";
+  for (const lane of ['macos-rc', 'windows-checks']) {
+    assert.ok(job(lane).includes(expectedExpr), `${lane} sets PR-only RC_CHECK_RETRY_WAIT_MINUTES`);
+  }
+  const ciSh = read('../../scripts/rc-check/ci.sh');
+  assert.ok(ciSh.includes('if [ -n "${RC_CHECK_RETRY_WAIT_MINUTES:-}" ]; then'));
+  assert.ok(ciSh.includes('--retry-wait-minutes "$RC_CHECK_RETRY_WAIT_MINUTES"'));
+  assert.ok(ci.includes('schedule:\n') && ci.includes("- cron: '0 4 * * *'"));
+  const workflowJob = job('workflow', ci);
+  assert.ok(workflowJob.includes("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"));
+  assert.ok(workflowJob.includes('run: sleep 180'));
+});

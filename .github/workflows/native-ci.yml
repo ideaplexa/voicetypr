@@ -287,10 +287,14 @@ jobs:
       # finalize and at the History write with logs failing too. Fails on more
       # than one terminal outcome, the wrong audio kept, a next take without
       # text, or a kept take that cannot be retried after ten minutes.
+      # Normal PRs use the fast fake-clock Rust test for the 10-min orphan-age rule;
+      # pushes, nightly schedules, pre-release dispatches, and full-ci PRs run the
+      # full real 10.5-minute wait.
       - name: RC fault rows, headless
         timeout-minutes: 45
         env:
           RC_CHECK_SKIP_BUILD: '1'
+          RC_CHECK_RETRY_WAIT_MINUTES: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '0' || '' }}
         run: bash scripts/rc-check/ci.sh faults
 
   # Keep the release gate names. The input-aware condition skips the gate on any
@@ -389,6 +393,7 @@ jobs:
         shell: bash
         env:
           RC_CHECK_SKIP_BUILD: '1'
+          RC_CHECK_RETRY_WAIT_MINUTES: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '0' || '' }}
         run: bash scripts/rc-check/ci.sh faults
 
       - name: Check compact decoder tokens against pinned ORT
