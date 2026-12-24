@@ -38,3 +38,34 @@ test('page heap, dump settings and audio services are restored in finally', () =
   assert.match(cleanup, /Remove-Item -Path \$werKey /);
   assert.match(cleanup, /Restore-Audio/);
 });
+
+test('the run ID is passed through the environment and must be numeric', () => {
+  assert.match(workflow, /ARTIFACT_RUN_ID: \$\{\{ inputs\.artifact_run_id \}\}\n/);
+  assert.equal(workflow.match(/inputs\.artifact_run_id/g).length, 1);
+  assert.match(workflow, /\$env:ARTIFACT_RUN_ID -notmatch '\\A\[0-9\]\{1,20\}\\z'\) \{ throw/);
+});
+
+test('dump analysis is bounded and cannot wait for input', () => {
+  const body = script.match(/^function Write-DumpAnalysis[\s\S]*?^}$/m)[0];
+  assert.doesNotMatch(body, /& \$Cdb/);
+  assert.match(body, /-RedirectStandardInput \$empty -RedirectStandardOutput \$output -RedirectStandardError \$errors/);
+  assert.match(body, /WaitForExit\(180000\)[\s\S]*Stop-Tree \$debugger/);
+});
+
+test('audio services are restored in dependency order', () => {
+  const body = script.match(/^function Restore-Audio[\s\S]*?^}$/m)[0];
+  assert.match(body, /foreach \(\$name in @\('AudioEndpointBuilder', 'Audiosrv'\)\)/);
+  assert.doesNotMatch(body, /Reverse/);
+});
+
+test('the installed PDB is searched before the symbol server', () => {
+  assert.match(script, /^\$symbolPath = "\$installDir;srv\*\$work\\sym\*https:\/\/msdl\.microsoft\.com\/download\/symbols"$/m);
+});
+
+test('cleanup deletes dumps before anything that could fail', () => {
+  const cleanup = script.slice(script.lastIndexOf('\nfinally {'));
+  const deleted = cleanup.indexOf('Remove-Item -LiteralPath $dumpDir ');
+  for (const later of ['$ifeoKey', 'Restore-Audio', 'Get-WebViewVersion', 'Invoke-Checked']) {
+    assert.ok(deleted < cleanup.indexOf(later), later);
+  }
+});

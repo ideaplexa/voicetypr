@@ -34,7 +34,8 @@ $work = Join-Path $base "vt-heap-diag-$Arm"
 $installDir = Join-Path $work 'app'
 $dumpDir = Join-Path $work 'dumps'
 $appExe = Join-Path $installDir 'voicetypr.exe'
-$symbolPath = "srv*;$installDir"
+# The installed voicetypr.pdb first; downloaded symbols are cached inside $work.
+$symbolPath = "$installDir;srv*$work\sym*https://msdl.microsoft.com/download/symbols"
 
 $werKey = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\voicetypr.exe'
 $ifeoKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\voicetypr.exe'
@@ -210,8 +211,12 @@ function Invoke-DebuggedLaunch([string]$Cdb) {
     [void]$debugger.Handle
     $exited = $debugger.WaitForExit($LaunchSeconds * 1000)
     # Let an analysis that has started finish (symbol downloads take a while).
-    if (-not $exited -and (Read-SharedText $log) -match '(?m)^VT_(CRASH|EXIT)\s*$') {
-        $exited = $debugger.WaitForExit(420000)
+    # A crash right at the deadline gets a moment to reach the log first.
+    if (-not $exited) {
+        $exited = $debugger.WaitForExit(500)
+        if (-not $exited -and (Read-SharedText $log) -match '(?m)^VT_(CRASH|EXIT)\s*$') {
+            $exited = $debugger.WaitForExit(420000)
+        }
     }
     Stop-Tree $debugger
     $text = Read-SharedText $log
@@ -232,18 +237,30 @@ function Write-DumpAnalysis([string]$Cdb) {
     $dumps = @(Get-ChildItem -LiteralPath $dumpDir -File -Filter '*.dmp' -ErrorAction SilentlyContinue)
     Write-Host "dumps written: $($dumps.Count)"
     if (-not $Cdb) { return }
+    $empty = Join-Path $work 'stdin.txt'
+    Set-Content -LiteralPath $empty -Value '' -NoNewline
+    $output = Join-Path $work 'cdb.analysis.out'
+    $errors = Join-Path $work 'cdb.analysis.err'
     foreach ($dump in $dumps) {
-        $output = & $Cdb -z $dump.FullName -lines -y $symbolPath -c '.echo VT_CRASH; .ecxr; !analyze -v; ~*kb; lm; q'
-        Write-CrashSection (($output | Out-String))
+        # Bounded: a slow symbol server must not run the job out of time.
+        $arguments = "-z `"$($dump.FullName)`" -lines -y `"$symbolPath`" -c `".echo VT_CRASH; .ecxr; !analyze -v; ~*kb; lm; q`""
+        $debugger = Start-Process -FilePath $Cdb -ArgumentList $arguments -PassThru -NoNewWindow `
+            -RedirectStandardInput $empty -RedirectStandardOutput $output -RedirectStandardError $errors
+        [void]$debugger.Handle
+        if (-not $debugger.WaitForExit(180000)) {
+            Write-Host '::warning::dump analysis timed out; the output below may be partial.'
+        }
+        Stop-Tree $debugger
+        Write-CrashSection (Read-SharedText $output)
     }
 }
 
 function Install-LatestWebView {
     $before = Get-WebViewVersion
     $setup = Join-Path $work 'MicrosoftEdgeWebview2Setup.exe'
-    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup -TimeoutSec 120
     $signature = Get-AuthenticodeSignature -LiteralPath $setup
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)') {
         throw 'The WebView2 bootstrapper is not signed by Microsoft.'
     }
     $code = Invoke-Checked $setup '/silent /install' 420 'The WebView2 bootstrapper'
@@ -275,14 +292,15 @@ function Write-AudioState {
 }
 
 function Restore-Audio {
-    $ordered = @($script:audioBefore)
-    [array]::Reverse($ordered)
-    foreach ($service in $ordered) {
+    # Dependency order: Audiosrv cannot start before AudioEndpointBuilder.
+    foreach ($name in @('AudioEndpointBuilder', 'Audiosrv')) {
+        $service = $script:audioBefore | Where-Object { $_.Name -eq $name }
+        if (-not $service) { continue }
         try {
-            Set-Service -Name $service.Name -StartupType $service.StartType
-            if ($service.Status -eq 'Running') { Start-Service -Name $service.Name }
+            Set-Service -Name $name -StartupType $service.StartType
+            if ($service.Status -eq 'Running') { Start-Service -Name $name }
         } catch {
-            Write-Host "::warning::could not restore $($service.Name)"
+            Write-Host "::warning::could not restore $name"
         }
     }
 }
@@ -336,7 +354,12 @@ try {
     if ($Arm -eq 'audio_stopped') { Write-AudioState }
 }
 finally {
-    Get-Process -Name 'voicetypr' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Dumps and debugger logs go first, so no later step can leave them behind.
+    Get-Process -Name 'cdb', 'voicetypr' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+    Remove-Item -LiteralPath $dumpDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path (Join-Path $work 'cdb.*') -Force -ErrorAction SilentlyContinue
+
     Remove-Item -Path $ifeoKey -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $werKey -Recurse -Force -ErrorAction SilentlyContinue
     Restore-Audio
@@ -344,9 +367,6 @@ finally {
     $codes = ($script:exitCodes | Group-Object | ForEach-Object { "$($_.Name):$($_.Count)" }) -join ','
     Write-Host "ARM=$Arm launches=$($script:launches) crashes=$($script:crashes) exit_codes=$codes webview2=$(Get-WebViewVersion)"
 
-    # Dumps and debugger logs first: they must go even if the uninstall fails.
-    Remove-Item -LiteralPath $dumpDir -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -Path (Join-Path $work 'cdb.*') -Force -ErrorAction SilentlyContinue
     if ($installed) {
         $uninstaller = Join-Path $installDir 'uninstall.exe'
         if (Test-Path -LiteralPath $uninstaller) {

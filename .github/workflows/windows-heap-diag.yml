@@ -22,7 +22,7 @@ jobs:
   diagnose:
     name: ${{ matrix.arm }}
     runs-on: depot-windows-2022-16
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
