@@ -437,8 +437,6 @@ pub(super) async fn recognize(
     config: &RecordingConfig,
     telemetry: &mut DictationCompletionGuard,
 ) -> Result<TranscriptionResult, TranscriptionFailure> {
-    use crate::cloud_stt::CloudProvider::{AssemblyAi, Deepgram, Muse, Soniox};
-
     if let ActiveEngineSelection::Remote {
         server_id,
         host,
@@ -455,12 +453,9 @@ pub(super) async fn recognize(
     }
 
     let mut ws_text = None;
-    if let ActiveEngineSelection::Cloud {
-        provider: provider @ (Soniox | Deepgram | Muse | AssemblyAi),
-        ..
-    } = engine
-    {
-        if job.task == crate::transcription::TranscriptionTask::Transcribe {
+    if let ActiveEngineSelection::Cloud { provider, .. } = engine {
+        if provider.can_stream() && job.task == crate::transcription::TranscriptionTask::Transcribe
+        {
             let ws_final = take_cloud_ws_final(generation, *provider).await;
             telemetry.facts.transport = dictation_transport(
                 engine,

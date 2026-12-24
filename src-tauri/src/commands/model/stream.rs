@@ -65,6 +65,12 @@ async fn active_model_capabilities(
             return Ok(EngineStreamCapabilities::COHERE_NANO_PREVIEW);
         }
     }
+    // Reported so Real-time words can be turned on for an opted-in OpenAI user.
+    if engine == ProviderEngine::Openai
+        && crate::commands::settings::read_openai_realtime_streaming(app)
+    {
+        return Ok(EngineStreamCapabilities::OPENAI_LIVE);
+    }
     Ok(EngineStreamCapabilities::for_engine(engine))
 }
 

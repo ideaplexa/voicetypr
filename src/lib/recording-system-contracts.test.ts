@@ -84,6 +84,10 @@ describe("recording system ownership contracts", () => {
     expect(owned).toBeGreaterThan(-1);
     expect(construct.indexOf("EngineStreamCapabilities::for_engine(")).toBeGreaterThan(owned);
     expect(construct).toContain(".supports_streaming");
+    // One seam says which cloud providers stream; OpenAI needs its opt-in.
+    expect(construct).toContain("CloudProvider::realtime(");
+    expect(construct).toContain("setup.preview.openai_live");
+    expect(construct).not.toContain('"soniox" | "deepgram"');
     expect(construct).toContain("let streamable = !setup.preview.audio_clip && direct && supported;");
     expect(construct).toContain("streamable && (setup.preview.tap || realtime)");
     expect(construct).toContain("(setup.preview.engine || realtime) && supported");

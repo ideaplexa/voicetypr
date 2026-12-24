@@ -8,9 +8,6 @@
 //!
 //! Errors and logs never carry the key, transcript or vendor error text.
 
-// Wired into recording by the integration slice.
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;

@@ -8,6 +8,7 @@ fn saved() -> Saved<'static> {
         language: "en",
         paragraphs: true,
         live_preview: false,
+        openai_realtime_streaming: false,
     }
 }
 
@@ -168,4 +169,37 @@ fn rejects_unknown_engine_model_and_language() {
         error("openai", None, Some("zz-nope")),
         "Unsupported language"
     );
+}
+
+#[test]
+fn openai_realtime_delivers_live_words_only_with_opt_in_and_real_time_words() {
+    for (opted_in, live_preview, expected) in [
+        (false, false, DeliveryMode::AfterYouStop),
+        (false, true, DeliveryMode::AfterYouStop),
+        (true, false, DeliveryMode::AfterYouStop),
+        (true, true, DeliveryMode::LiveWords),
+    ] {
+        let saved = Saved {
+            openai_realtime_streaming: opted_in,
+            live_preview,
+            ..saved()
+        };
+        let report = describe(
+            Request {
+                engine: "openai",
+                ..Request::default()
+            },
+            saved,
+            "macos",
+            |provider| provider.default_model().id,
+            |_, _| Install::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.effective_delivery, expected,
+            "{opted_in} {live_preview}"
+        );
+        // The static answer, which the model cards read, never changes.
+        assert_eq!(report.capability.delivery, DeliveryMode::AfterYouStop);
+    }
 }

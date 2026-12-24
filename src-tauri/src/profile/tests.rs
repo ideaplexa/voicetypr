@@ -170,8 +170,11 @@ fn replace_headless_applies_portable_settings_and_preserves_local_security_state
     store.set("labs_own_nano_metal", json!(true));
     store.set("labs_parakeet_vocabulary_bias", json!(true));
     store.set("labs_local_polish_enabled", json!(true));
+    store.set("openai_realtime_streaming", json!(true));
 
     let bundle = bundle_fixture();
+    // A billing opt-in stays on this machine: never exported, never overwritten.
+    assert!(!bundle_json(&bundle).contains("openai_realtime_streaming"));
     tauri::async_runtime::block_on(import_profile_headless(
         app.handle(),
         &bundle_json(&bundle),
@@ -206,6 +209,7 @@ fn replace_headless_applies_portable_settings_and_preserves_local_security_state
         Some(json!(true))
     );
     assert_eq!(store.get("labs_local_polish_enabled"), Some(json!(true)));
+    assert_eq!(store.get("openai_realtime_streaming"), Some(json!(true)));
     assert_eq!(
         store.get("enhancement_options"),
         Some(json!({ "preset": "Message" }))
