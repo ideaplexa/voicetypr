@@ -38,7 +38,7 @@ cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings && cargo f
 bash sidecar/parakeet-swift/build.sh release   # Parakeet sidecar
 ```
 
-Lint is **oxlint** (not ESLint). Rust 1.91.1 (`rust-toolchain.toml`). On
+Lint is **oxlint** (not ESLint). Rust 1.92.0 (`rust-toolchain.toml`). On
 Windows run Rust tests with `src-tauri/run-tests.ps1`.
 
 ## Invariants — do not break

@@ -161,8 +161,10 @@ impl WindowManager {
 
     /// Get the pill window reference (validates window is still alive)
     pub fn get_pill_window(&self) -> Option<WebviewWindow> {
-        let mut pill_guard = match self.pill_window.lock() {
-            Ok(guard) => guard,
+        // `is_closable` waits on the main thread when called from a worker, and
+        // the main thread takes this lock too, so never hold it across that call.
+        let cached = match self.pill_window.lock() {
+            Ok(guard) => guard.clone(),
             Err(e) => {
                 log::error!("Pill window mutex is poisoned: {}", e);
                 return None;
@@ -170,13 +172,14 @@ impl WindowManager {
         };
 
         // Check if the window reference is still valid
-        if let Some(ref window) = *pill_guard {
+        if let Some(window) = cached {
             // Verify the window still exists
             if window.is_closable().is_ok() {
-                return Some(window.clone());
-            } else {
-                // Window is no longer valid, clear the reference
-                log::debug!("Pill window reference is stale, clearing");
+                return Some(window);
+            }
+            // Window is no longer valid, clear the reference
+            log::debug!("Pill window reference is stale, clearing");
+            if let Ok(mut pill_guard) = self.pill_window.lock() {
                 *pill_guard = None;
             }
         }
@@ -185,7 +188,7 @@ impl WindowManager {
         if let Some(window) = self.app_handle.get_webview_window("pill") {
             if window.is_closable().is_ok() {
                 log::debug!("Found pill window via app_handle fallback, caching it");
-                *pill_guard = Some(window.clone());
+                self.set_pill_window(window.clone());
                 return Some(window);
             }
         }
