@@ -1,4 +1,5 @@
 use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard, TryLockError};
 
@@ -10,6 +11,8 @@ use super::EngineError;
 pub struct Admitted<M> {
     pub(super) core: Arc<Core<M>>,
     pub(super) generation: u64,
+    /// The model this take named; `None` only for `admit_current`.
+    pub(super) directory: Option<PathBuf>,
 }
 
 impl<M> Admitted<M> {
@@ -41,7 +44,11 @@ impl<M> Admitted<M> {
         if self.is_cancelled(cancel) {
             return Err(EngineError::Cancelled);
         }
-        if state.model.is_none() {
+        let other_model = self
+            .directory
+            .as_ref()
+            .is_some_and(|directory| state.directory.as_ref() != Some(directory));
+        if other_model || state.model.is_none() {
             return Err(EngineError::NotLoaded);
         }
         Ok(ModelLease { state })

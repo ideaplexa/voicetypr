@@ -94,9 +94,8 @@ impl<M: LocalEngineModel> EngineSlot<M> {
             .clone()
     }
 
-    /// Admits one transcription on the model loaded from `directory`. Call
-    /// with the load gate held, right after loading, so a publish of the model
-    /// cannot slip in between and the take is counted before the gate is free.
+    /// `Ready` only while a published model admits takes; a load in progress
+    /// that has no model to offer yet reads as `Unloaded`.
     pub fn state(&self) -> EngineState {
         if self.core.shutdown_started.load(Ordering::SeqCst) {
             EngineState::Shutdown
@@ -107,6 +106,9 @@ impl<M: LocalEngineModel> EngineSlot<M> {
         }
     }
 
+    /// Admits one transcription on the model loaded from `directory`. Call
+    /// with the load gate held, right after loading, so a publish of the model
+    /// cannot slip in between and the take is counted before the gate is free.
     pub fn admit(&self, directory: &Path, cancel: &AtomicBool) -> Result<Admitted<M>, EngineError> {
         self.admit_loaded(Some(directory), cancel)
     }
@@ -145,6 +147,7 @@ impl<M: LocalEngineModel> EngineSlot<M> {
         Ok(Admitted {
             core: Arc::clone(&self.core),
             generation,
+            directory: directory.map(Path::to_path_buf),
         })
     }
 
@@ -180,13 +183,29 @@ impl<M: LocalEngineModel> EngineSlot<M> {
         if !same_directory {
             self.core.admitting.store(false, Ordering::SeqCst);
             self.core.cancel_worker.store(true, Ordering::SeqCst);
+            // Before the generation moves: an admission must never pair the
+            // new generation with the old model's directory.
+            *self
+                .core
+                .current_directory
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
         }
         let generation = self.core.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.core.admitting.store(true, Ordering::SeqCst);
         self.core.cancel_worker.store(false, Ordering::SeqCst);
         let core = Arc::clone(&self.core);
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let mut state = core.state.lock().unwrap_or_else(|error| error.into_inner());
+            // Another directory's model is no longer published, so drop it even
+            // if this load is cancelled: `unload_if_holding` could not find it.
+            // A newer generation owns the state, so leave that alone.
+            if core.generation.load(Ordering::SeqCst) == generation
+                && state.directory.as_ref() != Some(&directory)
+            {
+                state.model = None;
+                state.directory = None;
+            }
             if cancel.load(Ordering::SeqCst)
                 || core.shutdown_started.load(Ordering::SeqCst)
                 || !core.admitting.load(Ordering::SeqCst)
@@ -196,6 +215,10 @@ impl<M: LocalEngineModel> EngineSlot<M> {
                 return Err(EngineError::Cancelled);
             }
             if state.directory.as_ref() == Some(&directory) && state.model.is_some() {
+                *core
+                    .current_directory
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(directory);
                 return Ok(());
             }
             state.model = None;
@@ -228,7 +251,15 @@ impl<M: LocalEngineModel> EngineSlot<M> {
             Ok(())
         })
         .await
-        .map_err(|_| EngineError::WorkerStopped)?
+        .map_err(|_| EngineError::WorkerStopped)
+        .and_then(|result| result);
+        if result.is_err() {
+            // Still under the lifecycle gate, so no newer load is affected.
+            self.core.admitting.store(false, Ordering::SeqCst);
+            self.core.cancel_worker.store(true, Ordering::SeqCst);
+            self.ensure_not_shutdown()?;
+        }
+        result
     }
 
     /// Permanently close admission before draining native ownership.
