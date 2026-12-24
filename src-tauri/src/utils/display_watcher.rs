@@ -98,6 +98,9 @@ impl DisplayWatcher {
 
             while started.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_secs(2));
+                if !started.load(Ordering::Relaxed) {
+                    break;
+                }
 
                 let geometry = windows_display_geometry();
                 if geometry == last_geometry {
