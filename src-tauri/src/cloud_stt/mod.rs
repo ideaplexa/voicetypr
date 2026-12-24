@@ -26,7 +26,7 @@ pub(crate) mod deepgram_rt;
 pub(crate) mod deepgram_ws;
 pub(crate) use deepgram::is_nova3 as is_deepgram_nova3;
 pub(crate) mod muse;
-pub mod openai_ws;
+pub(crate) mod openai_ws;
 pub(crate) mod soniox_rt;
 pub(crate) mod soniox_ws;
 pub(crate) use soniox::{cleanup_stored, storage_counts, SonioxCleanupResult, SonioxStorageCounts};

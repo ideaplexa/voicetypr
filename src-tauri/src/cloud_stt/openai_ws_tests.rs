@@ -136,7 +136,7 @@ async fn session_update_omits_auto_language_and_sanitizes_keywords() {
 fn language_field_follows_the_model() {
     let mut config = OpenAiStreamConfig::new(KEY.to_string(), 24_000, 1);
     config.languages = vec!["EN".to_string(), "bn".to_string()];
-    config.delay = None;
+    config.delay = Some("  ".to_string());
     let transcription = |config: &OpenAiStreamConfig| {
         let body: Value = serde_json::from_str(session_update(config).to_text().unwrap()).unwrap();
         body["session"]["audio"]["input"]["transcription"].clone()
@@ -253,6 +253,84 @@ async fn an_item_committed_before_our_commit_cannot_resolve_the_take() {
     }
     assert_eq!(stream.finalize().await.unwrap(), "head tail");
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_repeated_early_commit_cannot_stand_in_for_our_acknowledgement() {
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept(listener).await;
+        read_json(&mut socket).await;
+        committed(&mut socket, "early").await;
+        completed(&mut socket, "early", "head").await;
+        read_until_commit(&mut socket).await;
+        committed(&mut socket, "early").await;
+        drain(&mut socket).await;
+    });
+    let (stream, partials) = start(config(&endpoint, 24_000, 1));
+    stream.send_chunk(&[1; APPEND_SAMPLES]).unwrap();
+    while !partials.lock().unwrap().iter().any(|p| p.0 == "head") {
+        tokio::task::yield_now().await;
+    }
+    assert!(matches!(
+        stream.finalize().await,
+        Err(SttError::BadResponse)
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_uncommitted_item_blocks_resolution() {
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept(listener).await;
+        read_until_commit(&mut socket).await;
+        delta(&mut socket, "stray", "more").await;
+        committed(&mut socket, "a").await;
+        completed(&mut socket, "a", "some").await;
+        socket.send(Message::Close(None)).await.unwrap();
+        drain(&mut socket).await;
+    });
+    let (stream, _) = start(config(&endpoint, 24_000, 1));
+    stream.send_chunk(&[1; 240]).unwrap();
+    assert!(matches!(stream.finalize().await, Err(SttError::Network)));
+    server.await.unwrap();
+}
+
+fn accept_event(items: &mut Items, event: Value) -> Result<(), SttError> {
+    items.accept(serde_json::from_value(event).unwrap(), true)
+}
+
+#[test]
+fn a_repeated_completion_is_rejected() {
+    let mut items = Items::default();
+    let event = json!({"type":"conversation.item.input_audio_transcription.completed",
+        "item_id":"a","transcript":"one"});
+    accept_event(&mut items, event.clone()).unwrap();
+    assert!(matches!(
+        accept_event(&mut items, event),
+        Err(SttError::BadResponse)
+    ));
+}
+
+#[test]
+fn events_without_an_item_id_are_rejected() {
+    for kind in [
+        "conversation.item.input_audio_transcription.delta",
+        "input_audio_buffer.committed",
+        "conversation.item.input_audio_transcription.completed",
+    ] {
+        for id in [Value::Null, json!("")] {
+            let event = json!({"type":kind,"item_id":id,"delta":"x","transcript":"x"});
+            assert!(
+                matches!(
+                    accept_event(&mut Items::default(), event),
+                    Err(SttError::BadResponse)
+                ),
+                "{kind} {id}"
+            );
+        }
+    }
 }
 
 enum After {

@@ -174,7 +174,8 @@ fn session_update(config: &OpenAiStreamConfig) -> Message {
     if !keywords.is_empty() {
         transcription["keywords"] = json!(keywords);
     }
-    if let Some(delay) = &config.delay {
+    let delay = config.delay.as_deref().map(str::trim);
+    if let Some(delay) = delay.filter(|delay| !delay.is_empty()) {
         transcription["delay"] = json!(delay);
     }
     Message::text(
@@ -304,9 +305,11 @@ impl Items {
             "input_audio_buffer.committed" => {
                 let id = event.item_id.clone().unwrap_or_default();
                 self.item(event.item_id)?;
-                if !self.committed.contains(&id) {
-                    self.committed.push(id);
+                // A repeat would otherwise pass for our commit's acknowledgement.
+                if self.committed.contains(&id) {
+                    return Err(SttError::BadResponse);
                 }
+                self.committed.push(id);
                 self.acknowledged |= commit_started;
             }
             "conversation.item.input_audio_transcription.failed" | "error" => {

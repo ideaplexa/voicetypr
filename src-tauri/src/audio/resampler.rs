@@ -169,11 +169,15 @@ impl StreamingResampler {
             }
             self.collect(&frames, &mut out);
         }
-        if self.total_emitted > expected {
-            let overflow = self.total_emitted - expected;
-            let new_len = out.len().saturating_sub(overflow);
-            out.truncate(new_len);
+        if self.total_emitted < expected {
+            return Err("Resampler flush came up short".to_string());
         }
+        let overflow = self.total_emitted - expected;
+        let new_len = out
+            .len()
+            .checked_sub(overflow)
+            .ok_or("Resampler overshot before the flush")?;
+        out.truncate(new_len);
         Ok(out)
     }
 
