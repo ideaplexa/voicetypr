@@ -490,7 +490,6 @@ mod tests {
             topo.package_mask = 0xffff;
             topo.allowed = 0xfffe;
             assert_eq!(topo.select_masks(8), None);
-            topo.allowed = 0xffff;
             assert_eq!(topology(&cores[..7]).select_masks(8), None);
             cores[0].mask |= cores[1].mask;
             assert_eq!(topology(&cores).select_masks(8), None);

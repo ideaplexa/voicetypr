@@ -43,6 +43,7 @@ mod ai_keys;
 #[path = "ai_settings.rs"]
 mod ai_settings;
 
+#[cfg(test)]
 use ai_catalog::*;
 use ai_keys::*;
 use ai_settings::*;

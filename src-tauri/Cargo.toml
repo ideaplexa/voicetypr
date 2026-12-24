@@ -168,7 +168,9 @@ arc-swap = "1.7"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-fs = "2"
 tauri-plugin-shell = "2"
-tauri-plugin-dialog = "2"
+# Linux-only backend choice: the default gtk3 one pins gtk-sys 0.18, which
+# conflicts with tauri 2.13. Windows and macOS ignore this feature.
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
 tauri-plugin-store = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-os = "2"

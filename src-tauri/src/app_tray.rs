@@ -33,7 +33,6 @@ pub(crate) fn apply_tray_theme_icon(app: &tauri::AppHandle) {
         if let Err(e) = tray.set_icon(Some(icon)) {
             log::warn!("Failed to set theme-adaptive tray icon: {}", e);
         }
-        let _ = tray.set_icon_as_template(false);
     }
 }
 
@@ -182,8 +181,7 @@ pub(crate) fn setup_tray(app: &mut tauri::App) {
         let tray_icon = tauri::include_image!("icons/tray.png");
 
         let _tray = TrayIconBuilder::with_id("main")
-            .icon(tray_icon)
-            .icon_as_template(true)
+            .icon_templated(tray_icon)
             .tooltip("Voicetypr")
             .menu(&menu)
             .on_menu_event(move |app, event| {

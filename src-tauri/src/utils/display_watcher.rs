@@ -86,7 +86,7 @@ impl DisplayWatcher {
     #[cfg(target_os = "windows")]
     fn start_windows(&self) {
         // On Windows, we use a polling approach since WM_DISPLAYCHANGE requires a window message loop
-        // The polling checks for monitor count/resolution changes every 2 seconds
+        // The polling checks for display geometry changes every 2 seconds
         use std::thread;
         use std::time::Duration;
 
@@ -94,40 +94,55 @@ impl DisplayWatcher {
         let started = self.started.clone();
 
         thread::spawn(move || {
-            let mut last_monitor_info = get_windows_monitor_info(&app);
+            let mut last_geometry = windows_display_geometry();
 
             while started.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_secs(2));
+                if !started.load(Ordering::Relaxed) {
+                    break;
+                }
 
-                let current_info = get_windows_monitor_info(&app);
-                if current_info != last_monitor_info {
-                    log::info!("Display configuration changed, repositioning windows");
+                let geometry = windows_display_geometry();
+                if geometry == last_geometry {
+                    continue;
+                }
+                last_geometry = geometry;
+                log::info!("Display configuration changed, repositioning windows");
 
-                    let app_state = app.state::<AppState>();
+                let main_app = app.clone();
+                if let Err(error) = app.run_on_main_thread(move || {
+                    let app_state = main_app.state::<AppState>();
                     if let Some(window_manager) = app_state.get_window_manager() {
                         window_manager.reposition_floating_windows();
                     }
-
-                    last_monitor_info = current_info;
+                }) {
+                    log::warn!("Failed to dispatch window repositioning: {error}");
                 }
             }
         });
     }
 }
 
+/// Monitor count, primary size and virtual desktop bounds, read straight from
+/// Win32: the idle poll must not call into the Tauri runtime off the main thread.
 #[cfg(target_os = "windows")]
-fn get_windows_monitor_info(app: &AppHandle) -> (usize, u32, u32) {
-    // Returns (monitor_count, primary_width, primary_height)
-    crate::utils::monitor::catch_monitor_panic(|| {
-        let count = app.available_monitors().map(|m| m.len()).unwrap_or(0);
-        if let Some(primary) = app.primary_monitor().ok().flatten() {
-            let size = primary.size();
-            (count, size.width, size.height)
-        } else {
-            (count, 0, 0)
-        }
-    })
-    .unwrap_or((0, 0, 0))
+fn windows_display_geometry() -> [i32; 7] {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CMONITORS, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+
+    [
+        SM_CMONITORS,
+        SM_CXSCREEN,
+        SM_CYSCREEN,
+        SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+        SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN,
+    ]
+    // SAFETY: GetSystemMetrics takes no pointers and has no preconditions.
+    .map(|metric| unsafe { GetSystemMetrics(metric) })
 }
 
 impl Drop for DisplayWatcher {

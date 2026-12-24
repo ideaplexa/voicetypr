@@ -31,7 +31,7 @@ impl DesktopArea {
 pub struct WindowManager {
     app_handle: AppHandle,
     main_window: Arc<Mutex<Option<WebviewWindow>>>,
-    pill_window: Arc<Mutex<Option<WebviewWindow>>>,
+    pill_window: Arc<Mutex<Option<Arc<WebviewWindow>>>>,
     pill_creation: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -159,38 +159,45 @@ impl WindowManager {
         }
     }
 
-    /// Get the pill window reference (validates window is still alive)
-    pub fn get_pill_window(&self) -> Option<WebviewWindow> {
-        let mut pill_guard = match self.pill_window.lock() {
-            Ok(guard) => guard,
+    /// The cached pill window, cloned out: callers must not hold the lock while
+    /// using it, because window calls from a worker wait on the main thread.
+    fn cached_pill(&self) -> Option<Arc<WebviewWindow>> {
+        match self.pill_window.lock() {
+            Ok(guard) => guard.clone(),
             Err(e) => {
                 log::error!("Pill window mutex is poisoned: {}", e);
-                return None;
+                None
             }
-        };
+        }
+    }
 
-        // Check if the window reference is still valid
-        if let Some(ref window) = *pill_guard {
-            // Verify the window still exists
-            if window.is_closable().is_ok() {
-                return Some(window.clone());
-            } else {
-                // Window is no longer valid, clear the reference
-                log::debug!("Pill window reference is stale, clearing");
-                *pill_guard = None;
+    /// Clear a stale entry, unless a newer window has replaced it meanwhile.
+    /// Compared by pointer: `WebviewWindow` equality only compares labels.
+    fn forget_pill(&self, stale: &Arc<WebviewWindow>) {
+        if let Ok(mut guard) = self.pill_window.lock() {
+            if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, stale)) {
+                *guard = None;
+                log::debug!("Pill window reference is stale, cleared");
             }
+        }
+    }
+
+    /// Get the pill window reference (validates window is still alive)
+    pub fn get_pill_window(&self) -> Option<WebviewWindow> {
+        if let Some(window) = self.cached_pill() {
+            if window.is_closable().is_ok() {
+                return Some((*window).clone());
+            }
+            self.forget_pill(&window);
         }
 
         // Fallback: Check if pill window exists in Tauri but not in our cache
-        if let Some(window) = self.app_handle.get_webview_window("pill") {
-            if window.is_closable().is_ok() {
-                log::debug!("Found pill window via app_handle fallback, caching it");
-                *pill_guard = Some(window.clone());
-                return Some(window);
-            }
-        }
-
-        None
+        let window = self.app_handle.get_webview_window("pill")?;
+        window.is_closable().ok()?;
+        log::debug!("Found pill window via app_handle fallback, caching it");
+        // A window stored while we were validating is newer: keep and return it.
+        let mut guard = self.pill_window.lock().ok()?;
+        Some((**guard.get_or_insert_with(|| Arc::new(window))).clone())
     }
 
     /// Check if pill window exists and is valid
@@ -207,7 +214,7 @@ impl WindowManager {
                 return;
             }
         };
-        *pill_guard = Some(window);
+        *pill_guard = Some(Arc::new(window));
         log::debug!("Stored pill window reference");
     }
 
@@ -432,24 +439,10 @@ impl WindowManager {
 
         for attempt in 1..=MAX_RETRIES {
             // Get the window reference inside the retry loop to handle stale references
-            let window = {
-                match self.pill_window.lock() {
-                    Ok(pill_guard) => pill_guard.clone(),
-                    Err(e) => {
-                        log::error!("Pill window mutex is poisoned during hide: {}", e);
-                        break;
-                    }
-                }
-            };
-
-            if let Some(window) = window {
+            if let Some(window) = self.cached_pill() {
                 // Verify window is still valid before trying to hide
                 if window.is_closable().is_err() {
-                    // Window is no longer valid, clear the reference
-                    if let Ok(mut pill_guard) = self.pill_window.lock() {
-                        *pill_guard = None;
-                        log::debug!("Pill window reference is stale during hide, cleared");
-                    }
+                    self.forget_pill(&window);
                     return Ok(false);
                 }
 
@@ -462,11 +455,7 @@ impl WindowManager {
                     Err(e) => {
                         // Check if error is because window was closed
                         if !window.is_closable().unwrap_or(false) {
-                            // Window was closed, clear the reference
-                            if let Ok(mut pill_guard) = self.pill_window.lock() {
-                                *pill_guard = None;
-                                log::debug!("Pill window was closed during hide attempt");
-                            }
+                            self.forget_pill(&window);
                             return Ok(false);
                         }
 
@@ -610,27 +599,10 @@ impl WindowManager {
 
     /// Check if pill window is visible
     pub fn is_pill_visible(&self) -> bool {
-        let pill_guard = match self.pill_window.lock() {
-            Ok(guard) => guard,
-            Err(e) => {
-                log::error!(
-                    "Pill window mutex is poisoned during visibility check: {}",
-                    e
-                );
-                return false;
-            }
-        };
-
-        if let Some(ref window) = *pill_guard {
-            // Check both that window is valid and visible
-            if window.is_closable().is_ok() {
-                crate::pill::native::is_shown(window)
-            } else {
-                false
-            }
-        } else {
-            false
-        }
+        // Check both that window is valid and visible
+        self.cached_pill().is_some_and(|window| {
+            window.is_closable().is_ok() && crate::pill::native::is_shown(&window)
+        })
     }
 
     /// Get the current pill indicator position from settings
