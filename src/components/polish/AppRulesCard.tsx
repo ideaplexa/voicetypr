@@ -19,10 +19,14 @@ export const APP_RULE_PRESET_LABELS: Record<EnhancementPreset, string> = {
   Code: "Code",
 };
 
+const AUTOMATIC = "automatic";
+const AUTOMATIC_LABEL = "Automatic (match app)";
+
 function emptyRule(): AppFormattingRule {
   return {
     app_name: "",
     preset: "CleanDictation",
+    style_mode: AUTOMATIC,
     enabled: true,
     press_enter: false,
     delivery_mode: "text",
@@ -124,9 +128,10 @@ export function AppRulesCard({
           const appLabel = rule.app_name.trim() || "New app";
           const isWebsite = normalizeDomainTarget(rule.app_name) !== null;
           const deliveryMode = isWebsite ? "text" : rule.delivery_mode;
+          const automatic = rule.style_mode === AUTOMATIC;
           const styleLabel = deliveryMode === "audio_clip"
             ? "Audio clip"
-            : APP_RULE_PRESET_LABELS[rule.preset];
+            : automatic ? "Automatic" : APP_RULE_PRESET_LABELS[rule.preset];
           return (
             <div key={index} className="border-t border-border">
               <button
@@ -182,13 +187,19 @@ export function AppRulesCard({
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <span className="text-xs font-medium text-muted-foreground">Style</span>
                       <Select
-                        value={rule.preset}
-                        onValueChange={(value) => updateRule(index, { preset: value as EnhancementPreset })}
+                        value={automatic ? AUTOMATIC : rule.preset}
+                        onValueChange={(value) => updateRule(
+                          index,
+                          value === AUTOMATIC
+                            ? { style_mode: AUTOMATIC, preset: "CleanDictation" }
+                            : { style_mode: "custom", preset: value as EnhancementPreset },
+                        )}
                       >
-                        <SelectTrigger size="sm" aria-label={`Style for ${appLabel}`} disabled={disabled} className="w-full sm:w-44">
-                          <SelectValue>{APP_RULE_PRESET_LABELS[rule.preset]}</SelectValue>
+                        <SelectTrigger size="sm" aria-label={`Style for ${appLabel}`} disabled={disabled} className="w-full sm:w-52">
+                          <SelectValue>{automatic ? AUTOMATIC_LABEL : APP_RULE_PRESET_LABELS[rule.preset]}</SelectValue>
                         </SelectTrigger>
                         <SelectContent>
+                          <SelectItem value={AUTOMATIC}>{AUTOMATIC_LABEL}</SelectItem>
                           {(Object.keys(APP_RULE_PRESET_LABELS) as EnhancementPreset[]).map((preset) => (
                             <SelectItem key={preset} value={preset} disabled={!modeAvailable(preset)}>
                               {APP_RULE_PRESET_LABELS[preset]}

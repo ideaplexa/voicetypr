@@ -15,8 +15,9 @@ pub use result::{
 };
 pub use store::{load_writing_settings, sanitize_writing_settings, save_writing_settings};
 pub use types::{
-    AgentNote, AgentNoteFrequency, AppDeliveryMode, AppFormattingRule, CustomWord, Snippet,
-    TermScope, TermSource, TextReplacementRule, WritingSettings, DEFAULT_AGENT_NOTE,
+    AgentNote, AgentNoteFrequency, AppDeliveryMode, AppFormattingRule, AppRuleStyleMode,
+    CustomWord, Snippet, TermScope, TermSource, TextReplacementRule, WritingSettings,
+    DEFAULT_AGENT_NOTE,
 };
 
 #[cfg(test)]

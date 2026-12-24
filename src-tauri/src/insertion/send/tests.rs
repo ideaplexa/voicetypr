@@ -19,6 +19,7 @@ fn rule(app_name: &str, enabled: bool, press_enter: bool) -> AppFormattingRule {
         delivery_mode: crate::writing::AppDeliveryMode::Text,
         app_name: app_name.into(),
         preset: EnhancementPreset::Message,
+        style_mode: None,
         enabled,
         press_enter,
     }

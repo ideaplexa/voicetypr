@@ -338,6 +338,7 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
     let name = hint.app_name.unwrap_or_default();
     let overridden = writing.app_formatting_rules.iter().any(|rule| {
         rule.enabled
+            && rule.style_mode != Some(crate::writing::AppRuleStyleMode::Automatic)
             && name
                 .to_ascii_lowercase()
                 .contains(&rule.app_name.trim().to_ascii_lowercase())

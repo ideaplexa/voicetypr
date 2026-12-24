@@ -70,9 +70,14 @@ export const normalizeAppOrSiteTarget = (raw: string): string => {
   return Array.from(trimmed).slice(0, 160).join("");
 };
 
+/** Absent on rules saved before it existed, which keep their old meaning. */
+export type AppRuleStyleMode = "automatic" | "custom";
+
 export interface AppFormattingRule {
   app_name: string;
+  /** Unused while automatic, but still saved so older versions can read the rule. */
   preset: EnhancementPreset;
+  style_mode?: AppRuleStyleMode;
   /** Whether `preset` applies; Enter after pasting does not depend on it. */
   enabled: boolean;
   /** Press Enter once after a dictation pasted into this app. */
@@ -86,6 +91,7 @@ export const normalizeAppFormattingRule = (rule: Partial<AppFormattingRule>): Ap
   return {
     app_name: appName,
     preset: rule.preset ?? "PersonalDictation",
+    ...(rule.style_mode === "automatic" || rule.style_mode === "custom" ? { style_mode: rule.style_mode } : {}),
     enabled: rule.enabled ?? true,
     press_enter: rule.press_enter ?? false,
     delivery_mode: normalizeDomainTarget(appName) ? "text" : rule.delivery_mode === "audio_clip" ? "audio_clip" : "text",

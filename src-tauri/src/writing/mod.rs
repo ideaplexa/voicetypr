@@ -20,6 +20,9 @@ mod snippets;
 pub(crate) mod terminal_agents;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use pipeline::capture_app_with_pid;
+pub(crate) use pipeline::DestinationProfile;
+#[cfg(test)]
+pub(crate) use pipeline::RuleGuidance;
 pub use terminal_agents::PolishDestination;
 mod spoken_punctuation;
 #[cfg(test)]
@@ -44,7 +47,7 @@ pub use pipeline::{
 #[allow(unused_imports)]
 pub use settings::{
     load_writing_settings, sanitize_writing_settings, save_writing_settings, AgentNote,
-    AgentNoteFrequency, AiExecutionMetadata, AppDeliveryMode, AppFormattingRule,
+    AgentNoteFrequency, AiExecutionMetadata, AppDeliveryMode, AppFormattingRule, AppRuleStyleMode,
     AppliedWritingOperation, ContextHint, CustomWord, Snippet, TermScope, TermSource,
     TextReplacementRule, WritingError, WritingOperationKind, WritingProfile, WritingResult,
     WritingSettings, WritingStageTimings, WritingWarning, DEFAULT_AGENT_NOTE,

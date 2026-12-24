@@ -230,6 +230,7 @@ fn a_take_written_into_its_field_never_presses_enter() {
             delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: "Claude".into(),
             preset: EnhancementPreset::Message,
+            style_mode: None,
             enabled: true,
             press_enter: true,
         };

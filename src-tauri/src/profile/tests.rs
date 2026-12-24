@@ -37,6 +37,7 @@ fn writing_fixture() -> WritingSettings {
         app_formatting_rules: vec![writing::AppFormattingRule {
             app_name: "Slack".into(),
             preset: crate::ai::prompts::EnhancementPreset::Message,
+            style_mode: None,
             enabled: true,
             press_enter: false,
             delivery_mode: writing::AppDeliveryMode::Text,
@@ -240,6 +241,7 @@ fn merge_is_additive_and_deduplicates_writing_rows() {
         app_formatting_rules: vec![writing::AppFormattingRule {
             app_name: "Slack".into(),
             preset: crate::ai::prompts::EnhancementPreset::Writing,
+            style_mode: None,
             enabled: true,
             press_enter: true,
             delivery_mode: writing::AppDeliveryMode::Text,
@@ -298,6 +300,7 @@ fn merge_is_additive_and_deduplicates_writing_rows() {
             writing::AppFormattingRule {
                 app_name: "slack".into(),
                 preset: crate::ai::prompts::EnhancementPreset::Code,
+                style_mode: None,
                 enabled: true,
                 press_enter: false,
                 delivery_mode: writing::AppDeliveryMode::Text,
@@ -305,6 +308,7 @@ fn merge_is_additive_and_deduplicates_writing_rows() {
             writing::AppFormattingRule {
                 app_name: "Notes".into(),
                 preset: crate::ai::prompts::EnhancementPreset::Notes,
+                style_mode: None,
                 enabled: true,
                 press_enter: false,
                 delivery_mode: writing::AppDeliveryMode::Text,

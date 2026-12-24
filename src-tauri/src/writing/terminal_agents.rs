@@ -357,6 +357,7 @@ mod tests {
                 delivery_mode: crate::writing::AppDeliveryMode::Text,
                 app_name: "Terminal".into(),
                 preset: EnhancementPreset::Message,
+                style_mode: None,
                 enabled: true,
                 press_enter: false,
             }],

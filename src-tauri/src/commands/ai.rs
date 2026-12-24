@@ -329,7 +329,7 @@ pub async fn polish_text_typed(
     output_language: Option<&str>,
     transcript_language: Option<&str>,
     context: Option<&str>,
-    app_category_hint: Option<&str>,
+    destination: crate::writing::DestinationProfile,
     tone_app_name: Option<&str>,
     needs_output_language_transform: bool,
     spoken_punctuation: bool,
@@ -356,11 +356,15 @@ pub async fn polish_text_typed(
     let (provider, model) =
         selected_ai_provider_and_model(app).map_err(AiPolishAttemptError::unattributed)?;
     let keep_words = crate::ai::keep_words::read(app);
-    let tone_guidance = crate::writing::tone::prompt_guidance(app, tone_app_name, keep_words);
+    let destination = destination.with_learned_tone(crate::writing::tone::prompt_guidance(
+        app,
+        tone_app_name,
+        keep_words,
+    ));
     let disfluency = crate::ai::polish::disfluency_policy(app);
     // Zero-wait: already-clean text needs no model call. The caller decides
     // eligibility (no translation pending); unknown/non-English transcripts always run.
-    if tone_guidance.is_none()
+    if destination.learned_tone.is_none()
         && !needs_output_language_transform
         && indic.is_none()
         && !spoken_punctuation
@@ -380,12 +384,12 @@ pub async fn polish_text_typed(
         output_language,
         transcript_language,
         context,
-        app_category_hint,
+        destination.destination_guidance().as_deref(),
         keep_words,
     )
     .with_spoken_punctuation(spoken_punctuation)
     .with_disfluency_policy(disfluency)
-    .with_learned_register(tone_guidance.as_deref(), !keep_words);
+    .with_learned_register(destination.learned_tone.as_deref(), !keep_words);
     let runtime = prepare_polish_runtime(app, &provider, &model).inspect_err(|error| {
         let provider = crate::telemetry::PROVIDERS
             .iter()

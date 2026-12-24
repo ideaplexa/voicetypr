@@ -7,6 +7,7 @@ fn test_app_rule_message_overrides_global_personal_for_effective_mode() {
             delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: "slack".to_string(),
             preset: EnhancementPreset::Message,
+            style_mode: None,
             enabled: true,
             press_enter: false,
         }],

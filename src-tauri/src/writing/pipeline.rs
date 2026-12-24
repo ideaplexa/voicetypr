@@ -1,4 +1,5 @@
 mod config;
+mod destination_profile;
 mod deterministic;
 mod orchestration;
 mod polish;
@@ -29,6 +30,9 @@ pub(crate) use config::{
     job_pipeline_config_with_overrides, language_scope_matches, matching_app_formatting_rule,
     normalize_language_scope, polish_enabled, take_app,
 };
+pub(crate) use destination_profile::DestinationProfile;
+#[cfg(test)]
+pub(crate) use destination_profile::RuleGuidance;
 pub(crate) use deterministic::run_deterministic_stages;
 pub(crate) use orchestration::{
     process_diarized_transcription_at, process_upload_transcription_at,
