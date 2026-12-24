@@ -570,3 +570,7 @@ mod tests;
 #[cfg(test)]
 #[path = "frontend/bit_exact_tests.rs"]
 mod bit_exact_tests;
+
+#[cfg(test)]
+#[path = "frontend/lock_tests.rs"]
+mod lock_tests;
