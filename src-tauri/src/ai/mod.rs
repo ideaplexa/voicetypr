@@ -14,6 +14,7 @@ pub mod native_settings;
 pub mod openai_compatible;
 pub mod prompts;
 pub mod providers;
+pub(crate) mod repair_cues;
 
 pub use prompts::EnhancementOptions;
 

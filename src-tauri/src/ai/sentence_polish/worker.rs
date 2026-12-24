@@ -31,7 +31,7 @@ pub(crate) fn on_committed_preview(app: &tauri::AppHandle, generation: u64, comm
     if generation == 0 || committed.len() < MIN_COMMITTED_BYTES {
         return;
     }
-    let Some((cancellation, covered_bytes)) =
+    let Some((cancellation, covered_bytes, epoch)) =
         crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
             if !lifecycle.sentence_cache.claim() {
                 return None;
@@ -39,6 +39,7 @@ pub(crate) fn on_committed_preview(app: &tauri::AppHandle, generation: u64, comm
             Some((
                 lifecycle.prefetch_cancellation().child_token(),
                 lifecycle.sentence_cache.covered_bytes,
+                lifecycle.sentence_cache.epoch,
             ))
         })
         .flatten()
@@ -50,8 +51,15 @@ pub(crate) fn on_committed_preview(app: &tauri::AppHandle, generation: u64, comm
     let committed = committed.to_string();
     tauri::async_runtime::spawn(async move {
         let _guard = guard;
-        let outcome =
-            speculative_worker(app, generation, committed, covered_bytes, cancellation).await;
+        let outcome = speculative_worker(
+            app,
+            generation,
+            committed,
+            covered_bytes,
+            epoch,
+            cancellation,
+        )
+        .await;
         record_speculative_outcome(generation, outcome);
     });
 }
@@ -62,6 +70,8 @@ pub(super) enum SpeculativeOutcome {
     Completed {
         chunk: CachedChunk,
         covered_bytes: usize,
+        /// The cache epoch when this request claimed its slot.
+        epoch: u64,
     },
 }
 
@@ -76,9 +86,12 @@ pub(super) fn record_speculative_outcome(generation: u64, outcome: SpeculativeOu
         SpeculativeOutcome::Completed {
             chunk,
             covered_bytes,
+            epoch,
         } => {
             crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
-                if lifecycle.sentence_cache.chunks.len() < MAX_CHUNKS_PER_TAKE {
+                if lifecycle.sentence_cache.epoch == epoch
+                    && lifecycle.sentence_cache.chunks.len() < MAX_CHUNKS_PER_TAKE
+                {
                     lifecycle.sentence_cache.covered_bytes = covered_bytes;
                     lifecycle.sentence_cache.chunks.push(chunk);
                 }
@@ -191,7 +204,11 @@ async fn prepare_speculation(
         &writing,
         &mut Vec::new(),
     );
-    if library.literal_locked
+    let continuous = crate::commands::ai_lifecycle::with_lifecycle(generation, |lifecycle| {
+        lifecycle.sentence_cache.retain_if_continuous(&library.text)
+    });
+    if continuous != Some(true)
+        || library.literal_locked
         || covered_bytes > library.text.len()
         || !library.text.is_char_boundary(covered_bytes)
     {
@@ -279,6 +296,7 @@ async fn speculative_worker(
     generation: u64,
     committed: String,
     covered_bytes: usize,
+    epoch: u64,
     cancellation: CancellationToken,
 ) -> SpeculativeOutcome {
     if cancellation.is_cancelled() {
@@ -315,6 +333,7 @@ async fn speculative_worker(
                 fingerprint: work.fingerprint,
             },
             covered_bytes: work.covered_bytes,
+            epoch,
         },
         _ => SpeculativeOutcome::Disabled,
     }

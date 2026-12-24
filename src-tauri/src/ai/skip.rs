@@ -1,10 +1,15 @@
 //! Conservative no-op detector; uncertainty always runs Polish.
 use super::prompts::EnhancementPreset;
+use super::repair_cues::{
+    contains_any_phrase, has_clause_ending_cancel_that, has_repair_wait, word_tokens,
+};
 use transcript_text::disfluency::{is_protected_reaction, DisfluencyPolicy, ENGLISH_HESITATIONS};
+use transcript_text::InlineEditPhraseKind;
 
-/// Take-backs, hedges and spoken edit commands Polish still has to act on.
+/// Take-backs, hedges and spoken edit commands Polish still has to act on, on
+/// top of the inline-edit phrases from `transcript-text`.
 /// "No ...", "or rather" and the like are caught by their single words.
-const REPAIR_AND_COMMAND_PHRASES: [&str; 18] = [
+const REPAIR_AND_COMMAND_PHRASES: [&str; 14] = [
     "you know",
     "i mean",
     "sort of",
@@ -17,34 +22,11 @@ const REPAIR_AND_COMMAND_PHRASES: [&str; 18] = [
     "change that",
     "make that",
     "forget that",
-    // Spoken edits and breaks, including the shipped voice command phrases.
-    "scratch that",
+    // Spoken edits and breaks the inline editor does not apply itself.
     "delete that",
-    "delete last word",
     "undo that",
-    "new line",
-    "new paragraph",
     "line break",
 ];
-
-/// "wait" is also an ordinary verb ("I will wait here."), so it is a take-back
-/// only when punctuation sets it apart: after any mark ("Monday. Wait Tuesday")
-/// or before a pause ("Monday wait, Tuesday").
-fn has_repair_wait(lower: &str) -> bool {
-    lower.match_indices("wait").any(|(start, word)| {
-        let before = &lower[..start];
-        let after = &lower[start + word.len()..];
-        let part_of_word = |c: char| c.is_alphanumeric() || c == '_';
-        !before.ends_with(part_of_word)
-            && !after.starts_with(part_of_word)
-            && (before
-                .trim_end()
-                .ends_with(['.', '!', '?', ',', ';', ':', '-', '–', '—', '…'])
-                || after
-                    .trim_start()
-                    .starts_with([',', ';', ':', '–', '—', '…']))
-    })
-}
 
 pub fn should_skip(
     input: &str,
@@ -80,23 +62,20 @@ pub fn should_skip(
         return false;
     }
     let lower = input.to_lowercase();
-    let words: Vec<_> = lower
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words = word_tokens(&lower);
     if words
         .iter()
         .any(|w| disfluency.removes(w) || ["no", "like", "sorry", "rather", "actually"].contains(w))
     {
         return false;
     }
-    for marker in REPAIR_AND_COMMAND_PHRASES {
-        let tokens: Vec<_> = marker.split_whitespace().collect();
-        if words.windows(tokens.len()).any(|w| w == tokens) {
-            return false;
-        }
-    }
-    if has_repair_wait(&lower) {
+    if contains_any_phrase(&words, &REPAIR_AND_COMMAND_PHRASES)
+        || InlineEditPhraseKind::all()
+            .iter()
+            .any(|kind| kind.found_in(&words))
+        || has_repair_wait(&lower)
+        || has_clause_ending_cancel_that(&lower)
+    {
         return false;
     }
     // All adjacent repeated n-grams, including single words and punctuation variants.
