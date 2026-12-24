@@ -13,13 +13,14 @@ export class Words {
   update(committed: string, tentative: string, reduced: boolean) {
     if (committed === this.committed && tentative === this.tentative) return;
     // A live edit rewrote settled ink: drop the glide owed to the old line.
-    if (!committed.startsWith(this.committed)) { this.offset = 0; this.line.style.transform = ''; }
+    const rewrote = !committed.startsWith(this.committed);
+    if (rewrote) { this.offset = 0; this.line.style.transform = ''; }
     const oldWidth = this.line.offsetWidth;
-    if (committed.startsWith(this.committed) && committed.length > this.committed.length && !reduced) {
+    if (!rewrote && committed.length > this.committed.length && !reduced) {
       this.prefix.data = this.committed; this.fresh.textContent = committed.slice(this.committed.length); this.age = 0;
     } else { this.prefix.data = committed; this.fresh.textContent = ''; this.age = 1; }
     this.committed = committed; this.tentative = tentative; this.tentativeEl.textContent = tentative;
-    if (!reduced && oldWidth) this.offset += Math.max(0, this.line.offsetWidth - oldWidth);
+    if (!rewrote && !reduced && oldWidth) this.offset += Math.max(0, this.line.offsetWidth - oldWidth);
   }
   step(dt: number, reduced: boolean) {
     if (this.offset === 0 && this.age === 1) return false;

@@ -58,7 +58,9 @@ pub(crate) fn has_clause_ending_cancel_that(lower: &str) -> bool {
     whole_matches(lower, "cancel that").any(|(_, after)| {
         let rest = after.trim_start();
         rest.is_empty()
-            || rest.starts_with([',', '.', '!', '?', ';', ':', '—', '–', '…'])
+            || rest.starts_with([
+                ',', '.', '!', '?', ';', ':', '—', '–', '…', ')', ']', '"', '\'', '”', '’',
+            ])
             || starts_with_spaced_hyphen(after)
     })
 }

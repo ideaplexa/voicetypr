@@ -26,7 +26,7 @@ impl PreviewDisplayPolicy {
         let language = if config.transcription_task
             == crate::commands::settings::TRANSCRIPTION_TASK_TRANSCRIBE
         {
-            config.speech_language.as_str()
+            config.speech_language.trim()
         } else {
             "en"
         };
@@ -83,7 +83,30 @@ fn project(committed: &str, tentative: &str, policy: &PreviewDisplayPolicy) -> P
         && !committed.is_empty()
         && !committed.ends_with(char::is_whitespace)
         && tentative.chars().next().is_some_and(|first| {
-            !first.is_whitespace() && !matches!(first, '.' | ',' | '!' | '?' | ';' | ':' | '…')
+            !first.is_whitespace()
+                && !matches!(
+                    first,
+                    '.' | ','
+                        | '!'
+                        | '?'
+                        | ';'
+                        | ':'
+                        | '…'
+                        | ')'
+                        | ']'
+                        | '}'
+                        | '\''
+                        | '’'
+                        | '-'
+                        | '।'
+                        | '。'
+                        | '、'
+                        | '，'
+                        | '！'
+                        | '？'
+                        | '；'
+                        | '：'
+                )
         });
     let space = if needs_space { " " } else { "" };
     let mut full = edit(&format!("{committed}{space}{tentative}"));
@@ -108,18 +131,21 @@ fn break_glyphs(text: String) -> String {
         return text;
     }
     let mut out = String::with_capacity(text.len() + 8);
+    let mut last_was_line_break = false;
     for (index, line) in text.split('\n').enumerate() {
         let line = line.trim_matches([' ', '\t']);
         if index > 0 {
             // A second break in a row turns the line mark into a paragraph mark.
-            if out.ends_with('↵') {
+            if last_was_line_break {
                 out.pop();
                 out.push('¶');
+                last_was_line_break = false;
             } else {
                 if !out.is_empty() {
                     out.push(' ');
                 }
                 out.push('↵');
+                last_was_line_break = true;
             }
         }
         if !line.is_empty() {
@@ -127,6 +153,7 @@ fn break_glyphs(text: String) -> String {
                 out.push(' ');
             }
             out.push_str(line);
+            last_was_line_break = false;
         }
     }
     out
