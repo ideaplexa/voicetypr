@@ -154,7 +154,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     audio::silero_vad::initialize_logging();
     let app_start = Instant::now();
     let app_version = env!("CARGO_PKG_VERSION");
-
     // Log application startup
     log_lifecycle_event("APPLICATION_START", Some(app_version), None);
 
@@ -291,6 +290,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eou_model_status,
             activate_live_preview,
             get_active_stream_capabilities,
+            provider_capabilities::command::resolve_provider_capability,
             get_model_status,
             get_model_load_state,
             preload_model,

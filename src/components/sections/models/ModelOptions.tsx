@@ -1,3 +1,4 @@
+import { Segmented } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettings } from "@/contexts/SettingsContext";
@@ -7,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { supportsFillerRemoval, supportsParagraphs } from "./modelOptionRules";
+import { useProviderCapability } from "./useProviderCapability";
 import { useRealtimeWords } from "./useRealtimeWords";
 
 const log = createLogger("models");
@@ -29,6 +31,22 @@ function OptionRow({
       <div className="shrink-0">{control}</div>
     </div>
   );
+}
+
+type Cleanup = "off" | "voicetypr" | "gemini";
+
+/**
+ * "Gemini cleanup" leaves `transcript_remove_fillers` as saved: it is shared by
+ * every model, so choosing Gemini here must not change it for the others.
+ */
+const CLEANUP_PATCHES = {
+  off: { transcript_remove_fillers: false, gemini_native_cleanup: false },
+  voicetypr: { transcript_remove_fillers: true, gemini_native_cleanup: false },
+  gemini: { gemini_native_cleanup: true },
+} as const;
+
+function isCleanup(value: string): value is Cleanup {
+  return value === "off" || value === "voicetypr" || value === "gemini";
 }
 
 function usePolishOn(): boolean {
@@ -72,6 +90,17 @@ export function ModelOptions({
   // Keep the saved batch preference, but don't offer an ineffective stream switch.
   const paragraphsUnavailable = engine === "deepgram" && settings?.transcription_mode === "live_preview";
   const showFillers = supportsFillerRemoval(activeLanguage, isEnglishOnlyModel);
+  const capability = useProviderCapability(engine === "gemini" ? engine : null, modelName);
+  // Every catalog Gemini model has native cleanup, so assume it until told otherwise.
+  const geminiCleanup = engine === "gemini" && (capability?.native_cleanup ?? true);
+  // English Gemini has two cleaners for the same fillers: offer them as one choice.
+  const oneCleanupChoice = geminiCleanup && showFillers;
+  const cleanup: Cleanup = settings?.gemini_native_cleanup
+    ? "gemini"
+    : (settings?.transcript_remove_fillers ?? true)
+      ? "voicetypr"
+      : "off";
+  const cleanedTwice = polishOn && settings?.gemini_native_cleanup === true;
 
   const save = (patch: {
     transcript_paragraphs?: boolean;
@@ -128,7 +157,29 @@ export function ModelOptions({
           }
         />
       ) : null}
-      {showFillers || (polishOn && (engine === "parakeet" || engine === "whisper")) ? (
+      {oneCleanupChoice ? (
+        <div className="py-2.5">
+          <p className="text-[13px] font-medium leading-[normal] text-foreground">Cleanup</p>
+          <p className="mt-0.5 mb-2 text-xs leading-[normal] text-muted-foreground">
+            Gemini cleanup handles fillers and pauses directly on Google's side.
+            {cleanedTwice ? " Polish is also on, so text is cleaned twice; one is enough." : ""}
+          </p>
+          <Segmented
+            label="Cleanup"
+            value={cleanup}
+            onValueChange={(value) => {
+              if (isCleanup(value)) save(CLEANUP_PATCHES[value]);
+            }}
+            options={[
+              { value: "off", label: "Off" },
+              { value: "voicetypr", label: "Voicetypr cleanup" },
+              { value: "gemini", label: "Gemini cleanup" },
+            ]}
+          />
+        </div>
+      ) : null}
+      {!oneCleanupChoice &&
+      (showFillers || (polishOn && (engine === "parakeet" || engine === "whisper"))) ? (
         <OptionRow
           title="Remove filler words"
           description="Hesitations like um, uh, and accidental repeats — keeps reactions"
@@ -143,7 +194,7 @@ export function ModelOptions({
           }
         />
       ) : null}
-      {engine === "gemini" ? (
+      {geminiCleanup && !showFillers ? (
         <OptionRow
           title="Gemini cleanup"
           description={

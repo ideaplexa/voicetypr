@@ -23,15 +23,17 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: vi.fn() }));
 
-const renderOptions = (engine: "gemini" | "openai") =>
+const renderOptions = (engine: "gemini" | "openai", activeLanguage = "en") =>
   render(
     <ModelOptions
       engine={engine}
       modelName={engine}
-      activeLanguage="en"
+      activeLanguage={activeLanguage}
       isEnglishOnlyModel={false}
     />,
   );
+
+const choice = (name: string) => screen.getByRole("button", { name });
 
 describe("Gemini cleanup option", () => {
   beforeEach(() => {
@@ -43,12 +45,59 @@ describe("Gemini cleanup option", () => {
     );
   });
 
-  it("is off until the user turns it on", async () => {
+  it("offers one selector instead of two competing switches", () => {
     renderOptions("gemini");
+    expect(choice("Voicetypr cleanup")).toHaveAttribute("aria-pressed", "true");
+    expect(choice("Off")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("switch", { name: "Remove filler words" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Gemini cleanup" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [{}, "Off", { transcript_remove_fillers: false, gemini_native_cleanup: false }],
+    [
+      { transcript_remove_fillers: false },
+      "Voicetypr cleanup",
+      { transcript_remove_fillers: true, gemini_native_cleanup: false },
+    ],
+    [{}, "Gemini cleanup", { gemini_native_cleanup: true }],
+  ])("from %o, choosing %s saves its settings", async (settings, name, patch) => {
+    mocks.settings = settings;
+    renderOptions("gemini");
+    await userEvent.click(choice(name));
+    expect(mocks.updateSettings).toHaveBeenCalledWith(patch);
+  });
+
+  it("keeps the single Gemini switch outside English", async () => {
+    renderOptions("gemini", "de");
     const toggle = screen.getByRole("switch", { name: "Gemini cleanup" });
-    expect(toggle).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Voicetypr cleanup" })).not.toBeInTheDocument();
     await userEvent.click(toggle);
     expect(mocks.updateSettings).toHaveBeenCalledWith({ gemini_native_cleanup: true });
+  });
+
+  it("drops Gemini cleanup when the backend says the model has none", async () => {
+    mocks.invoke.mockImplementation(async (command: unknown) =>
+      command === "resolve_provider_capability" ? { native_cleanup: false } : null,
+    );
+    renderOptions("gemini");
+    expect(
+      await screen.findByRole("switch", { name: "Remove filler words" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Gemini cleanup" })).not.toBeInTheDocument();
+    expect(mocks.invoke).toHaveBeenCalledWith("resolve_provider_capability", {
+      engine: "gemini",
+      model: "gemini",
+    });
+  });
+
+  it("keeps the selector when the backend cannot answer", async () => {
+    mocks.invoke.mockRejectedValue(new Error("no such command"));
+    renderOptions("gemini");
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("resolve_provider_capability", expect.anything()),
+    );
+    expect(choice("Gemini cleanup")).toBeInTheDocument();
   });
 
   it("does not warn when only Polish is on", async () => {
@@ -68,7 +117,9 @@ describe("Gemini cleanup option", () => {
 
   it("is offered for Gemini only", () => {
     renderOptions("openai");
+    expect(screen.queryByRole("button", { name: "Gemini cleanup" })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Gemini cleanup" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Remove filler words" })).toBeInTheDocument();
   });
 });
 

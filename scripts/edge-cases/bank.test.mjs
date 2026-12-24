@@ -23,6 +23,9 @@ test("a case that breaks the format is refused without echoing its text", () => 
   expect(caseErrors({ id: "x", stage: "stt", language: "en", class: "numbers", source: "private", audio: "private:" + "a".repeat(64) + ".wav", engine: "e:m", expected: "t" })).toContain(
     "private cases need recording consent",
   );
+  expect(caseErrors({ id: "x", stage: "polish", language: "en", class: "skip_decision", source: "golden", input: "hello", expect: {}, polish: { style: "clean", safe_to_skip: "yes" } })).toContain(
+    "polish.safe_to_skip must be boolean",
+  );
   expect(errors.join(" ")).not.toContain(secret);
 });
 
@@ -50,6 +53,7 @@ test("polish cases export as a golden file polish-eval reads", () => {
   const rows = goldenRows(loadBank().cases);
   expect(rows).toHaveLength(246);
   expect(Object.keys(rows[0])).toEqual(["id", "input", "style", "language", "tags", "expect"]);
+  expect(rows.filter((row) => typeof row.safe_to_skip === "boolean")).toHaveLength(34);
 });
 
 test("a recording enters the private bank once, stored by its hash", () => {

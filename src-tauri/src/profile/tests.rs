@@ -342,6 +342,41 @@ fn merge_is_additive_and_deduplicates_writing_rows() {
 }
 
 #[test]
+fn app_rule_style_modes_survive_export_parse_replace_and_merge() {
+    use writing::AppRuleStyleMode::{Automatic, Custom};
+    let mut bundle = bundle_fixture();
+    let template = bundle.writing.app_formatting_rules[0].clone();
+    bundle.writing.app_formatting_rules = [("Slack", Automatic), ("Notes", Custom)]
+        .map(|(app_name, style_mode)| writing::AppFormattingRule {
+            app_name: app_name.into(),
+            style_mode: Some(style_mode),
+            ..template.clone()
+        })
+        .to_vec();
+    let rules = &bundle.writing.app_formatting_rules;
+
+    let parsed = parse_profile(&bundle_json(&bundle)).unwrap();
+    assert_eq!(&parsed.bundle.writing.app_formatting_rules, rules);
+
+    let merged = merge_writing_settings(&WritingSettings::default(), &parsed.bundle.writing);
+    assert_eq!(&merged.app_formatting_rules, rules);
+
+    let (app, _root) = mock_app();
+    tauri::async_runtime::block_on(import_profile_headless(
+        app.handle(),
+        &bundle_json(&bundle),
+        ImportMode::Replace,
+    ))
+    .unwrap();
+    let replaced = writing::load_writing_settings(app.handle()).unwrap();
+    assert_eq!(&replaced.app_formatting_rules, rules);
+
+    let exported = export_profile_json(app.handle()).unwrap();
+    let exported = parse_profile(&exported).unwrap();
+    assert_eq!(&exported.bundle.writing.app_formatting_rules, rules);
+}
+
+#[test]
 fn merge_import_headless_leaves_settings_untouched() {
     let (app, _root) = mock_app();
     let store = app.store("settings").unwrap();

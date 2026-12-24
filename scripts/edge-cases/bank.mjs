@@ -99,6 +99,9 @@ export function caseErrors(item) {
       need(item.expect !== null && typeof item.expect === "object" && !Array.isArray(item.expect), "polish needs expect");
       need(item.expected === undefined, "polish uses expect, not expected");
       need(isText(item.polish?.style), "polish needs polish.style");
+      if (item.polish?.safe_to_skip !== undefined) {
+        need(typeof item.polish.safe_to_skip === "boolean", "polish.safe_to_skip must be boolean");
+      }
       break;
     case "polish_guard":
       need(isText(item.input) && isText(item.candidate), "polish_guard needs input and candidate");
@@ -243,6 +246,7 @@ export function importCases() {
   for (const item of readJsonl(join(REPO, "perf-corpus/polish/golden.jsonl"))) {
     const polish = { style: item.style, tags: item.tags };
     if (item.app_category) polish.app_category = item.app_category;
+    if (item.safe_to_skip !== undefined) polish.safe_to_skip = item.safe_to_skip;
     cases.push({
       id: "golden/" + item.id,
       stage: "polish",
@@ -347,6 +351,7 @@ export function goldenRows(cases) {
       row.language = item.language;
       row.tags = item.polish.tags ?? [item.class];
       row.expect = item.expect;
+      if (item.polish.safe_to_skip !== undefined) row.safe_to_skip = item.polish.safe_to_skip;
       return row;
     });
 }
