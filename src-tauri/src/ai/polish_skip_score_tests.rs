@@ -76,6 +76,13 @@ fn languages_disabled_and_unlabelled_cases_are_separated() {
 }
 
 #[test]
+fn blank_language_reports_as_unknown() {
+    for language in [None, Some(""), Some("   ")] {
+        assert_eq!(language_key(language), "unknown");
+    }
+}
+
+#[test]
 fn candidate_runs_polish_on_take_backs_and_unclean_text() {
     let skips =
         |input, language| candidate(input, EnhancementPreset::CleanDictation, Some(language));

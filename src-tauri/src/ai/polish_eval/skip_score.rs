@@ -163,6 +163,7 @@ struct Report {
 fn language_key(language: Option<&str>) -> String {
     match language.map(base_language) {
         None => "unknown".into(),
+        Some(code) if code.is_empty() => "unknown".into(),
         Some(code)
             if matches!(code.len(), 2 | 3) && code.bytes().all(|b| b.is_ascii_lowercase()) =>
         {
