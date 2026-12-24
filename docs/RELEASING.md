@@ -5,17 +5,19 @@
 - `ci.yml` runs change classification and workflow lint in parallel. Frontend
   starts after classification. Native CI starts after classification and
   workflow validation, alongside frontend. Draft PRs skip native CI.
-- `native-ci.yml` runs six independent release-lane jobs. macOS has a
-  workspace test and Clippy job (`macos-checks`), a parallel headless RC
-  regression job (`macos-rc`, enabled by the same `run_macos_checks` input), and
-  a release build and packaging job (`macos-bundle`). Windows has a workspace
-  test and Clippy job and a release build and packaging job, plus the Haswell
-  SDE transcription smoke. The two Ubuntu gates `build-macos` and
+- `native-ci.yml` runs six independent release-lane jobs on GitHub-hosted
+  runners (`macos-15` and `windows-2022`). macOS has a workspace test and
+  Clippy job (`macos-checks`), a parallel headless RC regression job
+  (`macos-rc`, enabled by the same `run_macos_checks` input), and a release
+  build and packaging job (`macos-bundle`). Windows has a workspace test and
+  Clippy job (`windows-checks`), a release build and packaging job
+  (`windows-bundle`), and the Haswell SDE transcription smoke
+  (`windows-haswell-sde`). The two Ubuntu gates `build-macos` and
   `build-windows` require every job on their platform to succeed; `build-macos`
   requires both `macos-checks` and `macos-rc` when macOS checks are enabled.
   A missing runner skips its gate so the original failure remains visible to
-  runner-capacity. Labelled return probes download the Windows preview after
-  the Windows gate passes.
+  runner-capacity. Labelled return and stop-stage probes download the Windows
+  preview after the Windows gate passes.
 - The macOS Whisper fixture and Windows ORT fixture reuse the same job's
   Cargo-reported workspace test binaries. `macos-checks` compiles the test
   harnesses once with `cargo test --no-run`, then executes them, and writes the
@@ -38,12 +40,15 @@
   must also exist on `main`; the dispatched run uses the copy on the run's
   branch.
 - Rust caches are saved on `main`, `release/**` and `b9/batch`. PR jobs can
-  restore dependencies without filling the cache with per-PR builds. Windows
-  checks and Haswell share a test dependency cache. Bundle dependencies use
-  separate caches. Both Vulkan consumers verify the cached executable’s
-  checksum and recheck the compiler settings on hits. The bundle checks the
-  staged binary for AVX-512. Haswell always uses the pinned Vulkan loader.
-  Release builds do not consume the CI sidecar binary cache.
+  restore dependencies without filling the cache with per-PR builds. To stay
+  within GitHub Actions' repository cache budget, `macos-checks` and `macos-rc`
+  share `macos-arm64-checks` (with `macos-checks` as the sole saver), and
+  `windows-checks` and `windows-haswell-sde` share `windows-x64-tests` (with
+  `windows-checks` as the sole saver). Bundle dependencies use separate caches.
+  Both Vulkan consumers verify the cached executable’s checksum and recheck the
+  compiler settings on hits. The bundle checks the staged binary for AVX-512.
+  Haswell always uses the pinned Vulkan loader. Release builds do not consume
+  the CI sidecar binary cache.
 - Cache boundaries are deliberate. The Local Polish CI helper key covers the
   checked-in `sidecar/local-polish` inputs, `.github/actions/local-polish`,
   the cache schema version and the runner platform/image; unrelated

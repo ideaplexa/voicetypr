@@ -19,6 +19,9 @@ on:
         required: false
         default: false
         type: boolean
+  schedule:
+    # Nightly full CI on main (includes the real 10.5-minute faultDisk wait).
+    - cron: '0 4 * * *'
 
 permissions:
   contents: read
@@ -118,6 +121,13 @@ jobs:
 
       - name: Validate GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      # Hold rapid burst pushes (or same-SHA push+dispatch pairs) on main for 3 min
+      # on this free Ubuntu runner before releasing expensive native jobs; newer
+      # pushes or manual dispatches cancel this step with zero native minutes burned.
+      - name: Settle burst pushes on main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: sleep 180
 
   # ===========================================
   # Frontend (fast - no Rust)

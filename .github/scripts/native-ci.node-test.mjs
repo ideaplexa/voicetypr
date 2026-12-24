@@ -49,7 +49,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
     ],
     [
       'windows',
-      'depot-windows-2022-16',
+      'windows-2022',
       [
         ['windows-checks', 'run_windows_checks'],
         ['windows-bundle', 'run_windows_bundle'],
@@ -138,6 +138,9 @@ test('macos-rc runs only the long RC rows in parallel with the full macOS setup'
   }
   assert.ok(rc.includes('uses: Swatinem/rust-cache@'));
   assert.ok(rc.includes('prefix-key: v0-rust-whisper-eager-v1'));
+  assert.ok(rc.includes('shared-key: macos-arm64-checks'));
+  assert.ok(rc.includes('save-if: false'));
+  assert.ok(checks.includes('shared-key: macos-arm64-checks'));
   assert.ok(rc.includes('env-vars: GGML CMAKE'));
   assert.ok(rc.includes('key: rc-check-base-en-a03779c8-${{ hashFiles(\'scripts/rc-check/clips.json\') }}'));
   assert.ok(rc.includes('run: bash scripts/rc-check/ci.sh\n'));
@@ -240,9 +243,11 @@ test('windows build outputs are workspace-sibling and drive-letter agnostic', ()
 
   assert.equal(
     (native.match(/workspaces: src-tauri -> \.\.\/\.\.\/b\/app/g) || []).length,
-    2,
-    'both Windows rust-cache definitions cache the workspace-sibling app target',
+    3,
+    'all three Windows rust-cache definitions cache or restore the workspace-sibling app target',
   );
+  assert.ok(job('windows-haswell-sde').includes('shared-key: windows-x64-tests'));
+  assert.ok(job('windows-haswell-sde').includes('save-if: false'));
   assert.ok(!native.includes('../../../../b/app'));
 
   const action = read('../actions/whisper-vulkan/action.yml');
@@ -383,4 +388,19 @@ test('stop-stage label admits the Windows bundle and runs its preview with app-l
     assert.ok(rows.includes(`name: ${artifact}\n          path: \${{ runner.temp }}/stop-stage-app`));
   }
   assert.doesNotMatch(rows, /[A-Za-z]:[\\/](?!\/)/);
+});
+
+test('PRs skip the 10.5-min faultDisk sleep while pushes, schedules, dispatches and full-ci keep it', () => {
+  const expectedExpr =
+    "RC_CHECK_RETRY_WAIT_MINUTES: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '0' || '' }}";
+  for (const lane of ['macos-rc', 'windows-checks']) {
+    assert.ok(job(lane).includes(expectedExpr), `${lane} sets PR-only RC_CHECK_RETRY_WAIT_MINUTES`);
+  }
+  const ciSh = read('../../scripts/rc-check/ci.sh');
+  assert.ok(ciSh.includes('if [ -n "${RC_CHECK_RETRY_WAIT_MINUTES:-}" ]; then'));
+  assert.ok(ciSh.includes('--retry-wait-minutes "$RC_CHECK_RETRY_WAIT_MINUTES"'));
+  assert.ok(ci.includes('schedule:\n') && ci.includes("- cron: '0 4 * * *'"));
+  const workflowJob = job('workflow', ci);
+  assert.ok(workflowJob.includes("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"));
+  assert.ok(workflowJob.includes('run: sleep 180'));
 });
