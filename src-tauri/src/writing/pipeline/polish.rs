@@ -141,16 +141,21 @@ async fn run_local_polish(
 /// Suppress Voicetypr's local filler removal when Gemini native cleanup
 /// (`SMART`) is active for this take, matching the mutually exclusive 3-way
 /// cleanup selector without overwriting the shared `transcript_remove_fillers`
-/// preference for other models.
+/// preference for other models. Desktop Gemini takes often store `"gemini"` as
+/// `transcription.model`, so resolve the executed model id the same way
+/// `executor::route` does before checking `has_native_cleanup`.
 pub(super) fn effective_local_remove_fillers(
     engine: &str,
     model: &str,
+    selected_gemini_model: impl FnOnce() -> &'static str,
     remove_fillers: bool,
     gemini_native_cleanup: bool,
 ) -> bool {
-    let gemini_cleaned = gemini_native_cleanup
-        && engine == "gemini"
-        && crate::cloud_stt::gemini::has_native_cleanup(model);
+    let gemini_cleaned = gemini_native_cleanup && engine == "gemini" && {
+        let executed = crate::cloud_stt::CloudProvider::Gemini
+            .execution_model_id(model, selected_gemini_model);
+        crate::cloud_stt::gemini::has_native_cleanup(executed)
+    };
     remove_fillers && !gemini_cleaned
 }
 
@@ -173,6 +178,11 @@ pub(super) fn run_format_stage(
             remove_fillers: effective_local_remove_fillers(
                 &transcription.engine,
                 &transcription.model,
+                || {
+                    crate::cloud_stt::CloudProvider::Gemini
+                        .selected_model(app)
+                        .id
+                },
                 crate::commands::settings::read_transcript_remove_fillers(app),
                 crate::commands::settings::read_gemini_native_cleanup(app),
             ),
@@ -330,33 +340,46 @@ mod tests {
 
     #[test]
     fn gemini_native_cleanup_suppresses_local_filler_removal_only_for_supported_gemini_takes() {
+        let default_gemini = || "gemini-transcribe-1";
         assert!(!effective_local_remove_fillers(
             "gemini",
-            "gemini-3.5-transcribe",
+            "gemini-transcribe-1",
+            default_gemini,
+            true,
+            true
+        ));
+        assert!(!effective_local_remove_fillers(
+            "gemini",
+            "gemini",
+            default_gemini,
             true,
             true
         ));
         assert!(effective_local_remove_fillers(
             "gemini",
-            "gemini-3.5-transcribe",
+            "gemini",
+            || "gemini-2.5-flash",
+            true,
+            true
+        ));
+        assert!(effective_local_remove_fillers(
+            "gemini",
+            "gemini-transcribe-1",
+            default_gemini,
             true,
             false
         ));
         assert!(!effective_local_remove_fillers(
             "gemini",
-            "gemini-3.5-transcribe",
+            "gemini-transcribe-1",
+            default_gemini,
             false,
             false
         ));
         assert!(effective_local_remove_fillers(
-            "gemini",
-            "gemini-2.5-flash",
-            true,
-            true
-        ));
-        assert!(effective_local_remove_fillers(
             "openai",
             "gpt-transcribe",
+            default_gemini,
             true,
             true
         ));
