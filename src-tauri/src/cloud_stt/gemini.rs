@@ -250,7 +250,7 @@ fn base_endpoint(base_url: &str) -> Result<(Url, bool), GeminiError> {
     Ok((url, loopback))
 }
 
-fn valid_model(model: &str) -> bool {
+pub(super) fn valid_model(model: &str) -> bool {
     model
         .as_bytes()
         .first()
@@ -381,7 +381,7 @@ fn validation_endpoint(base_url: &str) -> Result<(Url, bool), GeminiError> {
     Ok((url, loopback))
 }
 
-fn is_language_hint(tag: &str) -> bool {
+pub(super) fn is_language_hint(tag: &str) -> bool {
     let mut parts = tag.split('-');
     let language_ok = parts
         .next()
@@ -438,7 +438,7 @@ async fn read_audio(path: &Path) -> Result<InlineAudio, GeminiError> {
     })
 }
 
-fn sanitize_vocabulary(raw: &str) -> Vec<String> {
+pub(super) fn sanitize_vocabulary(raw: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     raw.lines()
         .filter_map(|line| {

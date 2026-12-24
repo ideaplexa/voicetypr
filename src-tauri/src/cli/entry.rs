@@ -87,6 +87,7 @@ pub fn maybe_run_from_env_with_context(
                     | "clipboard"
                     | "context"
                     | "transcribe-gemini"
+                    | "gemini-probe"
                     | "transcribe-muse"
                     | "tone"
             ) {
