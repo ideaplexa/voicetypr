@@ -301,3 +301,7 @@ mod tests {
         assert!(b.iter().all(|x| x.is_finite()));
     }
 }
+
+#[cfg(test)]
+#[path = "frontend/lock_tests.rs"]
+mod lock_tests;
