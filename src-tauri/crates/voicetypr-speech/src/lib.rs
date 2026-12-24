@@ -1,8 +1,9 @@
-//! Portable capture and final-selection contracts.
+//! Portable capture, final-selection and local engine lifecycle contracts.
 #![forbid(unsafe_code)]
 
 mod audio;
 mod authority;
+pub mod engine;
 mod error;
 mod plan;
 

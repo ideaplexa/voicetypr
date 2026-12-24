@@ -1,7 +1,8 @@
 # voicetypr-speech
 
-Standard-library-only speech contracts. The host owns recording, storage,
-clocks and scheduling. No platform APIs or engine dependencies.
+Portable speech contracts. The host owns recording, storage and clocks. No
+platform APIs or engine dependencies; the only dependency is Tokio, for the
+engine slot's lifecycle gate and blocking load/unload.
 
 - `SealedCapture::pcm16k_mono` seals normalized signed PCM for cheap shared
   reads. Check `MAX_PCM_SAMPLES` before decoding large inputs. On
@@ -13,3 +14,7 @@ clocks and scheduling. No platform APIs or engine dependencies.
   plan and terminal status to `validate_candidate_final` with live cancellation,
   supersession, speech and timing facts at selection. A rejection means the
   candidate cannot replace the authoritative decode.
+- `engine::EngineSlot` owns one local model through load, warm, admit, decode,
+  cancel, unload and terminal shutdown. Hold the host's load gate across
+  `load` + `admit` and `unload_if_holding`; decode on a blocking thread through
+  `Admitted::lock`, polling `Admitted::is_cancelled`.

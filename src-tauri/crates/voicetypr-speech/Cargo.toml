@@ -3,3 +3,13 @@ name = "voicetypr-speech"
 version = "0.1.0"
 edition = "2021"
 publish = false
+
+[features]
+# Internals for tests that stage load/unload interleavings.
+test-hooks = []
+
+[dependencies]
+tokio = { version = "1.46.0", default-features = false, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.46.0", features = ["macros", "rt-multi-thread"] }

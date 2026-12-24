@@ -158,6 +158,7 @@ windows = { version = "0.62", features = [
 ] }
 winreg = "0.52"
 [dev-dependencies]
+voicetypr-speech = { path = "crates/voicetypr-speech", features = ["test-hooks"] }
 tauri = { version = "2", features = ["test"] }
 tempfile = "3.10"
 serial_test = "3.0"
