@@ -33,7 +33,7 @@ pub(crate) use config::{
 pub(crate) use destination_profile::DestinationProfile;
 #[cfg(test)]
 pub(crate) use destination_profile::RuleGuidance;
-pub(crate) use deterministic::run_deterministic_stages;
+pub(crate) use deterministic::{apply_live_editing_stages, run_deterministic_stages};
 pub(crate) use orchestration::{
     process_diarized_transcription_at, process_upload_transcription_at,
 };

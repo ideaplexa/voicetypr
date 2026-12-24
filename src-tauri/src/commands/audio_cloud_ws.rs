@@ -1,11 +1,15 @@
 //! Shared cloud stream tap. The provider owns protocol completion; this layer
 //! owns preview ordering and whether a recording may use the result instead of REST.
-use super::{emit_stream_event, route, RecordingConfig, TRANSCRIPTION_TASK_TRANSCRIBE};
+use super::{
+    emit_stream_event, emit_stream_event_with_display, route, RecordingConfig,
+    TRANSCRIPTION_TASK_TRANSCRIBE,
+};
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
 use crate::cloud_stt::{
     assemblyai::ws as assemblyai_ws, common::SttError, deepgram_ws, muse::ws as muse_ws, openai_ws,
     soniox_ws, ws_session, CloudProvider,
 };
+use crate::commands::audio_preview_display::PreviewDisplayPolicy;
 use crate::transcription::stream::{StreamSessionGate, TranscriptionStreamEvent};
 use once_cell::sync::Lazy;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -332,10 +336,12 @@ pub(super) fn factory(
     config: &RecordingConfig,
     tap: bool,
     engine: bool,
-    preview: bool,
+    display: Option<PreviewDisplayPolicy>,
     openai_live: bool,
     generation: u64,
 ) -> Option<StreamTapSinkFactory> {
+    // `Some` when this take shows live words.
+    let preview = display.is_some();
     let provider = CloudProvider::realtime(&config.current_engine, openai_live)?;
     let api_key = crate::secure_store::secure_get(app, provider.key_name())
         .ok()
@@ -384,10 +390,11 @@ pub(super) fn factory(
         let revision = Arc::new(AtomicU64::new(0));
         let callback_app = app.clone();
         let callback_gate = gate.clone();
+        let callback_display = display.clone();
         let callback_revision = revision.clone();
         let partial = move |committed, tentative| {
-            if preview {
-                emit_stream_event(
+            if let Some(display) = &callback_display {
+                emit_stream_event_with_display(
                     &callback_app,
                     &callback_gate,
                     TranscriptionStreamEvent::Partial {
@@ -396,6 +403,7 @@ pub(super) fn factory(
                         committed,
                         tentative,
                     },
+                    display,
                 );
             }
         };

@@ -291,7 +291,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     GW.to = machine.recording ? state === 'start' ? machine.width - 177 : zone.width : 22;
     layers.target(pick ? ['pick'] : machine.layers); glyph.target(state, true);
     badge.target(machine.context, machine.recording && state !== 'start' || machine.processing, fromStart);
-    if (machine.committed || machine.tentative || layers.entries.words.alpha === 0) words.update(machine.committed, machine.tentative, reduced);
+    if (machine.committed || machine.tentative || layers.entries.words.alpha === 0) words.update(machine.displayCommitted, machine.displayTentative, reduced);
     dom.canvas.dataset.state = state; dom.canvas.hidden = !!pick || state === 'peek' || machine.pending;
     if (pick) dom.badge.hidden = true;
     const label = machine.context.kind === 'command' ? 'Running command…' : finishing && machine.processing ? 'Finishing…' : state === 'polishing' ? `Polishing${machine.context.polish.style ? ` · ${styleName(machine.context)}` : ''}` : machine.waitingFor === 'file_transcription' ? 'Waiting for a file transcription' : machine.waitingFor === 'model' ? 'Waiting for the model' : 'Transcribing';

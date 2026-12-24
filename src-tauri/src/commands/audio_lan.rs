@@ -48,6 +48,7 @@ pub(super) fn stream_factory(
     config: &RecordingConfig,
     live: bool,
     generation: u64,
+    display: crate::commands::audio_preview_display::PreviewDisplayPolicy,
 ) -> Option<StreamTapSinkFactory> {
     if !live || config.transcription_task != TRANSCRIPTION_TASK_TRANSCRIBE {
         return None;
@@ -65,7 +66,7 @@ pub(super) fn stream_factory(
         if !recording_generation_is_stale(generation)
             && !target.state::<AppState>().is_take_cancelled(generation)
         {
-            emit_stream_event(&target, &gate, event);
+            emit_stream_event_with_display(&target, &gate, event, &display);
         }
     })
 }

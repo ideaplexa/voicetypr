@@ -73,7 +73,9 @@ pub(crate) use format::{
 pub(crate) use library_rules::{
     apply_final_restoration_guard, apply_library_rules, sanitize_transcript, LibraryRulesResult,
 };
-pub(crate) use pipeline::{effective_transcript_language, run_deterministic_stages};
+pub(crate) use pipeline::{
+    apply_live_editing_stages, effective_transcript_language, run_deterministic_stages,
+};
 #[allow(unused_imports)]
 pub(crate) use pipeline::{
     has_matching_app_formatting_rule, job_pipeline_config_with_overrides, language_scope_matches,

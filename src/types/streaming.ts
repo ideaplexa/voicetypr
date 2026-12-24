@@ -21,6 +21,8 @@ export type TranscriptionStreamEvent =
       revision: number;
       committed: string;
       tentative: string;
+      /** What to draw when editing commands change the raw text above. */
+      display?: { committed: string; tentative: string };
     }
   | {
       type: "final";

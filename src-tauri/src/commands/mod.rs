@@ -3,6 +3,7 @@ pub(crate) mod ai_lifecycle;
 pub mod ai_polish_stats;
 pub mod audio;
 pub mod audio_feedback;
+pub(crate) mod audio_preview_display;
 pub mod cli_tool;
 pub mod clipboard;
 pub mod device;

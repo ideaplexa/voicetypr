@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::audio_preview_display::{PillStreamEventPayload, PreviewDisplayPolicy};
 
 struct ParakeetPreviewStreamSink {
     app: AppHandle,
@@ -54,6 +55,17 @@ pub(super) fn emit_stream_event(
     gate: &Arc<Mutex<StreamSessionGate>>,
     event: TranscriptionStreamEvent,
 ) {
+    emit_stream_event_with_display(app, gate, event, &PreviewDisplayPolicy::default());
+}
+
+/// As [`emit_stream_event`], with the take's cosmetic projection for the pill.
+/// Everything before the window emit sees the raw event.
+pub(super) fn emit_stream_event_with_display(
+    app: &AppHandle,
+    gate: &Arc<Mutex<StreamSessionGate>>,
+    event: TranscriptionStreamEvent,
+    display: &PreviewDisplayPolicy,
+) {
     let admitted = gate
         .lock()
         .map(|mut gate| gate.admit(&event))
@@ -73,7 +85,8 @@ pub(super) fn emit_stream_event(
     {
         crate::ai::sentence_polish::on_committed_preview(app, *session_id, committed);
     }
-    if let Err(error) = emit_to_window(app, "pill", TRANSCRIPTION_STREAM_EVENT, event) {
+    let payload = PillStreamEventPayload::new(event, display);
+    if let Err(error) = emit_to_window(app, "pill", TRANSCRIPTION_STREAM_EVENT, payload) {
         log::warn!("Failed to emit Parakeet stream event: {}", error);
     }
 }
@@ -163,6 +176,7 @@ pub(super) fn build_parakeet_stream_sink_factory(
     streaming_engine_enabled: bool,
     live_preview_mode: bool,
     recording_generation: u64,
+    display: PreviewDisplayPolicy,
 ) -> Option<StreamTapSinkFactory> {
     if !parakeet_preview_sink_eligible(
         streaming_tap_enabled,
@@ -198,6 +212,7 @@ pub(super) fn build_parakeet_stream_sink_factory(
 
         let callback_app = app_for_stream.clone();
         let callback_gate = gate.clone();
+        let callback_display = display.clone();
         let callback_revision = revision.clone();
         let callback_committed = committed.clone();
         let callback_first_partial_logged = first_partial_logged.clone();
@@ -273,7 +288,12 @@ pub(super) fn build_parakeet_stream_sink_factory(
                             tentative: tentative_text,
                         };
                         if !recording_generation_is_stale(recording_generation) {
-                            emit_stream_event(&callback_app, &callback_gate, event);
+                            emit_stream_event_with_display(
+                                &callback_app,
+                                &callback_gate,
+                                event,
+                                &callback_display,
+                            );
                         }
                     },
                 )
@@ -367,6 +387,7 @@ pub(super) fn build_whisper_stream_sink_factory(
     streaming_engine_enabled: bool,
     live_preview_mode: bool,
     recording_generation: u64,
+    display: PreviewDisplayPolicy,
 ) -> Option<StreamTapSinkFactory> {
     if !streaming_tap_enabled
         || !streaming_engine_enabled
@@ -415,6 +436,7 @@ pub(super) fn build_whisper_stream_sink_factory(
 
         let callback_app = app_for_stream.clone();
         let callback_gate = gate.clone();
+        let callback_display = display.clone();
         let callback_revision = revision.clone();
         let on_partial = move |partial: crate::whisper::decode_ahead::DecodeAheadPartial| {
             let event = TranscriptionStreamEvent::Partial {
@@ -423,7 +445,7 @@ pub(super) fn build_whisper_stream_sink_factory(
                 committed: partial.committed,
                 tentative: partial.tentative,
             };
-            emit_stream_event(&callback_app, &callback_gate, event);
+            emit_stream_event_with_display(&callback_app, &callback_gate, event, &callback_display);
         };
 
         let handle = crate::whisper::decode_stream::open(
