@@ -1,0 +1,46 @@
+name: Windows heap diagnostic
+
+# Manual only. Reproduces the intermittent 0xC0000374 crash from an installer
+# that a windows-bundle run already built (it installs voicetypr.pdb beside the
+# exe), so nothing is rebuilt. Memory dumps hold process memory: they are read
+# on the runner and deleted there, never uploaded.
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Run ID with a passing windows-bundle job (ci-windows-x64-nsis artifact)
+        type: string
+        required: false
+        default: '51398153163'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    name: ${{ matrix.arm }}
+    runs-on: depot-windows-2022-16
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [control, pageheap, webview2_latest, audio_stopped]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download the built installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+        run: |
+          if ($env:ARTIFACT_RUN_ID -notmatch '\A[0-9]{1,20}\z') { throw 'artifact_run_id must be a numeric run ID.' }
+          gh run download $env:ARTIFACT_RUN_ID --repo $env:GITHUB_REPOSITORY -n ci-windows-x64-nsis -D diag-installer
+          if ($LASTEXITCODE -ne 0) { throw "Artifact download failed: $LASTEXITCODE" }
+
+      - name: Run the diagnostic arm
+        run: pwsh -NoProfile -File scripts/windows-heap-diag.ps1 -InstallerDir diag-installer -Arm ${{ matrix.arm }}
