@@ -1,6 +1,11 @@
-//! Weight-free numerical lock for the frontend. Every input is built from
-//! integer and IEEE basic operations (no libm), so a changed digest means the
+//! Weight-free numerical lock for the frontend. A changed digest means the
 //! frontend's output bits changed. Do not re-bless without meaning to.
+//!
+//! The inputs use only integer and IEEE basic operations. The frontend itself is
+//! not libm-free: the FFT twiddles come from `crate::math` (the `libm` crate),
+//! but each log-mel value goes through the system `f64::ln()` before rounding to
+//! `f32`. `locked_log_mels_survive_system_ln_drift` checks that the rounding of
+//! these fixtures is stable against a few `f64` ULPs of difference in `ln()`.
 
 use super::*;
 
@@ -175,6 +180,38 @@ fn nemo240_output_bits_are_locked() {
             ),
         ],
     );
+}
+
+#[test]
+fn locked_log_mels_survive_system_ln_drift() {
+    for mode in [ReferenceMode::GgmlPinned, ReferenceMode::Nemo240] {
+        let mut frontend = frontend(mode);
+        // The longest locked input; 4_959 ends off a hop boundary.
+        for len in [4_959, 16_000] {
+            let samples = pcm(len);
+            for frame in 0..=len / 160 {
+                frontend.frame_power(&samples, frame);
+                for filter in frontend.filterbank.chunks_exact(frontend.power.len()) {
+                    let energy: f64 = filter
+                        .iter()
+                        .zip(&frontend.power)
+                        .map(|(&w, &p)| f64::from(w) * f64::from(p))
+                        .sum();
+                    let log = (energy + f64::from(frontend.config.log_epsilon)).ln();
+                    let (mut low, mut high) = (log, log);
+                    for _ in 0..4 {
+                        low = low.next_down();
+                        high = high.next_up();
+                    }
+                    assert_eq!(
+                        (low as f32).to_bits(),
+                        (high as f32).to_bits(),
+                        "{mode:?} {len} frame {frame}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

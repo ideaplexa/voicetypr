@@ -143,8 +143,10 @@ fn output_bits_frames_and_mask_are_locked() {
 
 #[test]
 fn dither_bits_are_locked() {
-    // (samples, debug digest, release digest). Optimized builds call
-    // `__sincosf_stret` for Box-Muller, which rounds differently; release ships.
+    // (samples, unoptimized digest, optimized digest). With optimization LLVM
+    // folds each Box-Muller `sin`/`cos` pair into `__sincosf_stret`, which rounds
+    // differently. That follows `opt-level`, not `debug_assertions`, so either
+    // digest is accepted; release ships the second.
     let cases = [
         (
             320,
@@ -166,40 +168,37 @@ fn dither_bits_are_locked() {
             "f77d2ddda571945078a7117a0ea6cc9ebbc3c8535f9ddad559f41564c4ca18d4",
             "492cc5f09bd573c9eaae64e9f9209ead1c485b579912470114e62ad9d79478dc",
         ),
-        (
-            MAX_SAMPLES,
-            "7a911ebf237609b7981b5b50d9722adc0703194932730bfd5e03c6281de36ada",
-            "3ca1da0695911abf7308b39433485d7e5d3652174cf860c65e517d755fd0fa25",
-        ),
     ];
-    let actual: Vec<_> = cases
-        .iter()
-        .map(|&(len, ..)| {
-            let noise = deterministic_dither(len).unwrap();
-            assert_eq!(noise.len(), len);
-            (len, hex(&noise))
-        })
-        .collect();
-    if PINNED {
-        let expected: Vec<_> = cases
-            .iter()
-            .map(|&(len, debug, release)| {
-                let digest = if cfg!(debug_assertions) {
-                    debug
-                } else {
-                    release
-                };
-                (len, digest.to_owned())
-            })
-            .collect();
-        assert_eq!(actual, expected);
+    for (len, unoptimized, optimized) in cases {
+        let noise = dither(len);
+        if PINNED {
+            let digest = hex(&noise);
+            assert!(
+                [unoptimized, optimized].contains(&digest.as_str()),
+                "{len}: {digest}"
+            );
+        }
     }
+    // No digest at the maximum: a long system-libm float hash is brittle across
+    // macOS SDKs.
+    dither(MAX_SAMPLES);
+}
+
+/// Platform-independent dither contract: length, finite, repeatable.
+fn dither(len: usize) -> Vec<f32> {
+    let noise = deterministic_dither(len).unwrap();
+    assert_eq!(noise.len(), len);
+    assert!(noise.iter().all(|v| v.is_finite()), "{len}");
+    let again = deterministic_dither(len).unwrap();
+    assert_eq!(hex(&again), hex(&noise), "{len}");
+    noise
 }
 
 #[test]
 fn rejections_are_locked() {
     let frontend = frontend();
     for (len, error) in [
+        (0, FrontendError::TooShort),
         (319, FrontendError::TooShort),
         (35 * 16_000 + 1, FrontendError::TooLong),
     ] {
@@ -222,6 +221,12 @@ fn rejections_are_locked() {
         );
         assert_eq!(
             frontend
+                .process_with_dither(&samples, &[0.0; 1_000])
+                .unwrap_err(),
+            FrontendError::NonFiniteInput
+        );
+        assert_eq!(
+            frontend
                 .process_with_dither(&pcm(1_000), &samples)
                 .unwrap_err(),
             FrontendError::InvalidDither
@@ -233,4 +238,25 @@ fn rejections_are_locked() {
             .unwrap_err(),
         FrontendError::InvalidDither
     );
+
+    let rejects = |window: &[f32], filters: &[f32]| {
+        matches!(
+            Frontend::new(window, filters),
+            Err(FrontendError::InvalidCoefficients)
+        )
+    };
+    let (window, filters) = (window(), filterbank());
+    assert!(rejects(&window[1..], &filters));
+    assert!(rejects(&window, &filters[1..]));
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut broken = window.clone();
+        broken[0] = bad;
+        assert!(rejects(&broken, &filters));
+        let mut broken = filters.clone();
+        broken[0] = bad;
+        assert!(rejects(&window, &broken));
+    }
+    let mut negative = filters.clone();
+    negative[0] = -1.0;
+    assert!(rejects(&window, &negative));
 }
