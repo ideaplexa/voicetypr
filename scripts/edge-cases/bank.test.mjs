@@ -50,6 +50,7 @@ test("polish cases export as a golden file polish-eval reads", () => {
   const rows = goldenRows(loadBank().cases);
   expect(rows).toHaveLength(246);
   expect(Object.keys(rows[0])).toEqual(["id", "input", "style", "language", "tags", "expect"]);
+  expect(rows.filter((row) => typeof row.safe_to_skip === "boolean")).toHaveLength(34);
 });
 
 test("a recording enters the private bank once, stored by its hash", () => {

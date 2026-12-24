@@ -335,14 +335,8 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
         },
     )
     .preset;
+    let overridden = style_overridden(&writing, &hint);
     let name = hint.app_name.unwrap_or_default();
-    let overridden = writing.app_formatting_rules.iter().any(|rule| {
-        rule.enabled
-            && rule.style_mode != Some(crate::writing::AppRuleStyleMode::Automatic)
-            && name
-                .to_ascii_lowercase()
-                .contains(&rule.app_name.trim().to_ascii_lowercase())
-    });
     let style = style(requested);
     Some(EffectivePolish {
         generation: crate::commands::audio::current_recording_generation(),
@@ -353,6 +347,15 @@ pub fn effective_polish(app: &AppHandle) -> Option<EffectivePolish> {
             && style.is_some(),
         overridden,
     })
+}
+/// Only the winning rule decides: an Automatic website rule beats a Custom
+/// browser rule, and then nothing was overridden.
+fn style_overridden(
+    writing: &crate::writing::WritingSettings,
+    hint: &crate::writing::ContextHint,
+) -> bool {
+    crate::writing::matching_app_formatting_rule(writing, Some(hint))
+        .is_some_and(|rule| rule.style_mode != Some(crate::writing::AppRuleStyleMode::Automatic))
 }
 fn style(preset: EnhancementPreset) -> Option<&'static str> {
     match preset {
@@ -530,6 +533,33 @@ mod tests {
         ] {
             assert!(!value.to_string().contains(forbidden));
         }
+    }
+    #[test]
+    fn a_winning_automatic_website_rule_is_not_an_override() {
+        use crate::writing::{AppFormattingRule, AppRuleStyleMode, ContextHint, WritingSettings};
+        let rule = |app_name: &str, style_mode| AppFormattingRule {
+            app_name: app_name.into(),
+            preset: EnhancementPreset::Message,
+            style_mode: Some(style_mode),
+            enabled: true,
+            press_enter: false,
+            delivery_mode: Default::default(),
+        };
+        let writing = WritingSettings {
+            app_formatting_rules: vec![
+                rule("Google Chrome", AppRuleStyleMode::Custom),
+                rule("mail.google.com", AppRuleStyleMode::Automatic),
+            ],
+            ..WritingSettings::default()
+        };
+        let mut hint = ContextHint {
+            app_name: Some("Google Chrome".into()),
+            browser_host: Some("mail.google.com".into()),
+            ..ContextHint::default()
+        };
+        assert!(!style_overridden(&writing, &hint));
+        hint.browser_host = None;
+        assert!(style_overridden(&writing, &hint));
     }
     #[test]
     fn details_policy_and_display_names() {

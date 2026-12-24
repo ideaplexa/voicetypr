@@ -21,7 +21,8 @@ pub enum DeliveryMode {
     AfterYouStop,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VocabularyStrategy {
     None,
     /// Saved words go into a free-text prompt.
@@ -36,7 +37,8 @@ pub enum VocabularyStrategy {
 
 /// Only what Voicetypr's own requests enforce. None of these means the provider
 /// keeps nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PrivacyFact {
     /// Every request opts out of model improvement (Deepgram `mip_opt_out`).
     ModelImprovementOptOut,
@@ -48,7 +50,7 @@ pub enum PrivacyFact {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ResolvedCapability {
     pub delivery: DeliveryMode,
     pub vocabulary: VocabularyStrategy,

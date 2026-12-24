@@ -243,6 +243,7 @@ export function importCases() {
   for (const item of readJsonl(join(REPO, "perf-corpus/polish/golden.jsonl"))) {
     const polish = { style: item.style, tags: item.tags };
     if (item.app_category) polish.app_category = item.app_category;
+    if (item.safe_to_skip !== undefined) polish.safe_to_skip = item.safe_to_skip;
     cases.push({
       id: "golden/" + item.id,
       stage: "polish",
@@ -347,6 +348,7 @@ export function goldenRows(cases) {
       row.language = item.language;
       row.tags = item.polish.tags ?? [item.class];
       row.expect = item.expect;
+      if (item.polish.safe_to_skip !== undefined) row.safe_to_skip = item.polish.safe_to_skip;
       return row;
     });
 }

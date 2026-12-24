@@ -4,6 +4,7 @@
 //! catalog, or formatting-LLM provider data. Context byte limits intentionally live in
 //! `writing.rs`'s `ProviderContextTarget`, not here.
 
+pub(crate) mod command;
 mod resolve;
 pub use resolve::{resolve, DeliveryMode, PrivacyFact, ResolvedCapability, VocabularyStrategy};
 
