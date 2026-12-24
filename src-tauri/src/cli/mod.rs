@@ -95,7 +95,7 @@ enum CliCommand {
     /// Transcribe an audio file locally, or via a remote Voicetypr server with --server.
     Transcribe(TranscribeArgs),
     /// Evaluate Gemini file transcription using GEMINI_API_KEY.
-    #[command(hide = true)]
+    #[command(hide = true, alias = "gemini-probe")]
     TranscribeGemini(gemini_probe::GeminiArgs),
     /// Evaluate Meta Muse using a local WAV and the MUSE_API_KEY environment variable.
     TranscribeMuse(TranscribeMuseArgs),
@@ -356,6 +356,7 @@ fn is_cli_entry_arg(first_arg: &str) -> bool {
             | "router-plan"
             | "transcribe"
             | "transcribe-gemini"
+            | "gemini-probe"
             | "transcribe-muse"
             | "record"
             | "stream-bench"

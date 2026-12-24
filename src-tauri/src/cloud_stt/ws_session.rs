@@ -85,6 +85,11 @@ impl StreamHandle {
         }
     }
 
+    /// The provider task is gone; `finalize` still reports why.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     pub(crate) fn cancel(&self) {
         self.task.abort();
     }

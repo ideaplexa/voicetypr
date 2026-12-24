@@ -438,7 +438,7 @@ async fn read_audio(path: &Path) -> Result<InlineAudio, GeminiError> {
     })
 }
 
-fn sanitize_vocabulary(raw: &str) -> Vec<String> {
+pub(super) fn sanitize_vocabulary(raw: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     raw.lines()
         .filter_map(|line| {

@@ -13,6 +13,7 @@ mod cohere;
 pub(crate) mod common;
 mod deepgram;
 pub(crate) mod gemini;
+pub(crate) mod gemini_ws;
 mod groq;
 mod openai;
 pub(crate) mod pcm16;
