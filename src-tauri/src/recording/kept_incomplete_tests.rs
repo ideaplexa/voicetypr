@@ -342,3 +342,102 @@ fn temporary_capture_is_unlinked_on_quit_even_while_the_writer_is_attached() {
         },
     );
 }
+
+#[test]
+fn incomplete_fragments_survive_orphan_sweep_past_orphan_age_and_stay_retry_ready() {
+    run(
+        "incomplete_fragments_survive_orphan_sweep_past_orphan_age_and_stay_retry_ready",
+        async {
+            use std::collections::HashSet;
+            use std::time::SystemTime;
+
+            let root = tempfile::tempdir().unwrap();
+            let app = mock_app(root.path());
+            let app_handle = app.handle();
+
+            // Register two incomplete fragments through the real stop_before_delivery path:
+            // one ephemeral (recovery/) and one durable (failed-recordings/).
+            let settings = app_handle.store("settings").unwrap();
+            settings.set("save_recordings", false);
+            settings.set("save_failed_recordings", false);
+            let ephemeral_files = CaptureFiles::create(root.path()).unwrap();
+            wav(&ephemeral_files.audio_path(), 16_000, 1);
+            let ephemeral_gen = stop(app_handle, &ephemeral_files, false);
+            drop(ephemeral_files);
+
+            settings.set("save_failed_recordings", true);
+            let durable_files = CaptureFiles::create(root.path()).unwrap();
+            wav(&durable_files.audio_path(), 16_000, 1);
+            let durable_gen = stop(app_handle, &durable_files, false);
+            drop(durable_files);
+
+            // Also plant an unregistered orphan in captures/ and recovery/ to prove
+            // the fake-clock sweep actually deletes aged orphans past ORPHAN_AGE.
+            let orphan_capture = root
+                .path()
+                .join("captures")
+                .join(uuid::Uuid::new_v4().to_string())
+                .join("recording.wav");
+            std::fs::create_dir_all(orphan_capture.parent().unwrap()).unwrap();
+            wav(&orphan_capture, 8_000, 1);
+            let orphan_recovery = root
+                .path()
+                .join("recovery")
+                .join(format!("{}.wav", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(orphan_recovery.parent().unwrap()).unwrap();
+            wav(&orphan_recovery, 8_000, 1);
+
+            let kept_paths: Vec<(String, PathBuf, u64)> = {
+                let store = STORE.lock().unwrap();
+                store
+                    .clips
+                    .iter()
+                    .map(|c| (c.recovery.id.clone(), c.path.clone(), c.recovery.generation))
+                    .collect()
+            };
+            assert_eq!(kept_paths.len(), 2);
+            assert!(kept_paths.iter().any(|(_, _, g)| *g == ephemeral_gen));
+            assert!(kept_paths.iter().any(|(_, _, g)| *g == durable_gen));
+
+            // Advance the sweep clock past the 10-minute ORPHAN_AGE threshold (matching
+            // faultDisk's 10.5-minute wait) using the exact maintenance lock order.
+            let future_now =
+                SystemTime::now() + super::storage::ORPHAN_AGE + Duration::from_secs(30);
+            let counts = with_protected_paths(|protected| {
+                let active = super::storage::ACTIVE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                super::storage::sweep(
+                    root.path(),
+                    Some(&HashSet::new()),
+                    protected,
+                    &active.keys().cloned().collect(),
+                    None,
+                    future_now,
+                )
+            });
+
+            // Both unregistered orphans must be reaped while both registered incomplete
+            // fragments survive on disk and remain retry-ready in the kept index.
+            assert_eq!(counts.orphans, 2);
+            assert!(!orphan_capture.exists());
+            assert!(!orphan_recovery.exists());
+            for (_, path, _) in &kept_paths {
+                assert!(
+                    path.exists(),
+                    "registered incomplete fragment must survive orphan sweep past ORPHAN_AGE"
+                );
+            }
+            let live = with_live_recoveries(|rows| rows.to_vec());
+            assert_eq!(live.len(), 2);
+            for (id, _, _) in &kept_paths {
+                let row = live
+                    .iter()
+                    .find(|row| row["id"].as_str() == Some(id.as_str()))
+                    .expect("kept fragment should remain listed");
+                assert_eq!(row["retry_ready"], serde_json::Value::Bool(true));
+            }
+            STORE.lock().unwrap().clear();
+        },
+    );
+}

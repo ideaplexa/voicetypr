@@ -63,10 +63,14 @@ case "$EXE" in
 esac
 
 status=0
+EXTRA_ARGS=()
 if [ "$MODE" = faults ]; then
   ROWS=fault-disk
   export VOICETYPR_RC_FAIL_LOG=1
   OUT="$WORK/faults.jsonl"
+  if [ -n "${RC_CHECK_RETRY_WAIT_MINUTES:-}" ]; then
+    EXTRA_ARGS+=(--retry-wait-minutes "$RC_CHECK_RETRY_WAIT_MINUTES")
+  fi
 else
   ROWS=back-to-back,long
   OUT="$WORK/results.jsonl"
@@ -74,7 +78,7 @@ fi
 rm -f "$OUT"
 node "$ROOT/scripts/rc-check/rc-check.mjs" --bin "$TARGET/debug/$EXE" --launch \
   --clips "$WORK/clips" --rows "$ROWS" \
-  --bounds "$ROOT/scripts/rc-check/bounds.ci.json" --out "$OUT" || status=$?
+  --bounds "$ROOT/scripts/rc-check/bounds.ci.json" --out "$OUT" "${EXTRA_ARGS[@]}" || status=$?
 
 # The hang row needs the Parakeet sidecar, which only macOS has. The test
 # sidecar takes the real one's place beside the debug binary, and the app sees

@@ -13,9 +13,9 @@ use std::{
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
-const ORPHAN_AGE: Duration = Duration::from_secs(10 * 60);
+pub(super) const ORPHAN_AGE: Duration = Duration::from_secs(10 * 60);
 const FILE_JOB_ORPHAN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-static ACTIVE: Lazy<Mutex<HashMap<PathBuf, Weak<CaptureDirectory>>>> =
+pub(super) static ACTIVE: Lazy<Mutex<HashMap<PathBuf, Weak<CaptureDirectory>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 const CAPTURE_AUDIO_FILE: &str = "recording.wav";
 
@@ -25,7 +25,7 @@ pub(super) fn capture_audio_path(app_data: &Path, id: &str) -> PathBuf {
 
 #[derive(Clone)]
 pub(crate) struct CaptureFiles(Arc<CaptureDirectory>);
-struct CaptureDirectory {
+pub(super) struct CaptureDirectory {
     path: PathBuf,
     writer: AtomicU8,
     preserve_on_exit: AtomicBool,
@@ -391,14 +391,14 @@ fn remove_capture_files(dir: &Path) -> Result<(), &'static str> {
 }
 
 #[derive(Default)]
-struct Counts {
-    orphans: usize,
-    expired: usize,
+pub(super) struct Counts {
+    pub(super) orphans: usize,
+    pub(super) expired: usize,
 }
 
 /// Only known disposable names are orphan candidates. Unreferenced saved
 /// timestamp/UUID names remain intentional saves (History can be deleted).
-fn sweep(
+pub(super) fn sweep(
     data: &Path,
     history: Option<&HashSet<String>>,
     protected: &HashSet<PathBuf>,
