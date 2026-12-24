@@ -13,6 +13,12 @@ on:
         type: string
         required: false
         default: '51398153163'
+      runner:
+        description: Runner label for the diagnostic arms
+        type: choice
+        required: false
+        default: 'windows-2022'
+        options: ['windows-2022', 'depot-windows-2022-16']
 
 permissions:
   contents: read
@@ -20,8 +26,8 @@ permissions:
 
 jobs:
   diagnose:
-    name: ${{ matrix.arm }}
-    runs-on: depot-windows-2022-16
+    name: ${{ matrix.arm }} (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 35
     strategy:
       fail-fast: false

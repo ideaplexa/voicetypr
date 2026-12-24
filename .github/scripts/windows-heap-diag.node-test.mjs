@@ -69,3 +69,30 @@ test('cleanup deletes dumps before anything that could fail', () => {
     assert.ok(deleted < cleanup.indexOf(later), later);
   }
 });
+
+test('the runner is a fixed manual choice that routes and names every arm', () => {
+  const input = workflow.match(/^      runner:\n((?: {8}.*\n)+)/m)[1];
+  assert.match(input, /^ {8}type: choice$/m);
+  assert.match(input, /^ {8}required: false$/m);
+  assert.match(input, /^ {8}default: 'windows-2022'$/m);
+  assert.match(input, /^ {8}options: \['windows-2022', 'depot-windows-2022-16'\]$/m);
+  assert.match(workflow, /^ {4}runs-on: \$\{\{ inputs\.runner \}\}$/m);
+  assert.match(workflow, /^ {4}name: \$\{\{ matrix\.arm \}\} \(\$\{\{ inputs\.runner \}\}\)$/m);
+});
+
+test('page heap fails without cdb instead of launching without it', () => {
+  const missing = script.search(/if \(\$Arm -eq 'pageheap' -and -not \$cdb\) \{\s*throw '[^']*cdb\.exe/);
+  assert.ok(missing > script.indexOf('$cdb = Install-Cdb'));
+  assert.ok(missing < script.indexOf('while ($script:launches'));
+  assert.match(script, /if \(\$Arm -eq 'pageheap'\) \{ Invoke-DebuggedLaunch \$cdb \} else \{ Invoke-PlainLaunch \}/);
+});
+
+test('page heap waits longer per launch than the other arms', () => {
+  assert.match(script, /^\$LaunchSeconds = if \(\$Arm -eq 'pageheap'\) \{ 25 \} else \{ 12 \}$/m);
+});
+
+test('audio_stopped warns when audio was already stopped', () => {
+  const body = script.match(/^function Stop-Audio[\s\S]*?^}$/m)[0];
+  assert.match(body, /\$_\.Status -eq 'Stopped'[\s\S]*::warning::[^\n]*already stopped/);
+  assert.ok(body.indexOf('already stopped') < body.indexOf('Stop-Service'));
+});

@@ -31,7 +31,10 @@ in this repository runs exclusively on GitHub-hosted standard runners.
 inputs; that callee pins Apple Silicon macOS to `macos-14` and Windows x64
 to `windows-2022` with fixed 90/120-minute timeouts, and callers cannot
 inject a runner label, matrix, timeout, trust boolean, or checkout ref.
-There are no runner-routing variables or dispatch inputs.
+There are no runner-routing variables or dispatch inputs (one exception:
+the manual-only `windows-heap-diag.yml` exposes a fixed two-choice `runner`
+input, `windows-2022` / `depot-windows-2022-16`, for crash isolation; CI and
+release runner routing are unchanged).
 
 - Regular PR CI omits Intel. Use the CI workflow's manual `include_intel`
   option for an on-demand compatibility build; every release still produces

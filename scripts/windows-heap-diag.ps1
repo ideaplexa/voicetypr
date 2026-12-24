@@ -23,7 +23,8 @@ $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'The heap diagnostic must run on Windows.' }
 
 $MaxLaunches = 20
-$LaunchSeconds = 12
+# Page heap, cdb and symbol loading are much slower, mostly on a small runner.
+$LaunchSeconds = if ($Arm -eq 'pageheap') { 25 } else { 12 }
 
 $installer = Get-ChildItem -LiteralPath $InstallerDir -Recurse -File -Filter 'Voicetypr_*_x64-setup.exe' |
     Select-Object -First 1
@@ -62,7 +63,8 @@ function Find-Cdb {
     return $null
 }
 
-# Best effort: without cdb the arm still reports exit codes and Event 1000.
+# Best effort: without cdb an arm still reports exit codes and Event 1000.
+# The pageheap arm is the exception and fails.
 function Install-Cdb {
     $found = Find-Cdb
     if ($found) { return $found }
@@ -278,6 +280,10 @@ function Stop-Audio {
     foreach ($service in $script:audioBefore) {
         Write-Host "audio before: $($service.Name) status=$($service.Status) start=$($service.StartType)"
     }
+    $stopped = @($script:audioBefore | Where-Object { $_.Status -eq 'Stopped' } | ForEach-Object { $_.Name })
+    if ($stopped.Count -gt 0) {
+        Write-Host "::warning::$($stopped -join ', ') already stopped before this arm; stopping changed nothing there, so do not read the result as an audio difference from control."
+    }
     # Disabled as well as stopped, so device enumeration cannot start them again.
     foreach ($name in $audioNames) {
         Set-Service -Name $name -StartupType Disabled
@@ -321,6 +327,9 @@ try {
     Set-Seed
 
     $cdb = Install-Cdb
+    if ($Arm -eq 'pageheap' -and -not $cdb) {
+        throw 'The pageheap arm needs cdb.exe, which was not found or installed. No launches were run.'
+    }
 
     New-Item -Path $werKey -Force | Out-Null
     New-ItemProperty -Path $werKey -Name 'DumpFolder' -PropertyType ExpandString -Value $dumpDir -Force | Out-Null
@@ -341,7 +350,7 @@ try {
     while ($script:launches -lt $MaxLaunches -and $script:crashes -eq 0) {
         $script:launches++
         $started = Get-Date
-        $result = if ($Arm -eq 'pageheap' -and $cdb) { Invoke-DebuggedLaunch $cdb } else { Invoke-PlainLaunch }
+        $result = if ($Arm -eq 'pageheap') { Invoke-DebuggedLaunch $cdb } else { Invoke-PlainLaunch }
         $script:exitCodes.Add($result.Code)
         Write-Host "launch $($script:launches): $($result.Code)"
         if ($result.Crashed) {
