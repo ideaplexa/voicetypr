@@ -20,6 +20,7 @@ $script:appPid = $null
 $script:appProcess = $null
 $script:appStarted = $null
 $script:panicBefore = 0
+$script:stagesBefore = @{}
 function Stop-App {
     if ($script:appPid) { Stop-Process -Id $script:appPid -Force -ErrorAction SilentlyContinue }
     $script:appPid = $null
@@ -205,6 +206,36 @@ function Get-LogCount([string]$Pattern) {
 
 function Test-LogLine([string]$Pattern) { return (Get-LogCount $Pattern) -gt 0 }
 
+# Startup stages reported for a failed launch. Each is compared with its count
+# from just before that launch, so an earlier run's lines never count.
+$stageMarkers = [ordered]@{
+    pill_created   = 'Startup: pill window pre-created hidden'
+    pill_shown     = "Startup: Showing pill because mode is 'always'"
+    avail_none     = 'No speech recognition engines are ready'
+    avail_ok       = 'At least one speech recognition engine is ready'
+    startup_done   = 'Startup checks COMPLETED'
+    pill_entry     = 'Pill create stage: entry'
+    pill_builder   = 'Pill create stage: builder_returned'
+    pill_ct_ok     = 'Pill create stage: click_through_ok'
+    pill_ct_err    = 'Pill create stage: click_through_err'
+    pill_cfg_enter = 'Pill create stage: native_configure_enter'
+    pill_hwnd_ok   = 'Pill create stage: native_hwnd_ok'
+    pill_cfg_done  = 'Pill create stage: native_configure_done'
+}
+
+function Get-StageCounts {
+    $counts = @{}
+    foreach ($name in $stageMarkers.Keys) { $counts[$name] = Get-LogCount $stageMarkers[$name] }
+    return $counts
+}
+
+function Format-Stages([hashtable]$Before) {
+    $pairs = foreach ($name in $stageMarkers.Keys) {
+        '{0}={1}' -f $name, ((Get-LogCount $stageMarkers[$name]) -gt $Before[$name])
+    }
+    return $pairs -join ' '
+}
+
 function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
     $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
@@ -265,13 +296,7 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
             $reg = Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
             if ($reg -and $reg.pv -match '\A[0-9.]{1,40}\z') { $wv2 = $reg.pv }
         } catch {}
-        Write-Host ("stages: webview2={0} pill_created={1} pill_shown={2} avail_none={3} avail_ok={4} startup_done={5}" -f `
-            $wv2, `
-            (Test-LogLine 'Startup: pill window pre-created hidden'), `
-            (Test-LogLine "Startup: Showing pill because mode is 'always'"), `
-            (Test-LogLine 'No speech recognition engines are ready'), `
-            (Test-LogLine 'At least one speech recognition engine is ready'), `
-            (Test-LogLine 'Startup checks COMPLETED'))
+        Write-Host ("stages: webview2={0} {1}" -f $wv2, (Format-Stages $script:stagesBefore))
         if ($exited -and $script:appStarted) {
             $foundEvent = $false
             try {
@@ -311,11 +336,13 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
             # Controlled diagnostic probe on failure only: does pill_indicator_mode=never avoid the crash?
             try {
                 Set-Seed ($comboSeed + @{ pill_indicator_mode = 'never' })
+                $probeBefore = Get-StageCounts
                 $probe = Start-Process -FilePath $ExePath -PassThru
                 [void]$probe.Handle
                 $probeExited = $probe.WaitForExit(8000)
                 $probeCode = if ($probeExited) { '0x{0:X8}' -f $probe.ExitCode } else { 'running' }
                 Write-Host ("pill-never probe: exited {0}, code {1}" -f $probeExited, $probeCode)
+                Write-Host ("pill-never probe stages: {0}" -f (Format-Stages $probeBefore))
                 if (-not $probeExited) { Stop-Process -Id $probe.Id -Force -ErrorAction SilentlyContinue }
             } catch {
                 Write-Host 'pill-never probe: error'
@@ -341,6 +368,7 @@ function Write-FocusDiagnostics([uint32]$ProcessId) {
 function Start-App {
     $engineBefore = Get-LogCount 'keytrigger: native trigger engine started'
     $script:panicBefore = Get-LogCount 'Application panic'
+    $script:stagesBefore = Get-StageCounts
     $script:appStarted = Get-Date
     $app = Start-Process -FilePath $ExePath -PassThru
     $script:appPid = $app.Id
