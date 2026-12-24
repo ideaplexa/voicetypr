@@ -254,9 +254,8 @@ fn editing(editing_commands: bool, spoken_punctuation: bool) -> WritingSettings 
 #[test]
 fn inline_edits_are_gated_by_editing_commands() {
     let sample = "send the draft to Alex scratch that send it to Sam";
-    assert_eq!(apply_editing_commands(sample, &editing(false, false)), None);
+    assert_eq!(apply_editing_commands(sample, false, false), None);
 
-    let on = editing(true, false);
     for (said, written) in [
         (sample, "send it to Sam"),
         (
@@ -272,9 +271,12 @@ fn inline_edits_are_gated_by_editing_commands() {
             "line one new line line two",
         ),
     ] {
-        assert_eq!(apply_editing_commands(said, &on).as_deref(), Some(written));
+        assert_eq!(
+            apply_editing_commands(said, true, false).as_deref(),
+            Some(written)
+        );
     }
-    assert_eq!(apply_editing_commands("scratch that", &on), None);
+    assert_eq!(apply_editing_commands("scratch that", true, false), None);
 }
 
 #[test]

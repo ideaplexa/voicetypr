@@ -12,6 +12,8 @@ export class Words {
   }
   update(committed: string, tentative: string, reduced: boolean) {
     if (committed === this.committed && tentative === this.tentative) return;
+    // A live edit rewrote settled ink: drop the glide owed to the old line.
+    if (!committed.startsWith(this.committed)) { this.offset = 0; this.line.style.transform = ''; }
     const oldWidth = this.line.offsetWidth;
     if (committed.startsWith(this.committed) && committed.length > this.committed.length && !reduced) {
       this.prefix.data = this.committed; this.fresh.textContent = committed.slice(this.committed.length); this.age = 0;

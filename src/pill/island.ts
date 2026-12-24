@@ -17,6 +17,9 @@ export class IslandMachine {
   private sawLiveWords = false;
   committed = '';
   tentative = '';
+  /** Drawn words: live edits may shrink these while the raw text above only grows. */
+  displayCommitted = '';
+  displayTentative = '';
   session = -1;
   lastSession = -1;
   revision = -1;
@@ -125,7 +128,7 @@ export class IslandMachine {
     return true;
   }
   rest() { this.state = 'rest'; this.pending = false; this.clearStream(); }
-  clearStream() { this.committed = this.tentative = ''; this.session = -1; this.revision = -1; }
+  clearStream() { this.committed = this.tentative = this.displayCommitted = this.displayTentative = ''; this.session = -1; this.revision = -1; }
   stream(event: TranscriptionStreamEvent) {
     if (!this.recording) return false;
     if (this.activeTakeGeneration !== undefined && event.session_id !== this.activeTakeGeneration) return false;
@@ -144,6 +147,7 @@ export class IslandMachine {
       // Reject rewrites; committed ink may only grow (invariant 10).
       if (!event.committed.startsWith(this.committed)) return false;
       this.committed = event.committed; this.tentative = event.tentative;
+      this.displayCommitted = event.display?.committed ?? event.committed; this.displayTentative = event.display?.tentative ?? event.tentative;
       if (this.committed || this.tentative) this.sawLiveWords = true;
       if (this.state !== 'start') this.state = this.committed || this.tentative ? 'live' : 'listening';
     } else {

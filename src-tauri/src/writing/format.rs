@@ -358,15 +358,19 @@ pub(crate) fn format_for_transcription(
 /// The pipeline runs them once, before Polish or the format stage, so a take
 /// reads the same with Polish on or off. Running them twice would execute an
 /// escaped "literal scratch that". `None` means nothing changed.
-pub(crate) fn apply_editing_commands(text: &str, settings: &WritingSettings) -> Option<String> {
-    if !settings.editing_commands {
+pub(crate) fn apply_editing_commands(
+    text: &str,
+    editing_commands: bool,
+    spoken_punctuation: bool,
+) -> Option<String> {
+    if !editing_commands {
         return None;
     }
     let result = transcript_text::apply_inline_edits_with_options(
         text,
         transcript_text::InlineEditOptions {
             // Spoken punctuation, when on, already owns the line breaks.
-            apply_line_breaks: !settings.spoken_punctuation,
+            apply_line_breaks: !spoken_punctuation,
         },
     );
     result.changed().then_some(result.text)

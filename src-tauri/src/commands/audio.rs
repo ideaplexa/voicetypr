@@ -89,6 +89,7 @@ use cloud_ws::{soniox_stream_sink_eligible, CLOUD_WS_FINAL};
 mod preview;
 use preview::{
     build_parakeet_stream_sink_factory, build_whisper_stream_sink_factory, emit_stream_event,
+    emit_stream_event_with_display,
 };
 #[cfg(test)]
 use preview::{

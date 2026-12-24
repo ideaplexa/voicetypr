@@ -2,6 +2,7 @@
 //! or a synchronous UI-thread hop.
 use super::*;
 use crate::audio::recorder::CaptureInterrupt;
+use crate::commands::audio_preview_display::PreviewDisplayPolicy;
 use crate::commands::recording_runtime::RecordingRuntime;
 use crate::recording::{
     secure_input::StartPermit, start_source::StartSource, storage::CaptureFiles,
@@ -54,6 +55,7 @@ pub(super) struct PreviewSettings {
     pub audio_clip: bool,
     /// This take may bill OpenAI's live model.
     pub openai_live: bool,
+    pub display: PreviewDisplayPolicy,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub eager_final: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -105,7 +107,17 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             // startup. Apply the new take's disabled preference here instead.
             MEDIA_CONTROLLER.resume_if_we_paused();
         }
+        let display = live
+            .then(|| crate::writing::load_writing_settings(app).ok())
+            .flatten()
+            .map(|writing| PreviewDisplayPolicy {
+                editing_commands: writing.editing_commands,
+                spoken_punctuation: writing.spoken_punctuation,
+                ..Default::default()
+            })
+            .unwrap_or_default();
         PreviewSettings {
+            display,
             tap: live || !command && !audio_clip && enabled("streaming_tap_enabled"),
             engine: live || !command && !audio_clip && enabled("streaming_engine_enabled"),
             live,
@@ -204,13 +216,18 @@ pub(super) fn construct(
             let tap = streamable && (setup.preview.tap || realtime);
             let engine =
                 !setup.preview.audio_clip && (setup.preview.engine || realtime) && supported;
+            let display = setup.preview.display.for_take(config);
             let factory = if setup.preview.audio_clip {
                 None
             } else {
                 match config.current_engine.as_str() {
-                    _ if !direct => {
-                        lan::stream_factory(app, config, setup.preview.live, setup.generation)
-                    }
+                    _ if !direct => lan::stream_factory(
+                        app,
+                        config,
+                        setup.preview.live,
+                        setup.generation,
+                        display,
+                    ),
                     "parakeet" => build_parakeet_stream_sink_factory(
                         app,
                         config,
@@ -218,6 +235,7 @@ pub(super) fn construct(
                         engine,
                         setup.preview.live,
                         setup.generation,
+                        display,
                     ),
                     "whisper" => build_whisper_stream_sink_factory(
                         app,
@@ -226,13 +244,14 @@ pub(super) fn construct(
                         engine,
                         setup.preview.live,
                         setup.generation,
+                        display,
                     ),
                     _ if cloud_realtime => cloud_ws::factory(
                         app,
                         config,
                         tap,
                         engine,
-                        setup.preview.live,
+                        setup.preview.live.then_some(display),
                         setup.preview.openai_live,
                         setup.generation,
                     ),
