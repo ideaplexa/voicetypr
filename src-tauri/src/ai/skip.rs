@@ -2,6 +2,50 @@
 use super::prompts::EnhancementPreset;
 use transcript_text::disfluency::{is_protected_reaction, DisfluencyPolicy, ENGLISH_HESITATIONS};
 
+/// Take-backs, hedges and spoken edit commands Polish still has to act on.
+/// "No ...", "or rather" and the like are caught by their single words.
+const REPAIR_AND_COMMAND_PHRASES: [&str; 18] = [
+    "you know",
+    "i mean",
+    "sort of",
+    "kind of",
+    // Self-corrections.
+    "oh wait",
+    "never mind",
+    "nevermind",
+    "correction",
+    "change that",
+    "make that",
+    "forget that",
+    // Spoken edits and breaks, including the shipped voice command phrases.
+    "scratch that",
+    "delete that",
+    "delete last word",
+    "undo that",
+    "new line",
+    "new paragraph",
+    "line break",
+];
+
+/// "wait" is also an ordinary verb ("I will wait here."), so it is a take-back
+/// only when punctuation sets it apart: after any mark ("Monday. Wait Tuesday")
+/// or before a pause ("Monday wait, Tuesday").
+fn has_repair_wait(lower: &str) -> bool {
+    lower.match_indices("wait").any(|(start, word)| {
+        let before = &lower[..start];
+        let after = &lower[start + word.len()..];
+        let part_of_word = |c: char| c.is_alphanumeric() || c == '_';
+        !before.ends_with(part_of_word)
+            && !after.starts_with(part_of_word)
+            && (before
+                .trim_end()
+                .ends_with(['.', '!', '?', ',', ';', ':', '-', '–', '—', '…'])
+                || after
+                    .trim_start()
+                    .starts_with([',', ';', ':', '–', '—', '…']))
+    })
+}
+
 pub fn should_skip(
     input: &str,
     preset: EnhancementPreset,
@@ -46,18 +90,14 @@ pub fn should_skip(
     {
         return false;
     }
-    for marker in [
-        "you know",
-        "i mean",
-        "sort of",
-        "kind of",
-        "no wait",
-        "scratch that",
-    ] {
+    for marker in REPAIR_AND_COMMAND_PHRASES {
         let tokens: Vec<_> = marker.split_whitespace().collect();
         if words.windows(tokens.len()).any(|w| w == tokens) {
             return false;
         }
+    }
+    if has_repair_wait(&lower) {
+        return false;
     }
     // All adjacent repeated n-grams, including single words and punctuation variants.
     for size in 1..=words.len() / 2 {
@@ -181,6 +221,61 @@ mod tests {
                 Some("en"),
                 REMOVE
             ));
+        }
+    }
+
+    fn skips(input: &str) -> bool {
+        should_skip(input, EnhancementPreset::CleanDictation, Some("en"), REMOVE)
+    }
+
+    #[test]
+    fn self_corrections_run_polish() {
+        for input in [
+            "Book the room for Monday. Wait, Tuesday.",
+            "Book the room for Monday. Wait Tuesday.",
+            "Book it for Monday, wait Tuesday.",
+            "Book it for Monday wait, Tuesday.",
+            "Book it for Monday — wait — Tuesday.",
+            "Wait, send it to Priya.",
+            "Oh wait that is the old file.",
+            "Send it Monday, never mind, Friday.",
+            "Send it Monday. Nevermind.",
+            "Send it Monday. Correction, Friday.",
+            "Send it Monday, change that to Friday.",
+            "Send it Monday, make that Friday.",
+            "Send it Monday, or rather Friday.",
+            "Send the draft, forget that, send the final.",
+        ] {
+            assert!(!skips(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn spoken_edits_and_breaks_run_polish() {
+        for input in [
+            "Thanks for the update new line I will reply tomorrow.",
+            "Thanks for the update. New paragraph. More soon.",
+            "Thanks for the update, line break, more soon.",
+            "Ship it today delete last word tomorrow.",
+            "Ship it today. Delete that.",
+            "Ship it today. Undo that.",
+            "Ship it today, scratch that, tomorrow.",
+        ] {
+            assert!(!skips(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn ordinary_wait_still_skips_polish() {
+        for input in [
+            "Please wait for the build.",
+            "I will wait here.",
+            "I can't wait.",
+            "Wait for the green check.",
+            "The waiter is waiting.",
+            "We await, as always, the review.",
+        ] {
+            assert!(skips(input), "{input}");
         }
     }
 }
