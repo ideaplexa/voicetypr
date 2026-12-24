@@ -5,7 +5,6 @@
   "src-tauri/src/ai/agent_cli/policy.rs": 648,
   "src-tauri/src/ai/catalog.rs": 667,
   "src-tauri/src/ai/executor.rs": 879,
-  "src-tauri/src/ai/polish_eval.rs": 704,
   "src-tauri/src/ai/runtime_tests.rs": 1766,
   "src-tauri/src/app_setup.rs": 665,
   "src-tauri/src/audio/decode.rs": 647,

@@ -13,6 +13,11 @@ pub struct GoldenCase {
     pub language: Option<String>,
     pub tags: Vec<String>,
     pub expect: Expectations,
+    /// Ground truth for the skip shadow benchmark: the raw take is already what
+    /// should be delivered. Separate from `expect.unchanged`; unlabelled cases
+    /// are not scored.
+    #[serde(default)]
+    pub safe_to_skip: Option<bool>,
 }
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

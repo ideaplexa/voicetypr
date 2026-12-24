@@ -7,7 +7,7 @@
     "fixes/spoken-punctuation/commas-de-04"
   ],
   "not_run": {
-    "polish": 212,
+    "polish": 246,
     "stt": 2450
   },
   "per_stage": {

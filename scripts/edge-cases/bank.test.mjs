@@ -48,7 +48,7 @@ test("public sources never become training pairs; consented private cases do", (
 
 test("polish cases export as a golden file polish-eval reads", () => {
   const rows = goldenRows(loadBank().cases);
-  expect(rows).toHaveLength(212);
+  expect(rows).toHaveLength(246);
   expect(Object.keys(rows[0])).toEqual(["id", "input", "style", "language", "tags", "expect"]);
 });
 
