@@ -28,7 +28,7 @@ jobs:
   diagnose:
     name: ${{ matrix.arm }} (${{ inputs.runner }})
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

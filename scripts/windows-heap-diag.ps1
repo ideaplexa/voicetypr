@@ -81,7 +81,10 @@ function Install-Cdb {
             if ($found) { return $found }
         }
     }
-    Write-Host '::warning::cdb.exe is unavailable; no stacks will be printed for this arm.'
+    # The pageheap arm throws right after this, with its own message.
+    if ($Arm -ne 'pageheap') {
+        Write-Host '::warning::cdb.exe is unavailable; no stacks will be printed for this arm.'
+    }
     return $null
 }
 
@@ -274,26 +277,30 @@ function Install-LatestWebView {
 }
 
 function Stop-Audio {
-    $script:audioBefore = @(Get-Service -Name $audioNames | ForEach-Object {
+    $script:audioBefore = @(Get-Service -Name $audioNames -ErrorAction SilentlyContinue | ForEach-Object {
         @{ Name = $_.Name; Status = "$($_.Status)"; StartType = "$($_.StartType)" }
     })
     foreach ($service in $script:audioBefore) {
         Write-Host "audio before: $($service.Name) status=$($service.Status) start=$($service.StartType)"
     }
+    $missing = @($audioNames | Where-Object { $_ -notin @($script:audioBefore | ForEach-Object { $_.Name }) })
+    if ($missing.Count -gt 0) {
+        Write-Host "::warning::audio service not present on this runner: $($missing -join ', ')."
+    }
     $stopped = @($script:audioBefore | Where-Object { $_.Status -eq 'Stopped' } | ForEach-Object { $_.Name })
     if ($stopped.Count -gt 0) {
-        Write-Host "::warning::$($stopped -join ', ') already stopped before this arm; stopping changed nothing there, so do not read the result as an audio difference from control."
+        Write-Host "::warning::$($stopped -join ', ') already stopped before being disabled, so this arm may not differ from control in audio."
     }
     # Disabled as well as stopped, so device enumeration cannot start them again.
-    foreach ($name in $audioNames) {
-        Set-Service -Name $name -StartupType Disabled
-        Stop-Service -Name $name -Force
+    foreach ($service in $script:audioBefore) {
+        Set-Service -Name $service.Name -StartupType Disabled
+        Stop-Service -Name $service.Name -Force
     }
     Write-AudioState
 }
 
 function Write-AudioState {
-    $state = (Get-Service -Name $audioNames | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ' '
+    $state = (Get-Service -Name $audioNames -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ' '
     Write-Host "audio services: $state"
 }
 

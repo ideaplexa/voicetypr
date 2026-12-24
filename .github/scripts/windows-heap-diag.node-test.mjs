@@ -83,16 +83,39 @@ test('the runner is a fixed manual choice that routes and names every arm', () =
 test('page heap fails without cdb instead of launching without it', () => {
   const missing = script.search(/if \(\$Arm -eq 'pageheap' -and -not \$cdb\) \{\s*throw '[^']*cdb\.exe/);
   assert.ok(missing > script.indexOf('$cdb = Install-Cdb'));
-  assert.ok(missing < script.indexOf('while ($script:launches'));
+  for (const later of ['New-Item -Path $werKey', 'switch ($Arm)', 'while ($script:launches']) {
+    assert.ok(missing < script.indexOf(later), later);
+  }
   assert.match(script, /if \(\$Arm -eq 'pageheap'\) \{ Invoke-DebuggedLaunch \$cdb \} else \{ Invoke-PlainLaunch \}/);
 });
 
 test('page heap waits longer per launch than the other arms', () => {
   assert.match(script, /^\$LaunchSeconds = if \(\$Arm -eq 'pageheap'\) \{ 25 \} else \{ 12 \}$/m);
+  for (const name of ['Invoke-PlainLaunch', 'Invoke-DebuggedLaunch']) {
+    const body = script.match(new RegExp(`^function ${name}[\\s\\S]*?^}$`, 'm'))[0];
+    assert.match(body, /WaitForExit\(\$LaunchSeconds \* 1000\)/, name);
+  }
+  assert.match(workflow, /^ {4}timeout-minutes: 45$/m);
 });
 
 test('audio_stopped warns when audio was already stopped', () => {
   const body = script.match(/^function Stop-Audio[\s\S]*?^}$/m)[0];
-  assert.match(body, /\$_\.Status -eq 'Stopped'[\s\S]*::warning::[^\n]*already stopped/);
+  assert.match(body, /\$_\.Status -eq 'Stopped'/);
+  assert.match(body, /if \(\$stopped\.Count -gt 0\) \{\s*Write-Host "::warning::\$\(\$stopped -join ', '\) already stopped before being disabled[^\n]*\n\s*\}/);
   assert.ok(body.indexOf('already stopped') < body.indexOf('Stop-Service'));
+});
+
+test('a missing audio service is warned about, not fatal', () => {
+  const body = script.match(/^function Stop-Audio[\s\S]*?^}$/m)[0];
+  assert.match(body, /Get-Service -Name \$audioNames -ErrorAction SilentlyContinue/);
+  assert.match(body, /if \(\$missing\.Count -gt 0\) \{\s*Write-Host "::warning::/);
+  assert.match(body, /foreach \(\$service in \$script:audioBefore\) \{\s*Set-Service -Name \$service\.Name/);
+  assert.doesNotMatch(body, /(Set|Stop)-Service -Name \$name/);
+});
+
+test('the runner input only reaches the job name and runs-on', () => {
+  const uses = workflow.split('\n').filter((line) => line.includes('inputs.runner'));
+  assert.equal(uses.length, 2);
+  assert.match(uses[0], /^ {4}name: /);
+  assert.match(uses[1], /^ {4}runs-on: /);
 });

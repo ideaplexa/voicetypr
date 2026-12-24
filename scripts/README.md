@@ -25,16 +25,19 @@ not regenerate `CHANGELOG.md`; released sections are curated by hand on main.
 
 ### CI compute policy
 
-GitHub Actions is the workflow and release control plane, and every workflow
-in this repository runs exclusively on GitHub-hosted standard runners.
-`ci.yml` calls the same repository's reusable `native-ci.yml` with no
-inputs; that callee pins Apple Silicon macOS to `macos-14` and Windows x64
-to `windows-2022` with fixed 90/120-minute timeouts, and callers cannot
-inject a runner label, matrix, timeout, trust boolean, or checkout ref.
-There are no runner-routing variables or dispatch inputs (one exception:
-the manual-only `windows-heap-diag.yml` exposes a fixed two-choice `runner`
-input, `windows-2022` / `depot-windows-2022-16`, for crash isolation; CI and
-release runner routing are unchanged).
+GitHub Actions is the workflow and release control plane. Standard CI and
+release builds run on GitHub-hosted standard runners: `windows-2022` for
+Windows x64 and `macos-15` for macOS. `ci.yml` calls the same repository's
+reusable `native-ci.yml`, which pins its own runner labels and timeouts;
+callers only switch lanes on or off and cannot inject a runner label, matrix,
+timeout, or checkout ref. The release workflow's one runner choice is
+`macos_intel_runner` (`macos-15` / `macos-15-intel`).
+
+Depot runners are limited to named exceptions: `rust-speech-cpu-checks`
+(`depot-ubuntu-24.04-8`) and the label-gated `return-probe-rows` /
+`stop-stage-rows` jobs (`depot-windows-2022-16`) in `native-ci.yml`, plus the
+manual-only `windows-heap-diag.yml`, whose fixed two-choice `runner` input
+(`windows-2022` / `depot-windows-2022-16`) is for crash isolation.
 
 - Regular PR CI omits Intel. Use the CI workflow's manual `include_intel`
   option for an on-demand compatibility build; every release still produces
@@ -50,9 +53,8 @@ release runner routing are unchanged).
 Depot's managed runners were evaluated as an acceleration lane and rejected
 for routine use: warm GitHub CI achieves practical parity with the measured
 Depot pilots, and free standard runners are sufficient. Depot's own CI
-product was separately rejected because it is Linux-only. Depot remains an
-external service unused by this repository. See
-`plans/064-depot-runners-intel-legacy.md`.
+product was separately rejected because it is Linux-only. Only the exceptions
+listed above use Depot runners. See `plans/064-depot-runners-intel-legacy.md`.
 
 **Manual (local scripts):** the per-platform scripts below.
 
