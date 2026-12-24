@@ -74,12 +74,14 @@ pub fn resample(
 ///
 /// Output matches the batch `resample_to_16khz` within rounding: the resampler's
 /// leading latency is trimmed off the front, and the EOF flush pads silence so
-/// the final length is `ceil(ratio * input_len)`.
+/// the final length is `ceil(input_len * output_rate / input_rate)`.
 pub struct StreamingResampler {
     resampler: Fft<f32>,
     pending: Vec<f32>,
     /// Leading output latency still to drop before emitting real samples.
     frames_to_skip: usize,
+    input_rate: usize,
+    output_rate: usize,
     total_in: usize,
     total_emitted: usize,
 }
@@ -89,9 +91,20 @@ impl StreamingResampler {
     /// from 16 kHz; callers that already have 16 kHz audio should skip
     /// resampling entirely rather than construct this.
     pub fn new(input_rate: usize) -> Result<Self, String> {
+        Self::new_with_rate(input_rate, 16_000)
+    }
+
+    /// Build a resampler for `input_rate -> output_rate`. Zero or equal rates
+    /// are rejected; callers pass matching audio through untouched.
+    pub fn new_with_rate(input_rate: usize, output_rate: usize) -> Result<Self, String> {
+        if input_rate == 0 || output_rate == 0 || input_rate == output_rate {
+            return Err(format!(
+                "Unsupported resampling rates: {input_rate} -> {output_rate}"
+            ));
+        }
         let resampler = Fft::<f32>::new(
             input_rate,
-            16_000,
+            output_rate,
             1024, // processing block size; FixedSync::Both picks the real chunk
             1,    // sub_chunks
             1,    // mono
@@ -103,12 +116,14 @@ impl StreamingResampler {
             resampler,
             pending: Vec::with_capacity(2048),
             frames_to_skip,
+            input_rate,
+            output_rate,
             total_in: 0,
             total_emitted: 0,
         })
     }
 
-    /// Feed input frames; returns whatever 16 kHz output is currently ready.
+    /// Feed input frames; returns whatever resampled output is currently ready.
     /// Early calls may return nothing while the resampler's latency is flushed.
     pub fn push(&mut self, samples: &[f32]) -> Result<Vec<f32>, String> {
         self.pending.extend_from_slice(samples);
@@ -137,7 +152,10 @@ impl StreamingResampler {
             let frames = self.process(&chunk, Some(remaining))?;
             self.collect(&frames, &mut out);
         }
-        let expected = (self.resampler.resample_ratio() * self.total_in as f64).ceil() as usize;
+        // Integer ratio: a float ceiling can round an exact multiple up by one.
+        let expected =
+            (self.total_in as u128 * self.output_rate as u128).div_ceil(self.input_rate as u128);
+        let expected = usize::try_from(expected).map_err(|_| "Resampled length overflow")?;
         // Pump full silence chunks through the delay line until the ratio-
         // accurate length is reached. Guarded so a pathological resampler can't
         // loop forever; feeding real zeros is equivalent to partial_len padding.
@@ -151,11 +169,15 @@ impl StreamingResampler {
             }
             self.collect(&frames, &mut out);
         }
-        if self.total_emitted > expected {
-            let overflow = self.total_emitted - expected;
-            let new_len = out.len().saturating_sub(overflow);
-            out.truncate(new_len);
+        if self.total_emitted < expected {
+            return Err("Resampler flush came up short".to_string());
         }
+        let overflow = self.total_emitted - expected;
+        let new_len = out
+            .len()
+            .checked_sub(overflow)
+            .ok_or("Resampler overshot before the flush")?;
+        out.truncate(new_len);
         Ok(out)
     }
 
@@ -380,5 +402,99 @@ mod tests {
             !out.iter().all(|&x| x == 0.0),
             "output must not be all silence (latency trim failed)"
         );
+    }
+
+    /// Deterministic pseudo-noise, so sample comparisons see broadband content.
+    fn noise(len: usize) -> Vec<f32> {
+        let mut state = 0x2545_f491u32;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 16) as f32 / 65_536.0 - 0.5
+            })
+            .collect()
+    }
+
+    fn stream_in_chunks(input: &[f32], rate: usize, mut size: impl FnMut() -> usize) -> Vec<f32> {
+        let mut stream = StreamingResampler::new_with_rate(rate, 24_000).unwrap();
+        let mut out = Vec::new();
+        let mut offset = 0;
+        while offset < input.len() {
+            let end = (offset + size().max(1)).min(input.len());
+            out.extend(stream.push(&input[offset..end]).unwrap());
+            offset = end;
+        }
+        out.extend(stream.finish().unwrap());
+        out
+    }
+
+    fn assert_matches_batch(input: &[f32], rate: usize, streamed: &[f32]) {
+        let expected = (input.len() * 24_000).div_ceil(rate);
+        assert_eq!(streamed.len(), expected, "{rate} Hz, {} in", input.len());
+        // rubato's batch path only trims its delay once it has processed a full
+        // chunk, so pad the reference with silence and cut to length.
+        let mut padded = input.to_vec();
+        padded.resize(input.len() + 8_192, 0.0);
+        let batch = resample(&padded, rate as u32, 24_000).unwrap();
+        for (index, (a, b)) in streamed.iter().zip(&batch[..expected]).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-4,
+                "{rate} Hz, {} in: sample {index} differs: {a} vs {b}",
+                input.len()
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_24khz_matches_batch_at_every_boundary() {
+        for rate in [48_000, 44_100] {
+            let chunk = StreamingResampler::new_with_rate(rate, 24_000)
+                .unwrap()
+                .resampler
+                .input_frames_next();
+            for len in [
+                0,
+                1,
+                chunk - 1,
+                chunk,
+                chunk + 1,
+                chunk * 3,
+                chunk * 7,
+                147 * 100,
+                rate,
+            ] {
+                let input = noise(len);
+                assert_matches_batch(&input, rate, &stream_in_chunks(&input, rate, || chunk));
+
+                let mut state = len as u64 + 1;
+                let fragmented = stream_in_chunks(&input, rate, || {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    (state >> 40) as usize % (chunk * 2) + 1
+                });
+                assert_matches_batch(&input, rate, &fragmented);
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_24khz_keeps_a_tail_impulse() {
+        for rate in [48_000, 44_100] {
+            let mut input = vec![0.0f32; rate / 2 + 13];
+            let len = input.len();
+            input[len - 8..].fill(0.9);
+            let out = stream_in_chunks(&input, rate, || 441);
+            assert_matches_batch(&input, rate, &out);
+            assert!(out[out.len() - 16..].iter().any(|x| x.abs() > 0.3));
+        }
+    }
+
+    #[test]
+    fn streaming_rejects_zero_and_identity_rates() {
+        for (input, output) in [(0, 24_000), (48_000, 0), (24_000, 24_000)] {
+            assert!(StreamingResampler::new_with_rate(input, output).is_err());
+        }
+        assert!(StreamingResampler::new(16_000).is_err());
     }
 }
