@@ -90,7 +90,39 @@ fn sole_blocker_separates_length_from_other_reasons() {
         skipped,
         [(Some(30), 0), (Some(60), 1), (Some(100), 1), (None, 1)]
     );
-    assert_eq!(calibration["word_buckets"][2]["count"], 2);
+    assert_eq!(calibration["word_buckets"][3]["count"], 2);
+}
+
+#[test]
+fn word_counts_land_on_the_right_side_of_each_boundary() {
+    let rows: Vec<_> = [0, 10, 11, 30, 31, 60, 61, 100, 101]
+        .into_iter()
+        .map(|words| {
+            let text = if words == 0 {
+                "   ".into()
+            } else {
+                sentence(words)
+            };
+            json!({"text": text, "language": "en"})
+        })
+        .collect();
+    let (_, json, _) = run(&rows);
+    let report: Value = serde_json::from_str(&json).unwrap();
+    let calibration = &report["unlabeled"];
+    let column = |table: &str, key: &str| -> Vec<u64> {
+        calibration[table]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[key].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(column("word_buckets", "count"), [1, 1, 2, 2, 2, 1]);
+    assert_eq!(column("word_buckets", "skipped"), [0, 1, 2, 0, 0, 0]);
+    assert_eq!(column("word_limits", "skipped"), [3, 5, 7, 8]);
+    let word_limit = blocker(calibration, "word_limit");
+    assert_eq!(word_limit["any_blocker"], 5);
+    assert_eq!(word_limit["sole_blocker"], 5);
 }
 
 #[test]
@@ -117,8 +149,8 @@ fn unlabelled_replay_rows_report_skip_rates_without_accuracy_columns() {
     assert_eq!(calibration["polish_disabled"], 1);
     assert_eq!(calibration["skipped"], 1);
     assert_eq!(calibration["word_limits"][3]["skipped"], 2);
-    assert_eq!(calibration["word_buckets"][0]["count"], 2);
-    assert_eq!(calibration["word_buckets"][4]["count"], 1);
+    assert_eq!(calibration["word_buckets"][1]["count"], 2);
+    assert_eq!(calibration["word_buckets"][5]["count"], 1);
 }
 
 #[test]

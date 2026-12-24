@@ -18,7 +18,8 @@ use std::{
 
 const WORD_LIMITS: [Option<usize>; 4] = [Some(DEFAULT_MAX_WORDS), Some(60), Some(100), None];
 /// Upper word count of each bucket; the last is open-ended.
-const BUCKETS: [(&str, usize); 5] = [
+const BUCKETS: [(&str, usize); 6] = [
+    ("0", 0),
     ("1-10", 10),
     ("11-30", 30),
     ("31-60", 60),
@@ -164,9 +165,16 @@ fn calibrate<'a>(takes: impl Iterator<Item = Take<'a>>) -> Option<Calibration> {
             result.polish_disabled += 1;
             continue;
         }
-        let blockers =
-            |limit| skip_blockers_with_word_limit(take.input, preset, take.language, POLICY, limit);
-        let current = blockers(Some(DEFAULT_MAX_WORDS));
+        // One scan per take: a word limit only ever adds `WordLimit`.
+        let mut current =
+            skip_blockers_with_word_limit(take.input, preset, take.language, POLICY, None);
+        let unlimited = current.is_empty();
+        let words = take.input.split_whitespace().count();
+        if words > DEFAULT_MAX_WORDS {
+            current.push(SkipBlocker::WordLimit);
+            // Variants are declared in check order.
+            current.sort_unstable();
+        }
         let skipped = usize::from(current.is_empty());
         result.evaluated += 1;
         result.skipped += skipped;
@@ -176,9 +184,9 @@ fn calibrate<'a>(takes: impl Iterator<Item = Take<'a>>) -> Option<Calibration> {
             count.sole_blocker += usize::from(current == [count.blocker]);
         }
         for limit in &mut result.word_limits {
-            limit.skipped += usize::from(blockers(limit.max_words).is_empty());
+            let fits = limit.max_words.is_none_or(|cap| words <= cap);
+            limit.skipped += usize::from(unlimited && fits);
         }
-        let words = take.input.split_whitespace().count();
         if let Some(index) = BUCKETS.iter().position(|&(_, upper)| words <= upper) {
             result.word_buckets[index].count += 1;
             result.word_buckets[index].skipped += skipped;
