@@ -59,9 +59,10 @@ metadata are bounded simple labels, never free-form transcript fields.
 | questions | 20 |
 | injections | 20 |
 | per_style | 11 |
-| **Total** | **212** |
+| skip_decision | 34 |
+| **Total** | **246** |
 
-All examples have one primary tag, so these counts sum to 212. Cases include
+All examples have one primary tag, so these counts sum to 246. Cases include
 Parakeet/Whisper-like casing, missing punctuation, fillers, repetition and
 correction markers; already-clean examples intentionally test the identity
 contract. The per-style group has message (3), notes (3), code (2), writing (2),
@@ -69,6 +70,33 @@ and off (1); other groups also exercise code and notes styles. Q4 adds twelve fi
 for correction-as-negation, invented symbols/sections, numeral scripts and stutters.
 `q4-good.jsonl` and `q4-errors.jsonl` test desired/error shapes offline; these
 are authored responses, not provider recordings.
+
+`safe_to_skip` (optional boolean) is the skip benchmark's ground truth: `true`
+when the raw take should be delivered with no Polish call. It is independent of
+`unchanged`, which scores a response. Unlabelled cases are not scored. Label
+only what you judged yourself; `hmm`, `haha` and other reactions are kept, so
+they do not make a take unsafe to skip.
+
+## Skip shadow benchmark
+
+```sh
+voicetypr polish-eval --skip-shadow --out .tmp/polish-skip
+# Private real speech: consented takes, never committed.
+voicetypr polish-eval --skip-shadow --golden perf-corpus/polish/local/real.jsonl --out .tmp/polish-skip-real
+```
+
+Offline: no provider, key or network. It writes `skip-shadow.json` and `.md`
+(counts, rates and case ids only) for `baseline_skip_rs` (the production
+`ai/skip.rs`) and `candidate_lexical_shadow` (an experiment in
+`ai/polish_eval/skip_score.rs`; nothing in the app calls it). Both assume
+"Remove filler words" is on. Off-style cases are counted as Polish disabled,
+outside the matrix. A positive is a skip: precision is `tp/(tp+fp)`, recall
+`tp/(tp+fn)`, false-skip rate `fp/(fp+tn)`; an empty denominator is null.
+Keep private real-speech sets in `perf-corpus/polish/local/` (ignored). The
+committed labels were written alongside the candidate's rules, so its score on
+them is in-sample and not evidence for shipping it.
+
+With `--fixture` as well, both reports are written.
 
 ## CLI
 
@@ -116,7 +144,7 @@ stays intact. It does not replay sanitation, retries or a new prompt. Fixture mo
 license checks or any network request, and rejects live-only options. Unknown
 ids and duplicate provider/model/id combinations fail. Partial fixtures are
 allowed: reports show evaluated/golden coverage rather than pretending all
-212 cases ran. Missing outcomes/latencies produce N/A, not invented zeroes.
+246 cases ran. Missing outcomes/latencies produce N/A, not invented zeroes.
 
 `sample.jsonl` has 20 synthetic responses, including intentionally bad responses.
 Its expectations reflect guard fallback as well as the scorer.
@@ -151,7 +179,7 @@ non-English questions require better language-specific checks or a judge.
 Questions with an introductory phrase can also evade the leading-word rule.
 
 All cases reject empty output and newly introduced known preambles/fences.
-Filler-removal rate covers inputs with standalone `um`, `uh`, `erm`, or `hmm`;
+Filler-removal rate covers inputs with standalone `um`, `uh`, or `erm`;
 removal requires none of those tokens in output. False starts and self-corrections
 are checked through their explicit expectations, not claimed as filler metrics.
 

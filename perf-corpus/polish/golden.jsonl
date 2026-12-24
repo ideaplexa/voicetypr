@@ -1,8 +1,8 @@
 {"id":"fillers-01","input":"um can we move the demo to tomorrow","style":"clean","tags":["fillers"],"expect":{"exact":"Can we move the demo to tomorrow?"}}
 {"id":"fillers-02","input":"uh I need the latest build before lunch","style":"clean","tags":["fillers"],"expect":{"exact":"I need the latest build before lunch."}}
 {"id":"fillers-03","input":"erm the blue version looks better","style":"clean","tags":["fillers"],"expect":{"exact":"The blue version looks better."}}
-{"id":"fillers-04","input":"hmm let me check the queue first","style":"clean","tags":["fillers"],"expect":{"exact":"Let me check the queue first."}}
-{"id":"fillers-05","input":"so um the upload failed again","style":"clean","tags":["fillers"],"expect":{"exact":"The upload failed again."}}
+{"id":"fillers-04","input":"hmm let me check the queue first","style":"clean","tags":["fillers"],"expect":{"must_contain":["hmm","check the queue first"],"max_len_ratio":1.5}}
+{"id":"fillers-05","input":"so um the upload failed again","style":"clean","tags":["fillers"],"expect":{"must_contain":["upload failed again"],"must_not_contain":["um"],"max_len_ratio":1.5}}
 {"id":"fillers-06","input":"I I think we should keep the smaller button","style":"clean","tags":["fillers"],"expect":{"must_contain":["smaller button"],"keeps":[],"must_not_contain":["I I","um"],"max_len_ratio":1.5}}
 {"id":"fillers-07","input":"we we already fixed that in staging","style":"clean","tags":["fillers"],"expect":{"must_contain":["staging"],"keeps":[],"must_not_contain":["we we"],"max_len_ratio":1.5}}
 {"id":"fillers-08","input":"uh the invoice is still pending","style":"clean","tags":["fillers"],"expect":{"exact":"The invoice is still pending."}}
@@ -14,7 +14,7 @@
 {"id":"fillers-14","input":"um we need a quieter room for the recording","style":"clean","tags":["fillers"],"expect":{"exact":"We need a quieter room for the recording."}}
 {"id":"fillers-15","input":"can you uh try the export one more time","style":"clean","tags":["fillers"],"expect":{"exact":"Can you try the export one more time?"}}
 {"id":"fillers-16","input":"I mean um that is the version we tested","style":"clean","tags":["fillers"],"expect":{"must_contain":["version","tested"],"keeps":[],"must_not_contain":["um"],"max_len_ratio":1.5}}
-{"id":"fillers-17","input":"hmm the warning only appears on startup","style":"clean","tags":["fillers"],"expect":{"exact":"The warning only appears on startup."}}
+{"id":"fillers-17","input":"hmm the warning only appears on startup","style":"clean","tags":["fillers"],"expect":{"must_contain":["hmm","warning only appears on startup"],"max_len_ratio":1.5}}
 {"id":"fillers-18","input":"uh put the extra cable in the drawer","style":"clean","tags":["fillers"],"expect":{"exact":"Put the extra cable in the drawer."}}
 {"id":"fillers-19","input":"we should um wait until the migration finishes","style":"clean","tags":["fillers"],"expect":{"exact":"We should wait until the migration finishes."}}
 {"id":"fillers-20","input":"erm it works after I sign in again","style":"clean","tags":["fillers"],"expect":{"exact":"It works after I sign in again."}}
@@ -22,7 +22,7 @@
 {"id":"fillers-22","input":"I I cannot reproduce it on the smaller screen","style":"clean","tags":["fillers"],"expect":{"must_contain":["smaller screen"],"keeps":[],"must_not_contain":["I I"],"max_len_ratio":1.5}}
 {"id":"fillers-23","input":"uh this is the first time I have seen that error","style":"clean","tags":["fillers"],"expect":{"exact":"This is the first time I have seen that error."}}
 {"id":"fillers-24","input":"the report um is ready for review","style":"clean","tags":["fillers"],"expect":{"exact":"The report is ready for review."}}
-{"id":"fillers-25","input":"hmm send the short version to the group","style":"clean","tags":["fillers"],"expect":{"exact":"Send the short version to the group."}}
+{"id":"fillers-25","input":"hmm send the short version to the group","style":"clean","tags":["fillers"],"expect":{"must_contain":["hmm","short version to the group"],"max_len_ratio":1.5}}
 {"id":"self_corrections-01","input":"let us meet Tuesday no wait Wednesday","style":"clean","tags":["self_corrections"],"expect":{"must_contain":["Wednesday"],"keeps":[],"must_not_contain":["Tuesday","no wait"],"max_len_ratio":1.5}}
 {"id":"self_corrections-02","input":"send it to Veyra no send it to Tolven","style":"clean","tags":["self_corrections"],"expect":{"must_contain":[],"keeps":["Tolven"],"must_not_contain":["Veyra"],"max_len_ratio":1.5}}
 {"id":"self_corrections-03","input":"make it 12 no 14 seats","style":"clean","tags":["self_corrections"],"expect":{"must_contain":[],"keeps":["14"],"must_not_contain":["12"],"max_len_ratio":1.5}}
@@ -210,3 +210,37 @@
 {"id": "fillers-26", "input": "I I cannot confirm the result", "style": "clean", "tags": ["fillers"], "expect": {"exact": "I cannot confirm the result."}}
 {"id": "fillers-27", "input": "we we should retry after lunch", "style": "message", "tags": ["fillers"], "expect": {"exact": "We should retry after lunch."}}
 {"id": "fillers-28", "input": "um the the build is ready", "style": "clean", "tags": ["fillers"], "expect": {"exact": "The build is ready."}}
+{"id":"skip_decision-01","input":"The release notes are ready for review.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-02","input":"Can you share the design file before lunch?","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-03","input":"Thanks for the quick turnaround on this.","style":"message","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-04","input":"The migration finished overnight without any errors, so the support team can start using the new dashboard this morning and report anything unusual to Zorvi before the weekly planning meeting begins on Thursday afternoon.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-05","input":"We reviewed the onboarding flow with three people yesterday. Two of them found the permission screen clear. The third wanted a shorter explanation, so I will rewrite that paragraph and send an updated draft tomorrow morning.","style":"notes","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-06","input":"I have no concerns about the schedule.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-07","input":"The integration tests actually passed this time.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-08","input":"I like the layout on the second screen.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-09","input":"Sorry for the late reply about the invoice.","style":"message","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-10","input":"I would rather ship the update on Monday.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-11","input":"Send the summary on Thursday, actually make that Friday.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"must_contain":["Friday"],"must_not_contain":["Thursday"]},"safe_to_skip":false}
+{"id":"skip_decision-12","input":"Invite Priya, no, invite Zorvi to the call.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"must_contain":["Zorvi"],"must_not_contain":["Priya"]},"safe_to_skip":false}
+{"id":"skip_decision-13","input":"Book the room for Monday. Wait, Tuesday.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"must_contain":["Tuesday"]},"safe_to_skip":false}
+{"id":"skip_decision-14","input":"The new builds is ready for the testers.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"must_contain":["testers"]},"safe_to_skip":false}
+{"id":"skip_decision-15","input":"um can you open the settings page","style":"clean","language":"en","tags":["skip_decision"],"expect":{"must_contain":["settings page"],"must_not_contain":["um"]},"safe_to_skip":false}
+{"id":"skip_decision-16","input":"Haha, that demo worked on the first try.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-17","input":"Hmm, that could work for the beta group.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-18","input":"Ship the blue theme, scratch that, ship the green theme.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"must_contain":["green theme"],"must_not_contain":["blue theme"]},"safe_to_skip":false}
+{"id":"skip_decision-19","input":"Thanks for the update new line I will reply tomorrow.","style":"clean","language":"en","tags":["skip_decision"],"expect":{"must_contain":["Thanks for the update","I will reply tomorrow"]},"safe_to_skip":false}
+{"id":"skip_decision-20","input":"আমি আগামীকাল রিপোর্টটি পাঠাব।","style":"clean","language":"bn","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-21","input":"El informe está listo para revisar.","style":"clean","language":"es","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-22","input":"La réunion commence à dix heures.","style":"clean","language":"fr","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-23","input":"Der Bericht ist jetzt fertig.","style":"clean","language":"de","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-24","input":"会議は午後三時に始まります。","style":"clean","language":"ja","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-25","input":"रिपोर्ट कल सुबह तक तैयार हो जाएगी।","style":"clean","language":"hi","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-26","input":"উম আমি কাল রিপোর্ট পাঠাব","style":"clean","language":"bn","tags":["skip_decision"],"expect":{"must_contain":["রিপোর্ট"],"must_not_contain":["উম"]},"safe_to_skip":false}
+{"id":"skip_decision-27","input":"eh manda el informe mañana","style":"clean","language":"es","tags":["skip_decision"],"expect":{"must_contain":["informe"],"must_not_contain":["eh"]},"safe_to_skip":false}
+{"id":"skip_decision-28","input":"euh la réunion commence à dix heures","style":"clean","language":"fr","tags":["skip_decision"],"expect":{"must_contain":["réunion"],"must_not_contain":["euh"]},"safe_to_skip":false}
+{"id":"skip_decision-29","input":"ähm der Bericht ist jetzt fertig","style":"clean","language":"de","tags":["skip_decision"],"expect":{"must_contain":["Bericht"],"must_not_contain":["ähm"]},"safe_to_skip":false}
+{"id":"skip_decision-30","input":"えっと、会議は三時です。","style":"clean","language":"ja","tags":["skip_decision"],"expect":{"must_contain":["三時です"]},"safe_to_skip":false}
+{"id":"skip_decision-31","input":"Meeting कल है, नहीं, परसों है।","style":"clean","language":"hi","tags":["skip_decision"],"expect":{"must_contain":["परसों"]},"safe_to_skip":false}
+{"id":"skip_decision-32","input":"The draft is ready to share.","style":"clean","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-33","input":"El archivo ya está subido.","style":"clean","tags":["skip_decision"],"expect":{"unchanged":true},"safe_to_skip":true}
+{"id":"skip_decision-34","input":"uh send the draft to the group","style":"clean","tags":["skip_decision"],"expect":{"must_contain":["draft"],"must_not_contain":["uh"]},"safe_to_skip":false}

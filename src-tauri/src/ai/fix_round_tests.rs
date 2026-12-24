@@ -242,6 +242,7 @@ fn fix_round_fixture_rejects_private_fallback_metadata() {
         model: vec![],
         record: None,
         judge: None,
+        skip_shadow: false,
         concurrency: 1,
     };
     let error = super::polish_eval::run_fixture(&args)

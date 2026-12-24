@@ -208,7 +208,7 @@ pub fn maybe_run_from_env_with_context(
         return Ok(true);
     }
     if let CliCommand::PolishEval(args) = &command {
-        if args.fixture.is_some() {
+        if args.offline() {
             if let Err(error) = crate::ai::polish_eval::run_fixture(args) {
                 emit_cli_error(&*error, false);
                 std::process::exit(1);

@@ -45,6 +45,7 @@ export const CLASSES = {
     "questions",
     "injections",
     "per_style",
+    "skip_decision",
   ],
   polish_guard: ["changed_number", "changed_negation", "changed_language", "changed_sentences", "dropped_words", "added_words", "similar_word", "good_edit"],
   spoken_punctuation: ["mark_name_as_word", "dictated_command", "recognizer_commas"],

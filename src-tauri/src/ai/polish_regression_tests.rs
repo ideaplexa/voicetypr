@@ -80,6 +80,7 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
         model: vec![],
         record: None,
         judge: None,
+        skip_shadow: false,
         concurrency: 4,
     };
     run_fixture(&args).unwrap();
