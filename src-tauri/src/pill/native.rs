@@ -147,7 +147,9 @@ fn configure_native<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String>
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+        log::info!("Pill create stage: native_configure_enter");
         let hwnd = HWND(window.hwnd().map_err(|e| e.to_string())?.0);
+        log::info!("Pill create stage: native_hwnd_ok");
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(
@@ -167,6 +169,7 @@ fn configure_native<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String>
             )
             .map_err(|e| e.to_string())?;
         }
+        log::info!("Pill create stage: native_configure_done");
     }
     let _ = window; // Other platforms retain Tauri's non-focusable builder.
     Ok(())

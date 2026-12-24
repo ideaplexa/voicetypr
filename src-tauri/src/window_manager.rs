@@ -324,14 +324,7 @@ impl WindowManager {
         }
 
         // Create new window
-        log::info!(
-            "Creating new pill window ({})",
-            if show {
-                "on first show"
-            } else {
-                "pre-created hidden at startup"
-            }
-        );
+        log::info!("Pill create stage: entry");
 
         // Always use fixed center-bottom position
         let (position_x, position_y) = self.calculate_center_position();
@@ -377,12 +370,16 @@ impl WindowManager {
         let pill_builder = pill_builder;
 
         let pill_window = pill_builder.build().map_err(|e| e.to_string())?;
+        log::info!("Pill create stage: builder_returned");
         if let Err(error) = pill_window.set_ignore_cursor_events(true) {
             crate::telemetry::native_error("hit_testing");
-            log::warn!("Failed to make pill window click-through: {}", error);
+            log::warn!("Pill create stage: click_through_err: {}", error);
+        } else {
+            log::info!("Pill create stage: click_through_ok");
         }
 
         crate::pill::native::configure(&pill_window)?;
+        log::info!("Pill create stage: configured");
         crate::pill::native::prepare_idle(&pill_window)?;
         self.emit_pill_geometry(&pill_window);
         if show {
