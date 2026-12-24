@@ -31,6 +31,7 @@ fn audio_clip_delivery_mode_round_trips_through_json_and_sanitize() {
     let rule = AppFormattingRule {
         app_name: "WhatsApp".into(),
         preset: EnhancementPreset::PersonalDictation,
+        style_mode: None,
         enabled: true,
         press_enter: true,
         delivery_mode: AppDeliveryMode::AudioClip,
@@ -132,6 +133,7 @@ fn app_rules_normalize_pasted_urls_to_domain_targets() {
         app_formatting_rules: vec![AppFormattingRule {
             app_name: " https://www.Mail.Google.com/mail/u/0/?x=1#inbox ".into(),
             preset: EnhancementPreset::Message,
+            style_mode: None,
             enabled: true,
             press_enter: false,
             delivery_mode: AppDeliveryMode::Text,
@@ -147,6 +149,7 @@ fn website_domain_rules_sanitize_to_text_delivery() {
         app_formatting_rules: vec![AppFormattingRule {
             app_name: "chatgpt.com".into(),
             preset: EnhancementPreset::Message,
+            style_mode: None,
             enabled: true,
             press_enter: false,
             delivery_mode: AppDeliveryMode::AudioClip,
@@ -170,6 +173,7 @@ fn rejected_url_shaped_targets_are_dropped_instead_of_persisted_raw() {
             app_formatting_rules: vec![AppFormattingRule {
                 app_name: raw.into(),
                 preset: EnhancementPreset::Message,
+                style_mode: None,
                 enabled: true,
                 press_enter: false,
                 delivery_mode: AppDeliveryMode::Text,
@@ -353,6 +357,7 @@ fn legacy_invalid_scopes_do_not_block_unrelated_saves() {
         delivery_mode: crate::writing::AppDeliveryMode::Text,
         app_name: "Editor".into(),
         preset: EnhancementPreset::Notes,
+        style_mode: None,
         enabled: true,
         press_enter: false,
     });
@@ -504,6 +509,7 @@ fn test_sanitize_writing_settings_trims_app_formatting_rules() {
                 delivery_mode: crate::writing::AppDeliveryMode::Text,
                 app_name: "  Slack  ".to_string(),
                 preset: EnhancementPreset::Message,
+                style_mode: None,
                 enabled: true,
                 press_enter: false,
             },
@@ -511,6 +517,7 @@ fn test_sanitize_writing_settings_trims_app_formatting_rules() {
                 delivery_mode: crate::writing::AppDeliveryMode::Text,
                 app_name: "   ".to_string(),
                 preset: EnhancementPreset::Writing,
+                style_mode: None,
                 enabled: true,
                 press_enter: false,
             },
@@ -524,4 +531,46 @@ fn test_sanitize_writing_settings_trims_app_formatting_rules() {
         settings.app_formatting_rules[0].preset,
         EnhancementPreset::Message
     );
+}
+
+#[test]
+fn style_mode_round_trips_and_stays_readable_by_older_versions() {
+    let legacy = serde_json::json!({
+        "app_name": "Slack",
+        "preset": "CleanDictation",
+        "enabled": true,
+        "press_enter": true,
+        "delivery_mode": "text"
+    });
+    let rule: AppFormattingRule = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(rule.style_mode, None);
+    assert_eq!(serde_json::to_value(&rule).unwrap(), legacy);
+
+    // What a version without the field reads: every other key, preset included.
+    #[derive(serde::Deserialize)]
+    struct OlderRule {
+        preset: EnhancementPreset,
+        press_enter: bool,
+    }
+
+    for (mode, name) in [
+        (AppRuleStyleMode::Automatic, "automatic"),
+        (AppRuleStyleMode::Custom, "custom"),
+    ] {
+        let sanitized = sanitize_writing_settings(WritingSettings {
+            app_formatting_rules: vec![AppFormattingRule {
+                style_mode: Some(mode),
+                ..rule.clone()
+            }],
+            ..WritingSettings::default()
+        });
+        let json = serde_json::to_value(&sanitized).unwrap();
+        let saved = &json["app_formatting_rules"][0];
+        assert_eq!(saved["style_mode"], name);
+        let older: OlderRule = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(older.preset, EnhancementPreset::CleanDictation);
+        assert!(older.press_enter);
+        let back: WritingSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.app_formatting_rules[0].style_mode, Some(mode));
+    }
 }

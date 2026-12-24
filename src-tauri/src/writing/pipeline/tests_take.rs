@@ -53,6 +53,7 @@ mod take_app {
             delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: app.into(),
             preset,
+            style_mode: None,
             enabled: true,
             press_enter: false,
         }

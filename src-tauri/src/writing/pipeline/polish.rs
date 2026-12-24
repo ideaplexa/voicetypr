@@ -183,7 +183,7 @@ async fn run_configured_polish(
     };
     let ai_context =
         smart_formatting_ai_context(request.settings, request.transcript_language.as_deref());
-    let app_category_hint = request.config.prompt_guidance();
+    let destination = request.config.destination_profile();
     let result = crate::commands::ai::polish_text_typed(
         &request.app,
         request.text,
@@ -191,7 +191,7 @@ async fn run_configured_polish(
         request.translation_target,
         request.transcript_language.as_deref(),
         ai_context.as_deref(),
-        app_category_hint.as_deref(),
+        destination,
         request.tone_app_name,
         request.needs_output_language_transform,
         request.settings.spoken_punctuation,

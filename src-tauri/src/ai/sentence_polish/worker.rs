@@ -226,11 +226,17 @@ async fn prepare_speculation(
         .map_err(|_| ())?;
     let context =
         crate::writing::smart_formatting_ai_context(&writing, transcript_language.as_deref());
-    let category = config.prompt_guidance();
     let tone_app_name = crate::recording::queue::hint(generation)
         .and_then(|hint| hint.app_name)
         .filter(|_| !crate::recording::headless::is(generation));
-    let tone = crate::writing::tone::prompt_guidance(app, tone_app_name.as_deref(), keep_words);
+    let destination =
+        config
+            .destination_profile()
+            .with_learned_tone(crate::writing::tone::prompt_guidance(
+                app,
+                tone_app_name.as_deref(),
+                keep_words,
+            ));
     let prompt = crate::ai::polish::assemble_prompt_parts(
         &crate::ai::EnhancementOptions {
             preset: config.preset,
@@ -238,12 +244,12 @@ async fn prepare_speculation(
         translation.target(),
         transcript_language.as_deref(),
         context.as_deref(),
-        category.as_deref(),
+        destination.destination_guidance().as_deref(),
         keep_words,
     )
     .with_spoken_punctuation(writing.spoken_punctuation)
     .with_disfluency_policy(crate::ai::polish::disfluency_policy(app))
-    .with_learned_register(tone.as_deref(), !keep_words);
+    .with_learned_register(destination.learned_tone.as_deref(), !keep_words);
     let fingerprint = ConfigFingerprint::new(ConfigFingerprintInput {
         provider: &runtime.provider,
         model: &runtime.model,

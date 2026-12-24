@@ -31,3 +31,14 @@ describe("app-or-website target normalization", () => {
     ).toBe("audio_clip");
   });
 });
+
+describe("app rule style mode", () => {
+  it("keeps a saved mode and adds none to a legacy or unknown one", () => {
+    expect(normalizeAppFormattingRule({ app_name: "Slack", style_mode: "automatic" }).style_mode).toBe("automatic");
+    expect(normalizeAppFormattingRule({ app_name: "Slack", style_mode: "custom" }).style_mode).toBe("custom");
+    expect(normalizeAppFormattingRule({ app_name: "Slack" })).not.toHaveProperty("style_mode");
+    expect(
+      normalizeAppFormattingRule({ app_name: "Slack", style_mode: "other" as "custom" }),
+    ).not.toHaveProperty("style_mode");
+  });
+});

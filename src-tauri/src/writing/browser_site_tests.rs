@@ -70,6 +70,7 @@ fn explicit_browser_formatting_rule_overrides_site_category_and_suppresses_nudge
             delivery_mode: crate::writing::AppDeliveryMode::Text,
             app_name: "chrome".into(),
             preset: EnhancementPreset::Writing,
+            style_mode: None,
             enabled: true,
             press_enter: false,
         }],
@@ -106,6 +107,7 @@ fn ephemeral_browser_hosts_drive_specific_rules_and_notes_without_serializing() 
         delivery_mode: crate::writing::AppDeliveryMode::Text,
         app_name: app_name.into(),
         preset,
+        style_mode: None,
         enabled: true,
         press_enter: false,
     };
@@ -362,6 +364,7 @@ fn website_and_builtin_ai_enter_requests_carry_the_required_domain() {
         delivery_mode: crate::writing::AppDeliveryMode::Text,
         app_name: app_name.into(),
         preset: EnhancementPreset::Message,
+        style_mode: None,
         enabled: true,
         press_enter: true,
     };

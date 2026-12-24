@@ -513,6 +513,7 @@ mod tests {
             polish_destination: None,
             physical_category_hint: Some(crate::writing::AppCategory::Browser),
             site_pending: true,
+            rule_guidance: crate::writing::RuleGuidance::Automatic,
         };
         assert!(
             !ready_to_warm(&pending_cfg),

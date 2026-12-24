@@ -309,6 +309,7 @@ mod tests {
         AppFormattingRule {
             app_name: app.into(),
             preset: EnhancementPreset::PersonalDictation,
+            style_mode: None,
             enabled: true,
             press_enter: false,
             delivery_mode,

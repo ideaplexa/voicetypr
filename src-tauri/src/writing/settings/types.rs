@@ -105,10 +105,23 @@ pub enum AppDeliveryMode {
     AudioClip,
 }
 
+/// Whether an app rule chooses a style. Absent on rules saved before it existed,
+/// which keep their old meaning (see `pipeline::destination_profile`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRuleStyleMode {
+    /// The global style and the automatic guidance for the app.
+    Automatic,
+    /// The rule's `preset`, replacing that guidance.
+    Custom,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppFormattingRule {
     pub app_name: String,
     pub preset: EnhancementPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_mode: Option<AppRuleStyleMode>,
     /// Whether `preset` applies. Enter after pasting does not depend on it.
     #[serde(default = "default_enabled")]
     pub enabled: bool,

@@ -115,6 +115,7 @@ pub fn sanitize_writing_settings(settings: WritingSettings) -> WritingSettings {
                 Some(AppFormattingRule {
                     app_name: clean_name,
                     preset: rule.preset,
+                    style_mode: rule.style_mode,
                     enabled: rule.enabled,
                     press_enter: rule.press_enter,
                     delivery_mode: if domain.is_some() {

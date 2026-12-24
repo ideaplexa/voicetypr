@@ -11,13 +11,12 @@ use crate::commands::settings::{
 use crate::recording::take::TakeId;
 use crate::transcription::TranscriptionResult;
 use crate::whisper::languages::is_language_supported;
-use crate::writing::app_category::UNKNOWN_TERMINAL_HINT;
-use crate::writing::app_rules::overrides_destination;
 use crate::writing::{
-    category_label, category_prompt_hint, classify, load_writing_settings,
-    sanitize_writing_settings, AppCategory, AppFormattingRule, ContextHint, PolishDestination,
-    WritingProfile, WritingSettings,
+    classify, load_writing_settings, sanitize_writing_settings, AppCategory, AppFormattingRule,
+    ContextHint, PolishDestination, WritingProfile, WritingSettings,
 };
+
+use super::destination_profile::{DestinationProfile, RuleGuidance};
 
 fn enabled_app_rules(settings: &WritingSettings) -> impl Iterator<Item = &AppFormattingRule> {
     settings
@@ -81,22 +80,21 @@ pub struct EffectiveConfig {
     pub polish_destination: Option<PolishDestination>,
     pub(crate) physical_category_hint: Option<AppCategory>,
     pub(crate) site_pending: bool,
+    pub(crate) rule_guidance: RuleGuidance,
 }
 
 impl EffectiveConfig {
+    pub(crate) fn destination_profile(&self) -> DestinationProfile {
+        DestinationProfile {
+            app_category: self.category_hint.unwrap_or(AppCategory::Other),
+            destination_kind: self.polish_destination,
+            learned_tone: None,
+            explicit_rule: self.rule_guidance,
+        }
+    }
+
     pub(crate) fn prompt_guidance(&self) -> Option<String> {
-        let category = match (self.category_hint?, self.polish_destination) {
-            (AppCategory::Terminal, Some(PolishDestination::AgentPrompt)) => AppCategory::AiApps,
-            (category, _) => category,
-        };
-        let hint = match (category, self.polish_destination) {
-            (AppCategory::Terminal, None) => UNKNOWN_TERMINAL_HINT,
-            _ => category_prompt_hint(category)?,
-        };
-        Some(format!(
-            "You are dictating into a {} context. {hint}",
-            category_label(category)
-        ))
+        self.destination_profile().destination_guidance()
     }
 }
 
@@ -115,20 +113,13 @@ pub(crate) fn matching_app_formatting_rule<'a>(
         .map(|(rule, _)| rule)
 }
 
-fn matching_app_formatting_preset(
-    settings: &WritingSettings,
-    active_app: Option<&ContextHint>,
-) -> Option<EnhancementPreset> {
-    matching_app_formatting_rule(settings, active_app).map(|rule| rule.preset)
-}
-
 /// Whether the matching rule's style replaces the automatic guidance, which
 /// makes looking up the browser's site for Polish pointless.
 pub(crate) fn has_matching_app_formatting_rule(
     settings: &WritingSettings,
     active_app: Option<&ContextHint>,
 ) -> bool {
-    matching_app_formatting_preset(settings, active_app).is_some_and(overrides_destination)
+    RuleGuidance::of(matching_app_formatting_rule(settings, active_app)).overrides_destination()
 }
 
 pub fn resolve_pipeline_config(
@@ -165,11 +156,11 @@ fn resolve_pipeline_config_with_destination(
             || !preset.requires_ai_formatting()
             || (local_light_ready && preset == EnhancementPreset::CleanDictation)
     };
-    let matched_rule = matching_app_formatting_preset(settings, active_app);
-    // A rule's chosen style replaces the auto category nudge; other rules
-    // inherit it. Judged on the raw rule, not the AI-filtered preset, so the
-    // choice still wins when AI is unavailable.
-    let style_override = matched_rule.is_some_and(overrides_destination);
+    let matched_rule = matching_app_formatting_rule(settings, active_app);
+    // Judged on the raw rule, not the AI-filtered preset, so an explicit choice
+    // still wins when AI is unavailable.
+    let rule_guidance = RuleGuidance::of(matched_rule);
+    let style_override = rule_guidance.overrides_destination();
     let physical_category_hint = if style_override {
         None
     } else {
@@ -178,7 +169,9 @@ fn resolve_pipeline_config_with_destination(
     let category_hint =
         crate::writing::browser_site::resolve_polish_category(style_override, active_app, browser);
     let site_pending = !style_override && browser.site_pending;
-    let app_preset = matched_rule.filter(|preset| preset_available(*preset));
+    let app_preset = matched_rule
+        .and_then(|rule| rule_guidance.rule_preset(rule))
+        .filter(|preset| preset_available(*preset));
     let mut preset = app_preset.unwrap_or(global_preset);
 
     if preset.requires_ai_formatting() && !preset_available(preset) {
@@ -202,6 +195,7 @@ fn resolve_pipeline_config_with_destination(
             .and_then(|hint| hint.polish_destination),
         physical_category_hint,
         site_pending,
+        rule_guidance,
     }
 }
 
@@ -477,12 +471,13 @@ pub(crate) fn capture_app_with_pid() -> Option<(u64, ContextHint)> {
 mod tests {
     use super::*;
     use crate::writing::browser_site::BrowserDestinationState;
-    use crate::writing::AppDeliveryMode;
+    use crate::writing::{category_prompt_hint, AppDeliveryMode};
 
     fn rule(app_name: &str, preset: EnhancementPreset) -> AppFormattingRule {
         AppFormattingRule {
             app_name: app_name.into(),
             preset,
+            style_mode: None,
             enabled: true,
             press_enter: true,
             delivery_mode: AppDeliveryMode::Text,

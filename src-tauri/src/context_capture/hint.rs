@@ -416,6 +416,7 @@ mod tests {
                 delivery_mode: crate::writing::AppDeliveryMode::Text,
                 app_name: "Slack".into(),
                 preset: crate::ai::prompts::EnhancementPreset::Message,
+                style_mode: None,
                 enabled: true,
                 press_enter: true,
             }]

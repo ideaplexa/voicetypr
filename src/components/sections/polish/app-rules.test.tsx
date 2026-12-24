@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import { AppRulesCard } from "@/components/polish/AppRulesCard";
-import type { AppFormattingRule } from "@/types/writing";
+import { mergeWritingSettings, type AppFormattingRule } from "@/types/writing";
 
 const rules: AppFormattingRule[] = [
   { app_name: "Slack", preset: "Message", enabled: true, press_enter: false, delivery_mode: "text" },
@@ -60,7 +60,7 @@ it("retains app editing, style selection, enable and delete behavior inside the 
   expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], app_name: "Mail" }, rules[1]] });
   await user.click(screen.getByRole("combobox", { name: "Style for Slack" }));
   await user.click(await screen.findByRole("option", { name: "Writing" }));
-  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], preset: "Writing" }, rules[1]] });
+  expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], preset: "Writing", style_mode: "custom" }, rules[1]] });
   await user.click(screen.getByRole("switch", { name: "Enable Slack style" }));
   expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [{ ...rules[0], enabled: false }, rules[1]] });
   await user.click(screen.getByRole("button", { name: "Delete Slack style" }));
@@ -71,7 +71,7 @@ it("adds a new app expanded with Enter after pasting off", async () => {
   const change = renderRules();
   await userEvent.setup().click(screen.getByRole("button", { name: "Add app rule" }));
   expect(change).toHaveBeenLastCalledWith({
-    app_formatting_rules: [...rules, { app_name: "", preset: "CleanDictation", enabled: true, press_enter: false, delivery_mode: "text" }],
+    app_formatting_rules: [...rules, { app_name: "", preset: "CleanDictation", style_mode: "automatic", enabled: true, press_enter: false, delivery_mode: "text" }],
   });
 });
 
@@ -174,4 +174,45 @@ it("typing a partial query and opening suggestions does not commit the half-type
   expect(change).toHaveBeenLastCalledWith({
     app_formatting_rules: [{ ...rules[0], app_name: "app.slack.com" }, rules[1]],
   });
+});
+
+it("offers Automatic first and keeps a Clean fallback preset when it is chosen", async () => {
+  const change = renderRules();
+  const user = userEvent.setup();
+  await expand("Slack");
+  await user.click(screen.getByRole("combobox", { name: "Style for Slack" }));
+  const options = await screen.findAllByRole("option");
+  expect(options[0]).toHaveTextContent("Automatic (match app)");
+  await user.click(options[0]);
+  expect(change).toHaveBeenLastCalledWith({
+    app_formatting_rules: [{ ...rules[0], preset: "CleanDictation", style_mode: "automatic" }, rules[1]],
+  });
+});
+
+it("labels an automatic rule and makes a chosen Clean style explicit", async () => {
+  const change = vi.fn();
+  render(<AppRulesCard
+    rules={[{ ...rules[0], preset: "CleanDictation", style_mode: "automatic" }]}
+    onWritingSettingsChange={change}
+    modeAvailable={() => true}
+  />);
+  const user = userEvent.setup();
+  expect(screen.getByRole("button", { name: /Slack · Automatic/ })).toBeTruthy();
+  await expand("Slack");
+  await user.click(screen.getByRole("combobox", { name: "Style for Slack" }));
+  await user.click(await screen.findByRole("option", { name: "Clean" }));
+  expect(change).toHaveBeenLastCalledWith({
+    app_formatting_rules: [{ ...rules[0], preset: "CleanDictation", style_mode: "custom" }],
+  });
+});
+
+it("saves a legacy rule without a style mode until its style is changed", async () => {
+  const change = vi.fn();
+  render(<StatefulRules change={change} />);
+  await expand("Slack");
+  await userEvent.setup().click(screen.getByRole("switch", { name: "Press Enter after pasting in Slack" }));
+  const saved: AppFormattingRule[] = change.mock.lastCall?.[0].app_formatting_rules;
+  const reloaded = mergeWritingSettings(JSON.parse(JSON.stringify({ app_formatting_rules: saved })));
+  expect(reloaded.app_formatting_rules[0]).toEqual({ ...rules[0], press_enter: true });
+  expect(reloaded.app_formatting_rules[0]).not.toHaveProperty("style_mode");
 });
