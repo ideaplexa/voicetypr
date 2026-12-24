@@ -151,7 +151,20 @@ foreach ($exe in $testExes) {
         }
         if ($LASTEXITCODE -ne 0) { $failed = 1 }
     } finally {
-        if ($stage) { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
+        if ($stage) {
+            # Brief antivirus/loader handles on newly manifest-edited test exes on windows-2022
+            # can reject immediate deletion; retry briefly and never fail a passing test run on temp cleanup.
+            for ($attempt = 0; $attempt -lt 5 -and (Test-Path -LiteralPath $stage.FullName); $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $stage.FullName -Recurse -Force -ErrorAction Stop
+                } catch {
+                    if ($attempt -lt 4) { Start-Sleep -Milliseconds 250 }
+                }
+            }
+            if (Test-Path -LiteralPath $stage.FullName) {
+                Remove-Item -LiteralPath $stage.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
 if ($ArtifactFile -and -not $NoBuild -and -not $failed) {

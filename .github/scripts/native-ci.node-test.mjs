@@ -49,7 +49,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
     ],
     [
       'windows',
-      'depot-windows-2022-16',
+      'windows-2022',
       [
         ['windows-checks', 'run_windows_checks'],
         ['windows-bundle', 'run_windows_bundle'],
@@ -138,6 +138,9 @@ test('macos-rc runs only the long RC rows in parallel with the full macOS setup'
   }
   assert.ok(rc.includes('uses: Swatinem/rust-cache@'));
   assert.ok(rc.includes('prefix-key: v0-rust-whisper-eager-v1'));
+  assert.ok(rc.includes('shared-key: macos-arm64-checks'));
+  assert.ok(rc.includes('save-if: false'));
+  assert.ok(checks.includes('shared-key: macos-arm64-checks'));
   assert.ok(rc.includes('env-vars: GGML CMAKE'));
   assert.ok(rc.includes('key: rc-check-base-en-a03779c8-${{ hashFiles(\'scripts/rc-check/clips.json\') }}'));
   assert.ok(rc.includes('run: bash scripts/rc-check/ci.sh\n'));
@@ -240,9 +243,11 @@ test('windows build outputs are workspace-sibling and drive-letter agnostic', ()
 
   assert.equal(
     (native.match(/workspaces: src-tauri -> \.\.\/\.\.\/b\/app/g) || []).length,
-    2,
-    'both Windows rust-cache definitions cache the workspace-sibling app target',
+    3,
+    'all three Windows rust-cache definitions cache or restore the workspace-sibling app target',
   );
+  assert.ok(job('windows-haswell-sde').includes('shared-key: windows-x64-tests'));
+  assert.ok(job('windows-haswell-sde').includes('save-if: false'));
   assert.ok(!native.includes('../../../../b/app'));
 
   const action = read('../actions/whisper-vulkan/action.yml');
