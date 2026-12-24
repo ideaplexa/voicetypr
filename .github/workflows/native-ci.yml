@@ -1,8 +1,9 @@
 name: Native CI
 
-# Reusable native lanes. Build and test jobs run on literal Depot runner labels
-# (depot-windows-2022-16, depot-ubuntu-24.04-8); macOS stays on GitHub-hosted
-# macos-15 to avoid Depot and macos-26 capacity stalls; the tiny
+# Reusable native lanes. Primary Windows lanes run on GitHub-hosted
+# windows-2022 and macOS stays on GitHub-hosted macos-15; Depot runners remain
+# only for rust-speech-cpu-checks (depot-ubuntu-24.04-8) and the label-gated
+# return-probe-rows / stop-stage-rows jobs (depot-windows-2022-16); the tiny
 # gate jobs stay on GitHub-hosted ubuntu-latest. Callers cannot inject a
 # runner label, matrix, timeout, or checkout ref. The original caller `github`
 # context (event, ref, sha) is retained, so checkout lands on the caller's revision.
@@ -115,6 +116,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
+          shared-key: macos-arm64-checks
           env-vars: GGML CMAKE
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
@@ -258,8 +260,9 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
+          shared-key: macos-arm64-checks
           env-vars: GGML CMAKE
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
+          save-if: false
           workspaces: src-tauri
 
       - *install
@@ -306,7 +309,7 @@ jobs:
 
   windows-checks:
     if: ${{ inputs.run_windows_checks }}
-    runs-on: depot-windows-2022-16
+    runs-on: windows-2022
     timeout-minutes: 150
     outputs:
       rss: ${{ steps.rss.outputs.receipt }}
@@ -341,8 +344,7 @@ jobs:
           "CARGO_TARGET_DIR=$appTarget" >> $env:GITHUB_ENV
           "VOICETYPR_VULKAN_TARGET_DIR=$vulkanTarget" >> $env:GITHUB_ENV
 
-      - &windows-test-cache
-        name: Rust cache
+      - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
@@ -447,7 +449,7 @@ jobs:
 
   windows-bundle:
     if: ${{ inputs.run_windows_bundle }}
-    runs-on: depot-windows-2022-16
+    runs-on: windows-2022
     timeout-minutes: 150
     env: &windows-env
       VULKAN_RUNTIME_VERSION: 1.4.328.1
@@ -614,7 +616,7 @@ jobs:
   # This smoke also compiles the app's test harness for the engine transcription.
   windows-haswell-sde:
     if: ${{ inputs.run_windows_haswell_sde }}
-    runs-on: depot-windows-2022-16
+    runs-on: windows-2022
     timeout-minutes: 150
     env: *windows-env
     steps:
@@ -623,7 +625,14 @@ jobs:
       - *node
       - *rust
       - *target
-      - *windows-test-cache
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          # whisper-rs-sys does not track GGML_* or CMAKE_* as Cargo rerun triggers.
+          env-vars: GGML CMAKE
+          shared-key: windows-x64-tests
+          save-if: false
+          workspaces: src-tauri -> ../../b/app
 
       - name: Restore or build Whisper Vulkan sidecar with loader
         uses: ./.github/actions/whisper-vulkan
