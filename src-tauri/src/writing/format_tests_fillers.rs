@@ -112,7 +112,6 @@ fn beta5_pipeline_formatter_preserves_real_words() {
     let stage = FormatStageSettings {
         paragraphs: false,
         remove_fillers: true,
-        ..FormatStageSettings::default()
     };
     for (input, expected) in [
         ("They took him to the ER.", "They took him to the ER."),

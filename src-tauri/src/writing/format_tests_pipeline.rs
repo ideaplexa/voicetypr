@@ -41,7 +41,6 @@ fn glue_formats_with_engine_casing_and_language() {
     let stage = FormatStageSettings {
         paragraphs: true,
         remove_fillers: false,
-        ..FormatStageSettings::default()
     };
     let whisper = transcription("hello world. i agree");
     assert_eq!(
@@ -61,7 +60,6 @@ fn unknown_language_infers_english_only_when_function_words_lead_uniquely() {
     let stage = FormatStageSettings {
         paragraphs: false,
         remove_fillers: true,
-        ..FormatStageSettings::default()
     };
     let english = transcription("Um, I'm not sure, but let's see.");
     assert_eq!(
@@ -115,14 +113,12 @@ fn glue_inserts_paragraphs_from_segment_gaps() {
     let stage = FormatStageSettings {
         paragraphs: true,
         remove_fillers: false,
-        ..FormatStageSettings::default()
     };
     let out = format_for_transcription(&text, &result, Some("en"), stage, &[]).unwrap();
     assert!(out.contains(".\n\n"));
     let off = FormatStageSettings {
         paragraphs: false,
         remove_fillers: false,
-        ..FormatStageSettings::default()
     };
     let out = format_for_transcription(&text, &result, Some("en"), off, &[]).unwrap();
     assert!(!out.contains('\n'));

@@ -273,14 +273,14 @@ describe("ModelsSection per-model options", () => {
     renderSection();
     await expandAdvanced();
     await screen.findByTestId("model-options");
-    expect(screen.queryByText("Polish already handles this.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Polish already handles paragraphs/)).not.toBeInTheDocument();
   });
 
-  it("shows the Polish note when Polish is on", async () => {
+  it("shows the Polish note on paragraphs when Polish is on", async () => {
     polishOn = true;
     renderSection();
     await expandAdvanced();
-    expect(await screen.findByText("Polish already handles this.")).toBeInTheDocument();
+    expect(await screen.findByText(/Polish already handles paragraphs/)).toBeInTheDocument();
   });
 
   it("activates live preview through the rollback-safe backend command", async () => {

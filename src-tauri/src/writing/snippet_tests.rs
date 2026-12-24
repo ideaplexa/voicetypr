@@ -185,7 +185,6 @@ fn multilingual_snippets_match_only_the_intended_whole_utterance() {
                     FormatStageSettings {
                         paragraphs: false,
                         remove_fillers: false,
-                        ..FormatStageSettings::default()
                     },
                     &[],
                 )

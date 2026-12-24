@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudCapabilityLabel } from "./cloudCapabilities";
@@ -6,6 +6,7 @@ import { ModelOptions } from "./ModelOptions";
 
 const mocks = vi.hoisted(() => ({
   updateSettings: vi.fn(),
+  invoke: vi.fn(),
   settings: {} as Record<string, unknown>,
   polishOn: false,
 }));
@@ -18,9 +19,7 @@ vi.mock("@/contexts/SettingsContext", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (command: string) =>
-    command === "get_ai_settings" ? { enabled: mocks.polishOn } : null,
-  ),
+  invoke: (...args: unknown[]) => mocks.invoke(...args),
 }));
 vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: vi.fn() }));
 
@@ -39,6 +38,9 @@ describe("Gemini cleanup option", () => {
     mocks.settings = {};
     mocks.polishOn = false;
     mocks.updateSettings.mockReset().mockResolvedValue(undefined);
+    mocks.invoke.mockReset().mockImplementation(async (command: unknown) =>
+      command === "get_ai_settings" ? { enabled: mocks.polishOn } : null,
+    );
   });
 
   it("is off until the user turns it on", async () => {
@@ -52,9 +54,9 @@ describe("Gemini cleanup option", () => {
   it("does not warn when only Polish is on", async () => {
     mocks.polishOn = true;
     renderOptions("gemini");
-    // Shown once the Polish state has loaded, so the absence below is real.
-    expect(await screen.findByText("Polish already handles this.")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_ai_settings"));
     expect(screen.queryByText(/cleaned twice/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Polish already handles this.")).not.toBeInTheDocument();
   });
 
   it("warns about double cleanup when Polish and Gemini cleanup are both on", async () => {

@@ -124,7 +124,6 @@ mod tests {
                 FormatStageSettings {
                     paragraphs: true,
                     remove_fillers: false,
-                    ..FormatStageSettings::default()
                 },
                 &[],
             )

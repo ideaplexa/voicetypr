@@ -68,7 +68,6 @@ pub(super) fn deterministic_output(transcription: &TranscriptionResult) -> Strin
         FormatStageSettings {
             paragraphs: true,
             remove_fillers: true,
-            ..FormatStageSettings::default()
         },
         &protected_terms(&settings, transcription.transcript_language.as_deref()),
     );
@@ -105,7 +104,6 @@ pub(super) fn format_with_fillers(text: &str, remove_fillers: bool) -> String {
         FormatStageSettings {
             paragraphs: true,
             remove_fillers,
-            ..FormatStageSettings::default()
         },
         &[],
     )

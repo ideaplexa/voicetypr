@@ -385,9 +385,11 @@ async fn unload_if_holding_ignores_other_directories_and_honours_cancel() {
     let cancel = token();
     let publish = slot.unload_if_holding(Path::new("a"), &cancel);
     tokio::pin!(publish);
-    assert!(tokio::time::timeout(Duration::from_millis(50), &mut publish)
-        .await
-        .is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut publish)
+            .await
+            .is_err()
+    );
     cancel.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(5), publish)
         .await

@@ -140,8 +140,10 @@ core of Phase 2.
 
 Phase 6.
 
-- Instant, undoable inline editing ("scratch that", "new line") inside a
-  dictation. Today's optional voice commands act only on a whole dictation.
+- Instant, undoable live inline editing ("scratch that", "new line") while
+  speaking. Post-stop inline edits ("scratch that", "delete last word",
+  "new line") and standalone voice commands are already shipped and run
+  consistently before Polish.
 - Command Mode hotkey.
 - Project-aware agent vocabulary, plus MCP and hooks.
 
@@ -169,7 +171,7 @@ Phase 7. Priority 2 still keeps the speech core portable to iOS and Android.
 | 1 (research) | 8 | Our own small Polish model | 1, 3 | Plan only ([084](084-local-polish-model.md)); Labs build published |
 | 2 (enabler) | 2 | Clean core, CLI-first | — | Partly built (`voicetypr-speech`, `transcript-text` crates) |
 | 2 | 4 | Engines and own local runtime (without 4.3) | 1; wiring needs 2 | Partly built |
-| 3 | 6 | Live voice editing and agents | 2 | Partly built (whole-dictation commands) |
+| 3 | 6 | Live voice editing and agents | 2 | Partly built (standalone commands + post-stop inline edits) |
 | 4 | 4.3 | Indic track | 1 | Not started |
 | 5 | 5 | Accounts, onboarding, trial, sync, Plus | Backend track | Partly built (setup, click-to-start trial) |
 | 6 | 7 | Mobile (Expo, iOS + Android) and watch | 2, 5 | Not started |

@@ -84,8 +84,10 @@ describe("recording system ownership contracts", () => {
     expect(owned).toBeGreaterThan(-1);
     expect(construct.indexOf("EngineStreamCapabilities::for_engine(")).toBeGreaterThan(owned);
     expect(construct).toContain(".supports_streaming");
-    expect(construct).toContain("(setup.preview.tap || realtime) && supported");
+    expect(construct).toContain("let streamable = !setup.preview.audio_clip && direct && supported;");
+    expect(construct).toContain("streamable && (setup.preview.tap || realtime)");
     expect(construct).toContain("(setup.preview.engine || realtime) && supported");
+    expect(construct).toContain("let tap = streamable && setup.preview.tap || factory.is_some();");
   });
 
   it("switches microphones through cancellation, not a bare recorder stop", () => {

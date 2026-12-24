@@ -113,7 +113,9 @@ export function ModelOptions({
               ? "Deepgram paragraphs need Real-time words off."
               : engine === "deepgram"
                 ? "New paragraph at long pauses. Turn off to get Deepgram text sooner."
-                : "Starts a new paragraph when you pause on long dictations"
+                : polishOn
+                  ? "Starts a new paragraph at long pauses. Polish already handles paragraphs."
+                  : "Starts a new paragraph when you pause on long dictations"
           }
           control={
             <Switch
@@ -146,8 +148,8 @@ export function ModelOptions({
           title="Gemini cleanup"
           description={
             polishOn && settings?.gemini_native_cleanup === true
-              ? "Gemini cleans up your speech itself. Polish is also on, so text is cleaned twice; one is enough."
-              : "Let Gemini clean up filler words and punctuation directly."
+              ? "Gemini cleans up fillers and punctuation directly (overrides Remove filler words). Polish is also on, so text is cleaned twice; one is enough."
+              : "Let Gemini clean up filler words and punctuation directly (overrides Remove filler words when on)."
           }
           control={
             <Switch
@@ -158,9 +160,6 @@ export function ModelOptions({
             />
           }
         />
-      ) : null}
-      {polishOn && (showParagraphs || showFillers) ? (
-        <p className="py-2 text-xs text-muted-foreground">Polish already handles this.</p>
       ) : null}
       </div>
     </div>

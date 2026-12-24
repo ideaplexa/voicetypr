@@ -31,7 +31,6 @@ fn french_spacing_survives_engine_and_shared_writing_stages() {
                 let stage = FormatStageSettings {
                     paragraphs: false,
                     remove_fillers: true,
-                    ..FormatStageSettings::default()
                 };
                 // Non-French negative fixtures use native casing so their byte
                 // assertion isolates spacing rather than English capitalization.
