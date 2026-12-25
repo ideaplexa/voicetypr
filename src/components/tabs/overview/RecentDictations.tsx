@@ -32,10 +32,15 @@ function wordCount(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
+/** A voice command deleted every word; the original stays in History. */
+function isCleared(item: TranscriptionHistory): boolean {
+  return !item.text.trim() && Boolean(item.writing?.pre_edit_text);
+}
+
 function facts(item: TranscriptionHistory): string {
   const duration = durationLabel(item.writing?.audio_duration_ms);
-  const words = `${wordCount(item.text)} words`;
-  return duration ? `${duration} · ${words}` : words;
+  const words = isCleared(item) ? null : `${wordCount(item.text)} words`;
+  return [duration, words].filter(Boolean).join(" · ");
 }
 
 function destination(item: TranscriptionHistory) {
@@ -134,6 +139,7 @@ export function RecentDictations({
             const target = destination(item);
             const SourceIcon = sourceIcon(item.writing?.source);
             const copied = copiedId === item.id;
+            const cleared = isCleared(item);
             return (
               <article
                 key={item.id}
@@ -165,15 +171,17 @@ export function RecentDictations({
                       </span>
                     ) : null}
                     <span className="ml-auto flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label={copied ? `Copied dictation from ${target.label}` : `Copy dictation from ${target.label}`}
-                        onClick={(event) => copy(event, item)}
-                        className="inline-flex h-7 items-center gap-1.5 rounded-[8px] border border-border bg-card px-2.5 text-[12px] font-medium text-foreground opacity-100 shadow-2xs transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-                      >
-                        {copied ? <Check aria-hidden className="size-[13px] text-sage" /> : <Copy aria-hidden className="size-[13px]" />}
-                        {copied ? "Copied" : "Copy"}
-                      </button>
+                      {cleared ? null : (
+                        <button
+                          type="button"
+                          aria-label={copied ? `Copied dictation from ${target.label}` : `Copy dictation from ${target.label}`}
+                          onClick={(event) => copy(event, item)}
+                          className="inline-flex h-7 items-center gap-1.5 rounded-[8px] border border-border bg-card px-2.5 text-[12px] font-medium text-foreground opacity-100 shadow-2xs transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                        >
+                          {copied ? <Check aria-hidden className="size-[13px] text-sage" /> : <Copy aria-hidden className="size-[13px]" />}
+                          {copied ? "Copied" : "Copy"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`Open dictation from ${target.label} in History`}
@@ -186,7 +194,7 @@ export function RecentDictations({
                     </span>
                   </div>
                   <p className="mt-1 line-clamp-3 max-w-[72ch] text-[13.5px] leading-[1.42] text-foreground">
-                    {item.text}
+                    {cleared ? <span className="italic text-muted-foreground">Cleared by voice edit</span> : item.text}
                   </p>
                 </div>
               </article>

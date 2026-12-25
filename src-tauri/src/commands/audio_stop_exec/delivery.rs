@@ -335,6 +335,7 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
     }
 
     if transcript_ready_cue_eligible(writing_succeeded, should_deliver)
+        && crate::recording::delivery::has_insertable_text(&final_text)
         && !crate::recording::headless::is(task_generation)
     {
         let cue_committed = persist_if_current(&app_state, task_generation, || {
@@ -417,9 +418,13 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
         Delivery::Copied { ms } => (true, DictationPaste::Skipped, Some(("clipboard", ms))),
         Delivery::CopyFailed { ms } => (false, DictationPaste::Skipped, Some(("clipboard", ms))),
         Delivery::Returned => (true, DictationPaste::Skipped, None),
+        Delivery::NothingToInsert => (false, DictationPaste::Skipped, None),
     };
     crate::recording::headless::since(task_generation, "stop_to_text_ms", stop_requested);
-    if delivered {
+    if delivery == Delivery::NothingToInsert {
+        // Nothing was attempted, so the journey neither succeeded nor failed.
+        dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Empty;
+    } else if delivered {
         delivery_journey.mark_succeeded();
         dictation_telemetry.facts.outcome = crate::product_analytics::DictationOutcome::Delivered;
     } else {

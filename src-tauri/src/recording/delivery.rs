@@ -45,6 +45,9 @@ pub(crate) enum Delivery {
     },
     /// A headless take: the text went back to the command line.
     Returned,
+    /// Voice edits left no text: the clipboard and the cursor stay untouched,
+    /// and History keeps what was said.
+    NothingToInsert,
 }
 
 impl Delivery {
@@ -65,7 +68,7 @@ impl Delivery {
             Self::Held => DeliveryOutcome::Held,
             Self::Discarded => DeliveryOutcome::Discarded,
             // No OS paste or clipboard delivery was attempted; the CLI received it.
-            Self::Returned => DeliveryOutcome::NotAttempted,
+            Self::Returned | Self::NothingToInsert => DeliveryOutcome::NotAttempted,
             Self::PasteFailed { .. } | Self::PasteUncertain { .. } | Self::CopyFailed { .. } => {
                 DeliveryOutcome::Failed
             }
@@ -112,6 +115,12 @@ pub(crate) async fn deliver_dictation(
         } else {
             Delivery::Discarded
         }
+    } else if let Some(empty) = nothing_to_insert(&state, generation, text) {
+        // No outcome is shown; Idle rests the island and the window may go.
+        if empty == Delivery::NothingToInsert {
+            crate::commands::pill_feedback::schedule_terminal_hide(app, generation, "cleared");
+        }
+        empty
     } else {
         let held = held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste));
         // An older take whose field lost focus is written or returned to first.
@@ -165,6 +174,23 @@ pub(crate) async fn deliver_dictation(
         give_back.finish(delivery.may_have_posted()).await;
     }
     delivery
+}
+
+/// Whether there is anything to type. A line break is text.
+pub(crate) fn has_insertable_text(text: &str) -> bool {
+    !text.trim().is_empty() || text.contains('\n')
+}
+
+/// Ends a take with nothing to type before anything touches the clipboard or
+/// the cursor: pasting "" would delete the selection.
+fn nothing_to_insert(state: &AppState, generation: u64, text: &str) -> Option<Delivery> {
+    if has_insertable_text(text) {
+        return None;
+    }
+    Some(
+        persist_if_current(state, generation, || Delivery::NothingToInsert)
+            .unwrap_or(Delivery::Discarded),
+    )
 }
 
 pub(crate) struct AudioClipDelivery {
@@ -463,6 +489,10 @@ fn failure_after_history(delivery: Delivery, saved: bool) -> Option<Delivered> {
 fn elapsed_ms(started: Instant) -> u64 {
     started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
+
+#[cfg(test)]
+#[path = "delivery_empty_tests.rs"]
+mod empty_tests;
 
 #[cfg(test)]
 mod tests {

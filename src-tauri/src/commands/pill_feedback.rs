@@ -107,7 +107,7 @@ fn terminal_timeout_ms(outcome: &str) -> Option<u64> {
     match outcome {
         "pasted" => Some(2400),
         "copied" | "no_permission" => None,
-        _ => Some(0), // Delivery failed before producing a terminal outcome.
+        _ => Some(0), // No terminal outcome is shown: a failed or empty delivery.
     }
 }
 
