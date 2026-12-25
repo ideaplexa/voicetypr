@@ -259,6 +259,35 @@ describe('CI change classification', () => {
     }
   });
 
+  it('runs checks only for ordinary voicetypr-cloud-stt source edits, keeping manifest/lockfile conservative', () => {
+    const sourceOnly = classifyChangedFiles([
+      'src-tauri/crates/voicetypr-cloud-stt/src/deepgram.rs',
+    ]);
+    assert.equal(sourceOnly.frontendRequired, false);
+    assert.equal(sourceOnly.nativeRequired, true);
+    assertLanes(sourceOnly, {
+      macosChecksRequired: true,
+      windowsChecksRequired: true,
+      macosBundleRequired: false,
+      windowsBundleRequired: false,
+      windowsHaswellSdeRequired: false,
+    });
+
+    for (const files of [
+      ['src-tauri/crates/voicetypr-cloud-stt/Cargo.toml'],
+      ['src-tauri/crates/voicetypr-cloud-stt/src/deepgram.rs', 'src-tauri/Cargo.lock'],
+    ]) {
+      const result = classifyChangedFiles(files);
+      assertLanes(result, {
+        macosChecksRequired: true,
+        windowsChecksRequired: true,
+        macosBundleRequired: true,
+        windowsBundleRequired: true,
+        windowsHaswellSdeRequired: true,
+      });
+    }
+  });
+
   it('runs checks only for an ordinary cross-platform Rust source change', () => {
     const result = classifyChangedFiles(['src-tauri/src/lib.rs']);
 

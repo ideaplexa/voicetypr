@@ -301,7 +301,9 @@ fn scrub_frames(event: &Event) -> Vec<Value> {
         .map(|frame| {
             let mut clean = json!({"lang":"rust","platform":"native","in_app":false});
             if let Some(function) = frame.get("function").and_then(Value::as_str).filter(|s| {
-                (s.starts_with("voicetypr::") || s.starts_with("voicetypr_lib::"))
+                (s.starts_with("voicetypr::")
+                    || s.starts_with("voicetypr_lib::")
+                    || s.starts_with("voicetypr_cloud_stt::"))
                     && s.len() <= 512
                     && s.chars()
                         .all(|c| c.is_ascii_alphanumeric() || "_:<> ,&()".contains(c))
@@ -499,12 +501,19 @@ pub(crate) fn crate_location(filename: &str) -> Option<String> {
     let relative = normalized
         .rsplit_once("/src-tauri/src/")
         .map(|(_, r)| format!("src/{r}"))
-        .or_else(|| normalized.starts_with("src/").then(|| normalized.clone()))?;
+        .or_else(|| {
+            normalized
+                .rsplit_once("/src-tauri/crates/voicetypr-cloud-stt/src/")
+                .map(|(_, r)| format!("crates/voicetypr-cloud-stt/src/{r}"))
+        })
+        .or_else(|| {
+            (normalized.starts_with("src/")
+                || normalized.starts_with("crates/voicetypr-cloud-stt/src/"))
+            .then(|| normalized.clone())
+        })?;
     if relative.len() > 160
         || relative.contains("..")
-        || !relative
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/_-.".contains(c))
+        || !relative.chars().all(|c| c.is_ascii_alphanumeric() || "/_-.".contains(c))
     {
         return None;
     }
@@ -741,22 +750,8 @@ mod payload_tests {
         let serialized = serde_json::to_value(clean).unwrap();
         assert_eq!(serialized["distinct_id"], install);
     }
-
-    #[test]
-    fn crash_file_has_only_relative_location_and_time() {
-        let record = local_panic_record(
-            Some(("/Users/private/project/src-tauri/src/commands/audio.rs", 42)),
-            "2026-10-03T00:00:00Z",
-        );
-        assert_eq!(
-            record,
-            "Panic at src/commands/audio.rs:42\nTime: 2026-10-03T00:00:00Z\n"
-        );
-        assert!(!record.contains("/Users/"));
-        assert!(!record.contains("Full info"));
-        assert_eq!(
-            local_panic_record(Some(("/private/dependency.rs", 1)), "time"),
-            "Panic at unknown\nTime: time\n"
-        );
-    }
 }
+
+#[cfg(test)]
+#[path = "telemetry_crate_tests.rs"]
+mod crate_tests;
