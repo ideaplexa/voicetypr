@@ -342,11 +342,18 @@ test('ci.yml exposes conservative classifier outputs and keeps frontend full-sui
     assert.ok(changes.includes(`echo "${fallbackLine}"`), fallbackLine);
   }
 
-  const frontend = job('frontend', ci);
-  assert.ok(frontend.includes("github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false'"));
-  assert.ok(frontend.includes("contains(github.event.pull_request.labels.*.name, 'full-ci')"));
-  assert.ok(frontend.includes("needs.changes.outputs.frontend_required != 'false'"));
-  assert.ok(frontend.includes('runs-on: ubuntu-latest'));
+  for (const lane of ['frontend-checks', 'frontend-tests']) {
+    const frontend = job(lane, ci);
+    assert.ok(frontend.includes("github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false'"), lane);
+    assert.ok(frontend.includes("contains(github.event.pull_request.labels.*.name, 'full-ci')"), lane);
+    assert.ok(frontend.includes("needs.changes.outputs.frontend_required != 'false'"), lane);
+    assert.ok(frontend.includes('runs-on: ubuntu-latest'), lane);
+  }
+  const frontendGate = job('frontend', ci);
+  assert.ok(frontendGate.includes('needs: [changes, frontend-checks, frontend-tests]'));
+  assert.ok(frontendGate.includes("needs.frontend-checks.result == 'success'"));
+  assert.ok(frontendGate.includes("needs.frontend-tests.result == 'success'"));
+  assert.ok(frontendGate.includes('runs-on: ubuntu-latest'));
   for (const control of ['changes', 'workflow', 'runner-capacity']) {
     assert.ok(job(control, ci).includes('runs-on: ubuntu-latest'), control);
   }
