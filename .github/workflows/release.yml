@@ -30,11 +30,12 @@ on:
         default: false
         type: boolean
       macos_intel_runner:
-        description: 'Runner for build-macos-x86_64 (macos-15 cross-compile, or macos-15-intel native fallback)'
+        description: 'Runner for build-macos-x86_64 (depot-macos-26 or macos-15 cross-compile, or macos-15-intel native fallback)'
         required: false
-        default: macos-15
+        default: depot-macos-26
         type: choice
         options:
+          - depot-macos-26
           - macos-15
           - macos-15-intel
 
@@ -188,7 +189,7 @@ jobs:
   # ===========================================
   release-sidecar-macos-local-polish:
     needs: prepare
-    runs-on: macos-15
+    runs-on: depot-macos-26
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -214,7 +215,7 @@ jobs:
 
   release-sidecar-macos-cohere:
     needs: prepare
-    runs-on: macos-15
+    runs-on: depot-macos-26
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -247,7 +248,7 @@ jobs:
 
   release-sidecar-windows-local-polish:
     needs: prepare
-    runs-on: windows-2022
+    runs-on: depot-windows-2022-16
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -260,9 +261,17 @@ jobs:
         with:
           node-version: '22.19.0'
 
+      - name: Prepare Local Polish scratch dir
+        id: scratch
+        shell: pwsh
+        run: |
+          $buildRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\b')).Replace('\', '/')
+          $localPolishScratch = "$buildRoot/local-polish"
+          "local-polish-scratch=$localPolishScratch" >> $env:GITHUB_OUTPUT
+
       - name: Build and verify pinned Local Polish sidecar
         env:
-          LOCAL_POLISH_SCRATCH: D:\b\local-polish
+          LOCAL_POLISH_SCRATCH: ${{ steps.scratch.outputs.local-polish-scratch }}
         run: node sidecar/local-polish/build.mjs
 
       - name: Upload Local Polish sidecar (Windows x64)
@@ -278,7 +287,7 @@ jobs:
   # ===========================================
   build-macos-aarch64:
     needs: [prepare, build-frontend]
-    runs-on: macos-15
+    runs-on: depot-macos-26
     timeout-minutes: 180
     permissions:
       actions: read
@@ -565,7 +574,7 @@ jobs:
   # ===========================================
   build-macos-x86_64:
     needs: [prepare, build-frontend]
-    runs-on: ${{ inputs.macos_intel_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_intel_runner || 'depot-macos-26' }}
     timeout-minutes: 180
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
@@ -823,20 +832,33 @@ jobs:
   # ===========================================
   build-windows:
     needs: [prepare, build-frontend]
-    runs-on: windows-2022
+    runs-on: depot-windows-2022-16
     timeout-minutes: 180
     permissions:
       actions: read
       contents: read
     env:
-      # Short paths keep whisper.cpp/ggml and Tauri builds below Windows path limits.
-      CARGO_TARGET_DIR: D:\b\app
       VULKAN_RUNTIME_VERSION: 1.4.328.1
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Prepare cargo target dir
+        id: target
+        shell: pwsh
+        run: |
+          # Keep Windows paths short and drive-letter agnostic across Depot and GitHub runners.
+          $buildRoot = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\b')).Replace('\', '/')
+          $appTarget = "$buildRoot/app"
+          $vulkanRoot = [IO.Path]::GetPathRoot($env:GITHUB_WORKSPACE).Replace('\', '/')
+          $vulkanTarget = "${vulkanRoot}v"
+          New-Item -ItemType Directory -Force -Path $appTarget, $vulkanTarget | Out-Null
+          "app-target=$appTarget" >> $env:GITHUB_OUTPUT
+          "vulkan-target=$vulkanTarget" >> $env:GITHUB_OUTPUT
+          "CARGO_TARGET_DIR=$appTarget" >> $env:GITHUB_ENV
+          "VOICETYPR_VULKAN_TARGET_DIR=$vulkanTarget" >> $env:GITHUB_ENV
 
       - name: Set GGML CPU baseline
         uses: ./.github/actions/ggml-cpu-baseline
@@ -863,8 +885,8 @@ jobs:
           env-vars: GGML CMAKE
           shared-key: windows-x64-build-vk${{ env.VULKAN_RUNTIME_VERSION }}
           workspaces: |
-            src-tauri -> ../../../../b/app
-            sidecar/whisper-vulkan -> ../../../../../b/vulkan
+            src-tauri -> ../../b/app
+            sidecar/whisper-vulkan -> ../../../../../v
 
       - name: Install Vulkan SDK
         uses: jakoch/install-vulkan-sdk-action@7fe84289ddbf750f7eff9f8e4588e600e1dd06c8  # v1.8.1
@@ -882,7 +904,7 @@ jobs:
       - name: Build whisper-vulkan sidecar (x86_64 only)
         shell: pwsh
         env:
-          CARGO_TARGET_DIR: D:\b\vulkan
+          CARGO_TARGET_DIR: ${{ steps.target.outputs.vulkan-target }}
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
           cargo build --manifest-path sidecar/whisper-vulkan/Cargo.toml --release
@@ -984,11 +1006,11 @@ jobs:
 
       - name: Check CPU baseline (no AVX-512 code)
         shell: bash
-        run: bash scripts/check-cpu-baseline.sh D:/b/app/x86_64-pc-windows-msvc/release/voicetypr.exe D:/b/vulkan/release/whisper-vulkan-sidecar.exe
+        run: bash scripts/check-cpu-baseline.sh "${{ steps.target.outputs.app-target }}/x86_64-pc-windows-msvc/release/voicetypr.exe" "${{ steps.target.outputs.vulkan-target }}/release/whisper-vulkan-sidecar.exe"
 
       - name: Check whisper.cpp was built optimised (/O2, NDEBUG)
         shell: bash
-        run: bash scripts/check-whisper-release-flags.sh D:/b/app/x86_64-pc-windows-msvc/release/build D:/b/vulkan/release/build
+        run: bash scripts/check-whisper-release-flags.sh "${{ steps.target.outputs.app-target }}/x86_64-pc-windows-msvc/release/build" "${{ steps.target.outputs.vulkan-target }}/release/build"
 
       # Silent install -> dependency check -> --version -> uninstall, on the exact
       # installer that ships (before it is signed and staged for upload).
@@ -1012,7 +1034,7 @@ jobs:
         uses: ./.github/actions/ivy-bridge-smoke
         timeout-minutes: 30
         with:
-          executable-path: ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-msvc/release/voicetypr.exe
+          executable-path: ${{ steps.target.outputs.app-target }}/x86_64-pc-windows-msvc/release/voicetypr.exe
       - name: Sign installer for updates
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}

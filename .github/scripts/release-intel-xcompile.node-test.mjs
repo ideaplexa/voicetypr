@@ -19,14 +19,14 @@ function releaseJob(name) {
   return block;
 }
 
-test('release Intel lane pilots macos-15 cross-compile with a one-click native fallback', () => {
+test('release Intel lane pilots depot-macos-26 cross-compile with fallbacks', () => {
   const inputs = release.split('env:')[0];
   assert.match(inputs, /      macos_intel_runner:\n/);
-  assert.match(inputs, /description: 'Runner for build-macos-x86_64 \(macos-15 cross-compile, or macos-15-intel native fallback\)'/);
-  assert.match(inputs, /type: choice\n        options:\n          - macos-15\n          - macos-15-intel/);
+  assert.match(inputs, /description: 'Runner for build-macos-x86_64 \(depot-macos-26 or macos-15 cross-compile, or macos-15-intel native fallback\)'/);
+  assert.match(inputs, /type: choice\n        options:\n          - depot-macos-26\n          - macos-15\n          - macos-15-intel/);
 
   const job = releaseJob('build-macos-x86_64');
-  assert.ok(job.includes("runs-on: ${{ inputs.macos_intel_runner || 'macos-15' }}"));
+  assert.ok(job.includes("runs-on: ${{ inputs.macos_intel_runner || 'depot-macos-26' }}"));
   assert.ok(job.includes("MACOSX_DEPLOYMENT_TARGET: '14.0'"));
   assert.ok(job.includes("OPUS_NO_PKG: '1'"));
   assert.ok(job.includes("if: runner.arch == 'ARM64'"));
