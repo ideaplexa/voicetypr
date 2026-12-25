@@ -292,6 +292,9 @@ jobs:
     permissions:
       actions: read
       contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      OPUS_NO_PKG: '1'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -386,7 +389,9 @@ jobs:
         run: bash sidecar/parakeet-swift/build.sh release --if-stale --target aarch64-apple-darwin
 
       - name: Compile Tauri binary (release)
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --target aarch64-apple-darwin
+        run: |
+          TAURI_CONFIG_OVERRIDE='{"build":{"beforeBuildCommand":""}}'
+          pnpm tauri build --no-bundle --target aarch64-apple-darwin --config src-tauri/tauri.macos.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
       - name: Wait for parallel macOS sidecar builds
         id: macos_sidecars
@@ -482,6 +487,12 @@ jobs:
           app_ent=$(codesign -d --entitlements - --xml "$app/Contents/MacOS/voicetypr" 2>/dev/null)
           mic=$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw -expect bool -o - - <<< "$app_ent") || mic=missing
           [ "$mic" = "true" ] || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
+          load_cmds=$(otool -l "$app/Contents/MacOS/voicetypr")
+          minos=$(awk '/LC_BUILD_VERSION/ { build=1 } build && $1 == "minos" { print $2 }' <<< "$load_cmds")
+          if [ "$minos" != "14.0" ]; then
+            echo "::error::voicetypr does not preserve the macOS 14.0 deployment target (LC_BUILD_VERSION minos 14.0)"
+            exit 1
+          fi
           cmp sidecar/local-polish/NOTICE "$app/Contents/Resources/_up_/sidecar/local-polish/NOTICE"
           node sidecar/local-polish/installer-size.mjs src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
 
@@ -947,8 +958,10 @@ jobs:
           $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
           $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
           $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
-          cargo build --manifest-path src-tauri/Cargo.toml --release --target x86_64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "Cargo build failed: $LASTEXITCODE" }
+          $noBeforeBuild = Join-Path $env:RUNNER_TEMP 'tauri-no-before-build.json'
+          Set-Content -Path $noBeforeBuild -Value '{"build":{"beforeBuildCommand":""}}' -NoNewline -Encoding utf8
+          pnpm tauri build --no-bundle --target x86_64-pc-windows-msvc --config src-tauri/tauri.windows.conf.json --config $noBeforeBuild --ci --verbose
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
       - name: Wait for parallel Windows Local Polish sidecar
         timeout-minutes: 30

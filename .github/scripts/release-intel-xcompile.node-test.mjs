@@ -106,6 +106,22 @@ test('release Apple Silicon lane requires a true boolean microphone entitlement'
   );
   assert.ok(job.includes('[ "$mic" = "true" ] || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }'));
   assert.ok(!/grep[^\n]*device\.audio-input/.test(job), 'key presence alone must not pass the gate');
+  assert.ok(job.includes("MACOSX_DEPLOYMENT_TARGET: '14.0'"));
+  assert.ok(job.includes("OPUS_NO_PKG: '1'"));
+  assert.ok(job.includes('LC_BUILD_VERSION'));
+  assert.ok(job.includes('[ "$minos" != "14.0" ]'));
+});
+
+test('all release platform builds compile through pnpm tauri build (never raw cargo build)', () => {
+  for (const [name, expected] of [
+    ['build-macos-aarch64', 'pnpm tauri build --no-bundle --target aarch64-apple-darwin'],
+    ['build-macos-x86_64', 'pnpm tauri build --target x86_64-apple-darwin'],
+    ['build-windows', 'pnpm tauri build --no-bundle --target x86_64-pc-windows-msvc'],
+  ]) {
+    const job = releaseJob(name);
+    assert.ok(job.includes(expected), `${name} must compile via ${expected} so tauri/custom-protocol and src-tauri/.cargo/config.toml apply`);
+    assert.ok(!job.includes('cargo build --manifest-path src-tauri/Cargo.toml'), `${name} must not bypass pnpm tauri build with raw cargo build`);
+  }
 });
 
 test('CI runs the Parakeet sidecar build tests', () => {
