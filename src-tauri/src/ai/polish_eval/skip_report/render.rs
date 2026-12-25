@@ -88,39 +88,62 @@ fn calibration_tables(out: &mut String, title: &str, c: &Calibration) {
 fn after_format_tables(out: &mut String, after: &AfterFormat) {
     let _ = writeln!(
         out,
-        "\n## Unlabelled: current and after format\n\n{}",
+        "\n## Unlabelled: raw, hosted polish input and after format\n\n{}",
         after.assumption
     );
-    let (Some(current), Some(hypothetical)) = (&after.current, &after.hypothetical) else {
+    let (Some(current), Some(hosted), Some(hypothetical)) = (
+        &after.current,
+        &after.hosted_polish_input,
+        &after.hypothetical,
+    ) else {
         out.push_str("\nNo unlabelled rows.\n");
         return;
     };
-    let formatted = &hypothetical.baseline_skip_rs;
-    let formatted_baseline = policy_skips(formatted.evaluated, formatted.skipped);
+    let baseline = |c: &Calibration| policy_skips(c.evaluated, c.skipped);
+    let hosted_baseline = baseline(&hosted.baseline_skip_rs);
+    let formatted_baseline = baseline(&hypothetical.baseline_skip_rs);
     out.push_str("\n| Policy | Input | Evaluated | Skipped | Lexical skip rate |\n|---|---|---:|---:|---:|\n");
-    for (policy, input, skips) in [
-        ("baseline_skip_rs", "current", &current.baseline_skip_rs),
-        ("baseline_skip_rs", "after format", &formatted_baseline),
+    for (policy, stages) in [
         (
-            "candidate_lexical_shadow",
-            "current",
-            &current.candidate_lexical_shadow,
+            "baseline_skip_rs",
+            [
+                &current.baseline_skip_rs,
+                &hosted_baseline,
+                &formatted_baseline,
+            ],
         ),
         (
             "candidate_lexical_shadow",
-            "after format",
-            &hypothetical.candidate_lexical_shadow,
+            [
+                &current.candidate_lexical_shadow,
+                &hosted.candidate_lexical_shadow,
+                &hypothetical.candidate_lexical_shadow,
+            ],
         ),
     ] {
-        let _ = writeln!(
-            out,
-            "| {policy} | {input} | {} | {} | {} |",
-            skips.evaluated,
-            skips.skipped,
-            percent(skips.lexical_skip_rate)
-        );
+        for (input, skips) in ["raw", "hosted polish input", "after format"]
+            .iter()
+            .zip(stages)
+        {
+            let _ = writeln!(
+                out,
+                "| {policy} | {input} | {} | {} | {} |",
+                skips.evaluated,
+                skips.skipped,
+                percent(skips.lexical_skip_rate)
+            );
+        }
     }
-    calibration_tables(out, "Unlabelled after format (hypothetical)", formatted);
+    calibration_tables(
+        out,
+        "Unlabelled hosted polish input",
+        &hosted.baseline_skip_rs,
+    );
+    calibration_tables(
+        out,
+        "Unlabelled after format (hypothetical)",
+        &hypothetical.baseline_skip_rs,
+    );
 }
 
 /// The scoreboard printed to stdout, and the body of the Markdown report.

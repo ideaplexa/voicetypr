@@ -95,6 +95,7 @@ fn formatting_changes_only_the_unlabelled_hypothetical() {
     }
     assert!(raw.get("after_format").is_none());
     assert!(!raw_md.contains("after format"));
+    assert!(!raw_md.contains("hosted polish input"));
 
     let after = &report["after_format"];
     assert_eq!(after["assumption"], CAVEAT);
@@ -104,9 +105,53 @@ fn formatting_changes_only_the_unlabelled_hypothetical() {
         assert_eq!(after["current"][policy]["skipped"], 0, "{policy}");
         assert_eq!(after["hypothetical"][policy]["skipped"], 1, "{policy}");
     }
-    assert!(md.contains("| baseline_skip_rs | current | 2 | 0 | 0.0% |"));
+    assert!(md.contains("| baseline_skip_rs | raw | 2 | 0 | 0.0% |"));
     assert!(md.contains("| baseline_skip_rs | after format | 2 | 1 | 50.0% |"));
     assert!(md.contains("## Unlabelled after format (hypothetical): baseline_skip_rs"));
+}
+
+fn blocker<'a>(calibration: &'a Value, code: &str) -> &'a Value {
+    calibration["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["blocker"] == code)
+        .unwrap()
+}
+
+#[test]
+fn hosted_polish_input_drops_outer_whitespace() {
+    let (report, _, md) = run(
+        &[json!({"text": " We should ship it tomorrow. ", "language": "en"})],
+        true,
+    );
+    assert_eq!(
+        blocker(&report["unlabeled"], "whitespace")["sole_blocker"],
+        1
+    );
+    let after = &report["after_format"];
+    for policy in ["baseline_skip_rs", "candidate_lexical_shadow"] {
+        assert_eq!(after["current"][policy]["skipped"], 0, "{policy}");
+        assert_eq!(
+            after["hosted_polish_input"][policy]["skipped"], 1,
+            "{policy}"
+        );
+        assert_eq!(after["hypothetical"][policy]["skipped"], 1, "{policy}");
+        assert!(md.contains(&format!(
+            "| {policy} | hosted polish input | 1 | 1 | 100.0% |"
+        )));
+    }
+    assert!(md.contains("## Unlabelled hosted polish input: baseline_skip_rs"));
+}
+
+#[test]
+fn hosted_polish_input_keeps_fillers_for_polish() {
+    let (report, _, _) = run(&[json!({"text": "um Ready.", "language": "en"})], true);
+    let after = &report["after_format"];
+    let hosted = &after["hosted_polish_input"]["baseline_skip_rs"];
+    assert_eq!(hosted["skipped"], 0);
+    assert_eq!(blocker(hosted, "filler_or_hedge_word")["any_blocker"], 1);
+    assert_eq!(after["hypothetical"]["baseline_skip_rs"]["skipped"], 1);
 }
 
 #[test]

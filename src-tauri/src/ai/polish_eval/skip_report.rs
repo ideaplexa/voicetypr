@@ -130,6 +130,8 @@ struct AfterFormat {
     current: Option<Current>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hypothetical: Option<Hypothetical>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hosted_polish_input: Option<Hypothetical>,
 }
 
 #[derive(Serialize)]
@@ -255,33 +257,41 @@ fn candidate_skips<'a>(takes: impl Iterator<Item = Take<'a>>) -> PolicySkips {
     policy_skips(evaluated, skipped)
 }
 
-/// Scores the unlabelled takes as dictated and again after formatting.
-fn compare_after_format<'a>(
-    takes: impl Iterator<Item = Take<'a>> + Clone,
-    raw: Option<&Calibration>,
-) -> AfterFormat {
-    let formatted: Vec<_> = takes
-        .clone()
-        .map(|take| {
-            let text = after_format::prepare(take.input, take.engine, take.language);
-            (text, take)
-        })
-        .collect();
+/// Calibrates both policies over each take's text as `stage` rewrites it.
+fn staged<'a>(
+    takes: impl Iterator<Item = Take<'a>>,
+    stage: impl Fn(Take<'a>) -> String,
+) -> Option<Hypothetical> {
+    let staged: Vec<_> = takes.map(|take| (stage(take), take)).collect();
     let prepared = || {
-        formatted.iter().map(|(text, take)| Take {
+        staged.iter().map(|(text, take)| Take {
             input: text,
             ..*take
         })
     };
+    calibrate(prepared()).map(|calibration| Hypothetical {
+        baseline_skip_rs: calibration,
+        candidate_lexical_shadow: candidate_skips(prepared()),
+    })
+}
+
+/// Scores the unlabelled takes as dictated, as hosted Polish receives them and
+/// again after formatting.
+fn compare_after_format<'a>(
+    takes: impl Iterator<Item = Take<'a>> + Clone,
+    raw: Option<&Calibration>,
+) -> AfterFormat {
     AfterFormat {
         assumption: after_format::CAVEAT,
         current: raw.map(|raw| Current {
             baseline_skip_rs: policy_skips(raw.evaluated, raw.skipped),
-            candidate_lexical_shadow: candidate_skips(takes),
+            candidate_lexical_shadow: candidate_skips(takes.clone()),
         }),
-        hypothetical: calibrate(prepared()).map(|calibration| Hypothetical {
-            baseline_skip_rs: calibration,
-            candidate_lexical_shadow: candidate_skips(prepared()),
+        hypothetical: staged(takes.clone(), |take| {
+            after_format::prepare(take.input, take.engine, take.language)
+        }),
+        hosted_polish_input: staged(takes, |take| {
+            after_format::hosted_polish_input(take.input, take.language)
         }),
     }
 }
