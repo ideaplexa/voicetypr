@@ -1,7 +1,7 @@
 use super::*;
-use crate::parakeet::onnx::chunking::SAMPLE_RATE;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use voicetypr_speech::chunking::SAMPLE_RATE;
 
 struct Fake {
     calls: Arc<AtomicUsize>,

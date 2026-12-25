@@ -14,6 +14,8 @@ engine slot's lifecycle gate and blocking load/unload.
   plan and terminal status to `validate_candidate_final` with live cancellation,
   supersession, speech and timing facts at selection. A rejection means the
   candidate cannot replace the authoritative decode.
+- `chunking::split` cuts 16 kHz mono PCM into overlap-free chunks of at most
+  30 seconds, preferring sustained quiet and falling back to 15-second cuts.
 - `engine::EngineSlot` owns one local model through load, warm, admit, decode,
   cancel, unload and terminal shutdown. Hold the host's load gate across
   `load` + `admit` and `unload_if_holding`; decode on a blocking thread through
