@@ -95,6 +95,9 @@ export default defineConfig({
           name: 'jsdom',
           globals: true,
           environment: 'jsdom',
+          // Reuses workers with a fresh VM context per file: same isolation, about half
+          // the CPU of booting a process and jsdom for every file.
+          pool: 'vmThreads',
           setupFiles: ['./src/test/pre-setup.ts', './src/test/setup.ts'],
           css: true,
           exclude: [...SHARED_EXCLUDE, ...PURE_NODE_TESTS],
