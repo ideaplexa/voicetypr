@@ -5,9 +5,12 @@ Metal runtime (`cohere-worker`, source in `tools/cohere-speech-runtime`)
 instead of the Core ML sidecar. It has no UI and adds no model to the list. It
 applies only on Apple Silicon, only when the selected model is
 `cohere-transcribe-2-nano-8bit` or `cohere-transcribe-2-nano-full`, and only
-for a take of at most 35 s with one of the 14 Cohere languages chosen. Every
-other take, and every take with the flag off, goes to Core ML exactly as
-before.
+for a take of at most 30 minutes with one of the 14 Cohere languages chosen.
+Every other take, and every take with the flag off, goes to Core ML exactly as
+before. A take over 35 s is decoded in chunks of at most 35 s, cut at the
+quietest point near the end of each, one after another on the resident worker.
+The chunk texts are joined with nothing for `ja` and `zh` and with a space
+otherwise.
 
 ## Side-load the files
 
@@ -58,18 +61,22 @@ hung on a cancel, also ends the pilot for the session. Restart the app to try
 again, for example after repairing the files.
 
 **Routing** is a take the active pilot still cannot serve by design: one over
-35 s, or a language that arrives with the request (a LAN request with none, or
-one outside the 14), or audio it cannot take. It goes the same way as a
-fallback (worker stopped, Core ML loaded for that take, the session stays on
-Core ML) but is counted apart. A cancel that lands during the first take's
-checks or load ends that take, stops the half-loaded worker and ends nothing
-else.
+30 minutes (counted as `routed_long`), or a language that arrives with the
+request (a LAN request with none, or one outside the 14), or audio it cannot
+take. It goes the same way as a fallback (worker stopped, Core ML loaded for
+that take, the session stays on Core ML) but is counted apart. A cancel that
+lands during the first take's checks or load ends that take, stops the
+half-loaded worker and ends nothing else.
 
-A failure after the first token, a partial result or a cancel is never retried
-in the other engine; the take ends with its typed error. A cancel that the
-worker does not acknowledge within 100 ms kills the worker, as does a worker
-that stops reading its input. On quit the worker is stopped before analytics
-shut down, and it exits by itself if the app's end of its stdin closes.
+For a single-chunk take (35 s or less), a failure after the first token or a
+partial result is never retried in the other engine; the take ends with its
+typed error. For a multi-chunk take (over 35 s), nothing reaches the user until
+the last chunk is done, so any chunk failure other than a cancel discards the
+partial text, retires the pilot for the session and reruns the full take on
+Core ML. A cancel never falls back to Core ML. A cancel that the worker does not
+acknowledge within 100 ms kills the worker, as does a worker that stops reading
+its input. On quit the worker is stopped before analytics shut down, and it
+exits by itself if the app's end of its stdin closes.
 
 Each pilot take writes one log line, `NANO_METAL_TAKE`, with numbers and fixed
 words only (engine, spec, frames, tokens, passes, accepted, encode and decode
@@ -78,8 +85,8 @@ milliseconds). A take that goes to Core ML writes the session's counts,
 path or language reaches a log.
 
 The flag does not become a default while either inactive-by-setting or
-per-take routing exists: language detection and long takes in the worker are
-follow-ups under MOI-1598.
+per-take routing exists. Language detection in the worker is a follow-up under
+MOI-1598; long takes up to 30 minutes now run in chunks.
 
 ## What CI and hardware prove
 
