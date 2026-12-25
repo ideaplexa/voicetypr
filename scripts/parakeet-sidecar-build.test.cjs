@@ -86,6 +86,10 @@ function sidecarPackage() {
   const baseEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   delete baseEnv.PARAKEET_SWIFT_SCRATCH;
   delete baseEnv.PARAKEET_TARGET_TRIPLE;
+  delete baseEnv.CI;
+  // Off unless a test opts in, so tests never touch the developer's real cache.
+  baseEnv.PARAKEET_SWIFT_CACHE = "0";
+  delete baseEnv.PARAKEET_SWIFT_CACHE_DIR;
   delete baseEnv.FAKE_SIDECAR_TYPE;
   delete baseEnv.FAKE_SIDECAR_OUTPUT;
   const run = (...args) => execFileSync("bash", ["build.sh", ...args], { cwd: pkg, env: baseEnv, encoding: "utf8" });
@@ -271,4 +275,74 @@ test("a missing JSON parser fails closed before compiling", (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /python3 or jq is required/);
   assert.deepEqual(s.builds(), []);
+});
+
+test("--if-stale reuses content-addressed cached sidecar across fresh worktrees and invalidates on input or config changes", (t) => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "parakeet-cache-"));
+  const cache = { PARAKEET_SWIFT_CACHE: "1", PARAKEET_SWIFT_CACHE_DIR: cacheDir };
+  const wt1 = sidecarPackage();
+  const wt2 = sidecarPackage();
+  t.after(() => {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+    fs.rmSync(wt1.root, { recursive: true, force: true });
+    fs.rmSync(wt2.root, { recursive: true, force: true });
+  });
+
+  // Worktree 1 compiles and populates the shared cache.
+  wt1.runWithEnv(cache, "release", "--if-stale");
+  assert.deepEqual(wt1.builds(), ["release"]);
+
+  // Worktree 2 starts with an empty dist/ and restores from cache with zero swift builds.
+  const out = wt2.runWithEnv(cache, "release", "--if-stale");
+  assert.match(out, /Restored release sidecar from cache/);
+  assert.deepEqual(wt2.builds(), [], "fresh worktree with identical inputs should not run swift build");
+  assert.match(wt2.shipped(), /"config":"release"/);
+
+  // Subsequent --if-stale in worktree 2 hits the local stamp fast path.
+  assert.match(wt2.runWithEnv(cache, "release", "--if-stale"), /up to date/);
+  assert.deepEqual(wt2.builds(), []);
+
+  // Different config (debug) misses the release cache entry and compiles.
+  wt2.runWithEnv(cache, "debug", "--if-stale");
+  assert.deepEqual(wt2.builds(), ["debug"]);
+
+  // Editing any Swift source invalidates the cache key and triggers a real build.
+  fs.writeFileSync(path.join(wt2.pkg, "Sources", "ParakeetSidecar", "main.swift"), "print(2)\n");
+  wt2.runWithEnv(cache, "release", "--if-stale");
+  assert.deepEqual(wt2.builds(), ["debug", "release"]);
+});
+
+test("corrupted cached sidecar is rejected and rebuilt, and PARAKEET_SWIFT_CACHE=0 bypasses cache", (t) => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "parakeet-cache-bad-"));
+  const cache = { PARAKEET_SWIFT_CACHE: "1", PARAKEET_SWIFT_CACHE_DIR: cacheDir };
+  const wt1 = sidecarPackage();
+  const wt2 = sidecarPackage();
+  const wt3 = sidecarPackage();
+  t.after(() => {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+    fs.rmSync(wt1.root, { recursive: true, force: true });
+    fs.rmSync(wt2.root, { recursive: true, force: true });
+    fs.rmSync(wt3.root, { recursive: true, force: true });
+  });
+
+  wt1.runWithEnv(cache, "release", "--if-stale");
+  assert.deepEqual(wt1.builds(), ["release"]);
+
+  // PARAKEET_SWIFT_CACHE=0 bypasses cache even on an exact match.
+  wt3.runWithEnv({ ...cache, PARAKEET_SWIFT_CACHE: "0" }, "release", "--if-stale");
+  assert.deepEqual(wt3.builds(), ["release"]);
+
+  // CI and release builds never ship a cached binary.
+  fs.rmSync(path.join(wt3.pkg, "dist"), { recursive: true, force: true });
+  wt3.runWithEnv({ ...cache, CI: "true" }, "release", "--if-stale");
+  assert.deepEqual(wt3.builds(), ["release", "release"]);
+
+  // Tamper with the cached binary so sha256 fails.
+  const entry = fs.readdirSync(cacheDir)[0];
+  const cachedBin = path.join(cacheDir, entry, "parakeet-sidecar-aarch64-apple-darwin");
+  fs.appendFileSync(cachedBin, "\n# tampered\n");
+
+  wt2.runWithEnv(cache, "release", "--if-stale");
+  assert.deepEqual(wt2.builds(), ["release"], "corrupted cache entry must trigger a fresh build");
+  assert.match(wt2.shipped(), /"config":"release"/);
 });
