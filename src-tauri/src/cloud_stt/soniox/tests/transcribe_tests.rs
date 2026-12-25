@@ -12,7 +12,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 async fn typed_and_diarized_deliver_before_slow_cleanup_and_retain_protection() {
     for diarized in [false, true] {
         let server = MockServer::start().await;
-        let _guard = BaseOverrideGuard::install(&server).await;
+        let (_guard, gate) =
+            BaseOverrideGuard::install_gate(&server, "DELETE", "/v1/transcriptions/t-slow", None)
+                .await;
         mount_empty_reference_listing(&server).await;
         Mock::given(method("POST"))
             .and(path("/v1/files"))
@@ -41,7 +43,7 @@ async fn typed_and_diarized_deliver_before_slow_cleanup_and_retain_protection() 
             }))).mount(&server).await;
         Mock::given(method("DELETE"))
             .and(path("/v1/transcriptions/t-slow"))
-            .respond_with(ResponseTemplate::new(204).set_delay(std::time::Duration::from_secs(2)))
+            .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&server)
             .await;
@@ -84,6 +86,7 @@ async fn typed_and_diarized_deliver_before_slow_cleanup_and_retain_protection() 
         assert_eq!(delivered, "delivered");
         assert!(active_file_ids("k").contains("f-slow"));
         assert!(active_transcription_ids("k").contains("t-slow"));
+        gate.release();
         wait_for_cleanup().await;
         assert!(!is_owned("k", "files", "f-slow"));
         server.verify().await;
@@ -682,7 +685,8 @@ async fn record_count_wall_wakes_on_record_deletions_not_file_frees() {
     // running. Waiting for file capacity or drain completion must
     // not satisfy this regression.
     let server = MockServer::start().await;
-    let _guard = BaseOverrideGuard::install(&server).await;
+    let (_guard, slow_gate) =
+        BaseOverrideGuard::install_gate(&server, "DELETE", "/v1/transcriptions/t-slow", None).await;
     remember_owned("k", "transcriptions", "t-old");
     remember_owned("k", "transcriptions", "t-slow");
     let client = common::http_client();
@@ -742,7 +746,7 @@ async fn record_count_wall_wakes_on_record_deletions_not_file_frees() {
         .await;
     Mock::given(method("DELETE"))
         .and(path("/v1/transcriptions/t-slow"))
-        .respond_with(ResponseTemplate::new(204).set_delay(std::time::Duration::from_secs(3)))
+        .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&server)
         .await;
@@ -798,24 +802,11 @@ async fn record_count_wall_wakes_on_record_deletions_not_file_frees() {
     let resumed_before_drain_finished = cleanup_coordinator("k")
         .running
         .load(std::sync::atomic::Ordering::SeqCst);
+    slow_gate.release();
     // Global-state hygiene: the background drain (spawned inside
     // the flow) must be awaited before the test ends, so its
     // statics/gate are quiet for sibling tests.
-    for _ in 0..100 {
-        if !cleanup_coordinator("k")
-            .running
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(
-        !cleanup_coordinator("k")
-            .running
-            .load(std::sync::atomic::Ordering::SeqCst),
-        "background drain did not finish"
-    );
+    wait_until_key_idle("k").await;
     assert!(
         resumed_before_drain_finished,
         "record capacity must wake the flow before the slow drain finishes"

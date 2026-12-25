@@ -113,7 +113,7 @@ async fn processing_transcription_409_keeps_its_file() {
         "k",
         Some("t1"),
         "f1",
-        std::time::Duration::from_secs(1),
+        std::time::Duration::from_millis(200),
     )
     .await;
     assert!(finished.is_err());
