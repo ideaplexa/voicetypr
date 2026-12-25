@@ -639,7 +639,7 @@ describe("History split view", () => {
     id: "first",
     text: "First final dictation",
     timestamp: new Date("2026-09-29T10:42:00Z"),
-    model: "parakeet-v3", recording_file: "first.wav",
+    model: "parakeet-v3",
     writing: {
       source: "desktop_recording",
       context_hint: { app_name: "Slack" },
@@ -651,7 +651,7 @@ describe("History split view", () => {
     id: "second",
     text: "Second final dictation",
     timestamp: new Date("2026-09-29T10:18:00Z"),
-    model: "base.en", recording_file: "second.wav",
+    model: "base.en",
     writing: { source: "desktop_recording", context_hint: { app_name: "Notes" } },
   };
 
@@ -668,15 +668,11 @@ describe("History split view", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 500 });
     const user = userEvent.setup();
     try {
-      invokeMock.mockImplementation(async (cmd: string, args?: { filename?: string }) => {
-        if (cmd !== "check_recording_exists") return null;
-        return args?.filename === "first.wav" ? new Promise(() => {}) : true;
-      });
       render(<RecentRecordings history={[first, second]} />);
       const row = screen.getByRole("button", { name: /Second final dictation/ });
       await user.click(row);
       const dialog = await screen.findByRole("dialog", { name: "Dictation detail" });
-      expect(await screen.findByTitle("Re-transcribe with current source")).toBeInTheDocument();
+      expect(dialog).toBeInTheDocument();
       expect(row.closest("[inert]")).not.toBeNull();
       const copy = screen.getByRole("button", { name: "Copy" });
       copy.focus();
@@ -704,7 +700,9 @@ describe("History split view", () => {
     await user.keyboard("{ArrowDown}");
     expect(secondButton).toHaveAttribute("aria-current", "true");
     await user.keyboard("{Enter}");
-    expect(screen.getByRole("region", { name: "Dictation detail" })).toHaveTextContent("Second final dictation");
+    expect(screen.getByRole("region", { name: "Dictation detail" })).toHaveTextContent(
+      "Second final dictation",
+    );
     await user.keyboard("{Space}");
     expect(secondButton).toHaveAttribute("aria-current", "true");
   });
@@ -716,7 +714,9 @@ describe("History split view", () => {
     expect(screen.queryByRole("button", { name: /First final dictation/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Dictation detail" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Second final dictation/ }));
-    expect(screen.getByRole("region", { name: "Dictation detail" })).toHaveTextContent("Second final dictation");
+    expect(screen.getByRole("region", { name: "Dictation detail" })).toHaveTextContent(
+      "Second final dictation",
+    );
     await user.click(screen.getByRole("button", { name: "Clear search" }));
     expect(screen.getByRole("button", { name: /First final dictation/ })).toBeInTheDocument();
   });

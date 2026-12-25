@@ -1,5 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecentRecordings } from "../RecentRecordings";
 import type { TranscriptionHistory } from "@/types";
@@ -38,15 +39,15 @@ const item = (id: string, text: string): TranscriptionHistory => ({
 describe("History inspection handoff", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    invokeMock.mockImplementation(async (cmd) =>
-      cmd === "check_recording_exists" ? true : null,
-    );
+    invokeMock.mockImplementation(async (cmd) => (cmd === "check_recording_exists" ? true : null));
   });
 
   it("opens a deep dictation handed over from Home after history finishes loading", async () => {
     const rows = [
       item("first", "First transcript"),
-      ...Array.from({ length: 498 }, (_, index) => item(`filler-${index}`, `Filler transcript ${index}`)),
+      ...Array.from({ length: 498 }, (_, index) =>
+        item(`filler-${index}`, `Filler transcript ${index}`),
+      ),
       item("second", "Second transcript for inspection"),
     ];
     const view = render(
@@ -62,5 +63,25 @@ describe("History inspection handoff", () => {
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "check_recording_exists")).toEqual([
       ["check_recording_exists", { filename: "second.wav" }],
     ]);
+  });
+
+  it("shows the drawer's retry action while another row's check is still pending", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 500 });
+    try {
+      invokeMock.mockImplementation((cmd, args) => {
+        if (cmd !== "check_recording_exists") return Promise.resolve(null);
+        const { filename } = args as { filename: string };
+        return filename === "first.wav" ? new Promise(() => {}) : Promise.resolve(true);
+      });
+      render(<RecentRecordings history={[item("first", "First"), item("second", "Second")]} />);
+      await userEvent.click(screen.getByRole("button", { name: /Second/ }));
+      const drawer = await screen.findByRole("dialog", { name: "Dictation detail" });
+      expect(
+        await within(drawer).findByTitle("Re-transcribe with current source"),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
   });
 });
