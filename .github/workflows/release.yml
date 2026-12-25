@@ -488,7 +488,8 @@ jobs:
           mic=$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw -expect bool -o - - <<< "$app_ent") || mic=missing
           [ "$mic" = "true" ] || { echo "::error::Voicetypr lost its microphone entitlement"; exit 1; }
           load_cmds=$(otool -l "$app/Contents/MacOS/voicetypr")
-          if ! awk '/cmd LC_BUILD_VERSION/{f=1} f && /minos 14\.0/{ok=1} END{exit !ok}' <<< "$load_cmds"; then
+          minos=$(awk '/LC_BUILD_VERSION/ { build=1 } build && $1 == "minos" { print $2 }' <<< "$load_cmds")
+          if [ "$minos" != "14.0" ]; then
             echo "::error::voicetypr does not preserve the macOS 14.0 deployment target (LC_BUILD_VERSION minos 14.0)"
             exit 1
           fi

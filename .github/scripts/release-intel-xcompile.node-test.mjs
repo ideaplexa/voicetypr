@@ -109,7 +109,7 @@ test('release Apple Silicon lane requires a true boolean microphone entitlement'
   assert.ok(job.includes("MACOSX_DEPLOYMENT_TARGET: '14.0'"));
   assert.ok(job.includes("OPUS_NO_PKG: '1'"));
   assert.ok(job.includes('LC_BUILD_VERSION'));
-  assert.ok(job.includes('minos 14\\.0'));
+  assert.ok(job.includes('[ "$minos" != "14.0" ]'));
 });
 
 test('all release platform builds compile through pnpm tauri build (never raw cargo build)', () => {
