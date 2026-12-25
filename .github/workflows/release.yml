@@ -224,13 +224,7 @@ jobs:
           rm certificate.p12
 
       - name: Build Parakeet sidecar (Apple Silicon only)
-        run: |
-          cd sidecar/parakeet-swift
-          swift build -c release --arch arm64
-          mkdir -p dist
-          cp .build/arm64-apple-macosx/release/ParakeetSidecar dist/parakeet-sidecar-aarch64-apple-darwin
-          chmod +x dist/parakeet-sidecar-aarch64-apple-darwin
-          ln -sfn parakeet-sidecar-aarch64-apple-darwin dist/parakeet-sidecar
+        run: bash sidecar/parakeet-swift/build.sh release --if-stale --target aarch64-apple-darwin
 
       - name: Build and verify pinned Local Polish sidecar (Apple Silicon only)
         run: node sidecar/local-polish/build.mjs

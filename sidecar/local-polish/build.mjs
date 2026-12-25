@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, rmSync } from 'node:fs';
-import { join, resolve, dirname } from 'node:path';
+import { availableParallelism } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verify } from './verify.mjs';
 import { archiveUrl, checkPackaging, sha256, verifyArchive } from './contracts.mjs';
@@ -57,8 +58,9 @@ if (mac) {
     '-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0', '-DGGML_METAL_MACOSX_VERSION_MIN=14.0',
     '-DGGML_METAL_EMBED_LIBRARY=ON');
 } else args.push('-G', 'Visual Studio 17 2022', '-A', 'x64');
+const buildJobs = Math.max(2, Number(process.env.LOCAL_POLISH_BUILD_JOBS) || availableParallelism());
 run('cmake', args);
-run('cmake', ['--build', build, '--config', 'Release', '--target', 'llama-server', '--parallel', '2']);
+run('cmake', ['--build', build, '--config', 'Release', '--target', 'llama-server', '--parallel', String(buildJobs)]);
 mkdirSync(dist, { recursive: true });
 copyFileSync(join(build, 'bin', ...(windows ? ['Release', 'llama-server.exe'] : ['llama-server'])), binary);
 if (mac) chmodSync(binary, 0o755);
