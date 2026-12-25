@@ -427,4 +427,91 @@ describe("useModelManagement", () => {
       release();
     }
   });
+
+  it("keeps the downloadPhases reference when repeated ticks repeat the phase", async () => {
+    const { result } = renderHook(() => useModelManagement());
+    await waitFor(() => expect(eventHandlers.has("download-progress")).toBe(true));
+
+    await act(async () => {
+      await result.current.downloadModel(parakeetModel.name);
+    });
+    const requestId = getDownloadRequestId(0);
+
+    await act(async () => {
+      await emitModelEvent("download-progress", {
+        model: parakeetModel.name,
+        downloaded: 20,
+        total: 100,
+        progress: 20,
+        requestId,
+        phase: "downloading 1/4",
+      });
+    });
+    const phases = result.current.downloadPhases;
+    const progressBefore = result.current.progressStore.get();
+
+    await act(async () => {
+      await emitModelEvent("download-progress", {
+        model: parakeetModel.name,
+        downloaded: 20,
+        total: 100,
+        progress: 20,
+        requestId,
+        phase: "downloading 1/4",
+      });
+    });
+
+    expect(result.current.progressStore.get()).toBe(progressBefore);
+
+    await act(async () => {
+      await emitModelEvent("download-progress", {
+        model: parakeetModel.name,
+        downloaded: 21,
+        total: 100,
+        progress: 21,
+        requestId,
+        phase: "downloading 1/4",
+      });
+    });
+
+    expect(result.current.downloadProgress[parakeetModel.name]).toBe(21);
+    expect(result.current.downloadPhases).toBe(phases);
+  });
+
+  it("updates downloadPhases when the phase changes", async () => {
+    const { result } = renderHook(() => useModelManagement());
+    await waitFor(() => expect(eventHandlers.has("download-progress")).toBe(true));
+
+    await act(async () => {
+      await result.current.downloadModel(parakeetModel.name);
+    });
+    const requestId = getDownloadRequestId(0);
+
+    await act(async () => {
+      await emitModelEvent("download-progress", {
+        model: parakeetModel.name,
+        downloaded: 20,
+        total: 100,
+        progress: 20,
+        requestId,
+        phase: "downloading 1/4",
+      });
+    });
+    const phases = result.current.downloadPhases;
+
+    await act(async () => {
+      await emitModelEvent("download-progress", {
+        model: parakeetModel.name,
+        downloaded: 21,
+        total: 100,
+        progress: 21,
+        requestId,
+        phase: "downloading 2/4",
+      });
+    });
+
+    expect(result.current.downloadPhases).not.toBe(phases);
+    expect(result.current.downloadPhases[parakeetModel.name]).toBe("downloading 2/4");
+  });
+
 });
