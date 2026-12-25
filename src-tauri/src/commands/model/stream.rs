@@ -1,9 +1,11 @@
 use crate::commands::settings::{
-    normalize_transcription_mode, TRANSCRIPTION_MODE_LIVE_PREVIEW, TRANSCRIPTION_MODE_REGULAR,
+    normalize_transcription_mode, Settings, TRANSCRIPTION_MODE_LIVE_PREVIEW,
+    TRANSCRIPTION_MODE_REGULAR,
 };
 use crate::emit_to_all;
 use crate::parakeet::manager::ParakeetEouModelStatus;
 use crate::parakeet::ParakeetManager;
+use crate::provider_capabilities::effective_stream_capabilities;
 use crate::provider_capabilities::ProviderEngine;
 use crate::remote::settings::RemoteSettings;
 use crate::transcription::stream::EngineStreamCapabilities;
@@ -32,8 +34,23 @@ fn provider_engine_from_settings(engine: &str) -> ProviderEngine {
     ProviderEngine::from_engine_str(engine).unwrap_or(ProviderEngine::Whisper)
 }
 
-/// The engine's stream capabilities, narrowed to final-only for a sidecar
-/// model that has no streaming decode.
+/// The saved model, language and opt-in, before the runtime checks. An opted-in
+/// OpenAI reads as streaming with Real-time words off, so it can be turned on.
+fn saved_model_capabilities(
+    engine: ProviderEngine,
+    settings: &Settings,
+) -> EngineStreamCapabilities {
+    effective_stream_capabilities(
+        engine,
+        &settings.current_model,
+        &settings.speech_language,
+        std::env::consts::OS,
+        settings.openai_realtime_streaming,
+    )
+}
+
+/// What live words the active model offers right now. Adds the runtime checks
+/// (LAN peer, installed Nano runtime) to [`effective_stream_capabilities`].
 async fn active_model_capabilities(
     app: &AppHandle,
     engine: ProviderEngine,
@@ -49,29 +66,18 @@ async fn active_model_capabilities(
             return Ok(EngineStreamCapabilities::FINAL_ONLY);
         }
     }
-    if engine == ProviderEngine::Parakeet {
-        let settings = crate::commands::settings::get_settings(app.clone()).await?;
-        let model = settings.current_model.as_str();
-        if !crate::parakeet::models::model_supports_live_preview(model) {
+    let settings = crate::commands::settings::get_settings(app.clone()).await?;
+    let model = settings.current_model.as_str();
+    let capabilities = saved_model_capabilities(engine, &settings);
+    if capabilities == EngineStreamCapabilities::COHERE_NANO_PREVIEW {
+        let Some(manager) = app.try_state::<ParakeetManager>() else {
+            return Ok(EngineStreamCapabilities::FINAL_ONLY);
+        };
+        if manager.cohere_install_is_legacy(model) || manager.nano_metal_serves(app, model) {
             return Ok(EngineStreamCapabilities::FINAL_ONLY);
         }
-        if cfg!(target_os = "macos") && crate::parakeet::models::is_cohere_nano_model(model) {
-            let Some(manager) = app.try_state::<ParakeetManager>() else {
-                return Ok(EngineStreamCapabilities::FINAL_ONLY);
-            };
-            if manager.cohere_install_is_legacy(model) || manager.nano_metal_serves(app, model) {
-                return Ok(EngineStreamCapabilities::FINAL_ONLY);
-            }
-            return Ok(EngineStreamCapabilities::COHERE_NANO_PREVIEW);
-        }
     }
-    // Reported so Real-time words can be turned on for an opted-in OpenAI user.
-    if engine == ProviderEngine::Openai
-        && crate::commands::settings::read_openai_realtime_streaming(app)
-    {
-        return Ok(EngineStreamCapabilities::OPENAI_LIVE);
-    }
-    Ok(EngineStreamCapabilities::for_engine(engine))
+    Ok(capabilities)
 }
 
 async fn resolve_active_engine(app: &AppHandle) -> Result<String, String> {
@@ -219,4 +225,28 @@ pub async fn activate_live_preview(
     // retested broken on 0.15.5 — plans/042 + 051).
     persist_transcription_mode(&app, TRANSCRIPTION_MODE_LIVE_PREVIEW)?;
     get_active_stream_capabilities(app, parakeet_manager).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assemblyai_offers_live_words_only_for_languages_it_can_stream() {
+        for (language, expected) in [
+            ("en", EngineStreamCapabilities::ASSEMBLYAI),
+            ("auto", EngineStreamCapabilities::ASSEMBLYAI),
+            ("bn", EngineStreamCapabilities::FINAL_ONLY),
+        ] {
+            let settings = Settings {
+                speech_language: language.to_string(),
+                ..Settings::default()
+            };
+            assert_eq!(
+                saved_model_capabilities(ProviderEngine::AssemblyAi, &settings),
+                expected,
+                "{language}"
+            );
+        }
+    }
 }

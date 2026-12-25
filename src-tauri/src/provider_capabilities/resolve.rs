@@ -82,23 +82,46 @@ pub fn resolve(
     }
 }
 
-fn delivery(engine: ProviderEngine, model: &str, language: Option<&str>, os: &str) -> DeliveryMode {
-    let mut stream = EngineStreamCapabilities::for_platform(engine, os);
-    if engine == ProviderEngine::Parakeet && stream.supports_streaming {
-        if !crate::parakeet::models::model_supports_live_preview(model) {
-            stream = EngineStreamCapabilities::FINAL_ONLY;
-        } else if crate::parakeet::models::is_cohere_nano_model(model) {
-            stream = EngineStreamCapabilities::COHERE_NANO_PREVIEW;
+/// Whether this engine, model, language and opt-in can activate live words
+/// right now. The one place those rules live. Install state and LAN peer support
+/// are runtime facts the caller still checks.
+pub fn effective_stream_capabilities(
+    engine: ProviderEngine,
+    model: &str,
+    language: &str,
+    os: &str,
+    openai_realtime_streaming: bool,
+) -> EngineStreamCapabilities {
+    let stream = EngineStreamCapabilities::for_platform(engine, os);
+    match engine {
+        ProviderEngine::Parakeet if stream.supports_streaming => {
+            if !crate::parakeet::models::model_supports_live_preview(model) {
+                EngineStreamCapabilities::FINAL_ONLY
+            } else if crate::parakeet::models::is_cohere_nano_model(model) {
+                EngineStreamCapabilities::COHERE_NANO_PREVIEW
+            } else {
+                stream
+            }
         }
-    }
-    if engine == ProviderEngine::AssemblyAi {
-        let language = language.unwrap_or_default();
-        if !crate::cloud_stt::assemblyai::uses_streaming_language_detection(language)
-            && !crate::cloud_stt::assemblyai::supports_streaming_language(language)
+        ProviderEngine::AssemblyAi
+            if !crate::cloud_stt::assemblyai::uses_streaming_language_detection(language)
+                && !crate::cloud_stt::assemblyai::supports_streaming_language(language) =>
         {
-            stream = EngineStreamCapabilities::FINAL_ONLY;
+            EngineStreamCapabilities::FINAL_ONLY
         }
+        // Opt-in only: the live model bills far above the upload model.
+        ProviderEngine::Openai if openai_realtime_streaming => {
+            EngineStreamCapabilities::OPENAI_LIVE
+        }
+        _ => stream,
     }
+}
+
+fn delivery(engine: ProviderEngine, model: &str, language: Option<&str>, os: &str) -> DeliveryMode {
+    // The static answer: OpenAI's opt-in is applied by the caller, which also
+    // knows whether Real-time words is on.
+    let stream =
+        effective_stream_capabilities(engine, model, language.unwrap_or_default(), os, false);
 
     match engine {
         _ if !stream.supports_streaming => DeliveryMode::AfterYouStop,

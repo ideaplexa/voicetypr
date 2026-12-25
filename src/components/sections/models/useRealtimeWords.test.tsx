@@ -1,12 +1,13 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useRealtimeWords } from "@/components/sections/models/useRealtimeWords";
-import type { ActiveStreamCapabilities } from "@/types";
+import type { ActiveStreamCapabilities, AppSettings } from "@/types";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string) => Promise<ActiveStreamCapabilities>>(),
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
   unlisten: vi.fn(),
+  settings: { transcription_mode: "live_preview" } as Partial<AppSettings>,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -19,7 +20,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("@/contexts/SettingsContext", () => ({
-  useSettings: () => ({ settings: { transcription_mode: "live_preview" } }),
+  useSettings: () => ({ settings: mocks.settings }),
 }));
 
 function capabilities(streams: boolean): ActiveStreamCapabilities {
@@ -45,6 +46,7 @@ function sourceChanged() {
 describe("useRealtimeWords active source", () => {
   beforeEach(() => {
     mocks.handlers.clear();
+    mocks.settings = { transcription_mode: "live_preview" };
     mocks.invoke.mockReset().mockResolvedValue(capabilities(true));
   });
 
@@ -59,7 +61,7 @@ describe("useRealtimeWords active source", () => {
     sourceChanged();
     await waitFor(() => expect(result.current.realtimeOn).toBe(true));
     unmount();
-    expect(mocks.unlisten).toHaveBeenCalledOnce();
+    expect(mocks.unlisten).toHaveBeenCalledTimes(2);
   });
 
   it("ignores an older local response arriving after the remote response", async () => {
@@ -94,5 +96,36 @@ describe("useRealtimeWords active source", () => {
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
     await act(async () => resolveOld(capabilities(true)));
     expect(result.current.streams).toBe(false);
+  });
+
+  it("re-queries on a language switch and ignores the older response arriving late", async () => {
+    mocks.settings = { ...mocks.settings, speech_language: "en" };
+    let resolveEnglish!: (value: ActiveStreamCapabilities) => void;
+    mocks.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveEnglish = resolve;
+        }),
+    );
+    const { result, rerender } = renderHook(() => useRealtimeWords("assemblyai", "assemblyai"));
+    mocks.invoke.mockResolvedValueOnce(capabilities(false));
+    mocks.settings = { ...mocks.settings, speech_language: "bn" };
+    rerender();
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+    expect(mocks.invoke).toHaveBeenLastCalledWith("get_active_stream_capabilities");
+    await act(async () => resolveEnglish(capabilities(true)));
+    expect(result.current.streams).toBe(false);
+  });
+
+  it("re-queries after an opt-in change and again once Rust has saved it", async () => {
+    mocks.invoke.mockResolvedValue(capabilities(false));
+    const { result, rerender } = renderHook(() => useRealtimeWords("openai", "openai"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+    mocks.settings = { ...mocks.settings, openai_realtime_streaming: true };
+    rerender();
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+    mocks.invoke.mockResolvedValueOnce(capabilities(true));
+    act(() => mocks.handlers.get("settings-changed")?.({ payload: null }));
+    await waitFor(() => expect(result.current.streams).toBe(true));
   });
 });

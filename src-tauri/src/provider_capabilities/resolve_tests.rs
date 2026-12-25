@@ -64,6 +64,110 @@ fn language_platform_and_runtime_narrow_the_answer() {
     assert_eq!(own("ja"), V::None);
 }
 
+#[test]
+fn effective_stream_capabilities_apply_every_model_language_and_opt_in_rule() {
+    use crate::transcription::stream::EngineStreamCapabilities as S;
+    let cases = [
+        (
+            E::Openai,
+            "gpt-transcribe",
+            "en",
+            "macos",
+            false,
+            S::FINAL_ONLY,
+        ),
+        (
+            E::Openai,
+            "gpt-transcribe",
+            "en",
+            "windows",
+            true,
+            S::OPENAI_LIVE,
+        ),
+        (E::AssemblyAi, "", "en", "macos", false, S::ASSEMBLYAI),
+        (E::AssemblyAi, "", "en-US", "windows", false, S::ASSEMBLYAI),
+        (E::AssemblyAi, "", "", "macos", false, S::ASSEMBLYAI),
+        (E::AssemblyAi, "", "auto", "macos", false, S::ASSEMBLYAI),
+        (E::AssemblyAi, "", "bn", "macos", false, S::FINAL_ONLY),
+        (E::AssemblyAi, "", "th", "windows", false, S::FINAL_ONLY),
+        (
+            E::Parakeet,
+            "parakeet-tdt-0.6b-v3",
+            "en",
+            "macos",
+            false,
+            S::PARAKEET,
+        ),
+        (
+            E::Parakeet,
+            "parakeet-tdt-0.6b-v3",
+            "en",
+            "windows",
+            false,
+            S::FINAL_ONLY,
+        ),
+        (
+            E::Parakeet,
+            "cohere-transcribe-2-nano-8bit",
+            "en",
+            "macos",
+            false,
+            S::COHERE_NANO_PREVIEW,
+        ),
+        (
+            E::Parakeet,
+            "cohere-transcribe-2-nano-full",
+            "en",
+            "macos",
+            false,
+            S::COHERE_NANO_PREVIEW,
+        ),
+        (
+            E::Parakeet,
+            "cohere-transcribe-2-nano-8bit",
+            "en",
+            "windows",
+            false,
+            S::FINAL_ONLY,
+        ),
+        (
+            E::Parakeet,
+            "cohere-transcribe-2-full",
+            "en",
+            "macos",
+            false,
+            S::FINAL_ONLY,
+        ),
+        (E::Deepgram, "nova-3", "en", "macos", false, S::DEEPGRAM),
+        (E::Soniox, "stt-async-v6", "bn", "macos", false, S::SONIOX),
+        (
+            E::Muse,
+            "muse-voice-transcribe-1.0",
+            "en",
+            "macos",
+            false,
+            S::MUSE,
+        ),
+        (
+            E::Gemini,
+            "gemini-transcribe-1",
+            "en",
+            "macos",
+            true,
+            S::FINAL_ONLY,
+        ),
+    ];
+    for (engine, model, language, os, opted_in, expected) in cases {
+        assert_eq!(
+            effective_stream_capabilities(engine, model, language, os, opted_in),
+            expected,
+            "{engine:?} {model} {language} {os} {opted_in}"
+        );
+    }
+    // The static answer never follows the opt-in.
+    assert_eq!(S::for_platform(E::Openai, "macos"), S::FINAL_ONLY);
+}
+
 /// The model cards read this file, so their labels cannot drift from the
 /// resolver.
 #[test]
