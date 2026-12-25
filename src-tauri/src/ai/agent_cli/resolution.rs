@@ -191,6 +191,12 @@ async fn resolve_resolved_path() -> OsString {
 
 #[cfg(unix)]
 async fn resolve_login_shell_path() -> Option<String> {
+    // Unit tests must not spawn the developer's interactive login shell (which
+    // reads ~/.zshrc and can stall up to LOGIN_SHELL_PATH_TIMEOUT in non-TTY
+    // test runs). Inherited PATH plus fallback_path() is deterministic and fast.
+    if cfg!(test) {
+        return None;
+    }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
     const MARKER: &str = "VOICETYPR_PATH_PROBE_BOUNDARY";
     let script = format!("printf '%s\\n' '{MARKER}'; env; printf '%s\\n' '{MARKER}'");
