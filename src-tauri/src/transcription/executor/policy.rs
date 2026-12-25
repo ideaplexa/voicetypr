@@ -146,7 +146,7 @@ pub(super) fn wav_duration_ms(path: &Path) -> Option<u64> {
     if spec.sample_rate == 0 || spec.channels == 0 {
         return None;
     }
-    let frames = (reader.duration() / spec.channels as u32) as u64;
+    let frames = reader.duration() as u64;
     Some(
         frames
             .saturating_mul(1000)

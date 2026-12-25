@@ -156,9 +156,12 @@ async fn transcribe_one(
                 app,
                 file,
                 server,
-                password.clone(),
-                args.server_fingerprint.clone(),
-                args.server_allow_plaintext,
+                RemoteTranscriptionOptions {
+                    password: password.clone(),
+                    fingerprint: args.server_fingerprint.clone(),
+                    plaintext_allowed: args.server_allow_plaintext,
+                    language_override: args.language.clone(),
+                },
                 writing,
             )
             .await?
@@ -244,13 +247,24 @@ pub(crate) fn cli_license_decision(
     }
 }
 
+pub(super) fn remote_speech_language(language_override: Option<&str>, configured: &str) -> String {
+    language_override
+        .map(str::to_string)
+        .unwrap_or_else(|| configured.to_string())
+}
+
+pub(super) struct RemoteTranscriptionOptions {
+    pub(super) password: Option<String>,
+    pub(super) fingerprint: Option<String>,
+    pub(super) plaintext_allowed: bool,
+    pub(super) language_override: Option<String>,
+}
+
 pub(super) async fn transcribe_via_remote(
     app: &tauri::AppHandle,
     file: &Path,
     server: &str,
-    password: Option<String>,
-    fingerprint: Option<String>,
-    plaintext_allowed: bool,
+    remote: RemoteTranscriptionOptions,
     cli_writing: Option<&CliWritingContext>,
 ) -> Result<serde_json::Value, Box<dyn Error>> {
     let settings = get_settings(app.clone()).await?;
@@ -273,24 +287,28 @@ pub(super) async fn transcribe_via_remote(
     } else {
         settings.transcription_task.clone()
     };
+    let speech_language = remote_speech_language(
+        remote.language_override.as_deref(),
+        &settings.speech_language,
+    );
     let request = TranscriptionRequest::new(audio_data, TranscriptionSource::Upload)
         .with_language_and_task(
-            Some(settings.speech_language.clone()),
+            Some(speech_language.clone()),
             Some(transcription_task.clone()),
         );
     let timeout_ms = client::timeout_ms_for_wav_file(
         normalized_file.path().to_string_lossy().as_ref(),
         TranscriptionSource::Upload,
     );
-    let connection = RemoteServerConnection::new(host, port, password)
-        .with_trust(fingerprint, plaintext_allowed);
+    let connection = RemoteServerConnection::new(host, port, remote.password)
+        .with_trust(remote.fingerprint, remote.plaintext_allowed);
     let response = client::transcribe_audio(&connection, request, timeout_ms).await?;
 
     let job = TranscriptionJob::from_legacy_settings(
         ContractSource::RemoteServer,
         "remote",
         response.model.clone(),
-        Some(settings.speech_language.clone()),
+        Some(speech_language),
         transcription_task == crate::commands::settings::TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH,
     );
     let transcription = TranscriptionResult::new(&job, response.text)

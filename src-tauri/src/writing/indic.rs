@@ -74,13 +74,15 @@ fn sentence_dot(before: &str, after: &str) -> bool {
     if word.chars().count() == 1 && word.starts_with(char::is_alphabetic) {
         return false;
     }
-    if word.chars().all(|c| digit(c).is_some())
-        && before[..before.len() - word.len()]
+    if word.chars().all(|c| digit(c).is_some()) {
+        let trimmed = before.trim_end();
+        let numeric_item = trimmed[..trimmed.len() - word.len()]
             .rsplit('\n')
             .next()
-            .is_none_or(|s| s.trim().is_empty())
-    {
-        return false;
+            .is_none_or(|s| s.trim().is_empty());
+        if numeric_item {
+            return false;
+        }
     }
     !(word.contains('.')
         && word

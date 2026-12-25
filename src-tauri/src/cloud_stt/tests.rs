@@ -635,3 +635,14 @@ async fn muse_app_adapter_normalizes_audio_and_sends_scoped_keywords() {
     assert!(!transcript.whisper_style_hint_sent);
     server.await.unwrap();
 }
+
+#[test]
+fn rest_polling_budget_covers_the_full_executor_budget() {
+    let max_budget = crate::transcription::engines::transcription_watchdog_budget(Some(u64::MAX));
+    assert!(
+        assemblyai::POLL_TIMEOUT >= max_budget,
+        "polling budget ({:?}) must cover the executor ceiling ({max_budget:?})",
+        assemblyai::POLL_TIMEOUT
+    );
+    assert!(assemblyai::POLL_TIMEOUT.as_secs() >= 180);
+}

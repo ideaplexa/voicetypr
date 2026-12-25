@@ -1,6 +1,29 @@
 use crate::ai::error::AiProviderError;
 pub(super) const LIMIT: usize = 32 * 1024;
 
+fn contains_unescaped(text: &str, needle: &str) -> bool {
+    text.match_indices(needle).any(|(index, _)| {
+        let backslashes = text[..index]
+            .chars()
+            .rev()
+            .take_while(|c| *c == '\\')
+            .count();
+        backslashes % 2 == 0
+    })
+}
+
+fn strip_single_quoted_span<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let inner = text.strip_prefix(start)?.strip_suffix(end)?;
+    let trailing_backslashes = inner.chars().rev().take_while(|c| *c == '\\').count();
+    if trailing_backslashes % 2 == 1 {
+        return None;
+    }
+    if contains_unescaped(inner, end) || (start != end && contains_unescaped(inner, start)) {
+        return None;
+    }
+    Some(inner)
+}
+
 // Transport adapters reject length/MaxTokens finishes before returning text.
 pub(crate) fn validate_command_output(raw: &str) -> Result<String, AiProviderError> {
     let bad = AiProviderError::BadResponse;
@@ -25,7 +48,11 @@ pub(crate) fn validate_command_output(raw: &str) -> Result<String, AiProviderErr
         ("“", "”"),
         ("\"", "\""),
     ] {
-        if let Some(inner) = text.strip_prefix(start).and_then(|s| s.strip_suffix(end)) {
+        if start == "<output>" || start == "<result>" {
+            if let Some(inner) = text.strip_prefix(start).and_then(|s| s.strip_suffix(end)) {
+                text = inner.trim();
+            }
+        } else if let Some(inner) = strip_single_quoted_span(text, start, end) {
             text = inner.trim();
         }
     }
@@ -133,4 +160,25 @@ fn only_finished_text() {
         "I apologize for the delay in getting back to you."
     );
     assert!(validate_command_output(&"word ".repeat(1500)).is_ok());
+    assert_eq!(
+        validate_command_output("\"Hello world\"").unwrap(),
+        "Hello world"
+    );
+    assert_eq!(
+        validate_command_output("“Hello world”").unwrap(),
+        "Hello world"
+    );
+    assert_eq!(
+        validate_command_output("\"Hi,\" she said. \"Bye.\"").unwrap(),
+        "\"Hi,\" she said. \"Bye.\""
+    );
+    assert_eq!(
+        validate_command_output("“Hi,” she said. “Bye.”").unwrap(),
+        "“Hi,” she said. “Bye.”"
+    );
+    assert_eq!(
+        validate_command_output("“He said “hi”").unwrap(),
+        "“He said “hi”"
+    );
+    assert_eq!(validate_command_output("\"abc\\\"").unwrap(), "\"abc\\\"");
 }

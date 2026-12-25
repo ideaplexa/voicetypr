@@ -16,7 +16,7 @@ use crate::commands::settings::get_settings;
 use crate::parakeet::messages::{ParakeetStreamConfig, ParakeetStreamEngine};
 use crate::parakeet::ParakeetManager;
 
-use super::transcribe::{resolve_password, transcribe_via_remote};
+use super::transcribe::{resolve_password, transcribe_via_remote, RemoteTranscriptionOptions};
 use super::writing::{add_cli_writing_payload_fields, load_cli_writing_context, CliWritingContext};
 use super::{print_transcript, RecordArgs, StreamBenchArgs};
 
@@ -202,9 +202,12 @@ pub(super) async fn run_record(
                 app,
                 &output_path,
                 server,
-                password,
-                args.server_fingerprint.clone(),
-                args.server_allow_plaintext,
+                RemoteTranscriptionOptions {
+                    password,
+                    fingerprint: args.server_fingerprint.clone(),
+                    plaintext_allowed: args.server_allow_plaintext,
+                    language_override: None,
+                },
                 writing.as_ref(),
             )
             .await?;

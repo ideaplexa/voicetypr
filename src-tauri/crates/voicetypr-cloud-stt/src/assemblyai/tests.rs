@@ -67,6 +67,14 @@ fn completed_body() -> Value {
     })
 }
 
+#[test]
+fn rest_polling_budget_covers_the_full_executor_budget() {
+    assert!(
+        super::rest::POLL_TIMEOUT >= crate::common::REQUEST_TIMEOUT
+            && super::rest::POLL_TIMEOUT.as_secs() >= 180
+    );
+}
+
 #[tokio::test]
 async fn rest_flow_uploads_submits_polls_diarizes_and_deletes() {
     let server = MockServer::start().await;

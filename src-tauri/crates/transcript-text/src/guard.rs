@@ -730,7 +730,7 @@ fn numbers_changed(
         .unwrap()
     });
     let (before, after) = (numbers(input), numbers(output));
-    let marked = |value: &String| value.contains(['§', '€', '$', '%']);
+    let marked = |value: &String| value.contains(['§', '€', '$', '%', '£', '¥', '₹', '৳', '₨']);
     let spelled = |text| has_number_word(text, |code| leans_to(code, scores, 2));
     if before.is_empty() {
         return after.iter().any(marked) && !spelled(input);

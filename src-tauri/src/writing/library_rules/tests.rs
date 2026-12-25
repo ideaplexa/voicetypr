@@ -420,6 +420,74 @@
         assert!(shifted_ops.is_empty());
     }
 
+    fn final_guard_provenance(
+        source_form: &str,
+        target_text: &str,
+        target_start: usize,
+    ) -> LibraryRuleApplication {
+        LibraryRuleApplication {
+            source_form: source_form.to_string(),
+            target_text: target_text.to_string(),
+            source_kind: LibraryRuleSourceKind::ExplicitReplacement,
+            language_scope: Some("en".to_string()),
+            start: 0,
+            end: source_form.len(),
+            target_start,
+            target_end: target_start + target_text.len(),
+        }
+    }
+
+    #[test]
+    fn test_final_guard_does_not_double_an_applied_multiword_target() {
+        let provenance = vec![final_guard_provenance("acme", "Acme Inc", 0)];
+        let (guarded, ops) =
+            apply_final_restoration_guard("Acme Inc called", &provenance, false, false);
+        assert_eq!(guarded, "Acme Inc called");
+        assert!(ops.is_empty());
+
+        let provenance = vec![final_guard_provenance("inc", "Acme Inc", 0)];
+        let (guarded, ops) =
+            apply_final_restoration_guard("Acme Inc called", &provenance, false, false);
+        assert_eq!(guarded, "Acme Inc called");
+        assert!(ops.is_empty());
+
+        let shifted = vec![final_guard_provenance("acme", "Acme Inc", 0)];
+        let (guarded, ops) =
+            apply_final_restoration_guard("well, Acme Inc called", &shifted, false, false);
+        assert_eq!(guarded, "well, Acme Inc called");
+        assert!(ops.is_empty());
+    }
+
+    #[test]
+    fn test_final_guard_does_not_report_an_already_correct_casing_rule() {
+        for (source, target) in [("react", "React"), ("acme", "ACME")] {
+            let provenance = vec![final_guard_provenance(source, target, 0)];
+            let (guarded, ops) =
+                apply_final_restoration_guard(target, &provenance, false, false);
+            assert_eq!(guarded, target);
+            assert!(ops.is_empty(), "{source} must not emit a no-op guard");
+        }
+
+        let provenance = vec![final_guard_provenance("react", "React", 6)];
+        let (guarded, ops) =
+            apply_final_restoration_guard("well, react", &provenance, false, false);
+        assert_eq!(guarded, "well, React");
+        assert_eq!(ops.len(), 1);
+    }
+
+    #[test]
+    fn test_final_guard_still_restores_a_reverted_source_when_target_appears_elsewhere() {
+        let provenance = vec![final_guard_provenance("acme", "Acme Inc", 0)];
+        let (guarded, ops) = apply_final_restoration_guard(
+            "acme called after Acme Inc",
+            &provenance,
+            false,
+            false,
+        );
+        assert_eq!(guarded, "Acme Inc called after Acme Inc");
+        assert_eq!(ops.len(), 1);
+    }
+
     #[test]
     fn test_final_guard_restores_after_position_shift() {
         // Simulates AI formatting that prepended "well, " and reverted the
@@ -493,6 +561,36 @@
             apply_final_restoration_guard("user@foo.com", &email_provenance, false, false);
         assert_eq!(email_text, "user@foo.com");
         assert!(email_ops.is_empty());
+
+        let fused_prefix = vec![LibraryRuleApplication {
+            source_form: "acme".to_string(),
+            target_text: "Acme Inc".to_string(),
+            source_kind: LibraryRuleSourceKind::ExplicitReplacement,
+            language_scope: Some("en".to_string()),
+            start: 0,
+            end: 4,
+            target_start: 0,
+            target_end: 8,
+        }];
+        let (fused_text, fused_ops) =
+            apply_final_restoration_guard("Acme Inc2", &fused_prefix, false, false);
+        assert_eq!(fused_text, "Acme Inc2");
+        assert!(fused_ops.is_empty());
+
+        let fused_suffix = vec![LibraryRuleApplication {
+            source_form: "inc".to_string(),
+            target_text: "Acme Inc".to_string(),
+            source_kind: LibraryRuleSourceKind::ExplicitReplacement,
+            language_scope: Some("en".to_string()),
+            start: 0,
+            end: 3,
+            target_start: 2,
+            target_end: 10,
+        }];
+        let (suffix_text, suffix_ops) =
+            apply_final_restoration_guard("toAcme Inc", &fused_suffix, false, false);
+        assert_eq!(suffix_text, "toAcme Inc");
+        assert!(suffix_ops.is_empty());
     }
 
     #[test]

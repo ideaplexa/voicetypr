@@ -293,6 +293,15 @@ fn cli_deterministic_no_polish_writing_applies_replacements_and_pack_case() {
 }
 
 #[test]
+fn remote_language_override_wins_over_the_saved_speech_language() {
+    assert_eq!(
+        super::transcribe::remote_speech_language(Some("de"), "en"),
+        "de"
+    );
+    assert_eq!(super::transcribe::remote_speech_language(None, "en"), "en");
+}
+
+#[test]
 fn cli_no_polish_preserves_saved_language_output_for_local_and_remote_jobs() {
     let saved: crate::writing::WritingSettings = serde_json::from_value(
         json!({"indic_output":{"bn":{"numerals":"native","script":"romanized"}}}),

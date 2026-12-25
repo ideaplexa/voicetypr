@@ -85,6 +85,38 @@ use settings_io::{
     remote_settings_connection_password_markers, remote_settings_has_server_password_marker,
 };
 
+pub(crate) async fn reset_remote_state<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(), String> {
+    if let Some(manager) = app.try_state::<AsyncMutex<RemoteServerManager>>() {
+        manager.lock().await.stop().await;
+    }
+
+    let settings_state = app
+        .try_state::<AsyncMutex<RemoteSettings>>()
+        .ok_or_else(|| "Network settings state unavailable".to_string())?;
+    *settings_state.lock().await = RemoteSettings::default();
+    model_control::set_model_control_enabled(false);
+
+    match app.store(remote_store::FILE) {
+        Ok(store) => {
+            store.clear();
+            store
+                .save()
+                .map_err(|_| "Failed to save cleared network settings store".to_string())
+        }
+        Err(_) => {
+            let path = tauri_plugin_store::resolve_store_path(app, remote_store::FILE)
+                .map_err(|_| "Failed to access network settings store".to_string())?;
+            match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err("Failed to remove corrupt network settings store".to_string()),
+            }
+        }
+    }
+}
+
 fn ensure_sharing_engine_supported(engine: &str) -> Result<(), String> {
     if crate::cloud_stt::CloudProvider::from_id(engine).is_some() {
         return Err(
