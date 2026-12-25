@@ -1,5 +1,6 @@
 use super::*;
 use crate::ai::polish_eval::{load_golden, run_fixture, EvalArgs};
+use std::{fs, path::Path};
 
 fn case(
     id: &str,

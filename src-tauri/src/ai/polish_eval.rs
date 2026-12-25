@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod skip_report;
 mod skip_score;
 
 type EvalResult<T> = Result<T, Box<dyn Error>>;
@@ -188,8 +189,15 @@ fn safe_label(value: &str) -> bool {
 }
 fn load_golden(path: &Path) -> EvalResult<Vec<GoldenCase>> {
     let cases: Vec<GoldenCase> = read_jsonl(path)?;
+    if cases.is_empty() {
+        return Err("Golden set is empty".into());
+    }
+    check_golden(&cases)?;
+    Ok(cases)
+}
+fn check_golden(cases: &[GoldenCase]) -> EvalResult<()> {
     let mut ids = BTreeSet::new();
-    for c in &cases {
+    for c in cases {
         if !safe_label(&c.id)
             || c.tags.iter().any(|t| !safe_label(t))
             || !ids.insert(&c.id)
@@ -201,10 +209,7 @@ fn load_golden(path: &Path) -> EvalResult<Vec<GoldenCase>> {
             return Err("Invalid or duplicate golden case metadata".into());
         }
     }
-    if cases.is_empty() {
-        return Err("Golden set is empty".into());
-    }
-    Ok(cases)
+    Ok(())
 }
 fn fixture_cards(args: &EvalArgs, golden: &[GoldenCase]) -> EvalResult<Vec<Scorecard>> {
     let responses: Vec<Response> = read_jsonl(args.fixture.as_ref().ok_or("Fixture required")?)?;
@@ -349,12 +354,13 @@ fn validate_args(args: &EvalArgs) -> EvalResult<()> {
 /// Called before building Tauri: deterministic fixture CI needs no GUI, keys, or network.
 pub(crate) fn run_fixture(args: &EvalArgs) -> EvalResult<()> {
     validate_args(args)?;
-    let golden = load_golden(&args.golden)?;
+    // A skip-shadow run alone also accepts unlabelled replay rows.
     if args.fixture.is_some() || !args.skip_shadow {
+        let golden = load_golden(&args.golden)?;
         write_cards(&args.out, &fixture_cards(args, &golden)?)?;
     }
     if args.skip_shadow {
-        skip_score::write_report(&args.out, &golden)?;
+        print!("{}", skip_report::write_report(&args.out, &args.golden)?);
     }
     Ok(())
 }

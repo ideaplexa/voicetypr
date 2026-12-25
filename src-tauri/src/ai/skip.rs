@@ -28,12 +28,80 @@ const REPAIR_AND_COMMAND_PHRASES: [&str; 14] = [
     "line break",
 ];
 
+/// The word count above which a take always runs Polish.
+pub(crate) const DEFAULT_MAX_WORDS: usize = 30;
+
+/// Why a take cannot skip Polish. Fixed codes only: a blocker never carries
+/// transcript text, so it is safe to count and report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SkipBlocker {
+    NonEnglish,
+    UnsupportedPreset,
+    Whitespace,
+    CasingOrPunctuation,
+    WordLimit,
+    FillerOrHedgeWord,
+    RepairOrCommandPhrase,
+    AdjacentRepeat,
+}
+
+impl SkipBlocker {
+    /// Every blocker, in check order.
+    pub(crate) const ALL: [Self; 8] = [
+        Self::NonEnglish,
+        Self::UnsupportedPreset,
+        Self::Whitespace,
+        Self::CasingOrPunctuation,
+        Self::WordLimit,
+        Self::FillerOrHedgeWord,
+        Self::RepairOrCommandPhrase,
+        Self::AdjacentRepeat,
+    ];
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::NonEnglish => "non_english",
+            Self::UnsupportedPreset => "unsupported_preset",
+            Self::Whitespace => "whitespace",
+            Self::CasingOrPunctuation => "casing_or_punctuation",
+            Self::WordLimit => "word_limit",
+            Self::FillerOrHedgeWord => "filler_or_hedge_word",
+            Self::RepairOrCommandPhrase => "repair_or_command_phrase",
+            Self::AdjacentRepeat => "adjacent_repeat",
+        }
+    }
+}
+
 pub fn should_skip(
     input: &str,
     preset: EnhancementPreset,
     transcript_language: Option<&str>,
     disfluency: DisfluencyPolicy,
 ) -> bool {
+    // The word-limit test comes first so a long take is never scanned for
+    // repeats on the dictation path.
+    input.split_whitespace().count() <= DEFAULT_MAX_WORDS
+        && skip_blockers_with_word_limit(
+            input,
+            preset,
+            transcript_language,
+            disfluency,
+            Some(DEFAULT_MAX_WORDS),
+        )
+        .is_empty()
+}
+
+/// Every check that stops this take from skipping Polish, in check order.
+/// `max_words: None` removes the word limit (calibration only).
+pub(crate) fn skip_blockers_with_word_limit(
+    input: &str,
+    preset: EnhancementPreset,
+    transcript_language: Option<&str>,
+    disfluency: DisfluencyPolicy,
+    max_words: Option<usize>,
+) -> Vec<SkipBlocker> {
+    let mut blockers = Vec::new();
     let english = transcript_language.is_some_and(|language| {
         language
             .trim()
@@ -42,24 +110,27 @@ pub fn should_skip(
             .is_some_and(|base| base.eq_ignore_ascii_case("en"))
     });
     if !english {
-        return false;
+        blockers.push(SkipBlocker::NonEnglish);
     }
     if !matches!(
         preset,
         EnhancementPreset::CleanDictation | EnhancementPreset::Message | EnhancementPreset::Notes
     ) {
-        return false;
+        blockers.push(SkipBlocker::UnsupportedPreset);
     }
     // Whitespace repair, translation and style reshaping must still run.
-    if input.trim() != input
-        || input.contains('\n')
-        || input.contains('\t')
-        || input.contains("  ")
-        || !input.chars().next().is_some_and(char::is_uppercase)
-        || !input.ends_with(['.', '!', '?'])
-        || input.split_whitespace().count() > 30
+    let trimmed = input.trim();
+    if trimmed != input || input.contains('\n') || input.contains('\t') || input.contains("  ") {
+        blockers.push(SkipBlocker::Whitespace);
+    }
+    // Judged without outer spacing, which `Whitespace` already reports.
+    if !trimmed.chars().next().is_some_and(char::is_uppercase)
+        || !trimmed.ends_with(['.', '!', '?'])
     {
-        return false;
+        blockers.push(SkipBlocker::CasingOrPunctuation);
+    }
+    if max_words.is_some_and(|cap| input.split_whitespace().count() > cap) {
+        blockers.push(SkipBlocker::WordLimit);
     }
     let lower = input.to_lowercase();
     let words = word_tokens(&lower);
@@ -67,7 +138,7 @@ pub fn should_skip(
         .iter()
         .any(|w| disfluency.removes(w) || ["no", "like", "sorry", "rather", "actually"].contains(w))
     {
-        return false;
+        blockers.push(SkipBlocker::FillerOrHedgeWord);
     }
     if contains_any_phrase(&words, &REPAIR_AND_COMMAND_PHRASES)
         || InlineEditPhraseKind::all()
@@ -76,23 +147,22 @@ pub fn should_skip(
         || has_repair_wait(&lower)
         || has_clause_ending_cancel_that(&lower)
     {
-        return false;
+        blockers.push(SkipBlocker::RepairOrCommandPhrase);
     }
     // All adjacent repeated n-grams, including single words and punctuation variants.
-    for size in 1..=words.len() / 2 {
-        // A repeated reaction ("haha haha"), or a kept hesitation, is meant.
-        let meant = |word: &&str| {
-            is_protected_reaction(word)
-                || disfluency == DisfluencyPolicy::Keep && ENGLISH_HESITATIONS.contains(word)
-        };
-        if words
+    // A repeated reaction ("haha haha"), or a kept hesitation, is meant.
+    let meant = |word: &&str| {
+        is_protected_reaction(word)
+            || disfluency == DisfluencyPolicy::Keep && ENGLISH_HESITATIONS.contains(word)
+    };
+    if (1..=words.len() / 2).any(|size| {
+        words
             .windows(size * 2)
             .any(|w| w[..size] == w[size..] && !w.iter().all(meant))
-        {
-            return false;
-        }
+    }) {
+        blockers.push(SkipBlocker::AdjacentRepeat);
     }
-    true
+    blockers
 }
 
 #[cfg(test)]
