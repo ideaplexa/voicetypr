@@ -77,14 +77,11 @@ fn formatting_changes_only_the_unlabelled_hypothetical() {
         prepare(take, Some("whisper"), en),
         "We should ship it tomorrow."
     );
-    // The default engine keeps its own casing, and the default stage keeps fillers.
-    for engine in [None, Some(""), Some("parakeet")] {
+    // The default engine keeps its own casing; a blank engine is the default.
+    for engine in [None, Some(""), Some("  "), Some("parakeet")] {
         assert_eq!(prepare(take, engine, en), take, "{engine:?}");
+        assert_eq!(prepare("um Ready.", engine, en), "Ready.", "{engine:?}");
     }
-    assert_eq!(
-        prepare("um we should ship it tomorrow.", Some("whisper"), en),
-        "Um we should ship it tomorrow."
-    );
 
     let rows = [
         case("labelled", Some(false)),
@@ -151,6 +148,20 @@ fn empty_and_error_rows_are_counted_outside_the_denominator() {
 }
 
 #[test]
+fn a_null_error_beside_text_is_a_successful_row() {
+    let (report, _, _) = run(
+        &[
+            json!({"text": "Ready.", "error": null}),
+            json!({"text": "", "error": null}),
+        ],
+        false,
+    );
+    assert_eq!(report["unlabeled"]["evaluated"], 1);
+    assert_eq!(report["skipped_empty_rows"], 1);
+    assert_eq!(report["skipped_error_rows"], 0);
+}
+
+#[test]
 fn malformed_skips_and_broken_golden_rows_fail_closed() {
     for bad in [
         json!({"input": ""}),
@@ -159,7 +170,6 @@ fn malformed_skips_and_broken_golden_rows_fail_closed() {
         json!({"error": 7}),
         json!({"error": "boom", "text": "Ready."}),
         json!({"error": "boom", "text": ""}),
-        json!({"error": null, "text": "Ready."}),
         json!({"text": "", "tags": []}),
         json!({"error": "boom", "expect": {}}),
         json!({"error": "boom", "safe_to_skip": true}),

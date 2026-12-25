@@ -108,8 +108,8 @@ translation, Indic output, spoken punctuation, cleanup before the decision).
 Two kinds of replay row are counted (`skipped_empty_rows`,
 `skipped_error_rows`) and left out of every other number: a `text`, `transcript`
 or `recognized_text` of exactly `""`, and a non-empty string `error` with no text
-field. An `error` beside a text field, or any other `error` without text, fails
-the run, as does a set where every row is skipped.
+field. A `null` error beside a text field is a successful row. Any other `error`
+beside text, or any other `error` without text, fails the run, as does a set where every row is skipped.
 
 The report, also printed to stdout, attributes `baseline_skip_rs` misses per
 blocker (first, any and sole), and shows the skip rate at 30, 60, 100 and no
@@ -131,8 +131,9 @@ formatting. `--after-format` reruns only the unlabelled rows through the default
 deterministic and format stages, then reports both policies on current and
 formatted text. Labelled results are untouched. A row may name its `engine`
 (default `parakeet`), which decides casing: engines with native casing
-(`parakeet`, `soniox`, `deepgram`) get no added capitals. Filler
-words are not removed. Replay rows carry no pause timings, so no paragraph
+(`parakeet`, `soniox`, `deepgram`, `assemblyai`) get no added capitals. The
+format stage uses the app's defaults (`remove_fillers = true`,
+`paragraphs = true`), but replay rows carry no pause timings, so no paragraph
 breaks are added. It cannot be combined with `--fixture`.
 
 ### Weak labels from recorded Polish

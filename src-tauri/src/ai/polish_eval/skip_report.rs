@@ -178,16 +178,14 @@ fn load(path: &Path) -> super::EvalResult<Rows> {
             return Err(invalid().into());
         }
         let has_text = TEXT_KEYS.iter().any(|key| value.get(key).is_some());
-        if let Some(error) = value.get("error") {
-            let reported = error.as_str().is_some_and(|error| !error.is_empty());
-            // An error beside text is ambiguous: neither skip nor score it.
-            match (has_text, reported) {
-                (false, true) => {
-                    skipped.skipped_error_rows += 1;
-                    continue;
-                }
-                _ => return Err(invalid().into()),
+        // Only a `null` error may sit beside text: that is a successful row.
+        match (has_text, value.get("error")) {
+            (_, None) | (true, Some(serde_json::Value::Null)) => {}
+            (false, Some(serde_json::Value::String(error))) if !error.is_empty() => {
+                skipped.skipped_error_rows += 1;
+                continue;
             }
+            _ => return Err(invalid().into()),
         }
         // `input` is the golden field, so an empty one stays an error.
         let golden_field = value.get("input").is_some();

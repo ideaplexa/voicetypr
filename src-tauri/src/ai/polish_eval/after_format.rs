@@ -13,8 +13,8 @@ pub(super) const CAVEAT: &str = "Hypothetical: if the skip decision ran on forma
 
 const DEFAULT_ENGINE: &str = "parakeet";
 
-/// Default writing settings: the deterministic stages, then the format stage
-/// unless a literal snippet locks the text.
+/// Default writing and app settings (filler removal and paragraphs on): the
+/// deterministic stages, then the format stage unless a literal snippet locks the text.
 pub(super) fn prepare(raw: &str, engine: Option<&str>, language: Option<&str>) -> String {
     let settings = WritingSettings::default();
     let library = run_deterministic_stages(raw, false, language, &settings, &mut Vec::new());
@@ -22,6 +22,7 @@ pub(super) fn prepare(raw: &str, engine: Option<&str>, language: Option<&str>) -
         return library.text;
     }
     let engine = engine
+        .map(str::trim)
         .filter(|engine| !engine.is_empty())
         .unwrap_or(DEFAULT_ENGINE);
     let job = TranscriptionJob::from_legacy_settings(
@@ -36,7 +37,10 @@ pub(super) fn prepare(raw: &str, engine: Option<&str>, language: Option<&str>) -
         &library.text,
         &transcription,
         language,
-        FormatStageSettings::default(),
+        FormatStageSettings {
+            paragraphs: true,
+            remove_fillers: true,
+        },
         &protected_terms(&settings, language),
     )
     .unwrap_or(library.text)
