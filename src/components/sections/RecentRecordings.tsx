@@ -4,7 +4,7 @@ import { RecentRecordingsFilters } from "./RecentRecordingsFilters";
 import { RecentRecordingsHeader } from "./RecentRecordingsHeader";
 import { RecentRecordingsList } from "./RecentRecordingsList";
 import { RecentRecordingDetail } from "./RecentRecordingDetail";
-import { useRecentRecordings } from "./useRecentRecordings";
+import { useRecentRecordings, useRecordingVerification } from "./useRecentRecordings";
 import { useReadiness } from "@/contexts/ReadinessContext";
 import { useSettings } from "@/contexts/SettingsContext";
 import { homeStatus } from "@/lib/home-readiness";
@@ -99,6 +99,10 @@ export function RecentRecordings({
     setSelectedId(null);
   }
   const selected = recordings.filteredHistory.find((item) => item.id === selectedId);
+  const recordingVerification = useRecordingVerification({
+    selectedId: selected?.id ?? null,
+    history,
+  });
 
   const handleSelect = useCallback((id: string) => {
     setSelectedId(id);
@@ -120,8 +124,8 @@ export function RecentRecordings({
       key={selected.id}
       item={selected}
       onEdited={onHistoryUpdate}
-      verified={recordings.verifiedRecordings.has(selected.id)}
-      checked={recordings.checkedRecordings.has(selected.id)}
+      verified={recordingVerification.verified}
+      checked={recordingVerification.checked}
       reTranscribing={recordings.reTranscribingIds.has(selected.id)}
       reTranscribingModel={recordings.reTranscribingModels.get(selected.id)}
       onReTranscribe={recordings.handleReTranscribe}
