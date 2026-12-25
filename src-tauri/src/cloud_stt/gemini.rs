@@ -314,7 +314,7 @@ pub(super) async fn transcribe_typed(
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: Option<&crate::writing::WritingSettings>,
+    vocabulary: &str,
     cleanup: bool,
 ) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
     transcribe_typed_at(
@@ -329,18 +329,15 @@ pub(super) async fn transcribe_typed_at(
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: Option<&crate::writing::WritingSettings>,
+    vocabulary: &str,
     cleanup: bool,
 ) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
     common::check_submission()?;
-    let vocabulary = vocabulary
-        .map(|settings| crate::writing::effective_vocabulary_terms(settings, language).join("\n"))
-        .unwrap_or_default();
     let config = Config {
         model,
         base_url,
         language,
-        vocabulary: &vocabulary,
+        vocabulary,
         cleanup,
         timeout: Duration::from_secs(30 * 60),
     };

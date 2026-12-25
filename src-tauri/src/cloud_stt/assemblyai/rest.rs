@@ -87,15 +87,15 @@ pub(crate) async fn transcribe_typed(
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: Option<&crate::writing::WritingSettings>,
+    keyterms: &[String],
 ) -> Result<CloudTranscript, common::SttError> {
-    transcribe_impl(
+    transcribe_at(
         DEFAULT_BASE_URL,
         api_key,
         model,
         audio_path,
         language,
-        vocabulary,
+        keyterms,
         false,
     )
     .await
@@ -106,34 +106,16 @@ pub(crate) async fn transcribe_diarized_typed(
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: Option<&crate::writing::WritingSettings>,
+    keyterms: &[String],
 ) -> Result<CloudTranscript, common::SttError> {
-    transcribe_impl(
+    transcribe_at(
         DEFAULT_BASE_URL,
         api_key,
         model,
         audio_path,
         language,
-        vocabulary,
+        keyterms,
         true,
-    )
-    .await
-}
-
-async fn transcribe_impl(
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-    audio_path: &Path,
-    language: Option<&str>,
-    vocabulary: Option<&crate::writing::WritingSettings>,
-    diarize: bool,
-) -> Result<CloudTranscript, common::SttError> {
-    let keyterms = vocabulary
-        .map(|settings| crate::writing::compile_assemblyai_rest_keyterms(settings, language, model))
-        .unwrap_or_default();
-    transcribe_at(
-        base_url, api_key, model, audio_path, language, &keyterms, diarize,
     )
     .await
 }

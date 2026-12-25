@@ -142,7 +142,6 @@ fn is_control_token(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcription::stream::StreamSessionGate;
 
     #[test]
     fn control_tokens_are_never_committed_or_shown() {
@@ -188,14 +187,8 @@ mod tests {
         assert_eq!(p3.committed, "Hello world my friend!");
 
         // Monotonic-by-construction: every committed is a byte prefix of the next.
-        assert!(StreamSessionGate::assert_committed_monotonic(
-            &p1.committed,
-            &p2.committed
-        ));
-        assert!(StreamSessionGate::assert_committed_monotonic(
-            &p2.committed,
-            &p3.committed
-        ));
+        assert!(p2.committed.starts_with(&p1.committed));
+        assert!(p3.committed.starts_with(&p2.committed));
 
         // Revisions are strictly monotonic per-response.
         assert_eq!(p1.revision, 1);
@@ -248,10 +241,7 @@ mod tests {
         // A token whose text already has TWO leading spaces keeps BOTH.
         let p2 = folder.ingest(&response(vec![token("  indented", true)]));
         assert_eq!(p2.committed, "Hello world!  indented");
-        assert!(StreamSessionGate::assert_committed_monotonic(
-            &p.committed,
-            &p2.committed
-        ));
+        assert!(p2.committed.starts_with(&p.committed));
     }
 
     #[test]
@@ -274,10 +264,7 @@ mod tests {
             token(".", true),
         ]));
         assert_eq!(last.committed, "my fellow Americans.");
-        assert!(StreamSessionGate::assert_committed_monotonic(
-            &first.committed,
-            &last.committed
-        ));
+        assert!(last.committed.starts_with(&first.committed));
     }
 
     #[test]

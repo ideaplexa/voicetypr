@@ -1,6 +1,6 @@
 use super::base_url;
 use super::cleanup::{
-    auto_cleanup_progress_baselines, cleanup_coordinator, notify_storage_limit, spawn_auto_cleanup,
+    auto_cleanup_progress_baselines, cleanup_coordinator, spawn_auto_cleanup,
     wait_for_cleanup_progress,
 };
 use super::ownership::{
@@ -9,7 +9,6 @@ use super::ownership::{
 };
 use crate::cloud_stt::common;
 use std::path::Path;
-use tauri::AppHandle;
 
 pub(super) fn build_create_payload(
     model: &str,
@@ -46,23 +45,20 @@ pub(super) fn build_create_payload(
 }
 
 pub(in crate::cloud_stt) async fn transcribe_typed(
-    app: &AppHandle,
     key: &str,
     model: &str,
     wav_path: &Path,
     language: Option<&str>,
-    vocabulary: &crate::writing::WritingSettings,
+    soniox_context: Option<crate::writing::SonioxContext>,
 ) -> Result<String, common::SttError> {
     use tokio::fs;
-    let generation = crate::commands::audio::current_recording_generation();
 
     let wav_bytes = fs::read(wav_path)
         .await
         .map_err(|_| common::SttError::BadResponse)?;
     let client = common::http_client();
-    let soniox_context = crate::writing::compile_soniox_context(vocabulary, language);
 
-    let result = transcribe_typed_with_autoheal(
+    transcribe_typed_with_autoheal(
         &client,
         key,
         model,
@@ -71,11 +67,7 @@ pub(in crate::cloud_stt) async fn transcribe_typed(
         language,
         soniox_context,
     )
-    .await;
-    if matches!(result, Err(common::SttError::LimitExceeded { .. })) {
-        notify_storage_limit(app, generation).await;
-    }
-    result
+    .await
 }
 
 /// Upload → transcribe → delete-records with the plan-060 storage-limit
@@ -399,25 +391,20 @@ pub(super) async fn run_typed_transcription(
 }
 
 pub(in crate::cloud_stt) async fn transcribe_typed_diarized(
-    app: &AppHandle,
     key: &str,
     model: &str,
     wav_path: &Path,
     language: Option<&str>,
+    soniox_context: Option<crate::writing::SonioxContext>,
 ) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
     use tokio::fs;
-    let generation = crate::commands::audio::current_recording_generation();
 
     let wav_bytes = fs::read(wav_path)
         .await
         .map_err(|_| common::SttError::BadResponse)?;
     let client = common::http_client();
-    let soniox_context = crate::writing::compile_soniox_context(
-        &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
-        language,
-    );
 
-    let result = transcribe_diarized_with_autoheal(
+    transcribe_diarized_with_autoheal(
         &client,
         key,
         model,
@@ -426,11 +413,7 @@ pub(in crate::cloud_stt) async fn transcribe_typed_diarized(
         language,
         soniox_context,
     )
-    .await;
-    if matches!(result, Err(common::SttError::LimitExceeded { .. })) {
-        notify_storage_limit(app, generation).await;
-    }
-    result
+    .await
 }
 
 /// Diarized twin of [`transcribe_typed_with_autoheal`] — same storage-limit

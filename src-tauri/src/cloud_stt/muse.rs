@@ -10,9 +10,7 @@ mod validate;
 pub(crate) mod ws;
 
 pub(crate) use transcribe::transcribe;
-pub(super) use transcribe::transcribe_typed;
-#[cfg(test)]
-pub(super) use transcribe::transcribe_typed_at;
+pub(crate) use transcribe::{is_muse_wav, transcribe_wav_at};
 pub(crate) use types::MuseTranscript;
 pub(crate) use types::{MuseConfig, MuseError, MODEL};
 pub(crate) use validate::validate_key;
@@ -32,7 +30,7 @@ use tokio_tungstenite::tungstenite::{
     http::header::AUTHORIZATION, protocol::frame::coding::CloseCode, Message,
 };
 #[cfg(test)]
-use transcribe::{is_muse_wav, stt_error, transcribe_with_read_timeout};
+use transcribe::{stt_error, transcribe_with_read_timeout};
 #[cfg(test)]
 use transport::upgrade_request;
 #[cfg(test)]

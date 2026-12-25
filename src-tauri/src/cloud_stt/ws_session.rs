@@ -24,7 +24,7 @@ pub(crate) struct StreamHandle {
     queued_samples: Arc<AtomicUsize>,
     max_samples: usize,
     failed: AtomicBool,
-    task: tauri::async_runtime::JoinHandle<()>,
+    task: tokio::task::JoinHandle<()>,
     final_rx: Mutex<Option<oneshot::Receiver<Result<String, SttError>>>>,
 }
 
@@ -106,7 +106,8 @@ pub(super) struct AudioQueue {
     pub queued_samples: Arc<AtomicUsize>,
 }
 
-pub(super) fn spawn<F>(
+pub(super) fn spawn_on<F>(
+    runtime: &tokio::runtime::Handle,
     sample_rate: u32,
     channels: u16,
     run: impl FnOnce(AudioQueue) -> F,
@@ -122,7 +123,7 @@ where
         control,
         queued_samples: queued_samples.clone(),
     });
-    let task = tauri::async_runtime::spawn(async move {
+    let task = runtime.spawn(async move {
         let _ = final_tx.send(session.await);
     });
     StreamHandle {
@@ -133,6 +134,18 @@ where
         task,
         final_rx: Mutex::new(Some(final_rx)),
     }
+}
+
+#[cfg(test)]
+pub(super) fn spawn<F>(
+    sample_rate: u32,
+    channels: u16,
+    run: impl FnOnce(AudioQueue) -> F,
+) -> StreamHandle
+where
+    F: Future<Output = Result<String, SttError>> + Send + 'static,
+{
+    spawn_on(&tokio::runtime::Handle::current(), sample_rate, channels, run)
 }
 
 pub(super) async fn connect(
@@ -223,5 +236,54 @@ mod tests {
         let tx = stream.tx.clone();
         drop(stream);
         tx.closed().await;
+    }
+
+    #[test]
+    fn spawn_on_works_from_plain_std_thread_outside_tokio_context() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = runtime.handle().clone();
+
+        // Recorder tap callbacks open streams on a non-Tokio thread; spawning
+        // with an explicit Handle must deliver chunks, finalize, and cancel.
+        let stream = std::thread::spawn(move || {
+            let stream = spawn_on(&handle, 16_000, 1, |mut audio| async move {
+                let Some(Control::Chunk(chunk)) = audio.control.recv().await else {
+                    return Err(SttError::BadResponse);
+                };
+                assert_eq!(chunk, vec![42]);
+                let Some(Control::Finalize) = audio.control.recv().await else {
+                    return Err(SttError::BadResponse);
+                };
+                Ok("from-std-thread".into())
+            });
+            stream.send_chunk(&[42]).unwrap();
+            stream
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            runtime.block_on(stream.finalize()).unwrap(),
+            "from-std-thread"
+        );
+
+        let handle = runtime.handle().clone();
+        let cancel_stream = std::thread::spawn(move || {
+            let stream = spawn_on(&handle, 16_000, 1, stalled);
+            stream.cancel();
+            stream
+        })
+        .join()
+        .unwrap();
+        runtime.block_on(async {
+            cancel_stream.tx.closed().await;
+            assert!(matches!(
+                cancel_stream.finalize().await,
+                Err(SttError::Network)
+            ));
+        });
     }
 }

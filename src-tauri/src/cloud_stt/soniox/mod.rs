@@ -1,7 +1,6 @@
 //! Soniox cloud STT: async Files + Transcriptions + poll flow.
 
 use super::common::{self, AuthScheme};
-use tauri::AppHandle;
 
 mod cleanup;
 mod ownership;
@@ -47,13 +46,8 @@ fn set_base_url_override(base: Option<String>) {
     BASE_OVERRIDE.with(|cell| *cell.borrow_mut() = base);
 }
 
-fn stored_key(app: &AppHandle) -> Result<String, String> {
-    crate::secure_store::secure_get(app, crate::cloud_stt::CloudProvider::Soniox.key_name())?
-        .ok_or_else(|| "Soniox API key not set".to_string())
-}
-
-pub(crate) use cleanup::cleanup_stored;
-pub(crate) use storage::{storage_counts, SonioxCleanupResult, SonioxStorageCounts};
+pub(crate) use cleanup::cleanup_stored_with_key;
+pub(crate) use storage::{storage_counts_with_key, SonioxCleanupResult, SonioxStorageCounts};
 pub(super) use transcribe::{transcribe_typed, transcribe_typed_diarized};
 
 #[cfg(test)]

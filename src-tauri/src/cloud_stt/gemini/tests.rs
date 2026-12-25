@@ -371,34 +371,13 @@ async fn catalog_adapter_sends_scoped_vocabulary_without_cleanup() {
         Duration::ZERO,
     )
     .await;
-    let settings = crate::writing::WritingSettings {
-        custom_words: vec![
-            crate::writing::CustomWord {
-                phrase: "Voicetypr".into(),
-                enabled: true,
-                ..Default::default()
-            },
-            crate::writing::CustomWord {
-                phrase: "Hidden".into(),
-                enabled: false,
-                ..Default::default()
-            },
-            crate::writing::CustomWord {
-                phrase: "French Only".into(),
-                language: Some("fr".into()),
-                enabled: true,
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
     let transcript = transcribe_typed_at(
         &url,
         KEY,
         DEFAULT_MODEL,
         &path,
         Some("en"),
-        Some(&settings),
+        "Voicetypr",
         false,
     )
     .await
@@ -413,8 +392,6 @@ async fn catalog_adapter_sends_scoped_vocabulary_without_cleanup() {
     assert_eq!(native["customVocabulary"], json!(["Voicetypr"]));
     let prompt = request["contents"][0]["parts"][0]["text"].as_str().unwrap();
     assert!(prompt.contains("Keep spoken words"));
-    assert!(!prompt.contains("Hidden"));
-    assert!(!prompt.contains("French Only"));
 }
 
 #[tokio::test]
@@ -422,7 +399,7 @@ async fn catalog_adapter_sends_smart_only_when_the_user_opted_in() {
     let (_tmp, path) = audio_file();
     for (opted_in, mode) in [(false, "VERBATIM"), (true, "SMART")] {
         let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
-        transcribe_typed_at(&url, KEY, DEFAULT_MODEL, &path, None, None, opted_in)
+        transcribe_typed_at(&url, KEY, DEFAULT_MODEL, &path, None, "", opted_in)
             .await
             .unwrap();
         let (_, request) = server.await.unwrap();

@@ -21,19 +21,15 @@ pub(super) async fn transcribe_typed(
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: &crate::writing::WritingSettings,
+    prompt: Option<&str>,
 ) -> Result<super::CloudTranscript, common::SttError> {
-    // The personal dictionary is reused as the recognizer's initial prompt so
-    // jargon/brand names are reconciled against the audio at recognition time.
-    let prompt =
-        crate::writing::cloud_prompt(vocabulary, language, common::TRANSCRIPTION_PROMPT_MAX_BYTES);
     common::openai_compatible_transcribe(
         BASE,
         key,
         model,
         audio_path,
         language,
-        prompt.as_deref(),
+        prompt,
         "Groq transcription",
     )
     .await

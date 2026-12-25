@@ -6,7 +6,6 @@
 
 use super::common::{self, AuthScheme};
 use std::path::Path;
-use tauri::AppHandle;
 
 // /v1/auth/token validates any key; /v1/projects needs `project:read`, absent on default tokens.
 pub(super) async fn validate_key(key: &str) -> Result<(), String> {
@@ -60,22 +59,20 @@ fn build_listen_params(
 }
 
 pub(super) async fn transcribe_typed(
-    app: &AppHandle,
     key: &str,
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: &crate::writing::WritingSettings,
+    keyterms: &[String],
+    paragraphs: bool,
 ) -> Result<String, common::SttError> {
-    let keyterms = crate::writing::compile_deepgram_keyterms(vocabulary, language);
-    let paragraphs = crate::commands::settings::read_transcript_paragraphs(app);
     transcribe_at(
         "https://api.deepgram.com",
         key,
         model,
         audio_path,
         language,
-        &keyterms,
+        keyterms,
         paragraphs,
     )
     .await
@@ -151,23 +148,19 @@ pub(super) async fn transcribe_at(
 }
 
 pub(super) async fn transcribe_typed_diarized(
-    app: &AppHandle,
     key: &str,
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
+    keyterms: &[String],
 ) -> Result<super::CloudTranscript, common::SttError> {
-    let keyterms = crate::writing::compile_deepgram_keyterms(
-        &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
-        language,
-    );
     transcribe_at_diarized(
         "https://api.deepgram.com",
         key,
         model,
         audio_path,
         language,
-        &keyterms,
+        keyterms,
     )
     .await
 }

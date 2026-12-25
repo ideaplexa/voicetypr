@@ -8,6 +8,7 @@
 //!
 //! API keys live in the encrypted secure store under `stt_api_key_<id>`.
 
+mod adapters;
 pub(crate) mod assemblyai;
 mod cohere;
 pub(crate) mod common;
@@ -18,6 +19,7 @@ mod groq;
 mod openai;
 pub(crate) mod pcm16;
 mod soniox;
+mod soniox_app;
 mod soniox_tokens;
 mod ws_audio;
 pub(crate) mod ws_handoff;
@@ -31,7 +33,9 @@ pub(crate) mod muse;
 pub(crate) mod openai_ws;
 pub(crate) mod soniox_rt;
 pub(crate) mod soniox_ws;
-pub(crate) use soniox::{cleanup_stored, storage_counts, SonioxCleanupResult, SonioxStorageCounts};
+pub(crate) use soniox_app::{
+    cleanup_stored, storage_counts, SonioxCleanupResult, SonioxStorageCounts,
+};
 
 use crate::transcription::TranscriptionWord;
 use std::collections::HashMap;
@@ -395,7 +399,7 @@ impl CloudProvider {
         match self {
             Self::Soniox => {
                 let model = self.resolve_model_id(Some(model));
-                let result = Box::pin(soniox::transcribe_typed(
+                let result = Box::pin(soniox_app::transcribe_typed(
                     app, api_key, model, audio_path, language, vocabulary,
                 ))
                 .await;
@@ -405,40 +409,62 @@ impl CloudProvider {
                 result.map(CloudTranscript::from)
             }
             Self::Openai => {
+                let (prompt, keywords) = adapters::compile_openai_vocab(model, vocabulary, language);
                 Box::pin(openai::transcribe_typed(
-                    api_key, model, audio_path, language, vocabulary,
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    prompt.as_deref(),
+                    &keywords,
                 ))
                 .await
             }
             Self::Groq => {
+                let prompt = crate::writing::cloud_prompt(
+                    vocabulary,
+                    language,
+                    common::TRANSCRIPTION_PROMPT_MAX_BYTES,
+                );
                 Box::pin(groq::transcribe_typed(
-                    api_key, model, audio_path, language, vocabulary,
+                    api_key,
+                    model,
+                    audio_path,
+                    language,
+                    prompt.as_deref(),
                 ))
                 .await
             }
-            Self::Deepgram => Box::pin(deepgram::transcribe_typed(
-                app, api_key, model, audio_path, language, vocabulary,
-            ))
-            .await
-            .map(CloudTranscript::from),
+            Self::Deepgram => {
+                let keyterms = crate::writing::compile_deepgram_keyterms(vocabulary, language);
+                let paragraphs = crate::commands::settings::read_transcript_paragraphs(app);
+                Box::pin(deepgram::transcribe_typed(
+                    api_key, model, audio_path, language, &keyterms, paragraphs,
+                ))
+                .await
+                .map(CloudTranscript::from)
+            }
             Self::Cohere => Box::pin(cohere::transcribe_typed(
-                app, api_key, model, audio_path, language,
+                api_key, model, audio_path, language,
             ))
             .await
             .map(CloudTranscript::from),
             Self::Gemini => {
+                let vocab =
+                    crate::writing::effective_vocabulary_terms(vocabulary, language).join("\n");
                 Box::pin(gemini::transcribe_typed(
                     api_key,
                     model,
                     audio_path,
                     language,
-                    Some(vocabulary),
+                    &vocab,
                     crate::commands::settings::read_gemini_native_cleanup(app),
                 ))
                 .await
             }
             Self::Muse => {
-                Box::pin(muse::transcribe_typed(
+                Box::pin(adapters::muse_transcribe_typed_at(
+                    None,
                     api_key,
                     audio_path,
                     language,
@@ -447,12 +473,10 @@ impl CloudProvider {
                 .await
             }
             Self::AssemblyAi => {
+                let keyterms =
+                    crate::writing::compile_assemblyai_rest_keyterms(vocabulary, language, model);
                 Box::pin(assemblyai::transcribe_typed(
-                    api_key,
-                    model,
-                    audio_path,
-                    language,
-                    Some(vocabulary),
+                    api_key, model, audio_path, language, &keyterms,
                 ))
                 .await
             }
@@ -488,25 +512,27 @@ impl CloudProvider {
     ) -> Result<CloudTranscript, common::SttError> {
         match self {
             Self::Deepgram => {
+                let keyterms = crate::writing::compile_deepgram_keyterms(
+                    &crate::writing::vocabulary_scope::load(app, None).unwrap_or_default(),
+                    language,
+                );
                 Box::pin(deepgram::transcribe_typed_diarized(
-                    app, api_key, model, audio_path, language,
+                    api_key, model, audio_path, language, &keyterms,
                 ))
                 .await
             }
             Self::Soniox => {
-                Box::pin(soniox::transcribe_typed_diarized(
+                Box::pin(soniox_app::transcribe_typed_diarized(
                     app, api_key, model, audio_path, language,
                 ))
                 .await
             }
             Self::AssemblyAi => {
                 let vocab = crate::writing::vocabulary_scope::load(app, None).unwrap_or_default();
+                let keyterms =
+                    crate::writing::compile_assemblyai_rest_keyterms(&vocab, language, model);
                 Box::pin(assemblyai::transcribe_diarized_typed(
-                    api_key,
-                    model,
-                    audio_path,
-                    language,
-                    Some(&vocab),
+                    api_key, model, audio_path, language, &keyterms,
                 ))
                 .await
             }

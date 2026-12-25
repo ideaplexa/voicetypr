@@ -8,10 +8,9 @@ use super::ownership::{
 };
 use super::transcribe::{restore_unambiguous_upload, CREATE_REFERENCE};
 use super::{
-    base_url, stored_key, CLEANUP_DEADLINE, CLEANUP_TIMEOUT_MESSAGE, MANAGEMENT_REQUEST_TIMEOUT,
+    base_url, CLEANUP_DEADLINE, CLEANUP_TIMEOUT_MESSAGE, MANAGEMENT_REQUEST_TIMEOUT,
 };
 use crate::cloud_stt::common;
-use tauri::AppHandle;
 
 /// Best-effort cleanup of the Soniox records owned by one dictation flow.
 /// Soniox documents that deleting a transcription does NOT cascade to its
@@ -512,12 +511,11 @@ pub(super) async fn delete_one_with_timeout(
     Err("rate limited".to_string())
 }
 
-pub(crate) async fn storage_counts(app: &AppHandle) -> Result<SonioxStorageCounts, String> {
-    let key = stored_key(app)?;
+pub(crate) async fn storage_counts_with_key(key: &str) -> Result<SonioxStorageCounts, String> {
     let client = common::http_client();
     let (files, transcriptions) = tokio::try_join!(
-        get_total(&client, &key, "files"),
-        get_total(&client, &key, "transcriptions")
+        get_total(&client, key, "files"),
+        get_total(&client, key, "transcriptions")
     )
     .map_err(|e| e.message("Soniox"))?;
     Ok(SonioxStorageCounts {

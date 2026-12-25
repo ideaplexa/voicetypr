@@ -4,26 +4,16 @@ use super::storage::{
     DeleteOutcome, ListedFile, ListedTranscription, SonioxCleanupResult,
 };
 use super::{
-    base_url, stored_key, CLEANUP_ALREADY_RUNNING_MESSAGE, CLEANUP_DEADLINE,
-    CLEANUP_TIMEOUT_MESSAGE,
+    base_url, CLEANUP_ALREADY_RUNNING_MESSAGE, CLEANUP_DEADLINE, CLEANUP_TIMEOUT_MESSAGE,
 };
 use crate::cloud_stt::common;
-use tauri::AppHandle;
 
-pub(crate) async fn cleanup_stored(app: &AppHandle) -> Result<SonioxCleanupResult, String> {
-    use tauri::Emitter;
-
-    let key = stored_key(app)?;
+pub(crate) async fn cleanup_stored_with_key(
+    key: &str,
+    on_progress: Option<&(dyn Fn(u64, u64) + Send + Sync)>,
+) -> Result<SonioxCleanupResult, String> {
     let client = common::http_client();
-
-    let report = |done: u64, total: u64| {
-        let _ = app.emit(
-            "soniox-cleanup-progress",
-            serde_json::json!({ "deleted": done, "total": total }),
-        );
-    };
-
-    run_manual_cleanup_with_deadline(&client, &key, Some(&report), CLEANUP_DEADLINE).await
+    run_manual_cleanup_with_deadline(&client, key, on_progress, CLEANUP_DEADLINE).await
 }
 
 /// Drains stored Soniox records so retained files free capacity promptly:
@@ -467,29 +457,4 @@ pub(super) async fn wait_for_cleanup_progress(
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-}
-
-/// Content-free island blocker; dashboard feedback only if already visible.
-pub(super) async fn notify_storage_limit(app: &AppHandle, generation: u64) {
-    use tauri::{Emitter, Manager};
-    crate::outcome::present(
-        app,
-        crate::outcome::Scope::take(generation),
-        crate::outcome::Outcome::Refused(crate::outcome::Refusal::SonioxStorageFull),
-    );
-    if !app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
-    {
-        return;
-    }
-    let _ = app.emit(
-        "soniox-storage-limit",
-        serde_json::json!({
-            "title": "Soniox storage limit reached",
-            "message": "Automatic cleanup could not free enough space. Sources → Cloud → Clean up stored files retries records from this app session. Manage older or other-client records in the Soniox console.",
-            "autoHealed": false,
-        }),
-    );
 }

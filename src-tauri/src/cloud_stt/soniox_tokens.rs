@@ -71,13 +71,13 @@ mod tests {
                 .map(|(text, start, end)| token(text, start, end, Some("Speaker 1"))),
         );
         assert_eq!(words.len(), 3);
+        assert_eq!(words[0].text, "my");
+        assert_eq!(words[1].text, "fellow");
+        assert_eq!(words[2].text, "Americans.");
         assert_eq!(words[1].start_ms, Some(10));
         assert_eq!(words[1].end_ms, Some(30));
         assert_eq!(words[2].end_ms, Some(70));
-        assert_eq!(
-            crate::commands::audio::group_words_into_speaker_text(&words),
-            "Speaker 1: my fellow Americans."
-        );
+        assert_eq!(words[0].speaker_id.as_deref(), Some("Speaker 1"));
     }
 
     #[test]
@@ -92,9 +92,9 @@ mod tests {
             .into_iter(),
         );
         assert_eq!(words.len(), 2);
-        assert_eq!(
-            crate::commands::audio::group_words_into_speaker_text(&words),
-            "Speaker 1: Hello\n\nSpeaker 2: Bye."
-        );
+        assert_eq!(words[0].text, "Hello");
+        assert_eq!(words[0].speaker_id.as_deref(), Some("Speaker 1"));
+        assert_eq!(words[1].text, "Bye.");
+        assert_eq!(words[1].speaker_id.as_deref(), Some("Speaker 2"));
     }
 }

@@ -45,11 +45,12 @@ pub(crate) struct DeepgramStreamConfig {
 }
 
 /// Connect on the worker; recording can enqueue bounded audio immediately.
-pub(crate) fn open(
+pub(crate) fn open_on(
+    runtime: &tokio::runtime::Handle,
     config: DeepgramStreamConfig,
     on_partial: impl Fn(DeepgramRtPartial) + Send + 'static,
 ) -> StreamHandle {
-    ws_session::spawn(config.sample_rate, config.channels, |audio| async move {
+    ws_session::spawn_on(runtime, config.sample_rate, config.channels, |audio| async move {
         let url = build_listen_url(&config)?;
         // Auth belongs only on the upgrade request. Never log the request or key.
         let mut request = url

@@ -30,8 +30,10 @@ async fn run_cloud_stream(
     started: Instant,
 ) -> Result<(String, Instant), Box<dyn Error>> {
     let api_key = cloud_key(&args.engine)?;
+    let rt = tokio::runtime::Handle::current();
     if args.engine == "soniox" {
-        let handle = crate::cloud_stt::soniox_ws::open(
+        let handle = crate::cloud_stt::soniox_ws::open_on(
+            &rt,
             crate::cloud_stt::soniox_ws::SonioxStreamConfig {
                 api_key,
                 sample_rate: SAMPLE_RATE as u32,
@@ -48,7 +50,8 @@ async fn run_cloud_stream(
         let text = handle.finalize().await.map_err(|e| format!("{e:?}"))?;
         return Ok((text, audio_end(started, clip)));
     }
-    let handle = crate::cloud_stt::deepgram_ws::open(
+    let handle = crate::cloud_stt::deepgram_ws::open_on(
+        &rt,
         crate::cloud_stt::deepgram_ws::DeepgramStreamConfig {
             api_key,
             model: args.model.clone(),

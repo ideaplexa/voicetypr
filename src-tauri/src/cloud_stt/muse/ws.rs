@@ -42,13 +42,22 @@ pub(crate) struct MuseStreamConfig {
 }
 
 /// Connect on the tap worker; recording can enqueue bounded audio immediately.
+pub(crate) fn open_on(
+    runtime: &tokio::runtime::Handle,
+    config: MuseStreamConfig,
+    on_partial: impl Fn(String, String) + Send + 'static,
+) -> StreamHandle {
+    ws_session::spawn_on(runtime, config.sample_rate, config.channels, |audio| async move {
+        run(config, audio, on_partial).await.map_err(stt_error)
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn open(
     config: MuseStreamConfig,
     on_partial: impl Fn(String, String) + Send + 'static,
 ) -> StreamHandle {
-    ws_session::spawn(config.sample_rate, config.channels, |audio| async move {
-        run(config, audio, on_partial).await.map_err(stt_error)
-    })
+    open_on(&tokio::runtime::Handle::current(), config, on_partial)
 }
 
 async fn run(

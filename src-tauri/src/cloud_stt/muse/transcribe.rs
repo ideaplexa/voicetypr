@@ -31,38 +31,19 @@ pub(super) fn is_muse_wav(path: &Path) -> bool {
 /// Transcribe through the cloud-provider catalog adapter. Cloud audio already
 /// arrives as canonical WAV; file jobs with another format are normalized into
 /// a temporary private WAV that is deleted when the attempt ends.
-pub(in crate::cloud_stt) async fn transcribe_typed(
-    api_key: &str,
-    audio_path: &Path,
-    language: Option<&str>,
-    vocabulary: Option<&crate::writing::WritingSettings>,
-) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
-    transcribe_typed_at(None, api_key, audio_path, language, vocabulary).await
-}
-
-pub(in crate::cloud_stt) async fn transcribe_typed_at(
+/// Transcribe a WAV that is already 16 kHz mono 16-bit PCM (`is_muse_wav`).
+/// Callers with arbitrary input audio must check `common::check_submission()?`
+/// before normalizing and keep any temporary WAV owner alive across the await.
+pub(in crate::cloud_stt) async fn transcribe_wav_at(
     endpoint: Option<&str>,
     api_key: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: Option<&crate::writing::WritingSettings>,
+    keywords: Vec<String>,
 ) -> Result<crate::cloud_stt::CloudTranscript, common::SttError> {
     common::check_submission()?;
-    let keywords = vocabulary
-        .map(|settings| crate::writing::effective_vocabulary_terms(settings, language))
-        .unwrap_or_default();
-    let normalized = if is_muse_wav(audio_path) {
-        None
-    } else {
-        Some(
-            crate::recording::file_jobs::normalize(audio_path.to_path_buf())
-                .await
-                .map_err(|_| common::SttError::BadResponse)?,
-        )
-    };
-    let input = normalized.as_ref().map_or(audio_path, |temp| temp.path());
     let transcript = transcribe(
-        input,
+        audio_path,
         MuseConfig {
             api_key,
             endpoint,

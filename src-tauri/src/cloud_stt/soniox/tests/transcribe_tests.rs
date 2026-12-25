@@ -668,12 +668,12 @@ async fn diarized_flow_deletes_transcription_and_file_after_success() {
     let result = result.unwrap();
     assert_eq!(result.text, "my fellow Americans.");
     assert_eq!(result.words.len(), 3);
+    assert_eq!(result.words[0].text, "my");
+    assert_eq!(result.words[1].text, "fellow");
+    assert_eq!(result.words[2].text, "Americans.");
     assert_eq!(result.words[2].start_ms, Some(30));
     assert_eq!(result.words[2].end_ms, Some(70));
-    assert_eq!(
-        crate::commands::audio::group_words_into_speaker_text(&result.words),
-        "Speaker 1: my fellow Americans."
-    );
+    assert_eq!(result.words[0].speaker_id.as_deref(), Some("Speaker 1"));
     assert_eq!(tid.as_deref(), Some("t9"));
 
     cleanup_stored_records(&client, "k", tid.as_deref(), "f1").await;

@@ -84,13 +84,22 @@ impl GeminiStreamConfig {
 
 /// Connect on a worker; audio can be enqueued (bounded) immediately.
 /// `on_partial` receives `(committed, tentative)`; committed text only grows.
+pub(crate) fn open_on(
+    runtime: &tokio::runtime::Handle,
+    config: GeminiStreamConfig,
+    on_partial: impl Fn(String, String) + Send + 'static,
+) -> StreamHandle {
+    ws_session::spawn_on(runtime, config.sample_rate, config.channels, |audio| {
+        run(config, audio, on_partial)
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn open(
     config: GeminiStreamConfig,
     on_partial: impl Fn(String, String) + Send + 'static,
 ) -> StreamHandle {
-    ws_session::spawn(config.sample_rate, config.channels, |audio| {
-        run(config, audio, on_partial)
-    })
+    open_on(&tokio::runtime::Handle::current(), config, on_partial)
 }
 
 async fn run(

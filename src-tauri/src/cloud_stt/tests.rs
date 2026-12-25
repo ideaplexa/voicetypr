@@ -404,3 +404,101 @@ fn resolve_falls_back_to_first_entry_for_missing_or_invalid() {
         "nova-3"
     );
 }
+
+#[test]
+fn http_request_timeout_never_preempts_executor_budget() {
+    let max_budget = crate::commands::audio::transcription_watchdog_budget(Some(u64::MAX));
+    assert!(
+        common::REQUEST_TIMEOUT >= max_budget,
+        "HTTP request timeout ({:?}) must be >= the max executor budget ({max_budget:?})",
+        common::REQUEST_TIMEOUT
+    );
+}
+
+#[test]
+fn openai_vocab_compilation_separates_gpt_transcribe_keywords_from_prompt() {
+    let settings = crate::writing::WritingSettings {
+        custom_words: vec![crate::writing::CustomWord {
+            phrase: "Voicetypr".to_string(),
+            spoken_form: Some("voice typer".to_string()),
+            language: Some("en".to_string()),
+            enabled: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (prompt, keywords) = adapters::compile_openai_vocab("gpt-transcribe", &settings, Some("en"));
+    assert!(prompt.is_none());
+    assert_eq!(keywords, vec!["Voicetypr", "voice typer"]);
+
+    let (prompt, keywords) = adapters::compile_openai_vocab("whisper-1", &settings, Some("en"));
+    assert!(keywords.is_empty());
+    assert!(prompt
+        .as_deref()
+        .is_some_and(|p| p.starts_with(crate::writing::WHISPER_STYLE_HINT)));
+}
+
+#[test]
+fn whisper_style_hint_budget_matches_cloud_prompt_max_bytes() {
+    use crate::writing::{with_whisper_style_hint, WHISPER_STYLE_HINT};
+    let budget = common::TRANSCRIPTION_PROMPT_MAX_BYTES;
+    assert!(with_whisper_style_hint(
+        Some("x".repeat(budget - WHISPER_STYLE_HINT.len() - 1)),
+        Some("en"),
+        budget,
+    )
+    .as_deref()
+    .is_some_and(|p| p.starts_with(WHISPER_STYLE_HINT)));
+    assert!(!with_whisper_style_hint(
+        Some("x".repeat(budget - WHISPER_STYLE_HINT.len())),
+        Some("en"),
+        budget,
+    )
+    .as_deref()
+    .is_some_and(|p| p.starts_with(WHISPER_STYLE_HINT)));
+}
+
+#[test]
+fn soniox_words_group_into_speaker_lines_and_rt_folders_satisfy_stream_gate() {
+    use crate::transcription::stream::StreamSessionGate;
+    let words = vec![
+        crate::transcription::TranscriptionWord {
+            text: "Hello".into(),
+            start_ms: Some(0),
+            end_ms: Some(20),
+            speaker_id: Some("Speaker 1".into()),
+            confidence: None,
+        },
+        crate::transcription::TranscriptionWord {
+            text: "Bye.".into(),
+            start_ms: Some(20),
+            end_ms: Some(40),
+            speaker_id: Some("Speaker 2".into()),
+            confidence: None,
+        },
+    ];
+    assert_eq!(
+        crate::commands::audio::group_words_into_speaker_text(&words),
+        "Speaker 1: Hello\n\nSpeaker 2: Bye."
+    );
+    assert!(StreamSessionGate::assert_committed_monotonic("Hello", "Hello world"));
+}
+
+#[tokio::test]
+async fn muse_app_adapter_checks_submission_before_normalizing_audio() {
+    // A refused submission guard must fail with SourceChanged before touching
+    // file_jobs::normalize (even when audio_path does not exist).
+    let err = common::guard_submissions(
+        || false,
+        adapters::muse_transcribe_typed_at(
+            None,
+            "k",
+            std::path::Path::new("/nonexistent-muse-guard-test.mp3"),
+            Some("en"),
+            None,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, common::SttError::SourceChanged));
+}

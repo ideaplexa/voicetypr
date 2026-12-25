@@ -43,11 +43,12 @@ pub(crate) struct SonioxStreamConfig {
 }
 
 /// Connect on the worker; recording can enqueue bounded audio immediately.
-pub(crate) fn open(
+pub(crate) fn open_on(
+    runtime: &tokio::runtime::Handle,
     config: SonioxStreamConfig,
     on_partial: impl Fn(SonioxRtPartial) + Send + 'static,
 ) -> StreamHandle {
-    ws_session::spawn(config.sample_rate, config.channels, |audio| async move {
+    ws_session::spawn_on(runtime, config.sample_rate, config.channels, |audio| async move {
         let request = build_request(&config.api_key)?;
         let mut stream = ws_session::connect(request, "Soniox").await?;
         stream

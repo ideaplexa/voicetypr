@@ -137,7 +137,6 @@ impl Default for DeepgramRtFolder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcription::stream::StreamSessionGate;
 
     fn alt(transcript: &str) -> DeepgramRtAlternative {
         DeepgramRtAlternative {
@@ -170,14 +169,8 @@ mod tests {
         assert_eq!(p3.committed, "Hello world !");
 
         // Monotonic-by-construction: every committed is a byte prefix of the next.
-        assert!(StreamSessionGate::assert_committed_monotonic(
-            &p1.committed,
-            &p2.committed
-        ));
-        assert!(StreamSessionGate::assert_committed_monotonic(
-            &p2.committed,
-            &p3.committed
-        ));
+        assert!(p2.committed.starts_with(&p1.committed));
+        assert!(p3.committed.starts_with(&p2.committed));
 
         // Revisions are strictly monotonic per-response.
         assert_eq!(p1.revision, 1);

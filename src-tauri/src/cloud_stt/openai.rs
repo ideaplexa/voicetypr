@@ -21,9 +21,10 @@ pub(super) async fn transcribe_typed(
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: &crate::writing::WritingSettings,
+    prompt: Option<&str>,
+    keywords: &[String],
 ) -> Result<super::CloudTranscript, common::SttError> {
-    transcribe_typed_at(BASE, key, model, audio_path, language, vocabulary).await
+    transcribe_typed_at(BASE, key, model, audio_path, language, prompt, keywords).await
 }
 
 async fn transcribe_typed_at(
@@ -32,34 +33,17 @@ async fn transcribe_typed_at(
     model: &str,
     audio_path: &Path,
     language: Option<&str>,
-    vocabulary: &crate::writing::WritingSettings,
+    prompt: Option<&str>,
+    keywords: &[String],
 ) -> Result<super::CloudTranscript, common::SttError> {
-    // `gpt-transcribe` has dedicated vocabulary parts; unlike Whisper models
-    // it receives no style-hinted initial prompt. Keep the legacy prompt path
-    // for any other OpenAI-compatible transcription model id.
-    let (prompt, keywords) = if model == "gpt-transcribe" {
-        (
-            None,
-            crate::writing::compile_openai_keywords(vocabulary, language),
-        )
-    } else {
-        (
-            crate::writing::cloud_prompt(
-                vocabulary,
-                language,
-                common::TRANSCRIPTION_PROMPT_MAX_BYTES,
-            ),
-            Vec::new(),
-        )
-    };
     common::openai_compatible_transcribe_with_keywords(
         base_url,
         key,
         model,
         audio_path,
         language,
-        prompt.as_deref(),
-        &keywords,
+        prompt,
+        keywords,
         "OpenAI transcription",
     )
     .await
@@ -68,14 +52,13 @@ async fn transcribe_typed_at(
 #[cfg(test)]
 mod tests {
     use super::transcribe_typed_at;
-    use crate::writing::{CustomWord, WritingSettings};
     use std::io::Write;
     use tempfile::NamedTempFile;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
-    async fn openai_adapter_compiles_dictionary_into_gpt_transcribe_keywords() {
+    async fn openai_adapter_sends_compiled_gpt_transcribe_keywords_without_prompt() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/audio/transcriptions"))
@@ -87,16 +70,7 @@ mod tests {
             .await;
         let mut audio = NamedTempFile::new().unwrap();
         audio.write_all(b"wav").unwrap();
-        let settings = WritingSettings {
-            custom_words: vec![CustomWord {
-                phrase: "Voicetypr".to_string(),
-                spoken_form: Some("voice typer".to_string()),
-                language: Some("en".to_string()),
-                enabled: true,
-                ..CustomWord::default()
-            }],
-            ..WritingSettings::default()
-        };
+        let keywords = vec!["Voicetypr".to_string(), "voice typer".to_string()];
 
         let transcript = transcribe_typed_at(
             &server.uri(),
@@ -104,7 +78,8 @@ mod tests {
             "gpt-transcribe",
             audio.path(),
             Some("en"),
-            &settings,
+            None,
+            &keywords,
         )
         .await
         .unwrap();

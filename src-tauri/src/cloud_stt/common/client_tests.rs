@@ -71,20 +71,8 @@ async fn get_validate_retries_500_once_then_returns_server() {
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
 #[test]
-fn http_request_timeout_never_preempts_executor_budget() {
-    // The executor clamps its cloud watchdog budget to [180s, 30 min] via
-    // transcription_watchdog_budget. The HTTP client's total request
-    // timeout must be >= that ceiling so a legitimately long upload is
-    // bounded by the executor's shared deadline — never killed early by
-    // reqwest (the previous 120s cap dropped long jobs as SttError::Timeout
-    // before the budget elapsed).
-    let max_budget = crate::commands::audio::transcription_watchdog_budget(Some(u64::MAX));
-    assert!(
-        super::REQUEST_TIMEOUT >= max_budget,
-        "HTTP request timeout ({:?}) must be >= the max executor budget ({max_budget:?})",
-        super::REQUEST_TIMEOUT
-    );
-    // And it must remain a real, generous finite deadline for direct callers.
+fn http_request_timeout_is_at_least_thirty_minutes() {
+    // Must stay >= the 30-minute max cloud watchdog budget enforced by the app.
     assert!(super::REQUEST_TIMEOUT.as_secs() >= 30 * 60);
 }
 

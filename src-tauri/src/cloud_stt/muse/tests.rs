@@ -423,30 +423,10 @@ fn wav_with_rate(sample_rate: u32, samples: usize) -> tempfile::NamedTempFile {
 }
 
 #[tokio::test]
-async fn catalog_adapter_normalizes_audio_and_sends_scoped_keywords() {
-    let audio = wav_with_rate(8_000, 16);
-    assert!(!is_muse_wav(audio.path()));
-    let settings = crate::writing::WritingSettings {
-        custom_words: vec![
-            crate::writing::CustomWord {
-                phrase: "Voicetypr".into(),
-                enabled: true,
-                ..Default::default()
-            },
-            crate::writing::CustomWord {
-                phrase: "Hidden".into(),
-                enabled: false,
-                ..Default::default()
-            },
-            crate::writing::CustomWord {
-                phrase: "French Only".into(),
-                language: Some("fr".into()),
-                enabled: true,
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
+async fn catalog_adapter_sends_compiled_keywords_over_wav_transport() {
+    assert!(!is_muse_wav(wav_with_rate(8_000, 16).path()));
+    let audio = wav(8);
+    assert!(is_muse_wav(audio.path()));
     let (listener, endpoint) = listener().await;
     let server = tokio::spawn(async move {
         let mut socket = mock(listener).await;
@@ -471,12 +451,12 @@ async fn catalog_adapter_normalizes_audio_and_sends_scoped_keywords() {
         .await;
         finish(&mut socket).await;
     });
-    let transcript = transcribe_typed_at(
+    let transcript = transcribe_wav_at(
         Some(&endpoint),
         KEY,
         audio.path(),
         Some("en"),
-        Some(&settings),
+        vec!["Voicetypr".into()],
     )
     .await
     .unwrap();
@@ -499,7 +479,7 @@ async fn catalog_adapter_maps_auth_failures_without_provider_details() {
         .await;
         assert!(result.is_err());
     });
-    let error = transcribe_typed_at(Some(&endpoint), KEY, audio.path(), None, None)
+    let error = transcribe_wav_at(Some(&endpoint), KEY, audio.path(), None, Vec::new())
         .await
         .unwrap_err();
     assert!(matches!(error, common::SttError::Auth));

@@ -8,7 +8,6 @@
 
 use super::common::{self, AuthScheme};
 use std::path::Path;
-use tauri::AppHandle;
 
 pub(super) async fn validate_key(key: &str) -> Result<(), String> {
     common::get_validate(
@@ -22,7 +21,6 @@ pub(super) async fn validate_key(key: &str) -> Result<(), String> {
 }
 
 pub(super) async fn transcribe_typed(
-    _app: &AppHandle,
     key: &str,
     model: &str,
     audio_path: &Path,

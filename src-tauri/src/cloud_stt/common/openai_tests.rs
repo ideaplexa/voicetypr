@@ -31,30 +31,22 @@ fn audio_file() -> NamedTempFile {
 
 #[tokio::test]
 async fn beta5_4c_openai_groq_hint_provenance_matches_sent_prompt() {
-    use crate::writing::{with_whisper_style_hint, WHISPER_STYLE_HINT};
-    let budget = super::TRANSCRIPTION_PROMPT_MAX_BYTES;
+    use crate::writing::WHISPER_STYLE_HINT;
     let cases = [
-        (Some("en"), None, true),
-        (Some("en-US"), Some("Terms: Tauri.".to_string()), true),
-        (Some("es"), Some("Terms: Tauri.".to_string()), false),
-        (None, None, false),
+        (Some("en"), Some(WHISPER_STYLE_HINT.to_string()), true),
         (
-            Some("en"),
-            Some("x".repeat(budget - WHISPER_STYLE_HINT.len() - 1)),
+            Some("en-US"),
+            Some(format!("{WHISPER_STYLE_HINT} Terms: Tauri.")),
             true,
         ),
-        (
-            Some("en"),
-            Some("x".repeat(budget - WHISPER_STYLE_HINT.len())),
-            false,
-        ),
-        (Some("en"), Some("x".repeat(budget + 1)), false),
+        (Some("es"), Some("Terms: Tauri.".to_string()), false),
+        (None, None, false),
     ];
     for (model, label) in [
         ("gpt-transcribe", "OpenAI transcription"),
         ("whisper-large-v3-turbo", "Groq transcription"),
     ] {
-        for (language, vocabulary, expected_hint) in &cases {
+        for (language, prompt, expected_hint) in &cases {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .and(path("/audio/transcriptions"))
@@ -66,7 +58,6 @@ async fn beta5_4c_openai_groq_hint_provenance_matches_sent_prompt() {
                 .mount(&server)
                 .await;
             let audio = audio_file();
-            let prompt = with_whisper_style_hint(vocabulary.clone(), *language, budget);
             let transcript = openai_compatible_transcribe(
                 &server.uri(),
                 "k",
@@ -86,6 +77,69 @@ async fn beta5_4c_openai_groq_hint_provenance_matches_sent_prompt() {
             assert_eq!(body.contains(WHISPER_STYLE_HINT), expected_hint);
         }
     }
+}
+
+#[tokio::test]
+async fn submission_guard_blocks_initial_and_retry_requests() {
+    use std::sync::atomic::AtomicBool;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/audio/transcriptions"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let audio = audio_file();
+
+    let err = super::guard_submissions(
+        || false,
+        openai_compatible_transcribe(
+            &server.uri(),
+            "k",
+            "whisper-large-v3-turbo",
+            audio.path(),
+            Some("en"),
+            None,
+            "Groq transcription",
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, SttError::SourceChanged));
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+    // First attempt permitted (returns 500), then guard flips false before retry:
+    // retry must be refused with SourceChanged and zero second HTTP request.
+    let retry_server = MockServer::start().await;
+    let allow = Arc::new(AtomicBool::new(true));
+    let flip = allow.clone();
+    Mock::given(method("POST"))
+        .and(path("/audio/transcriptions"))
+        .respond_with(move |_req: &Request| {
+            flip.store(false, Ordering::SeqCst);
+            ResponseTemplate::new(500)
+        })
+        .expect(1)
+        .mount(&retry_server)
+        .await;
+
+    let err = super::guard_submissions(
+        move || allow.load(Ordering::SeqCst),
+        openai_compatible_transcribe(
+            &retry_server.uri(),
+            "k",
+            "whisper-large-v3-turbo",
+            audio.path(),
+            Some("en"),
+            None,
+            "Groq transcription",
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, SttError::SourceChanged));
+    assert_eq!(retry_server.received_requests().await.unwrap().len(), 1);
 }
 
 async fn mount_sequence(server: &MockServer, responses: Vec<ResponseTemplate>) {
