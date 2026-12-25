@@ -16,8 +16,8 @@ import { mapCodeToKey } from "@/lib/keyboard-mapper";
 import { normalizeShortcutKeys } from "@/lib/keyboard-normalizer";
 import { isMacOS } from "@/lib/platform";
 
-// Persisted-shortcut modifier order: CommandOrControl, Control, Alt, Shift.
-const MODIFIER_ORDER = ["CommandOrControl", "Control", "Alt", "Shift"] as const;
+// Persisted-shortcut modifier order: CommandOrControl, Control, Super, Alt, Shift.
+const MODIFIER_ORDER = ["CommandOrControl", "Control", "Super", "Alt", "Shift"] as const;
 const PURE_MODIFIER_KEYS: Record<string, true> = {
   Control: true,
   Shift: true,
@@ -49,8 +49,9 @@ export function eventToShortcut(event: KeyboardEvent): string | null {
     if (event.metaKey) modifiers.add("CommandOrControl");
     if (event.ctrlKey) modifiers.add("Control");
   } else {
-    // Windows/Linux: Control → CommandOrControl.
+    // Windows/Linux: Control → CommandOrControl, Win/meta → Super.
     if (event.ctrlKey) modifiers.add("CommandOrControl");
+    if (event.metaKey) modifiers.add("Super");
   }
   if (event.altKey) modifiers.add("Alt");
   if (event.shiftKey) modifiers.add("Shift");

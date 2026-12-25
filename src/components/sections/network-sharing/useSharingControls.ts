@@ -15,6 +15,7 @@ interface SharingControlsInput {
   setPort: (port: string) => void;
   password: string;
   setPassword: (password: string) => void;
+  setShowPassword: (show: boolean) => void;
   savedPort: string;
   setSavedPort: (port: string) => void;
   savedPassword: string;
@@ -35,6 +36,7 @@ export function useSharingControls({
   setPort,
   password,
   setPassword,
+  setShowPassword,
   savedPort,
   setSavedPort,
   savedPassword,
@@ -86,6 +88,8 @@ export function useSharingControls({
         await invoke("stop_sharing");
         toast.success("Remote transcription disabled");
       }
+      setPassword("");
+      setShowPassword(false);
       await fetchStatus();
     } catch (error) {
       log.error("Failed to toggle sharing:", error);

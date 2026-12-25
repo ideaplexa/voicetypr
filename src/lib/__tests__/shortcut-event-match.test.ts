@@ -34,6 +34,15 @@ describe("eventToShortcut", () => {
     ).toBe("CommandOrControl+Alt+Shift+K");
   });
 
+  it("includes the Windows key as Super on Windows/Linux chords", () => {
+    platform.isMacOS = false;
+    expect(
+      eventToShortcut(
+        keydown({ metaKey: true, ctrlKey: true, code: "Space", key: " " }),
+      ),
+    ).toBe("CommandOrControl+Super+Space");
+  });
+
   it("maps macOS Command to CommandOrControl and Control separately", () => {
     platform.isMacOS = true;
     expect(eventToShortcut(keydown({ metaKey: true, code: "Space", key: " " }))).toBe(
@@ -80,6 +89,16 @@ describe("eventMatchesShortcut", () => {
       eventMatchesShortcut(
         keydown({ ctrlKey: true, code: "Space", key: " " }),
         "CommandOrControl+Shift+Space",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not false-match Ctrl+Space when the Windows key is also held", () => {
+    platform.isMacOS = false;
+    expect(
+      eventMatchesShortcut(
+        keydown({ metaKey: true, ctrlKey: true, code: "Space", key: " " }),
+        "CommandOrControl+Space",
       ),
     ).toBe(false);
   });

@@ -25,6 +25,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     setPort: sharing.setPort,
     password: sharing.password,
     setPassword: sharing.setPassword,
+    setShowPassword: sharing.setShowPassword,
     savedPort: sharing.savedPort,
     setSavedPort: sharing.setSavedPort,
     savedPassword: sharing.savedPassword,

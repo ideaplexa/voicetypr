@@ -10,6 +10,7 @@ import { ModelAvailabilityProvider } from "./contexts/ModelAvailabilityContext";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useWritingSettings } from "@/state/writingSettings";
 import { useTheme } from "@/hooks/useTheme";
+import { reportFrontendError } from "@/lib/reportFrontendError";
 
 /** Applies the stored theme to the document root. Must live inside SettingsProvider. */
 function ThemeSync() {
@@ -22,7 +23,7 @@ export default function App() {
     void useWritingSettings.getState().reload();
   });
   return (
-    <AppErrorBoundary>
+    <AppErrorBoundary onError={reportFrontendError}>
       <LicenseProvider>
         <SettingsProvider>
           <ThemeSync />

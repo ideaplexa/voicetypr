@@ -37,6 +37,7 @@ export function useSharingAutoRestart({
   statusEnabled,
   statusModelName,
   port,
+  currentSelectionShareable,
   fetchStatus,
   modelDisplayName,
 }: {
@@ -46,6 +47,7 @@ export function useSharingAutoRestart({
   statusEnabled: boolean;
   statusModelName: string | null;
   port: string;
+  currentSelectionShareable: boolean;
   fetchStatus: () => Promise<void>;
   modelDisplayName: string | null;
 }) {
@@ -73,6 +75,7 @@ export function useSharingAutoRestart({
       return;
     }
     if (!statusEnabled || !currentModel) return;
+    if (!currentSelectionShareable || !isShareableEngine(currentEngine)) return;
     if (previousSelection.model !== currentModel && statusModelName === currentModel) return;
 
     const autoRestartSharing = async () => {
@@ -114,6 +117,7 @@ export function useSharingAutoRestart({
     statusEnabled,
     statusModelName,
     port,
+    currentSelectionShareable,
     fetchStatus,
     modelDisplayName,
   ]);
@@ -123,9 +127,10 @@ export function useSharingStatus() {
   const { settings, updateSettings } = useSettings();
   const [status, setStatus] = useState<SharingStatus>(INITIAL_STATUS);
   const [showPassword, setShowPassword] = useState(false);
-  const [port, setPort] = useState("47842");
+  const initialPort = settings?.sharing_port ? settings.sharing_port.toString() : "47842";
+  const [port, setPort] = useState(initialPort);
   const [password, setPassword] = useState("");
-  const [savedPort, setSavedPort] = useState("47842");
+  const [savedPort, setSavedPort] = useState(initialPort);
   const [savedPassword, setSavedPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [savingPort, setSavingPort] = useState(false);
@@ -268,7 +273,8 @@ export function useSharingStatus() {
     currentEngine,
     statusEnabled: status.enabled,
     statusModelName: status.model_name,
-    port,
+    port: savedPort,
+    currentSelectionShareable,
     fetchStatus,
     modelDisplayName,
   });

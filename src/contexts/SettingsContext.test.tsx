@@ -294,4 +294,38 @@ describe("SettingsContext work in turn with saves", () => {
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ current_model: "", current_model_engine: "whisper", speech_language: "de" });
   });
+
+  it("skips a publish-after-save update when a newer revision supersedes it", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.onboarding_completed).toBe(false));
+
+    let first: Promise<void> | undefined;
+    let second: Promise<void> | undefined;
+    act(() => {
+      first = result.current.updateSettings(
+        { onboarding_completed: true },
+        { publishAfterSave: true },
+      );
+      second = result.current.updateSettings(
+        { onboarding_completed: false },
+        { publishAfterSave: true },
+      );
+    });
+    await act(async () => {
+      await first;
+      await second;
+    });
+
+    const saves = vi.mocked(invoke).mock.calls.filter(([command]) => command === "save_settings");
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.[1]).toMatchObject({
+      settings: { onboarding_completed: false },
+      changedKeys: ["onboarding_completed"],
+    });
+  });
 });

@@ -53,6 +53,29 @@ function Probe() {
   return null;
 }
 
+function LicenseActionsProbe() {
+  const {
+    status,
+    checkFailed,
+    isLoading,
+    checkStatus,
+    activateLicense,
+    restoreLicense,
+    startTrial,
+  } = useLicense();
+  return (
+    <>
+      <span data-testid="license-status">{status?.status ?? "none"}</span>
+      <span data-testid="license-check-failed">{String(checkFailed)}</span>
+      <span data-testid="license-action-loading">{String(isLoading)}</span>
+      <button type="button" onClick={() => void checkStatus()}>Check status</button>
+      <button type="button" onClick={() => void activateLicense("VT-KEY", { quiet: true })}>Activate</button>
+      <button type="button" onClick={() => void restoreLicense()}>Restore</button>
+      <button type="button" onClick={() => void startTrial("Tester", "tester@example.com", { quiet: true })}>Start trial</button>
+    </>
+  );
+}
+
 function RevalidationProbe() {
   const { status, revalidateLicense } = useLicense();
   return (
@@ -297,5 +320,65 @@ describe("LicenseContext", () => {
     await waitFor(() => expect(screen.getByTestId("activation-error").textContent).toBe(friendly));
     const { toast } = await import("sonner");
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("clears a stored license-check failure after successful trial, activation, and restore", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "check_license_status") throw new Error("offline");
+      if (command === "start_trial") return { status: "trial", trial_days_left: 14 };
+      if (command === "activate_license" || command === "restore_license") return licensedStatus;
+      return null;
+    });
+    render(
+      <LicenseProvider>
+        <LicenseActionsProbe />
+      </LicenseProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("license-check-failed")).toHaveTextContent("true"));
+    fireEvent.click(screen.getByRole("button", { name: "Start trial" }));
+    await waitFor(() => expect(screen.getByTestId("license-check-failed")).toHaveTextContent("false"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    await waitFor(() => expect(screen.getByTestId("license-check-failed")).toHaveTextContent("true"));
+    fireEvent.click(screen.getByRole("button", { name: "Activate" }));
+    await waitFor(() => expect(screen.getByTestId("license-check-failed")).toHaveTextContent("false"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    await waitFor(() => expect(screen.getByTestId("license-check-failed")).toHaveTextContent("true"));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(screen.getByTestId("license-check-failed")).toHaveTextContent("false"));
+  });
+
+  it.each([
+    ["Activate", "activate_license"],
+    ["Restore", "restore_license"],
+  ] as const)("%s supersedes an older in-flight license status check", async (buttonName, command) => {
+    const staleCheck = createDeferred<LicenseStatus>();
+    let checkCount = 0;
+    vi.mocked(invoke).mockImplementation(async (invokedCommand) => {
+      if (invokedCommand === "check_license_status") {
+        checkCount += 1;
+        return checkCount === 1 ? { status: "none" } : staleCheck.promise;
+      }
+      if (invokedCommand === command) return licensedStatus;
+      return null;
+    });
+    render(
+      <LicenseProvider>
+        <LicenseActionsProbe />
+      </LicenseProvider>,
+    );
+    await waitFor(() => expect(checkCount).toBe(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Check status" }));
+    fireEvent.click(screen.getByRole("button", { name: buttonName }));
+    await waitFor(() => expect(screen.getByTestId("license-status")).toHaveTextContent("licensed"));
+
+    staleCheck.resolve({ status: "none" });
+    await waitFor(() =>
+      expect(screen.getByTestId("license-action-loading")).toHaveTextContent("false"),
+    );
+    expect(screen.getByTestId("license-status")).toHaveTextContent("licensed");
   });
 });

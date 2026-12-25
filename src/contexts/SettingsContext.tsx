@@ -134,12 +134,17 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       const save = saveQueue.current.then(async () => {
         const current = settingsRef.current;
         if (!current) return;
+        const activeKeys = publishAfterSave
+          ? keys.filter((key) => keyRevisions.current[key] === updateRevision)
+          : keys;
+        if (publishAfterSave && activeKeys.length === 0) return;
+
         const snapshot = { ...current };
         if (publishAfterSave) {
           const values = snapshot as unknown as Record<string, unknown>;
           const updateValues = updates as Record<string, unknown>;
-          for (const key of keys) {
-            if (keyRevisions.current[key] === updateRevision) values[key] = updateValues[key];
+          for (const key of activeKeys) {
+            values[key] = updateValues[key];
           }
         }
 
@@ -148,7 +153,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             settings: snapshot,
             // Recording keys are written only when this action changed them, so
             // a snapshot older than a shortcut save never puts the old one back.
-            changedKeys: keys,
+            changedKeys: activeKeys,
             ...(Object.prototype.hasOwnProperty.call(updates, "update_channel")
               ? { updateChannelExplicit: true }
               : {}),
@@ -159,7 +164,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             ["mode", "recording_mode"], ["live_preview", "transcription_mode"], ["language", "speech_language"],
           ];
           for (const [setting, key] of changed) {
-            if (key in updates && updates[key] !== prev[key]) {
+            if (activeKeys.includes(key) && updates[key] !== prev[key]) {
               recordEvent({ name: "quick_setting_changed", properties: { setting, source: "app" } });
             }
           }

@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Dispatch, SetStateAction } from "react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/utils/error";
-import { getApiKey, saveApiKey } from "@/utils/keyring";
+import { removeApiKey, saveApiKey } from "@/utils/keyring";
 
 export function EnhancementsProviderModals({
   showApiKeyModal,
@@ -67,9 +67,7 @@ export function EnhancementsProviderModals({
             const trimmedModel = model.trim();
             const trimmedKey = apiKey?.trim() || "";
 
-            const existingKey = trimmedKey ? "" : await getApiKey("custom");
-            const validationKey = trimmedKey || existingKey || "";
-            const noAuth = !validationKey;
+            const noAuth = !trimmedKey;
 
             if (trimmedKey) {
               await saveApiKey("custom", trimmedKey, {
@@ -81,17 +79,12 @@ export function EnhancementsProviderModals({
               await invoke("validate_ai_api_key", {
                 args: {
                   provider: "custom",
-                  apiKey: validationKey,
+                  apiKey: "",
                   baseUrl: trimmedBase,
                   model: trimmedModel,
-                  noAuth,
+                  noAuth: true,
                 },
               });
-              if (validationKey) {
-                await invoke("cache_ai_api_key", {
-                  args: { provider: "custom", apiKey: validationKey },
-                });
-              }
             }
 
             await invoke("set_openai_config", {
@@ -103,6 +96,10 @@ export function EnhancementsProviderModals({
               provider: "custom",
               model: trimmedModel,
             });
+
+            if (!trimmedKey) {
+              await removeApiKey("custom").catch(() => undefined);
+            }
 
             setCustomModelName(trimmedModel);
             setOpenAIDefaultBaseUrl(trimmedBase);

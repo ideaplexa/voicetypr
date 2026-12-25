@@ -86,6 +86,8 @@ const LINUX_CONFLICTS: ConflictInfo[] = [
  */
 const MODIFIER_TOKENS = new Set([
   "commandorcontrol",
+  "command",
+  "cmd",
   "control",
   "ctrl",
   "alt",
@@ -96,29 +98,47 @@ const MODIFIER_TOKENS = new Set([
   "meta",
 ]);
 
+type ConflictPlatform = "windows" | "macos" | "linux";
+
+function canonicalModifierToken(token: string, platform: ConflictPlatform): string {
+  if (token === "option") return "alt";
+  if (platform === "macos") {
+    if (token === "ctrl") return "control";
+    if (token === "cmd" || token === "command" || token === "meta" || token === "super") {
+      return "commandorcontrol";
+    }
+    return token;
+  }
+
+  if (token === "ctrl" || token === "control" || token === "cmd" || token === "command") {
+    return "commandorcontrol";
+  }
+  if (token === "win" || token === "meta") return "super";
+  return token;
+}
+
 /**
- * Return a canonical form of a hotkey: modifier tokens sorted alphabetically
- * (case-insensitive), non-modifier (key) tokens kept in their original order
- * afterwards, all lower-cased and joined by `+`. Two hotkeys that differ only
- * in modifier order canonicalize identically, while modifier *identity* is
- * preserved (so `Cmd+Q` never collides with `Cmd+Ctrl+Q`).
+ * Return a canonical form of a hotkey: modifier tokens normalized for the
+ * platform, deduplicated and sorted alphabetically; non-modifier (key) tokens
+ * kept in their original order afterwards, all lower-cased and joined by `+`.
+ * On macOS Command and Control stay distinct, so `Cmd+Q` never collides with
+ * `Cmd+Ctrl+Q`.
  */
-function canonicalizeHotkey(hotkey: string): string {
+function canonicalizeHotkey(hotkey: string, platform: ConflictPlatform): string {
   const tokens = hotkey
     .split("+")
     .map((t) => t.trim().toLowerCase())
     .filter(Boolean);
-  const modifiers: string[] = [];
+  const modifiers = new Set<string>();
   const keys: string[] = [];
   for (const token of tokens) {
     if (MODIFIER_TOKENS.has(token)) {
-      modifiers.push(token);
+      modifiers.add(canonicalModifierToken(token, platform));
     } else {
       keys.push(token);
     }
   }
-  modifiers.sort();
-  return [...modifiers, ...keys].join("+");
+  return [...Array.from(modifiers).sort(), ...keys].join("+");
 }
 /**
  * Check if a hotkey conflicts with known system shortcuts
@@ -166,8 +186,8 @@ export function checkForSystemConflict(
   // each table entry are canonicalized (modifiers sorted, key last) before
   // comparing, so `CommandOrControl+Control+Q` matches a table entry written
   // as `Control+CommandOrControl+Q`. Modifier identity is not affected.
-  const normalizedHotkey = canonicalizeHotkey(hotkey);
-  const conflict = conflicts.find((c) => canonicalizeHotkey(c.hotkey) === normalizedHotkey);
+  const normalizedHotkey = canonicalizeHotkey(hotkey, platform);
+  const conflict = conflicts.find((c) => canonicalizeHotkey(c.hotkey, platform) === normalizedHotkey);
 
   return conflict || null;
 }

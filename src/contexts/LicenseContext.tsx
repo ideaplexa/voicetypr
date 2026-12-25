@@ -183,7 +183,10 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
     try {
       setIsLoading(true);
       const licenseStatus = await invoke<LicenseStatus>("start_trial", { name, email, noticeVersion: TRIAL_NOTICE_VERSION });
-      if (checkId === latestCheckStatusId.current) setStatus(licenseStatus);
+      if (checkId === latestCheckStatusId.current) {
+        setStatus(licenseStatus);
+        setCheckFailed(false);
+      }
       if (licenseStatus.status === "trial" && !options?.quiet) toast.success("Your free trial has started");
       return licenseStatus.status === "trial" || licenseStatus.status === "licensed" ? null : "trial_failed";
     } catch (error: unknown) {
@@ -198,21 +201,35 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const restoreLicense = useCallback(async () => {
+    const checkId = ++latestCheckStatusId.current;
     try {
+      setIsLoading(true);
       const licenseStatus = await invoke<LicenseStatus>("restore_license");
-      setStatus(licenseStatus);
+      if (checkId === latestCheckStatusId.current) {
+        setStatus(licenseStatus);
+        setCheckFailed(false);
+      }
       toast.success("License restored successfully");
     } catch (error: unknown) {
       const message = getErrorMessage(error);
       log.error("Failed to restore license:", error);
       toast.error(getFriendlyLicenseError("restore", message));
+    } finally {
+      if (checkId === latestCheckStatusId.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   const activateLicense = useCallback(async (key: string, options?: { quiet?: boolean }) => {
+    const checkId = ++latestCheckStatusId.current;
     try {
+      setIsLoading(true);
       const licenseStatus = await invoke<LicenseStatus>("activate_license", { licenseKey: key });
-      setStatus(licenseStatus);
+      if (checkId === latestCheckStatusId.current) {
+        setStatus(licenseStatus);
+        setCheckFailed(false);
+      }
       if (!options?.quiet) toast.success("License activated successfully");
       return null;
     } catch (error: unknown) {
@@ -220,6 +237,10 @@ export function LicenseProvider({ children }: { children: ReactNode }) {
       log.error("Failed to activate license");
       if (!options?.quiet) toast.error(friendly);
       return friendly;
+    } finally {
+      if (checkId === latestCheckStatusId.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
 

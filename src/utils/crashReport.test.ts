@@ -408,6 +408,14 @@ describe("content-free report Diagnostics", () => {
     expect(message).not.toContain(secret);
     expect(message).not.toContain("alice");
   });
+  it.each(["Parakeet Ultra", "Cohere Nano", "Cohere Full"])(
+    "keeps newer local engine label %s in diagnostics",
+    (engine) => {
+      const message = formatManualReportMessage("VT-ABCDE", "", { ...diagnostics, engine });
+      expect(message).toContain(`Engine: ${engine}`);
+      expect(message).not.toContain("Engine: unknown");
+    },
+  );
   it("includes only the last five valid trace IDs", () => {
     const message = formatManualReportMessage("VT-ABCDE", "", { ...diagnostics, dictation_ids: Array(8).fill(id) });
     expect(message.match(/12345678-1234-4234-8234-123456789abc/g)).toHaveLength(6);

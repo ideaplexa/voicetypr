@@ -17,6 +17,7 @@ import { useModelAvailabilityContext } from "@/contexts/ModelAvailabilityContext
 import { useAppBootstrap } from "@/components/app/useAppBootstrap";
 import { useAppEvents } from "@/components/app/useAppEvents";
 import { clearLicenseReason } from "@/lib/license-reason";
+import { reportFrontendError } from "@/lib/reportFrontendError";
 import { useOnboardingRecovery } from "@/components/app/useOnboardingRecovery";
 
 import type { SourceFilter } from "@/components/sections/models/types";
@@ -131,7 +132,7 @@ export function AppContainer() {
   // Onboarding View
   if (showOnboarding) {
     return (
-      <AppErrorBoundary>
+      <AppErrorBoundary onError={reportFrontendError}>
         <OnboardingDesktop
           previewStep={getOnboardingPreview()}
           onCompletionStart={markOnboardingCompletionStarted}

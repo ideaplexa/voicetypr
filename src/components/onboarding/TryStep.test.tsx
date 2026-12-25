@@ -85,4 +85,31 @@ describe("TryStep when a try gives no text", () => {
       expect(mockInvoke).toHaveBeenCalledWith("stop_onboarding_try", { id: "00000000000000aa" }),
     );
   });
+
+  it("stops a mouse hold when the pointer is released outside the replaced control", async () => {
+    renderTry(true);
+    const hold = await screen.findByRole("button", { name: "Or press and hold here" });
+    fireEvent.pointerDown(hold);
+    await screen.findByRole("heading", { name: "Listening" });
+    expect(screen.queryByRole("button", { name: "Or press and hold here" })).toBeNull();
+
+    fireEvent.pointerUp(window);
+
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("stop_onboarding_try", { id: "00000000000000aa" }),
+    );
+  });
+
+  it("stops a mouse hold when the pointer is cancelled outside the replaced control", async () => {
+    renderTry(true);
+    const hold = await screen.findByRole("button", { name: "Or press and hold here" });
+    fireEvent.pointerDown(hold);
+    await screen.findByRole("heading", { name: "Listening" });
+
+    fireEvent.pointerCancel(window);
+
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith("stop_onboarding_try", { id: "00000000000000aa" }),
+    );
+  });
 });
