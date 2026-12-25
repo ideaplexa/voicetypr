@@ -319,6 +319,8 @@ pub(super) fn insert_via_clipboard(
                 commit,
                 true,
             );
+            // Kept even when the result is an error: `posted` checks the field
+            // before arming undo, so an uncertain paste keeps "Copy original".
             if receipt.may_have_posted() {
                 if let Some(candidate) = undo_candidate {
                     candidate.posted();
@@ -350,7 +352,8 @@ pub(super) fn insert_via_clipboard(
     // Set when the last check right before the paste key holds the take.
     #[cfg(not(target_os = "macos"))]
     let owner = std::cell::Cell::new(None);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "macos")]
+    let owner = std::cell::Cell::new(None::<u64>);
     let may_have_posted = std::cell::Cell::new(false);
     let held_at_key = std::cell::Cell::new(None);
     let post = || {
@@ -385,6 +388,18 @@ pub(super) fn insert_via_clipboard(
                         if !owner
                             .get()
                             .is_some_and(|id| id != 0 && id == legacy::sequence())
+                        {
+                            return Err("Clipboard changed before paste".to_string());
+                        }
+                    }
+                    // Not in `current`: a retry's `current` runs under the
+                    // lock `owns` takes.
+                    #[cfg(target_os = "macos")]
+                    {
+                        current()?;
+                        if !owner
+                            .get()
+                            .is_some_and(crate::writing::clipboard_transaction::owns)
                         {
                             return Err("Clipboard changed before paste".to_string());
                         }
@@ -434,7 +449,6 @@ pub(super) fn insert_via_clipboard(
                     try_paste_with_rdev,
                     try_paste_with_applescript,
                     &|| {
-                        #[cfg(not(target_os = "macos"))]
                         may_have_posted.set(true);
                         if cfg!(target_os = "windows") {
                             mark_posted();
@@ -502,6 +516,7 @@ pub(super) fn insert_via_clipboard(
                 &text,
                 keep_transcription_in_clipboard,
             )?;
+            owner.set(Some(transaction));
             thread::sleep(CLIPBOARD_SETTLE_DELAY);
             let result = commit_at_boundary(&current, commit).and_then(|held| match held {
                 Some(reason) => Ok(Err(reason)),
@@ -510,13 +525,17 @@ pub(super) fn insert_via_clipboard(
                     Err(reason) => Ok(Err(reason)),
                 },
             });
-            match result {
+            let (result, restore_now) = settle_take(result, may_have_posted.get(), || {
+                crate::writing::clipboard_transaction::owns(transaction)
+            });
+            if restore_now {
                 // Nothing was pasted: the user's clipboard comes back now.
-                Ok(Err(_)) => crate::writing::clipboard_transaction::abandon(transaction),
-                _ => crate::writing::clipboard_transaction::finish(
+                crate::writing::clipboard_transaction::abandon(transaction);
+            } else {
+                crate::writing::clipboard_transaction::finish(
                     transaction,
                     matches!(result, Ok(Ok(PasteOutcome::Pasted))),
-                ),
+                );
             }
             result?
         }

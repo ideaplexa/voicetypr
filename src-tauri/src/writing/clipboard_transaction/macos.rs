@@ -168,6 +168,12 @@ impl Transactions {
         Ok(self.generation)
     }
 
+    fn owns(&self, board: &NSPasteboard, generation: u64) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.generation == generation && p.change_count == board.changeCount())
+    }
+
     fn finish(&mut self, generation: u64, pasted: bool) -> bool {
         let Some(pending) = self.pending.as_mut().filter(|p| p.generation == generation) else {
             return false;
@@ -257,12 +263,7 @@ pub(crate) fn owns(generation: u64) -> bool {
         TRANSACTIONS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .as_ref()
-            .is_some_and(|p| {
-                p.generation == generation
-                    && p.change_count == NSPasteboard::generalPasteboard().changeCount()
-            })
+            .owns(&NSPasteboard::generalPasteboard(), generation)
     })
 }
 

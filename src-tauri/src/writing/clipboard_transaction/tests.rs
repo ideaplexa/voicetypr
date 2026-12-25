@@ -236,3 +236,34 @@ fn a_take_held_at_the_paste_gives_the_original_back_at_once() {
     assert_eq!(snapshot(&board.0), Some(expected), "{}", describe(&board.0));
     assert!(transactions.pending.is_none());
 }
+
+#[test]
+fn another_writer_ends_ownership_and_its_copy_survives_finish_and_abandon() {
+    for abandon in [false, true] {
+        let board = PrivateBoard::new();
+        write(&board.0, &original());
+        let mut transactions = Transactions::default();
+        let generation = begin(&mut transactions, &board.0, "controlled-fixture", false);
+        assert!(transactions.owns(&board.0, generation));
+        write(
+            &board.0,
+            &vec![vec![(
+                "public.utf8-plain-text".into(),
+                b"new user copy".to_vec(),
+            )]],
+        );
+        let copy = snapshot_of(&board.0);
+        assert!(!transactions.owns(&board.0, generation));
+        if abandon {
+            assert!(!transactions.abandon(&board.0, generation));
+        } else {
+            assert!(!transactions.finish(generation, false));
+        }
+        assert_eq!(
+            snapshot(&board.0),
+            Some(copy),
+            "abandon={abandon}: {}",
+            describe(&board.0)
+        );
+    }
+}

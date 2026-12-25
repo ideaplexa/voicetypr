@@ -128,9 +128,12 @@ pub(crate) fn try_paste_with_applescript(
     }
 }
 
-/// The native paste, then the AppleScript fallback if it failed. The paste
-/// backends are passed in so this order is testable without posting a key.
-/// `posted` runs when the native paste reports success.
+/// The native paste, then the AppleScript fallback only if the native backend
+/// itself failed. A refusal from `current` or `at_key` (cancel, hold, Secure
+/// Input, lost clipboard) is final: a second backend would ask again and could
+/// paste a take already reported as held. The backends are passed in so this
+/// order is testable without posting a key. `posted` runs when either reports
+/// success.
 pub(super) fn paste_with_fallback(
     current: &dyn Fn() -> Result<(), String>,
     at_key: &dyn Fn() -> Result<(), String>,
@@ -141,10 +144,16 @@ pub(super) fn paste_with_fallback(
     fallback: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
     posted: &dyn Fn(),
 ) -> PasteOutcome {
-    let error = match native(current, at_key) {
+    let refused = std::cell::Cell::new(false);
+    let latch = |check: &dyn Fn() -> Result<(), String>| check().inspect_err(|_| refused.set(true));
+    let error = match native(&|| latch(current), &|| latch(at_key)) {
         Ok(outcome) => {
             posted();
             return outcome;
+        }
+        Err(error) if refused.get() => {
+            log::info!("Paste refused: {}, text remains in clipboard", error);
+            return PasteOutcome::LeftInClipboard;
         }
         Err(error) => error,
     };
@@ -154,6 +163,7 @@ pub(super) fn paste_with_fallback(
     // manual paste; neither fails the take.
     match panic::catch_unwind(AssertUnwindSafe(|| fallback(at_key))) {
         Ok(Ok(())) => {
+            posted();
             log::info!("Paste shortcut posted with AppleScript");
             PasteOutcome::Pasted
         }
@@ -169,6 +179,31 @@ pub(super) fn paste_with_fallback(
             PasteOutcome::LeftInClipboard
         }
     }
+}
+
+/// Judge a macOS take after its paste attempt: the result to report, and
+/// whether the user's clipboard comes back now (`abandon`) instead of through
+/// `finish`. An unpasted take reads as "Copied" only while the clipboard still
+/// holds it. Once the key may have gone, nothing is downgraded to an error that
+/// would invite a second paste, and the clipboard is not restored at once.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn settle_take(
+    result: Result<Result<PasteOutcome, HeldReason>, String>,
+    may_have_posted: bool,
+    owned: impl FnOnce() -> bool,
+) -> (Result<Result<PasteOutcome, HeldReason>, String>, bool) {
+    let result = match result {
+        Ok(Ok(outcome)) if outcome != PasteOutcome::Pasted && !may_have_posted && !owned() => {
+            Err("Clipboard changed before paste".to_string())
+        }
+        other => other,
+    };
+    let restore_now = match &result {
+        Ok(Ok(_)) => false,
+        Ok(Err(_)) => true,
+        Err(_) => !may_have_posted,
+    };
+    (result, restore_now)
 }
 
 // Helper function to send events with proper timing (Linux paste only)
@@ -407,3 +442,7 @@ fn paste_linux(current: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
     log::debug!("Linux paste simulation completed");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "text_platform_tests.rs"]
+mod tests;

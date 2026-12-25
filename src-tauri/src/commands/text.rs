@@ -37,6 +37,8 @@ use self::clipboard::{
 pub(crate) use self::platform::paste_mac;
 #[cfg(target_os = "windows")]
 pub(crate) use self::platform::paste_windows;
+#[cfg(target_os = "macos")]
+use self::platform::settle_take;
 use self::platform::{paste_with_fallback, try_paste_with_rdev};
 pub(crate) use self::platform::{press_enter_after_paste, try_paste_with_applescript};
 pub(crate) use retry::RetryPaste;
