@@ -128,6 +128,49 @@ pub(crate) fn try_paste_with_applescript(
     }
 }
 
+/// The native paste, then the AppleScript fallback if it failed. The paste
+/// backends are passed in so this order is testable without posting a key.
+/// `posted` runs when the native paste reports success.
+pub(super) fn paste_with_fallback(
+    current: &dyn Fn() -> Result<(), String>,
+    at_key: &dyn Fn() -> Result<(), String>,
+    native: impl FnOnce(
+        &dyn Fn() -> Result<(), String>,
+        &dyn Fn() -> Result<(), String>,
+    ) -> Result<PasteOutcome, String>,
+    fallback: impl FnOnce(&dyn Fn() -> Result<(), String>) -> Result<(), String>,
+    posted: &dyn Fn(),
+) -> PasteOutcome {
+    let error = match native(current, at_key) {
+        Ok(outcome) => {
+            posted();
+            return outcome;
+        }
+        Err(error) => error,
+    };
+    log::warn!("rdev paste failed: {}, trying AppleScript fallback", error);
+
+    // A failed or panicking fallback leaves the text on the clipboard for a
+    // manual paste; neither fails the take.
+    match panic::catch_unwind(AssertUnwindSafe(|| fallback(at_key))) {
+        Ok(Ok(())) => {
+            log::info!("Paste shortcut posted with AppleScript");
+            PasteOutcome::Pasted
+        }
+        Ok(Err(e)) => {
+            log::warn!("AppleScript paste failed: {}, text remains in clipboard", e);
+            PasteOutcome::LeftInClipboard
+        }
+        Err(panic_err) => {
+            log::error!(
+                "PANIC during paste: {:?}, text remains in clipboard",
+                panic_err
+            );
+            PasteOutcome::LeftInClipboard
+        }
+    }
+}
+
 // Helper function to send events with proper timing (Linux paste only)
 #[cfg(target_os = "linux")]
 fn send_key_event(event_type: &EventType) -> Result<(), SimulateError> {

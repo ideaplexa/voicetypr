@@ -427,48 +427,20 @@ pub(super) fn insert_via_clipboard(
                 blocked.set(block);
                 block.is_none()
             },
-            || match try_paste_with_rdev(&paste_current, &at_key) {
-                Ok(outcome) => {
-                    #[cfg(not(target_os = "macos"))]
-                    may_have_posted.set(true);
-                    if cfg!(target_os = "windows") {
-                        mark_posted();
-                    }
-                    outcome
-                }
-                Err(e) => {
-                    log::warn!("rdev paste failed: {}, trying AppleScript fallback", e);
-
-                    // Fallback to AppleScript
-                    let paste_result = panic::catch_unwind(AssertUnwindSafe(|| {
-                        try_paste_with_applescript(&at_key)
-                    }));
-
-                    match paste_result {
-                        Ok(Ok(_)) => {
-                            log::info!("Paste shortcut posted with AppleScript");
-                            PasteOutcome::Pasted
+            || {
+                paste_with_fallback(
+                    &paste_current,
+                    &at_key,
+                    try_paste_with_rdev,
+                    try_paste_with_applescript,
+                    &|| {
+                        #[cfg(not(target_os = "macos"))]
+                        may_have_posted.set(true);
+                        if cfg!(target_os = "windows") {
+                            mark_posted();
                         }
-                        Ok(Err(e)) => {
-                            log::warn!(
-                                "AppleScript paste failed: {}, text remains in clipboard",
-                                e
-                            );
-                            // Notify user through island feedback that paste failed but text is in clipboard
-                            // Don't fail - text is still in clipboard for manual paste
-                            PasteOutcome::LeftInClipboard
-                        }
-                        Err(panic_err) => {
-                            log::error!(
-                                "PANIC during paste: {:?}, text remains in clipboard",
-                                panic_err
-                            );
-                            // Notify user through island feedback about the failure
-                            // Don't fail - text is still in clipboard for manual paste
-                            PasteOutcome::LeftInClipboard
-                        }
-                    }
-                }
+                    },
+                )
             },
         )
         .unwrap_or_else(|| {
