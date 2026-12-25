@@ -126,15 +126,23 @@ assumed language, so mixed-language takes are read with that in mind.
 voicetypr polish-eval --skip-shadow --after-format --golden perf-corpus/polish/local/real.jsonl --out .tmp/polish-after-format
 ```
 
-A what-if, not production: hosted Polish decides whether to skip **before**
-formatting. `--after-format` reruns only the unlabelled rows through the default
-deterministic and format stages, then reports both policies on current and
-formatted text. Labelled results are untouched. A row may name its `engine`
-(default `parakeet`), which decides casing: engines with native casing
-(`parakeet`, `soniox`, `deepgram`, `assemblyai`) get no added capitals. The
-format stage uses the app's defaults (`remove_fillers = true`,
-`paragraphs = true`), but replay rows carry no pause timings, so no paragraph
-breaks are added. It cannot be combined with `--fixture`.
+`--after-format` reruns only the unlabelled rows and reports both policies on
+three texts. Labelled results are untouched, and it cannot be combined with
+`--fixture`.
+
+- **raw**: the text as recorded (`after_format.current` in the JSON).
+- **hosted polish input** (`after_format.hosted_polish_input`): default
+  deterministic cleanup only, which trims outer whitespace. Its calibration
+  tables show what still blocks a skip. No dictionary, snippets, voice edits or
+  Whisper style hint are applied. Production also runs Polish for learned tone,
+  translation, Indic output or spoken punctuation, and skips Polish on
+  whitespace-only takes upstream.
+- **after format** (`after_format.hypothetical`): a what-if, not production.
+  Hosted Polish decides whether to skip **before** formatting. This adds the
+  default format stage (`remove_fillers = true`, `paragraphs = true`). A row may
+  name its `engine` (default `parakeet`), which decides casing: engines with
+  native casing (`parakeet`, `soniox`, `deepgram`, `assemblyai`) get no added
+  capitals. Replay rows carry no pause timings, so no paragraph breaks are added.
 
 ### Weak labels from recorded Polish
 
