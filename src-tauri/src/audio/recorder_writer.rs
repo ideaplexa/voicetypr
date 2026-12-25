@@ -202,11 +202,21 @@ pub(crate) fn find_input_device(
     if let Some(device) = host.default_input_device().filter(named) {
         return Ok(Some(device));
     }
-    // An output-only device can share the name, so input support still decides.
-    Ok(host
-        .devices()?
-        .filter(named)
-        .find(DeviceTrait::supports_input))
+    // On macOS, filter by name before probing `supports_input()` so non-matching
+    // devices skip HAL AudioUnit creation. Keep `input_devices()` on other OSes
+    // (on Windows WASAPI, `supports_input()` filters out render endpoints before
+    // opening their property stores).
+    #[cfg(target_os = "macos")]
+    {
+        Ok(host
+            .devices()?
+            .filter(named)
+            .find(DeviceTrait::supports_input))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(host.input_devices()?.find(named))
+    }
 }
 
 /// Largest callback payload (in i16 samples) a CPAL input stream built from
