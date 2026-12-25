@@ -11,9 +11,14 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn slow_old_key_listing_does_not_block_new_key_flow_or_alias_active_ids() {
-    use std::sync::atomic::Ordering;
     let server = MockServer::start().await;
-    let _guard = BaseOverrideGuard::install(&server).await;
+    let (_guard, gate) = BaseOverrideGuard::install_gate(
+        &server,
+        "GET",
+        "/v1/transcriptions",
+        Some("Bearer old-key"),
+    )
+    .await;
     let client = common::http_client();
     let old_owner = ActiveJobGuard::register("same-file", "old-key");
     attach_transcription("same-file", "same-job", "old-key");
@@ -23,26 +28,16 @@ async fn slow_old_key_listing_does_not_block_new_key_flow_or_alias_active_ids() 
             "authorization",
             "Bearer old-key",
         ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"transcriptions":[]}))
-                .set_delay(std::time::Duration::from_secs(2)),
-        )
+        .respond_with(ResponseTemplate::new(500))
         .expect(1)
         .mount(&server)
         .await;
     spawn_auto_cleanup_with_deadline(
         client.clone(),
         "old-key".to_string(),
-        std::time::Duration::from_millis(700),
+        std::time::Duration::from_secs(5),
     );
-    tokio::time::timeout(std::time::Duration::from_millis(300), async {
-        while server.received_requests().await.unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    gate.wait_entered().await;
     assert!(cleanup_coordinator("old-key")
         .listing_gate
         .try_read()
@@ -124,16 +119,8 @@ async fn slow_old_key_listing_does_not_block_new_key_flow_or_alias_active_ids() 
     assert!(active_file_ids("old-key").contains("same-file"));
     assert!(active_transcription_ids("old-key").contains("same-job"));
     drop(old_owner);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while cleanup_coordinator("old-key")
-            .running
-            .load(Ordering::SeqCst)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    gate.release();
+    wait_until_key_idle("old-key").await;
     server.verify().await;
 }
 #[tokio::test]
@@ -141,7 +128,14 @@ async fn ambiguous_create_transport_server_and_cancellation_never_retry_or_delet
     for diarized in [false, true] {
         for failure in ["timeout", "server", "cancel"] {
             let server = MockServer::start().await;
-            let _guard = BaseOverrideGuard::install(&server).await;
+            let (_guard, gate) = if failure == "server" {
+                (
+                    BaseOverrideGuard::install(&server).await,
+                    ResponseGate::new(),
+                )
+            } else {
+                BaseOverrideGuard::install_gate(&server, "POST", "/v1/transcriptions", None).await
+            };
             Mock::given(method("POST"))
                 .and(path("/v1/files"))
                 .respond_with(
@@ -166,7 +160,6 @@ async fn ambiguous_create_transport_server_and_cancellation_never_retry_or_delet
                     } else {
                         ResponseTemplate::new(201)
                             .set_body_json(serde_json::json!({"id":"accepted-job"}))
-                            .set_delay(std::time::Duration::from_secs(1))
                     }
                 })
                 .expect(1)
@@ -174,51 +167,26 @@ async fn ambiguous_create_transport_server_and_cancellation_never_retry_or_delet
                 .await;
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_millis(if failure == "timeout" {
-                    250
+                    60
                 } else {
                     3000
                 }))
                 .build()
                 .unwrap();
-            let outcome = tokio::time::timeout(
-                std::time::Duration::from_millis(if failure == "cancel" { 250 } else { 3000 }),
-                async {
-                    if diarized {
-                        attempt_diarized_once(
-                            &client,
-                            "k",
-                            "stt-async-v6",
-                            Path::new("audio.wav"),
-                            b"audio",
-                            None,
-                            None,
-                        )
-                        .await
-                        .map(|r| r.text)
-                    } else {
-                        attempt_typed_once(
-                            &client,
-                            "k",
-                            "stt-async-v6",
-                            Path::new("audio.wav"),
-                            b"audio",
-                            None,
-                            None,
-                        )
-                        .await
-                    }
-                },
-            )
-            .await;
+            let flow = run_flow(client.clone(), diarized);
             if failure == "cancel" {
-                assert!(outcome.is_err());
+                tokio::select! {
+                    _ = flow => panic!("gated flow should not finish before cancel"),
+                    () = gate.wait_entered() => {}
+                }
             } else {
-                let err = outcome.unwrap().unwrap_err();
+                let err = flow.await.unwrap_err();
                 assert!(matches!(
                     (failure, err),
                     ("timeout", common::SttError::Timeout) | ("server", common::SttError::Server)
                 ));
             }
+            gate.release();
             wait_for_cleanup().await;
             assert!(is_ambiguous_upload("k", "uncertain-file"));
             assert!(!is_owned("k", "files", "uncertain-file"));
@@ -448,9 +416,15 @@ async fn accepted_create_without_usable_id_preserves_upload_in_both_flows_and_la
 async fn overlapping_keys_start_independent_drains_and_only_own_progress_wakes_waiters() {
     use std::sync::atomic::Ordering;
     let server = MockServer::start().await;
-    let _guard = BaseOverrideGuard::install(&server).await;
+    let (_guard, new_gate) = BaseOverrideGuard::install_gate(
+        &server,
+        "DELETE",
+        "/v1/transcriptions/new-job",
+        Some("Bearer new-key"),
+    )
+    .await;
     let client = common::http_client();
-    for (key, tid, delay) in [("old-key", "old-job", 300), ("new-key", "new-job", 1500)] {
+    for (key, tid) in [("old-key", "old-job"), ("new-key", "new-job")] {
         remember_owned(key, "transcriptions", tid);
         Mock::given(method("GET"))
             .and(path("/v1/transcriptions"))
@@ -471,9 +445,7 @@ async fn overlapping_keys_start_independent_drains_and_only_own_progress_wakes_w
                 "authorization",
                 format!("Bearer {key}"),
             ))
-            .respond_with(
-                ResponseTemplate::new(204).set_delay(std::time::Duration::from_millis(delay)),
-            )
+            .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&server)
             .await;
@@ -494,9 +466,11 @@ async fn overlapping_keys_start_independent_drains_and_only_own_progress_wakes_w
     assert!(cleanup_coordinator("new-key")
         .running
         .load(Ordering::SeqCst));
+    new_gate.wait_entered().await;
+    wait_until_key_idle("old-key").await;
     assert!(
         tokio::time::timeout(
-            std::time::Duration::from_millis(800),
+            std::time::Duration::from_millis(40),
             wait_for_cleanup_progress(
                 "new-key",
                 false,
@@ -519,6 +493,7 @@ async fn overlapping_keys_start_independent_drains_and_only_own_progress_wakes_w
         auto_cleanup_progress_baselines("new-key"),
         (new_files, new_records)
     );
+    new_gate.release();
     wait_for_cleanup_progress(
         "new-key",
         false,

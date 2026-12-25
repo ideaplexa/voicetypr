@@ -97,18 +97,24 @@ fn terminal_exit_skips_c_exit_handlers() {
             std::thread::park(); // simulate a permanently blocked native call
         }
     }
-    let home = tempfile::tempdir().unwrap();
-    for (mode, expected) in [("direct", 0), ("watchdog", 0), ("cancel", 73)] {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "audio::vad_shadow::tests::terminal_exit_skips_c_exit_handlers",
-            ])
-            .env(CHILD, mode)
-            .env("HOME", home.path())
-            .env("USERPROFILE", home.path())
-            .spawn()
-            .unwrap();
+    let children: Vec<_> = [("direct", 0), ("watchdog", 0), ("cancel", 73)]
+        .into_iter()
+        .map(|(mode, expected)| {
+            let home = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "audio::vad_shadow::tests::terminal_exit_skips_c_exit_handlers",
+                ])
+                .env(CHILD, mode)
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .spawn()
+                .unwrap();
+            (mode, expected, home, child)
+        })
+        .collect();
+    for (mode, expected, _home, child) in children {
         let status = wait_for_child(child, &format!("terminal exit ({mode})"));
         assert_eq!(status.code(), Some(expected), "{mode}");
     }
@@ -156,13 +162,15 @@ fn restart_and_quit_handoffs_precede_stuck_vad_termination() {
         // restart is launched first above and never enters ExitProcess.
         std::process::exit(0);
     }
-    for (mode, code) in [
+    let children: Vec<_> = [
         #[cfg(unix)]
         ("restart", 0),
         ("windows-restart", 0),
         ("quit", 0),
         ("normal", if cfg!(windows) { 0 } else { 73 }),
-    ] {
+    ]
+    .into_iter()
+    .map(|(mode, code)| {
         let home = tempfile::tempdir().unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -175,6 +183,10 @@ fn restart_and_quit_handoffs_precede_stuck_vad_termination() {
             .current_dir(home.path())
             .spawn()
             .unwrap();
+        (mode, code, home, child)
+    })
+    .collect();
+    for (mode, code, home, child) in children {
         let status = wait_for_child(child, &format!("exit continuation ({mode})"));
         assert_eq!(
             std::fs::read_to_string(home.path().join("continued")).unwrap(),
@@ -287,13 +299,15 @@ fn a_stuck_exit_still_restores_media_and_relaunches_once() {
             std::thread::park();
         }
     }
-    for (mode, expected) in [
+    let children: Vec<_> = [
         ("stuck-quit", "cache\nmedia\n"),
         ("stuck-restart", "cache\nrelaunch\nmedia\n"),
         ("normal-quit", "cache\ndrain\nmedia\n"),
         ("normal-restart", "cache\ndrain\nmedia\nrelaunch\n"),
         ("late-drain-restart", "cache\nrelaunch\nmedia\ndrain\n"),
-    ] {
+    ]
+    .into_iter()
+    .map(|(mode, expected)| {
         let home = tempfile::tempdir().unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -307,6 +321,10 @@ fn a_stuck_exit_still_restores_media_and_relaunches_once() {
             .current_dir(home.path())
             .spawn()
             .unwrap();
+        (mode, expected, home, child)
+    })
+    .collect();
+    for (mode, expected, home, child) in children {
         let status = wait_for_child(child, &format!("forced exit ({mode})"));
         assert_eq!(status.code(), Some(0), "{mode}");
         let mut got: Vec<String> = std::fs::read_to_string(home.path().join("steps"))

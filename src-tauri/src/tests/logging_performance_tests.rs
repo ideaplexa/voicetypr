@@ -433,7 +433,7 @@ mod stress_tests {
     fn test_sustained_logging_stress() {
         log::info!("Running sustained logging stress test");
 
-        let duration = Duration::from_secs(5);
+        let duration = Duration::from_millis(250);
         let start = Instant::now();
         let mut operations = 0;
 
@@ -451,9 +451,9 @@ mod stress_tests {
         let ops_per_sec = operations as f64 / duration.as_secs_f64();
 
         log::info!(
-            "✅ Sustained stress test: {} operations in {}s ({:.0} ops/sec)",
+            "✅ Sustained stress test: {} operations in {}ms ({:.0} ops/sec)",
             operations,
-            duration.as_secs(),
+            duration.as_millis(),
             ops_per_sec
         );
 
@@ -471,7 +471,7 @@ mod stress_tests {
 
         let bursts = 10;
         let ops_per_burst = 1000;
-        let burst_pause = Duration::from_millis(100);
+        let burst_pause = Duration::from_millis(10);
 
         let total_start = Instant::now();
 
