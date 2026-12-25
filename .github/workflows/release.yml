@@ -133,12 +133,156 @@ jobs:
         run: node .github/scripts/release-tool.mjs check-tag "$RELEASE_TAG"
 
   # ===========================================
+  # Build frontend bundle once for all platforms (T3 Code js-bundle pattern)
+  # ===========================================
+  build-frontend:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.19.0'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@e9540b3eafaf84907c087a645d3258bfaa861427  # v3.0.0
+        with:
+          version: 10.13.1
+
+      - name: Get pnpm store path
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v5
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply release version
+        run: node .github/scripts/release-tool.mjs apply-version "${{ needs.prepare.outputs.version }}"
+
+      - name: Build frontend
+        run: pnpm build
+
+      - name: Upload frontend bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-frontend-dist
+          path: dist/
+          retention-days: 1
+
+  # ===========================================
+  # Parallel fresh release sidecar builds (overlap with Rust compilation)
+  # ===========================================
+  release-sidecar-macos-local-polish:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.19.0'
+
+      - name: Build and verify pinned Local Polish sidecar (Apple Silicon only)
+        run: node sidecar/local-polish/build.mjs
+
+      - name: Upload Local Polish sidecar (macOS arm64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sidecar-macos-local-polish
+          path: ${{ github.workspace }}/sidecar/local-polish/dist/local-polish-sidecar-aarch64-apple-darwin
+          if-no-files-found: error
+          retention-days: 1
+
+  release-sidecar-macos-cohere:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Select Swift 6 toolchain
+        run: |
+          xcode=$(find /Applications -maxdepth 1 \( -type d -o -type l \) \( -name 'Xcode_1[6-9]*.app' -o -name 'Xcode_[2-9][0-9]*.app' \) | sort -V | tail -1)
+          if [ -z "$xcode" ]; then echo "No Xcode >=16 (Swift 6) found on runner" >&2; exit 1; fi
+          echo "Selecting $xcode"
+          sudo xcode-select -s "$xcode"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c  # 1.92.0
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Build Nano Metal worker (Apple Silicon only)
+        run: bash tools/cohere-speech-runtime/build.sh
+
+      - name: Upload Nano Metal worker (macOS arm64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sidecar-macos-cohere
+          path: tools/cohere-speech-runtime/dist/cohere-worker-aarch64-apple-darwin
+          if-no-files-found: error
+          retention-days: 1
+
+  release-sidecar-windows-local-polish:
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.19.0'
+
+      - name: Build and verify pinned Local Polish sidecar
+        env:
+          LOCAL_POLISH_SCRATCH: D:\b\local-polish
+        run: node sidecar/local-polish/build.mjs
+
+      - name: Upload Local Polish sidecar (Windows x64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sidecar-windows-local-polish
+          path: ${{ github.workspace }}/sidecar/local-polish/dist/local-polish-sidecar-x86_64-pc-windows-msvc.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  # ===========================================
   # Build macOS (aarch64 - Apple Silicon)
   # ===========================================
   build-macos-aarch64:
-    needs: prepare
+    needs: [prepare, build-frontend]
     runs-on: macos-15
     timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -223,14 +367,72 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions build.keychain
           rm certificate.p12
 
+      - name: Download prebuilt frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-frontend-dist
+          path: dist
+
       - name: Build Parakeet sidecar (Apple Silicon only)
         run: bash sidecar/parakeet-swift/build.sh release --if-stale --target aarch64-apple-darwin
 
-      - name: Build and verify pinned Local Polish sidecar (Apple Silicon only)
-        run: node sidecar/local-polish/build.mjs
+      - name: Compile Tauri binary (release)
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --target aarch64-apple-darwin
 
-      - name: Build Nano Metal worker (Apple Silicon only)
-        run: bash tools/cohere-speech-runtime/build.sh
+      - name: Wait for parallel macOS sidecar builds
+        id: macos_sidecars
+        timeout-minutes: 30
+        uses: actions/github-script@v7
+        with:
+          retries: 3
+          script: |
+            const targets = [
+              { job: 'release-sidecar-macos-local-polish', artifact: 'release-sidecar-macos-local-polish', out: 'local_polish_id' },
+              { job: 'release-sidecar-macos-cohere', artifact: 'release-sidecar-macos-cohere', out: 'cohere_id' },
+            ];
+            const run = { owner: context.repo.owner, repo: context.repo.repo, run_id: context.runId };
+            const found = new Map();
+            const deadline = Date.now() + 28 * 60 * 1000;
+            while (found.size < targets.length && Date.now() < deadline) {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...run, per_page: 100 });
+              const { data } = await github.rest.actions.listWorkflowRunArtifacts({ ...run, per_page: 100 });
+              for (const t of targets) {
+                if (found.has(t.out)) continue;
+                const art = data.artifacts.find((a) => a.name === t.artifact && !a.expired);
+                if (art) {
+                  found.set(t.out, art.id);
+                  core.setOutput(t.out, String(art.id));
+                  continue;
+                }
+                const j = jobs.find((x) => x.name === t.job);
+                if (j && j.status === 'completed' && j.conclusion !== 'success') {
+                  return core.setFailed(`${t.job} ended with ${j.conclusion}; cannot bundle ${t.artifact}.`);
+                }
+              }
+              if (found.size < targets.length) await new Promise((r) => setTimeout(r, 10000));
+            }
+            if (found.size < targets.length) return core.setFailed('Timed out waiting for parallel macOS sidecar artifacts.');
+
+      - name: Download Local Polish sidecar (macOS arm64)
+        uses: actions/download-artifact@v4
+        with:
+          name: release-sidecar-macos-local-polish
+          path: ${{ runner.temp }}/release-sidecars
+
+      - name: Download Nano Metal worker (macOS arm64)
+        uses: actions/download-artifact@v4
+        with:
+          name: release-sidecar-macos-cohere
+          path: ${{ runner.temp }}/release-sidecars
+
+      - name: Stage parallel macOS sidecars
+        run: |
+          mkdir -p sidecar/local-polish/dist tools/cohere-speech-runtime/dist
+          cp "${RUNNER_TEMP}/release-sidecars/local-polish-sidecar-aarch64-apple-darwin" sidecar/local-polish/dist/local-polish-sidecar-aarch64-apple-darwin
+          cp "${RUNNER_TEMP}/release-sidecars/cohere-worker-aarch64-apple-darwin" tools/cohere-speech-runtime/dist/cohere-worker-aarch64-apple-darwin
+          chmod +x sidecar/local-polish/dist/local-polish-sidecar-aarch64-apple-darwin
+          chmod +x tools/cohere-speech-runtime/dist/cohere-worker-aarch64-apple-darwin
+          ln -sfn cohere-worker-aarch64-apple-darwin tools/cohere-speech-runtime/dist/cohere-worker
 
       - name: Build Tauri app
         env:
@@ -241,11 +443,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
-          TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
+          TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{build:{beforeBuildCommand:""},bundle:{macOS:{signingIdentity:$identity}}}')
           export LOCAL_POLISH_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
           export COHERE_WORKER_ENTITLEMENTS="$GITHUB_WORKSPACE/sidecar/local-polish/entitlements.plist"
           export PATH="$GITHUB_WORKSPACE/scripts/macos-codesign-shim:$PATH"
-          pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
+          pnpm tauri bundle --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config src-tauri/tauri.macos.local-polish.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
       - name: Verify packaged Local Polish runtime and measure installer
         run: |
@@ -362,7 +564,7 @@ jobs:
   # Build macOS (x86_64 - Intel)
   # ===========================================
   build-macos-x86_64:
-    needs: prepare
+    needs: [prepare, build-frontend]
     runs-on: ${{ inputs.macos_intel_runner || 'macos-15' }}
     timeout-minutes: 180
     env:
@@ -479,6 +681,12 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions build.keychain
           rm certificate.p12
 
+      - name: Download prebuilt frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-frontend-dist
+          path: dist
+
       - name: Build Tauri app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -488,7 +696,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
-          TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{bundle:{macOS:{signingIdentity:$identity}}}')
+          TAURI_CONFIG_OVERRIDE=$(jq -nc --arg identity "$APPLE_SIGNING_IDENTITY" '{build:{beforeBuildCommand:""},bundle:{macOS:{signingIdentity:$identity}}}')
           pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json --config "$TAURI_CONFIG_OVERRIDE" --ci --verbose
 
       - name: Verify x86_64 bundle before notarization
@@ -614,9 +822,12 @@ jobs:
   # Build Windows x86_64 (CPU-safe app + optional Vulkan sidecar)
   # ===========================================
   build-windows:
-    needs: prepare
+    needs: [prepare, build-frontend]
     runs-on: windows-2022
     timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
     env:
       # Short paths keep whisper.cpp/ggml and Tauri builds below Windows path limits.
       CARGO_TARGET_DIR: D:\b\app
@@ -689,10 +900,11 @@ jobs:
           }
           Copy-Item $sidecarExe "sidecar/whisper-vulkan/dist/whisper-vulkan-sidecar-x86_64-pc-windows-msvc.exe"
 
-      - name: Build and verify pinned Local Polish sidecar
-        env:
-          LOCAL_POLISH_SCRATCH: D:\b\local-polish
-        run: node sidecar/local-polish/build.mjs
+      - name: Download prebuilt frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-frontend-dist
+          path: dist
 
       # App-local Visual C++ runtime (CRT + OpenMP DLLs from the VS redist folder),
       # bundled into the installer and copied beside voicetypr.exe by the NSIS
@@ -702,10 +914,8 @@ jobs:
         shell: pwsh
         run: pwsh scripts/stage-windows-vc-runtime.ps1 -OutDir src-tauri/windows/resources/vcredist
 
-      - name: Build Tauri app (x86_64 CPU-safe main app)
+      - name: Compile Tauri binary (x86_64 CPU-safe main app)
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
           # /PDBALTPATH:%_PDB% records a RELATIVE pdb name in the PE so dbghelp
           # resolves voicetypr.pdb next to the installed exe (not the CI build path).
           VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
@@ -715,8 +925,52 @@ jobs:
           $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
           $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
           $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
-          pnpm tauri build --target x86_64-pc-windows-msvc --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json
-          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
+          cargo build --manifest-path src-tauri/Cargo.toml --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Cargo build failed: $LASTEXITCODE" }
+
+      - name: Wait for parallel Windows Local Polish sidecar
+        timeout-minutes: 30
+        uses: actions/github-script@v7
+        with:
+          retries: 3
+          script: |
+            const jobName = 'release-sidecar-windows-local-polish';
+            const artifactName = 'release-sidecar-windows-local-polish';
+            const run = { owner: context.repo.owner, repo: context.repo.repo, run_id: context.runId };
+            const deadline = Date.now() + 28 * 60 * 1000;
+            while (Date.now() < deadline) {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, { ...run, per_page: 100 });
+              const { data } = await github.rest.actions.listWorkflowRunArtifacts({ ...run, per_page: 100 });
+              if (data.artifacts.find((a) => a.name === artifactName && !a.expired)) return;
+              const j = jobs.find((x) => x.name === jobName);
+              if (j && j.status === 'completed' && j.conclusion !== 'success') {
+                return core.setFailed(`${jobName} ended with ${j.conclusion}; cannot bundle ${artifactName}.`);
+              }
+              await new Promise((r) => setTimeout(r, 10000));
+            }
+            return core.setFailed(`Timed out waiting for ${artifactName}.`);
+
+      - name: Download Local Polish sidecar (Windows x64)
+        uses: actions/download-artifact@v4
+        with:
+          name: release-sidecar-windows-local-polish
+          path: ${{ runner.temp }}/release-sidecars
+
+      - name: Stage parallel Windows Local Polish sidecar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path sidecar/local-polish/dist | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/release-sidecars/local-polish-sidecar-x86_64-pc-windows-msvc.exe" "sidecar/local-polish/dist/local-polish-sidecar-x86_64-pc-windows-msvc.exe"
+
+      - name: Build Tauri app (x86_64 CPU-safe main app)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+          VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
+        shell: pwsh
+        run: |
+          pnpm tauri bundle --target x86_64-pc-windows-msvc --bundles nsis --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json
+          if ($LASTEXITCODE -ne 0) { throw "Tauri bundle failed: $LASTEXITCODE" }
 
       - name: Assert CPU build does not import vulkan-1.dll
         shell: pwsh
