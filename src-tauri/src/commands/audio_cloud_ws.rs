@@ -11,7 +11,7 @@ use crate::cloud_stt::{
     deepgram_ws,
     muse::ws as muse_ws,
     openai_ws, soniox_ws,
-    ws_handoff::{CloudWsFinalRegistry, StreamOutcome},
+    ws_handoff::{stream_sink_eligible, CloudWsFinalRegistry, StreamEligibility, StreamOutcome},
     ws_session, CloudProvider,
 };
 use crate::commands::audio_preview_display::PreviewDisplayPolicy;
@@ -77,88 +77,50 @@ impl StreamTapSink for CloudStreamSink {
     }
 }
 
-/// Pure eligibility gate for Soniox realtime WS, including regular dictation.
-pub(super) fn soniox_stream_sink_eligible(
-    streaming_tap_enabled: bool,
-    streaming_engine_enabled: bool,
-    config: &RecordingConfig,
-    has_key: bool,
-) -> bool {
-    streaming_tap_enabled
-        && streaming_engine_enabled
-        && config.current_engine == "soniox"
-        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
-        && has_key
-}
-
-/// Pure eligibility gate for Muse realtime WS, mirroring Soniox: regular
-/// dictation and live preview both stream whenever the tap/engine gates are on.
-pub(super) fn muse_stream_sink_eligible(
-    streaming_tap_enabled: bool,
-    streaming_engine_enabled: bool,
-    config: &RecordingConfig,
-    has_key: bool,
-) -> bool {
-    streaming_tap_enabled
-        && streaming_engine_enabled
-        && config.current_engine == "muse"
-        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
-        && has_key
-}
-
-/// Pure eligibility gate for Deepgram realtime WS. Paragraphs exist only on
-/// Deepgram's upload path, so regular dictation keeps that path while the
-/// paragraph option is on. Live preview always streams.
-pub(super) fn deepgram_stream_sink_eligible(
+/// [`stream_sink_eligible`] for the captured take.
+#[allow(clippy::too_many_arguments)]
+fn sink_eligible(
+    provider: CloudProvider,
     streaming_tap_enabled: bool,
     streaming_engine_enabled: bool,
     config: &RecordingConfig,
     has_key: bool,
     live_preview: bool,
     paragraphs: bool,
-) -> bool {
-    streaming_tap_enabled
-        && streaming_engine_enabled
-        && config.current_engine == "deepgram"
-        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
-        && has_key
-        && (live_preview || !paragraphs)
-}
-
-/// Pure eligibility gate for OpenAI realtime WS. `openai_live` carries the
-/// saved opt-in and Real-time words for this take.
-pub(super) fn openai_stream_sink_eligible(
-    streaming_tap_enabled: bool,
-    streaming_engine_enabled: bool,
-    config: &RecordingConfig,
-    has_key: bool,
     openai_live: bool,
 ) -> bool {
-    streaming_tap_enabled
-        && streaming_engine_enabled
-        && config.current_engine == "openai"
-        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
-        && has_key
-        && openai_live
+    stream_sink_eligible(StreamEligibility {
+        provider,
+        streaming_tap_enabled,
+        streaming_engine_enabled,
+        engine: &config.current_engine,
+        transcribing: config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE,
+        speech_language: &config.speech_language,
+        has_key,
+        live_preview,
+        paragraphs,
+        openai_live,
+    })
 }
 
-/// Pure eligibility gate for AssemblyAI realtime WS. Its 3.7 realtime models
-/// cover 32 languages and natively detect/code-switch when no single language
-/// is selected; unsupported languages route through broader REST.
-pub(super) fn assemblyai_stream_sink_eligible(
+/// Soniox's gate under the name `audio_tests.rs` exercises.
+#[cfg(test)]
+pub(super) fn soniox_stream_sink_eligible(
     streaming_tap_enabled: bool,
     streaming_engine_enabled: bool,
     config: &RecordingConfig,
     has_key: bool,
 ) -> bool {
-    streaming_tap_enabled
-        && streaming_engine_enabled
-        && config.current_engine == "assemblyai"
-        && config.transcription_task == TRANSCRIPTION_TASK_TRANSCRIBE
-        && has_key
-        && (crate::cloud_stt::assemblyai::uses_streaming_language_detection(
-            &config.speech_language,
-        ) || crate::cloud_stt::assemblyai::supports_streaming_language(&config.speech_language))
+    sink_eligible(
+        CloudProvider::Soniox,
+        streaming_tap_enabled,
+        streaming_engine_enabled,
+        config,
+        has_key,
+        false,
+        false,
+        false,
+    )
 }
 
 pub(super) fn factory(
@@ -176,37 +138,19 @@ pub(super) fn factory(
     let api_key = crate::secure_store::secure_get(app, provider.key_name())
         .ok()
         .flatten()?;
-    if provider == CloudProvider::Soniox
-        && !soniox_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
-    {
-        return None;
-    }
-    if provider == CloudProvider::Deepgram
-        && !deepgram_stream_sink_eligible(
-            tap,
-            engine,
-            config,
-            !api_key.is_empty(),
-            preview,
-            crate::commands::settings::read_transcript_paragraphs(app),
-        )
-    {
-        return None;
-    }
-    if provider == CloudProvider::Muse
-        && !muse_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
-    {
-        return None;
-    }
-    if provider == CloudProvider::AssemblyAi
-        && !assemblyai_stream_sink_eligible(tap, engine, config, !api_key.is_empty())
-    {
-        return None;
-    }
-
-    if provider == CloudProvider::Openai
-        && !openai_stream_sink_eligible(tap, engine, config, !api_key.is_empty(), openai_live)
-    {
+    // Only Deepgram's gate reads the paragraph option.
+    let paragraphs = provider == CloudProvider::Deepgram
+        && crate::commands::settings::read_transcript_paragraphs(app);
+    if !sink_eligible(
+        provider,
+        tap,
+        engine,
+        config,
+        !api_key.is_empty(),
+        preview,
+        paragraphs,
+        openai_live,
+    ) {
         return None;
     }
 

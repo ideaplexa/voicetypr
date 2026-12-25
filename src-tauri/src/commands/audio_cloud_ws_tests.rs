@@ -1,5 +1,17 @@
 use super::*;
 
+/// The captured take's mapping into the shared gate, for a take without live
+/// words or paragraphs and with the OpenAI opt-in.
+fn eligible(
+    provider: CloudProvider,
+    config: &RecordingConfig,
+    tap: bool,
+    engine: bool,
+    has_key: bool,
+) -> bool {
+    sink_eligible(provider, tap, engine, config, has_key, false, false, true)
+}
+
 fn muse_recording_config() -> RecordingConfig {
     RecordingConfig {
         show_pill_widget: true,
@@ -25,18 +37,18 @@ fn muse_recording_config() -> RecordingConfig {
 #[test]
 fn muse_stream_sink_eligibility_mirrors_soniox() {
     let mut config = muse_recording_config();
-    assert!(muse_stream_sink_eligible(true, true, &config, true));
-    assert!(!muse_stream_sink_eligible(true, true, &config, false));
-    assert!(!muse_stream_sink_eligible(false, true, &config, true));
-    assert!(!muse_stream_sink_eligible(true, false, &config, true));
+    assert!(eligible(CloudProvider::Muse, &config, true, true, true));
+    assert!(!eligible(CloudProvider::Muse, &config, true, true, false));
+    assert!(!eligible(CloudProvider::Muse, &config, false, true, true));
+    assert!(!eligible(CloudProvider::Muse, &config, true, false, true));
 
     config.transcription_task = "translate_to_english".to_string();
-    assert!(!muse_stream_sink_eligible(true, true, &config, true));
+    assert!(!eligible(CloudProvider::Muse, &config, true, true, true));
 
     config.transcription_task = "transcribe".to_string();
     for engine in ["soniox", "deepgram", "whisper"] {
         config.current_engine = engine.to_string();
-        assert!(!muse_stream_sink_eligible(true, true, &config, true));
+        assert!(!eligible(CloudProvider::Muse, &config, true, true, true));
     }
 }
 
@@ -45,26 +57,56 @@ fn assemblyai_stream_sink_eligibility_covers_the_32_streaming_languages() {
     let mut config = muse_recording_config();
     config.current_model = "assemblyai-stt-3-7".to_string();
     config.current_engine = "assemblyai".to_string();
-    assert!(assemblyai_stream_sink_eligible(true, true, &config, true));
-    assert!(!assemblyai_stream_sink_eligible(true, true, &config, false));
-    assert!(!assemblyai_stream_sink_eligible(false, true, &config, true));
-    assert!(!assemblyai_stream_sink_eligible(true, false, &config, true));
+    assert!(eligible(
+        CloudProvider::AssemblyAi,
+        &config,
+        true,
+        true,
+        true
+    ));
+    assert!(!eligible(
+        CloudProvider::AssemblyAi,
+        &config,
+        true,
+        true,
+        false
+    ));
+    assert!(!eligible(
+        CloudProvider::AssemblyAi,
+        &config,
+        false,
+        true,
+        true
+    ));
+    assert!(!eligible(
+        CloudProvider::AssemblyAi,
+        &config,
+        true,
+        false,
+        true
+    ));
 
     config.transcription_task = "translate_to_english".to_string();
-    assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
+    assert!(!eligible(
+        CloudProvider::AssemblyAi,
+        &config,
+        true,
+        true,
+        true
+    ));
 
     config.transcription_task = "transcribe".to_string();
     for lang in crate::cloud_stt::assemblyai::STREAMING_LANGUAGES {
         config.speech_language = lang.to_string();
         assert!(
-            assemblyai_stream_sink_eligible(true, true, &config, true),
+            eligible(CloudProvider::AssemblyAi, &config, true, true, true),
             "expected AssemblyAI streaming for supported language {lang:?}"
         );
     }
     for lang in [" EN ", "es-ES", "zh_Hans", "", "auto", "multilingual"] {
         config.speech_language = lang.to_string();
         assert!(
-            assemblyai_stream_sink_eligible(true, true, &config, true),
+            eligible(CloudProvider::AssemblyAi, &config, true, true, true),
             "expected AssemblyAI streaming for normalized/empty language {lang:?}"
         );
     }
@@ -72,7 +114,7 @@ fn assemblyai_stream_sink_eligibility_covers_the_32_streaming_languages() {
     for lang in ["bn", "pl", "uk", "id", "cs", "el"] {
         config.speech_language = lang.to_string();
         assert!(
-            !assemblyai_stream_sink_eligible(true, true, &config, true),
+            !eligible(CloudProvider::AssemblyAi, &config, true, true, true),
             "expected AssemblyAI REST fallback for unsupported language {lang:?}"
         );
     }
@@ -80,7 +122,13 @@ fn assemblyai_stream_sink_eligibility_covers_the_32_streaming_languages() {
     config.speech_language = "en".to_string();
     for engine in ["soniox", "deepgram", "muse", "whisper"] {
         config.current_engine = engine.to_string();
-        assert!(!assemblyai_stream_sink_eligible(true, true, &config, true));
+        assert!(!eligible(
+            CloudProvider::AssemblyAi,
+            &config,
+            true,
+            true,
+            true
+        ));
     }
 }
 
@@ -90,17 +138,34 @@ fn deepgram_streams_regular_dictation_unless_paragraphs_need_the_upload_path() {
         current_engine: "deepgram".into(),
         ..muse_recording_config()
     };
-    let eligible = |live_preview, paragraphs| {
-        deepgram_stream_sink_eligible(true, true, &config, true, live_preview, paragraphs)
+    let words = |live_preview, paragraphs| {
+        sink_eligible(
+            CloudProvider::Deepgram,
+            true,
+            true,
+            &config,
+            true,
+            live_preview,
+            paragraphs,
+            false,
+        )
     };
-    assert!(eligible(false, false));
-    assert!(!eligible(false, true));
-    assert!(eligible(true, true));
-    assert!(!deepgram_stream_sink_eligible(
-        true, true, &config, false, false, false
+    assert!(words(false, false));
+    assert!(!words(false, true));
+    assert!(words(true, true));
+    assert!(!eligible(
+        CloudProvider::Deepgram,
+        &config,
+        true,
+        true,
+        false
     ));
-    assert!(!deepgram_stream_sink_eligible(
-        false, true, &config, true, false, false
+    assert!(!eligible(
+        CloudProvider::Deepgram,
+        &config,
+        false,
+        true,
+        true
     ));
 }
 
@@ -130,25 +195,32 @@ fn openai_realtime_needs_the_saved_opt_in_and_real_time_words() {
             "opted_in={opted_in} live_preview={live_preview}"
         );
         assert_eq!(
-            openai_stream_sink_eligible(true, true, &config, true, live),
+            sink_eligible(
+                CloudProvider::Openai,
+                true,
+                true,
+                &config,
+                true,
+                false,
+                false,
+                live
+            ),
             streams
         );
     }
-    assert!(!openai_stream_sink_eligible(
-        true, true, &config, false, true
-    ));
-    assert!(!openai_stream_sink_eligible(
-        false, true, &config, true, true
-    ));
-    assert!(!openai_stream_sink_eligible(
-        true, false, &config, true, true
-    ));
+    assert!(!eligible(CloudProvider::Openai, &config, true, true, false));
+    assert!(!eligible(CloudProvider::Openai, &config, false, true, true));
+    assert!(!eligible(CloudProvider::Openai, &config, true, false, true));
     let translate = RecordingConfig {
         transcription_task: "translate".into(),
         ..config
     };
-    assert!(!openai_stream_sink_eligible(
-        true, true, &translate, true, true
+    assert!(!eligible(
+        CloudProvider::Openai,
+        &translate,
+        true,
+        true,
+        true
     ));
 }
 

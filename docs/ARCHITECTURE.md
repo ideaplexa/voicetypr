@@ -252,10 +252,12 @@ events on `transcription-stream` (`Started/Partial/Final/Cancelled/Error`).
 `StreamSessionGate` rejects stale sessions and non-increasing revisions, closes
 after a terminal event, and the committed prefix only grows
 (`assert_committed_monotonic`). Which cloud providers a take may stream to is
-decided only by `CloudProvider::realtime` (`commands/audio_cloud_ws.rs`). The
-pasted text is the batch result, except for those providers, where a complete WS
-final (via `CLOUD_WS_FINAL`, keyed by recording generation, invalidated by
-dropped frames) is authoritative.
+decided only by `CloudProvider::realtime` (`cloud_stt/ws_handoff.rs`, which also
+holds the Tauri-free sink eligibility gate and stream outcome;
+`commands/audio_cloud_ws.rs` wires them to the app). The pasted text is the batch
+result, except for those providers, where a complete WS final (via
+`CloudWsFinalRegistry`, keyed by recording generation, invalidated by dropped
+frames) is authoritative.
 
 ## Settings
 

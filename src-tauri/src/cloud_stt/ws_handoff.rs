@@ -39,6 +39,54 @@ impl CloudProvider {
     }
 }
 
+/// What decides whether a take opens a stream sink.
+#[derive(Clone, Copy)]
+pub(crate) struct StreamEligibility<'a> {
+    pub(crate) provider: CloudProvider,
+    pub(crate) streaming_tap_enabled: bool,
+    pub(crate) streaming_engine_enabled: bool,
+    /// The take's engine id; it must be `provider`'s.
+    pub(crate) engine: &'a str,
+    /// The take transcribes rather than translates.
+    pub(crate) transcribing: bool,
+    pub(crate) speech_language: &'a str,
+    pub(crate) has_key: bool,
+    /// This take shows live words.
+    pub(crate) live_preview: bool,
+    /// Deepgram's paragraph option.
+    pub(crate) paragraphs: bool,
+    /// See [`CloudProvider::openai_live`].
+    pub(crate) openai_live: bool,
+}
+
+/// Pure eligibility gate for a provider's realtime WS. Regular dictation and
+/// live preview both stream whenever the tap/engine gates are on, except:
+/// - Deepgram: paragraphs exist only on its upload path, so regular dictation
+///   keeps that path while the paragraph option is on. Live preview always streams.
+/// - OpenAI: only with the saved opt-in and Real-time words.
+/// - AssemblyAI: its 3.7 realtime models cover 32 languages and natively
+///   detect/code-switch when no single language is selected; unsupported
+///   languages route through broader REST.
+pub(crate) fn stream_sink_eligible(take: StreamEligibility<'_>) -> bool {
+    use crate::cloud_stt::assemblyai;
+    let provider_allows = match take.provider {
+        CloudProvider::Soniox | CloudProvider::Muse => true,
+        CloudProvider::Deepgram => take.live_preview || !take.paragraphs,
+        CloudProvider::Openai => take.openai_live,
+        CloudProvider::AssemblyAi => {
+            assemblyai::uses_streaming_language_detection(take.speech_language)
+                || assemblyai::supports_streaming_language(take.speech_language)
+        }
+        CloudProvider::Groq | CloudProvider::Cohere | CloudProvider::Gemini => false,
+    };
+    take.streaming_tap_enabled
+        && take.streaming_engine_enabled
+        && take.engine == take.provider.id()
+        && take.transcribing
+        && take.has_key
+        && provider_allows
+}
+
 type FinalResult = Result<String, SttError>;
 type FinalMap = HashMap<u64, (CloudProvider, oneshot::Receiver<FinalResult>)>;
 
@@ -260,6 +308,45 @@ mod tests {
             revision: Arc::new(AtomicU64::new(4)),
             show_preview,
             final_tx: Some(final_tx),
+        }
+    }
+
+    fn eligible_take(provider: CloudProvider) -> StreamEligibility<'static> {
+        StreamEligibility {
+            provider,
+            streaming_tap_enabled: true,
+            streaming_engine_enabled: true,
+            engine: provider.id(),
+            transcribing: true,
+            speech_language: "en",
+            has_key: true,
+            live_preview: false,
+            paragraphs: false,
+            openai_live: true,
+        }
+    }
+
+    #[test]
+    fn every_streaming_provider_needs_all_the_shared_gates() {
+        for &provider in CloudProvider::ALL {
+            let take = eligible_take(provider);
+            assert_eq!(
+                stream_sink_eligible(take),
+                provider.can_stream(),
+                "{provider:?}"
+            );
+            let blockers: [fn(&mut StreamEligibility<'static>); 5] = [
+                |take| take.streaming_tap_enabled = false,
+                |take| take.streaming_engine_enabled = false,
+                |take| take.engine = "whisper",
+                |take| take.transcribing = false,
+                |take| take.has_key = false,
+            ];
+            for block in blockers {
+                let mut blocked = take;
+                block(&mut blocked);
+                assert!(!stream_sink_eligible(blocked), "{provider:?}");
+            }
         }
     }
 
