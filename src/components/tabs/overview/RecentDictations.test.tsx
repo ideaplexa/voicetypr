@@ -51,6 +51,19 @@ describe("RecentDictations", () => {
     expect(takeHistoryInspection()).toBe(item.id);
   });
 
+  it("offers no copy for a take cleared by voice edits, and still opens it", async () => {
+    const openHistory = vi.fn();
+    const user = userEvent.setup();
+    const cleared = { ...item, text: "", writing: { ...item.writing, pre_edit_text: "draft scratch that" } };
+    render(<RecentDictations history={[cleared]} totalCount={1} isLoading={false} shortcutCaps={["⌥", "Space"]} onOpenHistory={openHistory} />);
+    expect(screen.queryByRole("button", { name: /copy/i })).not.toBeInTheDocument();
+    expect(screen.getByText("14s")).toBeInTheDocument();
+    expect(screen.queryByText(/words/)).not.toBeInTheDocument();
+    await user.click(screen.getByText("Cleared by voice edit"));
+    expect(openHistory).toHaveBeenCalledOnce();
+    expect(takeHistoryInspection()).toBe(cleared.id);
+  });
+
   it("uses shortcut keycaps in its empty state", () => {
     render(<RecentDictations history={[]} totalCount={0} isLoading={false} shortcutCaps={["⌥", "Space"]} />);
     expect(screen.getByText("No dictations yet")).toBeInTheDocument();

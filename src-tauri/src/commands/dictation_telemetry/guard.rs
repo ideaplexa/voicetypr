@@ -271,6 +271,12 @@ impl DictationCompletionGuard {
                     Some(ms),
                 )
             }
+            Delivery::NothingToInsert => (
+                DictationOutcome::Empty,
+                DictationPaste::Skipped,
+                TakeResult::HistoryOnly,
+                None,
+            ),
             Delivery::Returned => (
                 DictationOutcome::Delivered,
                 DictationPaste::Skipped,
