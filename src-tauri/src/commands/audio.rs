@@ -166,6 +166,10 @@ mod history_tests;
 #[path = "audio_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "audio_tests_pre_edit.rs"]
+mod audio_tests_pre_edit;
+
 #[path = "audio_start_command.rs"]
 mod start_command;
 #[path = "audio_stop_command.rs"]

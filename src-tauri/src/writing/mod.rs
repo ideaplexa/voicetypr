@@ -73,6 +73,8 @@ pub(crate) use format::{
 pub(crate) use library_rules::{
     apply_final_restoration_guard, apply_library_rules, sanitize_transcript, LibraryRulesResult,
 };
+#[cfg(test)]
+pub(crate) use pipeline::run_deterministic_stages_with_pre_edit;
 pub(crate) use pipeline::{
     apply_live_editing_stages, effective_transcript_language, run_deterministic_stages,
 };

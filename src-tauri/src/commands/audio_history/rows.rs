@@ -123,7 +123,12 @@ async fn save_transcription_with_recording_internal(
 
         if let Some(key) = latest_key {
             if let Some(value) = store.get(&key) {
-                if is_duplicate_transcription(&key, &value, &text, &model, chrono::Utc::now()) {
+                let pre_edit = writing_metadata
+                    .as_ref()
+                    .and_then(|writing| writing.get("pre_edit_text"))
+                    .and_then(serde_json::Value::as_str);
+                let now = chrono::Utc::now();
+                if is_duplicate_transcription(&key, &value, &text, &model, pre_edit, now) {
                     log::info!("Skipping duplicate transcription save (same text/model within 2s)");
                     return Some(Ok(()));
                 }

@@ -16,7 +16,7 @@ use super::config::{
     effective_transcript_language, read_pipeline_config_inputs, resolve_output_language,
     WritingPipelineOverrides,
 };
-use super::deterministic::run_deterministic_stages;
+use super::deterministic::run_deterministic_stages_with_pre_edit;
 use super::polish::{
     record_output_language_transform_fallback, resolve_smart_formatting_outcome, run_format_stage,
     run_smart_formatting, SmartFormattingRequest,
@@ -141,7 +141,7 @@ async fn process_transcription_with_options(
     let mut applied_operations = Vec::new();
     let mut warnings = Vec::new();
     let deterministic_start = Instant::now();
-    let library_result = run_deterministic_stages(
+    let (library_result, pre_edit_text) = run_deterministic_stages_with_pre_edit(
         &transcription.raw_text,
         transcription.whisper_style_hint_sent,
         transcript_language.as_deref(),
@@ -430,6 +430,7 @@ async fn process_transcription_with_options(
     Ok(WritingResult {
         usage_hits,
         pre_polish_text,
+        pre_edit_text,
         raw_text: transcription.raw_text.clone(),
         polish_enabled: ai_enabled,
         ai_applied,

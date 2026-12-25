@@ -250,6 +250,8 @@ export interface TranscriptionWritingMeta {
   ai_applied?: boolean;
   /** Pre-AI raw transcript saved when AI formatting changed the text (desktop only). Never logged; local history only. */
   original_text?: string;
+  /** Text before a voice command deleted words. Not a Polish original. */
+  pre_edit_text?: string;
   /** App active when desktop recording started. Captured locally whether Polish is on or off. */
   context_hint?: { app_name?: string; process_path?: string; category?: string };
   ai_provider?: string;

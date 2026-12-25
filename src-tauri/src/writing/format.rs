@@ -354,6 +354,12 @@ pub(crate) fn format_for_transcription(
     attempt.unwrap_or(None)
 }
 
+pub(crate) struct EditingOutcome {
+    pub text: String,
+    /// A command removed words (not only a line break or a "literal" escape).
+    pub deleted: bool,
+}
+
 /// Opt-in inline editing commands ("scratch that", "delete last word", ...).
 /// The pipeline runs them once, before Polish or the format stage, so a take
 /// reads the same with Polish on or off. Running them twice would execute an
@@ -362,7 +368,7 @@ pub(crate) fn apply_editing_commands(
     text: &str,
     editing_commands: bool,
     spoken_punctuation: bool,
-) -> Option<String> {
+) -> Option<EditingOutcome> {
     if !editing_commands {
         return None;
     }
@@ -373,7 +379,17 @@ pub(crate) fn apply_editing_commands(
             apply_line_breaks: !spoken_punctuation,
         },
     );
-    result.changed().then_some(result.text)
+    let deleted = result.edits.iter().any(|edit| {
+        use transcript_text::InlineEditCommand as Command;
+        matches!(
+            edit.command,
+            Command::ScratchThat | Command::DeleteLastSentence | Command::DeleteLastWord
+        )
+    });
+    result.changed().then_some(EditingOutcome {
+        text: result.text,
+        deleted,
+    })
 }
 
 /// Formats `text`. Returns the input unchanged ([`Cow::Borrowed`]) when no rule applies.

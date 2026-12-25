@@ -1,6 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Copy, FolderOpen, Loader2, Pencil, RotateCcw, Sparkles, Trash2, X } from "lucide-react";
+import { Copy, FolderOpen, Loader2, Pencil, RotateCcw, Sparkles, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/settings/SettingsButton";
 import { DictionarySuggestions } from "@/components/settings/DictionarySuggestions";
@@ -94,6 +94,13 @@ export function RecentRecordingDetail({
     item.writing?.original_text && item.writing.original_text !== text
       ? item.writing.original_text
       : null;
+  const preEdit = item.writing?.pre_edit_text;
+  const recovery = original
+    ? { label: "Before polish", text: original, copyLabel: "Copy original transcript", Icon: Sparkles }
+    : preEdit && preEdit !== text
+      ? { label: "Before voice edits", text: preEdit, copyLabel: "Copy text before voice edits", Icon: Undo2 }
+      : null;
+  const cleared = !text && Boolean(preEdit);
   const polishFallback =
     !item.writing?.ai_applied && item.writing?.polish_fallback_reason
       ? polishFallbackNotice(item.writing.polish_fallback_reason, item.writing.ai_provider)
@@ -121,7 +128,7 @@ export function RecentRecordingDetail({
       <div className="flex items-start justify-between gap-2">
         <p className="min-w-0 pt-[9px] text-[12px] text-muted-foreground">{meta}</p>
         <div className="flex shrink-0 items-center gap-[2px]">
-          {!inProgress && (
+          {!inProgress && !cleared && (
             <button
               type="button"
               aria-label="Copy"
@@ -216,7 +223,9 @@ export function RecentRecordingDetail({
       {polishFallback && !failed && !inProgress && (
         <p className="mt-3 text-sm text-muted-foreground">{polishFallback}</p>
       )}
-      {draft === null ? (
+      {draft === null && cleared ? (
+        <p className="mt-[14px] text-[15px] italic text-muted-foreground">Cleared by voice edit</p>
+      ) : draft === null ? (
         <p className="mt-[14px] whitespace-pre-wrap break-words text-[17px] font-medium leading-[26px] text-foreground">
           {text}
         </p>
@@ -251,25 +260,25 @@ export function RecentRecordingDetail({
           <DictionarySuggestions only={offered} />
         </div>
       )}
-      {original && (
-        <section aria-label="Before polish" className="mt-[14px] rounded-[10px] bg-muted p-[14px]">
+      {recovery && (
+        <section aria-label={recovery.label} className="mt-[14px] rounded-[10px] bg-muted p-[14px]">
           <div className="flex items-center justify-between gap-2">
             <h2 className="inline-flex items-center gap-[6px] text-[10.5px] font-semibold uppercase tracking-[0.5px] text-muted-foreground">
-              <Sparkles className="size-3" />
-              Before polish
+              <recovery.Icon className="size-3" />
+              {recovery.label}
             </h2>
             <button
               type="button"
-              title="Copy original transcript"
-              aria-label="Copy original transcript"
-              onClick={() => copy(original)}
+              title={recovery.copyLabel}
+              aria-label={recovery.copyLabel}
+              onClick={() => copy(recovery.text)}
               className="text-xs text-muted-foreground hover:text-sage"
             >
               Copy original
             </button>
           </div>
           <p className="mt-[6px] whitespace-pre-wrap break-words text-[13px] leading-[19px] text-muted-foreground">
-            {original}
+            {recovery.text}
           </p>
         </section>
       )}

@@ -201,6 +201,7 @@ fn browser_ai_site_shapes_polish_prompt_without_changing_physical_category_send_
         stage_timings: WritingStageTimings::default(),
         usage_hits: vec![],
         pre_polish_text: None,
+        pre_edit_text: None,
         polish_enabled: true,
         ai_execution: None,
         ai_error: None,
