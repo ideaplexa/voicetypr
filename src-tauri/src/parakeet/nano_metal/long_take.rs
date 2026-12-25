@@ -36,13 +36,13 @@ pub(super) async fn transcribe(
                 Failure::Cancelled => Failure::Cancelled,
             })?;
         let stats = output.stats;
-        total.frames += stats.frames;
-        total.tokens += stats.tokens;
-        total.passes += stats.passes;
-        total.accepted += stats.accepted;
+        total.frames = total.frames.saturating_add(stats.frames);
+        total.tokens = total.tokens.saturating_add(stats.tokens);
+        total.passes = total.passes.saturating_add(stats.passes);
+        total.accepted = total.accepted.saturating_add(stats.accepted);
         total.spec |= stats.spec;
-        total.encode_us += stats.encode_us;
-        total.decode_us += stats.decode_us;
+        total.encode_us = total.encode_us.saturating_add(stats.encode_us);
+        total.decode_us = total.decode_us.saturating_add(stats.decode_us);
         texts.push(output.text);
     }
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
