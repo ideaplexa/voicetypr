@@ -1,7 +1,11 @@
-use super::{build_transcription_job, build_writing_history_metadata};
+use super::{
+    build_success_transcription_row, build_transcription_job, build_writing_history_metadata,
+    reconcile_transcription_history_entry,
+};
 use crate::ai::error::AiProviderError;
 use crate::ai::output_guard::OutputGuardReason;
 use crate::transcription::TranscriptionSource;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn transcription() -> crate::transcription::TranscriptionResult {
     crate::transcription::TranscriptionResult::new(
@@ -35,6 +39,120 @@ fn writing_result() -> crate::writing::WritingResult {
         ai_error: None,
         polish_fallback_reason: None,
     }
+}
+
+static COUNTED_HISTORY_SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_history_serialize(
+    cache: &std::collections::HashMap<String, serde_json::Value>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    COUNTED_HISTORY_SERIALIZATIONS.fetch_add(1, Ordering::SeqCst);
+    serde_json::to_vec(cache).map_err(Into::into)
+}
+
+fn counted_history_store(
+    data_dir: &std::path::Path,
+) -> (
+    tauri::App<tauri::test::MockRuntime>,
+    std::sync::Arc<tauri_plugin_store::Store<tauri::test::MockRuntime>>,
+) {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = data_dir.to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    let store = tauri_plugin_store::StoreBuilder::new(&app, "counted-transcriptions.json")
+        .disable_auto_save()
+        .serialize(counting_history_serialize)
+        .build()
+        .unwrap();
+    (app, store)
+}
+
+#[test]
+fn a_fresh_success_row_is_already_reconciled() {
+    let row = build_success_transcription_row(
+        "hello",
+        "base.en",
+        "2026-12-25T12:00:00Z",
+        Some("take.wav"),
+        Some(serde_json::json!({"source": "desktop_recording"})),
+    );
+
+    assert_eq!(row["status"], "completed");
+    let mut legacy_shape = row.clone();
+    legacy_shape.as_object_mut().unwrap().remove("status");
+    assert_eq!(
+        reconcile_transcription_history_entry(legacy_shape, "current-session"),
+        row
+    );
+    assert_eq!(
+        reconcile_transcription_history_entry(row.clone(), "current-session"),
+        row
+    );
+}
+
+#[test]
+fn a_legacy_success_row_without_status_is_still_repaired() {
+    let legacy = serde_json::json!({
+        "text": "hello",
+        "model": "base.en",
+        "timestamp": "2026-12-25T12:00:00Z",
+    });
+
+    let repaired = reconcile_transcription_history_entry(legacy.clone(), "current-session");
+
+    assert_eq!(repaired["status"], "completed");
+    assert_ne!(repaired, legacy);
+    assert_eq!(
+        reconcile_transcription_history_entry(repaired.clone(), "current-session"),
+        repaired
+    );
+}
+
+#[test]
+fn a_failed_row_stays_failed_during_reconciliation() {
+    let failed = serde_json::json!({
+        "text": "Transcription failed - re-transcribe after resolving the issue",
+        "model": "base.en",
+        "timestamp": "2026-12-25T12:00:00Z",
+        "status": "failed",
+    });
+
+    assert_eq!(
+        reconcile_transcription_history_entry(failed.clone(), "current-session"),
+        failed
+    );
+}
+
+#[test]
+fn creating_then_reading_a_fresh_success_row_saves_the_file_once() {
+    let root = tempfile::tempdir().unwrap();
+    let (_app, store) = counted_history_store(root.path());
+    let key = "2026-12-25T12:00:00Z";
+    let row = build_success_transcription_row("hello", "base.en", key, None, None);
+
+    COUNTED_HISTORY_SERIALIZATIONS.store(0, Ordering::SeqCst);
+    super::commit_history_row(&store, key, row, || ()).unwrap();
+    assert_eq!(
+        COUNTED_HISTORY_SERIALIZATIONS.load(Ordering::SeqCst),
+        1,
+        "creating the row writes the store once"
+    );
+
+    let stored = store.get(key).unwrap();
+    let reconciled = reconcile_transcription_history_entry(stored.clone(), "current-session");
+    if reconciled != stored {
+        store.set(key, reconciled);
+        store.save().unwrap();
+    }
+
+    assert_eq!(
+        COUNTED_HISTORY_SERIALIZATIONS.load(Ordering::SeqCst),
+        1,
+        "reading a fresh row must not reconcile and rewrite the whole file"
+    );
 }
 
 #[test]

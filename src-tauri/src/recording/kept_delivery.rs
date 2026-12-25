@@ -183,13 +183,14 @@ fn save<R: RecordingRuntime>(
     if store.has(&timestamp) {
         return None;
     }
-    let mut row = serde_json::json!({
-        "timestamp": timestamp, "model": value.model, "text": value.text,
-        "recovery_id": lease.id
-    });
-    if let Some(writing) = &value.writing {
-        row["writing"] = writing.clone();
-    }
+    let mut row = audio::build_success_transcription_row(
+        &value.text,
+        &value.model,
+        &timestamp,
+        None,
+        value.writing.clone(),
+    );
+    row["recovery_id"] = serde_json::json!(lease.id);
     audio::persist_if_current(&app.state::<crate::AppState>(), lease.generation, || {
         audio::commit_history_row(&store, &timestamp, row.clone(), || ())
     })?

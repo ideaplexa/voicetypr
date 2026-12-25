@@ -2,7 +2,7 @@ use super::super::*;
 
 use super::entries::{
     current_retranscription_session_marker, is_duplicate_transcription, page_history_keys,
-    reconcile_transcription_history_entry,
+    reconcile_transcription_history_entry, transcription_status_value, TranscriptionStatus,
 };
 
 /// A headless take writes no History row, unless it persists (a fault row in a
@@ -108,6 +108,32 @@ pub(crate) async fn save_transcription_with_recording_if_current(
     result
 }
 
+/// Build a successful History row in the same shape reconciliation yields for
+/// legacy rows, so a fresh row never needs a second whole-file save.
+pub(crate) fn build_success_transcription_row(
+    text: &str,
+    model: &str,
+    timestamp: &str,
+    recording_file: Option<&str>,
+    writing_metadata: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "text": text,
+        "model": model,
+        "timestamp": timestamp,
+    });
+
+    if let Some(file) = recording_file {
+        row["recording_file"] = serde_json::json!(file);
+    }
+    if let Some(metadata) = writing_metadata {
+        row["writing"] = metadata;
+    }
+    row["status"] = transcription_status_value(TranscriptionStatus::Completed);
+
+    row
+}
+
 async fn save_transcription_with_recording_internal(
     app: AppHandle,
     text: String,
@@ -143,20 +169,16 @@ async fn save_transcription_with_recording_internal(
     };
 
     let timestamp = chrono::Utc::now().to_rfc3339();
-    let mut transcription_data = serde_json::json!({
-        "text": text.clone(),
-        "model": model,
-        "timestamp": timestamp.clone()
-    });
-
-    // Add recording_file if present
-    if let Some(ref file) = recording_file {
-        transcription_data["recording_file"] = serde_json::json!(file);
+    if recording_file.is_some() {
         log::info!("Saving transcription with recording");
     }
-    if let Some(metadata) = writing_metadata {
-        transcription_data["writing"] = metadata;
-    }
+    let transcription_data = build_success_transcription_row(
+        &text,
+        &model,
+        &timestamp,
+        recording_file.as_deref(),
+        writing_metadata,
+    );
 
     let commit_result = take
         .is_none_or(|(generation, delivery)| {

@@ -115,8 +115,8 @@ pub use outcomes::compile_remote_request_context;
 pub(in crate::commands) use config::validate_recording_requirements;
 pub(crate) use config::{recording_license_state, RecordingLicenseState};
 pub(crate) use history::{
-    commit_history_row, page_history_keys, save_transcription_with_recording_if_current,
-    should_save_recording_audio,
+    build_success_transcription_row, commit_history_row, page_history_keys,
+    save_transcription_with_recording_if_current, should_save_recording_audio,
 };
 #[allow(unused_imports)]
 pub(crate) use history::{is_duplicate_transcription, reconcile_transcription_history_entry};
