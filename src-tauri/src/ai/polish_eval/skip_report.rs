@@ -2,7 +2,10 @@
 //! would change, and the scoreboard. Accepts golden cases and unlabelled replay
 //! rows. Reports carry counts only, plus case ids for labelled cases: never
 //! text, input paths or anything from an unlabelled row but its counts.
-use super::skip_score::{self, Matrix, POLICY};
+use super::{
+    skip_score::{self, Matrix, POLICY},
+    weak_labels::{self, WeakLabels},
+};
 use crate::ai::{
     polish_cli::Style,
     polish_score::GoldenCase,
@@ -84,12 +87,18 @@ struct Calibration {
 
 #[derive(Serialize)]
 struct Report {
+    /// Assumed for replay rows and weak-label cases that name no language;
+    /// never for the labelled matrix or calibration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_language: Option<String>,
     #[serde(flatten)]
     score: skip_score::Report,
     #[serde(skip_serializing_if = "Option::is_none")]
     labeled_calibration: Option<Calibration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unlabeled: Option<Calibration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    weak_labels: Option<WeakLabels>,
 }
 
 /// Golden cases stay strict. A line with no golden-only field may instead be a
@@ -202,7 +211,12 @@ fn calibrate<'a>(takes: impl Iterator<Item = Take<'a>>) -> Option<Calibration> {
     Some(result)
 }
 
-fn evaluate(golden: &[GoldenCase], replay: &[ReplayRow]) -> Report {
+fn evaluate(
+    golden: &[GoldenCase],
+    replay: &[ReplayRow],
+    default_language: Option<&str>,
+    weak_labels: Option<WeakLabels>,
+) -> Report {
     let takes = |labeled: bool| {
         golden
             .iter()
@@ -223,12 +237,14 @@ fn evaluate(golden: &[GoldenCase], replay: &[ReplayRow]) -> Report {
     let replayed = replay.iter().map(|row| Take {
         input: &row.input,
         style: row.style.unwrap_or(Style::Clean),
-        language: row.language.as_deref(),
+        language: row.language.as_deref().or(default_language),
     });
     Report {
+        default_language: default_language.map(str::to_owned),
         score,
         labeled_calibration: calibrate(takes(true)),
         unlabeled: calibrate(takes(false).chain(replayed)),
+        weak_labels,
     }
 }
 
@@ -316,6 +332,12 @@ fn scoreboard(report: &Report) -> String {
         "# Polish skip shadow\n\nCases {}, unlabelled {}, labelled with Polish disabled {}.\n",
         score.case_count, score.unlabeled_count, score.polish_disabled_count
     );
+    if let Some(language) = &report.default_language {
+        let _ = writeln!(
+            out,
+            "\nAssumed default language: {language}, only for replay rows and weak-label cases that name none; mixed-language or code-switching takes among them are evaluated as {language}."
+        );
+    }
     if !score.policies.is_empty() {
         matrix_table(&mut out, score);
     }
@@ -326,13 +348,21 @@ fn scoreboard(report: &Report) -> String {
         calibration_tables(&mut out, "Unlabelled", calibration);
         let _ = writeln!(out, "\n{PRODUCTION_NOTE}");
     }
+    if let Some(weak) = &report.weak_labels {
+        weak_labels::markdown(&mut out, weak);
+    }
     out
 }
 
 /// Writes the JSON and Markdown reports and returns the scoreboard.
-pub(super) fn write_report(out: &Path, input: &Path) -> super::EvalResult<String> {
+pub(super) fn write_report(
+    out: &Path,
+    input: &Path,
+    default_language: Option<&str>,
+    weak_labels: Option<WeakLabels>,
+) -> super::EvalResult<String> {
     let (golden, replay) = load(input)?;
-    let report = evaluate(&golden, &replay);
+    let report = evaluate(&golden, &replay, default_language, weak_labels);
     let scoreboard = scoreboard(&report);
     let mut markdown = scoreboard.clone();
     for policy in &report.score.policies {

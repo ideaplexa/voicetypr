@@ -81,6 +81,7 @@ fn baseline_guard_rejects_all_meta_answers_without_correct_output_regressions() 
         record: None,
         judge: None,
         skip_shadow: false,
+        default_language: None,
         concurrency: 4,
     };
     run_fixture(&args).unwrap();

@@ -99,7 +99,7 @@ them is in-sample and not evidence for shipping it.
 Unlabelled real speech needs no golden fields: a line may be
 `{"text": "...", "language": "en", "style": "clean"}` (`input` or `transcript`
 work too; `style` defaults to `clean`; other fields are ignored). Set
-`language`, or every take counts as non-English. These rows, and golden cases
+`language`, or pass `--default-language`, else every take counts as non-English. These rows, and golden cases
 without `safe_to_skip`, get a lexical skip rate only: no precision or recall,
 and the app also runs Polish for reasons this cannot see (learned tone,
 translation, Indic output, spoken punctuation, cleanup before the decision).
@@ -108,8 +108,26 @@ The report, also printed to stdout, attributes `baseline_skip_rs` misses per
 blocker (first, any and sole), and shows the skip rate at 30, 60, 100 and no
 word limit, plus word-count buckets. Raise a limit on the `sole` numbers.
 
-With `--fixture` as well, both reports are written; the set must then be golden
-cases only.
+`--default-language en` (needs `--skip-shadow`) fills only a missing or `null`
+language, on replay rows and weak-label cases; explicit languages stay, and the
+labelled matrix and labelled calibration never use it. The report states the
+assumed language, so mixed-language takes are read with that in mind.
+
+### Weak labels from recorded Polish
+
+```sh
+voicetypr polish-eval --fixture perf-corpus/polish/local/baseline.jsonl --skip-shadow --default-language en --out .tmp/polish-weak
+```
+
+With `--fixture` as well, both reports are written and the set must be golden
+cases only. The skip report then compares each policy with what recorded Polish
+did, per provider/model: `skip_changed`, `skip_unchanged`, `run_changed`,
+`run_unchanged` and the changed share among skips. "Changed" means the output
+differs from the input; it is a disagreement signal, not proof of a false skip.
+Only `polished` responses (after the output guard) count. `skipped`,
+`fallback_raw`, missing-`outcome` (old recordings) and Off-style rows are
+excluded and counted, as are cases a group has no response for. This section
+holds counts and provider/model labels only.
 
 ## CLI
 

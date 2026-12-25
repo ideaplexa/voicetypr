@@ -8,8 +8,8 @@ use transcript_text::disfluency::{is_protected_reaction, DisfluencyPolicy};
 /// Takes are scored with "Remove filler words" on, the app's default.
 pub(super) const POLICY: DisfluencyPolicy = DisfluencyPolicy::RemoveHesitations;
 
-type Decider = fn(&str, EnhancementPreset, Option<&str>) -> bool;
-const DECIDERS: [(&str, Decider); 2] = [
+pub(super) type Decider = fn(&str, EnhancementPreset, Option<&str>) -> bool;
+pub(super) const DECIDERS: [(&str, Decider); 2] = [
     ("baseline_skip_rs", baseline),
     ("candidate_lexical_shadow", candidate),
 ];

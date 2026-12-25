@@ -12,6 +12,7 @@ fn fixture_cli_writes_reports_and_catches_each_bad_response() {
         record: None,
         judge: None,
         skip_shadow: false,
+        default_language: None,
         out: out.path().to_path_buf(),
         concurrency: 4,
     };
@@ -114,10 +115,12 @@ fn multiple_models_have_summary_rows_before_detail_sections() {
         record: None,
         judge: None,
         skip_shadow: false,
+        default_language: None,
         out: dir.path().join("out"),
         concurrency: 4,
     };
-    let cards = fixture_cards(&args, &golden).unwrap();
+    let groups = fixture::load_groups(args.fixture.as_ref().unwrap(), &golden).unwrap();
+    let cards = fixture_cards(&golden, &groups);
     write_cards(&args.out, &cards).unwrap();
     let md = fs::read_to_string(args.out.join("scorecard.md")).unwrap();
     assert!(md.find("| test | first |").unwrap() < md.find("\n## ").unwrap());
