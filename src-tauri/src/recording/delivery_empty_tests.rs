@@ -57,6 +57,16 @@ fn words_and_spoken_line_breaks_are_still_inserted() {
 }
 
 #[test]
+fn only_text_or_a_line_break_is_insertable() {
+    for text in ["", "   ", "\t"] {
+        assert!(!has_insertable_text(text), "{text:?}");
+    }
+    for text in ["a", "\n", "\n\n"] {
+        assert!(has_insertable_text(text), "{text:?}");
+    }
+}
+
+#[test]
 fn a_cancelled_empty_take_is_discarded() {
     let _lock = lifecycle_lock();
     let state = AppState::new();

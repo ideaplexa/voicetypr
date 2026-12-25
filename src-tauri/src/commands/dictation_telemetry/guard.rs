@@ -274,7 +274,8 @@ impl DictationCompletionGuard {
             Delivery::NothingToInsert => (
                 DictationOutcome::Empty,
                 DictationPaste::Skipped,
-                TakeResult::HistoryOnly,
+                // `history_saved` settles it: History only, or lost.
+                TakeResult::Incomplete,
                 None,
             ),
             Delivery::Returned => (

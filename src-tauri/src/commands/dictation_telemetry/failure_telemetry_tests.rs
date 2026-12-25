@@ -442,6 +442,28 @@ fn a_history_save_that_failed_is_not_history_only() {
     );
 }
 
+/// A cleared take reaches History or nothing at all.
+#[test]
+fn a_cleared_take_is_history_only_only_after_the_save() {
+    for (generation, saved, expected) in [
+        (4741u64, Some(true), "history_only"),
+        (4742, Some(false), "lost"),
+        (4743, None, "incomplete"),
+    ] {
+        let mut guard = new_guard(generation);
+        guard.delivery(&Delivery::NothingToInsert);
+        if let Some(saved) = saved {
+            guard.history_saved(saved);
+        }
+        guard.settle_trace();
+        assert_eq!(
+            trace_value(generation, "take_result"),
+            Some(expected.into()),
+            "saved={saved:?}"
+        );
+    }
+}
+
 /// Stop-to-delivery is measured only when text actually left the app.
 #[test]
 fn a_held_take_records_no_release_to_delivery() {

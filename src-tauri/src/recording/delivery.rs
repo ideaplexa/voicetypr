@@ -117,7 +117,9 @@ pub(crate) async fn deliver_dictation(
         }
     } else if let Some(empty) = nothing_to_insert(&state, generation, text) {
         // No outcome is shown; Idle rests the island and the window may go.
-        crate::commands::pill_feedback::schedule_terminal_hide(app, generation, "cleared");
+        if empty == Delivery::NothingToInsert {
+            crate::commands::pill_feedback::schedule_terminal_hide(app, generation, "cleared");
+        }
         empty
     } else {
         let held = held.or_else(|| crate::recording::queue::held_reason(generation, auto_paste));
@@ -174,10 +176,15 @@ pub(crate) async fn deliver_dictation(
     delivery
 }
 
+/// Whether there is anything to type. A line break is text.
+pub(crate) fn has_insertable_text(text: &str) -> bool {
+    !text.trim().is_empty() || text.contains('\n')
+}
+
 /// Ends a take with nothing to type before anything touches the clipboard or
-/// the cursor: pasting "" would delete the selection. A line break is text.
+/// the cursor: pasting "" would delete the selection.
 fn nothing_to_insert(state: &AppState, generation: u64, text: &str) -> Option<Delivery> {
-    if !text.trim().is_empty() || text.contains('\n') {
+    if has_insertable_text(text) {
         return None;
     }
     Some(
