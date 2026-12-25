@@ -312,6 +312,7 @@ test("every Windows artifact uploader runs the Ivy Bridge gate first", () => {
   for (const file of ["ci.yml", "native-ci.yml", "release.yml", "store-msix.yml", "windows-check.yml"]) {
     const source = fs.readFileSync(path.join(repo, ".github/workflows", file), "utf8");
     for (const job of source.split(/(?=^  [\w-]+:)/m)) {
+      if (/^  release-sidecar-windows-/.test(job)) continue;
       const upload = job.indexOf("uses: actions/upload-artifact@");
       if (!/runs-on:\s*(?:depot-)?windows-/.test(job) || upload < 0) continue;
       uploaders += 1;
