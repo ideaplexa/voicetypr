@@ -3,7 +3,8 @@
 //! rows. Reports carry counts only, plus case ids for labelled cases: never
 //! text, input paths or anything from an unlabelled row but its counts.
 use super::{
-    skip_score::{self, Matrix, POLICY},
+    after_format,
+    skip_score::{self, Matrix, DECIDERS, POLICY},
     weak_labels::{self, WeakLabels},
 };
 use crate::ai::{
@@ -34,17 +35,39 @@ const PRODUCTION_NOTE: &str = "Lexical skip rate only: the app decides after det
 /// A real-speech row with no labels. Other fields, ids included, are dropped.
 #[derive(Deserialize)]
 struct ReplayRow {
-    #[serde(alias = "text", alias = "transcript")]
+    #[serde(alias = "text", alias = "transcript", alias = "recognized_text")]
     input: String,
     language: Option<String>,
     style: Option<Style>,
+    /// Only read by `--after-format`.
+    engine: Option<String>,
+}
+
+/// Every key that carries a replay row's text.
+const TEXT_KEYS: [&str; 4] = ["text", "input", "transcript", "recognized_text"];
+
+/// Replay rows left out of every count.
+#[derive(Clone, Copy, Default, Serialize)]
+struct SkippedRows {
+    /// The text was exactly `""`.
+    skipped_empty_rows: usize,
+    /// The recognizer reported an error and no text.
+    skipped_error_rows: usize,
+}
+
+struct Rows {
+    golden: Vec<GoldenCase>,
+    replay: Vec<ReplayRow>,
+    skipped: SkippedRows,
 }
 
 /// One take as the skip decision sees it.
+#[derive(Clone, Copy)]
 struct Take<'a> {
     input: &'a str,
     style: Style,
     language: Option<&'a str>,
+    engine: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -85,6 +108,36 @@ struct Calibration {
     word_buckets: Vec<Bucket>,
 }
 
+/// Skip counts of one policy over the unlabelled takes.
+#[derive(Serialize)]
+struct PolicySkips {
+    evaluated: usize,
+    skipped: usize,
+    lexical_skip_rate: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct Current {
+    baseline_skip_rs: PolicySkips,
+    candidate_lexical_shadow: PolicySkips,
+}
+
+#[derive(Serialize)]
+struct Hypothetical {
+    baseline_skip_rs: Calibration,
+    candidate_lexical_shadow: PolicySkips,
+}
+
+#[derive(Serialize)]
+struct AfterFormat {
+    assumption: &'static str,
+    /// The same takes as dictated; full calibration is in `unlabeled`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<Current>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hypothetical: Option<Hypothetical>,
+}
+
 #[derive(Serialize)]
 struct Report {
     /// Assumed for replay rows and weak-label cases that name no language;
@@ -99,13 +152,19 @@ struct Report {
     unlabeled: Option<Calibration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     weak_labels: Option<WeakLabels>,
+    /// Present whenever the input holds replay lines, skipped ones included.
+    #[serde(flatten)]
+    skipped_rows: Option<SkippedRows>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_format: Option<AfterFormat>,
 }
 
 /// Golden cases stay strict. A line with no golden-only field may instead be a
 /// replay row; a broken golden case is never silently read as unlabelled.
-fn load(path: &Path) -> super::EvalResult<(Vec<GoldenCase>, Vec<ReplayRow>)> {
+fn load(path: &Path) -> super::EvalResult<Rows> {
     let file = fs::File::open(path).map_err(|_| "Cannot open evaluation data")?;
     let (mut golden, mut replay) = (Vec::new(), Vec::new());
+    let mut skipped = SkippedRows::default();
     for (index, line) in BufReader::new(file).lines().enumerate() {
         let line = line.map_err(|_| "Cannot read evaluation data")?;
         let invalid = || format!("Invalid evaluation JSON at line {}", index + 1);
@@ -118,9 +177,27 @@ fn load(path: &Path) -> super::EvalResult<(Vec<GoldenCase>, Vec<ReplayRow>)> {
         if !value.is_object() || golden_only.iter().any(|key| value.get(key).is_some()) {
             return Err(invalid().into());
         }
+        let has_text = TEXT_KEYS.iter().any(|key| value.get(key).is_some());
+        if let Some(error) = value.get("error") {
+            let reported = error.as_str().is_some_and(|error| !error.is_empty());
+            // An error beside text is ambiguous: neither skip nor score it.
+            match (has_text, reported) {
+                (false, true) => {
+                    skipped.skipped_error_rows += 1;
+                    continue;
+                }
+                _ => return Err(invalid().into()),
+            }
+        }
+        // `input` is the golden field, so an empty one stays an error.
+        let golden_field = value.get("input").is_some();
         let row: ReplayRow = serde_json::from_value(value).map_err(|_| invalid())?;
         if row.input.is_empty() {
-            return Err(invalid().into());
+            if golden_field {
+                return Err(invalid().into());
+            }
+            skipped.skipped_empty_rows += 1;
+            continue;
         }
         replay.push(row);
     }
@@ -128,7 +205,11 @@ fn load(path: &Path) -> super::EvalResult<(Vec<GoldenCase>, Vec<ReplayRow>)> {
     if golden.is_empty() && replay.is_empty() {
         return Err("Evaluation set is empty".into());
     }
-    Ok((golden, replay))
+    Ok(Rows {
+        golden,
+        replay,
+        skipped,
+    })
 }
 
 fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
@@ -211,12 +292,70 @@ fn calibrate<'a>(takes: impl Iterator<Item = Take<'a>>) -> Option<Calibration> {
     Some(result)
 }
 
+fn policy_skips(evaluated: usize, skipped: usize) -> PolicySkips {
+    PolicySkips {
+        evaluated,
+        skipped,
+        lexical_skip_rate: ratio(skipped, evaluated),
+    }
+}
+
+/// The experimental policy over the takes `calibrate` evaluates.
+fn candidate_skips<'a>(takes: impl Iterator<Item = Take<'a>>) -> PolicySkips {
+    let (_, decide) = DECIDERS[1];
+    let (mut evaluated, mut skipped) = (0, 0);
+    for take in takes {
+        let preset = take.style.preset();
+        if preset.requires_ai_formatting() {
+            evaluated += 1;
+            skipped += usize::from(decide(take.input, preset, take.language));
+        }
+    }
+    policy_skips(evaluated, skipped)
+}
+
+/// Scores the unlabelled takes as dictated and again after formatting.
+fn compare_after_format<'a>(
+    takes: impl Iterator<Item = Take<'a>> + Clone,
+    raw: Option<&Calibration>,
+) -> AfterFormat {
+    let formatted: Vec<_> = takes
+        .clone()
+        .map(|take| {
+            let text = after_format::prepare(take.input, take.engine, take.language);
+            (text, take)
+        })
+        .collect();
+    let prepared = || {
+        formatted.iter().map(|(text, take)| Take {
+            input: text,
+            ..*take
+        })
+    };
+    AfterFormat {
+        assumption: after_format::CAVEAT,
+        current: raw.map(|raw| Current {
+            baseline_skip_rs: policy_skips(raw.evaluated, raw.skipped),
+            candidate_lexical_shadow: candidate_skips(takes),
+        }),
+        hypothetical: calibrate(prepared()).map(|calibration| Hypothetical {
+            baseline_skip_rs: calibration,
+            candidate_lexical_shadow: candidate_skips(prepared()),
+        }),
+    }
+}
+
 fn evaluate(
-    golden: &[GoldenCase],
-    replay: &[ReplayRow],
+    rows: &Rows,
     default_language: Option<&str>,
     weak_labels: Option<WeakLabels>,
+    after_format: bool,
 ) -> Report {
+    let Rows {
+        golden,
+        replay,
+        skipped,
+    } = rows;
     let takes = |labeled: bool| {
         golden
             .iter()
@@ -225,6 +364,7 @@ fn evaluate(
                 input: &case.input,
                 style: case.style,
                 language: case.language.as_deref(),
+                engine: None,
             })
     };
     let mut score = skip_score::evaluate(golden);
@@ -238,13 +378,22 @@ fn evaluate(
         input: &row.input,
         style: row.style.unwrap_or(Style::Clean),
         language: row.language.as_deref().or(default_language),
+        engine: row.engine.as_deref(),
     });
+    let unlabeled_takes = takes(false).chain(replayed);
+    let unlabeled = calibrate(unlabeled_takes.clone());
+    let after_format =
+        after_format.then(|| compare_after_format(unlabeled_takes, unlabeled.as_ref()));
+    let has_replay_lines =
+        !replay.is_empty() || skipped.skipped_empty_rows + skipped.skipped_error_rows > 0;
     Report {
         default_language: default_language.map(str::to_owned),
         score,
         labeled_calibration: calibrate(takes(true)),
-        unlabeled: calibrate(takes(false).chain(replayed)),
+        unlabeled,
         weak_labels,
+        skipped_rows: has_replay_lines.then_some(*skipped),
+        after_format,
     }
 }
 
@@ -325,6 +474,44 @@ fn calibration_tables(out: &mut String, title: &str, c: &Calibration) {
     }
 }
 
+fn after_format_tables(out: &mut String, after: &AfterFormat) {
+    let _ = writeln!(
+        out,
+        "\n## Unlabelled: current and after format\n\n{}",
+        after.assumption
+    );
+    let (Some(current), Some(hypothetical)) = (&after.current, &after.hypothetical) else {
+        out.push_str("\nNo unlabelled rows.\n");
+        return;
+    };
+    let formatted = &hypothetical.baseline_skip_rs;
+    let formatted_baseline = policy_skips(formatted.evaluated, formatted.skipped);
+    out.push_str("\n| Policy | Input | Evaluated | Skipped | Lexical skip rate |\n|---|---|---:|---:|---:|\n");
+    for (policy, input, skips) in [
+        ("baseline_skip_rs", "current", &current.baseline_skip_rs),
+        ("baseline_skip_rs", "after format", &formatted_baseline),
+        (
+            "candidate_lexical_shadow",
+            "current",
+            &current.candidate_lexical_shadow,
+        ),
+        (
+            "candidate_lexical_shadow",
+            "after format",
+            &hypothetical.candidate_lexical_shadow,
+        ),
+    ] {
+        let _ = writeln!(
+            out,
+            "| {policy} | {input} | {} | {} | {} |",
+            skips.evaluated,
+            skips.skipped,
+            percent(skips.lexical_skip_rate)
+        );
+    }
+    calibration_tables(out, "Unlabelled after format (hypothetical)", formatted);
+}
+
 /// The scoreboard printed to stdout, and the body of the Markdown report.
 fn scoreboard(report: &Report) -> String {
     let score = &report.score;
@@ -332,6 +519,16 @@ fn scoreboard(report: &Report) -> String {
         "# Polish skip shadow\n\nCases {}, unlabelled {}, labelled with Polish disabled {}.\n",
         score.case_count, score.unlabeled_count, score.polish_disabled_count
     );
+    if let Some(skipped) = report
+        .skipped_rows
+        .filter(|rows| rows.skipped_empty_rows + rows.skipped_error_rows > 0)
+    {
+        let _ = writeln!(
+            out,
+            "\nReplay rows not evaluated: {} empty, {} recognizer errors.",
+            skipped.skipped_empty_rows, skipped.skipped_error_rows
+        );
+    }
     if let Some(language) = &report.default_language {
         let _ = writeln!(
             out,
@@ -348,6 +545,9 @@ fn scoreboard(report: &Report) -> String {
         calibration_tables(&mut out, "Unlabelled", calibration);
         let _ = writeln!(out, "\n{PRODUCTION_NOTE}");
     }
+    if let Some(after) = &report.after_format {
+        after_format_tables(&mut out, after);
+    }
     if let Some(weak) = &report.weak_labels {
         weak_labels::markdown(&mut out, weak);
     }
@@ -360,9 +560,10 @@ pub(super) fn write_report(
     input: &Path,
     default_language: Option<&str>,
     weak_labels: Option<WeakLabels>,
+    after_format: bool,
 ) -> super::EvalResult<String> {
-    let (golden, replay) = load(input)?;
-    let report = evaluate(&golden, &replay, default_language, weak_labels);
+    let rows = load(input)?;
+    let report = evaluate(&rows, default_language, weak_labels, after_format);
     let scoreboard = scoreboard(&report);
     let mut markdown = scoreboard.clone();
     for policy in &report.score.policies {

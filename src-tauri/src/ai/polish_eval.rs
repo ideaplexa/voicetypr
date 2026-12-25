@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod after_format;
 mod fixture;
 mod skip_report;
 mod skip_score;
@@ -45,6 +46,10 @@ pub struct EvalArgs {
     /// weak-label cases that name none.
     #[arg(long)]
     pub default_language: Option<String>,
+    /// With `--skip-shadow`: also score unlabelled rows as if the skip decision
+    /// ran after formatting. Hypothetical: hosted Polish decides before it.
+    #[arg(long)]
+    pub(crate) after_format: bool,
     #[arg(long)]
     pub record: Option<PathBuf>,
     #[arg(long)]
@@ -57,8 +62,12 @@ pub struct EvalArgs {
 impl EvalArgs {
     /// Offline runs score local files only and never start the app.
     pub(crate) fn offline(&self) -> bool {
-        // A stray `--default-language` is rejected before the app starts.
-        self.fixture.is_some() || self.skip_shadow || self.default_language.is_some()
+        // A stray `--default-language` or `--after-format` is rejected before the
+        // app starts.
+        self.fixture.is_some()
+            || self.skip_shadow
+            || self.default_language.is_some()
+            || self.after_format
     }
 }
 #[derive(Serialize)]
@@ -259,6 +268,12 @@ fn validate_args(args: &EvalArgs) -> EvalResult<()> {
             return Err("--default-language must be a language code such as en or pt-BR".into());
         }
     }
+    if args.after_format && !args.skip_shadow {
+        return Err("--after-format requires --skip-shadow".into());
+    }
+    if args.after_format && args.fixture.is_some() {
+        return Err("--after-format cannot be combined with --fixture (fixtures record responses to raw golden input)".into());
+    }
     if args.offline()
         && (args.judge.is_some()
             || args.record.is_some()
@@ -305,7 +320,13 @@ pub(crate) fn run_fixture(args: &EvalArgs) -> EvalResult<()> {
     if args.skip_shadow {
         print!(
             "{}",
-            skip_report::write_report(&args.out, &args.golden, default_language, weak)?
+            skip_report::write_report(
+                &args.out,
+                &args.golden,
+                default_language,
+                weak,
+                args.after_format,
+            )?
         );
     }
     Ok(())

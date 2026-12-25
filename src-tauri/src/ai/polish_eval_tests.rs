@@ -13,6 +13,7 @@ fn fixture_cli_writes_reports_and_catches_each_bad_response() {
         judge: None,
         skip_shadow: false,
         default_language: None,
+        after_format: false,
         out: out.path().to_path_buf(),
         concurrency: 4,
     };
@@ -116,6 +117,7 @@ fn multiple_models_have_summary_rows_before_detail_sections() {
         judge: None,
         skip_shadow: false,
         default_language: None,
+        after_format: false,
         out: dir.path().join("out"),
         concurrency: 4,
     };

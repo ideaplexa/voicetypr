@@ -123,6 +123,7 @@ fn offline_run_writes_reports_without_transcript_text() {
         judge: None,
         skip_shadow: true,
         default_language: None,
+        after_format: false,
         out: out.path().to_path_buf(),
         concurrency: 4,
     };

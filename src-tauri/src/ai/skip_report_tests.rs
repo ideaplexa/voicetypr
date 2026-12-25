@@ -17,7 +17,7 @@ fn run(lines: &[Value]) -> (String, String, String) {
     let input = dir.path().join("rows.jsonl");
     let rows: String = lines.iter().map(|line| format!("{line}\n")).collect();
     fs::write(&input, rows).unwrap();
-    let stdout = write_report(dir.path(), &input, None, None).unwrap();
+    let stdout = write_report(dir.path(), &input, None, None, false).unwrap();
     let read = |name| fs::read_to_string(dir.path().join(name)).unwrap();
     (stdout, read("skip-shadow.json"), read("skip-shadow.md"))
 }
@@ -180,7 +180,7 @@ fn bad_lines_fail_by_number_without_echoing_them() {
         r#"{"id":"a","input":"Zorvi","style":"clean","tags":[],"safe_to_skip":true}"#,
     ] {
         fs::write(&input, format!("{{\"text\":\"Ready.\"}}\n{bad}\n")).unwrap();
-        let error = write_report(dir.path(), &input, None, None)
+        let error = write_report(dir.path(), &input, None, None, false)
             .unwrap_err()
             .to_string();
         assert_eq!(error, "Invalid evaluation JSON at line 2");
@@ -200,6 +200,7 @@ fn labelled_golden_set_keeps_the_accuracy_table_and_adds_calibration() {
         judge: None,
         skip_shadow: true,
         default_language: None,
+        after_format: false,
         out: out.path().to_path_buf(),
         concurrency: 4,
     };

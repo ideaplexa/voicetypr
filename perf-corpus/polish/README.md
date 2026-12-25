@@ -97,12 +97,19 @@ committed labels were written alongside the candidate's rules, so its score on
 them is in-sample and not evidence for shipping it.
 
 Unlabelled real speech needs no golden fields: a line may be
-`{"text": "...", "language": "en", "style": "clean"}` (`input` or `transcript`
-work too; `style` defaults to `clean`; other fields are ignored). Set
+`{"text": "...", "language": "en", "style": "clean"}` (`input`, `transcript` or
+`recognized_text` work too, one per row; `style` defaults to `clean`; other
+fields are ignored, except as below). Set
 `language`, or pass `--default-language`, else every take counts as non-English. These rows, and golden cases
 without `safe_to_skip`, get a lexical skip rate only: no precision or recall,
 and the app also runs Polish for reasons this cannot see (learned tone,
 translation, Indic output, spoken punctuation, cleanup before the decision).
+
+Two kinds of replay row are counted (`skipped_empty_rows`,
+`skipped_error_rows`) and left out of every other number: a `text`, `transcript`
+or `recognized_text` of exactly `""`, and a non-empty string `error` with no text
+field. An `error` beside a text field, or any other `error` without text, fails
+the run, as does a set where every row is skipped.
 
 The report, also printed to stdout, attributes `baseline_skip_rs` misses per
 blocker (first, any and sole), and shows the skip rate at 30, 60, 100 and no
@@ -112,6 +119,21 @@ word limit, plus word-count buckets. Raise a limit on the `sole` numbers.
 language, on replay rows and weak-label cases; explicit languages stay, and the
 labelled matrix and labelled calibration never use it. The report states the
 assumed language, so mixed-language takes are read with that in mind.
+
+### After format (hypothetical)
+
+```sh
+voicetypr polish-eval --skip-shadow --after-format --golden perf-corpus/polish/local/real.jsonl --out .tmp/polish-after-format
+```
+
+A what-if, not production: hosted Polish decides whether to skip **before**
+formatting. `--after-format` reruns only the unlabelled rows through the default
+deterministic and format stages, then reports both policies on current and
+formatted text. Labelled results are untouched. A row may name its `engine`
+(default `parakeet`), which decides casing: engines with native casing
+(`parakeet`, `soniox`, `deepgram`) get no added capitals. Filler
+words are not removed. Replay rows carry no pause timings, so no paragraph
+breaks are added. It cannot be combined with `--fixture`.
 
 ### Weak labels from recorded Polish
 

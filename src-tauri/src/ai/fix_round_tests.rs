@@ -244,6 +244,7 @@ fn fix_round_fixture_rejects_private_fallback_metadata() {
         judge: None,
         skip_shadow: false,
         default_language: None,
+        after_format: false,
         concurrency: 1,
     };
     let error = super::polish_eval::run_fixture(&args)

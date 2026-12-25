@@ -18,6 +18,7 @@ fn args(golden: &Path, fixture: Option<&Path>, out: &Path, language: Option<&str
         judge: None,
         skip_shadow: true,
         default_language: language.map(str::to_owned),
+        after_format: false,
         out: out.to_path_buf(),
         concurrency: 1,
     }
