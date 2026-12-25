@@ -46,7 +46,7 @@ jobs:
   # All macOS lanes need Swift Parakeet via build.rs; only the bundle needs Local Polish.
   macos-checks:
     if: ${{ inputs.run_macos_checks }}
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 150
     steps:
       - &checkout
@@ -154,7 +154,7 @@ jobs:
 
   macos-bundle:
     if: ${{ inputs.run_macos_bundle }}
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 150
     steps:
       - *checkout
@@ -245,7 +245,7 @@ jobs:
 
   macos-rc:
     if: ${{ inputs.run_macos_checks }}
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 90
     steps:
       - *checkout
@@ -313,7 +313,7 @@ jobs:
 
   windows-checks:
     if: ${{ inputs.run_windows_checks }}
-    runs-on: windows-2022
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 150
     outputs:
       rss: ${{ steps.rss.outputs.receipt }}
@@ -454,7 +454,7 @@ jobs:
 
   windows-bundle:
     if: ${{ inputs.run_windows_bundle }}
-    runs-on: windows-2022
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 150
     env: &windows-env
       VULKAN_RUNTIME_VERSION: 1.4.328.1
@@ -621,7 +621,7 @@ jobs:
   # This smoke also compiles the app's test harness for the engine transcription.
   windows-haswell-sde:
     if: ${{ inputs.run_windows_haswell_sde }}
-    runs-on: windows-2022
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 150
     env: *windows-env
     steps:
@@ -684,7 +684,7 @@ jobs:
 
   rust-speech-cpu-checks:
     if: ${{ inputs.run_rust_speech_cpu_only }}
-    runs-on: depot-ubuntu-24.04-8
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -709,7 +709,7 @@ jobs:
 
   rust-speech-cpu-macos:
     if: ${{ inputs.run_rust_speech_cpu_only }}
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -743,7 +743,7 @@ jobs:
   return-probe-rows:
     needs: build-windows
     if: ${{ contains(github.event.pull_request.labels.*.name, 'return-probe') }}
-    runs-on: depot-windows-2022-16
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -775,7 +775,7 @@ jobs:
   stop-stage-rows:
     needs: build-windows
     if: ${{ contains(github.event.pull_request.labels.*.name, 'stop-stage') }}
-    runs-on: depot-windows-2022-16
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5

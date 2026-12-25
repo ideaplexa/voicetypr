@@ -140,7 +140,7 @@ jobs:
       (github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false') ||
       contains(github.event.pull_request.labels.*.name, 'full-ci') ||
       needs.changes.outputs.frontend_required != 'false') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v5
         with:

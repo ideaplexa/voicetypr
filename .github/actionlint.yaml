@@ -3,6 +3,9 @@ self-hosted-runner:
     - depot-macos-26
     - depot-windows-2022-16
     - depot-ubuntu-24.04-8
+    - blacksmith-8vcpu-ubuntu-2404
+    - blacksmith-16vcpu-windows-2025
+    - blacksmith-6vcpu-macos-15
 
 paths:
   '.github/workflows/ci.yml':
