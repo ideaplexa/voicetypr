@@ -3,7 +3,7 @@ import { dotCentre, pickPlacement, PickGuard, quickKinds, quickRows, quickTitles
 import { icon } from '@/pill/icons';
 import { StackView } from '@/pill/stack-view';
 import { enabledActionRects } from '@/pill/action-regions';
-import { blockedCard, recoveryCard, noteCard, shortCard, noticeCard, type FeedbackCard } from '@/pill/feedback';
+import { blockedCard, clipboardOutcomeCard, recoveryCard, noteCard, shortCard, noticeCard, type FeedbackCard } from '@/pill/feedback';
 import type { DictationBlocked, DictationRecovery, DictationNote, RecordingTooShort, IslandNotice } from '@/types/island-events';
 import { formatKeyForDisplay } from '@/lib/keyboard-normalizer';
 import { createIslandDom } from '@/pill/dom';
@@ -46,10 +46,11 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   const dom = createIslandDom(host), machine = new IslandMachine();
   let quick: QuickOptions | undefined;
   let geometry: PillGeometry = { anchor: deps.mac ? 'bottom-center' : 'bottom-right', anchorX: deps.mac ? 231 : 451, anchorY: 425 };
-  let pick: { kind: QuickKind; from: 'peek' | 'start'; y: number; height: number; selected: number; width: number } | undefined;
+  let pick: { kind: QuickKind; from: 'peek' | 'start' | 'capsule'; y: number; height: number; selected: number; width: number } | undefined;
   let quickPending = false, lastToggleAt = -Infinity, toggleSeq = 0;
   const pickGuard = new PickGuard();
-  let polished = false, pastedLeft = 2400, pastedSince = 0, copiedGeneration = 0;
+  let polished = false, pastedLeft = 2400, pastedSince = 0, copiedGeneration = 0, pastedGeneration = 0, outcomeApp = '';
+  const surfacedClipboard = new Set<number>();
   const stack = new StackView(dom.root, {
     wake: () => wake(), changed: () => sync(),
     call: c => c.command === 'island_action' && c.action === 'choose_mic' && openMicPick() ? Promise.resolve('keep') : deps.actions.card?.(c) ?? Promise.reject(new Error('Unavailable')),
@@ -290,10 +291,9 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     GX.to = state === 'start' ? 52 : machine.recording ? zone.x : ZONE.glyphMin; GY.to = 4;
     GW.to = machine.recording ? state === 'start' ? machine.width - 177 : zone.width : 22;
     layers.target(pick ? ['pick'] : machine.layers); glyph.target(state, true);
-    badge.target(machine.context, machine.recording && state !== 'start' || machine.processing, fromStart);
+    badge.target(machine.context, !pick && (machine.recording && state !== 'start' || machine.processing), fromStart);
     if (machine.committed || machine.tentative || layers.entries.words.alpha === 0) words.update(machine.displayCommitted, machine.displayTentative, reduced);
     dom.canvas.dataset.state = state; dom.canvas.hidden = !!pick || state === 'peek' || machine.pending;
-    if (pick) dom.badge.hidden = true;
     const label = machine.context.kind === 'command' ? 'Running command…' : finishing && machine.processing ? 'Finishing…' : state === 'polishing' ? `Polishing${machine.context.polish.style ? ` · ${styleName(machine.context)}` : ''}` : machine.waitingFor === 'file_transcription' ? 'Waiting for a file transcription' : machine.waitingFor === 'model' ? 'Waiting for the model' : 'Transcribing';
     if (machine.processing) layers.swapText(dom.get('.work-label'), label);
     else if (!machine.processing) text('.work-label', label);
@@ -302,7 +302,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     text('.notice-title', state === 'error' ? machine.error : state === 'no_permission' ? 'Allow Accessibility to paste automatically' : machine.audioClip ? 'Audio clip copied' : copiedTitle(deps.mac));
     dom.get('.notice-title').title = dom.get('.notice-title').textContent ?? '';
     text('.notice-count', state === 'error' || machine.audioClip ? '' : `${machine.words} words`);
-    text('.notice-sub', state === 'no_permission' ? `${machine.audioClip ? 'Your voice clip' : 'Your words'} ${machine.audioClip ? 'is' : 'are'} copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : state === 'copied' ? `${machine.context.app.name || 'The app'} didn't accept the paste` : '');
+    text('.notice-sub', state === 'no_permission' ? `${machine.audioClip ? 'Your voice clip' : 'Your words'} ${machine.audioClip ? 'is' : 'are'} copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : state === 'copied' ? `${outcomeApp || machine.context.app.name || 'The app'} didn't accept the paste` : '');
     dom.get<HTMLButtonElement>('.privacy-settings').hidden = state !== 'no_permission' || !deps.actions.openPrivacySettings;
     text('.privacy-settings', deps.mac ? 'Open System Settings' : 'Open Privacy settings');
     dom.surface.classList.toggle('amber', state === 'copied' || state === 'no_permission');
@@ -408,19 +408,18 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     // Context is published after capture readiness; kept-file retries synthesize Recording without it.
     if (!machine.pending && machine.context.generation > 0 && machine.context.generation === machine.takeGeneration && machine.context.mic.ok) stack.resolveMicStatus('recording',machine.takeGeneration);
   };
+  const clipboardCard = (outcome: 'copied' | 'no_permission', generation?: number) =>
+    clipboardOutcomeCard(outcome, (generation === undefined ? undefined : takes.app(generation)?.name) || machine.context.app.name || 'The app', deps.mac);
+  const prepareTake = (generation?: number) => {
+    endTake(); stack.resolveMicStatus('new_take', generation); stack.dropLive();
+    if (machine.state === 'copied' || machine.state === 'no_permission') stack.push(clipboardCard(machine.state), undefined, false);
+    pick = undefined; stack.tuck(true);
+  };
   /** Keypress opens the capsule; only Recording confirms that capture is ready. */
   const starting = (generation?: number) => {
     if (machine.recording && (generation === undefined || generation <= machine.takeGeneration)) return;
     if (generation !== undefined && !machine.observeGeneration(generation)) return;
-    endTake();
-    stack.resolveMicStatus('new_take', generation);
-    stack.dropLive();
-    if (machine.state === 'copied' || machine.state === 'no_permission') {
-      const permission=machine.state==='no_permission';
-      stack.push({key:machine.state,title:permission ? 'Allow Accessibility to paste automatically' : copiedTitle(deps.mac),sub:permission ? `Your words are copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : `${machine.context.app.name || 'The app'} didn't accept the paste`,tone:'amber',glyph:'clipboard',duration:null,actions:permission ? [{label:deps.mac ? 'Open System Settings' : 'Open Privacy settings',call:{command:'island_action',action:'open_accessibility'}}] : []},undefined,false);
-    }
-    pick = undefined;
-    stack.tuck(true);
+    prepareTake(generation);
     if (!machine.arm(performance.now(), generation)) return;
     timers(); cancelPending = stopPending = false; glyph.wave.reset(); waveSeconds = 0; displayedSeconds = -1; announce('');
     openingTimer = deps.setTimeout(() => {
@@ -446,15 +445,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     }
     if (machine.recording && (generation === undefined || generation <= machine.takeGeneration)) return;
     if (generation !== undefined && !machine.observeGeneration(generation)) return;
-    endTake();
-    stack.resolveMicStatus('new_take', generation);
-    stack.dropLive();
-    if (machine.state === 'copied' || machine.state === 'no_permission') {
-      const permission=machine.state==='no_permission';
-      stack.push({key:machine.state,title:permission ? 'Allow Accessibility to paste automatically' : copiedTitle(deps.mac),sub:permission ? `Your words are copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : `${machine.context.app.name || 'The app'} didn't accept the paste`,tone:'amber',glyph:'clipboard',duration:null,actions:permission ? [{label:deps.mac ? 'Open System Settings' : 'Open Privacy settings',call:{command:'island_action',action:'open_accessibility'}}] : []},undefined,false);
-    }
-    pick = undefined;
-    stack.tuck(true);
+    prepareTake(generation);
     if (!machine.start(performance.now(), generation)) return;
     resolveCapturedMic();
     timers(); cancelPending = stopPending = false; glyph.wave.reset(); waveSeconds = 0; announce('Listening');
@@ -520,7 +511,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       // Native events are movement-only. A fast sample resets dwell; no later sample means the pointer stopped.
       hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (hovering && machine.state === 'rest' && !pick) { machine.state = 'peek'; sync(); } }, Math.max(0, 450 - (now - slowSince)));
     }
-    else if ((machine.state === 'peek' || pick) && !inside) hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (!hovering) { if (pick?.from === 'start' || machine.recording) closePick(); else rest(); } }, 400);
+    else if ((machine.state === 'peek' || pick) && !inside) hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (!hovering) { if (pick) { if (machine.state === 'peek') rest(); else closePick(); } else rest(); } }, 400);
     stack.pointer(p.x,p.y); rows.pointer(p.x,p.y);
     if (machine.state === 'pasted') {
       if (feedbackTimer !== undefined) { deps.clearTimeout(feedbackTimer);feedbackTimer=undefined;pastedLeft=Math.max(0,pastedLeft-(now-pastedSince)); }
@@ -583,7 +574,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (hoverTimer !== undefined) { deps.clearTimeout(hoverTimer); hoverTimer = undefined; }
     const rows = quickRows(quick, kind);
     const placement = pickPlacement(chip.getBoundingClientRect(), rows, top, dom.root.clientHeight || 420);
-    pick = { kind, from: machine.state === 'start' ? 'start' : 'peek', width: Math.max(300, W.to), ...placement };
+    pick = { kind, from: machine.state === 'start' ? 'start' : machine.state === 'peek' ? 'peek' : 'capsule', width: Math.max(300, W.to), ...placement };
     pickGuard.open(performance.now(), pointerX, pointerY);
     dom.get<HTMLElement>('.pick-error').hidden = true;
     renderPick(); sync();
@@ -598,20 +589,22 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   dom.get<HTMLButtonElement>('.peek-gear').onclick = e => { e.stopPropagation(); void deps.actions.openSettings?.().catch(() => {}); };
   const keydown = (e: KeyboardEvent) => { if (e.key === 'Escape') { if (pick) closePick(); else if (machine.state === 'peek') rest(); } };
   if (!deps.staticPreview) window.addEventListener('keydown', keydown, { passive: true });
-  dom.get<HTMLButtonElement>('.cancel').onclick = () => {
+  dom.get<HTMLButtonElement>('.cancel').onclick = e => {
+    e.stopPropagation();
     if (cancelPending) return; cancelPending = true; sync();
     void deps.actions.cancel().catch(() => { if (!destroyed) { cancelPending = false; sync(); } });
   };
-  dom.get<HTMLButtonElement>('.note-dismiss').onclick = rest;
-  dom.get<HTMLButtonElement>('.privacy-settings').onclick = () => { void deps.actions.openPrivacySettings?.().catch(() => {}); };
-  dom.get<HTMLButtonElement>('.original').onclick = () => {
+  dom.get<HTMLButtonElement>('.note-dismiss').onclick = e => { e.stopPropagation(); rest(); };
+  dom.get<HTMLButtonElement>('.privacy-settings').onclick = e => { e.stopPropagation(); void deps.actions.openPrivacySettings?.().catch(() => {}); };
+  dom.get<HTMLButtonElement>('.original').onclick = e => {
+    e.stopPropagation();
     const generation=machine.generation;
     void deps.actions.original?.().then(result => {
       if (!destroyed && machine.state === 'pasted' && machine.generation === generation && result === 'copied') {text('.done-label','Original copied');announce('Original copied');}
     }).catch(() => {});
   };
-  dom.get<HTMLButtonElement>('.skip').onclick = () => { void deps.actions.skip?.(); };
-  dom.get<HTMLButtonElement>('.dismiss').onclick = () => { rest(); if (mode === 'when_recording') void deps.actions.dismiss(); };
+  dom.get<HTMLButtonElement>('.skip').onclick = e => { e.stopPropagation(); void deps.actions.skip?.(); };
+  dom.get<HTMLButtonElement>('.dismiss').onclick = e => { e.stopPropagation(); rest(); if (mode === 'when_recording') void deps.actions.dismiss(); };
   const displayedTake = () => machine.recording ? machine.activeTakeGeneration : null;
   const presses = new Map<string, { id?: number; take: ReturnType<typeof displayedTake> }>();
   dom.surface.onpointerdown = e => {
@@ -763,19 +756,27 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     engineWait(value: EngineWait) { if (machine.engineWait(value.generation, value.waiting_for)) sync(); },
     /** A later take that pasted retires the sticky Copied and Accessibility cards, even when a newer recording hides its outcome. */
     retirePasted(generation?: number) {
+      if (generation !== undefined) pastedGeneration = Math.max(pastedGeneration, generation);
       if (generation !== undefined && generation <= copiedGeneration) return;
       for (const key of ['copied', 'no_permission', 'blocked:accessibility_off']) stack.remove(key);
     },
     outcome(value: PasteOutcomePayload) {
       if (value.outcome === 'pasted') this.retirePasted(value.generation);
+      const capsule = machine.recording ? machine.takeGeneration : takes.layout(undefined).capsule?.generation;
+      const ownsCapsule = !machine.recording && value.generation !== undefined && value.generation === capsule;
       // An older take that pasted while its row was showing keeps the row for the Pasted beat.
-      if (value.generation !== undefined) {
-        const now = performance.now(), capsule = machine.recording ? machine.takeGeneration : takes.layout(undefined).capsule?.generation;
-        if (value.outcome === 'pasted' && takes.pasted(value.generation, value.words, now, capsule)) { scheduleRows(); wake(); }
-      }
+      if (value.generation !== undefined && value.outcome === 'pasted' && takes.pasted(value.generation, value.words, performance.now(), capsule)) { scheduleRows(); wake(); }
       if (machine.terminal && machine.state === value.outcome && machine.words === value.words) return;
-      if (!machine.outcome(value)) return;
-      if (value.outcome !== 'pasted') copiedGeneration = value.generation ?? machine.generation;
+      if (!machine.outcome(value, ownsCapsule)) {
+        const newerTake = Math.max(machine.generation, machine.takeGeneration, machine.latestRecordingGeneration);
+        if (value.outcome !== 'pasted' && value.generation !== undefined && value.generation < newerTake && value.generation > pastedGeneration && takes.knows(value.generation) && !surfacedClipboard.has(value.generation)) {
+          surfacedClipboard.add(value.generation); if (surfacedClipboard.size > 24) surfacedClipboard.delete(surfacedClipboard.values().next().value!);
+          copiedGeneration = Math.max(copiedGeneration, value.generation); stack.push(clipboardCard(value.outcome, value.generation), undefined, false); needsYou(value.generation); sync();
+        }
+        return;
+      }
+      outcomeApp = value.outcome === 'pasted' ? '' : (value.generation === undefined ? undefined : takes.app(value.generation)?.name) || machine.context.app.name || '';
+      if (value.outcome !== 'pasted') copiedGeneration = Math.max(copiedGeneration, value.generation ?? machine.generation);
       stack.dropLive(value.generation ?? machine.generation);
       pick = undefined;
       polished = value.polished === true; pastedLeft=2400;pastedSince=performance.now();text('.done-label', value.audio_clip === true ? 'Audio clip pasted' : 'Pasted');
@@ -783,11 +784,10 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       // A new outcome never inherits the previous take's pause: the clock and the dismissal timer both follow the pointer as it is now.
       pastedClock.pause(value.outcome === 'pasted' && hovering);
       if (value.outcome === 'pasted') pastedClock.start(2400);
-      if (value.outcome !== 'pasted') copiedTimer=deps.setTimeout(() => {
-        copiedTimer=undefined;
-        stack.push({key:value.outcome,title: value.outcome === 'no_permission' ? 'Allow Accessibility to paste automatically' : copiedTitle(deps.mac),sub:value.outcome === 'no_permission' ? `Your words are copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : `${machine.context.app.name || 'The app'} didn't accept the paste`,tone:'amber',glyph:'clipboard',duration:null,actions:value.outcome === 'no_permission' ? [{label:deps.mac ? 'Open System Settings' : 'Open Privacy settings',call:{command:'island_action',action:'open_accessibility'}}] : []},dom.surface.getBoundingClientRect(),false);
-        rest();
-      },2400);
+      if (value.outcome !== 'pasted') {
+        const outcome = value.outcome;
+        copiedTimer = deps.setTimeout(() => { copiedTimer = undefined; stack.push(clipboardCard(outcome, value.generation), dom.surface.getBoundingClientRect(), false); rest(); }, 2400);
+      }
       if (value.outcome === 'pasted' && !hovering) feedbackTimer = deps.setTimeout(() => { feedbackTimer = undefined; rest(); }, 2400);
       sync();
     },

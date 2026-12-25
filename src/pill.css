@@ -217,7 +217,8 @@ button:focus-visible { outline:2px solid var(--sage);outline-offset:-2px }
 @keyframes take-spin { to { transform:rotate(360deg) } }
 .take-row .drain { position:absolute;inset:-1px;width:236px;height:30px;pointer-events:none;overflow:visible }
 .take-row .drain rect { fill:none;stroke:var(--sage);stroke-width:2;stroke-dasharray:1 1;animation:outline-drain linear forwards }
-.take-more { position:absolute;left:0;bottom:0;translate:-50%;color:#6b6b70;font-size:11px;line-height:14px;white-space:nowrap }
+.take-more { position:absolute;left:0;bottom:0;color:#6b6b70;font-size:11px;line-height:14px;white-space:nowrap }
 .take-rows[data-anchor^="top-"] .take-more { bottom:auto;top:0 }
-.take-rows[data-anchor$="-right"] .take-more { left:auto;right:0;translate:none }
+.take-rows[data-anchor$="-center"] .take-more { translate:-50% }
+.take-rows[data-anchor$="-right"] .take-more { left:auto;right:0 }
 @media(prefers-reduced-motion:reduce) { .take-row,.take-row .spin,.take-row .drain rect { transition:none;animation:none } }

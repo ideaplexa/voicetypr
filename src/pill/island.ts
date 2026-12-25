@@ -122,8 +122,10 @@ export class IslandMachine {
     if (this.recording) this.frozenSeconds = this.pending ? 0 : Math.floor((now - this.startedAt) / 1000);
     this.pending = false; this.clearStream(); this.state = state;
   }
-  outcome(payload: PasteOutcomePayload) {
-    if (this.recording || payload.generation !== undefined && !this.observeGeneration(payload.generation)) return false;
+  outcome(payload: PasteOutcomePayload, ownsCapsule = false) {
+    if (this.recording) return false;
+    const observed = payload.generation === undefined || this.observeGeneration(payload.generation);
+    if (!observed && !ownsCapsule) return false;
     this.clearStream(); this.words = payload.words; this.audioClip = payload.audio_clip === true; this.state = payload.outcome;
     return true;
   }

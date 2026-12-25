@@ -231,7 +231,11 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
     island.work('transcribing'); recordingEvent();
   });
   subscribe<EngineWait>('transcription-wait', value => island.engineWait(value));
-  subscribe('enhancing-started', () => { island.work('polishing'); recordingEvent(); });
+  subscribe<{ generation?: number } | null | undefined>('enhancing-started', value => {
+    if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
+    if (island.machine.recording) return;
+    island.work('polishing'); recordingEvent();
+  });
   for (const name of ['enhancing-completed', 'enhancing-failed']) subscribe(name, () => { if (island.machine.state === 'polishing') island.work('transcribing'); });
   subscribeFeedback<RecordingTooShort>('recording-too-short', value => island.tooShort(value));
   subscribeFeedback<DictationBlocked>('dictation-blocked', value => island.blocked(value));
@@ -243,7 +247,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   });
   subscribeFeedback<EscapeHint>('escape-hint', value => { if(island.machine.observeGeneration(value.generation)) island.escapeHint(); });
   subscribeFeedback<IslandNotice>('island-notice', value => {
-    if (value.generation !== undefined && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
+    if (value.generation !== undefined && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration) && !value.kind.startsWith('swap_')) return;
     island.notice(value);
   });
   subscribeFeedback<{id:string}>('kept-dictation-expired', value => island.expired(value.id));

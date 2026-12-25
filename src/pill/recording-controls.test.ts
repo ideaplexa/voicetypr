@@ -1,4 +1,5 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createIsland } from '@/pill/renderer';
 import { pillHarness } from '@/pill/test-harness';
 
 let h: ReturnType<typeof pillHarness>;
@@ -166,4 +167,42 @@ it('keeps Stop available in start details and live preview as well as listening'
   expect(h.get('.ctl').hidden).toBe(false);
   h.emit('transcription-started');
   expect(h.get('.ctl').hidden).toBe(true);
+});
+
+it.each(['copied', 'no_permission'] as const)('clicking dismiss on a sticky %s capsule does not start a new recording', async outcome => {
+  h = pillHarness(); await h.settle(0);
+  h.context({ generation: 1 });
+  h.emit('recording-state-changed', { state: 'starting', generation: 1 });
+  h.emit('recording-state-changed', { state: 'recording', generation: 1 });
+  h.emit('recording-state-changed', { state: 'transcribing', generation: 1 });
+  h.emit('paste-outcome', { generation: 1, outcome, words: 2, polished: false });
+  h.emit('pill-pointer', { inside: true });
+  await h.settle(150);
+  h.get<HTMLButtonElement>('.dismiss').click();
+  await h.settle(50);
+  expect(h.invoke.mock.calls.filter(([cmd]) => cmd === 'toggle_recording')).toHaveLength(0);
+  expect(h.get('.pill-root').dataset.state).toBe('idle');
+});
+
+it('clicking note dismiss on a no-speech capsule does not start a new recording', async () => {
+  vi.useFakeTimers();
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const toggle = vi.fn(async () => {});
+  const island = createIsland(host, {
+    mac: true,
+    actions: { toggle, cancel: vi.fn(async () => {}), stop: vi.fn(async () => {}), dismiss: vi.fn(async () => {}) },
+    icon: async () => null,
+    hitRegions: vi.fn(),
+    setTimeout: window.setTimeout.bind(window),
+    clearTimeout: window.clearTimeout.bind(window),
+  });
+  island.flash('nospeech');
+  island.pointer({ inside: true });
+  await vi.advanceTimersByTimeAsync(150);
+  host.querySelector<HTMLButtonElement>('.note-dismiss')!.click();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(toggle).not.toHaveBeenCalled();
+  expect(island.machine.state).toBe('rest');
+  island.destroy(); host.remove();
+  vi.clearAllTimers(); vi.useRealTimers();
 });
