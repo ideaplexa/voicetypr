@@ -7,6 +7,7 @@ export function DictionarySuggestions({ only, compact = false }: { only?: string
   const suggestions = useDictionarySuggestions((state) => state.suggestions);
   const accept = useDictionarySuggestions((state) => state.accept);
   const dismiss = useDictionarySuggestions((state) => state.dismiss);
+  const busy = useDictionarySuggestions((state) => state.busy);
   const shown = only ? suggestions.filter((entry) => only.includes(entry.id)) : suggestions;
   if (shown.length === 0) return null;
   if (compact) {
@@ -32,6 +33,7 @@ export function DictionarySuggestions({ only, compact = false }: { only?: string
                 variant="outline"
                 className="h-7 border-border bg-card px-3 text-[12px]"
                 aria-label={`Add ${suggestion.word} to Dictionary`}
+                disabled={busy.has(suggestion.id)}
                 onClick={() => void accept(suggestion)}
               >
                 Add
@@ -41,6 +43,7 @@ export function DictionarySuggestions({ only, compact = false }: { only?: string
                 variant="ghost"
                 className="size-7"
                 aria-label={`Dismiss ${suggestion.word}`}
+                disabled={busy.has(suggestion.id)}
                 onClick={() => void dismiss(suggestion)}
               >
                 <X className="size-3.5" />
@@ -77,6 +80,7 @@ export function DictionarySuggestions({ only, compact = false }: { only?: string
               <Button
                 size="sm"
                 aria-label={`Add ${suggestion.word} to Dictionary`}
+                disabled={busy.has(suggestion.id)}
                 onClick={() => void accept(suggestion)}
               >
                 Add to Dictionary
@@ -85,6 +89,7 @@ export function DictionarySuggestions({ only, compact = false }: { only?: string
                 size="sm"
                 variant="ghost"
                 aria-label={`Dismiss ${suggestion.word}`}
+                disabled={busy.has(suggestion.id)}
                 onClick={() => void dismiss(suggestion)}
               >
                 Dismiss

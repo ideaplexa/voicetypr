@@ -294,3 +294,51 @@ describe("HotkeyInput — flags reserved Cmd+Ctrl combos on capture (macOS)", ()
     });
   });
 });
+
+
+describe("HotkeyInput — window keyboard propagation", () => {
+  const onChange = vi.fn();
+
+  const listenForCmdB = () => {
+    let sawCmdB = false;
+    const listener = (event: KeyboardEvent) => {
+      if (event.key === "b" && event.metaKey) sawCmdB = true;
+    };
+    window.addEventListener("keydown", listener);
+    return {
+      sawCmdB: () => sawCmdB,
+      release: () => window.removeEventListener("keydown", listener),
+    };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("keeps Cmd+B from reaching bubble window listeners while capturing", async () => {
+    const user = userEvent.setup();
+    const sidebar = listenForCmdB();
+    try {
+      render(<HotkeyInput value="" onChange={onChange} placeholder="Click to set hotkey" />);
+      await user.click(screen.getByTitle("Change hotkey"));
+      await user.keyboard("{Meta>}b{/Meta}");
+
+      expect(sidebar.sawCmdB()).toBe(false);
+    } finally {
+      sidebar.release();
+    }
+  });
+
+  it("lets Cmd+B reach bubble window listeners when not capturing", async () => {
+    const user = userEvent.setup();
+    const sidebar = listenForCmdB();
+    try {
+      render(<HotkeyInput value="CommandOrControl+Space" onChange={onChange} />);
+      await user.keyboard("{Meta>}b{/Meta}");
+
+      expect(sidebar.sawCmdB()).toBe(true);
+    } finally {
+      sidebar.release();
+    }
+  });
+});

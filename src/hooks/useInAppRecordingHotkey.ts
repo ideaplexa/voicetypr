@@ -152,6 +152,7 @@ export function useInAppRecordingHotkey(): void {
       if (hasAltGraph(event)) return;
       if (!eventMatchesShortcut(event, currentHotkey)) return;
       event.preventDefault();
+      event.stopPropagation();
       performToggle("hotkey");
       if (!isMacOS) {
         combo = { code: event.code, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey, alt: event.altKey };

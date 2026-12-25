@@ -62,7 +62,9 @@ export class UpdateService {
   private channelEpoch = 0;
   private channel: UpdateChannel | null = null;
   private updateCheckTimer: number | null = null;
+  private initializeEpoch = 0;
   private isSessionActive = false;
+  private sessionEpoch = 0;
   private pendingRelaunch = false;
   private restarting = false;
   private pendingUpdateVersion: string | null = null;
@@ -179,11 +181,12 @@ export class UpdateService {
    */
   setSessionActive(active: boolean): void {
     this.isSessionActive = active;
+    this.sessionEpoch += 1;
 
     // If session ended and we have a pending relaunch, do it now
     if (!active && this.pendingRelaunch) {
       this.pendingRelaunch = false;
-      this.performRelaunch();
+      void this.performRelaunch();
     }
   }
 
@@ -194,13 +197,26 @@ export class UpdateService {
     if (await this.usesStoreUpdates() || this.restarting) return;
     this.restarting = true;
     try {
-      const currentState = await invoke<{ state: string }>("get_current_recording_state");
-      const isActive = currentState.state !== "idle" && currentState.state !== "error";
-      if (isActive) {
-        log.debug("Backend still in active session, deferring relaunch");
-        this.pendingRelaunch = true;
-        this.restarting = false;
-        return;
+      for (;;) {
+        const sessionEpoch = this.sessionEpoch;
+        const currentState = await invoke<{ state: string }>("get_current_recording_state");
+        const isActive = currentState.state !== "idle" && currentState.state !== "error";
+        if (sessionEpoch !== this.sessionEpoch) {
+          if (this.isSessionActive) {
+            log.debug("Backend still in active session, deferring relaunch");
+            this.pendingRelaunch = true;
+            this.restarting = false;
+            return;
+          }
+          continue;
+        }
+        if (isActive) {
+          log.debug("Backend still in active session, deferring relaunch");
+          this.pendingRelaunch = true;
+          this.restarting = false;
+          return;
+        }
+        break;
       }
       this.pendingRelaunch = false;
       if (this.pendingUpdateVersion) {
@@ -280,10 +296,13 @@ export class UpdateService {
    * - Sets up daily update checks
    */
   async initialize(settings: AppSettings): Promise<void> {
+    const generation = ++this.initializeEpoch;
+    const current = () => generation === this.initializeEpoch;
     this.channel ??= settings.update_channel ?? "stable";
     if (await this.usesStoreUpdates()) {
       return;
     }
+    if (!current()) return;
     // Check if automatic update checks are enabled (default to true if not set)
     const autoUpdateEnabled = settings.check_updates_automatically ?? true;
 
@@ -295,7 +314,8 @@ export class UpdateService {
     // Check on startup and then daily. Background checks notify; they do not install.
     await this.checkForUpdatesInBackground();
 
-    this.setupDailyUpdateCheck();
+    if (!current()) return;
+    this.setupDailyUpdateCheck(generation);
   }
 
   /**
@@ -461,7 +481,8 @@ export class UpdateService {
   /**
    * Set up daily update checks
    */
-  private setupDailyUpdateCheck(): void {
+  private setupDailyUpdateCheck(generation: number): void {
+    if (generation !== this.initializeEpoch) return;
     // Clear any existing timer
     if (this.updateCheckTimer) {
       clearInterval(this.updateCheckTimer);
@@ -479,6 +500,7 @@ export class UpdateService {
    * Clean up resources
    */
   dispose(): void {
+    this.initializeEpoch += 1;
     if (this.updateCheckTimer) {
       clearInterval(this.updateCheckTimer);
       this.updateCheckTimer = null;

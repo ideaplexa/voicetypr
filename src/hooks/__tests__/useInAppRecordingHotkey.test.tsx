@@ -171,6 +171,41 @@ describe("useInAppRecordingHotkey", () => {
     },
   );
 
+  it("stops an intercepted recording combo before bubble window listeners", () => {
+    mockSettings.hotkey = "CommandOrControl+B";
+    renderHook(() => useInAppRecordingHotkey());
+    let sawCombo = false;
+    const listener = (event: KeyboardEvent) => {
+      if (event.key === "b" && event.ctrlKey) sawCombo = true;
+    };
+    window.addEventListener("keydown", listener);
+    try {
+      fireHotkey(editable, { code: "KeyB", key: "b" });
+    } finally {
+      window.removeEventListener("keydown", listener);
+    }
+
+    expect(mockRecording.toggleRecording).toHaveBeenCalledTimes(1);
+    expect(sawCombo).toBe(false);
+  });
+
+  it("lets an unbound Ctrl+B reach bubble window listeners", () => {
+    renderHook(() => useInAppRecordingHotkey());
+    let sawCombo = false;
+    const listener = (event: KeyboardEvent) => {
+      if (event.key === "b" && event.ctrlKey) sawCombo = true;
+    };
+    window.addEventListener("keydown", listener);
+    try {
+      fireHotkey(editable, { code: "KeyB", key: "b" });
+    } finally {
+      window.removeEventListener("keydown", listener);
+    }
+
+    expect(sawCombo).toBe(true);
+    expect(mockRecording.toggleRecording).not.toHaveBeenCalled();
+  });
+
   it("sends a second press during a license wait to the toggle so the backend cancels the pending start", () => {
     // The first start is still validating: no Starting was published, so the
     // window still reports idle. An explicit start here would be dropped.

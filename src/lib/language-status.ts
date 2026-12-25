@@ -80,15 +80,37 @@ export function languageNotice(status: LanguageStatus | null): LanguageNotice | 
   };
 }
 
+const supportedLanguageCodes = new Set(languages.map((language) => language.value));
+
+function canonicalSpokenLanguages(spoken: readonly string[] | undefined): string {
+  return [...new Set((spoken ?? []).filter((code) => supportedLanguageCodes.has(code)))].sort().join(",");
+}
+
 /** Events after which the selected source, its readiness or its alternatives may differ. */
-const SOURCE_EVENTS = ["model-changed", "sharing-status-changed", "model-downloaded", "model-deleted"];
+const SOURCE_EVENTS = [
+  "model-changed",
+  "sharing-status-changed",
+  "model-downloaded",
+  "model-deleted",
+  "stt-key-saved",
+  "stt-key-removed",
+  "settings-changed",
+];
 
 /** Re-read whenever the language or the source changes; never shows an answer about an older source. */
 export function useLanguageStatus(): LanguageStatus | null {
   const { settings } = useSettings();
   const [status, setStatus] = useState<{ key: string; value: LanguageStatus | null } | null>(null);
   const [revision, setRevision] = useState(0);
-  const settingsKey = settings ? `${settings.speech_language}\0${settings.current_model_engine}\0${settings.current_model}` : null;
+  const settingsKey = settings
+    ? [
+        settings.speech_language,
+        settings.current_model_engine,
+        settings.current_model,
+        settings.transcription_acceleration ?? "auto",
+        canonicalSpokenLanguages(settings.spoken_languages),
+      ].join("\0")
+    : null;
   const key = settingsKey === null ? null : `${settingsKey}\0${revision}`;
   useEffect(() => {
     const unlisteners = SOURCE_EVENTS.map((event) => listen(event, () => setRevision((value) => value + 1)));

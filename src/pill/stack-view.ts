@@ -45,9 +45,9 @@ export class StackView {
     }
     this.schedule();this.deps.changed();this.deps.wake();
   }
-  remove(key:string) { this.stack.remove(key);this.sync();this.schedule();this.deps.changed();this.deps.wake(); }
-  dropLive(generation?:number) { this.stack.dropLive(generation);this.sync();this.schedule();this.deps.changed();this.deps.wake(); }
-  resolveMicStatus(stage:'new_take'|'recording',generation?:number) { this.stack.resolveMicStatus(stage,generation,key=>Boolean(this.views.get(key)?.pending));this.sync();this.schedule();this.deps.changed();this.deps.wake(); }
+  remove(key:string) { this.stack.advance(performance.now());this.stack.remove(key);this.sync();this.schedule();this.deps.changed();this.deps.wake(); }
+  dropLive(generation?:number) { this.stack.advance(performance.now());this.stack.dropLive(generation);this.sync();this.schedule();this.deps.changed();this.deps.wake(); }
+  resolveMicStatus(stage:'new_take'|'recording',generation?:number) { this.stack.advance(performance.now());this.stack.resolveMicStatus(stage,generation,key=>Boolean(this.views.get(key)?.pending));this.sync();this.schedule();this.deps.changed();this.deps.wake(); }
   // Tucking changes what shows, not the cards: re-render only when it expired one.
   tuck(tucked:boolean) { if(tucked===this.stack.tucked)return; const count=this.stack.items.length; this.stack.tuck(tucked,performance.now());if(this.stack.items.length!==count)this.sync();this.schedule();this.deps.wake(); }
   private schedule() {
