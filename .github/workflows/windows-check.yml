@@ -8,12 +8,11 @@ name: Windows Checks (fast)
 #
 # Run it on-demand from the Actions tab ("Run workflow") for high-confidence Windows
 # feedback without the full installer build. ORT is loaded lazily from the official
-# Microsoft CPU DLL staged by the packaging script. Runs automatically on PRs.
+# Microsoft CPU DLL staged by the packaging script. Manual-only so PRs to main do not
+# duplicate ci.yml's classified windows-checks + windows-bundle lanes.
 
 on:
   workflow_dispatch: {}
-  pull_request:
-    branches: [main]
 
 concurrency:
   group: windows-check-${{ github.ref }}
