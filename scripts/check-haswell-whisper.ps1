@@ -111,7 +111,7 @@ $test = 'whisper::transcriber::tests::engine_transcribes_real_speech'
 $watch = [Diagnostics.Stopwatch]::StartNew()
 Push-Location src-tauri
 try {
-  $output = & ./run-tests.ps1 -TestFilter $test -IgnoredOnly -NoCapture -Wrapper $haswell *>&1 | ForEach-Object { "$_" }
+  $output = & ./run-tests.ps1 -LibOnly -TestFilter $test -IgnoredOnly -NoCapture -Wrapper $haswell *>&1 | ForEach-Object { "$_" }
   $exit = $LASTEXITCODE
 } finally {
   Pop-Location

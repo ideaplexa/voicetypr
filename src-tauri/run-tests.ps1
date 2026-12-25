@@ -11,7 +11,9 @@ param(
     [string[]]$Wrapper = @(),
     # Reuse only the JSON from an earlier successful invocation in the same CI job.
     [string]$ArtifactFile = "",
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    # Build only the voicetypr_lib unit-test target instead of the entire workspace.
+    [switch]$LibOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,7 +48,11 @@ if ($NoBuild) {
     $cargoMessages = Get-Content -LiteralPath $ArtifactFile -Encoding UTF8
 } else {
     Write-Host "Building tests..." -ForegroundColor Cyan
-    $buildArgs = @("test", "--workspace", "--no-run", "--message-format=json-render-diagnostics")
+    $buildArgs = if ($LibOnly) {
+        @("test", "--lib", "--locked", "--no-run", "--message-format=json-render-diagnostics")
+    } else {
+        @("test", "--workspace", "--no-run", "--message-format=json-render-diagnostics")
+    }
     if ($TestFilter) { $buildArgs += $TestFilter }
     $cargoMessages = & cargo $buildArgs
     if ($LASTEXITCODE -ne 0) {
@@ -70,12 +76,18 @@ if ($testExes.Count -eq 0) {
 
 $rootManifest = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "Cargo.toml"))
 $cratesDir = Join-Path $PSScriptRoot "crates"
-$expectedSuites = @(
-    @{ Manifest = $rootManifest; Target = "voicetypr_lib" },
-    @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "keytrigger/Cargo.toml")); Target = "keytrigger" },
-    @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "transcript-text/Cargo.toml")); Target = "transcript_text" },
-    @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "vulkan-device-select/Cargo.toml")); Target = "vulkan_device_select" }
-)
+$expectedSuites = if ($LibOnly) {
+    @(
+        @{ Manifest = $rootManifest; Target = "voicetypr_lib" }
+    )
+} else {
+    @(
+        @{ Manifest = $rootManifest; Target = "voicetypr_lib" },
+        @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "keytrigger/Cargo.toml")); Target = "keytrigger" },
+        @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "transcript-text/Cargo.toml")); Target = "transcript_text" },
+        @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "vulkan-device-select/Cargo.toml")); Target = "vulkan_device_select" }
+    )
+}
 $missingSuites = @($expectedSuites | Where-Object {
     $suite = $_
     -not ($testArtifacts | Where-Object {
