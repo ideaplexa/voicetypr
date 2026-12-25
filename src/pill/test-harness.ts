@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { createRecordingPill } from '@/pill';
 import { emptyContext } from '@/pill/contracts';
-export function pillHarness(settings: Record<string, unknown> = {}, initial = { state: 'idle', error: null as string | null }) {
+export function pillHarness(settings: Record<string, unknown> = {}, initial: { state: string; error: string | null; generation?: number } = { state: 'idle', error: null }) {
   vi.useFakeTimers();
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const root = document.createElement('div'); document.body.append(root);

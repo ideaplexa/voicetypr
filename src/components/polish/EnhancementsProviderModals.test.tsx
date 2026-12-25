@@ -40,7 +40,7 @@ const aiSettings: AISettings = {
   fastModeByProvider: {},
 };
 
-function renderModals() {
+function renderModals(props: Partial<Parameters<typeof EnhancementsProviderModals>[0]> = {}) {
   return render(
     <EnhancementsProviderModals
       showApiKeyModal={false}
@@ -59,6 +59,7 @@ function renderModals() {
       aiSettings={aiSettings}
       setAISettings={vi.fn()}
       setProviderApiKeys={vi.fn()}
+      {...props}
     />,
   );
 }
@@ -115,5 +116,28 @@ describe("EnhancementsProviderModals custom provider save", () => {
           (JSON.stringify(payload) ?? "").includes("old-endpoint-secret"),
       ),
     ).toBe(false);
+  });
+
+  it("keeps Polish enabled when 'api-key-saved' turns it off mid-save", async () => {
+    let state: AISettings = { ...aiSettings, enabled: true, provider: "openai", model: "gpt" };
+    const setAISettings = vi.fn((next: AISettings | ((prev: AISettings) => AISettings)) => {
+      state = typeof next === "function" ? next(state) : next;
+    });
+    mocks.saveApiKey.mockImplementation(async () => {
+      state = { ...state, provider: "custom", enabled: false };
+    });
+    renderModals({ aiSettings: state, setAISettings });
+
+    fireEvent.change(screen.getByLabelText("API Base URL"), {
+      target: { value: "http://localhost:11434/v1" },
+    });
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "local-model" } });
+    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: "test-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(setAISettings).toHaveBeenCalled());
+    expect(state).toMatchObject({ enabled: true, provider: "custom", model: "local-model" });
   });
 });

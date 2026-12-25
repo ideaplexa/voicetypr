@@ -329,3 +329,60 @@ describe("SettingsContext work in turn with saves", () => {
     });
   });
 });
+
+describe("SettingsContext rolling back failed saves", () => {
+  async function twoThemeSaves(outcomes: boolean[]) {
+    const saved: unknown[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") {
+        const ok = outcomes[saved.length];
+        saved.push((args as { settings: AppSettings }).settings.theme);
+        if (!ok) throw new Error("disk");
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+    await act(async () => {
+      await Promise.allSettled([
+        result.current.updateSettings({ theme: "dark" }),
+        result.current.updateSettings({ theme: "light" }),
+      ]);
+    });
+    return { saved, result };
+  }
+
+  it("returns to the value on disk, not an unsaved edit, when both saves fail", async () => {
+    const { result } = await twoThemeSaves([false, false]);
+    expect(result.current.settings?.theme).toBe("system");
+  });
+
+  it("returns to the earlier save when only the later one fails", async () => {
+    const { result, saved } = await twoThemeSaves([true, false]);
+    expect(result.current.settings?.theme).toBe(saved[0]);
+  });
+
+  it("leaves another action's unsaved edit out of a save", async () => {
+    const snapshots: AppSettings[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") {
+        snapshots.push((args as { settings: AppSettings }).settings);
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+    await act(async () => {
+      await Promise.all([
+        result.current.updateSettings({ theme: "dark" }),
+        result.current.updateSettings({ update_channel: "beta" }),
+      ]);
+    });
+    expect(snapshots[0]).toMatchObject({ theme: "dark", update_channel: "stable" });
+    expect(snapshots[1]).toMatchObject({ theme: "dark", update_channel: "beta" });
+  });
+});

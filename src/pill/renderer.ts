@@ -49,8 +49,9 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   let pick: { kind: QuickKind; from: 'peek' | 'start' | 'capsule'; y: number; height: number; selected: number; width: number } | undefined;
   let quickPending = false, lastToggleAt = -Infinity, toggleSeq = 0;
   const pickGuard = new PickGuard();
-  let polished = false, pastedLeft = 2400, pastedSince = 0, copiedGeneration = 0, pastedGeneration = 0, outcomeApp = '';
+  let polished = false, pastedLeft = 2400, pastedSince = 0, copiedGeneration = 0, pastedGeneration = 0, outcomeApp = '', carded = false;
   const surfacedClipboard = new Set<number>();
+  const surface = (generation: number) => !surfacedClipboard.has(generation) && (surfacedClipboard.add(generation), surfacedClipboard.size > 24 && surfacedClipboard.delete(surfacedClipboard.values().next().value!), true);
   const stack = new StackView(dom.root, {
     wake: () => wake(), changed: () => sync(),
     call: c => c.command === 'island_action' && c.action === 'choose_mic' && openMicPick() ? Promise.resolve('keep') : deps.actions.card?.(c) ?? Promise.reject(new Error('Unavailable')),
@@ -409,10 +410,10 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (!machine.pending && machine.context.generation > 0 && machine.context.generation === machine.takeGeneration && machine.context.mic.ok) stack.resolveMicStatus('recording',machine.takeGeneration);
   };
   const clipboardCard = (outcome: 'copied' | 'no_permission', generation?: number) =>
-    clipboardOutcomeCard(outcome, (generation === undefined ? undefined : takes.app(generation)?.name) || machine.context.app.name || 'The app', deps.mac);
+    clipboardOutcomeCard(outcome, (generation === undefined ? outcomeApp : takes.app(generation)?.name) || machine.context.app.name || 'The app', deps.mac);
   const prepareTake = (generation?: number) => {
     endTake(); stack.resolveMicStatus('new_take', generation); stack.dropLive();
-    if (machine.state === 'copied' || machine.state === 'no_permission') stack.push(clipboardCard(machine.state), undefined, false);
+    if (!carded && (machine.state === 'copied' || machine.state === 'no_permission')) stack.push(clipboardCard(machine.state), undefined, false);
     pick = undefined; stack.tuck(true);
   };
   /** Keypress opens the capsule; only Recording confirms that capture is ready. */
@@ -743,13 +744,13 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (reduced) { glyph.wave.advance((performance.now() - machine.startedAt) / 1000, 1 / 60); syncTime(performance.now()); glyph.draw(waveSeconds, GW.x, true); }
     },
     stream(value: TranscriptionStreamEvent) { if (enabledStream && machine.stream(value)) sync(); },
-    work(state: 'transcribing' | 'polishing') {
+    work(state: 'transcribing' | 'polishing', generation?: number) {
       endTake();
       const hint=stack.stack.items.find(item=>item.key===`escape_hint:${machine.takeGeneration}`);
       stack.dropLive(); pick = undefined;
       clearOpening();
       if (startTimer !== undefined) deps.clearTimeout(startTimer); startTimer = undefined;
-      machine.work(state, performance.now());
+      machine.work(state, performance.now(), generation);
       if(hint && (hint.expiresAt ?? 0)>performance.now()) stack.push({...hint,title:'Press Esc again to discard'},undefined,false);
       sync();
     },
@@ -769,14 +770,13 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (machine.terminal && machine.state === value.outcome && machine.words === value.words) return;
       if (!machine.outcome(value, ownsCapsule)) {
         const newerTake = Math.max(machine.generation, machine.takeGeneration, machine.latestRecordingGeneration);
-        if (value.outcome !== 'pasted' && value.generation !== undefined && value.generation < newerTake && value.generation > pastedGeneration && takes.knows(value.generation) && !surfacedClipboard.has(value.generation)) {
-          surfacedClipboard.add(value.generation); if (surfacedClipboard.size > 24) surfacedClipboard.delete(surfacedClipboard.values().next().value!);
+        if (value.outcome !== 'pasted' && value.generation !== undefined && value.generation < newerTake && value.generation > pastedGeneration && takes.knows(value.generation) && surface(value.generation)) {
           copiedGeneration = Math.max(copiedGeneration, value.generation); stack.push(clipboardCard(value.outcome, value.generation), undefined, false); needsYou(value.generation); sync();
         }
         return;
       }
       outcomeApp = value.outcome === 'pasted' ? '' : (value.generation === undefined ? undefined : takes.app(value.generation)?.name) || machine.context.app.name || '';
-      if (value.outcome !== 'pasted') copiedGeneration = Math.max(copiedGeneration, value.generation ?? machine.generation);
+      if (value.outcome !== 'pasted') { copiedGeneration = Math.max(copiedGeneration, value.generation ?? machine.generation); carded = value.generation !== undefined && !surface(value.generation) && stack.stack.items.some(item => item.key === value.outcome); }
       stack.dropLive(value.generation ?? machine.generation);
       pick = undefined;
       polished = value.polished === true; pastedLeft=2400;pastedSince=performance.now();text('.done-label', value.audio_clip === true ? 'Audio clip pasted' : 'Pasted');
@@ -786,7 +786,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       if (value.outcome === 'pasted') pastedClock.start(2400);
       if (value.outcome !== 'pasted') {
         const outcome = value.outcome;
-        copiedTimer = deps.setTimeout(() => { copiedTimer = undefined; stack.push(clipboardCard(outcome, value.generation), dom.surface.getBoundingClientRect(), false); rest(); }, 2400);
+        copiedTimer = deps.setTimeout(() => { copiedTimer = undefined; if (!carded) stack.push(clipboardCard(outcome, value.generation), dom.surface.getBoundingClientRect(), false); rest(); }, 2400);
       }
       if (value.outcome === 'pasted' && !hovering) feedbackTimer = deps.setTimeout(() => { feedbackTimer = undefined; rest(); }, 2400);
       sync();

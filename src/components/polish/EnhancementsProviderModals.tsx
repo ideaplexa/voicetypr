@@ -103,8 +103,11 @@ export function EnhancementsProviderModals({
 
             setCustomModelName(trimmedModel);
             setOpenAIDefaultBaseUrl(trimmedBase);
+            // 'api-key-saved' fires before update_ai_settings and can flip
+            // `enabled` off mid-save; restore the value Rust just persisted.
             setAISettings((prev) => ({
               ...prev,
+              enabled: aiSettings.enabled,
               provider: "custom",
               model: trimmedModel,
               hasApiKey: true,

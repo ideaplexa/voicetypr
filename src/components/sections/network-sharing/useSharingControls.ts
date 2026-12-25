@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Dispatch, SetStateAction } from "react";
+import { useRef, type Dispatch, type SetStateAction } from "react";
 import { toast } from "sonner";
 import { createLogger } from "@/lib/logger";
 import { MAX_SHARING_PORT, MIN_SHARING_PORT, parseSharingPort } from "./sharingUtils";
@@ -49,6 +49,10 @@ export function useSharingControls({
   fetchFirewallStatus,
   updateSettings,
 }: SharingControlsInput) {
+  // State updates land on the next render; these block a second restart at once.
+  const savingPortRef = useRef(false);
+  const savingPasswordRef = useRef(false);
+
   const handleToggleModelControl = async (checked: boolean) => {
     setSavingModelControl(true);
     try {
@@ -115,7 +119,7 @@ export function useSharingControls({
   };
 
   const handleSavePort = async () => {
-    if (!status.enabled) return;
+    if (!status.enabled || savingPortRef.current || savingPasswordRef.current) return;
 
     const validatedPort = parseSharingPort(port);
     if (!validatedPort) {
@@ -123,6 +127,7 @@ export function useSharingControls({
       return;
     }
 
+    savingPortRef.current = true;
     setSavingPort(true);
     try {
       await invoke("stop_sharing");
@@ -148,21 +153,26 @@ export function useSharingControls({
       }
       await fetchStatus();
     } finally {
+      savingPortRef.current = false;
       setSavingPort(false);
     }
   };
 
-  const handleSavePassword = async () => {
-    if (!status.enabled) return;
+  /** False when the draft was not saved, so the editor stays open. */
+  const handleSavePassword = async (): Promise<boolean> => {
+    // Nothing to restart yet: the draft applies when sharing is turned on.
+    if (!status.enabled) return true;
+    if (savingPasswordRef.current || savingPortRef.current) return false;
 
     const validatedPort = parseSharingPort(savedPort);
     if (!validatedPort) {
       toast.error(`Enter a valid port between ${MIN_SHARING_PORT} and ${MAX_SHARING_PORT}`);
-      return;
+      return false;
     }
 
     let disabledModelControl = false;
 
+    savingPasswordRef.current = true;
     setSavingPassword(true);
     try {
       if (!password && status.allow_model_control) {
@@ -183,6 +193,7 @@ export function useSharingControls({
       setSavedPassword("");
       await fetchStatus();
       toast.success(password ? "Password updated" : "Password removed");
+      return true;
     } catch (error) {
       log.error("Failed to update password:", error);
       setPassword(savedPassword);
@@ -192,7 +203,7 @@ export function useSharingControls({
         log.error("Failed to restore sharing after password change:", restoreError);
         toast.error("Failed to update password and could not restore sharing");
         await fetchStatus();
-        return;
+        return false;
       }
 
       if (disabledModelControl) {
@@ -203,13 +214,15 @@ export function useSharingControls({
           log.error("Failed to restore remote model control:", restoreModelControlError);
           toast.error("Failed to update password; sharing restored without remote model changes");
           await fetchStatus();
-          return;
+          return false;
         }
       }
 
       toast.error("Failed to update password; sharing restored");
       await fetchStatus();
+      return false;
     } finally {
+      savingPasswordRef.current = false;
       setSavingPassword(false);
     }
   };

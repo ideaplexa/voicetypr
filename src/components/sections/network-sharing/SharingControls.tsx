@@ -25,7 +25,7 @@ interface SharingControlsProps {
   onPasswordChange: (value: string) => void;
   onTogglePasswordVisibility: () => void;
   onSavePort: () => void;
-  onSavePassword: () => void;
+  onSavePassword: () => Promise<boolean> | void;
   onToggleModelControl: (checked: boolean) => void;
   onCopyAddress: (ip: string) => void;
   onRecheckFirewall: () => void;

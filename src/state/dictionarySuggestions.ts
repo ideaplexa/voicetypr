@@ -85,10 +85,18 @@ export const useDictionarySuggestions = create<DictionarySuggestionsState>((set,
       suggestions: status === "pending" ? [...others, { ...suggestion, status }] : others,
     });
   };
-  const restore = (suggestion: DictionarySuggestion) =>
-    setStatus(suggestion, "pending").catch((error) =>
-      toast.error(getErrorMessage(error, "Couldn't restore the suggestion")),
-    );
+  // `revert` runs under the same guard, so a skipped Undo changes nothing.
+  const restore = async (suggestion: DictionarySuggestion, revert?: () => void) => {
+    if (!begin(suggestion.id)) return;
+    try {
+      revert?.();
+      await setStatus(suggestion, "pending");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Couldn't restore the suggestion"));
+    } finally {
+      end(suggestion.id);
+    }
+  };
 
   return {
     suggestions: [],
@@ -134,10 +142,10 @@ export const useDictionarySuggestions = create<DictionarySuggestionsState>((set,
         toast.success(`Added “${suggestion.word}” to your Dictionary`, {
           action: {
             label: "Undo",
-            onClick: () => {
-              writing.update(change.undo(useWritingSettings.getState().settings));
-              void restore(suggestion);
-            },
+            onClick: () =>
+              void restore(suggestion, () =>
+                writing.update(change.undo(useWritingSettings.getState().settings)),
+              ),
           },
         });
       } finally {

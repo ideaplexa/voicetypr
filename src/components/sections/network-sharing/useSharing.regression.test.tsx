@@ -230,4 +230,28 @@ describe("network sharing settings regressions", () => {
 
     expect(startSharingCalls()).toHaveLength(0);
   });
+
+  it.each(["handleSavePort", "handleSavePassword"] as const)(
+    "%s restarts sharing once when triggered twice at once",
+    async (save) => {
+      mocks.sharingStatus.current = sharingStatus({
+        enabled: true,
+        port: 47842,
+        model_name: "base.en",
+      });
+      const { result } = renderHook(() => useSharingHarness());
+      await waitFor(() => expect(result.current.status.enabled).toBe(true));
+      act(() => {
+        result.current.setPort("5555");
+        result.current.setPassword("secret");
+      });
+
+      await act(async () => {
+        await Promise.all([result.current[save](), result.current[save]()]);
+      });
+
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === "stop_sharing")).toHaveLength(1);
+      expect(startSharingCalls()).toHaveLength(1);
+    },
+  );
 });

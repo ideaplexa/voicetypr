@@ -180,8 +180,10 @@ export class UpdateService {
    * When session ends, pending relaunch will be triggered
    */
   setSessionActive(active: boolean): void {
-    this.isSessionActive = active;
-    this.sessionEpoch += 1;
+    if (active !== this.isSessionActive) {
+      this.isSessionActive = active;
+      this.sessionEpoch += 1;
+    }
 
     // If session ended and we have a pending relaunch, do it now
     if (!active && this.pendingRelaunch) {

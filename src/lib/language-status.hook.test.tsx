@@ -122,4 +122,24 @@ describe("useLanguageStatus invalidation", () => {
 
     expect(statusCalls()).toBe(before);
   });
+
+  it("keeps the previous answer up while an event-only re-read is in flight", async () => {
+    const { result } = await renderLoaded();
+    invokeMock.mockImplementation(() => new Promise(() => {}));
+    const before = statusCalls();
+
+    await act(async () => emit("settings-changed", null));
+
+    await waitFor(() => expect(statusCalls()).toBe(before + 1));
+    expect(result.current).toEqual(honoured);
+  });
+
+  it("hides the previous answer as soon as the language changes", async () => {
+    const { result, rerender } = await renderLoaded();
+    invokeMock.mockImplementation(() => new Promise(() => {}));
+
+    rerender({ settings: { ...baseSettings, speech_language: "de" } });
+
+    expect(result.current).toBeNull();
+  });
 });

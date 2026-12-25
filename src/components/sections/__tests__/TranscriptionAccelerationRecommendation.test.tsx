@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 const platformMock = vi.hoisted(() => ({ isWindows: true, isMacOS: false }));
@@ -117,4 +118,35 @@ it("requests the GPU recommendation only after the acceleration save has persist
   await waitFor(() => expect(events).toContain("recommend:gpu"));
   expect(events.indexOf("recommend:gpu")).toBeGreaterThan(events.indexOf("save:finish"));
   expect(await screen.findByText("gpu-rec")).toBeInTheDocument();
+});
+
+it("shows an error and the saved choice again when the acceleration save fails", async () => {
+  const persisted: AppSettings = {
+    hotkey: "CommandOrControl+Shift+Space",
+    current_model: "base.en",
+    current_model_engine: "whisper",
+    speech_language: "en",
+    theme: "system",
+    transcription_acceleration: "auto",
+  };
+  invokeMock.mockImplementation(async (command: string) => {
+    if (command === "get_settings") return persisted;
+    if (command === "save_settings") throw new Error("disk full");
+    return undefined;
+  });
+  render(
+    <SettingsProvider>
+      <TranscriptionPerformanceCard />
+    </SettingsProvider>,
+  );
+
+  fireEvent.click(await screen.findByTestId("select-item-gpu"));
+
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("Failed to change acceleration", {
+      description: "disk full",
+    }),
+  );
+  expect(screen.getByText("Use GPU when available, fall back to CPU (recommended)")).toBeInTheDocument();
+  expect(toast.success).not.toHaveBeenCalled();
 });

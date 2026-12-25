@@ -97,7 +97,10 @@ const SOURCE_EVENTS = [
   "settings-changed",
 ];
 
-/** Re-read whenever the language or the source changes; never shows an answer about an older source. */
+/**
+ * Re-read whenever the language or the source changes. A changed setting hides
+ * the old answer at once; an event-only re-read keeps it up until the new one lands.
+ */
 export function useLanguageStatus(): LanguageStatus | null {
   const { settings } = useSettings();
   const [status, setStatus] = useState<{ key: string; value: LanguageStatus | null } | null>(null);
@@ -111,25 +114,24 @@ export function useLanguageStatus(): LanguageStatus | null {
         canonicalSpokenLanguages(settings.spoken_languages),
       ].join("\0")
     : null;
-  const key = settingsKey === null ? null : `${settingsKey}\0${revision}`;
   useEffect(() => {
     const unlisteners = SOURCE_EVENTS.map((event) => listen(event, () => setRevision((value) => value + 1)));
-    return () => unlisteners.forEach((unlisten) => void unlisten.then((stop) => stop()));
+    return () => unlisteners.forEach((unlisten) => void unlisten.then((stop) => stop()).catch(() => {}));
   }, []);
   useEffect(() => {
-    if (key === null) return;
+    if (settingsKey === null) return;
     let active = true;
     invoke<LanguageStatus>("get_language_status")
       .then((value) => {
-        if (active) setStatus({ key, value: value?.resolution ? value : null });
+        if (active) setStatus({ key: settingsKey, value: value?.resolution ? value : null });
       })
       .catch((error) => {
         log.error("Failed to read language status:", error);
-        if (active) setStatus({ key, value: null });
+        if (active) setStatus({ key: settingsKey, value: null });
       });
     return () => {
       active = false;
     };
-  }, [key]);
-  return status && status.key === key ? status.value : null;
+  }, [settingsKey, revision]);
+  return status && status.key === settingsKey ? status.value : null;
 }

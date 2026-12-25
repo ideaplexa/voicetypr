@@ -74,4 +74,17 @@ describe("dictionary suggestion in-flight guard", () => {
     expect(toast.error).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
+
+  it("a double-clicked Undo restores the suggestion once", async () => {
+    await useDictionarySuggestions.getState().dismiss(suggestion);
+    const options = vi.mocked(toast.success).mock.calls[0]?.[1] as unknown as {
+      action: { onClick: () => void };
+    };
+
+    options.action.onClick();
+    options.action.onClick();
+    await vi.waitFor(() => expect(useDictionarySuggestions.getState().busy.size).toBe(0));
+
+    expect(statusCalls("pending")).toHaveLength(1);
+  });
 });

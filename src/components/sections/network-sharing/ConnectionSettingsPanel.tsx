@@ -24,7 +24,8 @@ interface ConnectionSettingsPanelProps {
   onPasswordChange: (value: string) => void;
   onTogglePasswordVisibility: () => void;
   onSavePort: () => void;
-  onSavePassword: () => void;
+  /** Resolves false when nothing was saved. */
+  onSavePassword: () => Promise<boolean> | void;
   onToggleModelControl: (checked: boolean) => void;
 }
 
@@ -50,6 +51,9 @@ export function ConnectionSettingsPanel({
   onToggleModelControl,
 }: ConnectionSettingsPanelProps) {
   const [editingPassword, setEditingPassword] = useState(false);
+  const savePasswordAndClose = async () => {
+    if ((await onSavePassword()) !== false) setEditingPassword(false);
+  };
   if (pane)
     return (
       <>
@@ -67,7 +71,9 @@ export function ConnectionSettingsPanel({
                   value={password}
                   onChange={(event) => onPasswordChange(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && password !== savedPassword) onSavePassword();
+                    if (event.key === "Enter" && !savingPassword && password !== savedPassword) {
+                      void savePasswordAndClose();
+                    }
                   }}
                   placeholder={passwordConfigured ? "Password saved" : "No password"}
                   className="h-9 w-32"
@@ -75,10 +81,7 @@ export function ConnectionSettingsPanel({
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => {
-                    onSavePassword();
-                    setEditingPassword(false);
-                  }}
+                  onClick={() => void savePasswordAndClose()}
                   disabled={savingPassword || password === savedPassword}
                 >
                   Save
@@ -96,10 +99,8 @@ export function ConnectionSettingsPanel({
                     variant="ghost"
                     size="sm"
                     title="Remove saved password"
-                    onClick={() => {
-                      onSavePassword();
-                      setEditingPassword(false);
-                    }}
+                    onClick={() => void savePasswordAndClose()}
+                    disabled={savingPassword}
                   >
                     Remove
                   </Button>
@@ -116,7 +117,12 @@ export function ConnectionSettingsPanel({
                 </Button>
               </div>
             ) : (
-              <Button variant="outline" size="sm" onClick={() => setEditingPassword(true)}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setEditingPassword(true)}
+                disabled={savingPassword}
+              >
                 Change
               </Button>
             )
@@ -137,7 +143,7 @@ export function ConnectionSettingsPanel({
                 value={port}
                 onChange={(event) => onPortChange(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && port !== savedPort) onSavePort();
+                  if (event.key === "Enter" && !savingPort && port !== savedPort) onSavePort();
                 }}
                 className="h-9 w-24 font-mono"
               />
@@ -187,7 +193,7 @@ export function ConnectionSettingsPanel({
             value={port}
             onChange={(e) => onPortChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && port !== savedPort) {
+              if (e.key === "Enter" && !savingPort && port !== savedPort) {
                 onSavePort();
               }
             }}
@@ -225,7 +231,7 @@ export function ConnectionSettingsPanel({
               value={password}
               onChange={(e) => onPasswordChange(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && password !== savedPassword) {
+                if (e.key === "Enter" && !savingPassword && password !== savedPassword) {
                   onSavePassword();
                 }
               }}

@@ -66,6 +66,9 @@ export function TranscriptionPerformanceCard() {
             ? "GPU acceleration preferred"
             : "CPU-only transcription enabled",
       );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error("Failed to change acceleration", { description: message });
     } finally {
       setPendingAcceleration(null);
     }

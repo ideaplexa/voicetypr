@@ -198,7 +198,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
     if (payload.state === 'starting') island.starting(payload.generation);
     else if (payload.state === 'recording') island.start(payload.generation);
     else if (payload.state === 'stopping' || payload.state === 'transcribing') {
-      if (island.machine.state !== 'polishing') island.work('transcribing');
+      if (island.machine.state !== 'polishing') island.work('transcribing', payload.generation);
     } else if (!island.machine.terminal) {
       // A start that failed before Recording shows no flash: the window folds away as it did before the early show.
       if (payload.state === 'error' && !island.feedbackActive && !island.machine.pending) island.flash('error', 'Recording failed');
@@ -228,13 +228,13 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   subscribe<{ generation?: number } | null>('transcription-started', value => {
     // Sent after the take's tagged state, so it can land after a newer take published; drop it then.
     if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
-    island.work('transcribing'); recordingEvent();
+    island.work('transcribing', value?.generation); recordingEvent();
   });
   subscribe<EngineWait>('transcription-wait', value => island.engineWait(value));
   subscribe<{ generation?: number } | null | undefined>('enhancing-started', value => {
     if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
     if (island.machine.recording) return;
-    island.work('polishing'); recordingEvent();
+    island.work('polishing', value?.generation); recordingEvent();
   });
   for (const name of ['enhancing-completed', 'enhancing-failed']) subscribe(name, () => { if (island.machine.state === 'polishing') island.work('transcribing'); });
   subscribeFeedback<RecordingTooShort>('recording-too-short', value => island.tooShort(value));

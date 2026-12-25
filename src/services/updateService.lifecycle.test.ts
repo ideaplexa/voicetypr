@@ -155,5 +155,18 @@ describe("UpdateService lifecycle races", () => {
       stateReads[1].resolve({ state: "idle" });
       await vi.waitFor(() => expect(restartCalls()).toHaveLength(1));
     });
+
+    it("does not read the state again when an idle session is reported idle again", async () => {
+      await service.checkNow();
+      const installing = service.promptInstall();
+      await vi.waitFor(() => expect(stateReads).toHaveLength(1));
+
+      service.setSessionActive(false);
+      stateReads[0].resolve({ state: "idle" });
+      await installing;
+
+      expect(stateReads).toHaveLength(1);
+      expect(restartCalls()).toHaveLength(1);
+    });
   });
 });

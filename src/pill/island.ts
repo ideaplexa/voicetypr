@@ -118,7 +118,9 @@ export class IslandMachine {
     return true;
   }
   foldStart() { if (this.state === 'start') this.state = this.committed || this.tentative ? 'live' : 'listening'; }
-  work(state: 'transcribing' | 'polishing', now: number) {
+  work(state: 'transcribing' | 'polishing', now: number, generation?: number) {
+    // A cold pill learns the take from this cue alone; later events are matched against it.
+    if (generation !== undefined && generation >= this.takeGeneration && this.observeGeneration(generation)) this.activeTakeGeneration = generation;
     if (this.recording) this.frozenSeconds = this.pending ? 0 : Math.floor((now - this.startedAt) / 1000);
     this.pending = false; this.clearStream(); this.state = state;
   }

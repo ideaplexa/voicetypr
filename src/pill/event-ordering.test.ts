@@ -163,3 +163,66 @@ it('keeps copiedGeneration monotonic when an older capsule-owning take lands aft
   await h.settle(100);
   expect(h.get('[data-key="copied"]')).not.toBeNull();
 });
+
+it.each(['hydration', 'transcription-started'] as const)('adopts the take generation on a cold pill from %s', async source => {
+  h = pillHarness({}, source === 'hydration' ? { state: 'transcribing', error: null, generation: 7 } : undefined);
+  await h.settle(0);
+  if (source === 'transcription-started') h.emit('transcription-started', { generation: 7 });
+  await h.settle(50);
+  h.emit('transcription-wait', { generation: 7, waiting_for: 'model' });
+  await h.settle(100);
+  expect(h.get('.work-label').textContent).toContain('Waiting for the model');
+
+  h.emit('escape-hint', { generation: 7 });
+  await h.settle(100);
+  expect(h.root.querySelector('[data-key="escape_hint:7"]')).not.toBeNull();
+  h.emit('paste-outcome', { generation: 7, outcome: 'pasted', words: 3, polished: false });
+  await h.settle(300);
+  expect(h.root.querySelector('[data-key="escape_hint:7"]')).toBeNull();
+});
+
+it('keeps the target app name when a new take hands off an older copied capsule', async () => {
+  h = pillHarness(); await h.settle(0);
+  await recording(1);
+  state('transcribing', 1);
+  h.emit('take-queue', { takes: [take(1, 'delivering')] });
+  await recording(2);
+  state('idle', 2);
+  h.emit('paste-outcome', { generation: 1, outcome: 'copied', words: 5, polished: false });
+  await h.settle(100);
+  await recording(3);
+  await h.settle(100);
+  expect(h.get('[data-key="copied"]').textContent).toContain("App 1 didn't accept the paste");
+});
+
+it('does not count a capsule outcome again when it is replayed during the next take', async () => {
+  h = pillHarness(); await h.settle(0);
+  await recording(1);
+  state('transcribing', 1);
+  h.emit('take-queue', { takes: [take(1, 'delivering')] });
+  h.emit('paste-outcome', { generation: 1, outcome: 'copied', words: 5, polished: false });
+  await h.settle(100);
+  await recording(2);
+  h.emit('paste-outcome', { generation: 1, outcome: 'copied', words: 5, polished: false });
+  await h.settle(100);
+  expect(h.get('[data-key="copied"]').textContent).not.toContain('×2');
+});
+
+it.each(['the fold timer', 'a new take'] as const)('does not stack a surfaced card twice when %s hands off its capsule', async handoff => {
+  h = pillHarness(); await h.settle(0);
+  await recording(1);
+  state('transcribing', 1);
+  h.emit('take-queue', { takes: [take(1, 'delivering')] });
+  await recording(2);
+  h.emit('paste-outcome', { generation: 1, outcome: 'copied', words: 5, polished: false });
+  await h.settle(100);
+  state('idle', 2);
+  await h.settle(100);
+  h.emit('take-queue', { takes: [take(1, 'delivering')] });
+  h.emit('paste-outcome', { generation: 1, outcome: 'copied', words: 5, polished: false });
+  await h.settle(100);
+  expect(h.get('.pill-root').dataset.state).toBe('copied');
+  if (handoff === 'a new take') await recording(3);
+  await h.settle(2600);
+  expect(h.get('[data-key="copied"]').textContent).not.toContain('×2');
+});
