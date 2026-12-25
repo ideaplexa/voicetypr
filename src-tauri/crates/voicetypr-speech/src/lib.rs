@@ -3,6 +3,7 @@
 
 mod audio;
 mod authority;
+pub mod chunking;
 pub mod engine;
 mod error;
 mod plan;

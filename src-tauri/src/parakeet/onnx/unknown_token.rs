@@ -39,9 +39,9 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
-    use super::super::chunking::SAMPLE_RATE;
     use super::super::slot::{Model, Slot, Word};
     use super::*;
+    use voicetypr_speech::chunking::SAMPLE_RATE;
 
     fn word(text: &str, start: f32, end: f32) -> Word {
         Word {

@@ -1,8 +1,8 @@
 //! Overlap-free, 16 kHz mono audio segmentation for batch TDT inference.
 
 pub const SAMPLE_RATE: usize = 16_000;
-const MAX_SAMPLES: usize = 30 * SAMPLE_RATE;
-const FALLBACK_SAMPLES: usize = 15 * SAMPLE_RATE;
+pub const MAX_SAMPLES: usize = 30 * SAMPLE_RATE;
+pub const FALLBACK_SAMPLES: usize = 15 * SAMPLE_RATE;
 const HOP: usize = SAMPLE_RATE / 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,6 @@ pub struct Chunk {
 }
 
 impl Chunk {
-    #[cfg(test)]
     pub fn timestamp_offset_seconds(self) -> f32 {
         self.start as f32 / SAMPLE_RATE as f32
     }
@@ -142,5 +141,41 @@ mod tests {
                 end: 30 * SAMPLE_RATE
             }]
         );
+    }
+
+    #[test]
+    fn long_silence_splits_with_exact_coverage() {
+        let audio = vec![0.0; 65 * SAMPLE_RATE];
+        let chunks = split(&audio);
+        assert!(chunks
+            .iter()
+            .all(|chunk| chunk.end - chunk.start <= MAX_SAMPLES));
+        covers_exactly_once(&chunks, audio.len());
+    }
+
+    #[test]
+    fn non_finite_samples_count_as_loud() {
+        let mut audio = vec![0.1; 40 * SAMPLE_RATE];
+        for (sample, value) in audio[18 * SAMPLE_RATE..20 * SAMPLE_RATE].iter_mut().zip(
+            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+                .into_iter()
+                .cycle(),
+        ) {
+            *sample = value;
+        }
+        let chunks = split(&audio);
+        // A quiet reading of the gap would cut inside it instead of falling back.
+        assert_eq!(chunks[0].end, FALLBACK_SAMPLES);
+        covers_exactly_once(&chunks, audio.len());
+    }
+
+    #[test]
+    fn partial_last_hop_is_covered() {
+        let audio = vec![0.1; 30 * SAMPLE_RATE + 17];
+        let chunks = split(&audio);
+        assert!(chunks
+            .iter()
+            .all(|chunk| chunk.end - chunk.start <= MAX_SAMPLES));
+        covers_exactly_once(&chunks, audio.len());
     }
 }

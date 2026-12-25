@@ -1,10 +1,5 @@
 //! Windows x64 CPU ONNX backend and platform-neutral lifecycle tests.
 
-#[cfg_attr(
-    not(all(target_os = "windows", target_arch = "x86_64")),
-    allow(dead_code)
-)]
-pub mod chunking;
 // The model table feeds the platform-neutral catalog; downloads run on Windows only.
 pub mod download;
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
