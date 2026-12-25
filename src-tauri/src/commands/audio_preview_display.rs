@@ -76,6 +76,7 @@ fn project(committed: &str, tentative: &str, policy: &PreviewDisplayPolicy) -> P
             policy.editing_commands,
             policy.spoken_punctuation,
             policy.language.as_deref(),
+            false,
         );
         break_glyphs(stages.text)
     };

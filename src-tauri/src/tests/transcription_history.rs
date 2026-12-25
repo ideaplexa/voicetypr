@@ -242,6 +242,7 @@ fn duplicate_save_guard_uses_latest_entry() {
         &latest,
         "same text",
         "base",
+        None,
         now
     ));
     assert!(!is_duplicate_transcription(
@@ -249,6 +250,51 @@ fn duplicate_save_guard_uses_latest_entry() {
         &latest,
         "same text",
         "base",
+        None,
         now + chrono::Duration::seconds(3)
+    ));
+}
+
+#[test]
+fn duplicate_save_guard_keeps_takes_with_recoverable_text() {
+    let latest_key = "2026-06-10T12:00:00Z";
+    let now = chrono::DateTime::parse_from_rfc3339(latest_key)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let row = |text: &str, pre_edit: Option<&str>| {
+        let mut row = json!({"text": text, "model": "base"});
+        if let Some(pre_edit) = pre_edit {
+            row["writing"] = json!({"pre_edit_text": pre_edit});
+        }
+        row
+    };
+    let duplicate = |latest: serde_json::Value, text: &str, pre_edit: Option<&str>| {
+        is_duplicate_transcription(latest_key, &latest, text, "base", pre_edit, now)
+    };
+
+    // Two fully scratched takes are two takes, even with the same words.
+    assert!(!duplicate(
+        row("", Some("one scratch that")),
+        "",
+        Some("two scratch that")
+    ));
+    assert!(!duplicate(
+        row("", Some("one scratch that")),
+        "",
+        Some("one scratch that")
+    ));
+    assert!(!duplicate(row("", None), "", None));
+    // Same final text, different removed words.
+    let latest = row("hello", Some("hello one delete last word"));
+    assert!(!duplicate(
+        latest.clone(),
+        "hello",
+        Some("hello two delete last word")
+    ));
+    assert!(!duplicate(latest.clone(), "hello", None));
+    assert!(duplicate(
+        latest,
+        "hello",
+        Some("hello one delete last word")
     ));
 }

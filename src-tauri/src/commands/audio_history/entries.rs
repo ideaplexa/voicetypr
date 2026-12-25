@@ -210,8 +210,18 @@ pub(crate) fn is_duplicate_transcription(
     latest: &serde_json::Value,
     text: &str,
     model: &str,
+    pre_edit_text: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
+    // A take scratched down to nothing, or to the same words as the last one,
+    // still carries its own recoverable text.
+    let same_pre_edit = latest
+        .pointer("/writing/pre_edit_text")
+        .and_then(serde_json::Value::as_str)
+        == pre_edit_text;
+    if text.is_empty() || !same_pre_edit {
+        return false;
+    }
     let same_text = latest
         .get("text")
         .and_then(|x| x.as_str())

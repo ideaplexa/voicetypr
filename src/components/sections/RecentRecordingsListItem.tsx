@@ -66,7 +66,8 @@ export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
         </time>
       </span>
       <span className="line-clamp-2 text-[12.5px] leading-[18px] text-muted-foreground">
-        {item.text}
+        {item.text ||
+          (item.writing?.pre_edit_text ? <span className="italic">Cleared by voice edit</span> : null)}
       </span>
     </button>
   );

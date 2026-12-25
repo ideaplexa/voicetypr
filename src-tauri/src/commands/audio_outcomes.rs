@@ -284,6 +284,9 @@ pub(super) fn build_writing_history_metadata(
         );
         if wr.ai_applied && wr.raw_text != wr.final_text {
             map.insert("original_text".into(), wr.raw_text.clone().into());
+        } else if let Some(text) = wr.pre_edit_text.as_ref().filter(|t| **t != wr.final_text) {
+            // Never `original_text`: that key marks a polished take.
+            map.insert("pre_edit_text".into(), text.clone().into());
         }
         if !wr.ai_applied {
             if let Some(reason) = wr

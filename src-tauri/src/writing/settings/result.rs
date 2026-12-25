@@ -136,6 +136,9 @@ pub struct WritingResult {
     pub ai_applied: bool,
     #[serde(skip)]
     pub pre_polish_text: Option<String>,
+    /// Text before a voice command deleted words; History recovery only.
+    #[serde(skip)]
+    pub pre_edit_text: Option<String>,
     #[serde(default)]
     pub applied_operations: Vec<AppliedWritingOperation>,
     #[serde(default)]

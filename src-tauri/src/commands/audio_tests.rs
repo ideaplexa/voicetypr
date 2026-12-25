@@ -594,6 +594,7 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
         pre_polish_text: Some("private deterministic text".into()),
+        pre_edit_text: None,
         ai_applied: true,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
             kind: crate::writing::WritingOperationKind::AiCleanup,
@@ -665,6 +666,7 @@ fn build_writing_history_metadata_omits_original_text_when_ai_not_applied() {
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
         pre_polish_text: None,
+        pre_edit_text: None,
         ai_applied: false,
         applied_operations: vec![],
         warnings: vec![],
@@ -700,6 +702,7 @@ fn build_writing_history_metadata_omits_original_text_when_raw_equals_final() {
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
         pre_polish_text: None,
+        pre_edit_text: None,
         ai_applied: true,
         applied_operations: vec![],
         warnings: vec![],
@@ -742,6 +745,7 @@ fn desktop_ai_polish_failure_delivers_saves_once_and_emits_failure() {
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
         pre_polish_text: None,
+        pre_edit_text: None,
         ai_applied: false,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
             kind: crate::writing::WritingOperationKind::Replacement,
