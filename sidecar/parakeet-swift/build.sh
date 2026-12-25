@@ -145,6 +145,57 @@ OUTPUT_PATH="$DIST_DIR/parakeet-sidecar-$TARGET_TRIPLE"
 # build's end. Cargo does not watch it.
 STAMP_PATH="$OUTPUT_PATH.build"
 
+status_response_is_valid() {
+    local response="$1"
+    if command -v python3 >/dev/null 2>&1; then
+        RESPONSE="$response" python3 -c 'import json, os, sys
+try:
+    payload = json.loads(os.environ.get("RESPONSE", ""))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(payload, dict) and payload.get("type") == "status" else 1)' >/dev/null 2>&1
+        return
+    fi
+    # -s: exactly one document, so a later "status" cannot hide earlier output.
+    printf '%s' "$response" | jq -s -e 'length == 1 and (.[0] | type == "object" and .type == "status")' >/dev/null 2>&1
+}
+
+# Content-addressed cross-worktree cache: fresh git worktrees do not inherit the
+# gitignored dist/ binary, so without a shared cache every worktree's first
+# `cargo check`/`cargo test`/`cargo clippy` recompiles FluidAudio from scratch.
+# Keyed by build config, Swift triple, Swift toolchain version, and sha256 of all
+# sidecar build inputs. Local development only: CI and release builds always
+# compile. Also disabled with --clean or PARAKEET_SWIFT_CACHE=0.
+CACHE_ENABLED=false
+CACHE_KEY=""
+CACHE_ENTRY_DIR=""
+if [ "$CLEAN_BUILD" = false ] && [ "${PARAKEET_SWIFT_CACHE:-1}" != "0" ] && [ -z "${CI:-}" ]; then
+    SWIFT_VERSION_LINE=$(swift --version 2>/dev/null | head -n 1 || true)
+    if [ -n "$SWIFT_VERSION_LINE" ] || [ -n "${PARAKEET_SWIFT_CACHE_DIR:-}" ]; then
+        CACHE_BASE="${PARAKEET_SWIFT_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/voicetypr/parakeet-swift}"
+        CACHE_KEY=$(
+            {
+                printf 'cache-v1\n%s\n%s\n%s\n' "$BUILD_CONFIG" "$SWIFT_TRIPLE" "$SWIFT_VERSION_LINE"
+                (
+                    cd "$SCRIPT_DIR"
+                    {
+                        for f in Package.swift Package.resolved build.sh; do
+                            [ -f "$f" ] && printf '%s\n' "$f"
+                        done
+                        [ -d Sources ] && find Sources -type f | LC_ALL=C sort
+                    } | while IFS= read -r rel; do
+                        printf '%s %s\n' "$rel" "$(shasum -a 256 < "$rel" | cut -d ' ' -f 1)"
+                    done
+                )
+            } | shasum -a 256 | cut -d ' ' -f 1
+        )
+        if [ -n "$CACHE_KEY" ]; then
+            CACHE_ENABLED=true
+            CACHE_ENTRY_DIR="$CACHE_BASE/$CACHE_KEY"
+        fi
+    fi
+fi
+
 # --if-stale (build.rs): tauri-build watches OUTPUT_PATH, and a SwiftPM relink here
 # makes the next cargo run rebuild voicetypr_lib. Skip only when OUTPUT_PATH is this
 # configuration's own build, no input changed since that build, and the Mach-O
@@ -160,8 +211,57 @@ sidecar_is_current() {
     [ -z "$newer" ]
 }
 
+restore_sidecar_from_cache() {
+    local cached_bin cached_stamp expected_sha actual_sha actual_arch tmp_out response
+    [ "$CACHE_ENABLED" = true ] || return 1
+    cached_bin="$CACHE_ENTRY_DIR/parakeet-sidecar-$TARGET_TRIPLE"
+    cached_stamp="$cached_bin.sha256"
+    [ -f "$cached_bin" ] && [ -f "$cached_stamp" ] || return 1
+    expected_sha=$(cat "$cached_stamp" 2>/dev/null) || return 1
+    actual_sha=$(shasum -a 256 < "$cached_bin" | cut -d ' ' -f 1) || return 1
+    [ -n "$expected_sha" ] && [ "$actual_sha" = "$expected_sha" ] || return 1
+    actual_arch=$(lipo -archs "$cached_bin" 2>/dev/null) || return 1
+    [ "$actual_arch" = "$EXPECTED_MACHO_ARCH" ] || return 1
+    # Verify JSON status smoke on cached binary before installing into dist/.
+    if ! command -v python3 >/dev/null 2>&1 && ! command -v jq >/dev/null 2>&1; then
+        return 1
+    fi
+    response=$(printf '%s\n' '{"type":"status"}' | "$cached_bin" 2>/dev/null) || return 1
+    status_response_is_valid "$response" || return 1
+
+    mkdir -p "$DIST_DIR"
+    tmp_out="$OUTPUT_PATH.tmp.$$"
+    cp -p "$cached_bin" "$tmp_out"
+    chmod +x "$tmp_out"
+    mv -f "$tmp_out" "$OUTPUT_PATH"
+    ln -sf "$(basename "$OUTPUT_PATH")" "$DIST_DIR/parakeet-sidecar"
+    printf '%s %s\n' "$BUILD_CONFIG" "$actual_sha" > "$STAMP_PATH"
+    return 0
+}
+
+save_sidecar_to_cache() {
+    local sha="$1"
+    local cached_bin tmp_bin tmp_stamp
+    [ "$CACHE_ENABLED" = true ] || return 0
+    mkdir -p "$CACHE_ENTRY_DIR" 2>/dev/null || return 0
+    cached_bin="$CACHE_ENTRY_DIR/parakeet-sidecar-$TARGET_TRIPLE"
+    tmp_bin="$cached_bin.tmp.$$"
+    tmp_stamp="$cached_bin.sha256.tmp.$$"
+    if cp -p "$OUTPUT_PATH" "$tmp_bin" 2>/dev/null; then
+        chmod +x "$tmp_bin" 2>/dev/null || true
+        printf '%s\n' "$sha" > "$tmp_stamp" 2>/dev/null || { rm -f "$tmp_bin" "$tmp_stamp"; return 0; }
+        mv -f "$tmp_bin" "$cached_bin" 2>/dev/null || { rm -f "$tmp_bin" "$tmp_stamp"; return 0; }
+        mv -f "$tmp_stamp" "$cached_bin.sha256" 2>/dev/null || rm -f "$tmp_stamp"
+    fi
+}
+
 if [ "$IF_STALE" = true ] && sidecar_is_current; then
     echo "✅ $BUILD_CONFIG sidecar is up to date: $OUTPUT_PATH"
+    exit 0
+fi
+
+if [ "$IF_STALE" = true ] && restore_sidecar_from_cache; then
+    echo "♻️  Restored $BUILD_CONFIG sidecar from cache (${CACHE_KEY:0:12}): $OUTPUT_PATH"
     exit 0
 fi
 
@@ -212,21 +312,6 @@ SYMLINK_PATH="$DIST_DIR/parakeet-sidecar"
 ln -sf "$(basename "$OUTPUT_PATH")" "$SYMLINK_PATH"
 echo "🔗 Symlink created: parakeet-sidecar -> $(basename "$OUTPUT_PATH")"
 
-status_response_is_valid() {
-    local response="$1"
-    if command -v python3 >/dev/null 2>&1; then
-        RESPONSE="$response" python3 -c 'import json, os, sys
-try:
-    payload = json.loads(os.environ.get("RESPONSE", ""))
-except Exception:
-    sys.exit(1)
-sys.exit(0 if isinstance(payload, dict) and payload.get("type") == "status" else 1)' >/dev/null 2>&1
-        return
-    fi
-    # -s: exactly one document, so a later "status" cannot hide earlier output.
-    printf '%s' "$response" | jq -s -e 'length == 1 and (.[0] | type == "object" and .type == "status")' >/dev/null 2>&1
-}
-
 # Verify binary architecture before executing it. The output must be one thin
 # slice for the requested target; a universal or host-arch binary is a build
 # failure, never a cache or verification success.
@@ -244,7 +329,9 @@ else
     exit 1
 fi
 
-printf '%s %s\n' "$BUILD_CONFIG" "$(shasum -a 256 < "$OUTPUT_PATH" | cut -d ' ' -f 1)" > "$STAMP_PATH"
+OUTPUT_SHA=$(shasum -a 256 < "$OUTPUT_PATH" | cut -d ' ' -f 1)
+printf '%s %s\n' "$BUILD_CONFIG" "$OUTPUT_SHA" > "$STAMP_PATH"
+save_sidecar_to_cache "$OUTPUT_SHA"
 
 # Print size
 SIZE=$(du -h "$OUTPUT_PATH" | cut -f1)
