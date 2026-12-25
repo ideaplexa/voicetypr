@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { useProviderModels, useAllProviderModels } from "./useProviderModels";
+import { useAllProviderModels } from "./useProviderModels";
 import { invoke } from "@tauri-apps/api/core";
 import type { AIProviderModel } from "@/types/providers";
 
@@ -20,113 +20,6 @@ const mockModels = [
   },
   { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", recommended: true },
 ];
-
-describe("useProviderModels", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("starts with empty state", () => {
-    const { result } = renderHook(() => useProviderModels("openai"));
-
-    expect(result.current.models).toEqual([]);
-    expect(result.current.loading).toBe(false);
-    expect(result.current.error).toBeNull();
-  });
-
-  it("fetches models successfully", async () => {
-    (invoke as ReturnType<typeof vi.fn>).mockResolvedValue(mockModels);
-
-    const { result } = renderHook(() => useProviderModels("openai"));
-
-    await act(async () => {
-      await result.current.fetchModels();
-    });
-
-    expect(invoke).toHaveBeenCalledWith("list_provider_models", { provider: "openai" });
-    expect(result.current.models).toEqual(mockModels);
-    expect(result.current.loading).toBe(false);
-    expect(result.current.error).toBeNull();
-  });
-
-  it("handles fetch error", async () => {
-    (invoke as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("API key invalid"));
-
-    const { result } = renderHook(() => useProviderModels("openai"));
-
-    await act(async () => {
-      await result.current.fetchModels();
-    });
-
-    expect(result.current.models).toEqual([]);
-    expect(result.current.loading).toBe(false);
-    expect(result.current.error).toBe("API key invalid");
-  });
-
-  it("sets loading state during fetch", async () => {
-    let resolvePromise: (value: unknown) => void;
-    const pendingPromise = new Promise((resolve) => {
-      resolvePromise = resolve;
-    });
-    (invoke as ReturnType<typeof vi.fn>).mockReturnValue(pendingPromise);
-
-    const { result } = renderHook(() => useProviderModels("openai"));
-
-    // Start fetch (don't await)
-    act(() => {
-      result.current.fetchModels();
-    });
-
-    // Should be loading
-    expect(result.current.loading).toBe(true);
-
-    // Resolve and check loading is false
-    await act(async () => {
-      resolvePromise!(mockModels);
-      await pendingPromise;
-    });
-
-    await waitFor(() => {
-      expect(result.current.loading).toBe(false);
-    });
-  });
-
-  it("clears models", async () => {
-    (invoke as ReturnType<typeof vi.fn>).mockResolvedValue(mockModels);
-
-    const { result } = renderHook(() => useProviderModels("openai"));
-
-    await act(async () => {
-      await result.current.fetchModels();
-    });
-
-    expect(result.current.models).toHaveLength(2);
-
-    act(() => {
-      result.current.clearModels();
-    });
-
-    expect(result.current.models).toEqual([]);
-    expect(result.current.error).toBeNull();
-  });
-
-  it("does not auto-fetch on mount", () => {
-    renderHook(() => useProviderModels("openai"));
-
-    expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it("skips fetch for custom provider", async () => {
-    const { result } = renderHook(() => useProviderModels("custom"));
-
-    await act(async () => {
-      await result.current.fetchModels();
-    });
-
-    // Should not call invoke for custom provider
-    expect(invoke).not.toHaveBeenCalled();
-  });
-});
 
 describe("useAllProviderModels", () => {
   beforeEach(() => {

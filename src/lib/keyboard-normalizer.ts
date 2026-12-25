@@ -55,23 +55,7 @@ function normalizeSingleKey(key: string): string {
     return keyMapLower[lowerKey];
   }
 
-  // Handle exact case matches for special formatting
-  const keyMap: Record<string, string> = {
-    Return: "Enter",
-    ArrowUp: "Up",
-    ArrowDown: "Down",
-    ArrowLeft: "Left",
-    ArrowRight: "Right",
-    Cmd: "CommandOrControl",
-    Ctrl: "CommandOrControl",
-    Control: "Control", // Keep Control as Control for macOS Cmd+Ctrl support
-    Command: "CommandOrControl",
-    Super: "Super", // Keep Super as Super for macOS Command key
-    Option: "Alt",
-    Meta: "CommandOrControl",
-  };
-
-  return keyMap[key] || key;
+  return key;
 }
 
 /**

@@ -32,7 +32,7 @@ import { createLogger } from "@/lib/logger";
 const log = createLogger("remote-server-card");
 
 import type { ConnectionStatus, SavedConnection } from "@/types";
-export type { ConnectionStatus, SavedConnection } from "@/types";
+export type { SavedConnection } from "@/types";
 
 export interface StatusResponse {
   tls_fingerprint?: string | null;

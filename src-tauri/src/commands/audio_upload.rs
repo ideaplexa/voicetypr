@@ -17,5 +17,4 @@ pub use diarization::diarize_audio_file;
 pub(crate) use pipeline::transcribe_upload_audio;
 #[allow(unused_imports)]
 pub(crate) use types::group_words_into_speaker_text;
-#[allow(unused_imports)]
-pub use types::{CliTranscriptionOptions, UploadDiarizationSegment, UploadTranscription};
+pub use types::CliTranscriptionOptions;

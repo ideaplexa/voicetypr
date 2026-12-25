@@ -1,6 +1,5 @@
 use crate::emit_to_all;
 use crate::parakeet::ParakeetManager;
-use crate::utils::onboarding_logger;
 #[cfg(debug_assertions)]
 use crate::utils::system_monitor;
 use crate::whisper::manager::{ActiveDownloads, WhisperManager};
@@ -76,7 +75,6 @@ impl ModelEngine {
 #[derive(Clone, Copy, Debug)]
 struct DownloadTarget {
     engine: ModelEngine,
-    size_bytes: u64,
 }
 
 #[tauri::command]
@@ -111,12 +109,6 @@ pub async fn download_model(
     #[cfg(debug_assertions)]
     system_monitor::log_resources_before_operation("MODEL_DOWNLOAD");
 
-    // Log to onboarding if in onboarding context
-    let model_size_mb = download_target.size_bytes / (1024 * 1024); // bytes → MB
-    onboarding_logger::with_onboarding_logger(|logger| {
-        logger.log_model_download_start(&model_name, model_size_mb);
-    });
-
     let app_handle = app.clone();
 
     let model_name_clone = model_name.clone();
@@ -137,11 +129,6 @@ pub async fn download_model(
                 model_name_clone,
                 progress
             );
-
-            // Log to onboarding if active
-            onboarding_logger::with_onboarding_logger(|logger| {
-                logger.log_model_download_progress(&model_name_clone, progress as u8);
-            });
 
             super::engine_switch::download_progress(&app_handle, &model_name_clone, progress);
 
@@ -281,12 +268,6 @@ pub async fn download_model(
                 download_start.elapsed().as_millis() as u64,
             );
 
-            // Log to onboarding if active
-            onboarding_logger::with_onboarding_logger(|logger| {
-                // Calculate duration if possible
-                logger.log_model_download_complete(&model_name, 0); // TODO: track actual duration
-            });
-
             // Refresh/verify downloaded status
             match download_target.engine {
                 ModelEngine::Whisper => {
@@ -389,11 +370,6 @@ pub async fn download_model(
                 download_error_class(&e)
             );
 
-            // Log to onboarding if active
-            onboarding_logger::with_onboarding_logger(|logger| {
-                logger.log_model_download_failed(&model_name, download_error_class(&e));
-            });
-
             // Emit download-error event
             if let Err(emit_err) = emit_to_all(
                 &app,
@@ -467,11 +443,8 @@ async fn identify_download_target(
     match engine {
         ModelEngine::Whisper => {
             let manager = whisper_state.read().await;
-            if let Some(info) = manager.get_models_status().get(model_name) {
-                Ok(DownloadTarget {
-                    engine,
-                    size_bytes: info.size,
-                })
+            if manager.get_models_status().contains_key(model_name) {
+                Ok(DownloadTarget { engine })
             } else {
                 Err(format!(
                     "Model '{}' not found in Whisper registry",
@@ -481,17 +454,11 @@ async fn identify_download_target(
         }
         ModelEngine::Parakeet => {
             #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-            if let Some(model) = crate::parakeet::onnx::download::model(model_name) {
-                return Ok(DownloadTarget {
-                    engine,
-                    size_bytes: model.size(),
-                });
+            if crate::parakeet::onnx::download::model(model_name).is_some() {
+                return Ok(DownloadTarget { engine });
             }
-            if let Some(definition) = parakeet_manager.get_model_definition(model_name) {
-                Ok(DownloadTarget {
-                    engine,
-                    size_bytes: definition.estimated_size,
-                })
+            if parakeet_manager.get_model_definition(model_name).is_some() {
+                Ok(DownloadTarget { engine })
             } else {
                 Err(format!(
                     "Model '{}' not found in Parakeet registry",

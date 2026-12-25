@@ -66,8 +66,6 @@ pub fn log_model_operation(
     }
 }
 
-// Removed: log_system_resources - use diagnostics::system module instead
-
 /// Log state transitions with validation
 pub fn log_state_transition(
     component: &str,
@@ -96,15 +94,6 @@ pub fn log_state_transition(
     }
 }
 
-/// Log GPU/Hardware information
-#[allow(dead_code)] // Available for hardware diagnostics when needed
-pub fn log_hardware_info(component: &str, info: &HashMap<String, String>) {
-    log::info!("🎮 HARDWARE [{}]", component);
-    if !info.is_empty() {
-        log::info!("   📊 Hardware Info: {:?}", info);
-    }
-}
-
 /// Log file operations with details
 pub fn log_file_operation(
     operation: &str,
@@ -126,10 +115,6 @@ pub fn log_file_operation(
         log::error!("   ❌ Error: {}", err);
     }
 }
-
-// Removed: log_network_operation - use diagnostics::network module instead
-
-// Removed: create_context - use diagnostics::create_context instead
 
 /// Lightweight logging macro for hot paths (no HashMap allocation)
 /// Use this instead of log_context! in performance-critical code
@@ -258,16 +243,6 @@ pub fn log_with_context(level: log::Level, operation: &str, context: &[(&str, &s
         log::Level::Warn => log::warn!("{}{}", operation, ctx),
         log::Level::Error => log::error!("{}{}", operation, ctx),
         _ => log::info!("{}{}", operation, ctx),
-    }
-}
-
-/// Log critical path operations (recording, transcription, etc)
-#[allow(dead_code)] // Useful for marking critical operations in future
-pub fn log_critical_operation(operation: &str, status: &str, details: Option<&str>) {
-    if let Some(d) = details {
-        log::info!("⭐ {} - {}: {}", operation, status, d);
-    } else {
-        log::info!("⭐ {} - {}", operation, status);
     }
 }
 

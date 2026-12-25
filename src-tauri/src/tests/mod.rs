@@ -23,15 +23,6 @@ mod language_tests;
 mod panic_prevention_tests;
 
 #[cfg(test)]
-mod error_event_tests;
-
-#[cfg(test)]
-mod test_data_helpers;
-
-#[cfg(test)]
-mod logging_performance_tests;
-
-#[cfg(test)]
 mod log_commands_tests;
 
 #[cfg(test)]
