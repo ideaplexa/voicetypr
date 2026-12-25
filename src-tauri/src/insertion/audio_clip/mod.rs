@@ -254,6 +254,16 @@ fn settle_audio_clip(
     (Ok(Ok(outcome)), false)
 }
 
+/// A take whose key may have gone is an uncertain paste, never a discard,
+/// even when a cancel also landed.
+fn map_clip_error(may_have_posted: bool, discarded: bool) -> PasteError {
+    if discarded && !may_have_posted {
+        PasteError::Discarded
+    } else {
+        PasteError::Failed
+    }
+}
+
 /// Paste a take's audio file. Every non-held outcome is presented as the
 /// audio-clip paste receipt; no path or audio ever enters feedback or logs.
 ///
@@ -415,21 +425,20 @@ pub(crate) async fn paste_dictation_clip(
         Ok(Ok(values)) => values,
         Ok(Err(error)) => {
             let state = app.state::<crate::AppState>();
+            let may_have_posted = guard.posted.load(std::sync::atomic::Ordering::Acquire);
             let discarded = crate::commands::audio::delivery_aborted(
                 state.is_take_cancelled(generation),
                 generation,
             );
-            let error = if discarded {
-                PasteError::Discarded
-            } else {
+            let mapped = map_clip_error(may_have_posted, discarded);
+            if mapped == PasteError::Failed {
                 log::error!("Failed to insert audio clip: {error}");
-                PasteError::Failed
-            };
+            }
             super::super::commands::pill_feedback::hide_after_failed_delivery(&app, generation);
             return AudioClipInsertion {
                 insertion: Insertion {
-                    result: Err(error),
-                    may_have_posted: guard.posted.load(std::sync::atomic::Ordering::Acquire),
+                    result: Err(mapped),
+                    may_have_posted,
                 },
             };
         }

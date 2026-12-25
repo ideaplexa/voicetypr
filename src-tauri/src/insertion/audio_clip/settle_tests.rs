@@ -76,3 +76,11 @@ fn a_clip_still_on_the_clipboard_is_left_for_a_manual_paste() {
         }
     }
 }
+
+#[test]
+fn a_cancel_after_the_key_is_a_failed_paste_not_a_discard() {
+    assert_eq!(map_clip_error(true, true), PasteError::Failed);
+    assert_eq!(map_clip_error(false, true), PasteError::Discarded);
+    assert_eq!(map_clip_error(false, false), PasteError::Failed);
+    assert_eq!(map_clip_error(true, false), PasteError::Failed);
+}
