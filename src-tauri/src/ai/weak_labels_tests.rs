@@ -51,6 +51,10 @@ fn default_language_is_rejected_without_skip_shadow_or_a_language_code() {
         "",
         "AUTO",
         "unknown",
+        "--",
+        "99",
+        "en-",
+        "en-1",
     ] {
         let error = run_fixture(&args(&golden, None, &out, Some(invalid)))
             .unwrap_err()

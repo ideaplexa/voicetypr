@@ -270,13 +270,22 @@ fn validate_args(args: &EvalArgs) -> EvalResult<()> {
     Ok(())
 }
 fn language_code(value: &str) -> bool {
-    (2..=16).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        && !["auto", "unknown"]
+    if !(2..=16).contains(&value.len())
+        || ["auto", "unknown"]
             .iter()
             .any(|reserved| value.eq_ignore_ascii_case(reserved))
+    {
+        return false;
+    }
+    let mut parts = value.split(|c| c == '-' || c == '_');
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    (2..=3).contains(&primary.len())
+        && primary.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|sub| {
+            (2..=8).contains(&sub.len()) && sub.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
 }
 /// Called before building Tauri: deterministic fixture CI needs no GUI, keys, or network.
 pub(crate) fn run_fixture(args: &EvalArgs) -> EvalResult<()> {
