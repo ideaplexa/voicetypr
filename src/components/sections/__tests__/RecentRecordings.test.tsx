@@ -26,7 +26,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 vi.mock("@/contexts/ReadinessContext", () => ({
-  useCanRecord: () => true,
   useReadiness: () => mockReadiness,
   useCanAutoInsert: () => true,
 }));

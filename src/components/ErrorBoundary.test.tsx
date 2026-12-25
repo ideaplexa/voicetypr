@@ -2,12 +2,7 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {
-  AppErrorBoundary,
-  RecordingErrorBoundary,
-  SettingsErrorBoundary,
-  ModelManagementErrorBoundary,
-} from "./ErrorBoundary";
+import { AppErrorBoundary } from "./ErrorBoundary";
 
 // Component that throws an error
 const ThrowError = ({ shouldThrow }: { shouldThrow: boolean }) => {
@@ -174,145 +169,15 @@ describe("ErrorBoundary Components", () => {
     });
   });
 
-  describe("RecordingErrorBoundary", () => {
-    it("should render children normally", () => {
-      render(
-        <RecordingErrorBoundary>
-          <div>Recording UI</div>
-        </RecordingErrorBoundary>,
-      );
-
-      expect(screen.getByText("Recording UI")).toBeInTheDocument();
-    });
-
-    it("should show error fallback and log recording errors", () => {
-      const localConsoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-      render(
-        <RecordingErrorBoundary>
-          <ThrowError shouldThrow={true} />
-        </RecordingErrorBoundary>,
-      );
-
-      expect(screen.getByText("Something went wrong")).toBeInTheDocument();
-      expect(localConsoleErrorSpy).toHaveBeenCalledWith(
-        "Recording error:",
-        expect.objectContaining({ message: "Test error message" }),
-      );
-
-      localConsoleErrorSpy.mockRestore();
-    });
-  });
-
-  describe("SettingsErrorBoundary", () => {
-    it("should render children normally", () => {
-      render(
-        <SettingsErrorBoundary>
-          <div>Settings UI</div>
-        </SettingsErrorBoundary>,
-      );
-
-      expect(screen.getByText("Settings UI")).toBeInTheDocument();
-    });
-
-    it("should show custom settings error fallback", () => {
-      render(
-        <SettingsErrorBoundary>
-          <ThrowError shouldThrow={true} />
-        </SettingsErrorBoundary>,
-      );
-
-      expect(screen.getByText(/Failed to load settings:/)).toBeInTheDocument();
-      // The error message is part of the same text node as "Failed to load settings:"
-      expect(screen.getByText(/Failed to load settings: Test error message/)).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    });
-
-    it("should have styled error container", () => {
-      render(
-        <SettingsErrorBoundary>
-          <ThrowError shouldThrow={true} />
-        </SettingsErrorBoundary>,
-      );
-
-      const errorContainer = screen.getByText(/Failed to load settings:/).parentElement;
-      expect(errorContainer).toHaveClass(
-        "p-4",
-        "border",
-        "border-destructive/20",
-        "rounded-lg",
-        "bg-destructive/5",
-      );
-    });
-  });
-
-  describe("ModelManagementErrorBoundary", () => {
-    it("should render children normally", () => {
-      render(
-        <ModelManagementErrorBoundary>
-          <div>Model Management UI</div>
-        </ModelManagementErrorBoundary>,
-      );
-
-      expect(screen.getByText("Model Management UI")).toBeInTheDocument();
-    });
-
-    it("should show custom model error fallback", () => {
-      render(
-        <ModelManagementErrorBoundary>
-          <ThrowError shouldThrow={true} />
-        </ModelManagementErrorBoundary>,
-      );
-
-      expect(screen.getByText("Error loading models")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Reload Models" })).toBeInTheDocument();
-    });
-
-    it("should reset when reload button is clicked", async () => {
-      const user = userEvent.setup();
-      let throwError = true;
-
-      const TestComponent = () => {
-        return <ThrowError shouldThrow={throwError} />;
-      };
-
-      const { rerender } = render(
-        <ModelManagementErrorBoundary>
-          <TestComponent />
-        </ModelManagementErrorBoundary>,
-      );
-
-      // Should show error
-      expect(screen.getByText("Error loading models")).toBeInTheDocument();
-
-      // Fix the error condition
-      throwError = false;
-
-      // Click reload
-      const reloadButton = screen.getByRole("button", { name: "Reload Models" });
-      await user.click(reloadButton);
-
-      // Rerender
-      rerender(
-        <ModelManagementErrorBoundary>
-          <TestComponent />
-        </ModelManagementErrorBoundary>,
-      );
-
-      // Should show normal content
-      expect(screen.getByText("No error")).toBeInTheDocument();
-    });
-  });
-
   describe("Error Boundary Integration", () => {
     it("should handle nested error boundaries", () => {
       render(
         <AppErrorBoundary>
           <div>
             <h1>App Level</h1>
-            <RecordingErrorBoundary>
+            <AppErrorBoundary>
               <ThrowError shouldThrow={true} />
-            </RecordingErrorBoundary>
+            </AppErrorBoundary>
             <div>Other app content</div>
           </div>
         </AppErrorBoundary>,
@@ -328,16 +193,16 @@ describe("ErrorBoundary Components", () => {
     it("should isolate errors between boundaries", () => {
       render(
         <div>
-          <RecordingErrorBoundary>
+          <AppErrorBoundary>
             <ThrowError shouldThrow={true} />
-          </RecordingErrorBoundary>
-          <SettingsErrorBoundary>
+          </AppErrorBoundary>
+          <AppErrorBoundary>
             <div>Settings are fine</div>
-          </SettingsErrorBoundary>
+          </AppErrorBoundary>
         </div>,
       );
 
-      // Recording error should be shown
+      // First error should be shown
       expect(screen.getByText("Something went wrong")).toBeInTheDocument();
       // Settings should render normally
       expect(screen.getByText("Settings are fine")).toBeInTheDocument();

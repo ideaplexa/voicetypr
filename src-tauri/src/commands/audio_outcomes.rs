@@ -337,27 +337,6 @@ pub(super) fn ai_failure_category(error: &AiProviderError) -> &'static str {
     crate::ai::polish::fallback_reason_code(error)
 }
 
-#[cfg(test)]
-pub(super) fn ai_failure_notice(error: &AiProviderError) -> &'static str {
-    match error {
-        AiProviderError::MissingApiKey => "AI key missing — check Settings",
-        AiProviderError::InvalidApiKey => "AI key invalid — check Settings",
-        AiProviderError::InvalidModel => "AI model unavailable",
-        AiProviderError::UnsupportedProvider => "AI provider not supported",
-        AiProviderError::Timeout => "AI service timed out",
-        AiProviderError::Canceled => "AI formatting cancelled",
-        AiProviderError::RateLimited => "AI rate limited",
-        AiProviderError::ServiceUnavailable => "AI service unavailable",
-        AiProviderError::Network => "Couldn't reach the AI service",
-        AiProviderError::BadResponse => "AI service error",
-        AiProviderError::Internal => "AI formatting failed",
-        AiProviderError::OutputGuard(_) => "Polish skipped — raw text pasted",
-        AiProviderError::CliAuthRequired(_) => "Polish sign-in required",
-        AiProviderError::CliOutdated(_) => "CLI update required",
-        AiProviderError::AgentCli(_) => "Polish failed",
-    }
-}
-
 pub(super) fn ai_failure_payload(error: &AiProviderError) -> serde_json::Value {
     serde_json::json!({
         "category": ai_failure_category(error),

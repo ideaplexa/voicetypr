@@ -46,12 +46,6 @@ export function useReadiness() {
   return context;
 }
 
-// Convenience helpers that match the computed values from useAppReadiness
-export function useCanRecord() {
-  const context = useContext(ReadinessContext);
-  return context?.canRecord || false;
-}
-
 export function useCanAutoInsert() {
   const context = useContext(ReadinessContext);
   return context?.canAutoInsert || false;

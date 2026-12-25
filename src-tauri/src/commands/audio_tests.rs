@@ -1,8 +1,8 @@
 use super::lifecycle::{should_hide_pill_when_idle, start_continuation_is_stale};
 use super::outcomes::ai_failure_payload;
 use super::{
-    ai_failure_category, ai_failure_notice, begin_recording_generation,
-    build_failed_transcription_row, build_remote_transcription_result, build_transcription_job,
+    ai_failure_category, begin_recording_generation, build_failed_transcription_row,
+    build_remote_transcription_result, build_transcription_job,
     build_translation_failed_history_metadata, build_writing_history_metadata,
     classify_polish_outcome, consume_pending_stop_after_start, decide_start_readiness,
     emit_recording_too_short_feedback, finalize_in_flight_audio, is_ai_auth_error,
@@ -797,17 +797,6 @@ fn ai_polish_failure_payload_keeps_enhancing_failed_compatible() {
 }
 
 #[test]
-fn ai_polish_failure_notice_returns_short_human_message() {
-    let notice = ai_failure_notice(&crate::ai::error::AiProviderError::BadResponse);
-    assert_eq!(notice, "AI service error");
-    assert!(!notice.contains("unpolished"), "must not say 'unpolished'");
-    assert!(
-        !notice.contains("bad response"),
-        "must not leak raw variant label"
-    );
-}
-
-#[test]
 fn ai_polish_auth_errors_are_detected_for_settings_notice() {
     assert!(is_ai_auth_error(
         &crate::ai::error::AiProviderError::MissingApiKey
@@ -1220,72 +1209,6 @@ fn save_transcription_without_metadata_no_writing_key() {
         data["writing"] = m;
     }
     assert!(!data.as_object().unwrap().contains_key("writing"));
-}
-
-#[test]
-fn ai_failure_notice_network_returns_short_human_message() {
-    use crate::ai::error::AiProviderError;
-    let notice = ai_failure_notice(&AiProviderError::Network);
-    assert_eq!(notice, "Couldn't reach the AI service");
-    // Must not expose internal error jargon or the old "unpolished text" phrasing
-    assert!(!notice.contains("unpolished"));
-    assert!(!notice.contains("inserted"));
-    assert!(notice.len() < 60);
-}
-
-#[test]
-fn ai_failure_notice_auth_errors_stay_short_and_calm() {
-    use crate::ai::error::AiProviderError;
-    for variant in [
-        AiProviderError::MissingApiKey,
-        AiProviderError::InvalidApiKey,
-    ] {
-        let notice = ai_failure_notice(&variant);
-        assert!(
-            !notice.contains("unpolished"),
-            "must not say 'unpolished': {notice}"
-        );
-        assert!(
-            !notice.contains("AI polish failed"),
-            "must not expose internal prefix: {notice}"
-        );
-        assert!(notice.len() < 60, "must be short: {notice}");
-    }
-}
-
-#[test]
-fn ai_failure_notice_covers_all_variants_without_internal_strings() {
-    use crate::ai::error::AiProviderError;
-    let variants = [
-        AiProviderError::MissingApiKey,
-        AiProviderError::InvalidApiKey,
-        AiProviderError::InvalidModel,
-        AiProviderError::UnsupportedProvider,
-        AiProviderError::Timeout,
-        AiProviderError::Canceled,
-        AiProviderError::RateLimited,
-        AiProviderError::ServiceUnavailable,
-        AiProviderError::Network,
-        AiProviderError::BadResponse,
-        AiProviderError::Internal,
-    ];
-    for variant in variants {
-        let notice = ai_failure_notice(&variant);
-        assert!(
-            !notice.contains("unpolished"),
-            "internal phrasing in: {notice}"
-        );
-        assert!(
-            !notice.contains("AI polish failed"),
-            "internal prefix in: {notice}"
-        );
-        assert!(notice.len() < 60, "too long: {notice}");
-        // Must start with something legible (not lowercase "ai" etc.)
-        assert!(
-            notice.starts_with(|c: char| c.is_uppercase() || c == '\''),
-            "should start with uppercase or apostrophe: {notice}"
-        );
-    }
 }
 
 fn unique_side_effect_path(label: &str) -> std::path::PathBuf {

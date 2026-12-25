@@ -167,15 +167,6 @@ export function Radio({ on }: { on: boolean }) {
   );
 }
 
-/** A rounded white list with hairline rows, as on the language and model screens. */
-export function FrameList({ className, children }: { className?: string; children: ReactNode }) {
-  return (
-    <div className={cn("flex flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card", className)}>
-      {children}
-    </div>
-  );
-}
-
 export function Tag({ tone = "sage", children }: { tone?: "sage" | "plain"; children: ReactNode }) {
   return (
     <span

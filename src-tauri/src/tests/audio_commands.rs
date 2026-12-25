@@ -230,76 +230,6 @@ mod tests {
     // arrives while recording start is blocked by slow license validation.
 
     #[test]
-    fn test_ptt_key_held_set_and_cleared() {
-        let app_state = AppState::new();
-
-        // Simulate key-down
-        app_state
-            .ptt_key_held
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(app_state
-            .ptt_key_held
-            .load(std::sync::atomic::Ordering::SeqCst));
-
-        // Simulate key-up (swap returns previous value)
-        let was_held = app_state
-            .ptt_key_held
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(was_held);
-        assert!(!app_state
-            .ptt_key_held
-            .load(std::sync::atomic::Ordering::SeqCst));
-    }
-
-    #[test]
-    fn test_ptt_key_release_while_starting_sets_pending_stop() {
-        let app_state = AppState::new();
-
-        // Simulate: recording mode is PTT
-        {
-            let mut mode = app_state.recording_mode.lock().unwrap();
-            *mode = crate::RecordingMode::PushToTalk;
-        }
-
-        // Simulate: key-down starts the process
-        app_state
-            .ptt_key_held
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        // State transitions to Starting
-        app_state
-            .recording_state
-            .force_set(RecordingState::Starting)
-            .unwrap();
-        assert_eq!(app_state.get_current_state(), RecordingState::Starting);
-
-        // Simulate: key-up arrives while Starting
-        let was_held = app_state
-            .ptt_key_held
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(was_held); // Key was held before release
-
-        // PTT handler should queue the stop for this take
-        *app_state.pending_stop_requested.lock().unwrap() = Some((1, std::time::Instant::now()));
-
-        // Simulate: start_recording reaches Recording state and checks the flag
-        app_state
-            .recording_state
-            .force_set(RecordingState::Recording)
-            .unwrap();
-        let pending = app_state
-            .pending_stop_requested
-            .lock()
-            .unwrap()
-            .take()
-            .is_some();
-        assert!(
-            pending,
-            "pending_stop_after_start should be true when key-up happened during Starting"
-        );
-    }
-
-    #[test]
     fn test_ptt_guard_detects_released_key() {
         let app_state = AppState::new();
 
@@ -415,31 +345,6 @@ mod tests {
         assert!(
             app_state.pending_stop_requested.lock().unwrap().is_none(),
             "PTT abort cleanup must not leave a stale pending stop for the next recording"
-        );
-    }
-
-    #[test]
-    fn test_duplicate_ptt_key_release_ignored() {
-        let app_state = AppState::new();
-
-        // First key-down
-        app_state
-            .ptt_key_held
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        // First key-up: swap returns true (was held), now false
-        let first_swap = app_state
-            .ptt_key_held
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(first_swap);
-
-        // Second key-up (duplicate event): swap returns false (already released)
-        let second_swap = app_state
-            .ptt_key_held
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            !second_swap,
-            "Duplicate key release should return false from swap"
         );
     }
 }
