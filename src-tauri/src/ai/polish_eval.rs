@@ -277,7 +277,7 @@ fn language_code(value: &str) -> bool {
     {
         return false;
     }
-    let mut parts = value.split(|c| c == '-' || c == '_');
+    let mut parts = value.split(['-', '_']);
     let Some(primary) = parts.next() else {
         return false;
     };
