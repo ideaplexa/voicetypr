@@ -5,13 +5,15 @@
 //! failure before the first token stops the worker, loads Core ML and runs that
 //! same take there, and the rest of the session stays on Core ML. A failure
 //! after the first token, or a cancel, ends the take with a typed error; a lost
-//! or hung worker also retires the pilot. Log lines carry numbers and fixed
-//! words only.
+//! or hung worker also retires the pilot. A take over 35 s is decoded in chunks
+//! (`long_take`), where any failure but a cancel goes to Core ML. Log lines
+//! carry numbers and fixed words only.
 #![cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
     allow(dead_code)
 )]
 
+mod long_take;
 mod package;
 mod worker;
 
@@ -187,7 +189,7 @@ impl NanoMetal {
 
     /// `serving`: the pilot is active for this model under the settings
     /// (see `serves`). A take it still cannot serve (a language arriving with
-    /// the request, a take over the cap) is routed to Core ML like a fallback,
+    /// the request, a take over the 30 min cap) is routed to Core ML like a fallback,
     /// but counted apart from worker failures.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn take(
@@ -306,7 +308,7 @@ impl NanoMetal {
         let Some(worker) = session.worker.as_mut() else {
             return (give_up(Fallback::Load), unloaded_coreml);
         };
-        let outcome = worker.transcribe(&pcm, &language, stop).await;
+        let outcome = long_take::transcribe(worker, &pcm, &language, &stop).await;
         let duration = pcm.len() as f32 / SAMPLE_RATE as f32;
         let spec = session.spec;
         let attempt = match outcome {

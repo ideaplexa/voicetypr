@@ -179,20 +179,7 @@ async fn admitted_take_runs_on_the_worker_and_stays_warm() {
     assert_eq!(f.pids().len(), 1, "the worker stays warm between takes");
 }
 
-#[tokio::test]
-async fn take_longer_than_encoder_cap_uses_coreml() {
-    let f = fixture();
-    let pilot = f.worker(OK);
-    assert!(matches!(
-        take(&pilot, &f.wav(35.5)).await,
-        Attempt::Fallback(Fallback::TooLong)
-    ));
-    assert!(f.pids().is_empty(), "no worker for a take over the cap");
-    assert!(matches!(take(&pilot, &f.wav(34.9)).await, Attempt::Off));
-    let f = fixture();
-    let pilot = f.worker(OK);
-    assert_eq!(text(take(&pilot, &f.wav(34.9)).await), "own words");
-}
+mod long_take;
 
 #[tokio::test]
 async fn admission_rejects_wrong_size_or_hash_and_stays_on_coreml_without_rehashing() {

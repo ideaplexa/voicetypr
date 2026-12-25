@@ -16,9 +16,9 @@ const LANGUAGES: [&str; 14] = [
     "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
 ];
 pub(super) const SAMPLE_RATE: u32 = 16_000;
-/// The encoder holds 3,501 frames (35 s); longer takes go to Core ML until the
-/// runtime can chunk.
-pub(crate) const MAX_SAMPLES: usize = 35 * SAMPLE_RATE as usize;
+/// 30 minutes, the longest transcription watchdog; longer takes go to Core ML.
+/// Takes over the encoder's 35 s are chunked (`long_take`).
+pub(crate) const MAX_AUDIO_SAMPLES: usize = 30 * 60 * SAMPLE_RATE as usize;
 const MIN_SAMPLES: usize = 320;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub(super) fn read_audio(path: &Path) -> Result<Vec<f32>, Fallback> {
     if spec.channels != 1 || spec.sample_rate != SAMPLE_RATE {
         return Err(Fallback::Audio);
     }
-    if reader.duration() as usize > MAX_SAMPLES {
+    if reader.duration() as usize > MAX_AUDIO_SAMPLES {
         return Err(Fallback::TooLong);
     }
     let pcm: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
