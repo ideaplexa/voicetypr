@@ -427,7 +427,8 @@ fn openai_vocab_compilation_separates_gpt_transcribe_keywords_from_prompt() {
         }],
         ..Default::default()
     };
-    let (prompt, keywords) = adapters::compile_openai_vocab("gpt-transcribe", &settings, Some("en"));
+    let (prompt, keywords) =
+        adapters::compile_openai_vocab("gpt-transcribe", &settings, Some("en"));
     assert!(prompt.is_none());
     assert_eq!(keywords, vec!["Voicetypr", "voice typer"]);
 
@@ -470,6 +471,13 @@ fn soniox_words_group_into_speaker_lines_and_rt_folders_satisfy_stream_gate() {
             confidence: None,
         },
         crate::transcription::TranscriptionWord {
+            text: " fellow".into(),
+            start_ms: Some(10),
+            end_ms: Some(20),
+            speaker_id: Some("Speaker 1".into()),
+            confidence: None,
+        },
+        crate::transcription::TranscriptionWord {
             text: "Bye.".into(),
             start_ms: Some(20),
             end_ms: Some(40),
@@ -479,9 +487,12 @@ fn soniox_words_group_into_speaker_lines_and_rt_folders_satisfy_stream_gate() {
     ];
     assert_eq!(
         crate::commands::audio::group_words_into_speaker_text(&words),
-        "Speaker 1: Hello\n\nSpeaker 2: Bye."
+        "Speaker 1: Hello fellow\n\nSpeaker 2: Bye."
     );
-    assert!(StreamSessionGate::assert_committed_monotonic("Hello", "Hello world"));
+    assert!(StreamSessionGate::assert_committed_monotonic(
+        "Hello",
+        "Hello world"
+    ));
 }
 
 #[tokio::test]

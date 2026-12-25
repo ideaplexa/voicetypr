@@ -513,7 +513,9 @@ pub(crate) fn crate_location(filename: &str) -> Option<String> {
         })?;
     if relative.len() > 160
         || relative.contains("..")
-        || !relative.chars().all(|c| c.is_ascii_alphanumeric() || "/_-.".contains(c))
+        || !relative
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/_-.".contains(c))
     {
         return None;
     }

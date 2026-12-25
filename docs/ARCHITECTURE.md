@@ -22,7 +22,8 @@ src/                         React main window and vanilla DOM island
   lib/EventCoordinator.ts    routes backend events to main / pill / onboarding
   types.ts, types/           shared types — mirror Rust structs by hand
 src-tauri/                   Rust backend (workspace: ., crates/keytrigger,
-                             crates/transcript-text, crates/vulkan-device-select)
+                             crates/transcript-text, crates/voicetypr-cloud-stt,
+                             crates/voicetypr-speech, crates/vulkan-device-select)
 sidecar/parakeet-swift/      macOS Parakeet engine (Swift + FluidAudio 0.17.4)
 sidecar/whisper-vulkan/      Windows GPU Whisper engine (Rust + whisper-rs/Vulkan)
 plans/                       plan ledger (README.md), SMOKE.md, MASTER-PLAN.md

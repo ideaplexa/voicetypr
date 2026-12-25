@@ -9,35 +9,19 @@
 //! API keys live in the encrypted secure store under `stt_api_key_<id>`.
 
 mod adapters;
-pub(crate) mod assemblyai;
-mod cohere;
-pub(crate) mod common;
-mod deepgram;
-pub(crate) mod gemini;
-pub(crate) mod gemini_ws;
-mod groq;
-mod openai;
-pub(crate) mod pcm16;
-mod soniox;
 mod soniox_app;
-mod soniox_tokens;
-mod ws_audio;
 pub(crate) mod ws_handoff;
-pub(crate) mod ws_session;
-// Realtime (WebSocket) streaming path — reachable from the recorder tap factory
-// in commands::audio (plan 043).
-pub(crate) mod deepgram_rt;
-pub(crate) mod deepgram_ws;
+
 pub(crate) use deepgram::is_nova3 as is_deepgram_nova3;
-pub(crate) mod muse;
-pub(crate) mod openai_ws;
-pub(crate) mod soniox_rt;
-pub(crate) mod soniox_ws;
 pub(crate) use soniox_app::{
     cleanup_stored, storage_counts, SonioxCleanupResult, SonioxStorageCounts,
 };
+pub use voicetypr_cloud_stt::CloudTranscript;
+pub(crate) use voicetypr_cloud_stt::{
+    assemblyai, cohere, common, deepgram, deepgram_ws, gemini, gemini_ws, groq, muse, openai,
+    openai_ws, soniox, soniox_ws, ws_session,
+};
 
-use crate::transcription::TranscriptionWord;
 use std::collections::HashMap;
 use std::path::Path;
 use tauri::AppHandle;
@@ -53,25 +37,6 @@ pub enum CloudProvider {
     Gemini,
     Muse,
     AssemblyAi,
-}
-
-/// Transcript returned by a cloud provider, optionally with per-word speaker data.
-#[derive(Debug, Clone)]
-pub struct CloudTranscript {
-    pub text: String,
-    pub words: Vec<TranscriptionWord>,
-    /// True only when the adapter actually sent the style hint in its prompt.
-    pub(crate) whisper_style_hint_sent: bool,
-}
-
-impl From<String> for CloudTranscript {
-    fn from(text: String) -> Self {
-        Self {
-            text,
-            words: vec![],
-            whisper_style_hint_sent: false,
-        }
-    }
 }
 
 /// Settings-store key for the per-provider selected API model map.
@@ -409,7 +374,8 @@ impl CloudProvider {
                 result.map(CloudTranscript::from)
             }
             Self::Openai => {
-                let (prompt, keywords) = adapters::compile_openai_vocab(model, vocabulary, language);
+                let (prompt, keywords) =
+                    adapters::compile_openai_vocab(model, vocabulary, language);
                 Box::pin(openai::transcribe_typed(
                     api_key,
                     model,

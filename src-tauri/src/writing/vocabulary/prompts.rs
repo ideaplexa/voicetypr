@@ -95,7 +95,7 @@ fn fit_context(
 /// output keeps capitals and punctuation. It is a single constant on purpose:
 /// remove it (or empty it) if a real-speech run shows it hurting accuracy.
 /// [`strip_whisper_style_hint`] keeps it from ever reaching the output.
-pub const WHISPER_STYLE_HINT: &str = "Hello, this is a well-punctuated transcript.";
+pub use voicetypr_cloud_stt::WHISPER_STYLE_HINT;
 
 /// Prepends [`WHISPER_STYLE_HINT`] to `prompt` for English speech when the
 /// result still fits in `max_bytes`; otherwise returns `prompt` unchanged.

@@ -67,28 +67,38 @@ describe('O1 review integration contracts', () => {
     expect(source).toContain('.max_capture_attempts(1)');
   });
   it('keeps HTTP and websocket response bodies out of provider logging', () => {
-    const collectRustFiles = (dir: string): string[] =>
-      readdirSync(`${sourceRoot}/${dir}`, { withFileTypes: true }).flatMap(entry => {
+    const cloudSttRoot = sourceRoot.replace(/(?:^|[\\/])src$/, m =>
+      m.startsWith('/') || m.startsWith('\\')
+        ? `${m[0]}crates/voicetypr-cloud-stt/src`
+        : 'crates/voicetypr-cloud-stt/src',
+    );
+    const collectFrom = (root: string, dir: string): string[] =>
+      readdirSync(dir ? `${root}/${dir}` : root, { withFileTypes: true }).flatMap(entry => {
+        const rel = dir ? join(dir, entry.name) : entry.name;
         if (entry.isDirectory()) {
-          return entry.name === 'tests' ? [] : collectRustFiles(join(dir, entry.name));
+          return entry.name === 'tests' ? [] : collectFrom(root, rel);
         }
-        return entry.name.endsWith('.rs') ? [join(dir, entry.name).replace(/\.rs$/, '')] : [];
+        return entry.name.endsWith('.rs') ? [`${root}/${rel}`] : [];
       });
-    const commonFiles = [
-      'cloud_stt/common',
-      ...collectRustFiles('cloud_stt/common').filter(file => !/(?:^|[\\/])(?:tests|.*_tests)$/.test(file)),
+    const commonPaths = [
+      `${cloudSttRoot}/common.rs`,
+      ...collectFrom(cloudSttRoot, 'common').filter(file => !/(?:^|[\\/])(?:tests|.*_tests)\.rs$/.test(file)),
     ];
-    const common = commonFiles.map(rust).join('\n');
-    expect(commonFiles.length).toBeGreaterThan(1);
+    const common = commonPaths.map(file => readFileSync(file, 'utf8')).join('\n');
+    expect(commonPaths.length).toBeGreaterThan(1);
     expect(common).not.toContain('response body: {snippet}');
     expect(common).toContain('http_failure_log(label, status.as_u16(), &err)');
-    const files = ['cloud_stt', 'ai'].flatMap(collectRustFiles);
-    const leaks = files.flatMap(file => loggingCalls(rust(file)).filter(call =>
+    const files = [
+      ...collectFrom(sourceRoot, 'cloud_stt'),
+      ...collectFrom(cloudSttRoot, ''),
+      ...collectFrom(sourceRoot, 'ai'),
+    ];
+    const leaks = files.flatMap(file => loggingCalls(readFileSync(file, 'utf8')).filter(call =>
       /\b(?:body|snippet|response_text|error_body)\b/.test(call.replace(/"(?:[^"\\]|\\.)*"/g, '""'))
       || /\{(?:body|snippet|response_text|error_body)\}/.test(call)));
     expect(leaks).toEqual([]);
-    for (const file of ['cloud_stt/soniox_ws', 'cloud_stt/deepgram_ws']) {
-      expect(loggingCalls(rust(file)).filter(call => /(?:connect failed|read error).*\{error\}/.test(call))).toEqual([]);
+    for (const file of [`${cloudSttRoot}/soniox_ws.rs`, `${cloudSttRoot}/deepgram_ws.rs`]) {
+      expect(loggingCalls(readFileSync(file, 'utf8')).filter(call => /(?:connect failed|read error).*\{error\}/.test(call))).toEqual([]);
     }
   });
   it('pins outstanding aliases and resolves from the saved kept trace', () => {

@@ -56,11 +56,12 @@ fn dictation_paths_never_focus_the_dashboard() {
         include_str!("../commands/audio_upload/pipeline.rs"),
         include_str!("../commands/audio_upload/commands.rs"),
         include_str!("delivery.rs"),
-        include_str!("../cloud_stt/soniox/mod.rs"),
-        include_str!("../cloud_stt/soniox/ownership.rs"),
-        include_str!("../cloud_stt/soniox/storage.rs"),
-        include_str!("../cloud_stt/soniox/cleanup.rs"),
-        include_str!("../cloud_stt/soniox/transcribe.rs"),
+        include_str!("../cloud_stt/soniox_app.rs"),
+        include_str!("../../crates/voicetypr-cloud-stt/src/soniox/mod.rs"),
+        include_str!("../../crates/voicetypr-cloud-stt/src/soniox/ownership.rs"),
+        include_str!("../../crates/voicetypr-cloud-stt/src/soniox/storage.rs"),
+        include_str!("../../crates/voicetypr-cloud-stt/src/soniox/cleanup.rs"),
+        include_str!("../../crates/voicetypr-cloud-stt/src/soniox/transcribe.rs"),
     ] {
         assert!(!source.contains("focus_main_window"));
     }

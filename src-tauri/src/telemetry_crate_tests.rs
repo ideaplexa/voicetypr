@@ -21,7 +21,9 @@ fn crash_file_has_only_relative_location_and_time() {
 #[test]
 fn crate_location_and_stack_frames_preserve_cloud_stt_workspace_crate() {
     assert_eq!(
-        crate_location("/Users/alice/voicetypr/src-tauri/crates/voicetypr-cloud-stt/src/deepgram.rs"),
+        crate_location(
+            "/Users/alice/voicetypr/src-tauri/crates/voicetypr-cloud-stt/src/deepgram.rs"
+        ),
         Some("crates/voicetypr-cloud-stt/src/deepgram.rs".to_string())
     );
     assert_eq!(
@@ -65,7 +67,13 @@ fn crate_location_and_stack_frames_preserve_cloud_stt_workspace_crate() {
         None,
     );
     let frame = &clean.properties()["$exception_list"][0]["stacktrace"]["frames"][0];
-    assert_eq!(frame["function"], "voicetypr_cloud_stt::soniox::transcribe::flow");
-    assert_eq!(frame["filename"], "crates/voicetypr-cloud-stt/src/soniox/transcribe.rs");
+    assert_eq!(
+        frame["function"],
+        "voicetypr_cloud_stt::soniox::transcribe::flow"
+    );
+    assert_eq!(
+        frame["filename"],
+        "crates/voicetypr-cloud-stt/src/soniox/transcribe.rs"
+    );
     assert_eq!(frame["in_app"], true);
 }
