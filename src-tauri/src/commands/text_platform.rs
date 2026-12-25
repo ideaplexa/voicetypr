@@ -152,7 +152,7 @@ pub(super) fn paste_with_fallback(
             return outcome;
         }
         Err(error) if refused.get() => {
-            log::info!("Paste refused: {}, text remains in clipboard", error);
+            log::info!("Paste skipped by guard: {}", error);
             return PasteOutcome::LeftInClipboard;
         }
         Err(error) => error,
@@ -184,8 +184,9 @@ pub(super) fn paste_with_fallback(
 /// Judge a macOS take after its paste attempt: the result to report, and
 /// whether the user's clipboard comes back now (`abandon`) instead of through
 /// `finish`. An unpasted take reads as "Copied" only while the clipboard still
-/// holds it. Once the key may have gone, nothing is downgraded to an error that
-/// would invite a second paste, and the clipboard is not restored at once.
+/// holds it. Once the key may have gone, an unpasted take that lost the
+/// clipboard is an error, which the caller reports as an uncertain paste, and
+/// the clipboard is not restored at once.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn settle_take(
     result: Result<Result<PasteOutcome, HeldReason>, String>,
@@ -193,9 +194,11 @@ pub(super) fn settle_take(
     owned: impl FnOnce() -> bool,
 ) -> (Result<Result<PasteOutcome, HeldReason>, String>, bool) {
     let result = match result {
-        Ok(Ok(outcome)) if outcome != PasteOutcome::Pasted && !may_have_posted && !owned() => {
-            Err("Clipboard changed before paste".to_string())
-        }
+        Ok(Ok(outcome)) if outcome != PasteOutcome::Pasted && !owned() => Err(if may_have_posted {
+            "Clipboard changed after paste".to_string()
+        } else {
+            "Clipboard changed before paste".to_string()
+        }),
         other => other,
     };
     let restore_now = match &result {

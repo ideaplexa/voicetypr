@@ -77,12 +77,14 @@ fn a_clipboard_lost_before_the_key_is_an_error_not_copied() {
 }
 
 #[test]
-fn a_clipboard_lost_after_the_key_is_never_downgraded() {
-    for outcome in [PasteOutcome::Pasted, PasteOutcome::LeftInClipboard] {
-        let (result, restore_now) = settle_take(Ok(Ok(outcome)), true, || false);
-        assert_eq!(result, Ok(Ok(outcome)));
-        assert!(!restore_now);
-    }
+fn a_clipboard_lost_after_the_key_is_uncertain_and_never_restored_at_once() {
+    let (result, restore_now) = settle_take(Ok(Ok(PasteOutcome::LeftInClipboard)), true, || false);
+    assert_eq!(result, Err("Clipboard changed after paste".to_string()));
+    assert!(!restore_now);
+
+    let (result, restore_now) = settle_take(Ok(Ok(PasteOutcome::Pasted)), true, || false);
+    assert_eq!(result, Ok(Ok(PasteOutcome::Pasted)));
+    assert!(!restore_now);
     let cancelled = Err("Dictation discarded".to_string());
     assert!(!settle_take(cancelled.clone(), true, || false).1);
     assert!(settle_take(cancelled, false, || false).1);

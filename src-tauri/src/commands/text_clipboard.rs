@@ -450,9 +450,7 @@ pub(super) fn insert_via_clipboard(
                     try_paste_with_applescript,
                     &|| {
                         may_have_posted.set(true);
-                        if cfg!(target_os = "windows") {
-                            mark_posted();
-                        }
+                        mark_posted();
                     },
                 )
             },
