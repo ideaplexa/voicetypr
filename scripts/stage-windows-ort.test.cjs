@@ -313,7 +313,7 @@ test("every Windows artifact uploader runs the Ivy Bridge gate first", () => {
     const source = fs.readFileSync(path.join(repo, ".github/workflows", file), "utf8");
     for (const job of source.split(/(?=^  [\w-]+:)/m)) {
       const upload = job.indexOf("uses: actions/upload-artifact@");
-      if (!/runs-on:\s*(?:depot-)?windows-/.test(job) || upload < 0) continue;
+      if (!/runs-on:\s*(?:depot-|blacksmith-\d+vcpu-)?windows-/.test(job) || upload < 0) continue;
       uploaders += 1;
       const smoke = job.indexOf("uses: ./.github/actions/ivy-bridge-smoke");
       if (smoke < 0 || smoke > upload) ungated.push(file);
@@ -333,7 +333,7 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
       if (/^  rust-speech-cpu-macos:/.test(job)) continue;
       // release.yml's Intel pilot selects its macOS runner through a validated
       // workflow-dispatch choice rather than a literal runs-on label.
-      const macosRunner = /runs-on:\s*(?:depot-)?macos-/.test(job) || job.startsWith("  build-macos-x86_64:\n");
+      const macosRunner = /runs-on:\s*(?:depot-|blacksmith-\d+vcpu-)?macos-/.test(job) || job.startsWith("  build-macos-x86_64:\n");
       if (!macosRunner || !job.includes("uses: Swatinem/rust-cache@")) continue;
       jobs += 1;
       const cache = job.match(/uses: Swatinem\/rust-cache@[^\n]*\n\s+with:\n([\s\S]*?)(?=\n      -|$)/)?.[1];

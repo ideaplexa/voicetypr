@@ -40,7 +40,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
   for (const [platform, runner, lanes] of [
     [
       'macos',
-      'macos-15',
+      'blacksmith-6vcpu-macos-15',
       [
         ['macos-checks', 'run_macos_checks'],
         ['macos-rc', 'run_macos_checks'],
@@ -49,7 +49,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
     ],
     [
       'windows',
-      'windows-2022',
+      'blacksmith-16vcpu-windows-2025',
       [
         ['windows-checks', 'run_windows_checks'],
         ['windows-bundle', 'run_windows_bundle'],
@@ -103,7 +103,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
   );
 
   assert.match(job('return-probe-rows'), /needs: build-windows[\s\S]*name: ci-windows-x64-preview/);
-  assert.ok(job('return-probe-rows').includes('runs-on: depot-windows-2022-16'));
+  assert.ok(job('return-probe-rows').includes('runs-on: blacksmith-16vcpu-windows-2025'));
   assert.match(job('windows-bundle'), /name: ci-windows-x64-preview[\s\S]*name: ci-windows-x64-nsis/);
   assert.match(job('macos-bundle'), /name: ci-macos-aarch64-preview/);
 });
@@ -206,8 +206,8 @@ test('Nano Metal worker cache is exact-keyed to toolchain + sources and never sk
 
 test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
   for (const [name, runner, timeout] of [
-    ['rust-speech-cpu-checks', 'depot-ubuntu-24.04-8', '15'],
-    ['rust-speech-cpu-macos', 'macos-15', '20'],
+    ['rust-speech-cpu-checks', 'blacksmith-8vcpu-ubuntu-2404', '15'],
+    ['rust-speech-cpu-macos', 'blacksmith-6vcpu-macos-15', '20'],
   ]) {
     const lane = job(name);
     assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'), name);
@@ -346,7 +346,7 @@ test('ci.yml exposes conservative classifier outputs and keeps frontend full-sui
   assert.ok(frontend.includes("github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false'"));
   assert.ok(frontend.includes("contains(github.event.pull_request.labels.*.name, 'full-ci')"));
   assert.ok(frontend.includes("needs.changes.outputs.frontend_required != 'false'"));
-  assert.ok(frontend.includes('runs-on: ubuntu-latest'));
+  assert.ok(frontend.includes('runs-on: blacksmith-8vcpu-ubuntu-2404'));
   for (const control of ['changes', 'workflow', 'runner-capacity']) {
     assert.ok(job(control, ci).includes('runs-on: ubuntu-latest'), control);
   }
@@ -382,7 +382,7 @@ test('stop-stage label admits the Windows bundle and runs its preview with app-l
   assert.ok(job('runner-capacity', ci).includes(label));
   const rows = job('stop-stage-rows');
   assert.ok(rows.includes(label));
-  assert.match(rows, /needs: build-windows[\s\S]*runs-on: depot-windows-2022-16/);
+  assert.match(rows, /needs: build-windows[\s\S]*runs-on: blacksmith-16vcpu-windows-2025/);
   assert.match(job('windows-bundle'), /name: stop-stage-runtime\s+path: src-tauri\/windows\/resources\/vcredist\/\*\.dll/);
   for (const artifact of ['ci-windows-x64-preview', 'stop-stage-runtime']) {
     assert.ok(rows.includes(`name: ${artifact}\n          path: \${{ runner.temp }}/stop-stage-app`));
