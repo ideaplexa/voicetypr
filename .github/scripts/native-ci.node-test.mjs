@@ -52,6 +52,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
       'windows-2022',
       [
         ['windows-checks', 'run_windows_checks'],
+        ['windows-rc', 'run_windows_checks'],
         ['windows-bundle', 'run_windows_bundle'],
         ['windows-haswell-sde', 'run_windows_haswell_sde'],
       ],
@@ -70,7 +71,11 @@ test('release gates depend on enabled lanes and propagate only their success', (
         "(!inputs.run_macos_checks || (needs.macos-checks.result == 'success' && needs.macos-rc.result == 'success'))",
         "(!inputs.run_macos_bundle || needs.macos-bundle.result == 'success')",
       ]
-      : lanes.map(([lane, input]) => `(!inputs.${input} || needs.${lane}.result == 'success')`);
+      : [
+        "(!inputs.run_windows_checks || (needs.windows-checks.result == 'success' && needs.windows-rc.result == 'success'))",
+        "(!inputs.run_windows_bundle || needs.windows-bundle.result == 'success')",
+        "(!inputs.run_windows_haswell_sde || needs.windows-haswell-sde.result == 'success')",
+      ];
     for (const requirement of requirements) {
       assert.ok(gate.includes(requirement), `${platform} gate requirement: ${requirement}`);
     }
@@ -96,7 +101,7 @@ test('release gates depend on enabled lanes and propagate only their success', (
       'if: >-\n' +
         '      ${{ !cancelled() &&\n' +
         '      (inputs.run_windows_checks || inputs.run_windows_bundle || inputs.run_windows_haswell_sde) &&\n' +
-        "      (!inputs.run_windows_checks || needs.windows-checks.result == 'success') &&\n" +
+        "      (!inputs.run_windows_checks || (needs.windows-checks.result == 'success' && needs.windows-rc.result == 'success')) &&\n" +
         "      (!inputs.run_windows_bundle || needs.windows-bundle.result == 'success') &&\n" +
         "      (!inputs.run_windows_haswell_sde || needs.windows-haswell-sde.result == 'success') }}",
     ),
@@ -149,6 +154,30 @@ test('macos-rc runs only the long RC rows in parallel with the full macOS setup'
   assert.ok(rc.indexOf('- *install') < rc.indexOf('Cache the RC check model and clips'));
   assert.ok(rc.indexOf('RC check rows, headless') < rc.indexOf('RC fault rows, headless'));
   assert.ok(read('../../scripts/rc-check/rc-check.mjs').includes('args["retry-wait-minutes"] ?? 10.5'));
+});
+
+test('windows-rc runs only the long RC rows in parallel with the Windows setup', () => {
+  const checks = job('windows-checks');
+  const rc = job('windows-rc');
+  for (const absent of ['Cache the RC check model and clips', 'RC check rows, headless', 'RC fault rows, headless']) {
+    assert.ok(!checks.includes(absent), `windows-checks still owns ${absent}`);
+  }
+  for (const present of ['Clippy', 'Build and run Rust tests on Windows']) {
+    assert.ok(checks.includes(`name: ${present}`), `windows-checks keeps ${present}`);
+  }
+  assert.ok(rc.includes('timeout-minutes: 90'));
+  for (const setup of ['- *checkout', '- *ggml', '- *node', '- *rust', '- *target', '- *stage-dlls']) {
+    assert.ok(rc.includes(setup), `windows-rc misses ${setup}`);
+  }
+  assert.ok(rc.includes('uses: Swatinem/rust-cache@'));
+  assert.ok(rc.includes('shared-key: windows-x64-tests'));
+  assert.ok(rc.includes('save-if: false'));
+  assert.ok(rc.includes('env-vars: GGML CMAKE'));
+  assert.ok(rc.includes('key: rc-check-base-en-a03779c8-${{ hashFiles(\'scripts/rc-check/clips.json\') }}'));
+  assert.ok(rc.includes('run: bash scripts/rc-check/ci.sh\n'));
+  assert.ok(rc.includes("RC_CHECK_SKIP_BUILD: '1'"));
+  assert.ok(rc.includes('run: bash scripts/rc-check/ci.sh faults'));
+  assert.ok(rc.indexOf('RC check rows, headless') < rc.indexOf('RC fault rows, headless'));
 });
 
 test('Nano Metal worker cache is exact-keyed to toolchain + sources and never skips verification', () => {
@@ -243,8 +272,8 @@ test('windows build outputs are workspace-sibling and drive-letter agnostic', ()
 
   assert.equal(
     (native.match(/workspaces: src-tauri -> \.\.\/\.\.\/b\/app/g) || []).length,
-    3,
-    'all three Windows rust-cache definitions cache or restore the workspace-sibling app target',
+    4,
+    'all four Windows rust-cache definitions cache or restore the workspace-sibling app target',
   );
   assert.ok(job('windows-haswell-sde').includes('shared-key: windows-x64-tests'));
   assert.ok(job('windows-haswell-sde').includes('save-if: false'));
@@ -400,7 +429,7 @@ test('stop-stage label admits the Windows bundle and runs its preview with app-l
 test('PRs skip the 10.5-min faultDisk sleep while pushes, schedules, dispatches and full-ci keep it', () => {
   const expectedExpr =
     "RC_CHECK_RETRY_WAIT_MINUTES: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && '0' || '' }}";
-  for (const lane of ['macos-rc', 'windows-checks']) {
+  for (const lane of ['macos-rc', 'windows-rc']) {
     assert.ok(job(lane).includes(expectedExpr), `${lane} sets PR-only RC_CHECK_RETRY_WAIT_MINUTES`);
   }
   const ciSh = read('../../scripts/rc-check/ci.sh');
