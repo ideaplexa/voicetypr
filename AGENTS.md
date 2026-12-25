@@ -41,6 +41,9 @@ bash sidecar/parakeet-swift/build.sh release   # Parakeet sidecar
 Lint is **oxlint** (not ESLint). Rust 1.92.0 (`rust-toolchain.toml`). On
 Windows run Rust tests with `src-tauri/run-tests.ps1`.
 
+- **Keep Cargo fingerprints warm:** never override `RUSTC_WRAPPER`, `CARGO_INCREMENTAL`, or `KACHE_DISABLED` ad hoc — every flip invalidates the entire `target/` cache. While iterating, prefer targeted filters (`cargo test --lib <module::>` and `pnpm exec vitest run <file>`).
+- **Local macOS sidecar cache:** `sidecar/parakeet-swift/build.sh` reuses a content-addressed local cache across git worktrees automatically (disabled in `CI` or with `--clean`).
+
 ## Invariants — do not break
 
 1. The real-time audio callback (`audio/recorder.rs`) never allocates or blocks.
