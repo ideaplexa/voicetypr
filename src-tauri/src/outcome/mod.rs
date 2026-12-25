@@ -177,6 +177,7 @@ pub struct Held {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Changed {
     SwappedToUnpolished,
+    VoiceEditUndone,
     PolishOn,
     PolishOff,
     PolishNeedsSetup,

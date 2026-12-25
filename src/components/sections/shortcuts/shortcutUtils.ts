@@ -126,8 +126,8 @@ export const SHORTCUT_ACTION_COPY: Partial<
     description: "To the clipboard.",
   },
   undo_polish: {
-    label: "Undo last AI edit",
-    description: "Puts back what was there before.",
+    label: "Undo last AI or voice edit",
+    description: "Restore the text from before Polish or a voice deletion.",
   },
   toggle_ai_formatting: {
     label: "Polish on / off",

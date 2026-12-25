@@ -72,6 +72,7 @@ export interface IslandNotice {
     | 'shortcut_throttled' | 'no_speech' | 'secure_input'
     | 'nothing_in_history' | 'copy_last_failed' | 'paste_last_failed' | 'paste_last_copied' | 'cancel_failed'
     | 'swapped_to_unpolished'
+    | 'voice_edit_undone'
     | 'swap_nothing_to_undo'
     | 'swap_expired'
     | 'swap_typed_since'

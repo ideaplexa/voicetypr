@@ -257,7 +257,7 @@ pub(super) enum InsertIntent<'a> {
 }
 
 pub(super) fn insert_via_clipboard(
-    (text, replacement): (String, Option<String>),
+    (text, replacement): (String, Option<crate::insertion::swap_back::UndoPayload>),
     has_accessibility_permission: bool,
     app_handle: Option<tauri::AppHandle>,
     intent: InsertIntent<'_>,
@@ -341,10 +341,9 @@ pub(super) fn insert_via_clipboard(
     let swap = dictation_generation
         .zip(replacement)
         .filter(|_| matches!(send_request, SendRequest::Never))
-        .map(|(generation, mut replacement)| {
-            if text.len() > original_len {
-                replacement.insert(0, ' ');
-            }
+        .map(|(generation, replacement)| {
+            let lead = if text.len() > original_len { " " } else { "" };
+            let replacement = replacement.map_text(|s| format!("{lead}{s}"));
             (generation, text.clone(), replacement)
         });
     let candidate = std::cell::Cell::new(None);

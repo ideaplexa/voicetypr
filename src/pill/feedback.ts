@@ -173,6 +173,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
 export function shortCard(e: RecordingTooShort) { return card('too_short',`Too short — ${e.mode === 'hold' ? 'hold' : 'talk'} a bit longer`,'',2200); }
 export const noticeCopy = {
   swapped_to_unpolished:'Original restored',
+  voice_edit_undone:'Voice edit undone',
   swap_nothing_to_undo:'Nothing to undo',
   swap_expired:'Too late to undo',
   swap_typed_since:'You typed after the paste',

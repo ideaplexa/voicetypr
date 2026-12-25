@@ -3,6 +3,7 @@
 use crate::commands::audio::{delivery_aborted, persist_if_current};
 use crate::commands::dictation_telemetry::DictationCompletionGuard;
 use crate::commands::text::{HistoryLease, Inserted, PasteError};
+use crate::insertion::swap_back::UndoPayload;
 use crate::outcome::Delivered;
 use crate::recording::queue::HeldReason;
 use crate::AppState;
@@ -97,7 +98,7 @@ pub(crate) async fn deliver_dictation(
     generation: u64,
     text: &str,
     polished: bool,
-    pre_polish: Option<&str>,
+    undo: Option<&UndoPayload>,
     held: Option<HeldReason>,
     auto_paste: bool,
     history: Option<HistoryLease>,
@@ -138,7 +139,7 @@ pub(crate) async fn deliver_dictation(
                         generation,
                         text,
                         polished,
-                        pre_polish,
+                        undo,
                         history,
                         &mut *completion,
                     )
@@ -293,7 +294,7 @@ async fn paste(
     generation: u64,
     text: &str,
     polished: bool,
-    pre_polish: Option<&str>,
+    undo: Option<&UndoPayload>,
     history: Option<HistoryLease>,
     telemetry: &mut DictationCompletionGuard,
 ) -> Delivery {
@@ -302,7 +303,7 @@ async fn paste(
     let Some(insert) = persist_if_current(state, generation, || {
         crate::commands::text::insert_dictation_text(
             app.clone(),
-            (text.to_owned(), pre_polish.map(str::to_owned)),
+            (text.to_owned(), undo.cloned()),
             generation,
             polished,
             crate::insertion::send::for_take(generation),
@@ -333,7 +334,7 @@ async fn paste(
                         active.key,
                         Some(active.app_name.as_str()),
                         text,
-                        pre_polish,
+                        undo.and_then(UndoPayload::polish_text),
                     );
                 }
             }

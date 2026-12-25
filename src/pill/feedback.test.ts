@@ -90,6 +90,10 @@ describe('complete event copy mapping',()=>{
     s.dropLive(7);expect(s.items).toHaveLength(0);
   });
   it.each(['hold','toggle'] as const)('uses %s too-short copy',mode=>{expect(shortCard({generation:1,mode}).title).toBe(`Too short — ${mode==='hold'?'hold':'talk'} a bit longer`);});
+  it('shows an undone voice edit as a calm success with nothing to copy',()=>{
+    const c=noticeCard({kind:'voice_edit_undone',generation:42});
+    expect([c.title,c.tone,c.actions]).toEqual(['Voice edit undone','neutral',[]]);
+  });
   it('binds Undo last AI edit recovery to the refused paste only',()=>{
     expect(noticeCard({kind:'swapped_to_unpolished'}).title).toBe('Original restored');
     const kinds = (Object.keys(noticeCopy) as Array<keyof typeof noticeCopy>).filter(kind=>kind.startsWith('swap_'));

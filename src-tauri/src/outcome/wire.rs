@@ -566,6 +566,7 @@ fn notice_kind(outcome: &Outcome) -> Option<NoticeKind> {
             | Delivered::PasteFailed { in_history: false },
         ) => NoticeKind::TextLost,
         Outcome::Changed(Changed::SwappedToUnpolished) => NoticeKind::SwappedToUnpolished,
+        Outcome::Changed(Changed::VoiceEditUndone) => NoticeKind::VoiceEditUndone,
         Outcome::Changed(Changed::PolishOn) => NoticeKind::PolishOn,
         Outcome::Changed(Changed::PolishOff) => NoticeKind::PolishOff,
         Outcome::Changed(Changed::PolishNeedsSetup) => NoticeKind::PolishSetup,

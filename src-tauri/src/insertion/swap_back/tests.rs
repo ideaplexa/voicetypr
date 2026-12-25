@@ -18,7 +18,7 @@ fn record(text: &str) -> SwapRecord<()> {
         inserted_text: text.into(),
         replacement_text: "private original".into(),
         is_terminal: false,
-        mode: SwapMode::SwapToReplacement,
+        mode: SwapMode::SwapToReplacement(UndoOrigin::Polish),
     }
 }
 fn valid() -> Guards {
@@ -150,7 +150,12 @@ fn undo_requires_both_original_measurements() {
         (None, UndoCheck::Unmeasurable),
     ] {
         assert_eq!(
-            check_undo(before, after, actual, SwapMode::SwapToReplacement),
+            check_undo(
+                before,
+                after,
+                actual,
+                SwapMode::SwapToReplacement(UndoOrigin::Polish)
+            ),
             expected
         )
     }
@@ -381,5 +386,44 @@ fn debug_omits_both_payloads_and_window() {
     let debug = format!("{r:?}");
     for private in [&r.inserted_text, &r.replacement_text, &r.focus.window_id] {
         assert!(!debug.contains(private))
+    }
+}
+
+#[test]
+fn the_consumed_receipt_names_what_was_undone() {
+    use crate::outcome::Changed;
+    for (mode, changed) in [
+        (
+            SwapMode::SwapToReplacement(UndoOrigin::Polish),
+            Changed::SwappedToUnpolished,
+        ),
+        (
+            SwapMode::UndoOnly {
+                replaced_utf16_len: 3,
+            },
+            Changed::SwappedToUnpolished,
+        ),
+        (
+            SwapMode::SwapToReplacement(UndoOrigin::InlineEdit),
+            Changed::VoiceEditUndone,
+        ),
+    ] {
+        assert_eq!(mode.changed(), changed, "{mode:?}");
+    }
+}
+
+#[test]
+fn delivery_rewrites_keep_the_undo_origin() {
+    // The three rewrites delivery applies: agent note, leading and trailing space.
+    for origin in [UndoOrigin::Polish, UndoOrigin::InlineEdit] {
+        let undo = UndoPayload {
+            text: "words.".into(),
+            origin,
+        }
+        .map_text(|text| format!("Note: {text}"))
+        .map_text(|text| format!(" {text}"))
+        .map_text(|text| crate::commands::text::ensure_trailing_sentence_space(&text));
+        assert_eq!(undo.text, " Note: words. ");
+        assert_eq!(undo.origin, origin);
     }
 }
