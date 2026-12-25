@@ -1,6 +1,6 @@
 //! A single, volatile receipt for a verified desktop paste.
 mod capture;
-pub(crate) use capture::{capture, capture_command};
+pub(crate) use capture::{capture, capture_command, UndoOrigin, UndoPayload};
 
 use super::{
     return_to_field::platform,

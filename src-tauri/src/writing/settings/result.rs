@@ -135,7 +135,7 @@ pub struct WritingResult {
     pub mode: EnhancementPreset,
     pub ai_applied: bool,
     #[serde(skip)]
-    pub pre_polish_text: Option<String>,
+    pub undo: Option<crate::insertion::swap_back::UndoPayload>,
     /// Text before a voice command deleted words; History recovery only.
     #[serde(skip)]
     pub pre_edit_text: Option<String>,

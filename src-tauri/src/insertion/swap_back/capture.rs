@@ -6,6 +6,35 @@ use crate::insertion::voice_keys;
 use std::time::Instant;
 use tauri::AppHandle;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoOrigin {
+    Polish,
+    InlineEdit,
+}
+
+/// The text the Undo shortcut puts back, and which edit it takes back.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UndoPayload {
+    pub text: String,
+    pub origin: UndoOrigin,
+}
+
+impl std::fmt::Debug for UndoPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UndoPayload")
+            .field("origin", &self.origin)
+            .field("len", &self.text.len())
+            .finish()
+    }
+}
+
+impl UndoPayload {
+    /// The pre-Polish text. A voice edit's deleted words are never a tone sample.
+    pub(crate) fn polish_text(&self) -> Option<&str> {
+        (self.origin == UndoOrigin::Polish).then_some(self.text.as_str())
+    }
+}
+
 fn capture_record(
     app: &AppHandle,
     generation: u64,

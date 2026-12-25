@@ -33,7 +33,7 @@ fn voice_edit_metadata(said: &str, polished: Option<&str>) -> (String, serde_jso
         final_text: final_text.clone(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
-        pre_polish_text: None,
+        undo: None,
         pre_edit_text,
         ai_applied: polished.is_some(),
         applied_operations: vec![],

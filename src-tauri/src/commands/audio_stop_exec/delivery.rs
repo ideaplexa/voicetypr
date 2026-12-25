@@ -124,7 +124,8 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
                 );
                 let plan =
                     plan_desktop_writing_success(&transcription_for_process, &writing_result);
-                pre_polish_text = writing_result.pre_polish_text;
+                let undo = writing_result.undo.as_ref();
+                pre_polish_text = undo.and_then(|u| u.polish_text()).map(str::to_owned);
                 usage_hits = writing_result.usage_hits;
                 debug_assert_eq!(plan.save_history_entries, 1);
                 (

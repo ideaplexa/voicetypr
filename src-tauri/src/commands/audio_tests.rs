@@ -593,7 +593,10 @@ fn build_writing_history_metadata_uses_safe_fields_only() {
         final_text: "final transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
-        pre_polish_text: Some("private deterministic text".into()),
+        undo: Some(crate::insertion::swap_back::UndoPayload {
+            text: "private deterministic text".into(),
+            origin: crate::insertion::swap_back::UndoOrigin::Polish,
+        }),
         pre_edit_text: None,
         ai_applied: true,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
@@ -665,7 +668,7 @@ fn build_writing_history_metadata_omits_original_text_when_ai_not_applied() {
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
-        pre_polish_text: None,
+        undo: None,
         pre_edit_text: None,
         ai_applied: false,
         applied_operations: vec![],
@@ -701,7 +704,7 @@ fn build_writing_history_metadata_omits_original_text_when_raw_equals_final() {
         final_text: "same text".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
-        pre_polish_text: None,
+        undo: None,
         pre_edit_text: None,
         ai_applied: true,
         applied_operations: vec![],
@@ -744,7 +747,7 @@ fn desktop_ai_polish_failure_delivers_saves_once_and_emits_failure() {
         final_text: "deterministic transcript".to_string(),
         output_language: "en".to_string(),
         mode: crate::ai::prompts::EnhancementPreset::CleanDictation,
-        pre_polish_text: None,
+        undo: None,
         pre_edit_text: None,
         ai_applied: false,
         applied_operations: vec![crate::writing::AppliedWritingOperation {
