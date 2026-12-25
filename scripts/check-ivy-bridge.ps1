@@ -2,6 +2,31 @@ $ErrorActionPreference = 'Stop'
 $temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 $root = Join-Path $temp ("ivybridge-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
+
+function Get-Pinned {
+  param([string]$Url, [string]$Sha256, [string]$Path, [int]$Seconds, [int]$MaxAttempts = 4)
+  $name = Split-Path -Leaf $Path
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  # Only the transfer is retried; a hash mismatch below fails immediately.
+  for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    try {
+      Invoke-WebRequest -Uri $Url -OutFile $Path -TimeoutSec $Seconds
+      break
+    } catch {
+      Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+      Write-Host "[download] $name attempt $attempt/$MaxAttempts failed: $($_.Exception.Message)"
+      if ($attempt -eq $MaxAttempts) { throw }
+      Start-Sleep -Seconds (5 * $attempt)
+    }
+  }
+  if ((Get-FileHash $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha256) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    throw "SHA-256 mismatch for $name"
+  }
+  Write-Host ("[download] {0} in {1:n1}s" -f $name, $watch.Elapsed.TotalSeconds)
+}
+
 # Every phase is timed and bounded so a hang names its phase instead of
 # silently consuming the caller's whole step timeout.
 function Invoke-Bounded {
@@ -29,12 +54,7 @@ function Invoke-Bounded {
 
 Write-Host "Runner: $([Environment]::OSVersion.VersionString)"
 $archive = Join-Path $root 'sde.tar.xz'
-$watch = [Diagnostics.Stopwatch]::StartNew()
-Invoke-WebRequest -Uri $env:SDE_URL -OutFile $archive -TimeoutSec 180
-Write-Host ("[download] SDE in {0:n1}s" -f $watch.Elapsed.TotalSeconds)
-if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:SDE_SHA256) {
-  throw 'Intel SDE archive SHA-256 mismatch'
-}
+Get-Pinned -Url $env:SDE_URL -Sha256 $env:SDE_SHA256 -Path $archive -Seconds 180
 # windows-2022's bsdtar has no liblzma and hangs on .xz, so 7-Zip removes the xz layer.
 $unxz = Invoke-Bounded -Label 'unxz' -File '7z' -Arguments @('x', '-y', '-bd', $archive, "-o$root") -Seconds 180
 if ($unxz.ExitCode -ne 0) { throw "SDE xz extraction failed: $($unxz.ExitCode)" }
@@ -52,10 +72,7 @@ if ($piped.ExitCode -ne 0 -or $piped.Output.Trim() -notmatch '^voicetypr \S+$') 
 }
 
 $jfk = Join-Path $root 'jfk.wav'
-Invoke-WebRequest -Uri $env:JFK_URL -OutFile $jfk -TimeoutSec 60
-if ((Get-FileHash $jfk -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:JFK_SHA256) {
-  throw 'JFK WAV SHA-256 mismatch'
-}
+Get-Pinned -Url $env:JFK_URL -Sha256 $env:JFK_SHA256 -Path $jfk -Seconds 60
 # One second of 16 kHz mono PCM16 digital silence, not synthetic speech.
 $silence = Join-Path $root 'silence.wav'
 $writer = [IO.BinaryWriter]::new([IO.File]::Create($silence))

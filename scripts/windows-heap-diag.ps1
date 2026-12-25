@@ -260,12 +260,29 @@ function Write-DumpAnalysis([string]$Cdb) {
     }
 }
 
+function Invoke-DownloadWithRetry {
+    param([string]$Url, [string]$Path, [int]$Seconds, [int]$MaxAttempts = 4)
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        try {
+            Invoke-WebRequest -Uri $Url -OutFile $Path -TimeoutSec $Seconds
+            return
+        } catch {
+            Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+            Write-Host "[download] $(Split-Path -Leaf $Path) attempt $attempt/$MaxAttempts failed: $($_.Exception.Message)"
+            if ($attempt -eq $MaxAttempts) { throw }
+            Start-Sleep -Seconds (5 * $attempt)
+        }
+    }
+}
+
 function Install-LatestWebView {
     $before = Get-WebViewVersion
     $setup = Join-Path $work 'MicrosoftEdgeWebview2Setup.exe'
-    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup -TimeoutSec 120
+    Invoke-DownloadWithRetry -Url 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -Path $setup -Seconds 120
     $signature = Get-AuthenticodeSignature -LiteralPath $setup
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)') {
+        Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
         throw 'The WebView2 bootstrapper is not signed by Microsoft.'
     }
     $code = Invoke-Checked $setup '/silent /install' 420 'The WebView2 bootstrapper'

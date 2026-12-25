@@ -119,3 +119,23 @@ test('the runner input only reaches the job name and runs-on', () => {
   assert.match(uses[0], /^ {4}name: /);
   assert.match(uses[1], /^ {4}runs-on: /);
 });
+
+test('the WebView2 download retries, but a bad signature fails closed without a retry', () => {
+  const retry = script.match(/^function Invoke-DownloadWithRetry \{[\s\S]*?^}$/m)[0];
+  assert.match(retry, /\[int\]\$MaxAttempts = 4\)/);
+  assert.match(
+    retry,
+    /Remove-Item -LiteralPath \$Path [^\n]*\n\s*try \{\s*Invoke-WebRequest [^\n]*\n\s*return\s*\} catch \{\s*Remove-Item -LiteralPath \$Path /,
+  );
+  assert.match(retry, /if \(\$attempt -eq \$MaxAttempts\) \{ throw \}\s*Start-Sleep -Seconds \(5 \* \$attempt\)/);
+  assert.doesNotMatch(retry, /Get-AuthenticodeSignature/);
+
+  const install = script.match(/^function Install-LatestWebView \{[\s\S]*?^}$/m)[0];
+  assert.doesNotMatch(install, /Invoke-WebRequest|\b(for|while)\b\s*\(|\bcatch\b/);
+  assert.match(install, /O=Microsoft Corporation/);
+  assert.match(
+    install,
+    /Invoke-DownloadWithRetry [^\n]*-Path \$setup [^\n]*\n\s*\$signature = Get-AuthenticodeSignature -LiteralPath \$setup\s*if \([^\n]*\{\s*Remove-Item -LiteralPath \$setup [^\n]*\n\s*throw /,
+  );
+  assert.ok(install.indexOf('throw ') < install.indexOf('Invoke-Checked $setup'));
+});

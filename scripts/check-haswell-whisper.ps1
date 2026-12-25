@@ -5,13 +5,27 @@ New-Item -ItemType Directory -Path $root | Out-Null
 $phrase = 'ask not what your country can do for you'
 
 function Get-Pinned {
-  param([string]$Url, [string]$Sha256, [string]$Path, [int]$Seconds)
+  param([string]$Url, [string]$Sha256, [string]$Path, [int]$Seconds, [int]$MaxAttempts = 4)
+  $name = Split-Path -Leaf $Path
   $watch = [Diagnostics.Stopwatch]::StartNew()
-  Invoke-WebRequest -Uri $Url -OutFile $Path -TimeoutSec $Seconds
-  if ((Get-FileHash $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha256) {
-    throw "SHA-256 mismatch for $(Split-Path -Leaf $Path)"
+  # Only the transfer is retried; a hash mismatch below fails immediately.
+  for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    try {
+      Invoke-WebRequest -Uri $Url -OutFile $Path -TimeoutSec $Seconds
+      break
+    } catch {
+      Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+      Write-Host "[download] $name attempt $attempt/$MaxAttempts failed: $($_.Exception.Message)"
+      if ($attempt -eq $MaxAttempts) { throw }
+      Start-Sleep -Seconds (5 * $attempt)
+    }
   }
-  Write-Host ("[download] {0} in {1:n1}s" -f (Split-Path -Leaf $Path), $watch.Elapsed.TotalSeconds)
+  if ((Get-FileHash $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha256) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    throw "SHA-256 mismatch for $name"
+  }
+  Write-Host ("[download] {0} in {1:n1}s" -f $name, $watch.Elapsed.TotalSeconds)
 }
 
 # Every phase is bounded so a hang names its phase instead of consuming the step timeout.

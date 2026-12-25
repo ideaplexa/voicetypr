@@ -404,3 +404,39 @@ test('PRs skip the 10.5-min faultDisk sleep while pushes, schedules, dispatches 
   assert.ok(workflowJob.includes("if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"));
   assert.ok(workflowJob.includes('run: sleep 180'));
 });
+
+test('pinned Windows CI downloads retry transfers but fail closed on a hash mismatch', () => {
+  for (const [file, variables] of [
+    ['check-ivy-bridge.ps1', ['SDE', 'JFK']],
+    ['check-haswell-whisper.ps1', ['SDE', 'JFK', 'MODEL']],
+  ]) {
+    const script = read(`../../scripts/${file}`);
+    for (const name of variables) {
+      assert.match(
+        script,
+        new RegExp(`^Get-Pinned -Url \\$env:${name}_URL -Sha256 \\$env:${name}_SHA256 `, 'm'),
+        `${file} downloads ${name} through Get-Pinned`,
+      );
+    }
+    assert.equal(script.match(/Invoke-WebRequest/g).length, 1, `${file} has no bare download`);
+
+    const body = script.match(/^function Get-Pinned \{[\s\S]*?^\}$/m)[0];
+    assert.match(body, /\[int\]\$MaxAttempts = 4\)/, file);
+    assert.match(body, /for \(\$attempt = 1; \$attempt -le \$MaxAttempts; \$attempt\+\+\)/, file);
+    assert.match(
+      body,
+      /Remove-Item -LiteralPath \$Path [^\n]*\n\s*try \{\s*Invoke-WebRequest -Uri \$Url -OutFile \$Path -TimeoutSec \$Seconds\s*break\s*\} catch \{\s*Remove-Item -LiteralPath \$Path /,
+      `${file} removes partial files before and after a failed attempt`,
+    );
+    assert.match(
+      body,
+      /attempt \$attempt\/\$MaxAttempts failed: [^\n]*\n\s*if \(\$attempt -eq \$MaxAttempts\) \{ throw \}\s*Start-Sleep -Seconds \(5 \* \$attempt\)\s*\}\s*\}\s*if \(\(Get-FileHash /,
+      `${file} backs off, rethrows the last failure and hashes only after the retry loop`,
+    );
+    assert.match(
+      body,
+      /-ne \$Sha256\) \{\s*Remove-Item -LiteralPath \$Path [^\n]*\n\s*throw "SHA-256 mismatch for \$name"\s*\}/,
+      `${file} deletes the unverified file and throws`,
+    );
+  }
+});
