@@ -364,6 +364,10 @@ async fn completion_before_activity_end_does_not_resolve_the_take() {
         read_json(&mut socket).await; // activityStart
         reply(&mut socket, final_text("early")).await;
         reply(&mut socket, turn_complete()).await;
+        // A second finalized frame after `turnComplete` proves the client has
+        // already read the premature completion before the test calls finalize,
+        // while keeping `tentative` empty so a buggy latch would resolve `Ok`.
+        reply(&mut socket, final_text("more")).await;
         while read_json(&mut socket).await["realtimeInput"]
             .get("activityEnd")
             .is_none()
@@ -374,7 +378,12 @@ async fn completion_before_activity_end_does_not_resolve_the_take() {
     config.finalize_timeout = Duration::from_millis(300);
     let (stream, partials) = start(config);
     stream.send_chunk(&[1; 160]).unwrap();
-    while partials.lock().unwrap().is_empty() {
+    while !partials
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(committed, _)| committed == "early more")
+    {
         tokio::task::yield_now().await;
     }
     assert!(matches!(stream.finalize().await, Err(SttError::Timeout)));
