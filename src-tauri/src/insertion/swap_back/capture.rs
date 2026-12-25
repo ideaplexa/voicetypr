@@ -3,8 +3,56 @@ use super::{
     SwapMode, SwapRecord, SwapSkipped,
 };
 use crate::insertion::voice_keys;
+use crate::outcome::Changed;
 use std::time::Instant;
 use tauri::AppHandle;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoOrigin {
+    Polish,
+    InlineEdit,
+}
+
+/// The text the Undo shortcut puts back, and which edit it takes back.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UndoPayload {
+    pub text: String,
+    pub origin: UndoOrigin,
+}
+
+impl std::fmt::Debug for UndoPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UndoPayload")
+            .field("origin", &self.origin)
+            .field("len", &self.text.len())
+            .finish()
+    }
+}
+
+impl UndoPayload {
+    /// Rewrites the text as delivery rewrites the pasted one; the origin stays.
+    pub(crate) fn map_text(mut self, f: impl FnOnce(String) -> String) -> Self {
+        self.text = f(self.text);
+        self
+    }
+
+    /// The pre-Polish text. A voice edit's deleted words are never a tone sample.
+    pub(crate) fn polish_text(&self) -> Option<&str> {
+        (self.origin == UndoOrigin::Polish).then_some(self.text.as_str())
+    }
+}
+
+impl SwapMode {
+    /// What a completed swap changed, taken from the receipt it consumed.
+    pub(super) fn changed(self) -> Changed {
+        match self {
+            Self::SwapToReplacement(UndoOrigin::InlineEdit) => Changed::VoiceEditUndone,
+            Self::SwapToReplacement(UndoOrigin::Polish) | Self::UndoOnly { .. } => {
+                Changed::SwappedToUnpolished
+            }
+        }
+    }
+}
 
 fn capture_record(
     app: &AppHandle,
@@ -29,7 +77,7 @@ fn capture_record(
             return None;
         };
         let before = match mode {
-            SwapMode::SwapToReplacement => field.measure(None, MeasureMode::Collapsed),
+            SwapMode::SwapToReplacement(_) => field.measure(None, MeasureMode::Collapsed),
             SwapMode::UndoOnly { .. } => {
                 field.measure(None, MeasureMode::Replace { context_end: None })
             }
@@ -63,8 +111,9 @@ pub(crate) fn capture(
     epoch: u64,
     generation: u64,
     inserted: &str,
-    replacement: &str,
+    undo: &UndoPayload,
 ) -> Option<Candidate> {
+    let replacement = undo.text.as_str();
     if crate::commands::audio::recording_generation_is_stale(generation)
         || secure()
         || !crate::recording::queue::desktop_dictation(generation)
@@ -77,7 +126,7 @@ pub(crate) fn capture(
         generation,
         inserted,
         replacement,
-        SwapMode::SwapToReplacement,
+        SwapMode::SwapToReplacement(undo.origin),
     );
     Some(Candidate {
         epoch,

@@ -14,6 +14,8 @@ mod tests_language;
 mod tests_shared;
 #[cfg(test)]
 mod tests_take;
+#[cfg(test)]
+mod tests_undo;
 
 pub use config::{
     capture_active_app_context, job_pipeline_config, resolve_pipeline_config, EffectiveConfig,

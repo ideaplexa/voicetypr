@@ -2,9 +2,11 @@
 //! stop path, file jobs and speculative Polish. The pill's live preview runs
 //! the editing prefix of the same stages.
 
+use crate::insertion::swap_back::{UndoOrigin, UndoPayload};
 use crate::writing::{
-    apply_editing_commands, apply_library_rules, apply_spoken_punctuation, sanitize_transcript,
-    AppliedWritingOperation, LibraryRulesResult, WritingOperationKind, WritingSettings,
+    apply_editing_commands, apply_final_restoration_guard, apply_library_rules,
+    apply_spoken_punctuation, sanitize_transcript, AppliedWritingOperation, LibraryRulesResult,
+    WritingOperationKind, WritingSettings,
 };
 
 pub(crate) struct EditingStages {
@@ -110,4 +112,53 @@ pub(crate) fn run_deterministic_stages_with_pre_edit(
         applied_operations,
     );
     (library, stages.pre_edit_text)
+}
+
+/// What the Undo shortcut can bring back. A polished take only ever offers its
+/// pre-Polish text; otherwise `pre_edit` (desktop takes only) is rebuilt by
+/// `restore`. Nothing is offered for a take with nothing to type.
+pub(super) fn undo_payload(
+    ai_applied: bool,
+    pre_polish: Option<String>,
+    pre_edit: Option<&str>,
+    final_text: &str,
+    restore: impl FnOnce(&str) -> String,
+) -> Option<UndoPayload> {
+    let (text, origin) = if ai_applied {
+        (pre_polish?, UndoOrigin::Polish)
+    } else {
+        let pre_edit =
+            pre_edit.filter(|_| crate::recording::delivery::has_insertable_text(final_text))?;
+        (restore(pre_edit), UndoOrigin::InlineEdit)
+    };
+    (!text.trim().is_empty() && text != final_text).then_some(UndoPayload { text, origin })
+}
+
+/// The take as it would have been delivered had no voice command deleted
+/// words. The editing commands do not run again, and nothing is recorded.
+pub(super) fn restore_pre_edit_text(
+    pre_edit: &str,
+    transcript_language: Option<&str>,
+    output_language: &str,
+    translating: bool,
+    settings: &WritingSettings,
+    format: impl FnOnce(&str) -> Option<String>,
+) -> String {
+    let mut operations = Vec::new();
+    let library = apply_library_rules(pre_edit, settings, transcript_language, &mut operations);
+    if library.literal_locked {
+        return library.text;
+    }
+    let formatted = format(&library.text).unwrap_or_else(|| library.text.clone());
+    let (mut text, _) =
+        apply_final_restoration_guard(&formatted, &library.provenance, false, translating);
+    crate::writing::indic::Delivery {
+        code: output_language,
+        settings,
+        recognized: None,
+        attempted: false,
+        failed: false,
+    }
+    .apply(&mut text, &mut operations, &mut Vec::new());
+    text
 }

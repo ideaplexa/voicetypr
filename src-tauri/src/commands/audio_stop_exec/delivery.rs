@@ -31,7 +31,7 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
 
     let mut usage_hits = Vec::new();
     // 1. Process the transcription and enhancement
-    let mut pre_polish_text = None;
+    let mut undo = None;
     let (final_text, mut writing_metadata, should_deliver, writing_succeeded) =
         match crate::commands::ai_lifecycle::recording_polish(
             task_generation,
@@ -124,7 +124,7 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
                 );
                 let plan =
                     plan_desktop_writing_success(&transcription_for_process, &writing_result);
-                pre_polish_text = writing_result.pre_polish_text;
+                undo = writing_result.undo;
                 usage_hits = writing_result.usage_hits;
                 debug_assert_eq!(plan.save_history_entries, 1);
                 (
@@ -374,7 +374,7 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
         task_generation,
         &final_text,
         polished,
-        pre_polish_text.as_deref(),
+        undo.as_ref(),
         held,
         auto_paste,
         saved_copy.history.clone(),

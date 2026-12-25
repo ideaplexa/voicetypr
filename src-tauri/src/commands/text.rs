@@ -54,6 +54,7 @@ use enigo::{
 };
 
 use crate::insertion::send::{self, SendRequest};
+use crate::insertion::swap_back::UndoPayload;
 use crate::recording::queue::{Commit, HeldReason};
 use crate::utils::stop_stages::{self, Mark};
 
@@ -158,7 +159,7 @@ pub(crate) struct DictationInsertion {
 /// paste card; a held take is the caller's to hold and present.
 pub(crate) async fn insert_dictation_text(
     app: tauri::AppHandle,
-    text: (String, Option<String>),
+    text: (String, Option<UndoPayload>),
     generation: u64,
     polished: bool,
     send_request: SendRequest,
@@ -209,7 +210,7 @@ pub(crate) async fn insert_retry_text(
 #[allow(clippy::too_many_arguments)]
 async fn insert_text_with_generation(
     app: tauri::AppHandle,
-    text: (String, Option<String>),
+    text: (String, Option<UndoPayload>),
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
@@ -282,7 +283,7 @@ async fn insert_text_with_generation(
 #[allow(clippy::too_many_arguments)]
 async fn insert_guarded(
     app: tauri::AppHandle,
-    text: (String, Option<String>),
+    text: (String, Option<UndoPayload>),
     generation: Option<u64>,
     polished: bool,
     send_request: SendRequest,
@@ -349,9 +350,9 @@ async fn insert_guarded(
             );
             let note_embedded = prefixed.is_some();
             let text_to_paste = prefixed.unwrap_or_else(|| text.clone());
-            let replacement = replacement.map(|original| {
+            let replacement = replacement.map(|undo| {
                 let prefix = text_to_paste.strip_suffix(&text).unwrap_or_default();
-                format!("{prefix}{original}")
+                undo.map_text(|original| format!("{prefix}{original}"))
             });
             // Apply trailing sentence space only at the insertion boundary,
             // so stored transcription history remains clean.
@@ -366,7 +367,7 @@ async fn insert_guarded(
             let result = insert_via_clipboard(
                 (
                     insertable_text,
-                    replacement.map(|s| ensure_trailing_sentence_space(&s)),
+                    replacement.map(|u| u.map_text(|s| ensure_trailing_sentence_space(&s))),
                 ),
                 has_accessibility_permission,
                 Some(app),

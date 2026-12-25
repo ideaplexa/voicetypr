@@ -1,12 +1,12 @@
 //! A single, volatile receipt for a verified desktop paste.
 mod capture;
-pub(crate) use capture::{capture, capture_command};
+pub(crate) use capture::{capture, capture_command, UndoOrigin, UndoPayload};
 
 use super::{
     return_to_field::platform,
     voice_keys::{self, Focus},
 };
-use crate::outcome::{self, ActionFailed, Changed, Outcome, Scope};
+use crate::outcome::{self, ActionFailed, Outcome, Scope};
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -114,7 +114,7 @@ impl Snapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SwapMode {
-    SwapToReplacement,
+    SwapToReplacement(UndoOrigin),
     UndoOnly { replaced_utf16_len: usize },
 }
 
@@ -234,7 +234,7 @@ fn decide<F>(record: Option<&SwapRecord<F>>, g: Guards) -> SwapPlan {
 
 fn expected_after(before: Snapshot, pasted: usize, mode: SwapMode) -> Option<Snapshot> {
     match mode {
-        SwapMode::SwapToReplacement => before.plus(pasted),
+        SwapMode::SwapToReplacement(_) => before.plus(pasted),
         SwapMode::UndoOnly { replaced_utf16_len } => {
             before.after_replace(replaced_utf16_len, pasted)
         }
@@ -258,7 +258,7 @@ enum UndoCheck {
 
 fn restored_position(before: Snapshot, now: Snapshot, mode: SwapMode) -> bool {
     match mode {
-        SwapMode::SwapToReplacement => now.same_position(before),
+        SwapMode::SwapToReplacement(_) => now.same_position(before),
         SwapMode::UndoOnly { replaced_utf16_len } => {
             now.length == before.length
                 && (now.caret == before.caret
@@ -274,7 +274,7 @@ fn check_undo(
     mode: SwapMode,
 ) -> UndoCheck {
     let removed_below = match mode {
-        SwapMode::SwapToReplacement => before.length,
+        SwapMode::SwapToReplacement(_) => before.length,
         SwapMode::UndoOnly { .. } => before.length.min(after.length),
     };
     let Some(now) = now else {
@@ -420,7 +420,7 @@ impl SwapRecord {
 
     fn measure_undo(&self) -> Option<Snapshot> {
         match self.mode {
-            SwapMode::SwapToReplacement => self.field.measure(None, MeasureMode::Collapsed),
+            SwapMode::SwapToReplacement(_) => self.field.measure(None, MeasureMode::Collapsed),
             SwapMode::UndoOnly { replaced_utf16_len } => self.field.measure(
                 None,
                 MeasureMode::Replace {
@@ -448,7 +448,7 @@ impl SwapRecord {
         };
         verified()?;
         #[cfg(target_os = "macos")]
-        if matches!(self.mode, SwapMode::SwapToReplacement)
+        if matches!(self.mode, SwapMode::SwapToReplacement(_))
             && self.field.can_replace().ok_or(CantVerify)?
         {
             return self.field.replace(
@@ -543,7 +543,9 @@ pub(crate) async fn run(app: AppHandle) {
                     .take()
                     .ok_or_else(|| state.copy.as_ref().map_or(NothingToUndo, |c| c.reason))?
             };
-            let result = record.perform(&worker, epoch);
+            let result = record
+                .perform(&worker, epoch)
+                .map(|()| record.mode.changed());
             if result.is_ok() || result == Err(UncertainWrite) {
                 voice_keys::forget_insertion()
             }
@@ -577,7 +579,7 @@ pub(crate) async fn run(app: AppHandle) {
         &app,
         scope,
         match result {
-            Ok(()) => Outcome::Changed(Changed::SwappedToUnpolished),
+            Ok(changed) => Outcome::Changed(changed),
             Err(reason) => Outcome::ActionFailed(ActionFailed::SwapBack(reason)),
         },
     );

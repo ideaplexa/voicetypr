@@ -5,6 +5,7 @@ use serde::Serialize;
 pub enum NoticeKind {
     Finishing,
     SwappedToUnpolished,
+    VoiceEditUndone,
     SwapNothingToUndo,
     SwapExpired,
     SwapTypedSince,
@@ -82,6 +83,7 @@ mod tests {
         };
     }
     notice_contract!(finishing, Finishing, "finishing");
+    notice_contract!(voice_edit_undone, VoiceEditUndone, "voice_edit_undone");
     notice_contract!(polish_on, PolishOn, "polish_on");
     notice_contract!(polish_off, PolishOff, "polish_off");
     notice_contract!(polish_setup, PolishSetup, "polish_setup");

@@ -16,10 +16,12 @@ use super::config::{
     effective_transcript_language, read_pipeline_config_inputs, resolve_output_language,
     WritingPipelineOverrides,
 };
-use super::deterministic::run_deterministic_stages_with_pre_edit;
+use super::deterministic::{
+    restore_pre_edit_text, run_deterministic_stages_with_pre_edit, undo_payload,
+};
 use super::polish::{
-    record_output_language_transform_fallback, resolve_smart_formatting_outcome, run_format_stage,
-    run_smart_formatting, SmartFormattingRequest,
+    format_take, record_output_language_transform_fallback, resolve_smart_formatting_outcome,
+    run_format_stage, run_smart_formatting, SmartFormattingRequest,
 };
 use super::telemetry::{
     classify_ai_formatting_outcome, log_ai_formatting_decision, AiFormattingOutcome,
@@ -410,12 +412,27 @@ async fn process_transcription_with_options(
         ai_outcome,
     );
 
-    let pre_polish_text =
-        deterministic.filter(|text| ai_applied && !text.trim().is_empty() && *text != final_text);
-    let usage_hits = if desktop_dictation
-        && !crate::recording::headless::is(generation)
-        && !ai_polish_failed
-    {
+    let desktop_take = desktop_dictation && !crate::recording::headless::is(generation);
+    let undo = undo_payload(
+        ai_applied,
+        deterministic,
+        pre_edit_text.as_deref().filter(|_| desktop_take),
+        &final_text,
+        |pre_edit| {
+            restore_pre_edit_text(
+                pre_edit,
+                transcript_language.as_deref(),
+                &output_language,
+                needs_output_language_transform,
+                &settings,
+                |text| {
+                    let language = transcript_language.as_deref();
+                    format_take(&app, text, &transcription, language, &settings)
+                },
+            )
+        },
+    );
+    let usage_hits = if desktop_take && !ai_polish_failed {
         crate::writing::vocabulary_usage::hits(
             &crate::writing::vocabulary_scope::resolve(&settings, transcript_language.as_deref()),
             &final_text,
@@ -429,7 +446,7 @@ async fn process_transcription_with_options(
         .map(str::to_string);
     Ok(WritingResult {
         usage_hits,
-        pre_polish_text,
+        undo,
         pre_edit_text,
         raw_text: transcription.raw_text.clone(),
         polish_enabled: ai_enabled,

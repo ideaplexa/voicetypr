@@ -73,8 +73,8 @@ pub(super) fn shortcut_action_definitions() -> Vec<ShortcutActionDefinition> {
         },
         ShortcutActionDefinition {
             action: ShortcutAction::UndoPolish,
-            label: "Undo last AI edit",
-            description: "Put back what was there before the last AI edit.",
+            label: "Undo last AI or voice edit",
+            description: "Restore the text from before Polish or a voice deletion.",
             section: "Polish",
             recommended_trigger: ShortcutTrigger::Pressed,
             allows_single_key: true,

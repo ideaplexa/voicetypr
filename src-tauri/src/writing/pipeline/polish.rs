@@ -159,17 +159,15 @@ pub(super) fn effective_local_remove_fillers(
     remove_fillers && !gemini_cleaned
 }
 
-/// The shared local formatting stage, as it runs when Polish is off.
-pub(super) fn run_format_stage(
+/// The format stage with the user's settings, unlogged and unrecorded.
+pub(super) fn format_take(
     app: &AppHandle,
     text: &str,
     transcription: &TranscriptionResult,
     language: Option<&str>,
     settings: &WritingSettings,
-    applied_operations: &mut Vec<AppliedWritingOperation>,
-) -> String {
-    let format_started = Instant::now();
-    let formatted = format_for_transcription(
+) -> Option<String> {
+    format_for_transcription(
         text,
         transcription,
         language,
@@ -188,7 +186,20 @@ pub(super) fn run_format_stage(
             ),
         },
         &protected_terms(settings, language),
-    );
+    )
+}
+
+/// The shared local formatting stage, as it runs when Polish is off.
+pub(super) fn run_format_stage(
+    app: &AppHandle,
+    text: &str,
+    transcription: &TranscriptionResult,
+    language: Option<&str>,
+    settings: &WritingSettings,
+    applied_operations: &mut Vec<AppliedWritingOperation>,
+) -> String {
+    let format_started = Instant::now();
+    let formatted = format_take(app, text, transcription, language, settings);
     log::info!(
         "transcription_stage_timing stage=format duration_ms={} changed={}",
         format_started.elapsed().as_millis(),

@@ -686,4 +686,10 @@ fn swap_notices_keep_only_the_copy_generation() {
         ),
         vec![("island-notice", json!({"kind":"swapped_to_unpolished"}))]
     );
+    // A success: no `swap_*` kind, so no failure card and no Copy original.
+    let undone = Outcome::Changed(Changed::VoiceEditUndone);
+    assert_eq!(
+        pill_events(Scope::Session, &undone),
+        vec![("island-notice", json!({"kind":"voice_edit_undone"}))]
+    );
 }
