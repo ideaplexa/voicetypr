@@ -200,6 +200,7 @@ strip = "none"
 whisper-rs-sys = { opt-level = 3 }
 whisper-rs = { opt-level = 3 }
 voicetypr-speech = { opt-level = 3 }
+transcript-text = { opt-level = 3 }
 rust-speech-cpu = { opt-level = 3 }
 parakeet-rs = { opt-level = 3 }
 ort = { opt-level = 3 }
