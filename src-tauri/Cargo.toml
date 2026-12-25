@@ -157,6 +157,7 @@ windows = { version = "0.62", features = [
     "Win32_System_DataExchange",
 ] }
 winreg = "0.52"
+clipboard-win = "5.4"
 [dev-dependencies]
 voicetypr-speech = { path = "crates/voicetypr-speech", features = ["test-hooks"] }
 tauri = { version = "2", features = ["test"] }

@@ -19,6 +19,8 @@ use crate::recording::queue::{Commit, HeldReason};
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(any(target_os = "windows", test))]
+mod windows_tx;
 
 const AUDIO_CLIP_DIR: &str = "audio-clips";
 const CLIP_PREFIX: &str = "audio-clip-";
@@ -202,26 +204,33 @@ trait ClipboardRestore: Send {
     fn restore(self: Box<Self>) -> bool;
 }
 
+/// `on_published` runs once the clipboard may reference `path`, which on
+/// Windows includes some failures.
 #[cfg(target_os = "macos")]
 fn place_file(
     path: &Path,
     current: &dyn Fn() -> Result<(), String>,
+    on_published: &mut dyn FnMut(),
 ) -> Result<Box<dyn ClipboardRestore>, String> {
-    macos::place_file(path, current)
+    let clipboard = macos::place_file(path, current)?;
+    on_published();
+    Ok(clipboard)
 }
 
 #[cfg(target_os = "windows")]
 fn place_file(
     path: &Path,
     current: &dyn Fn() -> Result<(), String>,
+    on_published: &mut dyn FnMut(),
 ) -> Result<Box<dyn ClipboardRestore>, String> {
-    windows::place_file(path, current)
+    windows::place_file(path, current, on_published)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn place_file(
     _path: &Path,
     _current: &dyn Fn() -> Result<(), String>,
+    _on_published: &mut dyn FnMut(),
 ) -> Result<Box<dyn ClipboardRestore>, String> {
     Err("Audio clip paste is not supported on this platform".to_string())
 }
@@ -348,13 +357,12 @@ pub(crate) async fn paste_dictation_clip(
                 None => Err(error),
             };
         }
-        let clipboard = match place_file(clip.path(), &current) {
-            Ok(clipboard) => {
-                // Retain the backing file the moment the clipboard references
-                // it, while keeping `clip`'s active lease alive until exit.
-                clip.mark_referenced();
-                clipboard
-            }
+        let path = clip.path().to_owned();
+        // Retain the backing file the moment the clipboard references it,
+        // while keeping `clip`'s active lease alive until exit.
+        let placed = place_file(&path, &current, &mut || clip.mark_referenced());
+        let clipboard = match placed {
+            Ok(clipboard) => clipboard,
             Err(error) => {
                 return match held_at_key.take() {
                     Some(reason) => Ok(Err(reason)),

@@ -1,107 +1,87 @@
+//! Win32 side of the clip clipboard transaction in [`super::windows_tx`].
+
 use std::path::Path;
 
-use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat};
+use clipboard_win::{options::NoClear, raw, Clipboard};
+use windows::Win32::Foundation::{SetLastError, WIN32_ERROR};
 
+use super::windows_tx::{self, ClipboardBackend, ClipboardSession};
 use super::ClipboardRestore;
 
-enum Snapshot {
-    Text(String),
-    Files(Vec<String>),
-    Empty,
-    Unsupported,
+struct Win32Clipboard;
+
+/// Open until dropped.
+struct Win32Session {
+    _open: Clipboard,
 }
 
-struct ClipboardFile {
-    sequence: u32,
-    snapshot: Snapshot,
-}
+impl ClipboardBackend for Win32Clipboard {
+    type Session<'a> = Win32Session;
 
-fn sequence() -> u32 {
-    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
-}
-
-impl ClipboardRestore for ClipboardFile {
-    fn owns(&self) -> bool {
-        self.sequence != 0 && sequence() == self.sequence
+    fn try_open(&self) -> Option<Win32Session> {
+        Clipboard::new()
+            .ok()
+            .map(|open| Win32Session { _open: open })
     }
 
-    fn restore(self: Box<Self>) -> bool {
-        if sequence() != self.sequence {
-            return false;
+    fn sequence(&self) -> u32 {
+        raw::seq_num().map_or(0, |sequence| sequence.get())
+    }
+}
+
+impl ClipboardSession for Win32Session {
+    fn formats(&mut self) -> Result<Vec<u32>, ()> {
+        // A zero count is only a failure if the call set an error, so drop any
+        // stale one first.
+        // SAFETY: sets this thread's last-error value and nothing else.
+        unsafe { SetLastError(WIN32_ERROR(0)) };
+        let count = raw::count_formats().ok_or(())?;
+        let formats: Vec<u32> = raw::EnumFormats::new().collect();
+        // Enumeration ends silently on failure; the count exposes it.
+        if formats.len() == count {
+            Ok(formats)
+        } else {
+            Err(())
         }
-        let Ok(clipboard) = ClipboardContext::new() else {
-            return false;
-        };
-        match self.snapshot {
-            Snapshot::Text(text) => clipboard.set_text(text).is_ok(),
-            Snapshot::Files(files) => clipboard.set_files(files).is_ok(),
-            Snapshot::Empty => clipboard.clear().is_ok(),
-            Snapshot::Unsupported => false,
-        }
     }
-}
 
-fn snapshot(clipboard: &ClipboardContext) -> Snapshot {
-    let files = clipboard.has(ContentFormat::Files);
-    let text = clipboard.has(ContentFormat::Text);
-    let rich = clipboard.has(ContentFormat::Rtf)
-        || clipboard.has(ContentFormat::Html)
-        || clipboard.has(ContentFormat::Image);
-    if rich || (files && text) {
-        return Snapshot::Unsupported;
+    fn text(&mut self) -> Result<String, ()> {
+        let mut bytes = Vec::new();
+        raw::get_string(&mut bytes).map_err(drop)?;
+        String::from_utf8(bytes).map_err(drop)
     }
-    if files {
-        return clipboard
-            .get_files()
-            .map(Snapshot::Files)
-            .unwrap_or(Snapshot::Unsupported);
+
+    fn files(&mut self) -> Result<Vec<String>, ()> {
+        let mut files = Vec::new();
+        raw::get_file_list(&mut files).map_err(drop)?;
+        Ok(files)
     }
-    if text {
-        return clipboard
-            .get_text()
-            .map(Snapshot::Text)
-            .unwrap_or(Snapshot::Unsupported);
+
+    fn empty(&mut self) -> Result<(), ()> {
+        raw::empty().map_err(drop)
     }
-    match clipboard.available_formats() {
-        Ok(formats) if formats.is_empty() => Snapshot::Empty,
-        _ => Snapshot::Unsupported,
+
+    fn set_text(&mut self, text: &str) -> Result<(), ()> {
+        raw::set_string_with(text, NoClear).map_err(drop)
+    }
+
+    fn set_files(&mut self, files: &[String]) -> Result<(), ()> {
+        raw::set_file_list_with(files, NoClear).map_err(drop)
     }
 }
 
 pub(super) fn place_file(
     path: &Path,
     current: &dyn Fn() -> Result<(), String>,
+    on_published: &mut dyn FnMut(),
 ) -> Result<Box<dyn ClipboardRestore>, String> {
     let path = path
         .to_str()
-        .ok_or_else(|| "Audio clip path is not representable".to_string())?
-        .to_owned();
-    let clipboard = ClipboardContext::new().map_err(|_| "Clipboard unavailable".to_string())?;
-    let before = sequence();
-    if before == 0 {
-        return Err("Clipboard ownership unavailable".to_string());
-    }
-    let snapshot = snapshot(&clipboard);
-    if matches!(snapshot, Snapshot::Unsupported) {
-        return Err(
-            "Clipboard contains rich contents that cannot be safely restored; delivery skipped"
-                .to_string(),
-        );
-    }
-    current()?;
-    if sequence() != before {
-        return Err("Clipboard changed before delivery; try again".to_string());
-    }
-    // clipboard-rs writes a real CF_HDROP list on Windows.
-    clipboard
-        .set_files(vec![path])
-        .map_err(|_| "Clipboard file copy failed".to_string())?;
-    let owned = sequence();
-    if owned == 0 || owned == before {
-        return Err("Clipboard file ownership unchanged".to_string());
-    }
-    Ok(Box::new(ClipboardFile {
-        sequence: owned,
-        snapshot,
-    }) as Box<dyn ClipboardRestore>)
+        .ok_or_else(|| "Audio clip path is not representable".to_string())?;
+    let clip = windows_tx::place(Win32Clipboard, path, current, on_published)?;
+    Ok(Box::new(clip))
 }
+
+#[cfg(test)]
+#[path = "windows_clipboard_tests.rs"]
+mod tests;

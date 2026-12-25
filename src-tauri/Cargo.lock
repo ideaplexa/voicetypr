@@ -8404,6 +8404,7 @@ dependencies = [
  "chrono",
  "clap",
  "clipboard-rs",
+ "clipboard-win",
  "command-group",
  "core-graphics 0.24.0",
  "coreaudio-sys",
