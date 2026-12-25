@@ -518,16 +518,27 @@ jobs:
 
       # Build the real NSIS installer with the same flags as release.yml (static CRT,
       # relative PDB path) so the install check below tests what ships.
+      # Skip the duplicate beforeBuildCommand (frontend was built in the previous step)
+      # and use fast zlib NSIS compression on CI (except on the pilot size-delta branch;
+      # release.yml keeps lzma for end-user downloads).
       - name: Build Tauri installer (release, CPU-safe main app)
         env:
           VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
+          USE_FAST_CI_NSIS: ${{ github.head_ref != 'b9/own-parakeet-v3-pilot' }}
         shell: pwsh
         run: |
           # Only this main-executable build writes the map, never clippy/tests.
           $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
           $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
           $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
-          pnpm tauri build --bundles nsis --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json
+          $ciOverride = if ($env:USE_FAST_CI_NSIS -eq 'true') {
+            '{"build":{"beforeBuildCommand":""},"bundle":{"windows":{"nsis":{"compression":"zlib"}}}}'
+          } else {
+            '{"build":{"beforeBuildCommand":""}}'
+          }
+          $ciOverridePath = Join-Path $env:RUNNER_TEMP 'tauri-ci-override.json'
+          Set-Content -LiteralPath $ciOverridePath -Value $ciOverride -Encoding utf8
+          pnpm tauri build --bundles nsis --ci --config src-tauri/tauri.windows.conf.json --config src-tauri/tauri.windows.local-polish.conf.json --config $ciOverridePath
           if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
 
       - name: Assert CPU build does not import vulkan-1.dll
