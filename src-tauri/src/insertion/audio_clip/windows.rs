@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use clipboard_win::{options::NoClear, raw, Clipboard};
-use windows::Win32::Foundation::{SetLastError, WIN32_ERROR};
+use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS};
 
 use super::windows_tx::{self, ClipboardBackend, ClipboardSession};
 use super::ClipboardRestore;
@@ -34,11 +34,16 @@ impl ClipboardSession for Win32Session {
         // A zero count is only a failure if the call set an error, so drop any
         // stale one first.
         // SAFETY: sets this thread's last-error value and nothing else.
-        unsafe { SetLastError(WIN32_ERROR(0)) };
+        unsafe { SetLastError(ERROR_SUCCESS) };
         let count = raw::count_formats().ok_or(())?;
+        // Enumeration ends the same way on failure as at the end of the list:
+        // only the last error and the count tell them apart.
+        // SAFETY: as above.
+        unsafe { SetLastError(ERROR_SUCCESS) };
         let formats: Vec<u32> = raw::EnumFormats::new().collect();
-        // Enumeration ends silently on failure; the count exposes it.
-        if formats.len() == count {
+        // SAFETY: reads this thread's last-error value.
+        let error = unsafe { GetLastError() };
+        if error == ERROR_SUCCESS && formats.len() == count {
             Ok(formats)
         } else {
             Err(())

@@ -51,7 +51,8 @@ struct State {
     writes: Vec<&'static str>,
     fail_formats: bool,
     fail_empty: bool,
-    fail_set_files_once: bool,
+    /// How many of the next content writes fail.
+    fail_sets: u32,
     frozen_sequence: bool,
     lose_sequence_on_set_files: bool,
 }
@@ -150,6 +151,10 @@ impl ClipboardSession for Session<'_> {
         let mut state = self.0.state();
         state.writes.push("set_text");
         assert_eq!(state.content, Content::default(), "written without empty");
+        if state.fail_sets > 0 {
+            state.fail_sets -= 1;
+            return Err(());
+        }
         state.content = text(value);
         state.bump();
         Ok(())
@@ -159,7 +164,8 @@ impl ClipboardSession for Session<'_> {
         let mut state = self.0.state();
         state.writes.push("set_files");
         assert_eq!(state.content, Content::default(), "written without empty");
-        if std::mem::take(&mut state.fail_set_files_once) {
+        if state.fail_sets > 0 {
+            state.fail_sets -= 1;
             return Err(());
         }
         state.content = files(&values.iter().map(String::as_str).collect::<Vec<_>>());
@@ -342,6 +348,62 @@ fn a_foreign_copy_after_the_write_is_never_overwritten() {
 }
 
 #[test]
+fn our_path_republished_among_other_formats_is_not_adopted() {
+    for extra in [CF_UNICODETEXT, HTML] {
+        let mut newer = files(&[CLIP]);
+        newer.formats.push(extra);
+        let fake = Fake::new(text("old"));
+        let copied = newer.clone();
+        fake.on(move |event, state| {
+            if event == Event::Closed(2) {
+                state.copy(copied.clone());
+            }
+        });
+        let placed = run(&fake);
+        assert!(error_of(&placed).contains("changed during delivery"));
+        assert!(placed.published);
+        assert_eq!(fake.state().content, newer);
+        assert_eq!(fake.state().writes, ["empty", "set_files"]);
+    }
+}
+
+#[test]
+fn a_copy_while_the_write_waits_to_open_wins() {
+    let fake = Fake::new(text("old"));
+    fake.on(|event, state| {
+        if event == Event::OpenRefused {
+            state.copy(text("newer"));
+        }
+    });
+    let result = place(
+        fake.clone(),
+        CLIP,
+        &|| {
+            fake.state().refuse_opens = 1;
+            Ok(())
+        },
+        &mut || panic!("published"),
+    );
+    assert!(result.err().unwrap().contains("changed before delivery"));
+    assert_eq!(fake.state().opens, 3);
+    assert!(fake.state().writes.is_empty());
+    assert_eq!(fake.state().content, text("newer"));
+}
+
+#[test]
+fn a_failed_rollback_still_reports_failure_and_publishes_nothing() {
+    for (original, setter) in [(text("old"), "set_text"), (files(&["a"]), "set_files")] {
+        let fake = Fake::new(original);
+        fake.state().fail_sets = 2;
+        let placed = run(&fake);
+        assert!(error_of(&placed).contains("file copy failed"));
+        assert!(!placed.published);
+        assert_eq!(fake.state().writes, ["empty", "set_files", "empty", setter]);
+        assert_eq!(fake.state().content, Content::default());
+    }
+}
+
+#[test]
 fn a_bump_on_close_is_accepted_once_our_file_is_read_back() {
     let fake = Fake::new(text("old"));
     fake.on(|event, state| {
@@ -392,7 +454,7 @@ fn a_clipboard_that_cannot_be_emptied_is_not_written_over() {
 fn a_failed_file_write_rolls_back_before_closing() {
     for original in [text("old"), files(&["a", "b"]), Content::default()] {
         let fake = Fake::new(original.clone());
-        fake.state().fail_set_files_once = true;
+        fake.state().fail_sets = 1;
         let restored = original.clone();
         fake.on(move |event, state| {
             if event == Event::Closed(2) {

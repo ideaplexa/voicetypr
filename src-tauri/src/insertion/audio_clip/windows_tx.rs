@@ -118,6 +118,11 @@ fn verified_sequence<B: ClipboardBackend>(
     if now == 0 || now == before {
         return None;
     }
+    // A bare file list, as we wrote it: not our path republished among others.
+    let formats = session.formats().ok()?;
+    if formats.is_empty() || formats.iter().any(|&format| format != CF_HDROP) {
+        return None;
+    }
     let found = session.files().ok()?;
     (found == files && backend.sequence() == now).then_some(now)
 }
@@ -160,7 +165,9 @@ pub(super) fn place<B: ClipboardBackend>(
             .empty()
             .map_err(|()| "Clipboard could not be cleared".to_string())?;
         if session.set_files(&files).is_err() {
-            write_snapshot(&mut session, &snapshot);
+            if !write_snapshot(&mut session, &snapshot) {
+                log::warn!("Audio clip clipboard rollback failed");
+            }
             return Err("Clipboard file copy failed".to_string());
         }
         on_published();
