@@ -20,6 +20,7 @@ pub(crate) mod pcm16;
 mod soniox;
 mod soniox_tokens;
 mod ws_audio;
+pub(crate) mod ws_handoff;
 pub(crate) mod ws_session;
 // Realtime (WebSocket) streaming path — reachable from the recorder tap factory
 // in commands::audio (plan 043).
