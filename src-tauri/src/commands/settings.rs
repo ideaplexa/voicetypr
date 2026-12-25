@@ -11,6 +11,8 @@ use tauri_plugin_store::StoreExt;
 
 #[path = "settings_schema.rs"]
 mod settings_schema;
+#[cfg(test)]
+pub(crate) use settings_schema::read_openai_realtime_streaming;
 #[allow(unused_imports)]
 pub use settings_schema::{
     get_supported_languages, normalize_final_text_language, normalize_speech_language_for_model,
@@ -26,10 +28,9 @@ pub use settings_schema::{
 #[allow(unused_imports)]
 pub(crate) use settings_schema::{
     migrate_whisper_speed_mode_default_on, normalize_island_start_details,
-    read_gemini_native_cleanup, read_openai_realtime_streaming, read_transcript_paragraphs,
-    read_transcript_remove_fillers, read_whisper_speed_mode, resolve_pill_indicator_mode,
-    transcript_remove_fillers, OPENAI_REALTIME_STREAMING_KEY,
-    WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
+    read_gemini_native_cleanup, read_transcript_paragraphs, read_transcript_remove_fillers,
+    read_whisper_speed_mode, resolve_pill_indicator_mode, transcript_remove_fillers,
+    OPENAI_REALTIME_STREAMING_KEY, WHISPER_SPEED_MODE_DEFAULT_ON_MIGRATED,
 };
 use settings_schema::{
     normalize_settings_mode, resolve_pill_indicator_style, update_channel_to_persist,

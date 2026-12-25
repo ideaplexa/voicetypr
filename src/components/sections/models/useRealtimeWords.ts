@@ -15,6 +15,10 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   const [capabilities, setCapabilities] = useState<ActiveStreamCapabilities | null>(null);
   const [isActivating, setIsActivating] = useState(false);
   const transcriptionMode = settings?.transcription_mode ?? "regular";
+  const speechLanguage = settings?.speech_language;
+  const openaiLive = settings?.openai_realtime_streaming;
+  const savedModel = settings?.current_model;
+  const savedEngine = settings?.current_model_engine;
   const requestRevision = useRef(0);
 
   const refreshCapabilities = useCallback(() => {
@@ -34,7 +38,10 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
     return () => {
       requestRevision.current++;
     };
-  }, [engine, modelName, refreshCapabilities]);
+  }, [engine, modelName, savedEngine, savedModel, speechLanguage, openaiLive, refreshCapabilities]);
+
+  // Some settings show in React before Rust has saved them; this follows the save.
+  useTauriEvent("settings-changed", refreshCapabilities);
 
   // Both the tray and remote-selection commands emit this, even if the local
   // model/engine settings themselves did not change.

@@ -314,6 +314,7 @@ pub(crate) fn read_transcript_remove_fillers(app: &AppHandle) -> bool {
 pub(crate) const OPENAI_REALTIME_STREAMING_KEY: &str = "openai_realtime_streaming";
 
 /// Off unless the user opted in.
+#[cfg(test)]
 pub(crate) fn read_openai_realtime_streaming<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
     app.store("settings")
         .ok()

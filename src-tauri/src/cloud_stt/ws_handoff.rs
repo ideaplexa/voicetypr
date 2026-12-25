@@ -3,6 +3,7 @@
 //! app handles and global state; `commands/audio_cloud_ws.rs` wires it up.
 
 use super::{common::SttError, CloudProvider};
+use crate::provider_capabilities::{effective_stream_capabilities, ProviderEngine};
 use crate::transcription::stream::TranscriptionStreamEvent;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,17 +16,20 @@ use tokio::sync::oneshot;
 const FINAL_AWAIT_TIMEOUT: Duration = Duration::from_secs(4);
 
 impl CloudProvider {
-    /// The one list of cloud providers a recording may stream to. OpenAI's live
-    /// model bills far above its upload model, so it streams only when the take
-    /// is `openai_live` (see [`openai_live`](Self::openai_live)).
+    /// The cloud providers a recording may stream to. OpenAI's live model bills
+    /// far above its upload model, so it streams only when the take is
+    /// `openai_live` (see [`openai_live`](Self::openai_live)).
     pub(crate) fn realtime(engine: &str, openai_live: bool) -> Option<Self> {
-        let provider = Self::from_id(engine)?;
-        let streams = match provider {
-            Self::Soniox | Self::Deepgram | Self::Muse | Self::AssemblyAi => true,
-            Self::Openai => openai_live,
-            Self::Groq | Self::Cohere | Self::Gemini => false,
-        };
-        streams.then_some(provider)
+        // "auto": membership does not depend on a language.
+        Self::from_id(engine).filter(|provider| provider.streams("auto", openai_live))
+    }
+
+    /// The shared stream capabilities for this provider and language.
+    fn streams(self, language: &str, openai_live: bool) -> bool {
+        ProviderEngine::from_engine_str(self.id()).is_some_and(|engine| {
+            let os = std::env::consts::OS;
+            effective_stream_capabilities(engine, "", language, os, openai_live).supports_streaming
+        })
     }
 
     /// Both the saved opt-in and Real-time words are needed.
@@ -68,17 +72,12 @@ pub(crate) struct StreamEligibility<'a> {
 ///   detect/code-switch when no single language is selected; unsupported
 ///   languages route through broader REST.
 pub(crate) fn stream_sink_eligible(take: StreamEligibility<'_>) -> bool {
-    use crate::cloud_stt::assemblyai;
-    let provider_allows = match take.provider {
-        CloudProvider::Soniox | CloudProvider::Muse => true,
-        CloudProvider::Deepgram => take.live_preview || !take.paragraphs,
-        CloudProvider::Openai => take.openai_live,
-        CloudProvider::AssemblyAi => {
-            assemblyai::uses_streaming_language_detection(take.speech_language)
-                || assemblyai::supports_streaming_language(take.speech_language)
-        }
-        CloudProvider::Groq | CloudProvider::Cohere | CloudProvider::Gemini => false,
-    };
+    let paragraphs_need_upload =
+        take.provider == CloudProvider::Deepgram && !take.live_preview && take.paragraphs;
+    let provider_allows = take
+        .provider
+        .streams(take.speech_language, take.openai_live)
+        && !paragraphs_need_upload;
     take.streaming_tap_enabled
         && take.streaming_engine_enabled
         && take.engine == take.provider.id()
@@ -541,11 +540,12 @@ mod tests {
     #[test]
     fn openai_opt_in_is_the_only_difference_from_the_static_capabilities() {
         use crate::transcription::stream::EngineStreamCapabilities;
-        for &provider in CloudProvider::ALL {
-            let engine =
-                crate::provider_capabilities::ProviderEngine::from_engine_str(provider.id())
-                    .unwrap();
-            let streams = EngineStreamCapabilities::for_engine(engine).supports_streaming;
+        for (&provider, os) in CloudProvider::ALL
+            .iter()
+            .flat_map(|p| ["macos", "windows", "linux"].map(|os| (p, os)))
+        {
+            let engine = ProviderEngine::from_engine_str(provider.id()).unwrap();
+            let streams = EngineStreamCapabilities::for_platform(engine, os).supports_streaming;
             assert_eq!(
                 CloudProvider::realtime(provider.id(), false).is_some(),
                 streams,
