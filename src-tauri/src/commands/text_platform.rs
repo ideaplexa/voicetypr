@@ -134,7 +134,7 @@ pub(crate) fn try_paste_with_applescript(
 /// paste a take already reported as held. The backends are passed in so this
 /// order is testable without posting a key. `posted` runs when either reports
 /// success.
-pub(super) fn paste_with_fallback(
+pub(crate) fn paste_with_fallback(
     current: &dyn Fn() -> Result<(), String>,
     at_key: &dyn Fn() -> Result<(), String>,
     native: impl FnOnce(
