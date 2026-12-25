@@ -70,9 +70,8 @@ impl Fixture {
         path
     }
 
-    /// Writes the stand-in worker. `on_transcribe` runs after the PCM frame
-    /// has been read, with the take's id in `$id`. Each spawn appends its pid
-    /// to `pids`.
+    /// Writes the stand-in worker. `on_transcribe` runs after an exact,
+    /// unbuffered PCM drain (never `head -c`), with `$id` set and pids logged.
     fn script(&self, on_load: &str, on_transcribe: &str, after_eof: &str) -> NanoMetal {
         let script = self.dir.path().join("cohere-worker");
         let pids = self.dir.path().join("pids");
@@ -86,7 +85,7 @@ while IFS= read -r line; do
     *'"type":"load"'*) {on_load} ;;
     *'"type":"transcribe"'*)
       n=$(printf '%s' "$line" | sed -n 's/.*"samples":\([0-9]*\).*/\1/p')
-      dd bs=1 count=$((n * 4)) of=/dev/null 2>/dev/null
+      /usr/bin/perl -e 'my $n = shift; while ($n > 0) {{ my $r = sysread(STDIN, my $b, $n > 65536 ? 65536 : $n); last unless $r; $n -= $r }}' $((n * 4))
       {on_transcribe} ;;
     *'"type":"shutdown"'*) echo "{{\"v\":1,\"id\":\"$id\",\"type\":\"bye\"}}"; exit 0 ;;
   esac
