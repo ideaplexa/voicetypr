@@ -435,6 +435,7 @@ impl super::AudioRecorder {
             .and_then(|mut guard| guard.take())
     }
 
+    #[cfg(not(target_os = "macos"))] // macOS: `macos_devices.rs`.
     pub fn get_devices() -> Vec<String> {
         let host = cpal::default_host();
         host.input_devices()

@@ -3,6 +3,8 @@ pub mod decode;
 pub mod device_watcher;
 pub mod file_feed;
 pub mod level_meter;
+#[cfg(target_os = "macos")]
+mod macos_devices;
 pub mod mic_test;
 pub mod normalizer;
 pub mod recorder;
