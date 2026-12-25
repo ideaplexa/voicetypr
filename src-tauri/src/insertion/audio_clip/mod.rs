@@ -116,6 +116,8 @@ fn post_paste_shortcut(
     app: &tauri::AppHandle,
     has_permission: bool,
     current: &dyn Fn() -> Result<(), String>,
+    owns: &dyn Fn() -> bool,
+    posted: &dyn Fn(),
     generation: u64,
 ) -> PasteOutcome {
     if keytrigger::backend::secure_input_enabled() {
@@ -132,6 +134,10 @@ fn post_paste_shortcut(
         current()?;
         if keytrigger::backend::secure_input_enabled() {
             return Err("Secure Input is on".to_string());
+        }
+        // Last: committing delivery above can take long enough for a copy.
+        if !owns() {
+            return Err("Clipboard changed before paste".to_string());
         }
         Ok(())
     };
@@ -151,24 +157,32 @@ fn post_paste_shortcut(
         || {
             #[cfg(target_os = "macos")]
             {
-                match crate::commands::text::paste_mac(&paste_current, None) {
-                    Ok(()) => PasteOutcome::Pasted,
-                    Err(_) => {
-                        match crate::commands::text::try_paste_with_applescript(&paste_current) {
-                            Ok(()) => PasteOutcome::Pasted,
-                            Err(_) => PasteOutcome::LeftInClipboard,
-                        }
-                    }
-                }
+                crate::commands::text::paste_with_fallback(
+                    &paste_current,
+                    &paste_current,
+                    |_, at_key| {
+                        crate::commands::text::paste_mac(at_key, None)
+                            .map(|()| PasteOutcome::Pasted)
+                    },
+                    crate::commands::text::try_paste_with_applescript,
+                    posted,
+                )
             }
             #[cfg(target_os = "windows")]
             {
-                crate::commands::text::paste_windows(&paste_current, None)
-                    .unwrap_or(PasteOutcome::LeftInClipboard)
+                // `Ok` means keys went in, even a partial `LeftInClipboard`;
+                // `Err` is a refusal or a failure that posted no paste.
+                match crate::commands::text::paste_windows(&paste_current, None) {
+                    Ok(outcome) => {
+                        posted();
+                        outcome
+                    }
+                    Err(_) => PasteOutcome::LeftInClipboard,
+                }
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
-                let _ = paste_current;
+                let _ = (paste_current, posted);
                 PasteOutcome::LeftInClipboard
             }
         },
@@ -182,6 +196,9 @@ fn post_paste_shortcut(
 }
 
 trait ClipboardRestore: Send {
+    /// Whether the clipboard still holds the clip this placed.
+    fn owns(&self) -> bool;
+    /// Put the previous contents back, never over a newer copy.
     fn restore(self: Box<Self>) -> bool;
 }
 
@@ -207,6 +224,34 @@ fn place_file(
     _current: &dyn Fn() -> Result<(), String>,
 ) -> Result<Box<dyn ClipboardRestore>, String> {
     Err("Audio clip paste is not supported on this platform".to_string())
+}
+
+/// Judge a take after its paste attempt: what to report, and whether the
+/// user's clipboard comes back now. A confirmed paste restores after its own
+/// grace. A take left for a manual paste keeps the clip on the clipboard. Once
+/// the key may have gone, an error reads as an uncertain paste and nothing is
+/// restored at once, since the target may still be reading the clip.
+fn settle_audio_clip(
+    outcome: PasteOutcome,
+    held: Option<HeldReason>,
+    cancelled: bool,
+    may_have_posted: bool,
+    owned: impl FnOnce() -> bool,
+) -> (Result<Result<PasteOutcome, HeldReason>, String>, bool) {
+    if outcome == PasteOutcome::Pasted {
+        return (Ok(Ok(outcome)), false);
+    }
+    if let Some(reason) = held.filter(|_| !may_have_posted) {
+        return (Ok(Err(reason)), true);
+    }
+    if cancelled {
+        return (Err("Dictation discarded".to_string()), !may_have_posted);
+    }
+    if !owned() {
+        let when = if may_have_posted { "after" } else { "before" };
+        return (Err(format!("Clipboard changed {when} paste")), false);
+    }
+    (Ok(Ok(outcome)), false)
 }
 
 /// Paste a take's audio file. Every non-held outcome is presented as the
@@ -308,11 +353,36 @@ pub(crate) async fn paste_dictation_clip(
             }
         };
         thread::sleep(CLIPBOARD_SETTLE_DELAY);
-        let outcome = post_paste_shortcut(&enter_app, has_permission, &current, generation);
-        if outcome == PasteOutcome::Pasted {
+        let outcome = post_paste_shortcut(
+            &enter_app,
+            has_permission,
+            &current,
+            &|| clipboard.owns(),
+            // At the key, so a failed check after it cannot lose the evidence.
+            &|| {
+                guard_for_worker
+                    .posted
+                    .store(true, std::sync::atomic::Ordering::Release)
+            },
+            generation,
+        );
+        // Not `current`: that would commit the delivery again.
+        let cancelled = crate::commands::audio::persist_if_current(
+            &state_app.state::<crate::AppState>(),
+            generation,
+            || (),
+        )
+        .is_none();
+        let (settled, restore_now) = settle_audio_clip(
+            outcome,
+            held_at_key.take(),
+            cancelled,
             guard_for_worker
                 .posted
-                .store(true, std::sync::atomic::Ordering::Release);
+                .load(std::sync::atomic::Ordering::Acquire),
+            || clipboard.owns(),
+        );
+        if outcome == PasteOutcome::Pasted {
             if let (Some(before), Some(app)) = (before_paste.as_ref(), Some(&enter_app)) {
                 let start_app = || send::has_start_app(generation);
                 let sent = crate::commands::text::press_enter_after_paste(
@@ -334,11 +404,10 @@ pub(crate) async fn paste_dictation_clip(
             }
             thread::sleep(CLIPBOARD_RESTORE_GRACE);
             clipboard.restore();
+        } else if restore_now {
+            clipboard.restore();
         }
-        match held_at_key.take() {
-            Some(reason) => Ok(Err(reason)),
-            None => Ok(Ok(outcome)),
-        }
+        settled
     })
     .await;
 
@@ -402,6 +471,9 @@ pub(crate) async fn paste_dictation_clip(
         },
     }
 }
+
+#[cfg(test)]
+mod settle_tests;
 
 #[cfg(test)]
 mod tests {

@@ -54,7 +54,17 @@ struct PasteboardFile {
     owned: isize,
 }
 
+impl PasteboardFile {
+    fn owns_on(&self, board: &NSPasteboard) -> bool {
+        board.changeCount() == self.owned
+    }
+}
+
 impl ClipboardRestore for PasteboardFile {
+    fn owns(&self) -> bool {
+        objc2::rc::autoreleasepool(|_| self.owns_on(&NSPasteboard::generalPasteboard()))
+    }
+
     fn restore(self: Box<Self>) -> bool {
         objc2::rc::autoreleasepool(|_| {
             restore_snapshot(
@@ -167,7 +177,7 @@ mod tests {
                 .expect("public.file-url must be readable on the pasteboard")
                 .to_string();
             assert_eq!(written_url, "file:///tmp/audio%20clip-test.wav");
-            assert_eq!(board.changeCount(), placed.owned);
+            assert!(placed.owns_on(&board));
 
             assert!(restore_snapshot(&board, &placed.original, placed.owned));
             let restored = board
@@ -186,6 +196,7 @@ mod tests {
             board.clearContents();
             let placed =
                 place_file_on_board(&board, Path::new("/tmp/clip.wav"), &|| Ok(())).unwrap();
+            assert!(placed.owns_on(&board));
 
             let newer = NSPasteboardItem::new();
             assert!(newer.setString_forType(
@@ -197,6 +208,7 @@ mod tests {
                 dyn NSPasteboardWriting,
             >::from_ref(&*newer)])));
 
+            assert!(!placed.owns_on(&board));
             assert!(!restore_snapshot(&board, &placed.original, placed.owned));
             assert_eq!(
                 board

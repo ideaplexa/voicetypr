@@ -21,6 +21,10 @@ fn sequence() -> u32 {
 }
 
 impl ClipboardRestore for ClipboardFile {
+    fn owns(&self) -> bool {
+        self.sequence != 0 && sequence() == self.sequence
+    }
+
     fn restore(self: Box<Self>) -> bool {
         if sequence() != self.sequence {
             return false;
