@@ -130,9 +130,9 @@ jobs:
         run: sleep 180
 
   # ===========================================
-  # Frontend (fast - no Rust)
+  # Frontend (parallel checks + 4-way Vitest shards, gated by `frontend`)
   # ===========================================
-  frontend:
+  frontend-checks:
     needs: changes
     if: >-
       ${{ !cancelled() &&
@@ -158,8 +158,30 @@ jobs:
           corepack prepare pnpm@10.13.1 --activate
           pnpm --version
 
+      - name: Get pnpm store path
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        id: pnpm-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Save pnpm store
+        if: >-
+          ${{ steps.pnpm-cache.outputs.cache-hit != 'true' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Lint
         run: pnpm lint
@@ -167,11 +189,68 @@ jobs:
       - name: TypeScript check
         run: pnpm typecheck
 
-      - name: Run tests
-        run: ./node_modules/.bin/vitest run
+      - name: Build frontend bundle
+        run: pnpm exec vite build
 
-      - name: Build frontend
-        run: pnpm build
+  frontend-tests:
+    needs: changes
+    if: >-
+      ${{ !cancelled() &&
+      (needs.changes.result != 'success' ||
+      (github.event_name != 'pull_request' && needs.changes.outputs.application_required != 'false') ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci') ||
+      needs.changes.outputs.frontend_required != 'false') }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22.19.0'
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.13.1 --activate
+          pnpm --version
+
+      - name: Get pnpm store path
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run tests (shard ${{ matrix.shard }}/4)
+        run: ./node_modules/.bin/vitest run --shard=${{ matrix.shard }}/4
+
+  # Keep the `frontend` gate job name required by release.yml's ci-gate.
+  frontend:
+    needs: [changes, frontend-checks, frontend-tests]
+    if: >-
+      ${{ !cancelled() &&
+      needs.frontend-checks.result == 'success' &&
+      needs.frontend-tests.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Frontend checks and all Vitest shards passed."
 
   # ===========================================
   # Native lanes (ARM macOS + Windows x64) via the same-repository reusable workflow
