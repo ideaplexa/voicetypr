@@ -35,3 +35,15 @@ pub fn websocket_connector() -> Result<tokio_tungstenite::Connector, rustls::Err
         client_config(provider)?,
     )))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_provider_returns_configuration_error() {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.cipher_suites.clear();
+        assert!(client_config(Arc::new(provider)).is_err());
+    }
+}

@@ -49,7 +49,7 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `recognition/` | pure engine/model routing and availability: `router.rs`, multilingual `router_v2.rs`, model selection |
 | `whisper/` | in-process Whisper, model cache, decode-ahead preview, Windows GPU sidecar client |
 | `parakeet/` | Parakeet sidecar process client, protocol messages, model catalog |
-| `cloud_stt/` | Soniox (split under `cloud_stt/soniox/`: async transcription, ownership, storage, cleanup) and Deepgram (REST + realtime WebSocket), OpenAI, Groq, Cohere, Gemini, Meta Muse |
+| `cloud_stt/` | app-side `CloudProvider` catalog, secure-store key lookup, vocabulary/normalization/generation adapters (`adapters.rs`, `soniox_app.rs`), and WS preview handoff (`ws_handoff.rs`); pure HTTP/WebSocket provider protocols, TLS connector, and `StreamingResampler` (temporary re-export debt until a neutral DSP crate) live in `crates/voicetypr-cloud-stt/src/` (Soniox under `soniox/`, Deepgram, OpenAI, Groq, Cohere, Gemini, Meta Muse, AssemblyAI) |
 | `remote/` | LAN network sharing (warp HTTP server/client, UDP discovery) |
 | `writing/` | post-recognition text: vocabulary, library rules, app category, Polish pipeline |
 | `local_polish/` | bundled local cleanup helper worker, verified model delivery, Labs and Light implementations |
@@ -88,7 +88,7 @@ and `files.rs` 24), `remote/client.rs` (42-line facade beside
 `secure_store/tests.rs` 678, `windows_identity.rs` 474, `operations.rs` 190,
 `crypto.rs` 123, and `store.rs` 119), `commands/audio_history.rs` (28-line facade beside
 `audio_history/rows.rs` 447, `entries.rs` 237, `audio.rs` 182, `files.rs` 153,
-and `retranscription.rs` 131), `cloud_stt/common.rs` (36-line facade beside
+and `retranscription.rs` 131), `crates/voicetypr-cloud-stt/src/common.rs` (36-line facade beside
 `common/openai_tests.rs` 435, `error.rs` 198, `client_tests.rs` 172, `client.rs` 149,
 `error_tests.rs` 128, `openai.rs` 127, `submission.rs` 19, and `audio.rs` 9), `recognition/router.rs` (27-line facade beside
 `router/tests.rs` 370, `windows_tests.rs` 325, `routing.rs` 206,
@@ -96,7 +96,7 @@ and `retranscription.rs` 131), `cloud_stt/common.rs` (36-line facade beside
 `slot/tests.rs` 676, `lifecycle.rs` 275, `transcription.rs` 232, `state.rs` 51,
 and `types.rs` 30), `media/controller.rs` (158-line facade beside
 `controller/darwin.rs` 467, `windows.rs` 335, `tests.rs` 185, and `now_playing.rs` 137), `recognition/router_v2.rs` (24-line facade beside
-`router_v2/tests.rs` 562, `mismatch.rs` 317, `plan.rs` 285, and `types.rs` 122), `cloud_stt/muse.rs` (47-line facade beside
+`router_v2/tests.rs` 562, `mismatch.rs` 317, `plan.rs` 285, and `types.rs` 122), `crates/voicetypr-cloud-stt/src/muse.rs` (47-line facade beside
 `muse/tests.rs` 564, `transcribe.rs` 237, `transport.rs` 177, `input.rs` 144,
 `validate.rs` 95, `types.rs` 76, and `protocol.rs` 61), `audio/tail_shadow.rs` (178-line facade beside
 `tail_shadow_tests.rs` 561, `tail_shadow/measure.rs` 247, `route.rs` 154,
@@ -182,7 +182,7 @@ beside `settings_patch.rs` 1037, `settings_save.rs` 492,
 `settings_save_tests.rs` 386, `settings_quick.rs` 268, `settings_tests.rs`
 169, and `recording_settings.rs` 148), `remote/http/` (largest
 `tests/transcribe_tests.rs` ~0.6k; production `transcribe.rs` ~0.4k),
-`cloud_stt/soniox/` (largest `transcribe.rs` ~0.7k), `ai/agent_cli.rs`
+`crates/voicetypr-cloud-stt/src/soniox/` (largest `transcribe.rs` ~0.7k), `ai/agent_cli.rs`
 (~0.2k shell) plus `ai/agent_cli/` (largest `output.rs` ~0.8k), and
 `local_polish/` (largest `labs.rs` ~0.6k).
 

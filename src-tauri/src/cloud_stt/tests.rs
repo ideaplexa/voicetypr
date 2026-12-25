@@ -513,3 +513,125 @@ async fn muse_app_adapter_checks_submission_before_normalizing_audio() {
     .unwrap_err();
     assert!(matches!(err, common::SttError::SourceChanged));
 }
+
+#[tokio::test]
+async fn muse_app_adapter_normalizes_audio_and_sends_scoped_keywords() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::{
+        http::header::AUTHORIZATION, protocol::frame::coding::CloseCode, Message,
+    };
+
+    const KEY: &str = "muse-adapter-test-secret";
+    let audio = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(audio.path(), spec).unwrap();
+    for sample in 0..800i16 {
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+    assert!(!muse::is_muse_wav(audio.path()));
+
+    let settings = crate::writing::WritingSettings {
+        custom_words: vec![
+            crate::writing::CustomWord {
+                phrase: "Voicetypr".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            crate::writing::CustomWord {
+                phrase: "Hidden".into(),
+                enabled: false,
+                ..Default::default()
+            },
+            crate::writing::CustomWord {
+                phrase: "French Only".into(),
+                language: Some("fr".into()),
+                enabled: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_hdr_async(
+            stream,
+            |req: &tokio_tungstenite::tungstenite::handshake::server::Request, resp| {
+                assert_eq!(
+                    req.headers().get(AUTHORIZATION).unwrap().to_str().unwrap(),
+                    format!("Bearer {KEY}")
+                );
+                Ok(resp)
+            },
+        )
+        .await
+        .unwrap();
+        let handshake: serde_json::Value = match socket.next().await.unwrap().unwrap() {
+            Message::Text(text) => serde_json::from_str(&text).unwrap(),
+            other => panic!("expected text handshake, got {other:?}"),
+        };
+        assert_eq!(
+            handshake,
+            json!({
+                "authorization": {"accessToken": format!("Bearer {KEY}")},
+                "audioEncoding": "PCM_16KHZ",
+                "model": muse::MODEL,
+                "mode": "ENDPOINTING",
+                "languageBias": ["English"],
+                "keywords": ["Voicetypr"]
+            })
+        );
+        socket
+            .send(Message::Text(
+                json!({"sessionId":"mock"}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        let mut binary_frames = 0usize;
+        let end: serde_json::Value = loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) if !bytes.is_empty() => binary_frames += 1,
+                Message::Text(text) => break serde_json::from_str(&text).unwrap(),
+                other => panic!("expected audio or endStream, got {other:?}"),
+            }
+        };
+        assert!(binary_frames >= 1);
+        assert_eq!(end, json!({"type":"endStream"}));
+        socket
+            .send(Message::Text(
+                json!({"type":"speechComplete","turnId":1,"transcript":"hello"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let _ = socket
+            .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: CloseCode::Normal,
+                reason: "done".into(),
+            }))
+            .await;
+    });
+
+    let transcript = adapters::muse_transcribe_typed_at(
+        Some(&endpoint),
+        KEY,
+        audio.path(),
+        Some("en"),
+        Some(&settings),
+    )
+    .await
+    .unwrap();
+    assert_eq!(transcript.text, "hello");
+    assert!(!transcript.whisper_style_hint_sent);
+    server.await.unwrap();
+}
