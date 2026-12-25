@@ -67,6 +67,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const revision = useRef(0);
   const latestRead = useRef(0);
   const keyRevisions = useRef<Partial<Record<keyof AppSettings, number>>>({});
+  const adoptedRevisions = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
   const savesSettled = useCallback(async () => {
     let pending: Promise<void>;
@@ -86,7 +87,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const current = settingsRef.current;
     if (!current) return;
     const adoptRevision = ++revision.current;
-    for (const key of Object.keys(values) as (keyof AppSettings)[]) keyRevisions.current[key] = adoptRevision;
+    for (const key of Object.keys(values) as (keyof AppSettings)[]) {
+      keyRevisions.current[key] = adoptRevision;
+      adoptedRevisions.current[key] = adoptRevision;
+    }
     settingsRef.current = { ...current, ...values };
     if (committedSettingsRef.current) {
       committedSettingsRef.current = { ...committedSettingsRef.current, ...values };
@@ -139,19 +143,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       }
 
       const save = saveQueue.current.then(async () => {
-        const current = settingsRef.current;
         const committed = committedSettingsRef.current;
-        if (!current || !committed) return;
+        if (!settingsRef.current || !committed) return;
         const activeKeys = publishAfterSave
           ? keys.filter((key) => keyRevisions.current[key] === updateRevision)
-          : keys;
-        if (publishAfterSave && activeKeys.length === 0) return;
+          : keys.filter((key) => (adoptedRevisions.current[key] ?? 0) < updateRevision);
+        if (activeKeys.length === 0) return;
 
-        // Only this action's keys go on top of the disk copy; other unsaved
-        // edits travel with their own save.
+        // Only this action's own values go on top of the disk copy; newer
+        // unsaved edits travel with their own save.
         const snapshot = { ...committed };
         const values = snapshot as unknown as Record<string, unknown>;
-        const source = (publishAfterSave ? updates : current) as Record<string, unknown>;
+        const source = updates as Record<string, unknown>;
         for (const key of activeKeys) values[key] = source[key];
 
         try {
@@ -170,7 +173,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           const latest = committedSettingsRef.current ?? committed;
           const written = { ...latest } as unknown as Record<string, unknown>;
           for (const key of activeKeys) {
-            if (latest[key] === committed[key]) written[key] = values[key];
+            if ((adoptedRevisions.current[key] ?? 0) < updateRevision) {
+              written[key] = values[key];
+            }
           }
           committedSettingsRef.current = written as unknown as AppSettings;
 

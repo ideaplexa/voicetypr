@@ -361,7 +361,43 @@ describe("SettingsContext rolling back failed saves", () => {
 
   it("returns to the earlier save when only the later one fails", async () => {
     const { result, saved } = await twoThemeSaves([true, false]);
-    expect(result.current.settings?.theme).toBe(saved[0]);
+    expect(saved).toEqual(["dark", "light"]);
+    expect(result.current.settings?.theme).toBe("dark");
+  });
+
+  it("skips a queued optimistic save for a key already adopted from the backend", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const saved: Array<{ theme: string; keys: string[] }> = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") {
+        const { settings, changedKeys } = args as { settings: AppSettings; changedKeys: string[] };
+        saved.push({ theme: settings.theme, keys: changedKeys });
+        if (saved.length === 1) await firstGate;
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+
+    let first!: Promise<void>;
+    let queued!: Promise<void>;
+    act(() => {
+      first = result.current.updateSettings({ update_channel: "beta" });
+      queued = result.current.updateSettings({ theme: "dark" });
+      result.current.adoptSaved?.({ theme: "light" });
+    });
+    await act(async () => {
+      releaseFirst();
+      await Promise.all([first, queued]);
+    });
+
+    expect(saved).toEqual([{ theme: "light", keys: ["update_channel"] }]);
+    expect(result.current.settings?.theme).toBe("light");
   });
 
   it("leaves another action's unsaved edit out of a save", async () => {
