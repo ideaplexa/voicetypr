@@ -24,23 +24,36 @@ fn current_model<R: Runtime>(store: &tauri_plugin_store::Store<R>) -> Option<Str
     }
 }
 
+// Startup migration runs before the in-memory native key cache is populated.
+pub(crate) fn openai_fallback_at_startup<R: Runtime>(app: &AppHandle<R>) -> bool {
+    custom_base_url_from_settings(app).is_some()
+        && !crate::secure_store::secure_has(app, &provider_key_name("openai")).unwrap_or(false)
+}
+
+pub(super) fn selection_generation<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<serde_json::Value>, String> {
+    Ok(app.store("settings").map_err(|_| FAILED)?.get(GENERATION))
+}
+
 /// Serialize the entire selection mutation (including the remembered models
 /// map) with custom commits. Recheck after locking, even for disabled saves.
 pub(super) fn lock_selection<R: Runtime>(
     app: &AppHandle<R>,
     provider: &str,
     model: &str,
+    enabled: bool,
+    previous: Option<serde_json::Value>,
 ) -> Result<std::sync::MutexGuard<'static, HashMap<String, String>>, String> {
     let guard = API_KEY_CACHE.lock().map_err(|_| FAILED)?;
-    if provider == PROVIDER_CUSTOM
-        && app
-            .store("settings")
-            .map_err(|_| FAILED)?
-            .get(GENERATION)
-            .is_some()
-        && resolve(app, Some(model)).is_err()
-    {
-        return Err("Save the model with the custom provider configuration".into());
+    let fallback = provider == "openai" && !guard.contains_key(&provider_key_name("openai"));
+    if provider == PROVIDER_CUSTOM || fallback {
+        let generation = selection_generation(app)?;
+        if previous != generation
+            || ((enabled || generation.is_some()) && resolve(app, Some(model)).is_err())
+        {
+            return Err("Save the model with the custom provider configuration".into());
+        }
     }
     Ok(guard)
 }

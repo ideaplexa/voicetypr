@@ -26,7 +26,8 @@ pub(crate) fn migrate_ai_settings_before_key_cache<R: tauri::Runtime>(app: &taur
     }
     let original_values = values.clone();
 
-    if migrate_ai_settings_values(&mut values) {
+    let fallback = crate::commands::ai::ai_custom::openai_fallback_at_startup(app);
+    if migrate_with_route(&mut values, fallback) {
         for (key, value) in values {
             store.set(key, value);
         }
@@ -45,8 +46,16 @@ pub(crate) fn migrate_ai_settings_before_key_cache<R: tauri::Runtime>(app: &taur
     }
 }
 
+#[cfg(test)]
 pub(crate) fn migrate_ai_settings_values(
     values: &mut serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    migrate_with_route(values, false)
+}
+
+fn migrate_with_route(
+    values: &mut serde_json::Map<String, serde_json::Value>,
+    fallback: bool,
 ) -> bool {
     let mut changed = migrate_removed_agent_cli_provider(values);
 
@@ -91,6 +100,9 @@ pub(crate) fn migrate_ai_settings_values(
         .and_then(|v| v.as_object_mut())
     {
         for (provider, saved) in models.iter_mut() {
+            if fallback && provider == "openai" {
+                continue;
+            }
             if crate::ai::catalog::is_native_provider(provider) {
                 if let Some(model) = saved
                     .as_str()
@@ -114,7 +126,9 @@ pub(crate) fn migrate_ai_settings_values(
         .get("ai_enabled")
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
-    if !current_model.is_empty()
+    let custom_fallback = fallback && migrated_provider == "openai";
+    if !custom_fallback
+        && !current_model.is_empty()
         && !ai_model_is_valid_for_provider(&migrated_provider, &current_model)
     {
         let replacement = crate::ai::catalog::resolve_model(&migrated_provider, &current_model)

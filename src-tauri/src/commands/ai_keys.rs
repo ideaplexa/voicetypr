@@ -99,7 +99,9 @@ pub(super) fn has_provider_config<R: tauri::Runtime>(
         || (provider == "openai" && ai_custom::resolve(app, Some(model)).is_ok()))
 }
 
-pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, String> {
+pub(crate) fn has_ai_model_and_key<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<bool, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
     let (provider, model) = stored_selection(&store);
     if provider.is_empty() {

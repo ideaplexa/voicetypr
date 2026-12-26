@@ -304,8 +304,9 @@ fn delayed_selection_cannot_replace_the_validated_custom_model() {
     config(B, Some("second"), "new")
         .commit(handle, &cache)
         .unwrap();
-    assert!(lock_selection(handle, &provider, &delayed).is_err());
-    assert!(lock_selection(handle, &provider, "new").is_ok());
+    let generation = selection_generation(handle).unwrap();
+    assert!(lock_selection(handle, &provider, &delayed, false, generation.clone()).is_err());
+    assert!(lock_selection(handle, &provider, "new", true, generation).is_ok());
     assert!(prepare_polish_runtime(handle, &provider, "new").is_ok());
 
     // Even an independent writer that bypasses the update command and
@@ -321,4 +322,60 @@ fn delayed_selection_cannot_replace_the_validated_custom_model() {
     assert!(!has_provider_config(&provider, &delayed, reopened.handle()).unwrap());
     assert!(prepare_polish_runtime(reopened.handle(), &provider, &delayed).is_err());
     assert!(resolve(reopened.handle(), None).is_err());
+}
+
+#[test]
+fn delayed_openai_fallback_rechecks_the_route_under_the_commit_lock() {
+    let dir = TempDir::new().unwrap();
+    let writer = app(&dir);
+    let handle = writer.handle();
+    let cache = Mutex::default();
+    config(A, Some("first"), "old")
+        .commit(handle, &cache)
+        .unwrap();
+    let previous = selection_generation(handle).unwrap();
+    assert!(has_provider_config("openai", "old", handle).unwrap());
+    config(B, Some("second"), "new")
+        .commit(handle, &cache)
+        .unwrap();
+    assert!(lock_selection(handle, "openai", "old", true, previous.clone()).is_err());
+    assert!(lock_selection(handle, "openai", "new", true, previous).is_err());
+    let current = selection_generation(handle).unwrap();
+    assert!(lock_selection(handle, "openai", "old", true, current.clone()).is_err());
+    assert!(lock_selection(handle, "openai", "new", true, current).is_ok());
+    assert_eq!(
+        stored_selection(&writer.store("settings").unwrap()),
+        ("custom".into(), "new".into())
+    );
+}
+
+#[test]
+fn openai_fallback_keeps_custom_model_across_startup_settings_and_execution() {
+    let dir = TempDir::new().unwrap();
+    let writer = app(&dir);
+    let handle = writer.handle();
+    let cache = Mutex::default();
+    let model = "local-only-model";
+    config(A, Some("first"), model)
+        .commit(handle, &cache)
+        .unwrap();
+    let store = writer.store("settings").unwrap();
+    store.set("ai_provider", json!("openai"));
+    store.set(
+        "ai_models_by_provider",
+        json!({"openai":model,"custom":model}),
+    );
+    store.save().unwrap();
+    let reopened = app(&dir);
+    let handle = reopened.handle();
+    crate::ai::settings_migration::migrate_ai_settings_before_key_cache(handle);
+    for requested in [None, Some("openai".to_string())] {
+        let settings = read_ai_settings(handle, requested).unwrap();
+        assert!(settings.polish_ready && settings.has_api_key);
+        assert_eq!(settings.model, model);
+        assert_eq!(settings.models_by_provider["openai"], model);
+        let runtime = prepare_polish_runtime(handle, &settings.provider, &settings.model).unwrap();
+        assert_eq!(runtime.provider, PROVIDER_CUSTOM);
+        assert_eq!(runtime.model, model);
+    }
 }
