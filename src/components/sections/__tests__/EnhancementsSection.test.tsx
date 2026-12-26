@@ -1481,12 +1481,12 @@ describe("EnhancementsSection", () => {
     });
 
     await user.click(screen.getByRole("button", { name: "Save" }));
-
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
-        enabled: false,
-        provider: "custom",
+      expect(invoke).toHaveBeenCalledWith("save_custom_ai_provider_config", {
+        baseUrl: "https://api.openai.com/v1",
         model: "local-model",
+        apiKey: "",
+        enabled: false,
       });
     });
     expect(invoke).not.toHaveBeenCalledWith("update_enhancement_options", {
