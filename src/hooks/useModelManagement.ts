@@ -449,15 +449,14 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         );
 
         // Keep updating progress until we receive the verifying event
-        setDownloadProgress((prev) => ({
-          ...prev,
-          [model]: Math.min(progress, 100), // Ensure progress doesn't exceed 100%
-        }));
+        const cappedProgress = Math.min(progress, 100); // Ensure progress doesn't exceed 100%
+        setDownloadProgress((prev) =>
+          prev[model] === cappedProgress ? prev : { ...prev, [model]: cappedProgress },
+        );
         if (phase) {
-          setDownloadPhases((prev) => ({
-            ...prev,
-            [model]: phase,
-          }));
+          setDownloadPhases((prev) =>
+            prev[model] === phase ? prev : { ...prev, [model]: phase },
+          );
         }
       });
 
