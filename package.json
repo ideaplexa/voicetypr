@@ -14,6 +14,7 @@
     "ui:preview": "node scripts/ui-preview/shoot.mjs",
     "tauri": "tauri",
     "tauri:dev": "node scripts/dev-tauri.cjs",
+    "tauri:dev:stub": "node scripts/dev-tauri.cjs --license-stub",
     "windows:store:msix": "powershell -ExecutionPolicy Bypass -File .\\scripts\\build-msix-store.ps1",
     "windows:store:stage": "powershell -ExecutionPolicy Bypass -File .\\scripts\\build-msix-store.ps1 -NoPack",
     "format": "oxfmt --write \"src/**/*.{ts,tsx,js,jsx,json,css,md}\"",

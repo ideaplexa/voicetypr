@@ -17,8 +17,6 @@ decisions: `plans/MASTER-PLAN.md`.
   Commit locally, one git worktree per slice.
 - Green CI/tests prove contracts, not runtime behaviour; anything needing real
   hardware stays `NEEDS-SMOKE` until run.
-- Judge engines and accuracy on **real speech**, never the synthetic TTS clips
-  in `perf-corpus/synthetic`.
 - No transcript, audio, clipboard, prompt, key, path or window title in logs,
   PostHog. Secrets go in `secure_store`, never the `settings` store.
 - Keep it simple: existing Tauri plugin/API over custom platform code, no
@@ -31,6 +29,7 @@ decisions: `plans/MASTER-PLAN.md`.
 
 ```bash
 pnpm tauri:dev        # full app (macOS builds the Parakeet sidecar)
+pnpm tauri:dev:stub   # dev app with a localhost-only license/trial stub (debug builds only)
 pnpm check            # typecheck → oxlint → vitest → cargo test → clippy
 pnpm exec vitest run  # frontend tests (pnpm test = watch)
 pnpm test:backend     # cargo test
