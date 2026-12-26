@@ -7,7 +7,7 @@ use crate::commands::{
 use std::time::Duration;
 use tokio::sync::RwLock;
 
-const STARTUP_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const STARTUP_WAIT: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub(crate) async fn wait_for_recording_license(

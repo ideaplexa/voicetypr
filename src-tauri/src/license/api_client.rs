@@ -40,7 +40,7 @@ pub struct LicenseValidationError {
 }
 
 impl LicenseValidationError {
-    fn unavailable(message: String) -> Self {
+    pub(crate) fn unavailable(message: String) -> Self {
         Self {
             kind: LicenseValidationFailureKind::Unavailable,
             message,

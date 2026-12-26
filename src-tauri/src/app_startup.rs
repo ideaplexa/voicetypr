@@ -151,12 +151,17 @@ pub(crate) async fn perform_startup_checks(app: tauri::AppHandle) {
         &[("stage", "comprehensive_validation")],
     );
 
-    if let Err(err) = crate::commands::license::check_license_status_internal(&app).await {
-        log::warn!(
-            "Failed to warm runtime license cache during startup checks: {}",
-            err
-        );
-    }
+    let app_for_license = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) =
+            crate::commands::license::check_license_status_internal(&app_for_license).await
+        {
+            log::warn!(
+                "Failed to warm runtime license cache during startup checks: {}",
+                err
+            );
+        }
+    });
 
     if let Some(remote_settings) =
         app.try_state::<AsyncMutex<crate::remote::settings::RemoteSettings>>()
