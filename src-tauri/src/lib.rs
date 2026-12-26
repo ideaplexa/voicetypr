@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{async_runtime::Mutex as AsyncMutex, Manager};
 
 // Import our logging utilities
@@ -583,13 +583,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     {
                         remote.lock().await.stop().await;
                     }
+                    let d = Duration::from_secs(2);
                     if let Some(local_polish) = local_polish {
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(2),
-                            local_polish.reap_on_exit(),
-                        )
-                        .await;
+                        let _ = tokio::time::timeout(d, local_polish.reap_on_exit()).await;
                     }
+                    cloud_stt::assemblyai::drain_pending_deletes_within(d).await;
                 });
                 audio::vad_shadow::restore_media_once();
                 if let Ok(data) = app_handle.path().app_data_dir() {

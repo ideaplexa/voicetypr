@@ -137,19 +137,19 @@ impl ProductionExecutor {
     }
 
     async fn teardown(&mut self) {
-        let Some(app) = self.app.take() else {
-            return;
-        };
-        let handle = app.handle().clone();
-        if let Some(cache) = handle.try_state::<AsyncMutex<TranscriberCache>>() {
-            cache.lock().await.clear();
+        if let Some(app) = self.app.take() {
+            let handle = app.handle().clone();
+            if let Some(cache) = handle.try_state::<AsyncMutex<TranscriberCache>>() {
+                cache.lock().await.clear();
+            }
+            if let Some(manager) = handle.try_state::<ParakeetManager>() {
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                manager.shutdown_nano_metal().await;
+                manager.shutdown().await;
+            }
+            drop(app);
         }
-        if let Some(manager) = handle.try_state::<ParakeetManager>() {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            manager.shutdown_nano_metal().await;
-            manager.shutdown().await;
-        }
-        drop(app);
+        crate::cloud_stt::assemblyai::drain_pending_deletes().await;
     }
 }
 

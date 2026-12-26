@@ -163,6 +163,7 @@ async fn universal_2_requests_only_universal_2_and_language_detection() {
     Mock::given(method("DELETE"))
         .and(path("/v2/transcript/transcript-1"))
         .respond_with(ResponseTemplate::new(204))
+        .expect(1)
         .mount(&server)
         .await;
 
@@ -179,6 +180,7 @@ async fn universal_2_requests_only_universal_2_and_language_detection() {
     .await
     .unwrap();
 
+    wait_for_request_count(&server, 4).await;
     let requests = server.received_requests().await.unwrap();
     let create: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert_eq!(create["speech_models"], json!([UNIVERSAL_2_MODEL]));
@@ -187,6 +189,7 @@ async fn universal_2_requests_only_universal_2_and_language_detection() {
     assert!(create.get("keyterms_prompt").is_none());
     assert!(create.get("speaker_labels").is_none());
     assert_eq!(create["disfluencies"], true);
+    server.verify().await;
 }
 
 #[tokio::test]

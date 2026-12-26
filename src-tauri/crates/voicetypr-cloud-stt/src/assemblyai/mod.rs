@@ -4,7 +4,10 @@ pub(crate) mod rest;
 pub mod ws;
 
 pub use rest::POLL_TIMEOUT;
-pub use rest::{drain_pending_deletes, transcribe_diarized_typed, transcribe_typed, validate_key};
+pub use rest::{
+    drain_pending_deletes, drain_pending_deletes_within, transcribe_diarized_typed,
+    transcribe_typed, validate_key,
+};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";
 pub(crate) const DEFAULT_WS_ENDPOINT: &str = "wss://streaming.assemblyai.com/v3/ws";

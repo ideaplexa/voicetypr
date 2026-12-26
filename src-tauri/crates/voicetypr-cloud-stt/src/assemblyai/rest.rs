@@ -342,34 +342,54 @@ fn take_pending_deletes(base_url: Option<&str>) -> Vec<PendingDelete> {
     selected
 }
 
-async fn drain_matching_deletes(base_url: Option<&str>) -> bool {
+async fn drain_matching_deletes(base_url: Option<&str>, limit: Duration) -> bool {
     let entries = take_pending_deletes(base_url);
     if entries.is_empty() {
         return true;
     }
-    let wait = async move {
-        for entry in entries {
-            let _ = entry.task.await;
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut unfinished = Vec::new();
+    let mut iter = entries.into_iter();
+    for mut entry in iter.by_ref() {
+        if tokio::time::timeout_at(deadline, &mut entry.task)
+            .await
+            .is_err()
+        {
+            unfinished.push(entry);
+            break;
         }
-    };
-    tokio::time::timeout(DELETE_DRAIN_TIMEOUT, wait)
-        .await
-        .is_ok()
+    }
+    unfinished.extend(iter);
+    if unfinished.is_empty() {
+        return true;
+    }
+    let mut pending = PENDING_DELETES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    pending.retain(|entry| !entry.task.is_finished());
+    pending.extend(unfinished.into_iter().filter(|e| !e.task.is_finished()));
+    false
 }
 
-/// A one-shot CLI process must not exit before its deletes have been sent.
+/// Wait up to `limit` for in-flight AssemblyAI transcript deletes to finish.
+pub async fn drain_pending_deletes_within(limit: Duration) {
+    let _ = drain_matching_deletes(None, limit).await;
+}
+
+/// A one-shot CLI or MCP process must not exit before its deletes have been sent.
 pub async fn drain_pending_deletes() {
-    let _ = drain_matching_deletes(None).await;
+    drain_pending_deletes_within(DELETE_DRAIN_TIMEOUT).await;
 }
 
 #[cfg(test)]
 pub(super) async fn drain_pending_deletes_for(base_url: &str) -> bool {
-    drain_matching_deletes(Some(base_url)).await
+    drain_matching_deletes(Some(base_url), DELETE_DRAIN_TIMEOUT).await
 }
 
 /// Deletes the provider's copy when transcription ends for any reason, without making
 /// the caller wait for that round trip.
 struct DeleteTranscriptOnDrop {
+    runtime: Option<tokio::runtime::Handle>,
     client: reqwest::Client,
     base_url: String,
     key: String,
@@ -378,7 +398,11 @@ struct DeleteTranscriptOnDrop {
 
 impl Drop for DeleteTranscriptOnDrop {
     fn drop(&mut self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        let Some(runtime) = self
+            .runtime
+            .take()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+        else {
             return;
         };
         let client = self.client.clone();
@@ -470,6 +494,7 @@ pub(super) async fn transcribe_at(
     };
     let id = create_transcript(&client, base_url, api_key, &payload).await?;
     let _delete = DeleteTranscriptOnDrop {
+        runtime: tokio::runtime::Handle::try_current().ok(),
         client: client.clone(),
         base_url: base_url.to_string(),
         key: api_key.to_string(),

@@ -144,3 +144,31 @@ async fn dropping_the_transcribe_future_still_deletes_the_created_record() {
     wait_for_request_count(&server, 4).await;
     server.verify().await;
 }
+
+#[tokio::test]
+async fn dropping_the_transcribe_future_off_runtime_still_deletes_the_created_record() {
+    let server = MockServer::start().await;
+    mount_upload_and_create(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/v2/transcript/transcript-1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"transcript-1","status":"processing"}))
+                .set_delay(Duration::from_secs(30)),
+        )
+        .mount(&server)
+        .await;
+    delete_mock(Duration::ZERO).expect(1).mount(&server).await;
+
+    let mut fut = Box::pin(transcribe(&server));
+    tokio::select! {
+        _ = &mut fut => panic!("the poll should still be waiting"),
+        () = wait_for_request_count(&server, 3) => {}
+    }
+
+    // Drop the future on a plain OS thread with no Tokio runtime context.
+    std::thread::scope(|scope| scope.spawn(move || drop(fut)).join().unwrap());
+
+    wait_for_request_count(&server, 4).await;
+    server.verify().await;
+}
