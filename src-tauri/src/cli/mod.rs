@@ -1,7 +1,12 @@
 mod entry;
 mod gemini_probe;
+mod inspection;
+#[cfg(test)]
+mod inspection_tests;
+mod providers;
 mod record;
 mod return_probe;
+mod settings;
 mod status;
 mod stop_bench;
 mod stop_probe;
@@ -90,6 +95,10 @@ enum CliCommand {
     Status(StatusArgs),
     /// List speech models and whether each one is downloaded.
     Models(OutputArgs),
+    /// Show speech and Polish providers and local readiness without network probes.
+    Providers(OutputArgs),
+    /// Show privacy-safe settings. Custom model names are omitted.
+    Settings(OutputArgs),
     /// Inspect the multilingual Auto-Router v2 plan without transcribing.
     RouterPlan(OutputArgs),
     /// Transcribe an audio file locally, or via a remote Voicetypr server with --server.
@@ -151,7 +160,7 @@ impl CliCommand {
             CliCommand::Dictate(a) => a.json,
             CliCommand::Mcp => false,
             CliCommand::Status(a) => a.json,
-            CliCommand::Models(a) => a.json,
+            CliCommand::Providers(a) | CliCommand::Settings(a) | CliCommand::Models(a) => a.json,
             CliCommand::RouterPlan(a) => a.json,
             CliCommand::Transcribe(a) => a.json,
             CliCommand::TranscribeGemini(a) => a.json,
@@ -352,6 +361,8 @@ fn is_cli_entry_arg(first_arg: &str) -> bool {
             | "mcp"
             | "dictate"
             | "hotkey"
+            | "providers"
+            | "settings"
             | "models"
             | "router-plan"
             | "transcribe"

@@ -182,6 +182,17 @@ pub(super) fn initialize_test_identity() -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 pub(crate) fn initialize(directory: &Path) -> Result<(), String> {
+    initialize_with_policy(directory, true)
+}
+
+/// The inspection CLI never pins an identity, including on legacy installs.
+#[cfg(target_os = "windows")]
+pub(crate) fn initialize_read_only(directory: &Path) -> Result<(), String> {
+    initialize_with_policy(directory, false)
+}
+
+#[cfg(target_os = "windows")]
+fn initialize_with_policy(directory: &Path, allow_pin: bool) -> Result<(), String> {
     IDENTITY
         .get_or_try_init(|| {
             let identity = Identity::load(
@@ -189,7 +200,7 @@ pub(crate) fn initialize(directory: &Path) -> Result<(), String> {
                 crate::license::device::discover_windows_device_hashes,
                 |bytes| dpapi(bytes, false),
             )?;
-            if identity.automatic_pin {
+            if allow_pin && identity.automatic_pin {
                 identity.persist(false, |bytes| dpapi(bytes, true))?;
             }
             Ok::<_, String>(identity)

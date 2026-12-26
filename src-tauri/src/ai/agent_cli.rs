@@ -261,6 +261,14 @@ async fn prefetch_capabilities_with_binary(spec: &'static AgentCliSpec, binary_p
     let _ = discover_capabilities_for_polish(binary_path, spec, false).await;
 }
 
+/// Check installation without executing the agent or probing its account.
+pub(crate) async fn installed(provider: &str) -> bool {
+    let Some(spec) = spec_for(provider) else {
+        return false;
+    };
+    resolve_binary(spec.binary).await.is_some()
+}
+
 async fn prefetch_spec(spec: &'static AgentCliSpec) {
     if let Some(binary_path) = resolve_binary(spec.binary).await {
         prefetch_capabilities_with_binary(spec, &binary_path).await;

@@ -28,7 +28,7 @@ pub fn maybe_run_from_env_with_context(
 ) -> Result<bool, Box<dyn Error>> {
     crate::initialize_tls();
     crate::audio::silero_vad::initialize_logging();
-    let first_arg = env::args().nth(1);
+    let first_arg = env::args_os().nth(1).and_then(|arg| arg.into_string().ok());
     let Some(first_arg) = first_arg.as_deref() else {
         return Ok(false);
     };
@@ -58,12 +58,22 @@ pub fn maybe_run_from_env_with_context(
             }
             // A real usage error: in --json mode emit a parseable object so agents can read
             // why parsing failed; otherwise use clap's human-readable usage output.
+            if matches!(first_arg, "providers" | "settings") {
+                eprintln!(
+                    "{}",
+                    format_cli_error(
+                        "Expected only the optional --json flag.",
+                        env::args_os().skip(1).any(|a| a == "--json")
+                    )
+                );
+                std::process::exit(2);
+            }
             if first_arg == "action" {
                 eprintln!(
                     "{}",
                     format_cli_error(
                         "Invalid action arguments. See voicetypr action --help.",
-                        env::args().skip(1).any(|a| a == "--json")
+                        env::args_os().skip(1).any(|a| a == "--json")
                     )
                 );
                 std::process::exit(2);
@@ -73,7 +83,7 @@ pub fn maybe_run_from_env_with_context(
                     "{}",
                     format_cli_error(
                         "Invalid speech CLI arguments. Run voicetypr speak --help for usage.",
-                        env::args().skip(1).any(|a| a == "--json")
+                        env::args_os().skip(1).any(|a| a == "--json")
                     )
                 );
                 std::process::exit(2);
@@ -95,12 +105,12 @@ pub fn maybe_run_from_env_with_context(
                     "{}",
                     format_cli_error(
                         "Invalid measurement CLI arguments; use --help",
-                        env::args().skip(1).any(|a| a == "--json")
+                        env::args_os().skip(1).any(|a| a == "--json")
                     )
                 );
                 std::process::exit(2);
             }
-            if env::args().skip(1).any(|a| a == "--json") {
+            if env::args_os().skip(1).any(|a| a == "--json") {
                 eprintln!("{}", format_cli_error(&e.to_string(), true));
                 std::process::exit(2);
             }
@@ -239,18 +249,27 @@ pub fn maybe_run_from_env_with_context(
         }
         return Ok(true);
     }
+    let inspecting = matches!(command, CliCommand::Providers(_) | CliCommand::Settings(_));
+    if inspecting {
+        log::set_max_level(log::LevelFilter::Off);
+    }
+    let read_only = inspecting
+        || matches!(
+            command,
+            CliCommand::LastTake(_)
+                | CliCommand::Diagnose(_)
+                | CliCommand::Profile(_)
+                | CliCommand::RouterPlan(_)
+        );
     // The stop probe transcribes only its pinned public clips (see stop_probe).
-    let skip_license_check = matches!(
-        command,
-        CliCommand::Command(_)
-            | CliCommand::Polish(_)
-            | CliCommand::PolishEval(_)
-            | CliCommand::StopProbe(_)
-            | CliCommand::LastTake(_)
-            | CliCommand::Diagnose(_)
-            | CliCommand::Profile(_)
-            | CliCommand::RouterPlan(_)
-    );
+    let skip_license_check = read_only
+        || matches!(
+            command,
+            CliCommand::Command(_)
+                | CliCommand::Polish(_)
+                | CliCommand::PolishEval(_)
+                | CliCommand::StopProbe(_)
+        );
     let wants_json = command.wants_json();
     if let CliCommand::Transcribe(args) = &command {
         // Before app setup, license checks and our own startup expiry sweep.
@@ -261,15 +280,16 @@ pub fn maybe_run_from_env_with_context(
     }
     let identifier = context.config().identifier.clone();
     let result = tauri::async_runtime::block_on(async move {
-        let local_agent = matches!(
-            command,
-            CliCommand::LastTake(_)
-                | CliCommand::Diagnose(_)
-                | CliCommand::Profile(_)
-                | CliCommand::RouterPlan(_)
-                | CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_))
-        );
-        let app = build_cli_app_with_remote(context, local_agent).await?;
+        let local_agent = read_only
+            || matches!(
+                command,
+                CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_))
+            );
+        let app = if inspecting {
+            super::inspection::build(context, matches!(command, CliCommand::Providers(_)))?
+        } else {
+            build_cli_app_with_remote(context, local_agent).await?
+        };
         let app_handle = app.handle().clone();
         if let CliCommand::Vocabulary(vocabulary::Vocabulary::Add(args)) = &command {
             if let Some(added) = args.forward(&app_handle, &identifier)? {
@@ -282,13 +302,7 @@ pub fn maybe_run_from_env_with_context(
         }
         // Agent commands bypass startup audio cleanup and provider warmup.
         // Last-take checks consent before licensing or audio I/O.
-        if !matches!(
-            command,
-            CliCommand::LastTake(_)
-                | CliCommand::Diagnose(_)
-                | CliCommand::Profile(_)
-                | CliCommand::RouterPlan(_)
-        ) {
+        if !read_only {
             crate::recording::file_jobs::startup(app_handle.path().app_data_dir()?).await;
             warm_ai_key_cache(&app_handle).await?;
         }
@@ -332,6 +346,8 @@ pub fn maybe_run_from_env_with_context(
                 CliCommand::PolishEval(args) => {
                     crate::ai::polish_eval::run_live(&app_handle, args).await?
                 }
+                CliCommand::Providers(args) => super::providers::run(&app_handle, args).await?,
+                CliCommand::Settings(args) => super::settings::run(&app_handle, args).await?,
                 CliCommand::Status(args) => run_status(&app_handle, args).await?,
                 CliCommand::Models(args) => run_models(&app_handle, args).await?,
                 CliCommand::RouterPlan(args) => run_router_plan(&app_handle, args).await?,
@@ -375,7 +391,11 @@ pub fn maybe_run_from_env_with_context(
     // object on stderr, everyone else gets a plain "Error: ..." line. Either way exit 1 so
     // scripts and agents can branch on the status code.
     if let Err(e) = result {
-        emit_cli_error(&*e, wants_json);
+        if inspecting {
+            eprintln!("{}", super::inspection::runtime_error(wants_json));
+        } else {
+            emit_cli_error(&*e, wants_json);
+        }
         std::process::exit(1);
     }
 
