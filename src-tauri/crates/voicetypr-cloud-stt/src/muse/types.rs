@@ -26,7 +26,6 @@ pub(super) const MAX_TURNS: usize = 2048;
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-pub(super) const READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MuseError {
@@ -38,7 +37,7 @@ pub enum MuseError {
     BadRequest,
     #[error("Muse connection or response timed out")]
     Timeout,
-    #[error("Unexpected Muse WebSocket protocol response")]
+    #[error("Unexpected Muse protocol response")]
     Protocol,
     #[error("Muse service or network unavailable")]
     Network,

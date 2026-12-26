@@ -1,22 +1,48 @@
 use std::path::Path;
 use std::time::Duration;
 
+use reqwest::header::{HeaderValue, ACCEPT, AUTHORIZATION};
+use reqwest::multipart::{Form, Part};
+use reqwest::Url;
+use tokio::sync::watch;
+use tokio::time::timeout;
+
 use crate::common;
-use futures_util::{SinkExt, StreamExt};
-use tokio::time::{sleep, timeout};
-use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
 
 use super::input::{configured_keywords, language_name, read_bounded, wav_pcm};
-use super::protocol::{Authorization, ClientEvent, Handshake};
-use super::transport::{
-    close_error, connect_bounded, handshake_exchange, json_frame, next, send, upgrade_request,
-    FinalTurns,
-};
+use super::protocol::{TranscribeRequest, TranscribeResponse};
 use super::types::{
-    MuseConfig, MuseError, CHUNK_BYTES, MAX_WAV_BYTES, MODEL, READ_TIMEOUT, SAMPLE_RATE,
-    WRITE_TIMEOUT,
+    MuseConfig, MuseError, MAX_TRANSCRIPT_BYTES, MAX_WAV_BYTES, MODEL, SAMPLE_RATE,
 };
 use super::MuseTranscript;
+
+const DEFAULT_TRANSCRIBE_ENDPOINT: &str = "https://api.meta.ai/v1/asr/transcribe";
+
+/// Deadline for connect, upload and the full response. 16 kHz mono PCM16 is
+/// 256 kbps, so 1.5x the recording length lets an uplink that slow finish with
+/// room to spare, and a short take on a dead connection still fails in about
+/// half a minute. Ten minutes of audio gets 15.5, inside the executor watchdog.
+pub fn request_timeout(audio_duration_ms: u64) -> Duration {
+    Duration::from_millis(audio_duration_ms * 3 / 2) + Duration::from_secs(30)
+}
+
+/// The upload fails when no audio leaves for this long, so a connection that
+/// died partway does not hold the take until its full deadline.
+const UPLOAD_STALL: Duration = Duration::from_secs(30);
+const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
+/// Room for the transcript plus the per-turn copies the server also returns.
+pub(super) const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) struct Deadlines {
+    pub(super) total: fn(u64) -> Duration,
+    pub(super) stall: Duration,
+}
+
+const DEADLINES: Deadlines = Deadlines {
+    total: request_timeout,
+    stall: UPLOAD_STALL,
+};
 
 pub fn is_muse_wav(path: &Path) -> bool {
     hound::WavReader::open(path).is_ok_and(|reader| {
@@ -28,12 +54,59 @@ pub fn is_muse_wav(path: &Path) -> bool {
     })
 }
 
-/// Transcribe through the cloud-provider catalog adapter. Cloud audio already
-/// arrives as canonical WAV; file jobs with another format are normalized into
-/// a temporary private WAV that is deleted when the attempt ends.
-/// Transcribe a WAV that is already 16 kHz mono 16-bit PCM (`is_muse_wav`).
-/// Callers with arbitrary input audio must check `common::check_submission()?`
-/// before normalizing and keep any temporary WAV owner alive across the await.
+fn validate_key_material(key: &str) -> Result<(), MuseError> {
+    if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_whitespace) {
+        return Err(MuseError::Auth);
+    }
+    Ok(())
+}
+
+pub(super) fn transcribe_endpoint(endpoint: Option<&str>, key: &str) -> Result<Url, MuseError> {
+    validate_key_material(key)?;
+    let endpoint = endpoint.unwrap_or(DEFAULT_TRANSCRIBE_ENDPOINT);
+    let url = Url::parse(endpoint).map_err(|_| MuseError::BadRequest)?;
+    let loopback = url
+        .host_str()
+        .and_then(|host| {
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .ok()
+        })
+        .is_some_and(|address| address.is_loopback());
+    let secure = url.scheme() == "https" || (cfg!(test) && url.scheme() == "http" && loopback);
+    if !secure
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || (endpoint != DEFAULT_TRANSCRIBE_ENDPOINT && endpoint.contains(key))
+    {
+        return Err(MuseError::BadRequest);
+    }
+    Ok(url)
+}
+
+fn transport_error(error: &reqwest::Error) -> MuseError {
+    match common::classify_reqwest_err(error) {
+        common::SttError::Timeout => MuseError::Timeout,
+        _ => MuseError::Network,
+    }
+}
+
+fn status_error(status: reqwest::StatusCode) -> MuseError {
+    match status.as_u16() {
+        401 | 403 => MuseError::Auth,
+        408 | 504 => MuseError::Timeout,
+        413 => MuseError::OversizedAudio,
+        429 => MuseError::RateLimited,
+        400..=499 => MuseError::BadRequest,
+        500..=599 => MuseError::Network,
+        _ => MuseError::Protocol,
+    }
+}
+
+/// Transcribe a canonical 16 kHz mono 16-bit PCM WAV using precompiled keywords.
+/// Callers with non-canonical file formats normalize before calling this function.
 pub async fn transcribe_wav_at(
     endpoint: Option<&str>,
     api_key: &str,
@@ -73,13 +146,63 @@ pub(super) fn stt_error(error: MuseError) -> common::SttError {
 }
 
 pub async fn transcribe(path: &Path, config: MuseConfig<'_>) -> Result<MuseTranscript, MuseError> {
-    transcribe_with_read_timeout(path, config, READ_TIMEOUT).await
+    transcribe_with_deadlines(path, config, DEADLINES).await
 }
 
-pub(super) async fn transcribe_with_read_timeout(
+/// A container holding only the audio: a file's own metadata stays on this device.
+fn minimal_wav(pcm: &[u8]) -> Result<Vec<u8>, MuseError> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE as u32,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut wav = std::io::Cursor::new(Vec::with_capacity(pcm.len() + 64));
+    let mut writer = hound::WavWriter::new(&mut wav, spec).map_err(|_| MuseError::InvalidWav)?;
+    for sample in pcm.chunks_exact(2) {
+        writer
+            .write_sample(i16::from_le_bytes([sample[0], sample[1]]))
+            .map_err(|_| MuseError::InvalidWav)?;
+    }
+    writer.finalize().map_err(|_| MuseError::InvalidWav)?;
+    Ok(wav.into_inner())
+}
+
+/// Streams `audio` and reports each chunk handed to the connection; `true` marks
+/// the last one.
+fn tracked_body(audio: Vec<u8>) -> (reqwest::Body, watch::Receiver<bool>) {
+    let (progress, uploaded) = watch::channel(false);
+    let audio = bytes::Bytes::from(audio);
+    let chunks = (0..audio.len())
+        .step_by(UPLOAD_CHUNK_BYTES)
+        .map(move |start| {
+            let end = (start + UPLOAD_CHUNK_BYTES).min(audio.len());
+            progress.send_replace(end == audio.len());
+            Ok::<_, std::io::Error>(audio.slice(start..end))
+        });
+    (
+        reqwest::Body::wrap_stream(futures_util::stream::iter(chunks)),
+        uploaded,
+    )
+}
+
+/// Resolves only if the upload stops making progress before its last chunk.
+async fn upload_stalled(mut uploaded: watch::Receiver<bool>, limit: Duration) {
+    while !*uploaded.borrow_and_update() {
+        match timeout(limit, uploaded.changed()).await {
+            Ok(Ok(())) => {}
+            // The request dropped its body; its own result says why.
+            Ok(Err(_)) => break,
+            Err(_) => return,
+        }
+    }
+    std::future::pending::<()>().await
+}
+
+pub(super) async fn transcribe_with_deadlines(
     path: &Path,
     config: MuseConfig<'_>,
-    read_timeout: Duration,
+    deadlines: Deadlines,
 ) -> Result<MuseTranscript, MuseError> {
     let wav = read_bounded(
         path,
@@ -88,79 +211,70 @@ pub(super) async fn transcribe_with_read_timeout(
         MuseError::OversizedAudio,
     )?;
     let pcm = wav_pcm(&wav)?;
-    let (request, token) = upgrade_request(config.endpoint, config.api_key)?;
-    let handshake = json_frame(&Handshake {
-        // Meta requires the credential here even when the upgrade carries it.
-        authorization: Authorization {
-            access_token: &token,
-        },
-        audio_encoding: "PCM_16KHZ",
+    let audio_duration_ms = pcm.len() as u64 * 1000 / (SAMPLE_RATE as u64 * 2);
+    let upload = minimal_wav(pcm)?;
+    drop(wav);
+    let endpoint = transcribe_endpoint(config.endpoint, config.api_key)?;
+    let settings = serde_json::to_vec(&TranscribeRequest {
         model: MODEL,
+        audio_encoding: "WAV",
         mode: "ENDPOINTING",
         language_bias: language_name(config.language)?.map(|name| [name]),
         keywords: configured_keywords(&config)?,
-    })?;
-    let mut stream = connect_bounded(request).await?;
-    handshake_exchange(&mut stream, handshake).await?;
+    })
+    .map_err(|_| MuseError::Protocol)?;
+    let request_part = Part::bytes(settings)
+        .mime_str("application/json")
+        .map_err(|_| MuseError::BadRequest)?;
+    let upload_len = upload.len() as u64;
+    let (audio_body, uploaded) = tracked_body(upload);
+    let audio_part = Part::stream_with_length(audio_body, upload_len)
+        .file_name("audio.wav")
+        .mime_str("audio/wav")
+        .map_err(|_| MuseError::BadRequest)?;
+    let form = Form::new()
+        .part("request", request_part)
+        .part("audio", audio_part);
 
-    let (mut sink, mut source) = stream.split();
-    let (committed_tx, mut committed_rx) = tokio::sync::watch::channel(false);
-    let audio_duration_ms = pcm.len() as u64 * 1000 / (SAMPLE_RATE as u64 * 2);
-    let upload = async {
-        for chunk in pcm.chunks(CHUNK_BYTES) {
-            send(&mut sink, Message::binary(chunk.to_vec())).await?;
-            sleep(Duration::from_micros(
-                chunk.len() as u64 * 1_000_000 / (SAMPLE_RATE as u64 * 2),
-            ))
-            .await;
-        }
-        send(&mut sink, json_frame(&ClientEvent::EndStream)?).await?;
-        let _ = committed_tx.send(true);
-        Ok::<(), MuseError>(())
+    let token = format!("Bearer {}", config.api_key);
+    let mut authorization = HeaderValue::from_str(&token).map_err(|_| MuseError::Auth)?;
+    authorization.set_sensitive(true);
+    let request = common::http_client()
+        .post(endpoint)
+        .header(AUTHORIZATION, authorization)
+        .header(ACCEPT, "application/json")
+        .multipart(form)
+        .timeout((deadlines.total)(audio_duration_ms))
+        .send();
+    let mut response = tokio::select! {
+        response = request => response.map_err(|error| transport_error(&error))?,
+        () = upload_stalled(uploaded, deadlines.stall) => return Err(MuseError::Timeout),
     };
-    let receive = async {
-        let mut turns = FinalTurns::default();
-        loop {
-            let message = if *committed_rx.borrow() {
-                timeout(read_timeout, next(&mut source))
-                    .await
-                    .map_err(|_| MuseError::Timeout)??
-            } else {
-                tokio::select! {
-                    message = next(&mut source) => message?,
-                    changed = committed_rx.changed() => {
-                        if changed.is_err() {
-                            return Err(MuseError::Network);
-                        }
-                        continue;
-                    }
-                }
-            };
-            match message {
-                Message::Text(body) => {
-                    turns.accept(serde_json::from_str(&body).map_err(|_| MuseError::Protocol)?)?
-                }
-                Message::Close(Some(frame))
-                    if frame.code == CloseCode::Normal && *committed_rx.borrow() =>
-                {
-                    return Ok(turns.finish());
-                }
-                Message::Close(Some(frame)) => return Err(close_error(frame.code)),
-                Message::Ping(_) | Message::Pong(_) => {}
-                _ => return Err(MuseError::Protocol),
-            }
+    if !response.status().is_success() {
+        let status = response.status();
+        // Consumes and classifies the body without logging provider text.
+        let _ = common::log_http_body(response, "Meta Muse transcription").await;
+        return Err(status_error(status));
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| transport_error(&error))?
+    {
+        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return Err(MuseError::Protocol);
         }
-    };
-    let (_, text) = timeout(
-        Duration::from_millis(audio_duration_ms) + READ_TIMEOUT * 2,
-        async { tokio::try_join!(upload, receive) },
-    )
-    .await
-    .map_err(|_| MuseError::Timeout)??;
-    // Flush tungstenite's queued reply to the peer's close frame.
-    let _ = timeout(WRITE_TIMEOUT, sink.flush()).await;
+        body.extend_from_slice(&chunk);
+    }
+    let body: TranscribeResponse =
+        serde_json::from_slice(&body).map_err(|_| MuseError::Protocol)?;
+    if body.transcript.len() > MAX_TRANSCRIPT_BYTES {
+        return Err(MuseError::Protocol);
+    }
     Ok(MuseTranscript {
-        text,
+        text: body.transcript.trim().to_owned(),
         audio_duration_ms,
         formatted: false,
         needs_polish: true,
