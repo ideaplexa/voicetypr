@@ -29,12 +29,20 @@ pub(super) fn cache_license_status<R: tauri::Runtime>(
     cache: &LicenseCache<R>,
     status: &LicenseStatus,
 ) {
+    cache_license_status_with_ttl(cache, status, CACHE_TTL_HOURS * 60 * 60);
+}
+
+pub(super) fn cache_license_status_with_ttl<R: tauri::Runtime>(
+    cache: &LicenseCache<R>,
+    status: &LicenseStatus,
+    ttl_secs: u64,
+) {
     let wrapped_status = CachedLicenseStatus {
         status: status.clone(),
         cached_at: Utc::now(),
     };
     let cache_options = Some(SetItemOptions {
-        ttl: Some(CACHE_TTL_HOURS * 60 * 60),
+        ttl: Some(ttl_secs),
         compress: None,
         compression_method: None,
     });
@@ -172,6 +180,14 @@ pub(super) fn preserve_paid_entitlement(cache: &Cache) -> Result<LicenseStatus, 
 }
 
 pub(super) async fn revoke_paid_entitlement(app: &AppHandle, cache: &Cache) {
+    // Block recording admission immediately before keychain deletion, which
+    // can wait on the secure-store lock for up to 5 seconds.
+    {
+        let app_state = app.state::<AppState>();
+        let mut runtime_cache = app_state.license_cache.write().await;
+        *runtime_cache =
+            RuntimeLicenseCache::Ready(CachedLicense::new(super::outcomes::no_license_status()));
+    }
     if keychain::delete_license(app).is_err() {
         log::warn!("Failed to remove a definitively rejected license from secure storage");
     }
@@ -187,7 +203,9 @@ pub(super) async fn revoke_paid_entitlement(app: &AppHandle, cache: &Cache) {
     }
     let _ = cache.remove(LAST_VALIDATION_KEY);
     reset_validation_failures(cache);
-    clear_license_status_cache(app, cache).await;
+    if let Err(error) = cache.remove(LICENSE_CACHE_KEY) {
+        log::warn!("Failed to clear cached license status: {}", error);
+    }
 }
 
 pub(super) async fn clear_license_status_cache(app: &AppHandle, cache: &Cache) {

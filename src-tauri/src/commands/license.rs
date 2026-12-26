@@ -1,4 +1,6 @@
 mod lifecycle;
+mod outcomes;
+mod startup_cap;
 mod state;
 mod status;
 mod store;

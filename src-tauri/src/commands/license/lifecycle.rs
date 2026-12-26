@@ -1,3 +1,4 @@
+use super::startup_cap::bump_license_generation;
 use super::state::{
     reset_validation_failures, should_delete_invalid_license, Cache, CACHE_TTL_HOURS,
     ERR_INVALID_LICENSE, LAST_TRIAL_VALIDATION_KEY, LAST_VALIDATION_KEY, LICENSE_CACHE_KEY,
@@ -41,6 +42,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
         Ok(response) => {
             if response.data.valid {
                 log::info!("License restored successfully");
+                bump_license_generation(&app.state::<AppState>());
 
                 // Clear cache when license is restored
                 clear_license_status_cache(&app, cache).await;
@@ -61,6 +63,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
             } else {
                 let message = response.message.as_deref().unwrap_or_default();
                 if should_delete_invalid_license(message) {
+                    bump_license_generation(&app.state::<AppState>());
                     revoke_paid_entitlement(&app, cache).await;
                     Err(
                         "The stored license is no longer valid. Enter a valid license key to continue."
@@ -76,6 +79,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
             if error.kind == LicenseValidationFailureKind::Rejected
                 && should_delete_invalid_license(&error.message) =>
         {
+            bump_license_generation(&app.state::<AppState>());
             revoke_paid_entitlement(&app, cache).await;
             Err(
                 "The stored license is no longer valid. Enter a valid license key to continue."
@@ -85,6 +89,7 @@ pub async fn restore_license(app: AppHandle) -> Result<LicenseStatus, String> {
         Err(_) => {
             log::warn!("License restore verification unavailable; preserving offline access");
             let status = preserve_paid_entitlement(cache)?;
+            bump_license_generation(&app.state::<AppState>());
             seed_runtime_license_cache(&app, cache, &status).await;
             let app_state = app.state::<AppState>();
             settle_recording_state(&app_state, "after offline license restore");
@@ -167,6 +172,7 @@ pub(super) async fn activate_license_internal(
                 }
 
                 log::info!("License activated successfully");
+                bump_license_generation(&app.state::<AppState>());
 
                 // Clear cache when license is activated
                 clear_license_status_cache(&app, cache).await;
@@ -222,6 +228,7 @@ pub async fn deactivate_license(app: AppHandle) -> Result<(), String> {
             if response.success {
                 // Remove from keychain
                 keychain::delete_license(&app)?;
+                bump_license_generation(&app.state::<AppState>());
 
                 // Clear cache when license is deactivated
                 // let cache = app.cache();
@@ -317,6 +324,7 @@ pub async fn open_purchase_page() -> Result<(), String> {
 pub async fn revalidate_license(app: AppHandle) -> Result<LicenseStatus, String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
+    bump_license_generation(&app.state::<AppState>());
     let cache = &open_for_check(&app).await?;
     clear_license_status_cache(&app, cache).await;
     perform_license_status_check(&app, cache).await
@@ -346,6 +354,7 @@ pub async fn start_trial(
             return Err(error.code().to_string());
         }
     };
+    bump_license_generation(&app.state::<AppState>());
     clear_license_status_cache(&app, cache).await;
     // Seed the offline trial cache from the start reply, so a failed follow-up
     // read still reports the running trial instead of "not started".
@@ -373,6 +382,7 @@ pub async fn start_trial(
 pub async fn invalidate_license_cache(app: AppHandle) -> Result<(), String> {
     let validation_lock = app.state::<AppState>().license_validation_lock.clone();
     let _validation_guard = validation_lock.lock().await;
+    bump_license_generation(&app.state::<AppState>());
     let cache = &LicenseCache::open(&app).await?;
     clear_license_status_cache(&app, cache).await;
     Ok(())

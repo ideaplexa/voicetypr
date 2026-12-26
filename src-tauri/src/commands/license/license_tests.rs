@@ -349,6 +349,123 @@ fn a_damaged_envelope_holding_the_key_is_scrubbed() {
 }
 
 #[test]
+fn provisional_cache_entry_uses_short_ttl_and_reads_back_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mock_app(dir.path());
+    let status = licensed_status(
+        LicenseVerificationState::OfflineGrace,
+        Some("89 days offline remaining".to_string()),
+        Some(Utc::now() + Duration::days(89)),
+    );
+    let cache = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    store::cache_license_status_with_ttl(&cache, &status, startup_cap::PROVISIONAL_CACHE_TTL_SECS);
+    drop(cache);
+
+    let file = cache_file(dir.path());
+    assert_eq!(
+        file[LICENSE_CACHE_KEY]["__meta"]["ttl"].as_u64(),
+        Some(startup_cap::PROVISIONAL_CACHE_TTL_SECS)
+    );
+
+    let cache = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    let cached: CachedLicenseStatus =
+        serde_json::from_value(read_license_status_cache(&cache).unwrap().unwrap()).unwrap();
+    assert_eq!(cached.status.status, LicenseState::Licensed);
+    assert_eq!(
+        cached.status.verification_state,
+        Some(LicenseVerificationState::OfflineGrace)
+    );
+}
+
+#[test]
+fn external_cache_write_advances_revision_and_blocks_stale_background_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mock_app(dir.path());
+    let provisional = licensed_status(
+        LicenseVerificationState::OfflineGrace,
+        Some("89 days offline remaining".to_string()),
+        Some(Utc::now() + Duration::days(89)),
+    );
+    let cache = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    store::cache_license_status_with_ttl(
+        &cache,
+        &provisional,
+        startup_cap::PROVISIONAL_CACHE_TTL_SECS,
+    );
+    let provisional_revision = cache.revision();
+    drop(cache);
+
+    // Mount-time cache hit reads the provisional entry without changing the revision.
+    let reader = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    assert!(read_license_status_cache(&reader).unwrap().is_some());
+    assert_eq!(
+        startup_cap::decide_background_settlement(1, 1, provisional_revision, reader.revision()),
+        startup_cap::BackgroundSettlementAction::Apply
+    );
+    drop(reader);
+
+    // Another process (e.g. CLI) writes a newer status to the shared cache file.
+    let cli_writer = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    let cli_status = licensed_status(
+        LicenseVerificationState::Verified,
+        None,
+        Some(Utc::now() + Duration::days(90)),
+    );
+    cache_license_status(&cli_writer, &cli_status);
+    drop(cli_writer);
+
+    // Background finisher re-opens under FileLock and must reconcile instead of overwriting.
+    let finisher = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    assert_eq!(
+        startup_cap::decide_background_settlement(1, 1, provisional_revision, finisher.revision()),
+        startup_cap::BackgroundSettlementAction::ReconcileExternalRevision
+    );
+}
+
+#[test]
+fn authoritative_trial_denial_clears_all_offline_trial_anchors() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mock_app(dir.path());
+    let cache = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    let future_expiry = (Utc::now() + Duration::days(5)).to_rfc3339();
+    cache
+        .set(
+            state::TRIAL_EXPIRES_KEY,
+            serde_json::to_value(&future_expiry).unwrap(),
+            None,
+        )
+        .unwrap();
+    cache
+        .set(
+            state::LAST_TRIAL_VALIDATION_KEY,
+            serde_json::to_value(Utc::now()).unwrap(),
+            None,
+        )
+        .unwrap();
+    store::cache_license_status_with_ttl(
+        &cache,
+        &LicenseStatus {
+            status: LicenseState::Trial,
+            trial_days_left: Some(5),
+            license_type: None,
+            expires_at: Some(future_expiry),
+            verification_state: None,
+            verification_expires_at: None,
+        },
+        startup_cap::PROVISIONAL_CACHE_TTL_SECS,
+    );
+
+    outcomes::clear_trial_offline_anchors(&cache);
+
+    assert!(cache.get(LICENSE_CACHE_KEY).unwrap().is_none());
+    assert!(cache.get(state::TRIAL_EXPIRES_KEY).unwrap().is_none());
+    assert!(cache
+        .get(state::LAST_TRIAL_VALIDATION_KEY)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn a_pre_envelope_cache_holding_the_key_is_scrubbed() {
     use tauri_plugin_store::StoreExt;
     let dir = tempfile::tempdir().unwrap();
