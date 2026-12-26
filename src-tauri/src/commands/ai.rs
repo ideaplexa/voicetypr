@@ -98,23 +98,29 @@ fn should_warm_resolved_ai_provider(
     provider_id == "openai" && custom_route_usable
 }
 
+pub(crate) fn custom_provider_has_bound_key<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    ai_custom::resolve(app, None)
+        .ok()
+        .and_then(|(_, key)| key)
+        .is_some()
+}
+
 pub(crate) fn http_polish_configured<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     provider: &str,
     key: bool,
-    custom_key: bool,
     selected: bool,
 ) -> bool {
-    if selected && selected_ai_provider_and_model(app).is_err() {
-        return false;
-    }
-    let custom = match custom_base_url_from_settings(app) {
-        Some(url) => {
-            validate_custom_base_url(&url).is_ok()
-                && (custom_key || custom_no_auth_from_settings(app, custom_key))
+    let selected_model = if selected {
+        match selected_ai_provider_and_model(app) {
+            Ok((_, model)) => Some(model),
+            Err(_) => return false,
         }
-        None => provider == PROVIDER_CUSTOM && custom_key,
+    } else {
+        None
     };
+    let custom = matches!(provider, PROVIDER_CUSTOM | "openai")
+        && ai_custom::resolve(app, selected_model.as_deref()).is_ok();
     should_warm_resolved_ai_provider(provider, key, custom)
 }
 
@@ -192,6 +198,7 @@ pub(crate) struct McpPolishRoute {
     model: String,
     endpoint: Option<String>,
     no_auth: Option<bool>,
+    generation: Option<serde_json::Value>,
 }
 
 pub(crate) fn mcp_polish_route<R: tauri::Runtime>(
@@ -210,6 +217,7 @@ pub(crate) fn mcp_polish_route<R: tauri::Runtime>(
         // Include legacy OpenAI fallback settings as well as custom routes.
         endpoint: custom_base_url(&store),
         no_auth: custom_no_auth(&store),
+        generation: store.get(crate::secure_store::custom_ai::GENERATION),
     }))
 }
 
@@ -236,7 +244,7 @@ pub(crate) fn refresh_mcp_credentials<R: tauri::Runtime>(
         }
     }
     for name in std::iter::once(selected).chain(fallback) {
-        if let Some(key) = secure_store::secure_get(app, &name)
+        if let Some(key) = crate::secure_store::secure_get(app, &name)
             .map_err(|_| "Cannot read Polish credentials")?
             .filter(|key| !key.trim().is_empty())
         {

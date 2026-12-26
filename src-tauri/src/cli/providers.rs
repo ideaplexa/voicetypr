@@ -104,7 +104,8 @@ pub(super) async fn snapshot<R: Runtime>(
     }
 
     let mut polish = Vec::new();
-    let custom_key = has_key("ai_api_key_custom")?;
+    let custom_key =
+        has_key("ai_api_key_custom")? || crate::commands::ai::custom_provider_has_bound_key(app);
     for provider in catalog::launch_providers() {
         let id = provider.id.as_str();
         let runtime = catalog::runtime_kind(id);
@@ -117,7 +118,7 @@ pub(super) async fn snapshot<R: Runtime>(
         let configured = if runtime == Some("agent_cli") {
             agent_cli::installed(id).await
         } else {
-            crate::commands::ai::http_polish_configured(app, id, key, custom_key, selected_provider)
+            crate::commands::ai::http_polish_configured(app, id, key, selected_provider)
         };
         polish.push(json!({
             "id": id, "runtime": runtime, "selected": selected_provider,
