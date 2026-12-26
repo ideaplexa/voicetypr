@@ -191,8 +191,9 @@ pub(super) fn sane_max_frames(reported_max: u32) -> Option<usize> {
 }
 
 /// Finds the named input device. The system default is checked first: the chosen
-/// mic usually is the default, and that skips a full enumeration (~40 ms on
-/// macOS) before the mic can open.
+/// mic usually is the default, and that skips walking the device list. Only
+/// devices with that name are probed for input: on macOS each probe builds a
+/// HAL AudioUnit.
 pub(crate) fn find_input_device(
     host: &cpal::Host,
     name: &str,
@@ -201,7 +202,21 @@ pub(crate) fn find_input_device(
     if let Some(device) = host.default_input_device().filter(named) {
         return Ok(Some(device));
     }
-    Ok(host.input_devices()?.find(named))
+    // On macOS, filter by name before probing `supports_input()` so non-matching
+    // devices skip HAL AudioUnit creation. Keep `input_devices()` on other OSes
+    // (on Windows WASAPI, `supports_input()` filters out render endpoints before
+    // opening their property stores).
+    #[cfg(target_os = "macos")]
+    {
+        Ok(host
+            .devices()?
+            .filter(named)
+            .find(DeviceTrait::supports_input))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(host.input_devices()?.find(named))
+    }
 }
 
 /// Largest callback payload (in i16 samples) a CPAL input stream built from

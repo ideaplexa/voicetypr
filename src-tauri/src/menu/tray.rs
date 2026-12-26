@@ -337,12 +337,7 @@ pub(super) async fn snapshot(
         mic: selected_microphone,
         devices: listed_microphones(mic_access, audio::recorder::AudioRecorder::get_devices),
         default_mic: (mic_access == "granted")
-            .then(|| {
-                use cpal::traits::{DeviceTrait, HostTrait};
-                cpal::default_host()
-                    .default_input_device()
-                    .and_then(|device| device.name().ok())
-            })
+            .then(audio::recorder::AudioRecorder::default_input_device_name)
             .flatten(),
         language: text("speech_language", "en"),
         languages,

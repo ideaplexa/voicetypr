@@ -2,6 +2,7 @@ pub(crate) mod capture_file;
 pub mod decode;
 pub mod device_watcher;
 pub mod file_feed;
+mod input_devices;
 pub mod level_meter;
 pub mod mic_test;
 pub mod normalizer;

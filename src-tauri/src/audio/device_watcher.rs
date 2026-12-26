@@ -55,14 +55,11 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn current() -> Self {
-        use cpal::traits::{DeviceTrait, HostTrait};
-        Self {
-            devices: AudioRecorder::get_devices(),
-            default: cpal::default_host()
-                .default_input_device()
-                .and_then(|device| device.name().ok()),
-        }
+    fn current() -> Option<Self> {
+        Some(Self {
+            devices: AudioRecorder::try_get_devices()?,
+            default: AudioRecorder::default_input_device_name(),
+        })
     }
 }
 
@@ -116,23 +113,26 @@ impl DeviceWatcher {
             let mut last: Option<Inputs> = None;
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let now = Inputs::current();
+                if let Some(now) = Inputs::current() {
+                    if last.as_ref() != Some(&now) {
+                        log::info!("Audio inputs changed; count: {}", now.devices.len());
 
-                if last.as_ref() != Some(&now) {
-                    log::info!("Audio inputs changed; count: {}", now.devices.len());
-
-                    if let Err(err) = app.emit("audio-devices-updated", &now.devices) {
-                        log::warn!("Failed to emit audio-devices-updated: {}", err);
-                    }
-
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(err) = update_tray_menu(app).await {
-                            log::warn!("Failed to update tray menu after device change: {}", err);
+                        if let Err(err) = app.emit("audio-devices-updated", &now.devices) {
+                            log::warn!("Failed to emit audio-devices-updated: {}", err);
                         }
-                    });
 
-                    last = Some(now);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = update_tray_menu(app).await {
+                                log::warn!(
+                                    "Failed to update tray menu after device change: {}",
+                                    err
+                                );
+                            }
+                        });
+
+                        last = Some(now);
+                    }
                 }
 
                 thread::sleep(Duration::from_millis(1500));

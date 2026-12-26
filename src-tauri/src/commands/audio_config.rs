@@ -337,10 +337,7 @@ pub async fn get_current_audio_device(app: AppHandle) -> Result<String, String> 
         return Err("Onboarding not completed".to_string());
     }
 
-    let host = cpal::default_host();
-
-    host.default_input_device()
-        .and_then(|device| device.name().ok())
+    AudioRecorder::default_input_device_name()
         .ok_or_else(|| "No default input device found".to_string())
 }
 

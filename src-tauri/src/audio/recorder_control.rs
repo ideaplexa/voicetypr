@@ -1,7 +1,7 @@
 //! Recorder lifecycle control, separate from the real-time audio callback.
 use super::metrics::{CaptureAudioMetrics, CaptureMetricsAccumulator};
 use crate::audio::silence_detector::SilenceDetectorEvent;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::StreamTrait;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -433,13 +433,6 @@ impl super::AudioRecorder {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
-    }
-
-    pub fn get_devices() -> Vec<String> {
-        let host = cpal::default_host();
-        host.input_devices()
-            .map(|devices| devices.filter_map(|device| device.name().ok()).collect())
-            .unwrap_or_else(|_| Vec::new())
     }
 }
 
