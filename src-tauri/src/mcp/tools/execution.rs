@@ -207,18 +207,25 @@ async fn project_terms(root: String) -> Result<Vec<String>, String> {
     .map_err(|_| "Could not read project vocabulary")?
 }
 
-async fn refresh_credentials<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let store = app
-        .store("settings")
-        .map_err(|_| "Cannot read Polish settings")?;
-    if store.get("ai_enabled").and_then(|v| v.as_bool()) != Some(true) {
-        return Ok(());
-    }
-    let (provider, _) = crate::ai::polish_cli::selection(app, None, None)
-        .map_err(|_| "Cannot read Polish settings")?;
+/// Run after all slow pre-dispatch work. The desktop writes settings and
+/// credentials separately, so reject a route change during the secure read.
+async fn refresh_polish_dispatch<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let app = app.clone();
     tokio::task::spawn_blocking(move || {
-        crate::commands::ai::refresh_mcp_credentials(&app, &provider)
+        let reload = || {
+            if !reload_settings_store(&app) {
+                return Err("Cannot read Polish settings".to_string());
+            }
+            crate::commands::ai::mcp_polish_route(&app)
+        };
+        let route = reload()?;
+        if let Some(selected) = &route {
+            crate::commands::ai::refresh_mcp_credentials(&app, &selected.provider)?;
+            if reload()? != route {
+                return Err("Polish settings changed. Please retry.".into());
+            }
+        }
+        Ok(())
     })
     .await
     .map_err(|_| "Cannot refresh Polish credentials")?
@@ -229,20 +236,17 @@ pub(in crate::mcp) async fn polish_tool<R: Runtime>(
     args: super::PolishArgs,
     license: impl std::future::Future<Output = Result<(), String>>,
 ) -> Result<Value, String> {
-    if !reload_settings_store(app) {
-        return Err("Cannot read Polish settings".into());
-    }
     license.await?;
     let terms = match args.project_root {
         Some(root) => project_terms(root).await?,
         None => Vec::new(),
     };
-    refresh_credentials(app).await?;
     let options = crate::ai::polish_cli::PolishArgs {
         app_category: args.app_category,
         language: args.language,
         ..Default::default()
     };
+    refresh_polish_dispatch(app).await?;
     let result = crate::ai::polish_cli::polish_text(app, &args.text, &options, |settings| {
         add_project_terms(settings, terms)
     })
@@ -301,9 +305,6 @@ async fn transcribe_validated_file(
     packs: &[String],
     project_root: Option<&str>,
 ) -> Result<Value, String> {
-    if apply_writing {
-        refresh_credentials(app).await?;
-    }
     let writing = writing_context(app, apply_writing, packs, project_root).await?;
     let started = Instant::now();
     let (transcription, _diarized) = transcribe_upload_audio(
@@ -338,6 +339,7 @@ async fn transcribe_validated_file(
     let mut warnings = Vec::new();
     let mut ai_applied = false;
     let final_text = if apply_writing {
+        refresh_polish_dispatch(app).await?;
         let writing_result = crate::writing::process_upload_transcription_at(
             app.clone(),
             transcription.clone(),

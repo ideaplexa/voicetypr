@@ -164,6 +164,33 @@ impl AiPolishAttemptError {
     }
 }
 
+#[derive(PartialEq)]
+pub(crate) struct McpPolishRoute {
+    pub provider: String,
+    model: String,
+    endpoint: Option<String>,
+    no_auth: Option<bool>,
+}
+
+pub(crate) fn mcp_polish_route<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<Option<McpPolishRoute>, String> {
+    let store = app
+        .store("settings")
+        .map_err(|_| "Cannot read Polish settings")?;
+    if store.get("ai_enabled").and_then(|v| v.as_bool()) != Some(true) {
+        return Ok(None);
+    }
+    let (provider, model) = stored_selection(&store);
+    Ok(Some(McpPolishRoute {
+        provider,
+        model,
+        // Include legacy OpenAI fallback settings as well as custom routes.
+        endpoint: custom_base_url(&store),
+        no_auth: custom_no_auth(&store),
+    }))
+}
+
 /// Long-lived MCP sessions reload settings between calls. Invalidate the
 /// matching keys before reading disk, including OpenAI's legacy custom route.
 pub(crate) fn refresh_mcp_credentials<R: tauri::Runtime>(

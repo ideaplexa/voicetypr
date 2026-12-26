@@ -168,3 +168,37 @@ async fn polish_reloads_settings_and_credentials_between_real_http_calls() {
     );
     assert_eq!(second.received_requests().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn endpoint_and_key_rotated_during_license_check_dispatch_only_to_new_route() {
+    secure_store::initialize_encryption_key().unwrap();
+    let fixture = Fixture::new();
+    let first = provider().await;
+    let second = provider().await;
+    let app = fixture.app.handle();
+    let key = "ai_api_key_custom";
+    fixture.settings(true, &first);
+    secure_store::secure_set(app, key, "fixture-one").unwrap();
+    // Model an already-running session with A in memory.
+    assert!(app.store("settings").unwrap().get("ai_custom_base_url") == Some(json!(first.uri())));
+    let params = json!({"name": POLISH_TOOL,"arguments":{"text":"please send the report tomorrow","language":"en"}});
+    let ValidatedToolCall::Polish(args) =
+        crate::mcp::tools::validate_tool_call(params.as_object().unwrap()).unwrap()
+    else {
+        panic!("expected Polish")
+    };
+    let license = async {
+        fixture.settings(true, &second);
+        secure_store::secure_set(app, key, "fixture-two").unwrap();
+        Ok(())
+    };
+    let result = polish_tool(app, args, license).await.unwrap();
+    assert!(first.received_requests().await.unwrap().is_empty());
+    let requests = second.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].headers["authorization"] == "Bearer fixture-two");
+    assert_eq!(result["outcome"], "polished");
+    secure_store::secure_delete(app, key).unwrap();
+    crate::commands::ai::refresh_mcp_credentials(app, "custom").unwrap();
+}
