@@ -14,7 +14,12 @@
 //     macOS, and there is no safe path-scoped kill there — `taskkill /IM
 //     voicetypr.exe` matches by image name only and would also kill a running
 //     *installed* voicetypr.exe (the macOS/Linux pkill -f is path-scoped).
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const { startDevLicenseStub } = require('./dev-license-stub.cjs');
+
+const args = process.argv.slice(2);
+const useLicenseStub =
+  args.includes('--license-stub') || process.env.VOICETYPR_DEV_LICENSE_STUB === '1';
 
 if (process.platform !== 'win32') {
   for (const pattern of ['[t]arget/debug/voicetypr', '[t]arget/debug/parakeet-sidecar']) {
@@ -26,13 +31,47 @@ if (process.platform !== 'win32') {
   }
 }
 
-const res = spawnSync('tauri dev --config src-tauri/tauri.dev.conf.json', {
-  stdio: 'inherit',
-  shell: true,
-});
+async function main() {
+  const env = { ...process.env };
+  let stub = null;
 
-if (res.error) {
-  console.error('[tauri:dev] failed to launch tauri:', res.error.message);
-  process.exit(1);
+  if (useLicenseStub) {
+    stub = await startDevLicenseStub();
+    env.VOICETYPR_API_URL = stub.baseUrl;
+    process.stderr.write(`[tauri:dev] local license stub listening at ${stub.baseUrl}\n`);
+  }
+
+  const child = spawn('tauri dev --config src-tauri/tauri.dev.conf.json', {
+    stdio: 'inherit',
+    shell: true,
+    env,
+  });
+
+  const forwardSignal = (signal) => {
+    if (!child.killed) {
+      child.kill(signal);
+    }
+  };
+  process.on('SIGINT', forwardSignal);
+  process.on('SIGTERM', forwardSignal);
+
+  child.on('error', async (err) => {
+    if (stub) await stub.close();
+    console.error('[tauri:dev] failed to launch tauri:', err.message);
+    process.exit(1);
+  });
+
+  child.on('exit', async (code, signal) => {
+    if (stub) await stub.close();
+    if (signal) {
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 0);
+  });
 }
-process.exit(res.status ?? 0);
+
+main().catch((err) => {
+  console.error('[tauri:dev] startup failed:', err.message);
+  process.exit(1);
+});
