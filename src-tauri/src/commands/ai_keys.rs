@@ -89,15 +89,14 @@ pub(super) fn has_cached_key(provider: &str) -> Result<bool, String> {
 
 pub(super) fn has_provider_config<R: tauri::Runtime>(
     provider: &str,
+    model: &str,
     app: &tauri::AppHandle<R>,
 ) -> Result<bool, String> {
     if provider == PROVIDER_CUSTOM {
-        return Ok(ai_custom::resolve(app, None).is_ok());
+        return Ok(ai_custom::resolve(app, Some(model)).is_ok());
     }
-    Ok(
-        has_cached_key(provider)?
-            || (provider == "openai" && ai_custom::resolve(app, None).is_ok()),
-    )
+    Ok(has_cached_key(provider)?
+        || (provider == "openai" && ai_custom::resolve(app, Some(model)).is_ok()))
 }
 
 pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, String> {
@@ -117,7 +116,7 @@ pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, Strin
         return Ok(false);
     }
 
-    has_provider_config(&provider, app)
+    has_provider_config(&provider, &model, app)
 }
 
 /// Validate a custom OpenAI-compatible base URL.

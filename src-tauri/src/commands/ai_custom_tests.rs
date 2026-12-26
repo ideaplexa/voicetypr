@@ -198,7 +198,7 @@ fn failed_publication_keeps_previous_generation_without_rollback_and_reclaims_st
         .commit(handle, &cache)
         .unwrap();
     let id = writer.store("settings").unwrap().get(GENERATION).unwrap();
-    let tag = binding("staged", B, false);
+    let tag = binding("staged", B, false, Some("new"));
     let result = custom_ai::commit(
         handle,
         id.as_str(),
@@ -218,12 +218,12 @@ fn failed_publication_keeps_previous_generation_without_rollback_and_reclaims_st
     edit(handle, None, &cache).unwrap();
     assert!(custom_ai::read(handle, Some("staged")).unwrap().0.is_none());
     assert!(custom_ai::read(handle, id.as_str()).unwrap().0.is_none());
-    assert!(!has_provider_config(PROVIDER_CUSTOM, handle).unwrap());
+    assert!(!has_provider_config(PROVIDER_CUSTOM, "local", handle).unwrap());
     assert!(resolve(handle, None).is_err());
     assert!(!cache.lock().unwrap().contains_key(custom_ai::KEY));
     config(B, None, "local").commit(handle, &cache).unwrap();
     edit(handle, None, &cache).unwrap();
-    assert!(has_provider_config(PROVIDER_CUSTOM, handle).unwrap());
+    assert!(has_provider_config(PROVIDER_CUSTOM, "local", handle).unwrap());
     assert!(resolve(handle, None).unwrap().0.no_auth);
 }
 
@@ -263,4 +263,62 @@ fn old_selection_cannot_run_against_a_rotated_custom_model() {
     assert!(prepare_polish_runtime(handle, &provider, &model).is_err());
     assert!(prepare_polish_runtime(handle, &provider, "new").is_ok());
     assert!(prepare_runtime(handle, &provider, "override", true).is_ok());
+}
+
+#[test]
+fn openai_fallback_readiness_checks_the_same_model_as_execution() {
+    let dir = TempDir::new().unwrap();
+    let writer = app(&dir);
+    let handle = writer.handle();
+    let cache = Mutex::default();
+    config(A, Some("first"), "local")
+        .commit(handle, &cache)
+        .unwrap();
+    let store = writer.store("settings").unwrap();
+    store.set("ai_provider", json!("openai"));
+    store.set("ai_model", json!("different"));
+    assert!(!has_cached_key("openai").unwrap());
+    assert!(!has_provider_config("openai", "different", handle).unwrap());
+    assert!(matches!(
+        prepare_polish_runtime(handle, "openai", "different"),
+        Err(AiPolishAttemptError {
+            error: AiProviderError::InvalidModel,
+            ..
+        })
+    ));
+    store.set("ai_model", json!("local"));
+    assert!(has_provider_config("openai", "local", handle).unwrap());
+    assert!(prepare_polish_runtime(handle, "openai", "local").is_ok());
+}
+
+#[test]
+fn delayed_selection_cannot_replace_the_validated_custom_model() {
+    let dir = TempDir::new().unwrap();
+    let writer = app(&dir);
+    let handle = writer.handle();
+    let cache = Mutex::default();
+    config(A, Some("first"), "old")
+        .commit(handle, &cache)
+        .unwrap();
+    let (provider, delayed) = selected_ai_provider_and_model(handle).unwrap();
+    config(B, Some("second"), "new")
+        .commit(handle, &cache)
+        .unwrap();
+    assert!(lock_selection(handle, &provider, &delayed).is_err());
+    assert!(lock_selection(handle, &provider, "new").is_ok());
+    assert!(prepare_polish_runtime(handle, &provider, "new").is_ok());
+
+    // Even an independent writer that bypasses the update command and
+    // replaces both plaintext model fields cannot change the bound model.
+    let store = writer.store("settings").unwrap();
+    store
+        .save_changes(vec![
+            ("ai_model", Some(json!(delayed))),
+            ("ai_models_by_provider", Some(json!({"custom":delayed}))),
+        ])
+        .unwrap();
+    let reopened = app(&dir);
+    assert!(!has_provider_config(&provider, &delayed, reopened.handle()).unwrap());
+    assert!(prepare_polish_runtime(reopened.handle(), &provider, &delayed).is_err());
+    assert!(resolve(reopened.handle(), None).is_err());
 }

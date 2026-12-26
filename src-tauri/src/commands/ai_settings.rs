@@ -231,7 +231,7 @@ pub(super) fn read_ai_settings(
         .get("ai_model_needs_reselection")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let has_api_key = has_provider_config(&provider, app)?;
+    let has_api_key = has_provider_config(&provider, &model, app)?;
 
     Ok(AISettings {
         enabled,
@@ -268,7 +268,7 @@ pub async fn update_ai_settings(
     // routes consult settings for a configured endpoint in lieu of a key.
     if enabled && catalog::runtime_kind(&provider) != Some("agent_cli") {
         let configured = match provider.as_str() {
-            "openai" | PROVIDER_CUSTOM => has_provider_config(&provider, &app)?,
+            "openai" | PROVIDER_CUSTOM => has_provider_config(&provider, &model, &app)?,
             _ => has_cached_key(&provider)?,
         };
         if !configured {
@@ -290,6 +290,7 @@ pub async fn update_ai_settings(
     persist_settings_and_invalidate(
         &app,
         |store| {
+            let _guard = ai_custom::lock_selection(&app, &provider, &model)?;
             let mut models_by_provider = load_models_by_provider(store, &provider, &model);
             remember_provider_model(&mut models_by_provider, &provider, &model);
 

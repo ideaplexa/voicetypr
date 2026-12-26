@@ -99,8 +99,10 @@ fn should_warm_resolved_ai_provider(
 }
 
 pub(crate) fn should_warm_ai_provider(app: &tauri::AppHandle, provider_id: &str) -> bool {
-    let custom_route_usable =
-        matches!(provider_id, PROVIDER_CUSTOM | "openai") && ai_custom::resolve(app, None).is_ok();
+    let custom_route_usable = matches!(provider_id, PROVIDER_CUSTOM | "openai")
+        && selected_ai_provider_and_model(app).is_ok_and(|(provider, model)| {
+            provider == provider_id && ai_custom::resolve(app, Some(&model)).is_ok()
+        });
     should_warm_resolved_ai_provider(
         provider_id,
         ai_provider_has_key(provider_id),

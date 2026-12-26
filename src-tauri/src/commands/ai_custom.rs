@@ -5,8 +5,44 @@ use tauri::{AppHandle, Runtime};
 use custom_ai::GENERATION;
 const FAILED: &str = "Could not save custom provider configuration";
 
-fn binding(generation: &str, endpoint: &str, no_auth: bool) -> String {
-    json!([generation, endpoint.trim_end_matches('/'), no_auth]).to_string()
+fn binding(generation: &str, endpoint: &str, no_auth: bool, model: Option<&str>) -> String {
+    let endpoint = endpoint.trim_end_matches('/');
+    match model {
+        Some(model) => json!([generation, endpoint, no_auth, model]),
+        // Existing records and legacy endpoint-only configurations.
+        None => json!([generation, endpoint, no_auth]),
+    }
+    .to_string()
+}
+
+fn current_model<R: Runtime>(store: &tauri_plugin_store::Store<R>) -> Option<String> {
+    let (provider, model) = stored_selection(store);
+    if provider == PROVIDER_CUSTOM {
+        Some(model)
+    } else {
+        load_models_by_provider(store, &provider, &model).remove(PROVIDER_CUSTOM)
+    }
+}
+
+/// Serialize the entire selection mutation (including the remembered models
+/// map) with custom commits. Recheck after locking, even for disabled saves.
+pub(super) fn lock_selection<R: Runtime>(
+    app: &AppHandle<R>,
+    provider: &str,
+    model: &str,
+) -> Result<std::sync::MutexGuard<'static, HashMap<String, String>>, String> {
+    let guard = API_KEY_CACHE.lock().map_err(|_| FAILED)?;
+    if provider == PROVIDER_CUSTOM
+        && app
+            .store("settings")
+            .map_err(|_| FAILED)?
+            .get(GENERATION)
+            .is_some()
+        && resolve(app, Some(model)).is_err()
+    {
+        return Err("Save the model with the custom provider configuration".into());
+    }
+    Ok(guard)
 }
 
 pub(in crate::commands) fn resolve<R: Runtime>(
@@ -21,14 +57,9 @@ pub(in crate::commands) fn resolve<R: Runtime>(
         None => return Err(MissingApiKey),
     };
     validate_custom_base_url(&endpoint).map_err(|_| BadResponse)?;
-    if let Some(expected) = expected_model {
-        let (provider, model) = stored_selection(&store);
-        let current = if provider == PROVIDER_CUSTOM {
-            Some(model)
-        } else {
-            load_models_by_provider(&store, &provider, &model).remove(PROVIDER_CUSTOM)
-        };
-        if current.as_deref().is_some_and(|model| model != expected) {
+    let current = current_model(&store);
+    if let (Some(expected), Some(model)) = (expected_model, current.as_deref()) {
+        if model != expected {
             return Err(AiProviderError::InvalidModel);
         }
     }
@@ -43,7 +74,8 @@ pub(in crate::commands) fn resolve<R: Runtime>(
         // Only pre-migration configurations have neither marker.
         (None, None) => {}
         (Some(serde_json::Value::String(id)), Some(saved))
-            if saved == binding(&id, &endpoint, no_auth) => {}
+            if saved == binding(&id, &endpoint, no_auth, current.as_deref())
+                || saved == binding(&id, &endpoint, no_auth, None) => {}
         _ => return Err(MissingApiKey),
     }
     let key = if no_auth {
@@ -97,7 +129,7 @@ impl CustomConfig {
         let mut cache = cache.lock().map_err(|_| FAILED)?;
         let id = uuid::Uuid::new_v4().to_string();
         let no_auth = self.key.is_none();
-        let tag = binding(&id, &self.endpoint, no_auth);
+        let tag = binding(&id, &self.endpoint, no_auth, Some(&self.model));
         let mut models = load_models_by_provider(&store, PROVIDER_CUSTOM, &self.model);
         remember_provider_model(&mut models, PROVIDER_CUSTOM, &self.model);
         let mut changes = vec![
@@ -197,10 +229,20 @@ fn edit<R: Runtime>(
         }
         changes.push((CUSTOM_BASE_URL_KEY, Some(json!(endpoint))));
         changes.push((CUSTOM_NO_AUTH_KEY, Some(json!(true))));
-        Some(binding(&id, endpoint, true))
+        Some(binding(
+            &id,
+            endpoint,
+            true,
+            current_model(&store).as_deref(),
+        ))
     } else if let Some((route, _)) = resolve(app, None).ok().filter(|(route, _)| route.no_auth) {
         // Keep intentional no-auth, retiring any stale or staged keys.
-        Some(binding(&id, &route.base_url, true))
+        Some(binding(
+            &id,
+            &route.base_url,
+            true,
+            current_model(&store).as_deref(),
+        ))
     } else {
         // A fresh tombstone prevents fallback to a legacy key even if cleanup
         // is interrupted after the settings rename.
