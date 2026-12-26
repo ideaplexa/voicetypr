@@ -164,6 +164,43 @@ impl AiPolishAttemptError {
     }
 }
 
+/// Long-lived MCP sessions reload settings between calls. Invalidate the
+/// matching keys before reading disk, including OpenAI's legacy custom route.
+pub(crate) fn refresh_mcp_credentials<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    provider: &str,
+) -> Result<(), String> {
+    match catalog::runtime_kind(provider) {
+        Some("agent_cli") => return Ok(()),
+        None => return Err("Unsupported Polish provider".into()),
+        _ => {}
+    }
+    let selected = provider_key_name(provider);
+    let fallback = (provider == "openai").then(|| provider_key_name(PROVIDER_CUSTOM));
+    {
+        let mut cache = API_KEY_CACHE
+            .lock()
+            .map_err(|_| "Cannot refresh Polish credentials")?;
+        cache.remove(&selected);
+        if let Some(name) = &fallback {
+            cache.remove(name);
+        }
+    }
+    for name in std::iter::once(selected).chain(fallback) {
+        if let Some(key) = secure_store::secure_get(app, &name)
+            .map_err(|_| "Cannot read Polish credentials")?
+            .filter(|key| !key.trim().is_empty())
+        {
+            API_KEY_CACHE
+                .lock()
+                .map_err(|_| "Cannot refresh Polish credentials")?
+                .insert(name, key);
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn executor_for_provider<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     selected_provider: &str,

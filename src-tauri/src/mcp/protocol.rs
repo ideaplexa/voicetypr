@@ -1,6 +1,8 @@
+use std::collections::VecDeque;
 use std::future::Future;
-use std::io::{self, BufRead, ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::pin::Pin;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 use serde_json::{json, Value};
 
@@ -42,7 +44,7 @@ pub(crate) async fn serve<R, W, E>(
     executor: &mut E,
 ) -> io::Result<()>
 where
-    R: BufRead,
+    R: AsyncBufRead + Unpin,
     W: Write,
     E: ToolExecutor,
 {
@@ -53,32 +55,32 @@ where
 
 async fn serve_frames<R, W, E>(reader: &mut R, writer: &mut W, executor: &mut E) -> io::Result<()>
 where
-    R: BufRead,
+    R: AsyncBufRead + Unpin,
     W: Write,
     E: ToolExecutor,
 {
     let mut initialized = false;
+    let mut input = Input {
+        reader,
+        partial: Vec::new(),
+        pending: VecDeque::new(),
+    };
     loop {
-        let mut line = Vec::new();
-        match read_line_bounded(reader, &mut line, MAX_LINE_BYTES)? {
-            LineRead::Eof => return Ok(()),
-            LineRead::TooLong => {
-                let response = error_response(
-                    Value::Null,
-                    INVALID_REQUEST,
-                    "JSON-RPC frame exceeds the line limit",
-                );
-                if write_response(writer, &response)? {
-                    return Ok(());
-                }
-                continue;
-            }
-            LineRead::Line => {}
-        }
-        if line.iter().all(|byte| byte.is_ascii_whitespace()) {
-            continue;
-        }
-        if let Some(response) = process_frame(&line, &mut initialized, executor).await {
+        let frame = match input.pending.pop_front() {
+            Some(frame) => frame,
+            None => input.read().await?,
+        };
+        let response = match frame {
+            Frame::Eof => return Ok(()),
+            Frame::TooLong => Some(error_response(
+                Value::Null,
+                INVALID_REQUEST,
+                "JSON-RPC frame exceeds the line limit",
+            )),
+            Frame::Line(line) if line.iter().all(u8::is_ascii_whitespace) => continue,
+            Frame::Line(line) => process_frame(&line, &mut initialized, executor, &mut input).await,
+        };
+        if let Some(response) = response {
             if write_response(writer, &response)? {
                 return Ok(());
             }
@@ -95,85 +97,115 @@ fn write_response<W: Write>(writer: &mut W, response: &Value) -> io::Result<bool
     }
 }
 
-enum LineRead {
-    Line,
+enum Frame {
+    Line(Vec<u8>),
     Eof,
     TooLong,
 }
 
-fn read_line_bounded<R: BufRead>(
-    reader: &mut R,
-    output: &mut Vec<u8>,
-    max_content_bytes: usize,
-) -> io::Result<LineRead> {
-    output.clear();
-    // CRLF is not frame content; allow those two bytes above the content cap.
-    let hard_limit = max_content_bytes.saturating_add(2);
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return if output.is_empty() {
-                Ok(LineRead::Eof)
-            } else if frame_content_len(output) > max_content_bytes {
-                Ok(LineRead::TooLong)
-            } else {
-                Ok(LineRead::Line)
+impl Frame {
+    fn stops(&self, id: &Value) -> bool {
+        match self {
+            Self::Eof => true,
+            Self::Line(line) => cancels_speech(line, id),
+            Self::TooLong => false,
+        }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Self::Line(line) => line.len(),
+            _ => 0,
+        }
+    }
+}
+
+struct Input<'a, R> {
+    reader: &'a mut R,
+    // Keep partial frames across select! when playback finishes mid-read.
+    partial: Vec<u8>,
+    pending: VecDeque<Frame>,
+}
+
+impl<R: AsyncBufRead + Unpin> Input<'_, R> {
+    async fn read(&mut self) -> io::Result<Frame> {
+        loop {
+            let bytes = self.reader.fill_buf().await?;
+            let newline = bytes.iter().position(|&b| b == b'\n');
+            let count = newline.unwrap_or(bytes.len());
+            let eof = bytes.is_empty();
+            if eof && self.partial.is_empty() {
+                return Ok(Frame::Eof);
+            }
+            // Keep one possible CR and a sentinel byte while draining excess.
+            let keep = count.min(MAX_LINE_BYTES + 2 - self.partial.len());
+            self.partial.extend_from_slice(&bytes[..keep]);
+            self.reader.consume(count + usize::from(newline.is_some()));
+            if eof || newline.is_some() {
+                let mut line = std::mem::take(&mut self.partial);
+                if newline.is_some() && line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Ok(if line.len() > MAX_LINE_BYTES {
+                    Frame::TooLong
+                } else {
+                    Frame::Line(line)
+                });
+            }
+        }
+    }
+
+    async fn during_speech(
+        &mut self,
+        id: &Value,
+        handle: crate::speech_out::SpeechHandle,
+        playback: impl Future<Output = ToolExecution>,
+    ) -> ToolExecution {
+        tokio::pin!(playback);
+        let mut queued_bytes = 0;
+        for frame in &self.pending {
+            if frame.stops(id) {
+                handle.stop_speaking();
+                return playback.await;
+            }
+            queued_bytes += frame.size();
+        }
+        loop {
+            let next = tokio::select! {
+                result = &mut playback => return result,
+                next = self.read() => next,
             };
-        }
-        let remaining = hard_limit.saturating_sub(output.len());
-        if remaining == 0 {
-            discard_through_newline(reader)?;
-            return Ok(LineRead::TooLong);
-        }
-        let scan_len = available.len().min(remaining);
-        if let Some(newline) = available[..scan_len].iter().position(|byte| *byte == b'\n') {
-            output.extend_from_slice(&available[..=newline]);
-            reader.consume(newline + 1);
-            return if frame_content_len(output) > max_content_bytes {
-                Ok(LineRead::TooLong)
-            } else {
-                Ok(LineRead::Line)
-            };
-        }
-        output.extend_from_slice(&available[..scan_len]);
-        reader.consume(scan_len);
-        if output.len() >= hard_limit {
-            discard_through_newline(reader)?;
-            return Ok(LineRead::TooLong);
+            let frame = next.unwrap_or(Frame::Eof);
+            let stop = frame.stops(id);
+            queued_bytes += frame.size();
+            self.pending.push_back(frame);
+            // Bound pipelined input even when a client floods a long utterance.
+            if stop || self.pending.len() >= 64 || queued_bytes > MAX_LINE_BYTES {
+                handle.stop_speaking();
+                return playback.await;
+            }
         }
     }
 }
 
-fn frame_content_len(line: &[u8]) -> usize {
-    let mut len = line.len();
-    if len > 0 && line[len - 1] == b'\n' {
-        len -= 1;
-    }
-    if len > 0 && line[len - 1] == b'\r' {
-        len -= 1;
-    }
-    len
+fn cancels_speech(line: &[u8], id: &Value) -> bool {
+    let Ok(frame) = serde_json::from_slice::<Value>(line) else {
+        return false;
+    };
+    frame["jsonrpc"] == "2.0"
+        && match frame["method"].as_str() {
+            Some("notifications/cancelled") => frame.pointer("/params/requestId") == Some(id),
+            Some("shutdown" | "notifications/shutdown" | "exit") => true,
+            _ => false,
+        }
 }
 
-fn discard_through_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok(());
-        }
-        if let Some(newline) = available.iter().position(|byte| *byte == b'\n') {
-            reader.consume(newline + 1);
-            return Ok(());
-        }
-        let len = available.len();
-        reader.consume(len);
-    }
-}
-
-async fn process_frame<E>(line: &[u8], initialized: &mut bool, executor: &mut E) -> Option<Value>
-where
-    E: ToolExecutor,
-{
+async fn process_frame<E: ToolExecutor, R: AsyncBufRead + Unpin>(
+    line: &[u8],
+    initialized: &mut bool,
+    executor: &mut E,
+    input: &mut Input<'_, R>,
+) -> Option<Value> {
     let Ok(frame) = serde_json::from_slice::<Value>(line) else {
         return Some(error_response(Value::Null, PARSE_ERROR, "Parse error"));
     };
@@ -218,6 +250,10 @@ where
             ));
         }
     };
+    if matches!(method, "shutdown" | "notifications/shutdown" | "exit") {
+        input.pending.push_front(Frame::Eof);
+        return id.map(|id| success_response(id, Value::Null));
+    }
     let notification = id.is_none();
 
     if matches!(
@@ -269,7 +305,16 @@ where
                 Ok(call) => call,
                 Err(message) => return Some(error_response(id, INVALID_PARAMS, &message)),
             };
-            match executor.call(call).await {
+            let handle = match &call {
+                ValidatedToolCall::Speak(request) => request.playback_handle(),
+                _ => None,
+            };
+            let playback = executor.call(call);
+            let result = match handle {
+                Some(handle) => input.during_speech(&id, handle, playback).await,
+                None => playback.await,
+            };
+            match result {
                 ToolExecution::Success(payload) => {
                     Some(success_response(id, tool_result(payload, false)))
                 }

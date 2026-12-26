@@ -650,3 +650,5 @@ async fn unsupported_initialize_version_negotiates_latest_supported_version() {
 }
 
 mod agent_tools;
+
+mod polish_dispatch;

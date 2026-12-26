@@ -21,19 +21,23 @@ use crate::commands::settings::get_settings;
 const DICTATE_SILENCE_AFTER: Duration = Duration::from_secs(2);
 
 pub(super) fn reload_settings_store<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let Ok(store) = app.store("settings") else {
+    let Ok(store) = app.store_builder("settings").disable_auto_save().build() else {
         return false;
     };
-    let on_disk = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join("settings"))
-        .is_some_and(|path| path.exists());
-    if on_disk {
-        store.reload_ignore_defaults().is_ok()
-    } else {
-        true
+    match store.reload_ignore_defaults() {
+        Ok(()) => true,
+        Err(tauri_plugin_store::Error::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            // Discard any previously registered auto-saving instance. Clearing
+            // that instance in place could write over a concurrent desktop reset.
+            app.store_builder("settings")
+                .create_new()
+                .disable_auto_save()
+                .build()
+                .is_ok()
+        }
+        Err(_) => false,
     }
 }
 
@@ -158,8 +162,7 @@ async fn writing_context(
             transcript_text::packs::sanitize_dictionary_pack_ids(&pack_ids);
     }
     if let Some(project_root) = project_root {
-        let vocabulary = extract_project_vocabulary(project_root, DEFAULT_MAX_TERMS)?;
-        add_project_terms(&mut settings, vocabulary.terms);
+        add_project_terms(&mut settings, project_terms(project_root.to_owned()).await?);
     }
     let cli_options = CliTranscriptionOptions {
         writing_settings: Some(settings.clone()),
@@ -196,45 +199,55 @@ fn add_project_terms(settings: &mut crate::writing::WritingSettings, terms: Vec<
     }
 }
 
-pub(super) async fn polish_tool(app: &AppHandle, args: super::PolishArgs) -> Result<Value, String> {
-    use crate::ai::polish_cli;
+async fn project_terms(root: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        extract_project_vocabulary(&root, DEFAULT_MAX_TERMS).map(|v| v.terms)
+    })
+    .await
+    .map_err(|_| "Could not read project vocabulary")?
+}
+
+async fn refresh_credentials<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let store = app
+        .store("settings")
+        .map_err(|_| "Cannot read Polish settings")?;
+    if store.get("ai_enabled").and_then(|v| v.as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let (provider, _) = crate::ai::polish_cli::selection(app, None, None)
+        .map_err(|_| "Cannot read Polish settings")?;
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::commands::ai::refresh_mcp_credentials(&app, &provider)
+    })
+    .await
+    .map_err(|_| "Cannot refresh Polish credentials")?
+}
+
+pub(in crate::mcp) async fn polish_tool<R: Runtime>(
+    app: &AppHandle<R>,
+    args: super::PolishArgs,
+    license: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<Value, String> {
     if !reload_settings_store(app) {
         return Err("Cannot read Polish settings".into());
     }
-    licensed_polish(
-        ensure_audio_license(app).await,
-        args,
-        |text, options, terms| async move {
-            polish_cli::polish_text(app, &text, &options, |settings| {
-                add_project_terms(settings, terms)
-            })
-            .await
-            .map_err(|_| "Could not run Polish. Check your Polish settings.".to_string())
-        },
-    )
-    .await
-}
-
-pub(in crate::mcp) async fn licensed_polish<F, Fut>(
-    license: Result<(), String>,
-    args: super::PolishArgs,
-    run: F,
-) -> Result<Value, String>
-where
-    F: FnOnce(String, crate::ai::polish_cli::PolishArgs, Vec<String>) -> Fut,
-    Fut: std::future::Future<Output = Result<crate::ai::polish::PolishOutput, String>>,
-{
-    license?;
+    license.await?;
     let terms = match args.project_root {
-        Some(root) => extract_project_vocabulary(&root, DEFAULT_MAX_TERMS)?.terms,
+        Some(root) => project_terms(root).await?,
         None => Vec::new(),
     };
+    refresh_credentials(app).await?;
     let options = crate::ai::polish_cli::PolishArgs {
         app_category: args.app_category,
         language: args.language,
         ..Default::default()
     };
-    let result = run(args.text.clone(), options, terms).await?;
+    let result = crate::ai::polish_cli::polish_text(app, &args.text, &options, |settings| {
+        add_project_terms(settings, terms)
+    })
+    .await
+    .map_err(|_| "Could not run Polish. Check your Polish settings.")?;
     Ok(json!({
         "text": result.output,
         "changed": result.output != args.text,
@@ -255,7 +268,9 @@ pub(super) async fn transcribe_file_tool(
     args: &TranscribeFileArgs,
 ) -> Result<Value, String> {
     let path = validate_audio_file_path(&args.path)?;
-    let _ = reload_settings_store(app);
+    if !reload_settings_store(app) {
+        return Err("Cannot read transcription settings".into());
+    }
     let settings = get_settings(app.clone()).await?;
     let availability = crate::recognition::recognition_availability_snapshot(app).await;
     let (model, engine) = crate::cli::resolve_cli_model_selection(None, None, &settings)
@@ -286,6 +301,9 @@ async fn transcribe_validated_file(
     packs: &[String],
     project_root: Option<&str>,
 ) -> Result<Value, String> {
+    if apply_writing {
+        refresh_credentials(app).await?;
+    }
     let writing = writing_context(app, apply_writing, packs, project_root).await?;
     let started = Instant::now();
     let (transcription, _diarized) = transcribe_upload_audio(

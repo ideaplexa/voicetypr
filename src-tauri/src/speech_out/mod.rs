@@ -9,7 +9,8 @@ use clap::Args;
 use serde::Serialize;
 
 use prepare::prepare_agent_reply_for_speech;
-use runner::{SpeechHandle, SpeechRunner, SystemSpeech, VoiceOptions};
+pub(crate) use runner::SpeechHandle;
+use runner::{SpeechRunner, SystemSpeech, VoiceOptions};
 
 pub(crate) const MAX_INPUT_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_CHARS: u32 = 10_000;
@@ -58,6 +59,7 @@ pub(crate) struct SpeechStatus {
 }
 
 pub(crate) struct SpeechRequest {
+    handle: SpeechHandle,
     text: String,
     options: VoiceOptions,
     max_chars: u32,
@@ -80,11 +82,16 @@ impl SpeechRequest {
         }
         let options = VoiceOptions::new(voice, rate).map_err(|error| error.to_string())?;
         Ok(Self {
+            handle: SpeechHandle::default(),
             text,
             options,
             max_chars,
             dry_run,
         })
+    }
+
+    pub(crate) fn playback_handle(&self) -> Option<SpeechHandle> {
+        (!self.dry_run).then(|| self.handle.clone())
     }
 
     pub(crate) async fn play(self) -> Result<SpeechStatus, String> {
@@ -94,7 +101,7 @@ impl SpeechRequest {
             self.dry_run,
             &self.options,
             &SystemSpeech,
-            &SpeechHandle::default(),
+            &self.handle,
         )
         .await
         .map_err(|error| error.to_string())

@@ -102,8 +102,8 @@ impl std::fmt::Debug for PolishArgs {
     }
 }
 
-pub(crate) fn selection(
-    app: &tauri::AppHandle,
+pub(crate) fn selection<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     provider: Option<&str>,
     model: Option<&str>,
 ) -> Result<(String, String), Box<dyn Error>> {
@@ -129,8 +129,8 @@ pub(crate) fn selection(
     Ok((provider, model))
 }
 
-pub(crate) fn runtime(
-    app: &tauri::AppHandle,
+pub(crate) fn runtime<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     provider: &str,
     model: &str,
 ) -> Result<PolishRuntime, Box<dyn Error>> {
@@ -193,8 +193,8 @@ pub(crate) async fn run(
 }
 
 /// Shared headless path. Only the CLI adapter reads stdin or writes stdout.
-pub(crate) async fn polish_text(
-    app: &tauri::AppHandle,
+pub(crate) async fn polish_text<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     text: &str,
     args: &PolishArgs,
     extend_vocabulary: impl FnOnce(&mut crate::writing::WritingSettings),

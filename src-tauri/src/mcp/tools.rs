@@ -13,7 +13,7 @@ use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 
 #[cfg(test)]
-pub(super) use execution::{cli_dictation_allowed, licensed_polish};
+pub(super) use execution::{cli_dictation_allowed, polish_tool};
 use execution::{dictate_tool, reload_settings_store, transcribe_file_tool};
 pub(crate) use execution::{
     ensure_audio_license, ensure_local_file_transcription, validate_audio_file_path,
@@ -105,9 +105,7 @@ impl ProductionExecutor {
             .app_data_dir()
             .map_err(|error| error.to_string())?;
         crate::recording::file_jobs::startup(data_dir).await;
-        crate::cli::warm_ai_key_cache(&handle)
-            .await
-            .map_err(|error| error.to_string())?;
+
         self.app = Some(app);
         Ok(handle)
     }
@@ -121,7 +119,12 @@ impl ProductionExecutor {
         }
 
         if let ValidatedToolCall::ProjectVocabulary(args) = call {
-            return match extract_project_vocabulary(&args.project_root, args.max_terms) {
+            let result = tokio::task::spawn_blocking(move || {
+                extract_project_vocabulary(&args.project_root, args.max_terms)
+            })
+            .await
+            .unwrap_or_else(|_| Err("Could not read project vocabulary".into()));
+            return match result {
                 Ok(vocabulary) => match serde_json::to_value(vocabulary) {
                     Ok(value) => ToolExecution::Success(value),
                     Err(_) => ToolExecution::RuntimeError(
@@ -147,7 +150,9 @@ impl ProductionExecutor {
         };
         let result = match call {
             ValidatedToolCall::Speak(_) => unreachable!("speech returned early"),
-            ValidatedToolCall::Polish(args) => execution::polish_tool(&app, args).await,
+            ValidatedToolCall::Polish(args) => {
+                execution::polish_tool(&app, args, ensure_audio_license(&app)).await
+            }
             ValidatedToolCall::Status => status_tool(&app).await,
             ValidatedToolCall::TranscribeFile(args) => transcribe_file_tool(&app, &args).await,
             ValidatedToolCall::Dictate(args) => dictate_tool(&app, &args).await,
@@ -195,7 +200,9 @@ impl super::protocol::ToolExecutor for ProductionExecutor {
 }
 
 async fn status_tool(app: &AppHandle) -> Result<Value, String> {
-    let _ = reload_settings_store(app);
+    if !reload_settings_store(app) {
+        return Err("Cannot read Voicetypr settings".into());
+    }
     let settings = get_settings(app.clone()).await?;
     let availability = crate::recognition::recognition_availability_snapshot(app).await;
     let engine = settings.current_model_engine.as_str();

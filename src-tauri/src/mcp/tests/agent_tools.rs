@@ -1,6 +1,5 @@
 use super::*;
-use crate::ai::polish::{PolishOutcome, PolishOutput};
-use crate::mcp::tools::{licensed_polish, tool_definitions, validate_tool_call};
+use crate::mcp::tools::{tool_definitions, validate_tool_call};
 
 fn payload(response: &Value) -> Value {
     serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
@@ -121,119 +120,6 @@ async fn speech_dry_run_uses_real_preparation_without_app_or_reply_content() {
     assert!(!json!(responses).to_string().contains("PRIVATE"));
 }
 
-struct PolishExecutor {
-    licensed: bool,
-    runs: usize,
-}
-
-impl ToolExecutor for PolishExecutor {
-    fn call<'a>(
-        &'a mut self,
-        call: ValidatedToolCall,
-    ) -> Pin<Box<dyn Future<Output = ToolExecution> + 'a>> {
-        Box::pin(async move {
-            let ValidatedToolCall::Polish(args) = call else {
-                panic!("expected Polish")
-            };
-            let license = if self.licensed {
-                Ok(())
-            } else {
-                crate::cli::cli_license_decision(&Err("PRIVATE".into())).map_err(str::to_owned)
-            };
-            let result = licensed_polish(license, args, |text, options, terms| {
-                self.runs += 1;
-                async move {
-                    assert!(options.reference_input.is_none());
-                    let (output, outcome) = if terms.is_empty() {
-                        (text, PolishOutcome::Skipped)
-                    } else {
-                        assert!(terms.contains(&"VoiceTyprKit".to_string()));
-                        assert_eq!(options.language.as_deref(), Some("en"));
-                        assert!(matches!(
-                            options.app_category,
-                            Some(crate::ai::polish_cli::Category::Email)
-                        ));
-                        ("Hello.".into(), PolishOutcome::Polished)
-                    };
-                    Ok(PolishOutput {
-                        output,
-                        outcome,
-                        fallback_reason: Some("PRIVATE".into()),
-                        provider: "example".into(),
-                        model: "example-model".into(),
-                        timings_ms: Default::default(),
-                    })
-                }
-            })
-            .await;
-            match result {
-                Ok(value) => ToolExecution::Success(value),
-                Err(message) => ToolExecution::RuntimeError(message),
-            }
-        })
-    }
-
-    fn shutdown<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
-        Box::pin(async {})
-    }
-}
-
-#[tokio::test]
-async fn polish_checks_license_before_project_access_and_redacts_errors() {
-    let input = initialize_line(1)
-        + &tool_call_line(
-            2,
-            POLISH_TOOL,
-            json!({"text":"PRIVATE","project_root":"/missing/PRIVATE"}),
-        );
-    for (licensed, expected) in [(false, "license"), (true, "project_root")] {
-        let mut executor = PolishExecutor { licensed, runs: 0 };
-        let responses = run_session(&input, &mut executor).await;
-        assert_eq!(executor.runs, 0);
-        assert_eq!(responses[1]["result"]["isError"], true);
-        assert!(payload(&responses[1])["error"]
-            .as_str()
-            .unwrap()
-            .contains(expected));
-        assert!(!responses[1].to_string().contains("PRIVATE"));
-    }
-    let responses = run_session(&input, &mut ProductionExecutor::without_context_for_tests()).await;
-    assert_eq!(
-        payload(&responses[1]),
-        json!({"error":"Could not initialize Polish"})
-    );
-}
-
-#[tokio::test]
-async fn polish_project_terms_and_metadata_are_per_request() {
-    let dir = tempfile::tempdir().unwrap();
-    write(
-        &dir.path().join("package.json"),
-        r#"{"name":"VoiceTyprKit"}"#,
-    );
-    let input = initialize_line(1)
-        + &tool_call_line(
-            2,
-            POLISH_TOOL,
-            json!({"text":"hello","language":"en","app_category":"email","project_root":dir.path()}),
-        )
-        + &tool_call_line(3, POLISH_TOOL, json!({"text":"  unchanged\n"}));
-    let mut executor = PolishExecutor {
-        licensed: true,
-        runs: 0,
-    };
-    let responses = run_session(&input, &mut executor).await;
-    assert_eq!(executor.runs, 2);
-    assert_eq!(
-        payload(&responses[1]),
-        json!({"text":"Hello.","changed":true,"outcome":"polished","provider":"example","model":"example-model"})
-    );
-    let skipped = payload(&responses[2]);
-    assert_eq!(skipped["text"], "  unchanged\n");
-    assert_eq!(skipped["changed"], false);
-    assert_eq!(skipped["outcome"], "skipped");
-}
-
 #[tokio::test]
 async fn escaped_speech_fits_transport_and_oversized_frames_do_not_desync() {
     use crate::mcp::protocol::MAX_LINE_BYTES;
@@ -254,4 +140,93 @@ async fn escaped_speech_fits_transport_and_oversized_frames_do_not_desync() {
     assert_eq!(responses[2]["error"]["code"], -32600);
     assert_eq!(responses[3]["result"]["isError"], false);
     assert_eq!(executor.calls.len(), 2);
+}
+
+#[derive(Default)]
+struct WaitingSpeech {
+    reaped: std::sync::Arc<tokio::sync::Notify>,
+    shutdown: bool,
+}
+
+impl ToolExecutor for WaitingSpeech {
+    fn call<'a>(
+        &'a mut self,
+        call: ValidatedToolCall,
+    ) -> Pin<Box<dyn Future<Output = ToolExecution> + 'a>> {
+        Box::pin(async move {
+            let ValidatedToolCall::Speak(request) = call else {
+                panic!("expected speech")
+            };
+            request.playback_handle().unwrap().cancelled().await;
+            tokio::task::yield_now().await;
+            self.reaped.notify_one();
+            ToolExecution::RuntimeError("Interrupted".into())
+        })
+    }
+    fn shutdown<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
+        Box::pin(async move {
+            self.shutdown = true;
+        })
+    }
+}
+
+#[tokio::test]
+async fn speech_waits_for_cleanup_on_cancel_shutdown_and_disconnect() {
+    use tokio::io::AsyncWriteExt;
+    for stop in ["notifications/cancelled", "shutdown", ""] {
+        let (mut client, stream) = tokio::io::duplex(2048);
+        let mut reader = tokio::io::BufReader::new(stream);
+        let input = initialize_line(1)
+            + &tool_call_line(2, SPEAK_TOOL, json!({"text":"test"}))
+            + &format!(
+                "{}\n",
+                json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}})
+            );
+        client.write_all(input.as_bytes()).await.unwrap();
+        let mut executor = WaitingSpeech::default();
+        let mut output = Vec::new();
+        let reaped = executor.reaped.clone();
+        let peer = async {
+            // Cancellation for a different request must leave speech running.
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), reaped.notified())
+                    .await
+                    .is_err()
+            );
+            if stop.is_empty() {
+                client.shutdown().await.unwrap();
+            } else {
+                let line = format!(
+                    "{}\n",
+                    json!({"jsonrpc":"2.0","method":stop,"params":{"requestId":2}})
+                );
+                client.write_all(line.as_bytes()).await.unwrap();
+            }
+            // Require cleanup while the transport is still open.
+            reaped.notified().await;
+            if stop == "notifications/cancelled" {
+                client
+                    .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n")
+                    .await
+                    .unwrap();
+                client.shutdown().await.unwrap();
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let (result, ()) = tokio::join!(serve(&mut reader, &mut output, &mut executor), peer);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(executor.shutdown);
+        let responses: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(responses[1]["result"]["isError"], true);
+        if stop == "notifications/cancelled" {
+            assert_eq!(responses[2]["id"], 4);
+        }
+    }
 }
