@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{async_runtime::Mutex, AppHandle, Manager, Runtime};
 
-pub(crate) const REFUSED: &str =
-    "The original source isn’t available. Reconnect it or choose an on-device model.";
+pub(crate) use voicetypr_cloud_stt::SOURCE_CHANGED_REFUSED as REFUSED;
 
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) enum Origin {

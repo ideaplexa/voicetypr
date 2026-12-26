@@ -117,12 +117,16 @@ async fn run_live(args: &GeminiArgs, key: String, vocabulary: &str) -> Result<()
     let (all, finals) = (updates.clone(), committed.clone());
     let longest = AtomicUsize::new(0);
     let started = Instant::now();
-    let stream = gemini_ws::open(config, move |text, _| {
-        all.fetch_add(1, Ordering::Relaxed);
-        if longest.fetch_max(text.len(), Ordering::Relaxed) < text.len() {
-            finals.fetch_add(1, Ordering::Relaxed);
-        }
-    });
+    let stream = gemini_ws::open_on(
+        &tokio::runtime::Handle::current(),
+        config,
+        move |text, _| {
+            all.fetch_add(1, Ordering::Relaxed);
+            if longest.fetch_max(text.len(), Ordering::Relaxed) < text.len() {
+                finals.fetch_add(1, Ordering::Relaxed);
+            }
+        },
+    );
     // 100 ms chunks at microphone pace, so latency means what it would live.
     let chunk = (rate as usize / 10).max(1) * channels as usize;
     let mut pace = tokio::time::interval(Duration::from_millis(100));

@@ -25,6 +25,6 @@ echo -e "${YELLOW}[5/6] Backend tests...${NC}"
 pnpm test:backend
 
 echo -e "${YELLOW}[6/6] Clippy...${NC}"
-(cd src-tauri && cargo clippy -- -D warnings)
+(cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings)
 
 echo -e "${GREEN}✓ All checks passed!${NC}"

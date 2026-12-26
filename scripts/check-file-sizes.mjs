@@ -62,6 +62,7 @@ async function scanFiles() {
   const paths = [
     ...scanDirectory(join(root, 'src'), (name) => name.endsWith('.ts') || name.endsWith('.tsx')),
     ...scanDirectory(join(root, 'src-tauri', 'src'), (name) => name.endsWith('.rs')),
+    ...scanDirectory(join(root, 'src-tauri', 'crates', 'voicetypr-cloud-stt', 'src'), (name) => name.endsWith('.rs')),
   ];
   const files = new Array(paths.length);
   let next = 0;

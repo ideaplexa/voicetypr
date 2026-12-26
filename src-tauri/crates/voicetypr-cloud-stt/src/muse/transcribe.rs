@@ -1,0 +1,168 @@
+use std::path::Path;
+use std::time::Duration;
+
+use crate::common;
+use futures_util::{SinkExt, StreamExt};
+use tokio::time::{sleep, timeout};
+use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+
+use super::input::{configured_keywords, language_name, read_bounded, wav_pcm};
+use super::protocol::{Authorization, ClientEvent, Handshake};
+use super::transport::{
+    close_error, connect_bounded, handshake_exchange, json_frame, next, send, upgrade_request,
+    FinalTurns,
+};
+use super::types::{
+    MuseConfig, MuseError, CHUNK_BYTES, MAX_WAV_BYTES, MODEL, READ_TIMEOUT, SAMPLE_RATE,
+    WRITE_TIMEOUT,
+};
+use super::MuseTranscript;
+
+pub fn is_muse_wav(path: &Path) -> bool {
+    hound::WavReader::open(path).is_ok_and(|reader| {
+        let spec = reader.spec();
+        spec.channels == 1
+            && spec.sample_rate == SAMPLE_RATE as u32
+            && spec.bits_per_sample == 16
+            && spec.sample_format == hound::SampleFormat::Int
+    })
+}
+
+/// Transcribe through the cloud-provider catalog adapter. Cloud audio already
+/// arrives as canonical WAV; file jobs with another format are normalized into
+/// a temporary private WAV that is deleted when the attempt ends.
+/// Transcribe a WAV that is already 16 kHz mono 16-bit PCM (`is_muse_wav`).
+/// Callers with arbitrary input audio must check `common::check_submission()?`
+/// before normalizing and keep any temporary WAV owner alive across the await.
+pub async fn transcribe_wav_at(
+    endpoint: Option<&str>,
+    api_key: &str,
+    audio_path: &Path,
+    language: Option<&str>,
+    keywords: Vec<String>,
+) -> Result<crate::CloudTranscript, common::SttError> {
+    common::check_submission()?;
+    let transcript = transcribe(
+        audio_path,
+        MuseConfig {
+            api_key,
+            endpoint,
+            language,
+            vocabulary_file: None,
+            keywords: Some(keywords),
+        },
+    )
+    .await
+    .map_err(stt_error)?;
+    Ok(crate::CloudTranscript {
+        text: transcript.text,
+        words: Vec::new(),
+        whisper_style_hint_sent: false,
+    })
+}
+
+pub(super) fn stt_error(error: MuseError) -> common::SttError {
+    match error {
+        MuseError::Auth => common::SttError::Auth,
+        MuseError::RateLimited => common::SttError::RateLimited,
+        MuseError::Timeout => common::SttError::Timeout,
+        MuseError::Network => common::SttError::Network,
+        MuseError::OversizedAudio => common::SttError::AudioTooLarge,
+        _ => common::SttError::BadResponse,
+    }
+}
+
+pub async fn transcribe(path: &Path, config: MuseConfig<'_>) -> Result<MuseTranscript, MuseError> {
+    transcribe_with_read_timeout(path, config, READ_TIMEOUT).await
+}
+
+pub(super) async fn transcribe_with_read_timeout(
+    path: &Path,
+    config: MuseConfig<'_>,
+    read_timeout: Duration,
+) -> Result<MuseTranscript, MuseError> {
+    let wav = read_bounded(
+        path,
+        MAX_WAV_BYTES,
+        MuseError::InvalidWav,
+        MuseError::OversizedAudio,
+    )?;
+    let pcm = wav_pcm(&wav)?;
+    let (request, token) = upgrade_request(config.endpoint, config.api_key)?;
+    let handshake = json_frame(&Handshake {
+        // Meta requires the credential here even when the upgrade carries it.
+        authorization: Authorization {
+            access_token: &token,
+        },
+        audio_encoding: "PCM_16KHZ",
+        model: MODEL,
+        mode: "ENDPOINTING",
+        language_bias: language_name(config.language)?.map(|name| [name]),
+        keywords: configured_keywords(&config)?,
+    })?;
+    let mut stream = connect_bounded(request).await?;
+    handshake_exchange(&mut stream, handshake).await?;
+
+    let (mut sink, mut source) = stream.split();
+    let (committed_tx, mut committed_rx) = tokio::sync::watch::channel(false);
+    let audio_duration_ms = pcm.len() as u64 * 1000 / (SAMPLE_RATE as u64 * 2);
+    let upload = async {
+        for chunk in pcm.chunks(CHUNK_BYTES) {
+            send(&mut sink, Message::binary(chunk.to_vec())).await?;
+            sleep(Duration::from_micros(
+                chunk.len() as u64 * 1_000_000 / (SAMPLE_RATE as u64 * 2),
+            ))
+            .await;
+        }
+        send(&mut sink, json_frame(&ClientEvent::EndStream)?).await?;
+        let _ = committed_tx.send(true);
+        Ok::<(), MuseError>(())
+    };
+    let receive = async {
+        let mut turns = FinalTurns::default();
+        loop {
+            let message = if *committed_rx.borrow() {
+                timeout(read_timeout, next(&mut source))
+                    .await
+                    .map_err(|_| MuseError::Timeout)??
+            } else {
+                tokio::select! {
+                    message = next(&mut source) => message?,
+                    changed = committed_rx.changed() => {
+                        if changed.is_err() {
+                            return Err(MuseError::Network);
+                        }
+                        continue;
+                    }
+                }
+            };
+            match message {
+                Message::Text(body) => {
+                    turns.accept(serde_json::from_str(&body).map_err(|_| MuseError::Protocol)?)?
+                }
+                Message::Close(Some(frame))
+                    if frame.code == CloseCode::Normal && *committed_rx.borrow() =>
+                {
+                    return Ok(turns.finish());
+                }
+                Message::Close(Some(frame)) => return Err(close_error(frame.code)),
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => return Err(MuseError::Protocol),
+            }
+        }
+    };
+    let (_, text) = timeout(
+        Duration::from_millis(audio_duration_ms) + READ_TIMEOUT * 2,
+        async { tokio::try_join!(upload, receive) },
+    )
+    .await
+    .map_err(|_| MuseError::Timeout)??;
+    // Flush tungstenite's queued reply to the peer's close frame.
+    let _ = timeout(WRITE_TIMEOUT, sink.flush()).await;
+    Ok(MuseTranscript {
+        text,
+        audio_duration_ms,
+        formatted: false,
+        needs_polish: true,
+    })
+}

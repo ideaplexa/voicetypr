@@ -1,9 +1,12 @@
 // A deliberately small deny-list of values that have leaked into logs before.
 // This is a guardrail, not a substitute for reviewing logs and error values.
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+const RUST_SCAN_ROOTS = ['src-tauri/src', 'src-tauri/crates/voicetypr-cloud-stt/src'];
+
 function* rustFiles(dir) {
+  if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
@@ -11,6 +14,12 @@ function* rustFiles(dir) {
     } else if (entry.name.endsWith('.rs') && !entry.name.endsWith('_tests.rs')) {
       yield path;
     }
+  }
+}
+
+function* allRustFiles() {
+  for (const root of RUST_SCAN_ROOTS) {
+    yield* rustFiles(root);
   }
 }
 
@@ -44,7 +53,7 @@ function report(path, source, offset) {
   console.error(`${path}:${source.slice(0, offset).split('\n').length}: sensitive value in log`);
   failures++;
 }
-for (const path of rustFiles('src-tauri/src')) {
+for (const path of allRustFiles()) {
   let source = readFileSync(path, 'utf8');
   // Mask inline test modules, preserving offsets and line numbers.
   const testModules = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/g;
@@ -86,7 +95,7 @@ const formatCall = formatter < 0 ? '' : body.slice(formatter, closing(body, body
 if (!/\bscrub_log_message\s*\(/.test(formatCall) || /\.(?:timezone_strategy|clear_format)\s*\(/.test(body)) {
   report(libPath, lib, Math.max(setup, 0));
 }
-for (const path of rustFiles('src-tauri/src')) {
+for (const path of allRustFiles()) {
   const source = readFileSync(path, 'utf8');
   for (const match of source.matchAll(/\bTargetKind::\w+/g)) {
     const insideSetup = path === libPath && match.index > setup && match.index < setupEnd;

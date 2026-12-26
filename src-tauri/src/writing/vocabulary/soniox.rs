@@ -1,23 +1,7 @@
-use serde::{Deserialize, Serialize};
+pub use voicetypr_cloud_stt::{SonioxContext, SonioxContextField};
 
 use super::super::WritingSettings;
 use super::terms::ranked_vocabulary;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SonioxContextField {
-    pub key: String,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SonioxContext {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub general: Vec<SonioxContextField>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub terms: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
 
 pub(super) const SONIOX_CONTEXT_MAX_BYTES: usize = 10_000;
 

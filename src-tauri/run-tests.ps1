@@ -85,6 +85,7 @@ $expectedSuites = if ($LibOnly) {
         @{ Manifest = $rootManifest; Target = "voicetypr_lib" },
         @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "keytrigger/Cargo.toml")); Target = "keytrigger" },
         @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "transcript-text/Cargo.toml")); Target = "transcript_text" },
+        @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "voicetypr-cloud-stt/Cargo.toml")); Target = "voicetypr_cloud_stt" },
         @{ Manifest = [IO.Path]::GetFullPath((Join-Path $cratesDir "vulkan-device-select/Cargo.toml")); Target = "vulkan_device_select" }
     )
 }

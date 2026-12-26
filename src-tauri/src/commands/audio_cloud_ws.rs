@@ -191,6 +191,7 @@ pub(super) fn factory(
         // Recheck the captured take and the live route after reading writing settings.
         let may_open =
             || route::may_open_cloud(&app, generation) && route::current_cloud(&app, provider);
+        let rt = tauri::async_runtime::handle();
         let handle = match provider {
             CloudProvider::Soniox => {
                 let context = settings.as_ref().and_then(|settings| {
@@ -200,7 +201,8 @@ pub(super) fn factory(
                 if !may_open() {
                     return None;
                 }
-                soniox_ws::open(
+                soniox_ws::open_on(
+                    rt.inner(),
                     soniox_ws::SonioxStreamConfig {
                         api_key,
                         sample_rate,
@@ -221,7 +223,8 @@ pub(super) fn factory(
                 if !may_open() {
                     return None;
                 }
-                deepgram_ws::open(
+                deepgram_ws::open_on(
+                    rt.inner(),
                     deepgram_ws::DeepgramStreamConfig {
                         api_key,
                         model: provider.selected_model(&app).id.to_string(),
@@ -243,7 +246,8 @@ pub(super) fn factory(
                 if !may_open() {
                     return None;
                 }
-                muse_ws::open(
+                muse_ws::open_on(
+                    rt.inner(),
                     muse_ws::MuseStreamConfig {
                         api_key,
                         endpoint: None,
@@ -268,7 +272,7 @@ pub(super) fn factory(
                 let mut stream = openai_ws::OpenAiStreamConfig::new(api_key, sample_rate, channels);
                 stream.languages = language.into_iter().collect();
                 stream.keywords = keywords;
-                openai_ws::open(stream, partial)
+                openai_ws::open_on(rt.inner(), stream, partial)
             }
             CloudProvider::AssemblyAi => {
                 let keyterms = settings
@@ -286,7 +290,8 @@ pub(super) fn factory(
                 if !may_open() {
                     return None;
                 }
-                assemblyai_ws::open(
+                assemblyai_ws::open_on(
+                    rt.inner(),
                     assemblyai_ws::AssemblyAiStreamConfig {
                         api_key,
                         endpoint: None,

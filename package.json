@@ -24,7 +24,7 @@
     "test:ui": "vitest --ui",
     "test:coverage": "vitest --coverage",
     "test:watch": "vitest --watch",
-    "test:backend": "cd src-tauri && cargo test",
+    "test:backend": "cd src-tauri && cargo test --workspace",
     "test:frontend": "vitest run",
     "test:scripts": "node --test scripts/*.test.cjs scripts/real-speech/*.test.mjs",
     "test:pill-layout": "node scripts/test-pill-card-actions.mjs",

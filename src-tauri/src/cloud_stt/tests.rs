@@ -404,3 +404,234 @@ fn resolve_falls_back_to_first_entry_for_missing_or_invalid() {
         "nova-3"
     );
 }
+
+#[test]
+fn http_request_timeout_never_preempts_executor_budget() {
+    let max_budget = crate::commands::audio::transcription_watchdog_budget(Some(u64::MAX));
+    assert!(
+        common::REQUEST_TIMEOUT >= max_budget,
+        "HTTP request timeout ({:?}) must be >= the max executor budget ({max_budget:?})",
+        common::REQUEST_TIMEOUT
+    );
+}
+
+#[test]
+fn openai_vocab_compilation_separates_gpt_transcribe_keywords_from_prompt() {
+    let settings = crate::writing::WritingSettings {
+        custom_words: vec![crate::writing::CustomWord {
+            phrase: "Voicetypr".to_string(),
+            spoken_form: Some("voice typer".to_string()),
+            language: Some("en".to_string()),
+            enabled: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (prompt, keywords) =
+        adapters::compile_openai_vocab("gpt-transcribe", &settings, Some("en"));
+    assert!(prompt.is_none());
+    assert_eq!(keywords, vec!["Voicetypr", "voice typer"]);
+
+    let (prompt, keywords) = adapters::compile_openai_vocab("whisper-1", &settings, Some("en"));
+    assert!(keywords.is_empty());
+    assert!(prompt
+        .as_deref()
+        .is_some_and(|p| p.starts_with(crate::writing::WHISPER_STYLE_HINT)));
+}
+
+#[test]
+fn whisper_style_hint_budget_matches_cloud_prompt_max_bytes() {
+    use crate::writing::{with_whisper_style_hint, WHISPER_STYLE_HINT};
+    let budget = common::TRANSCRIPTION_PROMPT_MAX_BYTES;
+    assert!(with_whisper_style_hint(
+        Some("x".repeat(budget - WHISPER_STYLE_HINT.len() - 1)),
+        Some("en"),
+        budget,
+    )
+    .as_deref()
+    .is_some_and(|p| p.starts_with(WHISPER_STYLE_HINT)));
+    assert!(!with_whisper_style_hint(
+        Some("x".repeat(budget - WHISPER_STYLE_HINT.len())),
+        Some("en"),
+        budget,
+    )
+    .as_deref()
+    .is_some_and(|p| p.starts_with(WHISPER_STYLE_HINT)));
+}
+
+#[test]
+fn soniox_words_group_into_speaker_lines_and_rt_folders_satisfy_stream_gate() {
+    use crate::transcription::stream::StreamSessionGate;
+    let words = vec![
+        crate::transcription::TranscriptionWord {
+            text: "Hello".into(),
+            start_ms: Some(0),
+            end_ms: Some(20),
+            speaker_id: Some("Speaker 1".into()),
+            confidence: None,
+        },
+        crate::transcription::TranscriptionWord {
+            text: " fellow".into(),
+            start_ms: Some(10),
+            end_ms: Some(20),
+            speaker_id: Some("Speaker 1".into()),
+            confidence: None,
+        },
+        crate::transcription::TranscriptionWord {
+            text: "Bye.".into(),
+            start_ms: Some(20),
+            end_ms: Some(40),
+            speaker_id: Some("Speaker 2".into()),
+            confidence: None,
+        },
+    ];
+    assert_eq!(
+        crate::commands::audio::group_words_into_speaker_text(&words),
+        "Speaker 1: Hello fellow\n\nSpeaker 2: Bye."
+    );
+    assert!(StreamSessionGate::assert_committed_monotonic(
+        "Hello",
+        "Hello world"
+    ));
+}
+
+#[tokio::test]
+async fn muse_app_adapter_checks_submission_before_normalizing_audio() {
+    // A refused submission guard must fail with SourceChanged before touching
+    // file_jobs::normalize (even when audio_path does not exist).
+    let err = common::guard_submissions(
+        || false,
+        adapters::muse_transcribe_typed_at(
+            None,
+            "k",
+            std::path::Path::new("/nonexistent-muse-guard-test.mp3"),
+            Some("en"),
+            None,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, common::SttError::SourceChanged));
+}
+
+#[tokio::test]
+async fn muse_app_adapter_normalizes_audio_and_sends_scoped_keywords() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::{
+        http::header::AUTHORIZATION, protocol::frame::coding::CloseCode, Message,
+    };
+
+    const KEY: &str = "muse-adapter-test-secret";
+    let audio = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(audio.path(), spec).unwrap();
+    for sample in 0..800i16 {
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+    assert!(!muse::is_muse_wav(audio.path()));
+
+    let settings = crate::writing::WritingSettings {
+        custom_words: vec![
+            crate::writing::CustomWord {
+                phrase: "Voicetypr".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            crate::writing::CustomWord {
+                phrase: "Hidden".into(),
+                enabled: false,
+                ..Default::default()
+            },
+            crate::writing::CustomWord {
+                phrase: "French Only".into(),
+                language: Some("fr".into()),
+                enabled: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_hdr_async(
+            stream,
+            |req: &tokio_tungstenite::tungstenite::handshake::server::Request, resp| {
+                assert_eq!(
+                    req.headers().get(AUTHORIZATION).unwrap().to_str().unwrap(),
+                    format!("Bearer {KEY}")
+                );
+                Ok(resp)
+            },
+        )
+        .await
+        .unwrap();
+        let handshake: serde_json::Value = match socket.next().await.unwrap().unwrap() {
+            Message::Text(text) => serde_json::from_str(&text).unwrap(),
+            other => panic!("expected text handshake, got {other:?}"),
+        };
+        assert_eq!(
+            handshake,
+            json!({
+                "authorization": {"accessToken": format!("Bearer {KEY}")},
+                "audioEncoding": "PCM_16KHZ",
+                "model": muse::MODEL,
+                "mode": "ENDPOINTING",
+                "languageBias": ["English"],
+                "keywords": ["Voicetypr"]
+            })
+        );
+        socket
+            .send(Message::Text(
+                json!({"sessionId":"mock"}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        let mut binary_frames = 0usize;
+        let end: serde_json::Value = loop {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) if !bytes.is_empty() => binary_frames += 1,
+                Message::Text(text) => break serde_json::from_str(&text).unwrap(),
+                other => panic!("expected audio or endStream, got {other:?}"),
+            }
+        };
+        assert!(binary_frames >= 1);
+        assert_eq!(end, json!({"type":"endStream"}));
+        socket
+            .send(Message::Text(
+                json!({"type":"speechComplete","turnId":1,"transcript":"hello"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let _ = socket
+            .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                code: CloseCode::Normal,
+                reason: "done".into(),
+            }))
+            .await;
+    });
+
+    let transcript = adapters::muse_transcribe_typed_at(
+        Some(&endpoint),
+        KEY,
+        audio.path(),
+        Some("en"),
+        Some(&settings),
+    )
+    .await
+    .unwrap();
+    assert_eq!(transcript.text, "hello");
+    assert!(!transcript.whisper_style_hint_sent);
+    server.await.unwrap();
+}

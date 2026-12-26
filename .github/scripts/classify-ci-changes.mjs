@@ -235,10 +235,18 @@ function isMacosOnlyPath(filePath) {
   );
 }
 
+function isCloudSttSourcePath(filePath) {
+  return (
+    filePath.startsWith('src-tauri/crates/voicetypr-cloud-stt/src/') &&
+    filePath.endsWith('.rs')
+  );
+}
+
 function isConservativeSrcTauriPath(filePath) {
   return (
     filePath.startsWith('src-tauri/') &&
     !filePath.startsWith('src-tauri/src/') &&
+    !isCloudSttSourcePath(filePath) &&
     !filePath.startsWith('src-tauri/windows/') &&
     !filePath.startsWith('src-tauri/macos/') &&
     !filePath.startsWith('src-tauri/capabilities/') &&
@@ -250,6 +258,7 @@ function isConservativeSrcTauriPath(filePath) {
 }
 
 function isMacosBundleInput(filePath) {
+  if (isCloudSttSourcePath(filePath)) return false;
   return (
     startsWithAny(filePath, MACOS_BUNDLE_PREFIXES) ||
     MACOS_BUNDLE_FILES.has(filePath) ||
@@ -259,6 +268,7 @@ function isMacosBundleInput(filePath) {
 }
 
 function isWindowsBundleInput(filePath) {
+  if (isCloudSttSourcePath(filePath)) return false;
   return (
     startsWithAny(filePath, WINDOWS_BUNDLE_PREFIXES) ||
     WINDOWS_BUNDLE_FILES.has(filePath) ||
@@ -268,6 +278,7 @@ function isWindowsBundleInput(filePath) {
 }
 
 function isWindowsHaswellSdeInput(filePath) {
+  if (isCloudSttSourcePath(filePath)) return false;
   return (
     startsWithAny(filePath, WINDOWS_HASWELL_SDE_PREFIXES) ||
     WINDOWS_HASWELL_SDE_FILES.has(filePath) ||
