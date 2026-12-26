@@ -23,13 +23,11 @@ pub(super) fn compile_openai_vocab(
     }
 }
 
-pub(crate) async fn muse_transcribe_typed_at(
-    endpoint: Option<&str>,
-    api_key: &str,
+pub(super) async fn prepare_muse_input(
     audio_path: &Path,
     language: Option<&str>,
     vocabulary: Option<&crate::writing::WritingSettings>,
-) -> Result<CloudTranscript, common::SttError> {
+) -> Result<(Vec<String>, Option<crate::recording::file_jobs::TempAudio>), common::SttError> {
     common::check_submission()?;
     let keywords = vocabulary
         .map(|settings| crate::writing::effective_vocabulary_terms(settings, language))
@@ -43,6 +41,17 @@ pub(crate) async fn muse_transcribe_typed_at(
                 .map_err(|_| common::SttError::BadResponse)?,
         )
     };
+    Ok((keywords, normalized))
+}
+
+pub(crate) async fn muse_transcribe_typed_at(
+    endpoint: Option<&str>,
+    api_key: &str,
+    audio_path: &Path,
+    language: Option<&str>,
+    vocabulary: Option<&crate::writing::WritingSettings>,
+) -> Result<CloudTranscript, common::SttError> {
+    let (keywords, normalized) = prepare_muse_input(audio_path, language, vocabulary).await?;
     let input = normalized.as_ref().map_or(audio_path, |temp| temp.path());
     muse::transcribe_wav_at(endpoint, api_key, input, language, keywords).await
 }
