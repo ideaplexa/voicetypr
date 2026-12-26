@@ -8,7 +8,7 @@ fn saved() -> Saved<'static> {
         language: "en",
         paragraphs: true,
         live_preview: false,
-        openai_realtime_streaming: false,
+        opt_ins: LiveOptIns::default(),
     }
 }
 
@@ -172,34 +172,48 @@ fn rejects_unknown_engine_model_and_language() {
 }
 
 #[test]
-fn openai_realtime_delivers_live_words_only_with_opt_in_and_real_time_words() {
-    for (opted_in, live_preview, expected) in [
-        (false, false, DeliveryMode::AfterYouStop),
-        (false, true, DeliveryMode::AfterYouStop),
-        (true, false, DeliveryMode::AfterYouStop),
-        (true, true, DeliveryMode::LiveWords),
-    ] {
-        let saved = Saved {
-            openai_realtime_streaming: opted_in,
-            live_preview,
-            ..saved()
-        };
-        let report = describe(
-            Request {
-                engine: "openai",
-                ..Request::default()
-            },
-            saved,
-            "macos",
-            |provider| provider.default_model().id,
-            |_, _| Install::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            report.effective_delivery, expected,
-            "{opted_in} {live_preview}"
-        );
-        // The static answer, which the model cards read, never changes.
-        assert_eq!(report.capability.delivery, DeliveryMode::AfterYouStop);
+fn live_models_need_their_own_opt_in_and_real_time_words() {
+    for engine in ["openai", "gemini"] {
+        for (opted_in, live_preview, expected) in [
+            (false, false, DeliveryMode::AfterYouStop),
+            (false, true, DeliveryMode::AfterYouStop),
+            (true, false, DeliveryMode::AfterYouStop),
+            (true, true, DeliveryMode::LiveWords),
+        ] {
+            let saved = Saved {
+                opt_ins: LiveOptIns {
+                    // Keep the other provider in the opposite state to catch cross-wiring.
+                    openai: if engine == "openai" {
+                        opted_in
+                    } else {
+                        !opted_in
+                    },
+                    gemini: if engine == "gemini" {
+                        opted_in
+                    } else {
+                        !opted_in
+                    },
+                },
+                live_preview,
+                ..saved()
+            };
+            let report = describe(
+                Request {
+                    engine,
+                    ..Request::default()
+                },
+                saved,
+                "macos",
+                |provider| provider.default_model().id,
+                |_, _| Install::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                report.effective_delivery, expected,
+                "{opted_in} {live_preview}"
+            );
+            // The static answer, which the model cards read, never changes.
+            assert_eq!(report.capability.delivery, DeliveryMode::AfterYouStop);
+        }
     }
 }

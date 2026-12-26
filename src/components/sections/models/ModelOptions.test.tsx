@@ -123,7 +123,7 @@ describe("Gemini cleanup option", () => {
   });
 });
 
-describe("OpenAI live streaming opt-in", () => {
+describe("Live streaming opt-ins", () => {
   const name = "Live streaming (gpt-live-transcribe)";
 
   beforeEach(() => {
@@ -134,6 +134,7 @@ describe("OpenAI live streaming opt-in", () => {
 
   it("is off by default and states the price difference", () => {
     renderOptions("openai");
+    expect(screen.queryByRole("switch", { name: /gemini-transcribe-live-1/ })).toBeNull();
     expect(screen.getByRole("switch", { name })).not.toBeChecked();
     expect(screen.getByText(/\$0\.017\/min instead of \$0\.0045\/min/)).toBeInTheDocument();
   });
@@ -153,7 +154,32 @@ describe("OpenAI live streaming opt-in", () => {
     expect(await screen.findByRole("switch", { name: "Real-time words" })).not.toBeChecked();
   });
 
-  it("is offered for OpenAI only", () => {
+  it("keeps Gemini Live off until explicitly selected and refreshes Real-time words", async () => {
+    mocks.settings = { openai_realtime_streaming: true };
+    renderOptions("gemini");
+    const toggle = screen.getByRole("switch", { name: "Live streaming (gemini-transcribe-live-1)" });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText(/Gemini cleanup applies only to uploads/)).toBeInTheDocument();
+    mocks.invoke.mockImplementation(async (command: unknown) =>
+      command === "get_active_stream_capabilities"
+        ? { capabilities: { supports_streaming: true } }
+        : null,
+    );
+    await userEvent.click(toggle);
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ gemini_live_streaming: true });
+    expect(await screen.findByRole("switch", { name: "Real-time words" })).not.toBeChecked();
+  });
+
+  it("shows a saved Gemini opt-in and can disable it independently", async () => {
+    mocks.settings = { gemini_live_streaming: true };
+    renderOptions("gemini");
+    const toggle = screen.getByRole("switch", { name: /gemini-transcribe-live-1/ });
+    expect(toggle).toBeChecked();
+    await userEvent.click(toggle);
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ gemini_live_streaming: false });
+  });
+
+  it("offers the OpenAI switch only for OpenAI", () => {
     renderOptions("gemini");
     expect(screen.queryByRole("switch", { name })).not.toBeInTheDocument();
   });

@@ -391,3 +391,30 @@ fn openai_realtime_streaming_defaults_off_and_round_trips() {
         app.handle()
     ));
 }
+
+#[test]
+fn gemini_live_streaming_defaults_off_and_round_trips_independently() {
+    let (app, _root) = mock_app();
+    let store = app.store("settings").unwrap();
+    let key = crate::commands::settings::GEMINI_LIVE_STREAMING_KEY;
+    let mut old = serde_json::to_value(Settings::default()).unwrap();
+    old.as_object_mut().unwrap().remove(key);
+    let restored: Settings = serde_json::from_value(old).unwrap();
+    assert!(!restored.gemini_live_streaming);
+    assert!(!crate::settings_store::snapshot(app.handle(), &store).gemini_live_streaming);
+    for enabled in [true, false] {
+        let settings = Settings {
+            gemini_live_streaming: enabled,
+            ..Settings::default()
+        };
+        let patch = SettingsPatch::from_settings(&settings, Some(&[key.to_owned()]));
+        let mut effective = crate::settings_store::snapshot(app.handle(), &store);
+        patch.apply_to(&mut effective);
+        let changes = patch.store_changes(&store, &effective, &PatchWriteContext::quick());
+        assert_eq!(changes.len(), 1);
+        super::apply_store_changes(&store, changes);
+        let saved = crate::settings_store::snapshot(app.handle(), &store);
+        assert_eq!(saved.gemini_live_streaming, enabled);
+        assert!(!saved.openai_realtime_streaming);
+    }
+}

@@ -53,8 +53,7 @@ pub(super) struct PreviewSettings {
     pub engine: bool,
     pub live: bool,
     pub audio_clip: bool,
-    /// This take may bill OpenAI's live model.
-    pub openai_live: bool,
+    pub opt_ins: crate::provider_capabilities::LiveOptIns,
     pub display: PreviewDisplayPolicy,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub eager_final: bool,
@@ -122,10 +121,10 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             engine: live || !command && !audio_clip && enabled("streaming_engine_enabled"),
             live,
             audio_clip,
-            openai_live: crate::cloud_stt::CloudProvider::openai_live(
-                enabled(crate::commands::settings::OPENAI_REALTIME_STREAMING_KEY),
-                live,
-            ),
+            opt_ins: crate::provider_capabilities::LiveOptIns {
+                openai: enabled(crate::commands::settings::OPENAI_REALTIME_STREAMING_KEY),
+                gemini: enabled(crate::commands::settings::GEMINI_LIVE_STREAMING_KEY),
+            },
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             eager_final: !audio_clip && enabled(crate::whisper::eager_final::STORE_FLAG),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -196,7 +195,8 @@ pub(super) fn construct(
             );
             let cloud_realtime = crate::cloud_stt::CloudProvider::realtime(
                 &config.current_engine,
-                setup.preview.openai_live,
+                setup.preview.opt_ins,
+                setup.preview.live,
             )
             .is_some();
             let realtime = !setup.preview.audio_clip
@@ -252,7 +252,7 @@ pub(super) fn construct(
                         tap,
                         engine,
                         setup.preview.live.then_some(display),
-                        setup.preview.openai_live,
+                        setup.preview.opt_ins,
                         setup.generation,
                     ),
                     _ => None,

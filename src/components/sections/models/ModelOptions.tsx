@@ -107,6 +107,7 @@ export function ModelOptions({
     transcript_remove_fillers?: boolean;
     gemini_native_cleanup?: boolean;
     openai_realtime_streaming?: boolean;
+    gemini_live_streaming?: boolean;
   }) =>
     updateSettings(patch).catch((error) => {
       log.error("Failed to update transcript option:", error);
@@ -128,6 +129,22 @@ export function ModelOptions({
               onCheckedChange={(checked) =>
                 // Real-time words is offered only once the opt-in is saved.
                 void save({ openai_realtime_streaming: checked }).then(realtime.refresh)
+              }
+            />
+          }
+        />
+      ) : null}
+      {engine === "gemini" ? (
+        <OptionRow
+          title="Live streaming (gemini-transcribe-live-1)"
+          description="With Real-time words on, Gemini Live transcribes verbatim and may cost more. If streaming fails, VoiceTypr uploads the recording as usual. Gemini cleanup applies only to uploads."
+          control={
+            <Switch
+              id={`${baseId}-gemini-live`}
+              aria-label="Live streaming (gemini-transcribe-live-1)"
+              checked={settings?.gemini_live_streaming ?? false}
+              onCheckedChange={(checked) =>
+                void save({ gemini_live_streaming: checked }).then(realtime.refresh)
               }
             />
           }

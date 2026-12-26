@@ -2,7 +2,9 @@
 //! the caller's overrides) make of it for the next take. Platform and runtime
 //! are decided here, never by the caller.
 
-use super::{resolve, DeliveryMode, ParakeetBackend, ProviderEngine, ResolvedCapability};
+use super::{
+    resolve, DeliveryMode, LiveOptIns, ParakeetBackend, ProviderEngine, ResolvedCapability,
+};
 use crate::cloud_stt::CloudProvider;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -31,7 +33,7 @@ struct Saved<'a> {
     language: &'a str,
     paragraphs: bool,
     live_preview: bool,
-    openai_realtime_streaming: bool,
+    opt_ins: LiveOptIns,
 }
 
 /// What only this install can tell about the chosen model.
@@ -94,9 +96,7 @@ fn describe(
     let install = install(engine, model);
     let capability = resolve(engine, model, Some(language), os, install.parakeet_backend);
     let live_preview = request.live_preview.unwrap_or(saved.live_preview);
-    // The static answer stays upload-only; OpenAI streams by opt-in alone.
-    let opted_in = engine == ProviderEngine::Openai
-        && CloudProvider::openai_live(saved.openai_realtime_streaming, live_preview);
+    let opted_in = live_preview && saved.opt_ins.allows(engine);
     let effective_delivery = if opted_in {
         DeliveryMode::LiveWords
     } else if live_preview && !install.preview_blocked {
@@ -186,7 +186,10 @@ pub fn resolve_provider_capability(
             paragraphs: settings.transcript_paragraphs,
             live_preview: settings.transcription_mode
                 == crate::commands::settings::TRANSCRIPTION_MODE_LIVE_PREVIEW,
-            openai_realtime_streaming: settings.openai_realtime_streaming,
+            opt_ins: crate::provider_capabilities::LiveOptIns {
+                openai: settings.openai_realtime_streaming,
+                gemini: settings.gemini_live_streaming,
+            },
         },
         std::env::consts::OS,
         |provider| provider.selected_model(&app).id,

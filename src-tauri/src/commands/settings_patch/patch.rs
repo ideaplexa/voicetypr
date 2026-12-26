@@ -107,6 +107,7 @@ settings_patch_fields! {
     transcript_remove_fillers: bool,
     gemini_native_cleanup: bool,
     openai_realtime_streaming: bool,
+    gemini_live_streaming: bool,
     update_channel: String,
 }
 

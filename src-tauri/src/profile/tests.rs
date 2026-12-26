@@ -84,6 +84,7 @@ fn export_round_trip_excludes_secrets_and_machine_security_fields() {
     store.set("labs_own_nano_metal", json!(true));
     store.set("labs_parakeet_vocabulary_bias", json!(true));
     store.set("labs_local_polish_enabled", json!(true));
+    store.set("gemini_live_streaming", json!(true));
     store.set("enhancement_options", json!({ "preset": "Message" }));
     writing::save_writing_settings(app.handle(), &writing_fixture()).unwrap();
 
@@ -106,6 +107,7 @@ fn export_round_trip_excludes_secrets_and_machine_security_fields() {
         "labs_parakeet_vocabulary_bias",
         "labs_local_polish_enabled",
         "settings_mode",
+        "gemini_live_streaming",
     ] {
         assert!(
             !raw.contains(forbidden),
@@ -171,10 +173,12 @@ fn replace_headless_applies_portable_settings_and_preserves_local_security_state
     store.set("labs_parakeet_vocabulary_bias", json!(true));
     store.set("labs_local_polish_enabled", json!(true));
     store.set("openai_realtime_streaming", json!(true));
+    store.set("gemini_live_streaming", json!(true));
 
     let bundle = bundle_fixture();
     // A billing opt-in stays on this machine: never exported, never overwritten.
     assert!(!bundle_json(&bundle).contains("openai_realtime_streaming"));
+    assert!(!bundle_json(&bundle).contains("gemini_live_streaming"));
     tauri::async_runtime::block_on(import_profile_headless(
         app.handle(),
         &bundle_json(&bundle),
@@ -210,6 +214,7 @@ fn replace_headless_applies_portable_settings_and_preserves_local_security_state
     );
     assert_eq!(store.get("labs_local_polish_enabled"), Some(json!(true)));
     assert_eq!(store.get("openai_realtime_streaming"), Some(json!(true)));
+    assert_eq!(store.get("gemini_live_streaming"), Some(json!(true)));
     assert_eq!(
         store.get("enhancement_options"),
         Some(json!({ "preset": "Message" }))

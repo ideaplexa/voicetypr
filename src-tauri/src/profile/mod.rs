@@ -440,8 +440,7 @@ pub(crate) fn inspect_profile<R: Runtime>(
     Ok(preview_for(&parsed, &current))
 }
 
-/// A Replace import conceptually starts from defaults, then puts back only
-/// machine-local and security-owned state before applying the portable payload.
+/// Replace preserves local state and billing opt-ins before applying portable settings.
 pub(crate) fn replacement_settings(current: &Settings, portable: &PortableSettings) -> Settings {
     let mut next = Settings {
         onboarding_completed: current.onboarding_completed,
@@ -454,6 +453,7 @@ pub(crate) fn replacement_settings(current: &Settings, portable: &PortableSettin
         allow_agent_audio_access: current.allow_agent_audio_access,
         gemini_native_cleanup: current.gemini_native_cleanup,
         openai_realtime_streaming: current.openai_realtime_streaming,
+        gemini_live_streaming: current.gemini_live_streaming,
         telemetry_enabled: current.telemetry_enabled,
         builtin_polish_enabled: current.builtin_polish_enabled,
         labs_local_polish_enabled: current.labs_local_polish_enabled,

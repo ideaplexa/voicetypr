@@ -143,6 +143,8 @@ pub struct Settings {
     // Opt-in: stream OpenAI takes to its live model, which bills well above upload.
     #[serde(default)]
     pub openai_realtime_streaming: bool,
+    #[serde(default)]
+    pub gemini_live_streaming: bool,
     // Direct-install updater channel: "stable" | "beta"
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
@@ -208,6 +210,7 @@ impl Default for Settings {
             transcript_remove_fillers: true,
             gemini_native_cleanup: false,
             openai_realtime_streaming: false,
+            gemini_live_streaming: false,
             update_channel: default_update_channel(),
             first_week: FirstWeekProgress::default(),
         }
@@ -312,6 +315,7 @@ pub(crate) fn read_transcript_remove_fillers(app: &AppHandle) -> bool {
 }
 
 pub(crate) const OPENAI_REALTIME_STREAMING_KEY: &str = "openai_realtime_streaming";
+pub(crate) const GEMINI_LIVE_STREAMING_KEY: &str = "gemini_live_streaming";
 
 /// Off unless the user opted in.
 #[cfg(test)]

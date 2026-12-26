@@ -114,9 +114,8 @@ impl EngineStreamCapabilities {
         final_only: false,
     };
     pub const OPENAI: Self = Self::FINAL_ONLY;
-    // OpenAI realtime transcription, only for users who opted in: completed items
-    // form the committed prefix, deltas the tail; server VAD is off.
-    pub const OPENAI_LIVE: Self = Self {
+    // OpenAI Realtime and Gemini Live use manual turn boundaries.
+    pub const MANUAL_LIVE: Self = Self {
         supports_streaming: true,
         supports_committed_prefix: true,
         supports_tentative_tail: true,

@@ -35,7 +35,7 @@ fn provider_engine_from_settings(engine: &str) -> ProviderEngine {
 }
 
 /// The saved model, language and opt-in, before the runtime checks. An opted-in
-/// OpenAI reads as streaming with Real-time words off, so it can be turned on.
+/// live model reads as streaming with Real-time words off, so it can be turned on.
 fn saved_model_capabilities(
     engine: ProviderEngine,
     settings: &Settings,
@@ -45,7 +45,10 @@ fn saved_model_capabilities(
         &settings.current_model,
         &settings.speech_language,
         std::env::consts::OS,
-        settings.openai_realtime_streaming,
+        crate::provider_capabilities::LiveOptIns {
+            openai: settings.openai_realtime_streaming,
+            gemini: settings.gemini_live_streaming,
+        },
     )
 }
 
@@ -230,6 +233,22 @@ pub async fn activate_live_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_opt_in_unlocks_real_time_words_before_activation() {
+        let settings = Settings {
+            gemini_live_streaming: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            saved_model_capabilities(ProviderEngine::Gemini, &settings),
+            EngineStreamCapabilities::MANUAL_LIVE
+        );
+        assert_eq!(
+            saved_model_capabilities(ProviderEngine::Openai, &settings),
+            EngineStreamCapabilities::FINAL_ONLY
+        );
+    }
 
     #[test]
     fn assemblyai_offers_live_words_only_for_languages_it_can_stream() {

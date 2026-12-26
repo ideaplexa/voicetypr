@@ -35,6 +35,23 @@ pub struct ProviderCapabilities {
     pub supports_translate_task: bool,
 }
 
+/// Device-local consent for each separately billed live model.
+#[derive(Clone, Copy, Default)]
+pub struct LiveOptIns {
+    pub openai: bool,
+    pub gemini: bool,
+}
+
+impl LiveOptIns {
+    pub fn allows(self, engine: ProviderEngine) -> bool {
+        match engine {
+            ProviderEngine::Openai => self.openai,
+            ProviderEngine::Gemini => self.gemini,
+            _ => false,
+        }
+    }
+}
+
 impl ProviderEngine {
     pub fn from_engine_str(engine: &str) -> Option<Self> {
         match engine.trim().to_ascii_lowercase().as_str() {

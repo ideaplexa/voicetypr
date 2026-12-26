@@ -117,11 +117,14 @@ describe("useRealtimeWords active source", () => {
     expect(result.current.streams).toBe(false);
   });
 
-  it("re-queries after an opt-in change and again once Rust has saved it", async () => {
+  it.each([
+    ["openai", "openai_realtime_streaming"],
+    ["gemini", "gemini_live_streaming"],
+  ] as const)("re-queries after %s opt-in changes and Rust saves it", async (engine, key) => {
     mocks.invoke.mockResolvedValue(capabilities(false));
-    const { result, rerender } = renderHook(() => useRealtimeWords("openai", "openai"));
+    const { result, rerender } = renderHook(() => useRealtimeWords(engine, engine));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
-    mocks.settings = { ...mocks.settings, openai_realtime_streaming: true };
+    mocks.settings = { ...mocks.settings, [key]: true };
     rerender();
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
     mocks.invoke.mockResolvedValueOnce(capabilities(true));
