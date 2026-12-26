@@ -115,18 +115,16 @@ pub async fn transcribe_wav_at(
     keywords: Vec<String>,
 ) -> Result<crate::CloudTranscript, common::SttError> {
     common::check_submission()?;
-    let transcript = transcribe(
-        audio_path,
-        MuseConfig {
-            api_key,
-            endpoint,
-            language,
-            vocabulary_file: None,
-            keywords: Some(keywords),
-        },
-    )
-    .await
-    .map_err(stt_error)?;
+    let config = MuseConfig {
+        api_key,
+        endpoint,
+        language,
+        vocabulary_file: None,
+        keywords: Some(keywords),
+    };
+    let prepared = prepare_upload(audio_path, &config).map_err(stt_error)?;
+    common::check_submission()?;
+    let transcript = send_upload(prepared, DEADLINES).await.map_err(stt_error)?;
     Ok(crate::CloudTranscript {
         text: transcript.text,
         words: Vec::new(),
@@ -168,8 +166,9 @@ fn minimal_wav(pcm: &[u8]) -> Result<Vec<u8>, MuseError> {
     Ok(wav.into_inner())
 }
 
-/// Streams `audio` and reports each chunk handed to the connection; `true` marks
-/// the last one.
+/// Streams `audio` and reports each chunk pulled by reqwest; `true` marks the
+/// last chunk. The total request deadline still bounds stalls after the final
+/// chunk enters local socket buffers.
 fn tracked_body(audio: Vec<u8>) -> (reqwest::Body, watch::Receiver<bool>) {
     let (progress, uploaded) = watch::channel(false);
     let audio = bytes::Bytes::from(audio);
@@ -199,11 +198,15 @@ async fn upload_stalled(mut uploaded: watch::Receiver<bool>, limit: Duration) {
     std::future::pending::<()>().await
 }
 
-pub(super) async fn transcribe_with_deadlines(
-    path: &Path,
-    config: MuseConfig<'_>,
-    deadlines: Deadlines,
-) -> Result<MuseTranscript, MuseError> {
+struct PreparedUpload {
+    endpoint: Url,
+    authorization: HeaderValue,
+    settings: Vec<u8>,
+    upload: Vec<u8>,
+    audio_duration_ms: u64,
+}
+
+fn prepare_upload(path: &Path, config: &MuseConfig<'_>) -> Result<PreparedUpload, MuseError> {
     let wav = read_bounded(
         path,
         MAX_WAV_BYTES,
@@ -220,14 +223,30 @@ pub(super) async fn transcribe_with_deadlines(
         audio_encoding: "WAV",
         mode: "ENDPOINTING",
         language_bias: language_name(config.language)?.map(|name| [name]),
-        keywords: configured_keywords(&config)?,
+        keywords: configured_keywords(config)?,
     })
     .map_err(|_| MuseError::Protocol)?;
-    let request_part = Part::bytes(settings)
+    let token = format!("Bearer {}", config.api_key);
+    let mut authorization = HeaderValue::from_str(&token).map_err(|_| MuseError::Auth)?;
+    authorization.set_sensitive(true);
+    Ok(PreparedUpload {
+        endpoint,
+        authorization,
+        settings,
+        upload,
+        audio_duration_ms,
+    })
+}
+
+async fn send_upload(
+    prepared: PreparedUpload,
+    deadlines: Deadlines,
+) -> Result<MuseTranscript, MuseError> {
+    let request_part = Part::bytes(prepared.settings)
         .mime_str("application/json")
         .map_err(|_| MuseError::BadRequest)?;
-    let upload_len = upload.len() as u64;
-    let (audio_body, uploaded) = tracked_body(upload);
+    let upload_len = prepared.upload.len() as u64;
+    let (audio_body, uploaded) = tracked_body(prepared.upload);
     let audio_part = Part::stream_with_length(audio_body, upload_len)
         .file_name("audio.wav")
         .mime_str("audio/wav")
@@ -236,15 +255,12 @@ pub(super) async fn transcribe_with_deadlines(
         .part("request", request_part)
         .part("audio", audio_part);
 
-    let token = format!("Bearer {}", config.api_key);
-    let mut authorization = HeaderValue::from_str(&token).map_err(|_| MuseError::Auth)?;
-    authorization.set_sensitive(true);
     let request = common::http_client()
-        .post(endpoint)
-        .header(AUTHORIZATION, authorization)
+        .post(prepared.endpoint)
+        .header(AUTHORIZATION, prepared.authorization)
         .header(ACCEPT, "application/json")
         .multipart(form)
-        .timeout((deadlines.total)(audio_duration_ms))
+        .timeout((deadlines.total)(prepared.audio_duration_ms))
         .send();
     let mut response = tokio::select! {
         response = request => response.map_err(|error| transport_error(&error))?,
@@ -252,9 +268,15 @@ pub(super) async fn transcribe_with_deadlines(
     };
     if !response.status().is_success() {
         let status = response.status();
-        // Consumes and classifies the body without logging provider text.
-        let _ = common::log_http_body(response, "Meta Muse transcription").await;
-        return Err(status_error(status));
+        let err = status_error(status);
+        // Drop the response without buffering an unbounded or stalled error body.
+        drop(response);
+        log::warn!(
+            "provider=Muse status={} code={}",
+            status.as_u16(),
+            err.code()
+        );
+        return Err(err);
     }
 
     let mut body = Vec::new();
@@ -275,8 +297,17 @@ pub(super) async fn transcribe_with_deadlines(
     }
     Ok(MuseTranscript {
         text: body.transcript.trim().to_owned(),
-        audio_duration_ms,
+        audio_duration_ms: prepared.audio_duration_ms,
         formatted: false,
         needs_polish: true,
     })
+}
+
+pub(super) async fn transcribe_with_deadlines(
+    path: &Path,
+    config: MuseConfig<'_>,
+    deadlines: Deadlines,
+) -> Result<MuseTranscript, MuseError> {
+    let prepared = prepare_upload(path, &config)?;
+    send_upload(prepared, deadlines).await
 }

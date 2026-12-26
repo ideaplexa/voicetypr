@@ -174,3 +174,95 @@ async fn needs_only_the_transcript_and_trims_it() {
     assert_eq!(result.text, "hello");
     assert_eq!(result.audio_duration_ms, 1_000);
 }
+
+#[tokio::test]
+async fn non_success_response_does_not_buffer_stalled_or_oversized_error_body() {
+    let audio = wav(8);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/v1/asr/transcribe",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        read_http_request(&mut tcp).await;
+        tcp.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\ncontent-type: text/plain\r\ncontent-length: 100000000\r\n\r\npartial",
+        )
+        .await
+        .unwrap();
+        std::future::pending::<()>().await;
+    });
+    let outcome = timeout(
+        Duration::from_secs(3),
+        transcribe(audio.path(), config(&endpoint)),
+    )
+    .await
+    .expect("non-2xx status must return without waiting for a stalled error body");
+    assert_scrubbed(outcome, MuseError::Auth);
+    server.abort();
+}
+
+#[tokio::test]
+async fn slow_server_processing_after_upload_succeeds_past_stall_limit() {
+    let audio = wav(8);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/v1/asr/transcribe",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        read_http_request(&mut tcp).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let body = r#"{"transcript":"delayed ok"}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        tcp.write_all(reply.as_bytes()).await.unwrap();
+    });
+    let result = transcribe_with_deadlines(
+        audio.path(),
+        config(&endpoint),
+        Deadlines {
+            total: |_| Duration::from_secs(5),
+            stall: Duration::from_millis(300),
+        },
+    )
+    .await
+    .expect("finished upload must not be killed by upload-stall timer while server works");
+    assert_eq!(result.text, "delayed ok");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn transcript_byte_cap_enforces_exact_boundary() {
+    use super::super::types::MAX_TRANSCRIPT_BYTES;
+    let audio = wav(8);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "transcript": "a".repeat(MAX_TRANSCRIPT_BYTES)
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "transcript": "a".repeat(MAX_TRANSCRIPT_BYTES + 1)
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let ok = transcribe(audio.path(), config(&http_endpoint(&server)))
+        .await
+        .unwrap();
+    assert_eq!(ok.text.len(), MAX_TRANSCRIPT_BYTES);
+    assert_scrubbed(
+        transcribe(audio.path(), config(&http_endpoint(&server))).await,
+        MuseError::Protocol,
+    );
+}
