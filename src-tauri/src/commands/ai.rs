@@ -97,6 +97,14 @@ fn should_warm_resolved_ai_provider(
     provider_id == "openai" && custom_route_usable
 }
 
+pub(crate) fn custom_endpoint_configured<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    has_key: bool,
+) -> bool {
+    custom_base_url_from_settings(app).is_some_and(|url| validate_custom_base_url(&url).is_ok())
+        && (has_key || custom_no_auth_from_settings(app, has_key))
+}
+
 pub(crate) fn should_warm_ai_provider(app: &tauri::AppHandle, provider_id: &str) -> bool {
     let custom_key_cached = ai_provider_has_key(PROVIDER_CUSTOM);
     let custom_route_usable =
