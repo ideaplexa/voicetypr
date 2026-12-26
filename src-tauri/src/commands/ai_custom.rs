@@ -2,7 +2,7 @@ use super::*;
 use crate::secure_store::custom_ai;
 use tauri::{AppHandle, Runtime};
 
-const GENERATION: &str = "ai_custom_generation";
+use custom_ai::GENERATION;
 const FAILED: &str = "Could not save custom provider configuration";
 
 fn binding(generation: &str, endpoint: &str, no_auth: bool) -> String {
@@ -11,23 +11,34 @@ fn binding(generation: &str, endpoint: &str, no_auth: bool) -> String {
 
 pub(in crate::commands) fn resolve<R: Runtime>(
     app: &AppHandle<R>,
-    legacy_fallback: bool,
+    expected_model: Option<&str>,
 ) -> Result<(OpenAiCompatibleConfig, Option<String>), AiProviderError> {
     use AiProviderError::{BadResponse, MissingApiKey};
     let store = app.store("settings").map_err(|_| MissingApiKey)?;
     let generation = store.get(GENERATION);
     let endpoint = match custom_base_url(&store) {
         Some(endpoint) => endpoint,
-        None if legacy_fallback || generation.is_some() => return Err(MissingApiKey),
-        None => DEFAULT_OPENAI_BASE_URL.to_string(),
+        None => return Err(MissingApiKey),
     };
     validate_custom_base_url(&endpoint).map_err(|_| BadResponse)?;
+    if let Some(expected) = expected_model {
+        let (provider, model) = stored_selection(&store);
+        let current = if provider == PROVIDER_CUSTOM {
+            Some(model)
+        } else {
+            load_models_by_provider(&store, &provider, &model).remove(PROVIDER_CUSTOM)
+        };
+        if current.as_deref().is_some_and(|model| model != expected) {
+            return Err(AiProviderError::InvalidModel);
+        }
+    }
     let no_auth = custom_no_auth(&store);
-    let (key, saved_binding) = custom_ai::read(app).map_err(|_| MissingApiKey)?;
+    let (key, saved_binding) = custom_ai::read(app, generation.as_ref().and_then(|v| v.as_str()))
+        .map_err(|_| MissingApiKey)?;
     if store.get(GENERATION) != generation {
         return Err(MissingApiKey);
     }
-    let no_auth = no_auth.unwrap_or(key.is_none());
+    let no_auth = no_auth.unwrap_or(false);
     match (generation, saved_binding) {
         // Only pre-migration configurations have neither marker.
         (None, None) => {}
@@ -115,9 +126,13 @@ impl CustomConfig {
             EnhancementOptions::default_for_ai_enabled(false)
         };
         changes.push(("enhancement_options", Some(json!(options))));
-        custom_ai::commit(app, self.key.as_deref(), &tag, || {
-            store.save_changes(changes).map_err(|_| ())
-        })?;
+        let previous = store.get(GENERATION);
+        custom_ai::commit(
+            app,
+            previous.as_ref().and_then(|v| v.as_str()),
+            Some((&id, self.key.as_deref(), &tag)),
+            || store.save_changes(changes).map_err(|_| ()),
+        )?;
         if let Some(key) = self.key {
             cache.insert(custom_ai::KEY.into(), key);
         } else {
@@ -140,10 +155,80 @@ pub async fn save_custom_ai_provider_config(
     tauri::async_runtime::spawn_blocking(move || config.commit(&saving, &API_KEY_CACHE))
         .await
         .map_err(|_| FAILED)??;
+    let _ = app.emit("api-key-saved", json!({"provider": PROVIDER_CUSTOM}));
+    notify(&app).await;
+    Ok(())
+}
+
+async fn notify(app: &AppHandle) {
     crate::commands::ai_lifecycle::invalidate();
-    crate::commands::audio::invalidate_recording_config_cache(&app).await;
-    crate::menu::runtime::refresh(&app);
+    crate::commands::audio::invalidate_recording_config_cache(app).await;
+    crate::menu::runtime::refresh(app);
     let _ = app.emit("settings-changed", ());
+}
+
+/// Compatibility edits may retain a credential at the same destination only.
+/// Removing authentication explicitly is distinct from deleting a required key.
+fn edit<R: Runtime>(
+    app: &AppHandle<R>,
+    args: Option<SetOpenAIConfigArgs>,
+    cache: &Mutex<HashMap<String, String>>,
+) -> Result<(), String> {
+    let store = app.store("settings").map_err(|_| FAILED)?;
+    let mut cache = cache.lock().map_err(|_| FAILED)?;
+    let previous = store.get(GENERATION);
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut changes = vec![(GENERATION, Some(json!(id)))];
+    let tag = if let Some(args) = args {
+        let endpoint = args.base_url.trim().trim_end_matches('/');
+        validate_custom_base_url(endpoint)?;
+        let same = custom_base_url(&store).is_some_and(|url| url.trim_end_matches('/') == endpoint);
+        if same
+            && (args.no_auth.is_none()
+                || args.no_auth == Some(custom_no_auth(&store).unwrap_or(false)))
+        {
+            return Ok(());
+        }
+        if args.no_auth != Some(true) {
+            return Err(
+                "Save the endpoint with a new API key or explicitly choose no authentication"
+                    .into(),
+            );
+        }
+        changes.push((CUSTOM_BASE_URL_KEY, Some(json!(endpoint))));
+        changes.push((CUSTOM_NO_AUTH_KEY, Some(json!(true))));
+        Some(binding(&id, endpoint, true))
+    } else if let Some((route, _)) = resolve(app, None).ok().filter(|(route, _)| route.no_auth) {
+        // Keep intentional no-auth, retiring any stale or staged keys.
+        Some(binding(&id, &route.base_url, true))
+    } else {
+        // A fresh tombstone prevents fallback to a legacy key even if cleanup
+        // is interrupted after the settings rename.
+        changes.push((CUSTOM_NO_AUTH_KEY, Some(json!(false))));
+        if store.get("ai_provider") == Some(json!(PROVIDER_CUSTOM)) {
+            changes.push(("ai_enabled", Some(json!(false))));
+        }
+        None
+    };
+    custom_ai::commit(
+        app,
+        previous.as_ref().and_then(|v| v.as_str()),
+        tag.as_deref().map(|tag| (id.as_str(), None, tag)),
+        || store.save_changes(changes).map_err(|_| ()),
+    )?;
+    cache.remove(custom_ai::KEY);
+    Ok(())
+}
+
+pub(in crate::commands) async fn edit_config(
+    app: AppHandle,
+    args: Option<SetOpenAIConfigArgs>,
+) -> Result<(), String> {
+    let saving = app.clone();
+    tauri::async_runtime::spawn_blocking(move || edit(&saving, args, &API_KEY_CACHE))
+        .await
+        .map_err(|_| FAILED)??;
+    notify(&app).await;
     Ok(())
 }
 

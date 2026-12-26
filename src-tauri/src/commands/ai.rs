@@ -99,9 +99,8 @@ fn should_warm_resolved_ai_provider(
 }
 
 pub(crate) fn should_warm_ai_provider(app: &tauri::AppHandle, provider_id: &str) -> bool {
-    let custom_key_cached = ai_provider_has_key(PROVIDER_CUSTOM);
     let custom_route_usable =
-        custom_key_cached || custom_no_auth_from_settings(app, custom_key_cached);
+        matches!(provider_id, PROVIDER_CUSTOM | "openai") && ai_custom::resolve(app, None).is_ok();
     should_warm_resolved_ai_provider(
         provider_id,
         ai_provider_has_key(provider_id),
@@ -168,6 +167,7 @@ impl AiPolishAttemptError {
 fn executor_for_provider<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     selected_provider: &str,
+    expected_model: Option<&str>,
 ) -> Result<(AiExecutor, String), AiPolishAttemptError> {
     let cache = API_KEY_CACHE.lock().map_err(|_| {
         AiPolishAttemptError::for_provider(AiProviderError::Internal, selected_provider)
@@ -187,7 +187,7 @@ fn executor_for_provider<R: tauri::Runtime>(
     let missing_key =
         |provider| AiPolishAttemptError::for_provider(AiProviderError::MissingApiKey, provider);
     let (config, key) = match runtime_provider {
-        PROVIDER_CUSTOM => ai_custom::resolve(app, legacy_custom)
+        PROVIDER_CUSTOM => ai_custom::resolve(app, expected_model)
             .map_err(|error| AiPolishAttemptError::for_provider(error, selected_provider))?,
         // Subscription CLIs never receive a cached key or an HTTP endpoint.
         provider if catalog::runtime_kind(provider) == Some("agent_cli") => {
@@ -241,8 +241,18 @@ pub(crate) fn prepare_polish_runtime<R: tauri::Runtime>(
     provider: &str,
     model: &str,
 ) -> Result<crate::ai::polish::PolishRuntime, AiPolishAttemptError> {
-    let (executor, runtime_provider) = executor_for_provider(app, provider)
-        .map_err(|error| error.with_model(model.to_string()))?;
+    prepare_runtime(app, provider, model, false)
+}
+
+pub(crate) fn prepare_runtime<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    provider: &str,
+    model: &str,
+    explicit_model: bool,
+) -> Result<crate::ai::polish::PolishRuntime, AiPolishAttemptError> {
+    let (executor, runtime_provider) =
+        executor_for_provider(app, provider, (!explicit_model).then_some(model))
+            .map_err(|error| error.with_model(model.to_string()))?;
     let resolved_model = catalog::resolve_model(&runtime_provider, model).ok_or_else(|| {
         AiPolishAttemptError::for_provider(AiProviderError::InvalidModel, &runtime_provider)
     })?;

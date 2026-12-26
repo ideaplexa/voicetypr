@@ -22,8 +22,23 @@ describe("keyring provider isolation", () => {
     await removeApiKey("custom");
 
     expect(invoke).toHaveBeenNthCalledWith(1, "keyring_delete", { key: "ai_api_key_custom" });
-    expect(invoke).toHaveBeenNthCalledWith(2, "clear_ai_api_key_cache", { provider: "custom" });
+    expect(invoke).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledWith("api-key-removed", { provider: "custom" });
+  });
+
+  it("requires a destination and delegates custom publication and notification to Rust", async () => {
+    await expect(saveApiKey("custom", "key")).rejects.toThrow("endpoint and model");
+    expect(invoke).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockResolvedValueOnce({ enabled: true }).mockResolvedValueOnce(undefined);
+    await saveApiKey("custom", "key", { baseUrl: "https://example.com/v1", model: "local" });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith("save_custom_ai_provider_config", {
+      baseUrl: "https://example.com/v1",
+      model: "local",
+      apiKey: "key",
+      enabled: true,
+    });
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it("validates before saving, caching, and emitting API key changes without resetting AI settings", async () => {

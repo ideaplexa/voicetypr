@@ -5,13 +5,14 @@ use tauri::AppHandle;
 fn validate_key(key: &str) -> Result<(), String> {
     // Values only the app itself may read or change: the try count, the trial
     // clock and the paid licence key.
-    if [
-        secure_store::custom_ai::BINDING,
-        crate::license::access::TRY_KEY,
-        crate::license::trial_clock::KEY,
-        crate::license::keychain::LICENSE_KEY_NAME,
-    ]
-    .contains(&key)
+    if key.starts_with(secure_store::custom_ai::PREFIX)
+        || [
+            secure_store::custom_ai::BINDING,
+            crate::license::access::TRY_KEY,
+            crate::license::trial_clock::KEY,
+            crate::license::keychain::LICENSE_KEY_NAME,
+        ]
+        .contains(&key)
     {
         return Err("This key is managed by Voicetypr".to_string());
     }
@@ -86,7 +87,7 @@ pub(super) fn read_key<R: tauri::Runtime>(
 ) -> Result<Option<String>, String> {
     if key == secure_store::custom_ai::KEY {
         // A stale CLI or frontend warmup must not receive the staged key.
-        return Ok(super::ai::ai_custom::resolve(app, false)
+        return Ok(super::ai::ai_custom::resolve(app, None)
             .ok()
             .and_then(|(_, key)| key));
     }
@@ -97,6 +98,10 @@ pub(super) fn read_key<R: tauri::Runtime>(
 pub async fn keyring_delete(app: AppHandle, key: String) -> Result<(), String> {
     // Validate key first
     validate_key(&key)?;
+
+    if key == secure_store::custom_ai::KEY {
+        return super::ai::ai_custom::edit_config(app, None).await;
+    }
 
     // Delete from secure store, off the main thread: another process may hold it
     let deleting = app.clone();

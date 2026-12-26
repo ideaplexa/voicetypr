@@ -129,6 +129,7 @@ pub(crate) fn runtime(
     app: &tauri::AppHandle,
     provider: &str,
     model: &str,
+    explicit_model: bool,
 ) -> Result<PolishRuntime, Box<dyn Error>> {
     if super::catalog::runtime_kind(provider).is_none() {
         return Err("Select a supported Polish provider".into());
@@ -136,7 +137,7 @@ pub(crate) fn runtime(
     if model.trim().is_empty() && super::catalog::runtime_kind(provider) != Some("agent_cli") {
         return Err("Select a Polish model".into());
     }
-    crate::commands::ai::prepare_polish_runtime(app, provider, model).map_err(|e| {
+    crate::commands::ai::prepare_runtime(app, provider, model, explicit_model).map_err(|e| {
         format!(
             "Polish configuration error: {}",
             polish::error_category(&e.error)
@@ -212,7 +213,7 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
             timings_ms: PolishTimings::default(),
         }
     } else {
-        let runtime = runtime(app, &provider, &model)?;
+        let runtime = runtime(app, &provider, &model, args.model.is_some())?;
         let mut settings = crate::writing::vocabulary_scope::load(app, None)
             .map_err(|_| "Cannot read writing settings")?;
         settings.vocabulary.context.app_name.clone_from(&args.app);

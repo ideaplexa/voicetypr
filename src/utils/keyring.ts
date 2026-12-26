@@ -54,6 +54,22 @@ export const saveApiKey = async (
   apiKey: string,
   options?: SaveApiKeyOptions,
 ): Promise<void> => {
+  if (provider === "custom") {
+    const baseUrl = options?.baseUrl?.trim();
+    const model = options?.model?.trim();
+    if (!baseUrl || !model) {
+      throw new Error("Provide the endpoint and model when saving a custom key");
+    }
+    const { enabled } = await invoke<{ enabled: boolean }>("get_ai_settings");
+    // Rust publishes api-key-saved once the complete configuration is visible.
+    await invoke("save_custom_ai_provider_config", {
+      baseUrl,
+      model,
+      apiKey: options?.noAuth ? "" : apiKey.trim(),
+      enabled,
+    });
+    return;
+  }
   const key = `ai_api_key_${provider}`;
 
   await invoke("validate_ai_api_key", { args: { provider, apiKey, ...options } });
@@ -79,8 +95,8 @@ export const removeApiKey = async (provider: string): Promise<void> => {
   const key = `ai_api_key_${provider}`;
   await keyringDelete(key);
 
-  // Clear backend cache for the same provider key
-  await invoke("clear_ai_api_key_cache", { provider });
+  // Custom deletion already cleared the cache under the save lock.
+  if (provider !== "custom") await invoke("clear_ai_api_key_cache", { provider });
 
   log.debug(`[Keyring] API key removed for ${provider}`);
 

@@ -231,7 +231,7 @@ pub(super) fn read_ai_settings(
         .get("ai_model_needs_reselection")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let has_api_key = has_provider_config(&provider, &store)?;
+    let has_api_key = has_provider_config(&provider, app)?;
 
     Ok(AISettings {
         enabled,
@@ -268,10 +268,7 @@ pub async fn update_ai_settings(
     // routes consult settings for a configured endpoint in lieu of a key.
     if enabled && catalog::runtime_kind(&provider) != Some("agent_cli") {
         let configured = match provider.as_str() {
-            "openai" | PROVIDER_CUSTOM => {
-                let store = app.store("settings").map_err(|e| e.to_string())?;
-                has_provider_config(&provider, &store)?
-            }
+            "openai" | PROVIDER_CUSTOM => has_provider_config(&provider, &app)?,
             _ => has_cached_key(&provider)?,
         };
         if !configured {
@@ -541,16 +538,6 @@ pub(super) fn custom_base_url_from_settings<R: tauri::Runtime>(
         .and_then(|store| custom_base_url(&store))
 }
 
-pub(super) fn custom_no_auth_from_settings<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    has_key: bool,
-) -> bool {
-    app.store("settings")
-        .ok()
-        .and_then(|store| custom_no_auth(&store))
-        .unwrap_or(!has_key)
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct OpenAIConfig {
     #[serde(rename = "baseUrl")]
@@ -572,21 +559,7 @@ pub async fn set_openai_config(
     app: tauri::AppHandle,
     args: SetOpenAIConfigArgs,
 ) -> Result<(), String> {
-    validate_custom_base_url(&args.base_url)?;
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    store.set(
-        CUSTOM_BASE_URL_KEY,
-        serde_json::Value::String(args.base_url),
-    );
-    if let Some(no_auth) = args.no_auth {
-        // Backward-compatibility: accept but not required
-        store.set(CUSTOM_NO_AUTH_KEY, serde_json::Value::Bool(no_auth));
-    }
-    store
-        .save()
-        .map_err(|e| format!("Failed to save AI settings: {}", e))?;
-    crate::commands::ai_lifecycle::invalidate();
-    Ok(())
+    ai_custom::edit_config(app, Some(args)).await
 }
 
 #[tauri::command]
