@@ -100,9 +100,40 @@ has something ready.
   the Labs Local Polish model.
 - Windows tray fix (`Rc` handle kept on the main thread).
 
-Merged on `main` after beta.7 (CI only): the parallel `macos-rc` lane and the
-Intel x86_64 cross-compile pilot on `macos-15`. The release form of the pilot
-has not yet produced a release.
+Merged on `main` since `v2.2.0-beta.7` (unreleased; candidate for `v2.2.0-beta.8`, snapshot 2026-12-26 at `4e398df47`):
+
+- **Polish & scoreboard (P1):** Feature consolidation (`Automatic`/`Custom` rules,
+  3-way Gemini cleanup), typed repair cues & speculative Polish cache continuity,
+  `SkipBlocker` scoreboard, grouped weak-label calibration, and 3-stage
+  `--after-format` / `hosted_polish_input` calibration (`11.3% → 32.0%` Cohere
+  skip gain from `candidate_lexical_shadow` on the 654-clip set; held behind
+  verified labels before production opt-in).
+- **Engines, local runtime & clean core (P2):** Windows crash fix on Tauri
+  `2.13.1` + Rust `1.92.0`; isolated `cloud_stt/gemini_ws.rs` +
+  `transcribe-gemini --live` probe; Tauri-free `ws_handoff.rs` & unified
+  `effective_stream_capabilities`; pure `crates/voicetypr-cloud-stt` crate
+  extraction (`#448`); portable `voicetypr-speech::chunking` (TDT 30 s + Cohere
+  35 s quietest-tail + `ja`/`zh` joiner) wired into Nano Metal up to 30 min;
+  macOS & Windows transactional clipboard/audio-clip safety; 0 production
+  monoliths >1,000 lines (`scripts/file-size-ratchet.json` tightened `86 → 67`
+  through Wave 13 `#452`).
+- **Voice editing (P3):** Live inline-edit preview, deletion-only `pre_edit_text`
+  History recovery, empty-take delivery safety + Overview `"Cleared by voice
+  edit"`, and `SwapBack` shortcut undo for inline voice edits.
+- **Quality, runtime performance & tooling:** 39 confirmed audit bug fixes
+  (`#450`), `-5,621` net lines dead-code/test-theater purge (`#449`), 5 runtime
+  perf wins (`#429`, `#430`, `#433`, `#434`, `#436` CoreAudio mic enum),
+  localhost-only dev license stub (`pnpm tauri:dev:stub`, `#451`), Depot Release
+  pipeline (`38m 57s → 14m 47s`, `#421–#427`, `#447`) + parallel `macos-rc` /
+  `windows-rc` lanes, and local dev/test speedups (TS 7.1.2, cross-worktree
+  Swift sidecar cache, Vitest `vmThreads` + pure-Node project, Rust test fixes
+  `#435–#446`).
+- **Remaining `NEEDS-SMOKE` before tagging `v2.2.0-beta.8`:** Mac + Windows GUI
+  smoke on Tauri `2.13.1` (tray, native file dialogs, NSPanel focus, live
+  inline-edit preview + undo, clipboard/audio-clip paste, macOS CoreAudio mic
+  hotplug/Bluetooth), Apple Silicon Nano Metal `>35 s` vs Core ML, signed Intel
+  `macos-x86_64` DMG on Intel hardware, and live key smokes
+  (`openai_realtime_streaming`, `transcribe-gemini --live`).
 
 ### Priority 1 — Polish Intelligence and Feature Consolidation
 
@@ -169,9 +200,9 @@ Phase 7. Priority 2 still keeps the speech core portable to iOS and Android.
 | 1 | 1 | A scoreboard on real speech | Founder recordings | Partly built |
 | 1 | 3 | Polish that understands intent, place and tone | 1 | Partly built |
 | 1 (research) | 8 | Our own small Polish model | 1, 3 | Plan only ([084](084-local-polish-model.md)); Labs build published |
-| 2 (enabler) | 2 | Clean core, CLI-first | — | Partly built (`voicetypr-speech`, `transcript-text` crates) |
+| 2 (enabler) | 2 | Clean core, CLI-first | — | Mostly built (`voicetypr-speech`, `transcript-text`, `voicetypr-cloud-stt` crates; 0 files >1k lines, ratchet at 67) |
 | 2 | 4 | Engines and own local runtime (without 4.3) | 1; wiring needs 2 | Partly built |
-| 3 | 6 | Live voice editing and agents | 2 | Partly built (standalone commands + post-stop inline edits) |
+| 3 | 6 | Live voice editing and agents | 2 | Partly built (standalone commands, live inline-edit preview, post-stop inline edits & `SwapBack` undo) |
 | 4 | 4.3 | Indic track | 1 | Not started |
 | 5 | 5 | Accounts, onboarding, trial, sync, Plus | Backend track | Partly built (setup, click-to-start trial) |
 | 6 | 7 | Mobile (Expo, iOS + Android) and watch | 2, 5 | Not started |
