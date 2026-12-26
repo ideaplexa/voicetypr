@@ -125,6 +125,21 @@ fn legacy_partial_and_unknown_values() {
 }
 
 #[test]
+fn spaced_digit_full_stops_do_not_slice_multibyte_digits() {
+    for (language, input) in [(Language::Bn, "১ ."), (Language::Hi, "१ .")] {
+        assert_eq!(enforce(input, language, native(), &[], None), input);
+    }
+    assert_eq!(
+        enforce("আজ ১ .", Language::Bn, native(), &[], None),
+        "আজ ১।"
+    );
+    assert_eq!(
+        enforce("आज १ .", Language::Hi, native(), &[], None),
+        "आज १।"
+    );
+}
+
+#[test]
 fn restore_only_uniform_flips() {
     let restore =
         |before, after| enforce(after, Language::Bn, Default::default(), &[], Some(before));

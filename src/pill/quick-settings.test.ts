@@ -192,6 +192,79 @@ describe('P5 quick settings',()=>{
   it('settled peek and rest do not maintain requestAnimationFrame loops',async()=>{
     const h=renderer();const raf=vi.spyOn(window,'requestAnimationFrame');await h.peek();await h.settle(2000);raf.mockClear();await h.settle(500);expect(raf).not.toHaveBeenCalled();h.island.rest();await h.settle(2000);raf.mockClear();await h.settle(500);expect(raf).not.toHaveBeenCalled();
   });
+  it.each(['transcribing', 'copied'] as const)('leaving a mic picker opened from a card preserves the %s capsule', async state => {
+    const h = renderer();
+    if (state === 'transcribing') h.island.work('transcribing');
+    else h.island.outcome({ outcome: 'copied', words: 2, polished: false });
+    h.island.note({ generation: 1, kind: 'mic_silent' });
+    await h.settle(100);
+    fireEvent.click(h.host.querySelector('[data-key="mic_silent"] .act')!);
+    await h.settle(0);
+    expect(h.island.machine.state).toBe(state);
+    expect(h.get('.pill-root').dataset.state).toBe('pick');
+
+    h.island.pointer({ inside: false });
+    await h.settle(400);
+    expect(h.island.machine.state).toBe(state);
+    expect(h.get('.pill-root').dataset.state).toBe(state);
+  });
+  it('leaving a mic picker opened from peek still rests', async () => {
+    const h = renderer();
+    await h.peek();
+    fireEvent.click(h.get('.peek-mic'));
+    expect(h.get('.pill-root').dataset.state).toBe('pick');
+    h.island.pointer({ inside: false, x: -100, y: -100 });
+    await h.settle(400);
+    expect(h.island.machine.state).toBe('rest');
+    expect(h.get('.pill-root').dataset.state).toBe('idle');
+  });
+  it('restores a settled badge after the picker closes', async () => {
+    const h = renderer();
+    h.island.context({
+      ...h.island.machine.context,
+      generation: 1,
+      polish: { will_run: true, style: 'message', key_ok: true, keep_words: false },
+    });
+    h.island.work('transcribing');
+    await h.settle(500);
+    const badge = h.get<HTMLElement>('.aibadge');
+    expect(badge.hidden).toBe(false);
+    expect(badge.style.opacity).toBe('1');
+
+    h.island.note({ generation: 1, kind: 'mic_silent' });
+    await h.settle(100);
+    fireEvent.click(h.host.querySelector('[data-key="mic_silent"] .act')!);
+    await h.settle(0);
+    expect(h.get('.pill-root').dataset.state).toBe('pick');
+    await h.settle(300);
+    expect(badge.hidden).toBe(true);
+
+    h.island.closeQuick();
+    await h.settle(300);
+    expect(badge.hidden).toBe(false);
+    expect(badge.style.opacity).toBe('1');
+  });
+  it('does not let a fading-in badge leak over an open picker', async () => {
+    const h = renderer();
+    h.island.note({ generation: 1, kind: 'mic_silent' });
+    h.island.context({
+      ...h.island.machine.context,
+      generation: 1,
+      polish: { will_run: true, style: 'message', key_ok: true, keep_words: false },
+    });
+    h.island.work('transcribing');
+    await h.settle(50);
+    const badge = h.get<HTMLElement>('.aibadge');
+    expect(badge.hidden).toBe(false);
+    expect(Number(badge.style.opacity)).toBeGreaterThan(0);
+    expect(Number(badge.style.opacity)).toBeLessThan(1);
+
+    fireEvent.click(h.host.querySelector('[data-key="mic_silent"] .act')!);
+    await h.settle(0);
+    expect(h.get('.pill-root').dataset.state).toBe('pick');
+    await h.settle(300);
+    expect(badge.hidden).toBe(true);
+  });
   it('transport hydrates and syncs all shared events, and dispatches IPC',async()=>{
     const h=pillHarness();cleanup=()=>h.destroy();let options=quickFixture();h.invoke.mockImplementation(async(cmd:string)=>cmd==='island_quick_options'?options:cmd==='get_settings'?{pill_indicator_mode:'always'}:null);await h.settle(1);
     for(const name of ['settings-changed','model-changed','audio-device-changed','polish-options-changed','ai-enabled-changed','sharing-status-changed','shortcut-settings-changed']) {

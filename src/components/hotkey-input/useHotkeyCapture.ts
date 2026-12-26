@@ -74,14 +74,14 @@ export function useHotkeyCapture({
     const handleKeyDown = (e: KeyboardEvent) => handleHotkeyKeyDown(e, ctx);
     const handleKeyUp = (e: KeyboardEvent) => handleHotkeyKeyUp(e, ctx);
 
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("keyup", handleKeyUp, true);
     const releaseCapture = holdHotkeyCapture();
 
     return () => {
       releaseCapture();
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("keyup", handleKeyUp, true);
     };
   }, [mode, allowBareModifier, inline]);
 

@@ -10,7 +10,7 @@ import { isMacOS } from "@/lib/platform";
 import type { AppSettings } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, MicOff, PencilLine, RotateCcw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 /** A local model still downloading, for the Almost ready state. */
 export interface TryDownload {
@@ -121,19 +121,26 @@ export function TryStep({
     setScreenHolding(true);
     void start("click");
   };
-  const endScreenHold = () => {
+  const endScreenHold = useCallback(() => {
     if (!screenHolding) return;
     setScreenHolding(false);
     void stop();
-  };
+  }, [screenHolding, stop]);
   useEffect(() => {
     if (!screenHolding) return;
     const keyUp = (event: KeyboardEvent) => {
       if (event.key === " " || event.key === "Enter") endScreenHold();
     };
+    const pointerDone = () => endScreenHold();
     window.addEventListener("keyup", keyUp);
-    return () => window.removeEventListener("keyup", keyUp);
-  }, [screenHolding, stop]);
+    window.addEventListener("pointerup", pointerDone);
+    window.addEventListener("pointercancel", pointerDone);
+    return () => {
+      window.removeEventListener("keyup", keyUp);
+      window.removeEventListener("pointerup", pointerDone);
+      window.removeEventListener("pointercancel", pointerDone);
+    };
+  }, [screenHolding, endScreenHold]);
 
   if (result) {
     return (

@@ -198,7 +198,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
     if (payload.state === 'starting') island.starting(payload.generation);
     else if (payload.state === 'recording') island.start(payload.generation);
     else if (payload.state === 'stopping' || payload.state === 'transcribing') {
-      if (island.machine.state !== 'polishing') island.work('transcribing');
+      if (island.machine.state !== 'polishing') island.work('transcribing', payload.generation);
     } else if (!island.machine.terminal) {
       // A start that failed before Recording shows no flash: the window folds away as it did before the early show.
       if (payload.state === 'error' && !island.feedbackActive && !island.machine.pending) island.flash('error', 'Recording failed');
@@ -228,10 +228,14 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   subscribe<{ generation?: number } | null>('transcription-started', value => {
     // Sent after the take's tagged state, so it can land after a newer take published; drop it then.
     if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
-    island.work('transcribing'); recordingEvent();
+    island.work('transcribing', value?.generation); recordingEvent();
   });
   subscribe<EngineWait>('transcription-wait', value => island.engineWait(value));
-  subscribe('enhancing-started', () => { island.work('polishing'); recordingEvent(); });
+  subscribe<{ generation?: number } | null | undefined>('enhancing-started', value => {
+    if (typeof value?.generation === 'number' && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
+    if (island.machine.recording) return;
+    island.work('polishing', value?.generation); recordingEvent();
+  });
   for (const name of ['enhancing-completed', 'enhancing-failed']) subscribe(name, () => { if (island.machine.state === 'polishing') island.work('transcribing'); });
   subscribeFeedback<RecordingTooShort>('recording-too-short', value => island.tooShort(value));
   subscribeFeedback<DictationBlocked>('dictation-blocked', value => island.blocked(value));
@@ -243,7 +247,7 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   });
   subscribeFeedback<EscapeHint>('escape-hint', value => { if(island.machine.observeGeneration(value.generation)) island.escapeHint(); });
   subscribeFeedback<IslandNotice>('island-notice', value => {
-    if (value.generation !== undefined && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration)) return;
+    if (value.generation !== undefined && value.generation < Math.max(island.machine.takeGeneration, island.machine.latestRecordingGeneration) && !value.kind.startsWith('swap_')) return;
     island.notice(value);
   });
   subscribeFeedback<{id:string}>('kept-dictation-expired', value => island.expired(value.id));

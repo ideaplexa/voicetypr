@@ -60,10 +60,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   // Always-current mirror of `settings`, kept in sync at every write site. Lets
   // updateSettings read the latest state without closing over a stale snapshot.
   const settingsRef = useRef<AppSettings | null>(null);
+  // What is on disk, never an unsaved optimistic edit: failed saves roll back to
+  // it and every save is built on it.
+  const committedSettingsRef = useRef<AppSettings | null>(null);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const revision = useRef(0);
   const latestRead = useRef(0);
   const keyRevisions = useRef<Partial<Record<keyof AppSettings, number>>>({});
+  const adoptedRevisions = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
   const savesSettled = useCallback(async () => {
     let pending: Promise<void>;
@@ -83,8 +87,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const current = settingsRef.current;
     if (!current) return;
     const adoptRevision = ++revision.current;
-    for (const key of Object.keys(values) as (keyof AppSettings)[]) keyRevisions.current[key] = adoptRevision;
+    for (const key of Object.keys(values) as (keyof AppSettings)[]) {
+      keyRevisions.current[key] = adoptRevision;
+      adoptedRevisions.current[key] = adoptRevision;
+    }
     settingsRef.current = { ...current, ...values };
+    if (committedSettingsRef.current) {
+      committedSettingsRef.current = { ...committedSettingsRef.current, ...values };
+    }
     setSettings(settingsRef.current);
   }, []);
 
@@ -95,6 +105,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       const loadRevision = revision.current;
       const appSettings = await invoke<AppSettings>("get_settings");
       if (read !== latestRead.current || loadRevision !== revision.current) return;
+      committedSettingsRef.current = appSettings;
       // Refreshes keep the previous object (and every consumer's render) when
       // nothing changed; `isLoading` only ever covers the first load.
       if (!settingsEqual(settingsRef.current, appSettings)) {
@@ -132,34 +143,48 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       }
 
       const save = saveQueue.current.then(async () => {
-        const current = settingsRef.current;
-        if (!current) return;
-        const snapshot = { ...current };
-        if (publishAfterSave) {
-          const values = snapshot as unknown as Record<string, unknown>;
-          const updateValues = updates as Record<string, unknown>;
-          for (const key of keys) {
-            if (keyRevisions.current[key] === updateRevision) values[key] = updateValues[key];
-          }
-        }
+        const committed = committedSettingsRef.current;
+        if (!settingsRef.current || !committed) return;
+        const activeKeys = publishAfterSave
+          ? keys.filter((key) => keyRevisions.current[key] === updateRevision)
+          : keys.filter((key) => (adoptedRevisions.current[key] ?? 0) < updateRevision);
+        if (activeKeys.length === 0) return;
+
+        // Only this action's own values go on top of the disk copy; newer
+        // unsaved edits travel with their own save.
+        const snapshot = { ...committed };
+        const values = snapshot as unknown as Record<string, unknown>;
+        const source = updates as Record<string, unknown>;
+        for (const key of activeKeys) values[key] = source[key];
 
         try {
           await invoke("save_settings", {
             settings: snapshot,
             // Recording keys are written only when this action changed them, so
             // a snapshot older than a shortcut save never puts the old one back.
-            changedKeys: keys,
+            changedKeys: activeKeys,
             ...(Object.prototype.hasOwnProperty.call(updates, "update_channel")
               ? { updateChannelExplicit: true }
               : {}),
           });
+
+          // These are on disk now, even if a newer edit has superseded them. A
+          // value adopted while this save was in flight stays.
+          const latest = committedSettingsRef.current ?? committed;
+          const written = { ...latest } as unknown as Record<string, unknown>;
+          for (const key of activeKeys) {
+            if ((adoptedRevisions.current[key] ?? 0) < updateRevision) {
+              written[key] = values[key];
+            }
+          }
+          committedSettingsRef.current = written as unknown as AppSettings;
 
           const changed: ["mode" | "live_preview" | "language" | "engine" | "mic", keyof AppSettings][] = [
             ["engine", "current_model"], ["mic", "selected_microphone"],
             ["mode", "recording_mode"], ["live_preview", "transcription_mode"], ["language", "speech_language"],
           ];
           for (const [setting, key] of changed) {
-            if (key in updates && updates[key] !== prev[key]) {
+            if (activeKeys.includes(key) && updates[key] !== prev[key]) {
               recordEvent({ name: "quick_setting_changed", properties: { setting, source: "app" } });
             }
           }
@@ -175,11 +200,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             setSettings(settingsRef.current);
           }
         } catch (err) {
-          if (!publishAfterSave && settingsRef.current) {
+          if (settingsRef.current && committedSettingsRef.current) {
             const reverted = { ...settingsRef.current } as unknown as Record<string, unknown>;
-            const prevValues = prev as unknown as Record<string, unknown>;
+            const saved = committedSettingsRef.current as unknown as Record<string, unknown>;
             for (const key of keys) {
-              if (keyRevisions.current[key] === updateRevision) reverted[key] = prevValues[key];
+              if (keyRevisions.current[key] === updateRevision) reverted[key] = saved[key];
             }
             settingsRef.current = reverted as unknown as AppSettings;
             setSettings(settingsRef.current);

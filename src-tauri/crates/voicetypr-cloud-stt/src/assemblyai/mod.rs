@@ -3,6 +3,7 @@
 pub(crate) mod rest;
 pub mod ws;
 
+pub use rest::POLL_TIMEOUT;
 pub use rest::{transcribe_diarized_typed, transcribe_typed, validate_key};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";

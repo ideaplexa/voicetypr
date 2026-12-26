@@ -137,3 +137,57 @@ it('keeps Retry disabled across a native recovery refresh until the pending invo
   expect(updated.disabled).toBe(false);
   expect(el('retry-error').textContent).toContain("Couldn't retry");
 });
+
+type TimingMutation = {
+  name: string;
+  extra: Partial<FeedbackCard>;
+  mutate: (view: StackView) => void;
+};
+
+const timingMutations: TimingMutation[] = [
+  { name: 'remove', extra: {}, mutate: (view) => view.remove('b') },
+  { name: 'dropLive', extra: { liveGeneration: 1 }, mutate: (view) => view.dropLive() },
+  {
+    name: 'resolveMicStatus',
+    extra: { micStatus: { generation: 1, resolves: 'new_take' } },
+    mutate: (view) => view.resolveMicStatus('new_take'),
+  },
+];
+
+it.each(timingMutations)('keeps a remaining timed card on its lease when $name mutates the stack', ({ extra, mutate }) => {
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  view.tuck(false);
+  view.push({ ...card('a'), duration: 30_000 });
+  view.push({ ...card('b'), duration: 30_000, ...extra });
+
+  now = 25_000;
+  mutate(view);
+
+  expect(view.stack.nextDelay).toBe(5_000);
+  now = 29_999;
+  vi.advanceTimersByTime(4_999);
+  expect(view.stack.items.some((item) => item.key === 'a')).toBe(true);
+  now = 30_000;
+  vi.advanceTimersByTime(1);
+  expect(view.stack.items.some((item) => item.key === 'a')).toBe(false);
+});
+
+it('keeps an absolute expiry lease on schedule when remove mutates the stack', () => {
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  view.tuck(false);
+  view.push({ ...card('a'), expiresAt: 30_000 });
+  view.push({ ...card('b'), expiresAt: 40_000 });
+
+  now = 25_000;
+  view.remove('b');
+
+  expect(view.stack.nextDelay).toBe(5_000);
+  now = 29_999;
+  vi.advanceTimersByTime(4_999);
+  expect(view.stack.items.some((item) => item.key === 'a')).toBe(true);
+  now = 30_000;
+  vi.advanceTimersByTime(1);
+  expect(view.stack.items.some((item) => item.key === 'a')).toBe(false);
+});

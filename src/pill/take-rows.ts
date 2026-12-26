@@ -45,6 +45,7 @@ export class TakeQueue {
   }
   /** The queue listed this take: an older take's own card or note, not a stale one. */
   knows(generation: number) { return this.known.has(generation); }
+  app(generation: number) { return this.known.get(generation); }
   /** Takes that were in the queue together with another, the take on the mic included: their notes keep their own card. */
   private together = new Set<number>();
   overlap(generations: readonly number[]) {

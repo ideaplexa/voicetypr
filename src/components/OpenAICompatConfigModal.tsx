@@ -18,7 +18,7 @@ interface OpenAICompatConfigModalProps {
   defaultBaseUrl?: string;
   defaultModel?: string;
   onClose: () => void;
-  onSubmit: (args: { baseUrl: string; model: string; apiKey?: string }) => void;
+  onSubmit: (args: { baseUrl: string; model: string; apiKey?: string }) => void | Promise<void>;
 }
 
 export function OpenAICompatConfigModal({
@@ -72,10 +72,10 @@ export function OpenAICompatConfigModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!baseUrl.trim() || !model.trim()) return;
+    if (submitting || !baseUrl.trim() || !model.trim()) return;
     try {
       setSubmitting(true);
-      onSubmit({
+      await onSubmit({
         baseUrl: baseUrl.trim(),
         model: model.trim(),
         apiKey: apiKey.trim() || undefined,

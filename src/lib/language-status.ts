@@ -80,34 +80,58 @@ export function languageNotice(status: LanguageStatus | null): LanguageNotice | 
   };
 }
 
-/** Events after which the selected source, its readiness or its alternatives may differ. */
-const SOURCE_EVENTS = ["model-changed", "sharing-status-changed", "model-downloaded", "model-deleted"];
+const supportedLanguageCodes = new Set(languages.map((language) => language.value));
 
-/** Re-read whenever the language or the source changes; never shows an answer about an older source. */
+function canonicalSpokenLanguages(spoken: readonly string[] | undefined): string {
+  return [...new Set((spoken ?? []).filter((code) => supportedLanguageCodes.has(code)))].sort().join(",");
+}
+
+/** Events after which the selected source, its readiness or its alternatives may differ. */
+const SOURCE_EVENTS = [
+  "model-changed",
+  "sharing-status-changed",
+  "model-downloaded",
+  "model-deleted",
+  "stt-key-saved",
+  "stt-key-removed",
+  "settings-changed",
+];
+
+/**
+ * Re-read whenever the language or the source changes. A changed setting hides
+ * the old answer at once; an event-only re-read keeps it up until the new one lands.
+ */
 export function useLanguageStatus(): LanguageStatus | null {
   const { settings } = useSettings();
   const [status, setStatus] = useState<{ key: string; value: LanguageStatus | null } | null>(null);
   const [revision, setRevision] = useState(0);
-  const settingsKey = settings ? `${settings.speech_language}\0${settings.current_model_engine}\0${settings.current_model}` : null;
-  const key = settingsKey === null ? null : `${settingsKey}\0${revision}`;
+  const settingsKey = settings
+    ? [
+        settings.speech_language,
+        settings.current_model_engine,
+        settings.current_model,
+        settings.transcription_acceleration ?? "auto",
+        canonicalSpokenLanguages(settings.spoken_languages),
+      ].join("\0")
+    : null;
   useEffect(() => {
     const unlisteners = SOURCE_EVENTS.map((event) => listen(event, () => setRevision((value) => value + 1)));
-    return () => unlisteners.forEach((unlisten) => void unlisten.then((stop) => stop()));
+    return () => unlisteners.forEach((unlisten) => void unlisten.then((stop) => stop()).catch(() => {}));
   }, []);
   useEffect(() => {
-    if (key === null) return;
+    if (settingsKey === null) return;
     let active = true;
     invoke<LanguageStatus>("get_language_status")
       .then((value) => {
-        if (active) setStatus({ key, value: value?.resolution ? value : null });
+        if (active) setStatus({ key: settingsKey, value: value?.resolution ? value : null });
       })
       .catch((error) => {
         log.error("Failed to read language status:", error);
-        if (active) setStatus({ key, value: null });
+        if (active) setStatus({ key: settingsKey, value: null });
       });
     return () => {
       active = false;
     };
-  }, [key]);
-  return status && status.key === key ? status.value : null;
+  }, [settingsKey, revision]);
+  return status && status.key === settingsKey ? status.value : null;
 }

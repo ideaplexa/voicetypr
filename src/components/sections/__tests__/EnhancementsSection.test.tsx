@@ -2215,7 +2215,7 @@ describe("EnhancementsSection", () => {
     });
   });
 
-  it("shows discovered Codex models beside its current default", async () => {
+  it("shows discovered Codex models beside its auto-selected model", async () => {
     agentCliProbeResponse = {
       state: "ready",
       reasoningLevels: ["off", "low", "medium"],
@@ -2229,7 +2229,7 @@ describe("EnhancementsSection", () => {
     const codexModel = await within(providersPanel).findByRole("button", {
       name: "Model for Codex",
     });
-    expect(codexModel).toHaveTextContent("Default");
+    expect(codexModel).toHaveTextContent("Opus 5.5");
     await user.click(codexModel);
     const modelDialog = await screen.findByRole("dialog", {
       name: "Choose a Codex model",

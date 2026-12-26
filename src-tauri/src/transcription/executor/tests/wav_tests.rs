@@ -29,6 +29,12 @@ fn wav_duration_ms_reads_clip_length() {
     write_wav(tmp.path(), 16_000, 1, 1.0);
     let ms = wav_duration_ms(tmp.path()).expect("duration");
     assert!((990..=1010).contains(&ms), "expected ~1000ms, got {ms}");
+
+    let stereo = NamedTempFile::new().unwrap();
+    write_wav(stereo.path(), 16_000, 2, 1.0);
+    let ms = wav_duration_ms(stereo.path()).expect("stereo duration");
+    assert_eq!(ms, 1000);
+
     assert!(wav_duration_ms(Path::new("/nonexistent/file.wav")).is_none());
 }
 

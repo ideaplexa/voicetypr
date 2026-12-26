@@ -25,6 +25,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     setPort: sharing.setPort,
     password: sharing.password,
     setPassword: sharing.setPassword,
+    setShowPassword: sharing.setShowPassword,
     savedPort: sharing.savedPort,
     setSavedPort: sharing.setSavedPort,
     savedPassword: sharing.savedPassword,
@@ -61,9 +62,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     onSavePort: () => {
       void actions.handleSavePort();
     },
-    onSavePassword: () => {
-      void actions.handleSavePassword();
-    },
+    onSavePassword: () => actions.handleSavePassword(),
     onToggleModelControl: (checked: boolean) => {
       void actions.handleToggleModelControl(checked);
     },
@@ -367,9 +366,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           onSavePort={() => {
             void actions.handleSavePort();
           }}
-          onSavePassword={() => {
-            void actions.handleSavePassword();
-          }}
+          onSavePassword={() => actions.handleSavePassword()}
           onToggleModelControl={(checked) => {
             void actions.handleToggleModelControl(checked);
           }}

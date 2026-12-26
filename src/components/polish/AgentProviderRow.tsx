@@ -111,11 +111,17 @@ export function AgentProviderRow({
       className={providerRowShellClass(isSelected, hasKey)}
       onClick={(event) => {
         if (!hasKey || needsLatestModel) return;
+        const interactive =
+          event.target instanceof Element
+            ? event.target.closest(
+                "button, input, label, [role='combobox'], [role='listbox'], [role='option'], [role='switch'], [role='dialog']",
+              )
+            : null;
         if (
-          event.target instanceof Element &&
-          event.target.closest(
-            "button, input, label, [role='combobox'], [role='listbox'], [role='option'], [role='switch'], [role='dialog']",
-          )
+          (interactive &&
+            interactive !== event.currentTarget &&
+            event.currentTarget.contains(interactive)) ||
+          (event.target instanceof Element && !event.currentTarget.contains(event.target))
         ) {
           return;
         }

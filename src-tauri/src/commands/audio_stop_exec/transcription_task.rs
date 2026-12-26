@@ -23,6 +23,13 @@ pub(super) struct TranscriptionTaskInput {
     pub selected_model_name: String,
 }
 
+fn emit_enhancing_started<R: tauri::Runtime>(app: &AppHandle<R>, generation: u64) {
+    let _ = app.emit(
+        "enhancing-started",
+        serde_json::json!({ "generation": generation }),
+    );
+}
+
 pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
     let TranscriptionTaskInput {
         ticket: _ticket,
@@ -502,7 +509,7 @@ pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
                 && !crate::recording::headless::is(task_generation);
 
             if should_emit_enhancing {
-                let _ = app_for_task.emit("enhancing-started", ());
+                emit_enhancing_started(&app_for_task, task_generation);
             }
 
             // Backend handles the complete flow
@@ -541,5 +548,30 @@ pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
             )
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit_enhancing_started;
+    use std::sync::{Arc, Mutex};
+    use tauri::Listener;
+
+    #[test]
+    fn enhancing_started_carries_its_take_generation() {
+        let app = tauri::test::mock_app();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let listener_seen = seen.clone();
+        app.listen("enhancing-started", move |event| {
+            let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+            listener_seen
+                .lock()
+                .unwrap()
+                .push(payload["generation"].as_u64());
+        });
+
+        emit_enhancing_started(app.handle(), 42);
+
+        assert_eq!(seen.lock().unwrap().as_slice(), &[Some(42)]);
     }
 }

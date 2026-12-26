@@ -61,12 +61,13 @@ pub(crate) fn rule_match_specificity(
     }
 
     if let Some(domain) = domain_target(&target) {
-        let host = active_app.browser_host.as_deref()?;
-        if !host_matches_domain(host, &domain) {
-            return None;
+        if let Some(host) = active_app.browser_host.as_deref() {
+            if !host_matches_domain(host, &domain) {
+                return None;
+            }
+            let exact = usize::from(host.trim_end_matches('.').eq_ignore_ascii_case(&domain));
+            return Some(DOMAIN_MATCH_BASE + domain.len() * 2 + exact);
         }
-        let exact = usize::from(host.trim_end_matches('.').eq_ignore_ascii_case(&domain));
-        return Some(DOMAIN_MATCH_BASE + domain.len() * 2 + exact);
     }
 
     app_name_target_matches(&target, active_app).then_some(target.len())
@@ -76,6 +77,7 @@ pub(crate) fn rule_match_specificity(
 /// Agent Note targets. Non-terminal apps use the established substring rule;
 /// terminals require an exact name so a loose row never runs a command.
 pub(crate) fn app_name_target_matches(target: &str, active_app: &ContextHint) -> bool {
+    let dotted = target.trim().contains('.');
     let target = canonical_app_identity(target);
     let Some(app_name) = active_app.app_name.as_deref().map(canonical_app_identity) else {
         return false;
@@ -83,7 +85,7 @@ pub(crate) fn app_name_target_matches(target: &str, active_app: &ContextHint) ->
     if target.is_empty() || app_name.is_empty() {
         return false;
     }
-    if classify(active_app) == AppCategory::Terminal {
+    if classify(active_app) == AppCategory::Terminal || dotted {
         app_name == target
     } else {
         app_name.contains(&target)
@@ -185,6 +187,56 @@ mod tests {
             assert!(same_app_identity(saved, runtime));
         }
         assert!(!same_app_identity("Google Chrome", "msedge.exe"));
+    }
+
+    #[test]
+    fn dotted_app_targets_match_desktop_apps_without_widening_website_rules() {
+        let code = ContextHint {
+            app_name: Some("code.exe".into()),
+            ..ContextHint::default()
+        };
+        assert!(rule_match_specificity(&rule("code.exe"), &code).is_some());
+        assert!(rule_match_specificity(
+            &rule("notepad.exe"),
+            &ContextHint {
+                app_name: Some("notepad.exe".into()),
+                ..ContextHint::default()
+            }
+        )
+        .is_some());
+
+        let zoom = ContextHint {
+            app_name: Some("zoom.us".into()),
+            ..ContextHint::default()
+        };
+        assert!(rule_match_specificity(&rule("zoom.us"), &zoom).is_some());
+
+        for (target, app_name) in [
+            ("notepad.exe", "Notepad++"),
+            ("app.exe", "WhatsApp"),
+            ("mail.exe", "Apple Mail"),
+        ] {
+            let desktop = ContextHint {
+                app_name: Some(app_name.into()),
+                ..ContextHint::default()
+            };
+            assert!(
+                rule_match_specificity(&rule(target), &desktop).is_none(),
+                "{target} must not substring-match {app_name}"
+            );
+        }
+
+        for app_name in ["Slack", "Google Chrome", "notgithub.com"] {
+            let desktop = ContextHint {
+                app_name: Some(app_name.into()),
+                ..ContextHint::default()
+            };
+            assert!(
+                rule_match_specificity(&rule("github.com"), &desktop).is_none(),
+                "github.com must not match {app_name}"
+            );
+        }
+        assert!(rule_match_specificity(&rule("github.com"), &browser("github.com")).is_some());
     }
 
     #[test]

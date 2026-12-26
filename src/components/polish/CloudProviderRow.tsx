@@ -20,8 +20,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, Key, RefreshCw, Settings2, Trash2, Zap } from "lucide-react";
+import { toast } from "sonner";
 import {
   formatModelCost,
   fromModelSelectValue,
@@ -38,6 +40,14 @@ import {
   type ProviderRowProps,
   type ProviderRowViewModel,
 } from "./providerRowShared";
+
+async function openApiKeyPage(url: string) {
+  try {
+    await invoke("plugin:opener|open_url", { url, with: null });
+  } catch {
+    toast.error("Couldn't open the provider page. Please try again.");
+  }
+}
 
 export function CloudProviderRow({
   props,
@@ -272,7 +282,7 @@ export function CloudProviderRow({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => window.open(provider.apiKeyUrl, "_blank")}
+                  onClick={() => void openApiKeyPage(provider.apiKeyUrl)}
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   Get key

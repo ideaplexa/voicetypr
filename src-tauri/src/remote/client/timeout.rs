@@ -44,6 +44,6 @@ pub(super) fn wav_duration_ms(audio_path: &str) -> Result<u64, String> {
     if spec.channels == 0 || spec.sample_rate == 0 {
         return Err("Invalid WAV metadata".to_string());
     }
-    let frames = reader.duration() as u64 / spec.channels as u64;
+    let frames = reader.duration() as u64;
     Ok(frames.saturating_mul(1000) / spec.sample_rate as u64)
 }

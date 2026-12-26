@@ -118,12 +118,16 @@ export class IslandMachine {
     return true;
   }
   foldStart() { if (this.state === 'start') this.state = this.committed || this.tentative ? 'live' : 'listening'; }
-  work(state: 'transcribing' | 'polishing', now: number) {
+  work(state: 'transcribing' | 'polishing', now: number, generation?: number) {
+    // A cold pill learns the take from this cue alone; later events are matched against it.
+    if (generation !== undefined && generation >= this.takeGeneration && this.observeGeneration(generation)) this.activeTakeGeneration = generation;
     if (this.recording) this.frozenSeconds = this.pending ? 0 : Math.floor((now - this.startedAt) / 1000);
     this.pending = false; this.clearStream(); this.state = state;
   }
-  outcome(payload: PasteOutcomePayload) {
-    if (this.recording || payload.generation !== undefined && !this.observeGeneration(payload.generation)) return false;
+  outcome(payload: PasteOutcomePayload, ownsCapsule = false) {
+    if (this.recording) return false;
+    const observed = payload.generation === undefined || this.observeGeneration(payload.generation);
+    if (!observed && !ownsCapsule) return false;
     this.clearStream(); this.words = payload.words; this.audioClip = payload.audio_clip === true; this.state = payload.outcome;
     return true;
   }

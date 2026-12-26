@@ -243,9 +243,10 @@ describe("Transcription performance — Windows", () => {
     fireEvent.click(cpuItem);
 
     await waitFor(() => {
-      expect(mockUpdateSettings).toHaveBeenCalledWith({
-        transcription_acceleration: "cpu",
-      });
+      expect(mockUpdateSettings).toHaveBeenCalledWith(
+        { transcription_acceleration: "cpu" },
+        { publishAfterSave: true },
+      );
     });
   });
 
@@ -256,9 +257,10 @@ describe("Transcription performance — Windows", () => {
     fireEvent.click(gpuItem);
 
     await waitFor(() => {
-      expect(mockUpdateSettings).toHaveBeenCalledWith({
-        transcription_acceleration: "gpu",
-      });
+      expect(mockUpdateSettings).toHaveBeenCalledWith(
+        { transcription_acceleration: "gpu" },
+        { publishAfterSave: true },
+      );
     });
   });
 
@@ -270,9 +272,10 @@ describe("Transcription performance — Windows", () => {
     fireEvent.click(autoItem);
 
     await waitFor(() => {
-      expect(mockUpdateSettings).toHaveBeenCalledWith({
-        transcription_acceleration: "auto",
-      });
+      expect(mockUpdateSettings).toHaveBeenCalledWith(
+        { transcription_acceleration: "auto" },
+        { publishAfterSave: true },
+      );
     });
   });
 });

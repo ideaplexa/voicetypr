@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, expect, it } from 'vitest';
 import { pillHarness } from '@/pill/test-harness';
 import { TakeQueue, type QueuedTake } from '@/pill/take-rows';
@@ -167,4 +168,21 @@ it('says the queue is full until a take finishes (a raised limit only)', async (
   expect(card.textContent).toContain('5 dictations still finishing');
   h.emit('take-queue', { takes: [2, 3, 4, 5].map(g => take(g, g === 2 ? 'transcribing' : 'waiting')) }); await h.settle(400);
   expect(h.root.querySelector('[data-key="queue_full"]')).toBeNull();
+});
+
+it('keeps the overflow count anchored on a left-aligned pill', async () => {
+  h = pillHarness(); await h.settle(0);
+  h.emit('pill-geometry', { anchor: 'bottom-left', anchorX: 11, anchorY: 425 });
+  h.emit('take-queue', { takes: [take(1, 'transcribing'), take(2, 'waiting'), take(3, 'waiting'), take(4, 'waiting'), take(5, 'waiting')] });
+  await h.settle(100);
+  const rows = h.get('.take-rows');
+  expect(rows.dataset.anchor).toBe('bottom-left');
+  expect(rows.style.left).toBe('11px');
+  expect(h.get('.take-more').hidden).toBe(false);
+
+  const css = readFileSync('src/pill.css', 'utf8');
+  const base = /(?:^|\n)\.take-more \{([^}]*)\}/.exec(css)?.[1] ?? '';
+  expect(base).not.toContain('translate:-50%');
+  expect(css).toMatch(/\.take-rows\[data-anchor\$="-center"\] \.take-more \{[^}]*translate:-50%/);
+  expect(css).toMatch(/\.take-rows\[data-anchor\$="-right"\] \.take-more \{[^}]*left:auto;right:0/);
 });

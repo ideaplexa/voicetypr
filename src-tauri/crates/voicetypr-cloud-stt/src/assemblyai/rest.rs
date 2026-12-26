@@ -18,7 +18,7 @@ const LABEL: &str = "AssemblyAI";
 // AssemblyAI documents a 2.2 GB upload cap. Keep the read bounded even though
 // ordinary dictation WAVs are orders of magnitude smaller.
 const MAX_AUDIO_BYTES: usize = 2_200_000_000;
-const POLL_TIMEOUT: Duration = Duration::from_secs(120);
+pub const POLL_TIMEOUT: Duration = common::REQUEST_TIMEOUT;
 const DELETE_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn authorization(key: &str) -> Result<HeaderValue, common::SttError> {

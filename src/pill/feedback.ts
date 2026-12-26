@@ -2,7 +2,7 @@ import type { CommandSkippedReason, SendSkippedReason, DictationBlocked, Dictati
 import { POLISH_SKIPPED_REASON_COPY } from '@/lib/polishFallback';
 import type { IslandIcon } from '@/pill/icons';
 import { deliveryError, deliveryFeedback } from '@/lib/kept-delivery';
-import { elapsed } from '@/pill/copy';
+import { copiedTitle, elapsed } from '@/pill/copy';
 export type CardCommand = { command: 'island_action'; action: IslandAction } | { command: 'retry_kept_dictation'; id: string; engine: string | null } | { command: 'transcribe_anyway' | 'discard_kept_dictation'; id: string } | { command: 'copy_last_pre_polish' | 'paste_held_dictation' | 'dismiss_held_dictation'; generation: number } | { command: 'copy_cli_command'; commandText: string };
 export interface CardAction { label: string; call: CardCommand }
 export interface FeedbackCard { key: string; title: string; sub: string; tone: 'neutral' | 'amber' | 'red'; duration: number | null; expiresAt?: number; liveGeneration?: number; recoveryGeneration?: number; retryFailed?: boolean; micStatus?: { generation: number; resolves: 'new_take' | 'recording' }; glyph?: IslandIcon; closeLabel?: string; actions: CardAction[];
@@ -213,4 +213,14 @@ export function noticeCard(e: IslandNotice) {
     return card(`notice:${e.kind}`,noticeCopy[e.kind],recovery,6500,'amber');
   }
   return card(`notice:${e.kind}`,noticeCopy[e.kind],e.kind === 'secure_input' ? 'If your shortcut is unavailable, start from the tray or mic. Use the island to stop or cancel.' : e.kind === 'open_dashboard_failed' ? 'Open it from its menu bar or tray icon' : e.kind === 'cancel_failed' ? 'If its light stays on, restart Voicetypr' : '',e.kind === 'finishing' ? 600 : e.kind === 'long_silence' ? null : 3500);
+}
+export function clipboardOutcomeCard(outcome: 'copied' | 'no_permission', appName: string, mac: boolean): FeedbackCard {
+  const permission = outcome === 'no_permission';
+  return {
+    key: outcome,
+    title: permission ? 'Allow Accessibility to paste automatically' : copiedTitle(mac),
+    sub: permission ? `Your words are copied — press ${mac ? '⌘V' : 'Ctrl+V'} for now` : `${appName || 'The app'} didn't accept the paste`,
+    tone: 'amber', glyph: 'clipboard', duration: null,
+    actions: permission ? [action(mac ? 'Open System Settings' : 'Open Privacy settings', 'open_accessibility')] : [],
+  };
 }

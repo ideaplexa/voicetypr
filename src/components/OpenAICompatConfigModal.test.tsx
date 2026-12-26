@@ -62,6 +62,37 @@ describe("OpenAICompatConfigModal", () => {
     });
   });
 
+  it("keeps Saving visible and ignores another submit until async onSubmit finishes", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const invokeMock = invoke as unknown as Mock;
+    invokeMock.mockResolvedValueOnce(undefined);
+    let finishSubmit: () => void = () => {};
+    const asyncSubmit = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSubmit = resolve;
+        }),
+    );
+
+    render(<OpenAICompatConfigModal isOpen={true} onClose={mockOnClose} onSubmit={asyncSubmit} />);
+    fireEvent.change(screen.getByLabelText("API Base URL"), {
+      target: { value: "https://api.example.com/v1" },
+    });
+    fireEvent.change(screen.getByLabelText("Model ID"), {
+      target: { value: "test-model" },
+    });
+    fireEvent.click(screen.getByText("Test"));
+    await waitFor(() => expect(screen.getByText("Save")).not.toBeDisabled());
+
+    fireEvent.click(screen.getByText("Save"));
+    expect(await screen.findByText("Saving...")).toBeDisabled();
+    fireEvent.click(screen.getByText("Saving..."));
+    expect(asyncSubmit).toHaveBeenCalledTimes(1);
+
+    finishSubmit();
+    await waitFor(() => expect(screen.getByText("Save")).not.toBeDisabled());
+  });
+
   it("disables save until inputs valid and Test passes", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const invokeMock = invoke as unknown as Mock;

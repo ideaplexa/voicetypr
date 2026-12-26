@@ -4,6 +4,48 @@ use super::super::{AppliedWritingOperation, WritingOperationKind};
 use super::matching::{candidate_has_boundaries, span_in_protected_token};
 use super::replacements::LibraryRuleApplication;
 
+fn exact_target_is_present(text: &str, start: usize, target_text: &str) -> bool {
+    let Some(end) = start.checked_add(target_text.len()) else {
+        return false;
+    };
+    text.get(start..end) == Some(target_text) && candidate_has_boundaries(text, start, end)
+}
+
+fn target_already_covers_match(
+    text: &str,
+    application: &LibraryRuleApplication,
+    regex: &regex::Regex,
+    start: usize,
+    end: usize,
+) -> bool {
+    if application
+        .target_start
+        .checked_add(application.target_text.len())
+        .is_some_and(|end| end == application.target_end)
+        && exact_target_is_present(text, application.target_start, &application.target_text)
+    {
+        return true;
+    }
+
+    if application.source_form.to_lowercase() == application.target_text.to_lowercase()
+        && text.get(start..end) == Some(application.target_text.as_str())
+    {
+        return true;
+    }
+
+    regex.find_iter(&application.target_text).any(|inside| {
+        let Some(target_start) = start.checked_sub(inside.start()) else {
+            return false;
+        };
+        let Some(target_end) = target_start.checked_add(application.target_text.len()) else {
+            return false;
+        };
+        target_start <= start
+            && end <= target_end
+            && text.get(target_start..target_end) == Some(application.target_text.as_str())
+    })
+}
+
 #[derive(Clone)]
 struct FinalGuardCandidate {
     start: usize,
@@ -46,6 +88,9 @@ fn collect_final_guard_candidates(
             if !candidate_has_boundaries(text, mat.start(), mat.end())
                 || span_in_protected_token(text, mat.start(), mat.end())
             {
+                continue;
+            }
+            if target_already_covers_match(text, application, &regex, mat.start(), mat.end()) {
                 continue;
             }
             if mat.start() == application.target_start {

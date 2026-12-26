@@ -294,4 +294,131 @@ describe("SettingsContext work in turn with saves", () => {
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ current_model: "", current_model_engine: "whisper", speech_language: "de" });
   });
+
+  it("skips a publish-after-save update when a newer revision supersedes it", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.onboarding_completed).toBe(false));
+
+    let first: Promise<void> | undefined;
+    let second: Promise<void> | undefined;
+    act(() => {
+      first = result.current.updateSettings(
+        { onboarding_completed: true },
+        { publishAfterSave: true },
+      );
+      second = result.current.updateSettings(
+        { onboarding_completed: false },
+        { publishAfterSave: true },
+      );
+    });
+    await act(async () => {
+      await first;
+      await second;
+    });
+
+    const saves = vi.mocked(invoke).mock.calls.filter(([command]) => command === "save_settings");
+    expect(saves).toHaveLength(1);
+    expect(saves[0]?.[1]).toMatchObject({
+      settings: { onboarding_completed: false },
+      changedKeys: ["onboarding_completed"],
+    });
+  });
+});
+
+describe("SettingsContext rolling back failed saves", () => {
+  async function twoThemeSaves(outcomes: boolean[]) {
+    const saved: unknown[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") {
+        const ok = outcomes[saved.length];
+        saved.push((args as { settings: AppSettings }).settings.theme);
+        if (!ok) throw new Error("disk");
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+    await act(async () => {
+      await Promise.allSettled([
+        result.current.updateSettings({ theme: "dark" }),
+        result.current.updateSettings({ theme: "light" }),
+      ]);
+    });
+    return { saved, result };
+  }
+
+  it("returns to the value on disk, not an unsaved edit, when both saves fail", async () => {
+    const { result } = await twoThemeSaves([false, false]);
+    expect(result.current.settings?.theme).toBe("system");
+  });
+
+  it("returns to the earlier save when only the later one fails", async () => {
+    const { result, saved } = await twoThemeSaves([true, false]);
+    expect(saved).toEqual(["dark", "light"]);
+    expect(result.current.settings?.theme).toBe("dark");
+  });
+
+  it("skips a queued optimistic save for a key already adopted from the backend", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const saved: Array<{ theme: string; keys: string[] }> = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") {
+        const { settings, changedKeys } = args as { settings: AppSettings; changedKeys: string[] };
+        saved.push({ theme: settings.theme, keys: changedKeys });
+        if (saved.length === 1) await firstGate;
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+
+    let first!: Promise<void>;
+    let queued!: Promise<void>;
+    act(() => {
+      first = result.current.updateSettings({ update_channel: "beta" });
+      queued = result.current.updateSettings({ theme: "dark" });
+      result.current.adoptSaved?.({ theme: "light" });
+    });
+    await act(async () => {
+      releaseFirst();
+      await Promise.all([first, queued]);
+    });
+
+    expect(saved).toEqual([{ theme: "light", keys: ["update_channel"] }]);
+    expect(result.current.settings?.theme).toBe("light");
+  });
+
+  it("leaves another action's unsaved edit out of a save", async () => {
+    const snapshots: AppSettings[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "get_settings") return initialSettings;
+      if (command === "save_settings") {
+        snapshots.push((args as { settings: AppSettings }).settings);
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const { result } = renderHook(() => useSettings(), { wrapper: SettingsProvider });
+    await waitFor(() => expect(result.current.settings?.theme).toBe("system"));
+    await act(async () => {
+      await Promise.all([
+        result.current.updateSettings({ theme: "dark" }),
+        result.current.updateSettings({ update_channel: "beta" }),
+      ]);
+    });
+    expect(snapshots[0]).toMatchObject({ theme: "dark", update_channel: "stable" });
+    expect(snapshots[1]).toMatchObject({ theme: "dark", update_channel: "beta" });
+  });
 });

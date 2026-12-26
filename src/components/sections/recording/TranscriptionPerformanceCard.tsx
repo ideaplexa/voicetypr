@@ -31,6 +31,7 @@ export function TranscriptionPerformanceCard() {
     modelManagement?.models[settings?.current_model ?? ""]?.gpu_controls_available === true;
   const [accelerationStatus, setAccelerationStatus] = useState<AccelerationStatus | null>(null);
   const [testingAcceleration, setTestingAcceleration] = useState(false);
+  const [pendingAcceleration, setPendingAcceleration] = useState<TranscriptionAcceleration | null>(null);
 
   const loadAccelerationStatus = useCallback(async () => {
     try {
@@ -54,15 +55,23 @@ export function TranscriptionPerformanceCard() {
   if (!settings || !isWindows || !gpuControlsAvailable) return null;
 
   const handleAccelerationChange = async (value: TranscriptionAcceleration) => {
-    await updateSettings({ transcription_acceleration: value });
-    await loadAccelerationStatus();
-    toast.success(
-      value === "auto"
-        ? "Acceleration set to Auto"
-        : value === "gpu"
-          ? "GPU acceleration preferred"
-          : "CPU-only transcription enabled",
-    );
+    setPendingAcceleration(value);
+    try {
+      await updateSettings({ transcription_acceleration: value }, { publishAfterSave: true });
+      await loadAccelerationStatus();
+      toast.success(
+        value === "auto"
+          ? "Acceleration set to Auto"
+          : value === "gpu"
+            ? "GPU acceleration preferred"
+            : "CPU-only transcription enabled",
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast.error("Failed to change acceleration", { description: message });
+    } finally {
+      setPendingAcceleration(null);
+    }
   };
 
   const handleTestAcceleration = async () => {
@@ -90,14 +99,16 @@ export function TranscriptionPerformanceCard() {
     }
   };
 
+  const acceleration = pendingAcceleration ?? settings.transcription_acceleration ?? "auto";
+
   return (
     <SettingsCard title="Transcription performance">
       <SettingRow
         title="Acceleration"
         description={
-          (settings.transcription_acceleration ?? "auto") === "auto"
+          acceleration === "auto"
             ? "Use GPU when available, fall back to CPU (recommended)"
-            : (settings.transcription_acceleration ?? "auto") === "gpu"
+            : acceleration === "gpu"
               ? "Always use the GPU"
               : "Always use the CPU"
         }
@@ -108,7 +119,8 @@ export function TranscriptionPerformanceCard() {
               { value: "gpu", label: "GPU" },
               { value: "cpu", label: "CPU" },
             ]}
-            value={settings.transcription_acceleration ?? "auto"}
+            value={acceleration}
+            disabled={pendingAcceleration !== null}
             onValueChange={(value) => {
               if (value != null) void handleAccelerationChange(value);
             }}

@@ -55,6 +55,7 @@ function learn(settings: WritingSettings, suggestion: DictionarySuggestion): Cha
 
 type DictionarySuggestionsState = {
   suggestions: DictionarySuggestion[];
+  busy: ReadonlySet<string>;
   load: () => Promise<void>;
   offer: (offered: DictionarySuggestion[]) => void;
   accept: (suggestion: DictionarySuggestion) => Promise<void>;
@@ -62,6 +63,18 @@ type DictionarySuggestionsState = {
 };
 
 export const useDictionarySuggestions = create<DictionarySuggestionsState>((set, get) => {
+  const begin = (id: string): boolean => {
+    if (get().busy.has(id)) return false;
+    const busy = new Set(get().busy);
+    busy.add(id);
+    set({ busy });
+    return true;
+  };
+  const end = (id: string): void => {
+    const busy = new Set(get().busy);
+    busy.delete(id);
+    set({ busy });
+  };
   const setStatus = async (
     suggestion: DictionarySuggestion,
     status: DictionarySuggestion["status"],
@@ -72,13 +85,22 @@ export const useDictionarySuggestions = create<DictionarySuggestionsState>((set,
       suggestions: status === "pending" ? [...others, { ...suggestion, status }] : others,
     });
   };
-  const restore = (suggestion: DictionarySuggestion) =>
-    setStatus(suggestion, "pending").catch((error) =>
-      toast.error(getErrorMessage(error, "Couldn't restore the suggestion")),
-    );
+  // `revert` runs under the same guard, so a skipped Undo changes nothing.
+  const restore = async (suggestion: DictionarySuggestion, revert?: () => void) => {
+    if (!begin(suggestion.id)) return;
+    try {
+      revert?.();
+      await setStatus(suggestion, "pending");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Couldn't restore the suggestion"));
+    } finally {
+      end(suggestion.id);
+    }
+  };
 
   return {
     suggestions: [],
+    busy: new Set<string>(),
     load: async () => {
       try {
         set({
@@ -95,46 +117,56 @@ export const useDictionarySuggestions = create<DictionarySuggestionsState>((set,
       });
     },
     accept: async (suggestion) => {
-      const writing = useWritingSettings.getState();
-      if (!(await writing.load())) {
-        toast.error("Couldn't open your Dictionary");
-        return;
-      }
-      const change = learn(useWritingSettings.getState().settings, suggestion);
-      if (!change) {
-        toast.error("This word already has a spoken form or language. Edit it in Dictionary.");
-        return;
-      }
-      writing.update(change.apply);
-      await writing.flush();
-      if (!change.present(useWritingSettings.getState().settings)) return;
+      if (!begin(suggestion.id)) return;
       try {
-        await setStatus(suggestion, "accepted");
-      } catch (error) {
-        writing.update(change.undo(useWritingSettings.getState().settings));
-        toast.error(getErrorMessage(error, "Couldn't add the word"));
-        return;
-      }
-      toast.success(`Added “${suggestion.word}” to your Dictionary`, {
-        action: {
-          label: "Undo",
-          onClick: () => {
-            writing.update(change.undo(useWritingSettings.getState().settings));
-            void restore(suggestion);
+        const writing = useWritingSettings.getState();
+        if (!(await writing.load())) {
+          toast.error("Couldn't open your Dictionary");
+          return;
+        }
+        const change = learn(useWritingSettings.getState().settings, suggestion);
+        if (!change) {
+          toast.error("This word already has a spoken form or language. Edit it in Dictionary.");
+          return;
+        }
+        writing.update(change.apply);
+        await writing.flush();
+        if (!change.present(useWritingSettings.getState().settings)) return;
+        try {
+          await setStatus(suggestion, "accepted");
+        } catch (error) {
+          writing.update(change.undo(useWritingSettings.getState().settings));
+          toast.error(getErrorMessage(error, "Couldn't add the word"));
+          return;
+        }
+        toast.success(`Added “${suggestion.word}” to your Dictionary`, {
+          action: {
+            label: "Undo",
+            onClick: () =>
+              void restore(suggestion, () =>
+                writing.update(change.undo(useWritingSettings.getState().settings)),
+              ),
           },
-        },
-      });
+        });
+      } finally {
+        end(suggestion.id);
+      }
     },
     dismiss: async (suggestion) => {
+      if (!begin(suggestion.id)) return;
       try {
-        await setStatus(suggestion, "dismissed");
-      } catch (error) {
-        toast.error(getErrorMessage(error, "Couldn't dismiss the suggestion"));
-        return;
+        try {
+          await setStatus(suggestion, "dismissed");
+        } catch (error) {
+          toast.error(getErrorMessage(error, "Couldn't dismiss the suggestion"));
+          return;
+        }
+        toast.success("Suggestion dismissed", {
+          action: { label: "Undo", onClick: () => void restore(suggestion) },
+        });
+      } finally {
+        end(suggestion.id);
       }
-      toast.success("Suggestion dismissed", {
-        action: { label: "Undo", onClick: () => void restore(suggestion) },
-      });
     },
   };
 });

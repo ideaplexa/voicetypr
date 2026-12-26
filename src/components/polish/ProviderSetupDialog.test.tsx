@@ -244,6 +244,38 @@ describe("ProviderSetupDialog speed guidance and latency chips", () => {
     expect(onSelectModel).toHaveBeenCalledWith("pi", "", { autoDefault: false });
   });
 
+  it("lets a mouse click select a ready agent row inside the dialog", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    const onSelectModel = vi.fn(async () => {});
+    render(
+      <ProviderSetupDialog
+        {...makeProps({ providerTab: "local", onSelectModel })}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Select pi" }));
+
+    expect(onSelectModel).toHaveBeenCalledWith("pi", "", { autoDefault: true });
+  });
+
+  it("opens the provider key page through the Tauri opener", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    render(
+      <ProviderSetupDialog
+        {...makeProps({ providerApiKeys: { openai: false, pi: true } })}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Get key/i }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", {
+        url: "https://platform.openai.com/api-keys",
+        with: null,
+      }),
+    );
+  });
+
   it("fails soft to 'not used yet' when get_ai_polish_stats rejects", async () => {
     vi.mocked(invoke).mockRejectedValue(new Error("store unavailable"));
 

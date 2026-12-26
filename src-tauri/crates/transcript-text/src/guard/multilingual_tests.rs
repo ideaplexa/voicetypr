@@ -31,6 +31,16 @@ fn business_values_survive_spacing_but_not_substitution_or_loss() {
         ),
         ("Gemäß § 12 gilt die Frist", "Gemäß 12 gilt die Frist."),
         ("Nach § 12 gelten zwei Fristen", "Nach gelten zwei Fristen."),
+        ("Pay £50 today", "Pay fifty today."),
+        ("Pay ¥50 today", "Pay fifty today."),
+        ("Pay ₹50 today", "Pay fifty today."),
+        ("Pay ৳50 today", "Pay fifty today."),
+        ("Pay ₨50 today", "Pay fifty today."),
+        ("Pay the invoice", "Pay £50."),
+        ("Pay the invoice", "Pay ¥50."),
+        ("Pay the invoice", "Pay ₹50."),
+        ("Pay the invoice", "Pay ৳50."),
+        ("Pay the invoice", "Pay ₨50."),
     ] {
         for author in [Author::BuiltIn, Author::Hosted] {
             assert_eq!(check(input, output, author), Err(ChangedNumber), "{input}");

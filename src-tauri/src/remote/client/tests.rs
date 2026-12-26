@@ -8,6 +8,31 @@ use super::requests::context_header_value;
 use super::timeout::{calculate_timeout_ms, timeout_ms_for_wav_file, wav_duration_ms};
 use super::types::{RemoteServerConnection, TranscriptionRequest, TranscriptionSource};
 
+fn write_wav(path: &std::path::Path, sample_rate: u32, channels: u16, secs: f32) {
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    let frames = (secs * sample_rate as f32) as usize;
+    for _ in 0..frames {
+        for _ in 0..channels {
+            writer.write_sample(0i16).unwrap();
+        }
+    }
+    writer.finalize().unwrap();
+}
+
+#[test]
+fn stereo_wav_duration_is_not_divided_by_channels_twice() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    write_wav(file.path(), 16_000, 2, 1.0);
+    let duration = wav_duration_ms(file.path().to_str().unwrap()).unwrap();
+    assert_eq!(duration, 1000);
+}
+
 #[test]
 fn a_recording_that_cannot_be_read_is_never_named_in_the_log() {
     let missing = "/Users/jane/Library/Application Support/Voicetypr/recordings/private-take.wav";
