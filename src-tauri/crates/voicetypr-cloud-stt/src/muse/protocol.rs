@@ -15,6 +15,24 @@ pub(super) struct Handshake<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct TranscribeRequest {
+    pub(super) model: &'static str,
+    pub(super) audio_encoding: &'static str,
+    pub(super) mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) language_bias: Option<[&'static str; 1]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) keywords: Vec<String>,
+}
+
+/// Only the final text is needed; other documented fields are ignored.
+#[derive(Deserialize)]
+pub(super) struct TranscribeResponse {
+    pub(super) transcript: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Authorization<'a> {
     pub(super) access_token: &'a str,
 }

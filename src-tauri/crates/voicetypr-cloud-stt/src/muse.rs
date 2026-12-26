@@ -1,5 +1,7 @@
-//! Muse Voice Transcribe batch and live transcription over its realtime WebSocket API.
-//! Wire reference: https://dev.meta.ai/docs/api-reference/voice/realtime
+//! Muse Voice Transcribe batch transcription over multipart upload and live
+//! transcription over its realtime WebSocket API.
+//! Wire references: https://dev.meta.ai/docs/api-reference/voice/transcribe and
+//! https://dev.meta.ai/docs/api-reference/voice/realtime
 
 mod input;
 mod protocol;
@@ -9,7 +11,7 @@ mod types;
 mod validate;
 pub mod ws;
 
-pub use transcribe::{is_muse_wav, transcribe, transcribe_wav_at};
+pub use transcribe::{is_muse_wav, request_timeout, transcribe, transcribe_wav_at};
 pub use types::{MuseConfig, MuseError, MuseTranscript, MODEL};
 pub use validate::validate_key;
 
@@ -24,18 +26,15 @@ use std::time::Duration;
 #[cfg(test)]
 use tokio::time::timeout;
 #[cfg(test)]
-use tokio_tungstenite::tungstenite::{
-    http::header::AUTHORIZATION, protocol::frame::coding::CloseCode, Message,
-};
+use tokio_tungstenite::tungstenite::{http::header::AUTHORIZATION, Message};
 #[cfg(test)]
-use transcribe::{stt_error, transcribe_with_read_timeout};
+use transcribe::{
+    stt_error, transcribe_endpoint, transcribe_with_deadlines, Deadlines, MAX_RESPONSE_BYTES,
+};
 #[cfg(test)]
 use transport::upgrade_request;
 #[cfg(test)]
-use types::{
-    CHUNK_BYTES, CHUNK_MS, MAX_KEYWORDS, MAX_KEYWORD_CHARS, MAX_MESSAGE_BYTES, MAX_WAV_BYTES,
-    SAMPLE_RATE,
-};
+use types::{MAX_KEYWORDS, MAX_KEYWORD_CHARS, MAX_WAV_BYTES, SAMPLE_RATE};
 #[cfg(test)]
 use validate::{validate_key_at, validation_error};
 

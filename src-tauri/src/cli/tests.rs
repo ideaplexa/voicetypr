@@ -329,7 +329,7 @@ fn cli_parses_muse_probe_and_redacts_debug_arguments() {
         "--vocab-file",
         "private.txt",
         "--endpoint",
-        "ws://127.0.0.1:12345/private",
+        "https://127.0.0.1:12345/private",
     ])
     .unwrap()
     .command
@@ -344,7 +344,7 @@ fn cli_parses_muse_probe_and_redacts_debug_arguments() {
     assert_eq!(args.vocab_file, Some(PathBuf::from("private.txt")));
     assert_eq!(
         args.endpoint.as_deref(),
-        Some("ws://127.0.0.1:12345/private")
+        Some("https://127.0.0.1:12345/private")
     );
 }
 

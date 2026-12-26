@@ -186,7 +186,7 @@ struct TranscribeMuseArgs {
     /// UTF-8 vocabulary with one keyword or phrase per line.
     #[arg(long)]
     vocab_file: Option<PathBuf>,
-    /// WebSocket override. Use only a trusted wss URL or a loopback mock.
+    /// HTTPS endpoint override. Use only a trusted https URL.
     #[arg(long)]
     endpoint: Option<String>,
 }
