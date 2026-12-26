@@ -120,6 +120,30 @@ pub(super) fn record_successful_validation(cache: &Cache) -> DateTime<Utc> {
     validation_time + Duration::days(OFFLINE_GRACE_PERIOD_DAYS)
 }
 
+/// Maximum allowed forward clock skew on a saved validation timestamp before
+/// treating the local clock as rolled back and requiring online validation.
+pub(super) const MAX_CLOCK_SKEW_MINUTES: i64 = 5;
+
+pub(super) fn validate_paid_grace_anchor(
+    validation_time: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(DateTime<Utc>, i64), &'static str> {
+    if validation_time > now + Duration::minutes(MAX_CLOCK_SKEW_MINUTES) {
+        return Err(
+            "Couldn't verify the license because the system clock is earlier than its last verification. Check your clock, connect to the internet, and revalidate.",
+        );
+    }
+    let verification_expires_at = validation_time + Duration::days(OFFLINE_GRACE_PERIOD_DAYS);
+    if now >= verification_expires_at {
+        return Err(
+            "Couldn't verify the license and the offline grace period has ended. Connect to the internet and revalidate.",
+        );
+    }
+    let seconds_remaining = (verification_expires_at - now).num_seconds();
+    let days_remaining = ((seconds_remaining + 86_399) / 86_400).max(1);
+    Ok((verification_expires_at, days_remaining))
+}
+
 pub(super) fn preserve_paid_entitlement(cache: &Cache) -> Result<LicenseStatus, String> {
     let now = Utc::now();
     let validation_time = match last_successful_validation(cache) {
@@ -159,16 +183,8 @@ pub(super) fn preserve_paid_entitlement(cache: &Cache) -> Result<LicenseStatus, 
             now
         }
     };
-    let verification_expires_at = validation_time + Duration::days(OFFLINE_GRACE_PERIOD_DAYS);
-    if now >= verification_expires_at {
-        return Err(
-            "Couldn't verify the license and the offline grace period has ended. Connect to the internet and revalidate."
-                .to_string(),
-        );
-    }
-
-    let seconds_remaining = (verification_expires_at - now).num_seconds();
-    let days_remaining = ((seconds_remaining + 86_399) / 86_400).max(1);
+    let (verification_expires_at, days_remaining) =
+        validate_paid_grace_anchor(validation_time, now).map_err(str::to_string)?;
     let failures = record_validation_failure(cache);
     let status = licensed_status(
         verification_state_for_failures(failures),

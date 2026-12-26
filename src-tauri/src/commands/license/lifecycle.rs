@@ -266,16 +266,11 @@ pub async fn deactivate_license(app: AppHandle) -> Result<(), String> {
                 "Deactivation failed. License remains in keychain. Please retry when connected."
             );
 
-            // Clear cache even on failure
-            // let cache = app.cache();
-            match cache.remove(LICENSE_CACHE_KEY) {
-                Ok(_) => log::info!("Cleared license cache after deactivation failure"),
-                Err(e) => log::warn!("Failed to clear cache after deactivation failure: {}", e),
-            }
-            // Keep the last validation timestamp even on failure
-            // The deactivation failed, so everything should remain as-is
+            // Keep cached status and last validation timestamp intact on failure so
+            // a failed deactivation neither alters entitlement nor advances the
+            // shared cache revision past an in-flight background revocation.
 
-            // Reset recording state even on API failure (since we removed from keychain)
+            // Reset recording state on API failure
             let app_state = app.state::<AppState>();
             settle_recording_state(&app_state, "after deactivation failure");
 

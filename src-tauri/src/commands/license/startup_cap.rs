@@ -1,12 +1,11 @@
 use super::state::{
     consecutive_validation_failures, is_within_trial_grace_period, last_successful_validation,
-    offline_trial, verification_state_for_failures, Cache, OfflineTrial, OFFLINE_GRACE_PERIOD_DAYS,
-    TRIAL_EXPIRES_KEY,
+    offline_trial, verification_state_for_failures, Cache, OfflineTrial, TRIAL_EXPIRES_KEY,
 };
 use super::store::{cache_license_status_with_ttl, licensed_status};
 use crate::license::{LicenseState, LicenseStatus};
 use crate::AppState;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use std::future::Future;
 use std::sync::atomic::Ordering;
 use tauri::AppHandle;
@@ -57,10 +56,6 @@ where
     }
 }
 
-/// Maximum allowed forward clock skew on a saved validation timestamp before
-/// treating the local clock as rolled back and requiring online validation.
-const MAX_CLOCK_SKEW_MINUTES: i64 = 5;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BackgroundSettlementAction {
     Apply,
@@ -89,15 +84,8 @@ pub(super) fn provisional_paid_status_from_anchor(
     now: DateTime<Utc>,
 ) -> Option<LicenseStatus> {
     let validation_time = last_validation?;
-    if validation_time > now + Duration::minutes(MAX_CLOCK_SKEW_MINUTES) {
-        return None;
-    }
-    let verification_expires_at = validation_time + Duration::days(OFFLINE_GRACE_PERIOD_DAYS);
-    if now >= verification_expires_at {
-        return None;
-    }
-    let seconds_remaining = (verification_expires_at - now).num_seconds();
-    let days_remaining = ((seconds_remaining + 86_399) / 86_400).max(1);
+    let (verification_expires_at, days_remaining) =
+        super::store::validate_paid_grace_anchor(validation_time, now).ok()?;
     Some(licensed_status(
         verification_state_for_failures(failures),
         Some(format!("{} days offline remaining", days_remaining)),
@@ -149,8 +137,11 @@ pub(super) fn cache_provisional_license_status(cache: &Cache, status: &LicenseSt
 
 #[cfg(test)]
 mod tests {
+    use super::super::state::OFFLINE_GRACE_PERIOD_DAYS;
+    use super::super::store::{validate_paid_grace_anchor, MAX_CLOCK_SKEW_MINUTES};
     use super::*;
     use crate::license::LicenseVerificationState;
+    use chrono::Duration;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
     use std::time::Instant;
@@ -264,6 +255,19 @@ mod tests {
             decide_background_settlement(3, 4, 7, 8),
             BackgroundSettlementAction::DiscardStaleGeneration
         );
+    }
+
+    #[test]
+    fn paid_grace_anchor_rejects_future_clock_and_accepts_small_skew() {
+        let now = Utc::now();
+        let rolled_back = now + Duration::minutes(MAX_CLOCK_SKEW_MINUTES + 1);
+        assert!(validate_paid_grace_anchor(rolled_back, now).is_err());
+
+        let small_skew = now + Duration::minutes(MAX_CLOCK_SKEW_MINUTES);
+        assert!(validate_paid_grace_anchor(small_skew, now).is_ok());
+
+        let expired = now - Duration::days(OFFLINE_GRACE_PERIOD_DAYS + 1);
+        assert!(validate_paid_grace_anchor(expired, now).is_err());
     }
 
     #[test]

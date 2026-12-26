@@ -1,21 +1,23 @@
-use super::lifecycle::activate_license_internal;
+use super::lifecycle::settle_recording_state;
 use super::state::{
     format_duration, hours_to_days, is_within_trial_grace_period, offline_trial,
     should_delete_invalid_license, Cache, CachedLicenseStatus, OfflineTrial, CACHE_TTL_HOURS,
     LAST_TRIAL_VALIDATION_KEY, LICENSE_CACHE_KEY, LICENSE_CHECK_FAILED, TRIAL_EXPIRES_KEY,
 };
 use super::store::{
-    cache_license_status, licensed_status, preserve_paid_entitlement, read_license_status_cache,
-    record_successful_validation, revoke_paid_entitlement,
+    cache_license_status, clear_license_status_cache, licensed_status, preserve_paid_entitlement,
+    read_license_status_cache, record_successful_validation, revoke_paid_entitlement,
+    seed_runtime_license_cache,
 };
 use crate::license::{
-    api_client::{LicenseValidationError, LicenseValidationFailureKind},
-    LicenseState, LicenseStatus, LicenseValidateResponse, LicenseVerificationState,
+    api_client::{LicenseApiClient, LicenseValidationError, LicenseValidationFailureKind},
+    device, LicenseState, LicenseStatus, LicenseValidateResponse, LicenseVerificationState,
     TrialCheckResponse,
 };
 use crate::simple_cache::SetItemOptions;
+use crate::AppState;
 use chrono::{DateTime, Duration, Utc};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 pub(super) enum PaidValidationOutcome {
     Settled(Result<LicenseStatus, String>),
@@ -77,23 +79,10 @@ pub(super) async fn apply_paid_validation_outcome(
                 if message.to_lowercase().contains("different device") && !repair_timeout.is_zero()
                 {
                     log::info!("Attempting to repair the device activation");
-                    match tokio::time::timeout(
-                        repair_timeout,
-                        activate_license_internal(license_key.to_string(), app.clone(), cache),
-                    )
-                    .await
+                    if let Some(status) =
+                        repair_device_activation(app, cache, license_key, repair_timeout).await
                     {
-                        Ok(Ok(status)) => return PaidValidationOutcome::Settled(Ok(status)),
-                        Ok(Err(_)) => {
-                            log::warn!(
-                                "Automatic device activation repair failed; preserving offline access"
-                            );
-                        }
-                        Err(_) => {
-                            log::warn!(
-                                "Automatic device activation repair timed out; preserving offline access"
-                            );
-                        }
+                        return PaidValidationOutcome::Settled(Ok(status));
                     }
                 }
 
@@ -113,6 +102,63 @@ pub(super) async fn apply_paid_validation_outcome(
                 "License verification unavailable after bounded retries; preserving offline access"
             );
             PaidValidationOutcome::Settled(preserve_paid_entitlement(cache))
+        }
+    }
+}
+
+/// Repair a `"different device"` mismatch for a key that is already stored in
+/// secure storage. Avoids synchronous keychain writes inside the timeout so
+/// secure-store lock contention cannot exceed `repair_timeout`.
+async fn repair_device_activation(
+    app: &AppHandle,
+    cache: &Cache,
+    license_key: &str,
+    repair_timeout: std::time::Duration,
+) -> Option<LicenseStatus> {
+    let device_hash = match device::get_device_hash() {
+        Ok(hash) => hash,
+        Err(_) => {
+            log::warn!("Automatic device activation repair failed; preserving offline access");
+            return None;
+        }
+    };
+    let api_client = match LicenseApiClient::new() {
+        Ok(client) => client,
+        Err(_) => {
+            log::warn!("Automatic device activation repair failed; preserving offline access");
+            return None;
+        }
+    };
+    let app_version = app.package_info().version.to_string();
+
+    match tokio::time::timeout(
+        repair_timeout,
+        api_client.activate_license(license_key, &device_hash, Some(&app_version)),
+    )
+    .await
+    {
+        Ok(Ok(response)) if response.success => {
+            log::info!("Device activation repaired successfully");
+            clear_license_status_cache(app, cache).await;
+            let verification_expires_at = record_successful_validation(cache);
+            let app_state = app.state::<AppState>();
+            settle_recording_state(&app_state, "after automatic device activation repair");
+            let status = licensed_status(
+                LicenseVerificationState::Verified,
+                None,
+                Some(verification_expires_at),
+            );
+            cache_license_status(cache, &status);
+            seed_runtime_license_cache(app, cache, &status).await;
+            Some(status)
+        }
+        Ok(Ok(_)) | Ok(Err(_)) => {
+            log::warn!("Automatic device activation repair failed; preserving offline access");
+            None
+        }
+        Err(_) => {
+            log::warn!("Automatic device activation repair timed out; preserving offline access");
+            None
         }
     }
 }
