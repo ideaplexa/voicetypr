@@ -14,7 +14,6 @@ use crate::commands::settings::{
     persist_settings_and_invalidate, FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT,
     TRANSCRIPTION_TASK_TRANSCRIBE,
 };
-use crate::secure_store;
 use crate::writing::{
     load_writing_settings, save_writing_settings, spoken_punctuation_reference,
     SpokenPunctuationLanguage, WritingSettings,
@@ -38,6 +37,8 @@ const AGENT_CLI_FAST_MODE_KEY: &str = "ai_agent_cli_fast_mode_by_provider";
 
 #[path = "ai_catalog.rs"]
 mod ai_catalog;
+#[path = "ai_custom.rs"]
+pub(crate) mod ai_custom;
 #[path = "ai_keys.rs"]
 mod ai_keys;
 #[path = "ai_settings.rs"]
@@ -171,42 +172,23 @@ fn executor_for_provider<R: tauri::Runtime>(
     let cache = API_KEY_CACHE.lock().map_err(|_| {
         AiPolishAttemptError::for_provider(AiProviderError::Internal, selected_provider)
     })?;
-    let selected_key = cache.get(&provider_key_name(selected_provider)).cloned();
-    // Legacy OpenAI without an OpenAI key may use the saved custom endpoint.
-    // Snapshot the matching credential under the same lock, never both keys.
-    let legacy_custom = selected_provider == "openai" && selected_key.is_none();
-    let (runtime_provider, key) = if legacy_custom {
-        (
-            PROVIDER_CUSTOM,
-            cache.get(&provider_key_name(PROVIDER_CUSTOM)).cloned(),
-        )
-    } else {
-        (selected_provider, selected_key)
-    };
+    // A cached custom key alone has no endpoint identity. Always resolve the
+    // pair from a single secure-store snapshot, including the legacy fallback.
+    let key = (selected_provider != PROVIDER_CUSTOM)
+        .then(|| cache.get(&provider_key_name(selected_provider)).cloned())
+        .flatten();
     drop(cache);
-
+    let legacy_custom = selected_provider == "openai" && key.is_none();
+    let runtime_provider = if legacy_custom {
+        PROVIDER_CUSTOM
+    } else {
+        selected_provider
+    };
     let missing_key =
         |provider| AiPolishAttemptError::for_provider(AiProviderError::MissingApiKey, provider);
     let (config, key) = match runtime_provider {
-        PROVIDER_CUSTOM => {
-            let base_url = match custom_base_url_from_settings(app) {
-                Some(base_url) => base_url,
-                None if legacy_custom => return Err(missing_key(selected_provider)),
-                None => DEFAULT_OPENAI_BASE_URL.to_string(),
-            };
-            let no_auth = custom_no_auth_from_settings(app, key.is_some());
-            if validate_custom_base_url(&base_url).is_err() {
-                log::error!("Refusing to use disallowed custom endpoint");
-                return Err(AiPolishAttemptError::for_provider(
-                    AiProviderError::BadResponse,
-                    runtime_provider,
-                ));
-            }
-            if !no_auth && key.is_none() {
-                return Err(missing_key(runtime_provider));
-            }
-            (OpenAiCompatibleConfig::custom(base_url, no_auth), key)
-        }
+        PROVIDER_CUSTOM => ai_custom::resolve(app, legacy_custom)
+            .map_err(|error| AiPolishAttemptError::for_provider(error, selected_provider))?,
         // Subscription CLIs never receive a cached key or an HTTP endpoint.
         provider if catalog::runtime_kind(provider) == Some("agent_cli") => {
             (OpenAiCompatibleConfig::custom(String::new(), true), None)

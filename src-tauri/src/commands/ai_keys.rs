@@ -39,7 +39,7 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
             if cache.contains_key(&key_name) {
                 continue;
             }
-            match secure_store::secure_get(app, &key_name) {
+            match crate::commands::keyring::read_key(app, &key_name) {
                 Ok(Some(value)) => {
                     cache.insert(key_name.to_string(), value);
                     log::info!("Warmed an API key from secure store");
@@ -60,7 +60,7 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
             {
                 let key_name = provider_key_name(&provider);
                 if !provider.is_empty() && !cache.contains_key(&key_name) {
-                    match secure_store::secure_get(app, &key_name) {
+                    match crate::commands::keyring::read_key(app, &key_name) {
                         Ok(Some(value)) => {
                             cache.insert(key_name.clone(), value);
                             log::info!("Warmed the selected provider's API key from secure store");
@@ -261,7 +261,7 @@ pub struct CacheApiKeyArgs {
 }
 
 #[tauri::command]
-pub async fn cache_ai_api_key(_app: tauri::AppHandle, args: CacheApiKeyArgs) -> Result<(), String> {
+pub async fn cache_ai_api_key(app: tauri::AppHandle, args: CacheApiKeyArgs) -> Result<(), String> {
     let CacheApiKeyArgs { provider, api_key } = args;
     validate_provider_name(&provider)?;
 
@@ -283,6 +283,16 @@ pub async fn cache_ai_api_key(_app: tauri::AppHandle, args: CacheApiKeyArgs) -> 
     })?;
 
     let key_name = provider_key_name(&provider);
+    // A frontend/CLI warmup may have read the previous key before a save.
+    // Re-resolve under the commit lock so it cannot put that credential back.
+    if provider == PROVIDER_CUSTOM {
+        if let Ok((_, Some(current))) = ai_custom::resolve(&app, false) {
+            cache.insert(key_name, current);
+        } else {
+            cache.remove(&key_name);
+        }
+        return Ok(());
+    }
     cache.insert(key_name.clone(), api_key);
 
     log::info!("API key cached for provider: {}", provider);

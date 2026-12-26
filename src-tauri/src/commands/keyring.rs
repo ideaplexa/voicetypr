@@ -6,6 +6,7 @@ fn validate_key(key: &str) -> Result<(), String> {
     // Values only the app itself may read or change: the try count, the trial
     // clock and the paid licence key.
     if [
+        secure_store::custom_ai::BINDING,
         crate::license::access::TRY_KEY,
         crate::license::trial_clock::KEY,
         crate::license::keychain::LICENSE_KEY_NAME,
@@ -47,6 +48,10 @@ pub async fn keyring_set(app: AppHandle, key: String, value: String) -> Result<(
     // Validate key first
     validate_key(&key)?;
 
+    if key == secure_store::custom_ai::KEY {
+        return Err("Save the key with the custom provider configuration".into());
+    }
+
     // Validate value isn't too large (10MB limit)
     if value.len() > 10 * 1024 * 1024 {
         return Err("Value too large (max 10MB)".to_string());
@@ -72,8 +77,20 @@ pub fn keyring_get(app: AppHandle, key: String) -> Result<Option<String>, String
     // Validate key first
     validate_key(&key)?;
 
-    // Get from secure store
-    secure_store::secure_get(&app, &key)
+    read_key(&app, &key)
+}
+
+pub(super) fn read_key<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    if key == secure_store::custom_ai::KEY {
+        // A stale CLI or frontend warmup must not receive the staged key.
+        return Ok(super::ai::ai_custom::resolve(app, false)
+            .ok()
+            .and_then(|(_, key)| key));
+    }
+    secure_store::secure_get(app, key)
 }
 
 #[tauri::command]
@@ -102,7 +119,7 @@ pub fn keyring_has(app: AppHandle, key: String) -> Result<bool, String> {
     validate_key(&key)?;
 
     // Check secure store
-    secure_store::secure_has(&app, &key)
+    read_key(&app, &key).map(|key| key.is_some())
 }
 
 #[cfg(test)]
