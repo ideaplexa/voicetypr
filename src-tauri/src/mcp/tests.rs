@@ -8,8 +8,8 @@ use super::project_vocab::extract_project_vocabulary;
 use super::protocol::{serve, ToolExecution, ToolExecutor};
 use super::tools::{
     cli_dictation_allowed, ensure_local_file_transcription, validate_audio_file_path,
-    ProductionExecutor, ValidatedToolCall, DICTATE_TOOL, PROJECT_VOCAB_TOOL, STATUS_TOOL,
-    TRANSCRIBE_TOOL,
+    ProductionExecutor, ValidatedToolCall, DICTATE_TOOL, POLISH_TOOL, PROJECT_VOCAB_TOOL,
+    SPEAK_TOOL, STATUS_TOOL, TRANSCRIBE_TOOL,
 };
 
 struct FakeExecutor {
@@ -150,7 +150,9 @@ async fn initialize_ping_and_tools_list_follow_the_mcp_lifecycle() {
             STATUS_TOOL,
             TRANSCRIBE_TOOL,
             DICTATE_TOOL,
-            PROJECT_VOCAB_TOOL
+            PROJECT_VOCAB_TOOL,
+            SPEAK_TOOL,
+            POLISH_TOOL
         ]
     );
     assert_eq!(
@@ -646,3 +648,5 @@ async fn unsupported_initialize_version_negotiates_latest_supported_version() {
     let responses = run_session(&input, &mut executor).await;
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-03-26");
 }
+
+mod agent_tools;

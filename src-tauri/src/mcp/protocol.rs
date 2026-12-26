@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use super::tools::{validate_tool_call, ValidatedToolCall};
 use super::write_line;
 
-pub(crate) const MAX_LINE_BYTES: usize = 1024 * 1024;
+// A decoded speech byte can occupy six bytes as a JSON Unicode escape.
+pub(crate) const MAX_LINE_BYTES: usize = 6 * crate::speech_out::MAX_INPUT_BYTES + 4096;
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -65,7 +66,7 @@ where
                 let response = error_response(
                     Value::Null,
                     INVALID_REQUEST,
-                    "JSON-RPC frame exceeds the 1 MiB line limit",
+                    "JSON-RPC frame exceeds the line limit",
                 );
                 if write_response(writer, &response)? {
                     return Ok(());

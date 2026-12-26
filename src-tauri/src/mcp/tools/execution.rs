@@ -159,22 +159,7 @@ async fn writing_context(
     }
     if let Some(project_root) = project_root {
         let vocabulary = extract_project_vocabulary(project_root, DEFAULT_MAX_TERMS)?;
-        for term in vocabulary.terms {
-            let exists = settings
-                .custom_words
-                .iter()
-                .any(|word| word.phrase.trim().eq_ignore_ascii_case(term.trim()));
-            if !exists {
-                settings.custom_words.push(crate::writing::CustomWord {
-                    scope: crate::writing::TermScope::Global,
-                    source: crate::writing::TermSource::Imported,
-                    phrase: term,
-                    spoken_form: None,
-                    language: None,
-                    enabled: true,
-                });
-            }
-        }
+        add_project_terms(&mut settings, vocabulary.terms);
     }
     let cli_options = CliTranscriptionOptions {
         writing_settings: Some(settings.clone()),
@@ -189,6 +174,73 @@ async fn writing_context(
     Ok(Some(McpWritingContext {
         cli_options,
         overrides,
+    }))
+}
+
+fn add_project_terms(settings: &mut crate::writing::WritingSettings, terms: Vec<String>) {
+    for term in terms {
+        let exists = settings
+            .custom_words
+            .iter()
+            .any(|word| word.phrase.trim().eq_ignore_ascii_case(term.trim()));
+        if !exists {
+            settings.custom_words.push(crate::writing::CustomWord {
+                scope: crate::writing::TermScope::Global,
+                source: crate::writing::TermSource::Imported,
+                phrase: term,
+                spoken_form: None,
+                language: None,
+                enabled: true,
+            });
+        }
+    }
+}
+
+pub(super) async fn polish_tool(app: &AppHandle, args: super::PolishArgs) -> Result<Value, String> {
+    use crate::ai::polish_cli;
+    if !reload_settings_store(app) {
+        return Err("Cannot read Polish settings".into());
+    }
+    licensed_polish(
+        ensure_audio_license(app).await,
+        args,
+        |text, options, terms| async move {
+            polish_cli::polish_text(app, &text, &options, |settings| {
+                add_project_terms(settings, terms)
+            })
+            .await
+            .map_err(|_| "Could not run Polish. Check your Polish settings.".to_string())
+        },
+    )
+    .await
+}
+
+pub(in crate::mcp) async fn licensed_polish<F, Fut>(
+    license: Result<(), String>,
+    args: super::PolishArgs,
+    run: F,
+) -> Result<Value, String>
+where
+    F: FnOnce(String, crate::ai::polish_cli::PolishArgs, Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<crate::ai::polish::PolishOutput, String>>,
+{
+    license?;
+    let terms = match args.project_root {
+        Some(root) => extract_project_vocabulary(&root, DEFAULT_MAX_TERMS)?.terms,
+        None => Vec::new(),
+    };
+    let options = crate::ai::polish_cli::PolishArgs {
+        app_category: args.app_category,
+        language: args.language,
+        ..Default::default()
+    };
+    let result = run(args.text.clone(), options, terms).await?;
+    Ok(json!({
+        "text": result.output,
+        "changed": result.output != args.text,
+        "outcome": result.outcome,
+        "provider": result.provider,
+        "model": result.model,
     }))
 }
 
