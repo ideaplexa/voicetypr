@@ -122,9 +122,17 @@ pub(super) async fn run(
     args: OutputArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let report = snapshot(app).await?;
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else if let Some(fields) = report["settings"].as_object() {
+    println!("{}", render(&report, args.json)?);
+    Ok(())
+}
+
+pub(super) fn render(report: &Value, json: bool) -> Result<String, Box<dyn std::error::Error>> {
+    use std::fmt::Write;
+    if json {
+        return Ok(serde_json::to_string_pretty(report)?);
+    }
+    let mut output = String::new();
+    if let Some(fields) = report["settings"].as_object() {
         for (key, value) in fields {
             let label = key.replace('_', " ");
             let display = match value {
@@ -137,8 +145,8 @@ pub(super) async fn run(
                     .join(", "),
                 _ => value.to_string(),
             };
-            println!("{label:30} {display}");
+            writeln!(output, "{label:30} {display}")?;
         }
     }
-    Ok(())
+    Ok(output.trim_end().to_owned())
 }

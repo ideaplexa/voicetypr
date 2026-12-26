@@ -28,7 +28,7 @@ pub fn maybe_run_from_env_with_context(
 ) -> Result<bool, Box<dyn Error>> {
     crate::initialize_tls();
     crate::audio::silero_vad::initialize_logging();
-    let first_arg = env::args().nth(1);
+    let first_arg = env::args_os().nth(1).and_then(|arg| arg.into_string().ok());
     let Some(first_arg) = first_arg.as_deref() else {
         return Ok(false);
     };
@@ -63,7 +63,7 @@ pub fn maybe_run_from_env_with_context(
                     "{}",
                     format_cli_error(
                         "Expected only the optional --json flag.",
-                        env::args().skip(1).any(|a| a == "--json")
+                        env::args_os().skip(1).any(|a| a == "--json")
                     )
                 );
                 std::process::exit(2);
@@ -73,7 +73,7 @@ pub fn maybe_run_from_env_with_context(
                     "{}",
                     format_cli_error(
                         "Invalid action arguments. See voicetypr action --help.",
-                        env::args().skip(1).any(|a| a == "--json")
+                        env::args_os().skip(1).any(|a| a == "--json")
                     )
                 );
                 std::process::exit(2);
@@ -83,7 +83,7 @@ pub fn maybe_run_from_env_with_context(
                     "{}",
                     format_cli_error(
                         "Invalid speech CLI arguments. Run voicetypr speak --help for usage.",
-                        env::args().skip(1).any(|a| a == "--json")
+                        env::args_os().skip(1).any(|a| a == "--json")
                     )
                 );
                 std::process::exit(2);
@@ -105,12 +105,12 @@ pub fn maybe_run_from_env_with_context(
                     "{}",
                     format_cli_error(
                         "Invalid measurement CLI arguments; use --help",
-                        env::args().skip(1).any(|a| a == "--json")
+                        env::args_os().skip(1).any(|a| a == "--json")
                     )
                 );
                 std::process::exit(2);
             }
-            if env::args().skip(1).any(|a| a == "--json") {
+            if env::args_os().skip(1).any(|a| a == "--json") {
                 eprintln!("{}", format_cli_error(&e.to_string(), true));
                 std::process::exit(2);
             }
@@ -285,7 +285,11 @@ pub fn maybe_run_from_env_with_context(
                 command,
                 CliCommand::Vocabulary(vocabulary::Vocabulary::Add(_))
             );
-        let app = build_cli_app_with_remote(context, local_agent).await?;
+        let app = if inspecting {
+            super::inspection::build(context, matches!(command, CliCommand::Providers(_)))?
+        } else {
+            build_cli_app_with_remote(context, local_agent).await?
+        };
         let app_handle = app.handle().clone();
         if let CliCommand::Vocabulary(vocabulary::Vocabulary::Add(args)) = &command {
             if let Some(added) = args.forward(&app_handle, &identifier)? {
@@ -388,10 +392,7 @@ pub fn maybe_run_from_env_with_context(
     // scripts and agents can branch on the status code.
     if let Err(e) = result {
         if inspecting {
-            eprintln!(
-                "{}",
-                format_cli_error("Unable to read local configuration.", wants_json)
-            );
+            eprintln!("{}", super::inspection::runtime_error(wants_json));
         } else {
             emit_cli_error(&*e, wants_json);
         }

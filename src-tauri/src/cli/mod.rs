@@ -1,5 +1,6 @@
 mod entry;
 mod gemini_probe;
+mod inspection;
 #[cfg(test)]
 mod inspection_tests;
 mod providers;
