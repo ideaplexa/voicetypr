@@ -251,125 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn test_settings_clone() {
-        let settings = Settings {
-            polish_keep_words: false,
-            learned_tone_enabled: false,
-            polish_context_enabled: true,
-            builtin_polish_enabled: Some(false),
-            labs_local_polish_enabled: None,
-            labs_own_parakeet_v3: false,
-            labs_own_nano_metal: false,
-            labs_parakeet_vocabulary_bias: false,
-            telemetry_enabled: true,
-            hotkey: "CommandOrControl+B".to_string(),
-            current_model: "tiny".to_string(),
-            current_model_engine: "whisper".to_string(),
-            speech_language: "fr".to_string(),
-            spoken_languages: vec!["fr".to_string()],
-            transcription_task: TRANSCRIPTION_TASK_TRANSLATE_TO_ENGLISH.to_string(),
-            final_text_language: "en".to_string(),
-            theme: "light".to_string(),
-            settings_mode: "recommended".to_string(),
-            transcription_cleanup_days: Some(30),
-            pill_position: None,
-            launch_at_startup: true,
-            onboarding_completed: false,
-            check_updates_automatically: true,
-            selected_microphone: Some("USB Microphone".to_string()),
-            starting_polish_style: None,
-            recording_mode: "push_to_talk".to_string(),
-            use_different_ptt_key: true,
-            ptt_hotkey: Some("CommandOrControl+Space".to_string()),
-            keep_transcription_in_clipboard: true,
-            play_sound_on_recording: false,
-            play_sound_on_transcription_complete: false,
-            play_sound_on_paste_success: false,
-            pill_indicator_mode: "never".to_string(),
-            island_start_details: "changed".into(),
-            island_live_words: true,
-            pill_indicator_style: "compact".to_string(),
-            pill_indicator_position: "top-center".to_string(),
-            pill_indicator_offset: 25,
-            pause_media_during_recording: true,
-            auto_paste_transcription: true,
-            sharing_port: None,
-            sharing_password: Some("test123".to_string()),
-            save_recordings: true,
-            save_failed_recordings: true,
-            recording_retention_days: None,
-            transcription_acceleration: "auto".to_string(),
-            whisper_speed_mode: false,
-            transcription_mode: "regular".to_string(),
-            transcript_paragraphs: true,
-            transcript_remove_fillers: false,
-            update_channel: "beta".to_string(),
-            allow_cli_dictation: false,
-            allow_agent_audio_access: false,
-            auto_router_v2_reroute_enabled: false,
-            ..Default::default()
-        };
-
-        let cloned = settings.clone();
-        assert_eq!(cloned.hotkey, settings.hotkey);
-        assert_eq!(cloned.current_model, settings.current_model);
-        assert_eq!(cloned.speech_language, settings.speech_language);
-        assert_eq!(cloned.transcription_task, settings.transcription_task);
-        assert_eq!(cloned.final_text_language, settings.final_text_language);
-        assert_eq!(cloned.theme, settings.theme);
-        assert_eq!(
-            cloned.transcription_cleanup_days,
-            settings.transcription_cleanup_days
-        );
-    }
-
-    #[test]
-    fn test_valid_hotkey_formats() {
-        let valid_hotkeys = vec![
-            "CommandOrControl+Shift+Space",
-            "Alt+A",
-            "CommandOrControl+Alt+B",
-            "Shift+F1",
-            "CommandOrControl+1",
-        ];
-
-        for hotkey in valid_hotkeys {
-            let settings = Settings {
-                hotkey: hotkey.to_string(),
-                ..Settings::default()
-            };
-            assert!(!settings.hotkey.is_empty());
-            assert!(settings.hotkey.len() <= 100);
-        }
-    }
-
-    #[test]
-    fn test_theme_values() {
-        let valid_themes = vec!["system", "light", "dark"];
-
-        for theme in valid_themes {
-            let settings = Settings {
-                theme: theme.to_string(),
-                ..Settings::default()
-            };
-            assert!(["system", "light", "dark"].contains(&settings.theme.as_str()));
-        }
-    }
-
-    #[test]
-    fn test_language_codes() {
-        let valid_languages = vec!["en", "es", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko"];
-
-        for lang in valid_languages {
-            let settings = Settings {
-                speech_language: lang.to_string(),
-                ..Settings::default()
-            };
-            assert_eq!(settings.speech_language, lang);
-        }
-    }
-
-    #[test]
     fn test_model_language_normalization() {
         assert_eq!(
             normalize_speech_language_for_model("whisper", "base.en", "es"),
@@ -398,77 +279,6 @@ mod tests {
             normalize_speech_language_for_model("parakeet", "nemotron-multilingual-1120ms", "pl"),
             "pl"
         );
-    }
-
-    #[test]
-    fn test_model_selection() {
-        // Empty model means auto-select
-        let auto_settings = Settings {
-            current_model: "".to_string(),
-            current_model_engine: "whisper".to_string(),
-            ..Settings::default()
-        };
-        assert_eq!(auto_settings.current_model, "");
-
-        // Specific model
-        let specific_settings = Settings {
-            current_model: "base".to_string(),
-            current_model_engine: "whisper".to_string(),
-            ..Settings::default()
-        };
-        assert_eq!(specific_settings.current_model, "base");
-    }
-
-    #[test]
-    fn test_settings_to_json_value() {
-        let settings = Settings::default();
-
-        // Convert to JSON Value
-        let value = json!({
-            "hotkey": settings.hotkey,
-            "current_model": settings.current_model,
-            "speech_language": settings.speech_language,
-            "transcription_task": settings.transcription_task,
-            "final_text_language": settings.final_text_language,
-            "theme": settings.theme,
-            "transcription_cleanup_days": settings.transcription_cleanup_days,
-            "launch_at_startup": settings.launch_at_startup,
-            "onboarding_completed": settings.onboarding_completed,
-        });
-
-        assert_eq!(
-            value["hotkey"],
-            crate::commands::shortcuts::FALLBACK_PRIMARY
-        );
-        assert_eq!(value["current_model"], "");
-        assert_eq!(value["speech_language"], "en");
-        assert_eq!(value["transcription_task"], "transcribe");
-        assert_eq!(value["final_text_language"], "same_as_transcript");
-        assert_eq!(value["theme"], "system");
-        assert_eq!(value["transcription_cleanup_days"], serde_json::Value::Null);
-        assert_eq!(value["launch_at_startup"], serde_json::Value::Bool(false));
-        assert_eq!(
-            value["onboarding_completed"],
-            serde_json::Value::Bool(false)
-        );
-    }
-
-    #[test]
-    fn test_hotkey_validation_edge_cases() {
-        let empty_settings = Settings {
-            hotkey: String::new(),
-            ..Settings::default()
-        };
-        assert!(empty_settings.hotkey.is_empty());
-
-        // Test very long hotkey (invalid if > 100 chars)
-        let long_hotkey = "CommandOrControl+".repeat(10);
-        assert!(long_hotkey.len() > 100);
-
-        // Test normal hotkey length
-        let normal_hotkey = "CommandOrControl+Shift+Alt+A";
-        assert!(!normal_hotkey.is_empty());
-        assert!(normal_hotkey.len() <= 100);
     }
 
     #[tokio::test]
@@ -502,19 +312,6 @@ mod tests {
     // ==================== Pill Indicator Mode Tests ====================
 
     #[test]
-    fn test_pill_indicator_mode_valid_values() {
-        let valid_modes = vec!["never", "always", "when_recording"];
-
-        for mode in valid_modes {
-            let settings = Settings {
-                pill_indicator_mode: mode.to_string(),
-                ..Settings::default()
-            };
-            assert_eq!(settings.pill_indicator_mode, mode);
-        }
-    }
-
-    #[test]
     fn test_pill_indicator_mode_default() {
         let settings = Settings::default();
         assert_eq!(settings.pill_indicator_mode, "always");
@@ -535,26 +332,6 @@ mod tests {
     }
 
     // ==================== Pill Indicator Position Tests ====================
-
-    #[test]
-    fn test_pill_indicator_position_valid_values() {
-        let valid_positions = vec![
-            "top-left",
-            "top-center",
-            "top-right",
-            "bottom-left",
-            "bottom-center",
-            "bottom-right",
-        ];
-
-        for position in valid_positions {
-            let settings = Settings {
-                pill_indicator_position: position.to_string(),
-                ..Settings::default()
-            };
-            assert_eq!(settings.pill_indicator_position, position);
-        }
-    }
 
     #[test]
     fn test_pill_indicator_position_default() {
@@ -711,20 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn test_sound_settings_can_be_disabled() {
-        let settings = Settings {
-            play_sound_on_recording: false,
-            play_sound_on_transcription_complete: false,
-            play_sound_on_paste_success: false,
-            ..Settings::default()
-        };
-
-        assert!(!settings.play_sound_on_recording);
-        assert!(!settings.play_sound_on_transcription_complete);
-        assert!(!settings.play_sound_on_paste_success);
-    }
-
-    #[test]
     fn test_sound_settings_serialization() {
         let settings = Settings {
             play_sound_on_recording: false,
@@ -772,19 +535,6 @@ mod tests {
     }
 
     #[test]
-    fn test_recording_mode_valid_values() {
-        let valid_modes = vec!["toggle", "push_to_talk"];
-
-        for mode in valid_modes {
-            let settings = Settings {
-                recording_mode: mode.to_string(),
-                ..Settings::default()
-            };
-            assert_eq!(settings.recording_mode, mode);
-        }
-    }
-
-    #[test]
     fn test_recording_mode_serialization() {
         let settings = Settings {
             recording_mode: "push_to_talk".to_string(),
@@ -806,33 +556,6 @@ mod tests {
         assert_eq!(settings.ptt_hotkey, None);
     }
 
-    #[test]
-    fn test_ptt_settings_with_custom_key() {
-        let settings = Settings {
-            recording_mode: "push_to_talk".to_string(),
-            use_different_ptt_key: true,
-            ptt_hotkey: Some("CommandOrControl+Shift+R".to_string()),
-            ..Settings::default()
-        };
-
-        assert_eq!(settings.recording_mode, "push_to_talk");
-        assert!(settings.use_different_ptt_key);
-        assert_eq!(
-            settings.ptt_hotkey,
-            Some("CommandOrControl+Shift+R".to_string())
-        );
-    }
-
-    #[test]
-    fn test_ptt_hotkey_none() {
-        let settings = Settings {
-            ptt_hotkey: None,
-            ..Settings::default()
-        };
-
-        assert!(settings.ptt_hotkey.is_none());
-    }
-
     // ==================== Network Sharing Settings Tests ====================
 
     #[test]
@@ -845,18 +568,6 @@ mod tests {
     fn test_sharing_password_default() {
         let settings = Settings::default();
         assert!(settings.sharing_password.is_none());
-    }
-
-    #[test]
-    fn test_sharing_settings_with_password() {
-        let settings = Settings {
-            sharing_port: Some(8080),
-            sharing_password: Some("secretpass".to_string()),
-            ..Settings::default()
-        };
-
-        assert_eq!(settings.sharing_port, Some(8080));
-        assert_eq!(settings.sharing_password, Some("secretpass".to_string()));
     }
 
     #[test]
@@ -876,30 +587,6 @@ mod tests {
         assert_eq!(deserialized.sharing_password, Some("test123".to_string()));
     }
 
-    #[test]
-    fn test_sharing_port_boundary_values() {
-        // Minimum valid port
-        let settings_min = Settings {
-            sharing_port: Some(1),
-            ..Settings::default()
-        };
-        assert_eq!(settings_min.sharing_port, Some(1));
-
-        // Maximum valid port
-        let settings_max = Settings {
-            sharing_port: Some(65535),
-            ..Settings::default()
-        };
-        assert_eq!(settings_max.sharing_port, Some(65535));
-
-        // No port (None)
-        let settings_none = Settings {
-            sharing_port: None,
-            ..Settings::default()
-        };
-        assert!(settings_none.sharing_port.is_none());
-    }
-
     // ==================== Clipboard Settings Tests ====================
 
     #[test]
@@ -908,36 +595,12 @@ mod tests {
         assert!(!settings.keep_transcription_in_clipboard);
     }
 
-    #[test]
-    fn test_keep_transcription_in_clipboard_enabled() {
-        let settings = Settings {
-            keep_transcription_in_clipboard: true,
-            ..Settings::default()
-        };
-
-        assert!(settings.keep_transcription_in_clipboard);
-    }
-
     // ==================== Microphone Settings Tests ====================
 
     #[test]
     fn test_selected_microphone_default() {
         let settings = Settings::default();
         assert!(settings.selected_microphone.is_none());
-    }
-
-    #[test]
-    fn test_selected_microphone_with_device() {
-        let settings = Settings {
-            selected_microphone: Some("USB Audio Device".to_string()),
-            starting_polish_style: None,
-            ..Settings::default()
-        };
-
-        assert_eq!(
-            settings.selected_microphone,
-            Some("USB Audio Device".to_string())
-        );
     }
 
     // ==================== Translate Settings Tests ====================
@@ -986,37 +649,6 @@ mod tests {
         assert!(settings.pill_position.is_none());
     }
 
-    #[test]
-    fn test_pill_position_with_coordinates() {
-        let settings = Settings {
-            pill_position: Some((150.5, 300.25)),
-            ..Settings::default()
-        };
-
-        assert_eq!(settings.pill_position, Some((150.5, 300.25)));
-    }
-
-    #[test]
-    fn test_pill_position_negative_coordinates() {
-        // Negative coordinates could occur with multiple monitors
-        let settings = Settings {
-            pill_position: Some((-100.0, -50.0)),
-            ..Settings::default()
-        };
-
-        assert_eq!(settings.pill_position, Some((-100.0, -50.0)));
-    }
-
-    #[test]
-    fn test_pill_position_zero_coordinates() {
-        let settings = Settings {
-            pill_position: Some((0.0, 0.0)),
-            ..Settings::default()
-        };
-
-        assert_eq!(settings.pill_position, Some((0.0, 0.0)));
-    }
-
     // ==================== Transcription Cleanup Days Tests ====================
 
     #[test]
@@ -1025,40 +657,12 @@ mod tests {
         assert!(settings.transcription_cleanup_days.is_none());
     }
 
-    #[test]
-    fn test_transcription_cleanup_days_values() {
-        let test_values = vec![1, 7, 30, 90, 365];
-
-        for days in test_values {
-            let settings = Settings {
-                transcription_cleanup_days: Some(days),
-                ..Settings::default()
-            };
-            assert_eq!(settings.transcription_cleanup_days, Some(days));
-        }
-    }
-
     // ==================== Model Engine Tests ====================
 
     #[test]
     fn test_model_engine_default() {
         let settings = Settings::default();
         assert_eq!(settings.current_model_engine, "whisper");
-    }
-
-    #[test]
-    fn test_model_engine_valid_values() {
-        for engine in ["whisper", "parakeet"].into_iter().chain(
-            crate::cloud_stt::CloudProvider::ALL
-                .iter()
-                .map(|provider| provider.id()),
-        ) {
-            let settings = Settings {
-                current_model_engine: engine.to_string(),
-                ..Settings::default()
-            };
-            assert_eq!(settings.current_model_engine, engine);
-        }
     }
 
     #[test]
@@ -1315,28 +919,6 @@ mod tests {
     }
 
     // ==================== Edge Case Tests ====================
-
-    #[test]
-    fn test_settings_empty_strings() {
-        let settings = Settings {
-            hotkey: "".to_string(),
-            current_model: "".to_string(),
-            current_model_engine: "".to_string(),
-            speech_language: "".to_string(),
-            transcription_task: "".to_string(),
-            final_text_language: "".to_string(),
-            theme: "".to_string(),
-            recording_mode: "".to_string(),
-            pill_indicator_mode: "".to_string(),
-            pill_indicator_position: "".to_string(),
-            ..Settings::default()
-        };
-
-        assert_eq!(settings.hotkey, "");
-        assert_eq!(settings.current_model, "");
-        assert_eq!(settings.current_model_engine, "");
-        assert_eq!(settings.speech_language, "");
-    }
 
     #[test]
     fn test_settings_unicode_values() {

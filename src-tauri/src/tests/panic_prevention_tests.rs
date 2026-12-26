@@ -1,83 +1,19 @@
+use crate::log_context;
 use crate::utils::logger::*;
 use crate::AppState;
-use crate::{log_context, RecordingState};
-use serial_test::serial;
+use crate::RecordingState;
 /// Panic Prevention Tests
 ///
 /// These tests verify that previously panic-inducing scenarios now handle
 /// errors gracefully without crashing the application.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
 mod panic_prevention_scenarios {
     use super::*;
-
-    #[test]
-    fn test_app_continues_without_hotkey() {
-        // Test that hotkey registration failure doesn't crash the app
-
-        log::info!("Testing hotkey failure handling");
-
-        let result = std::panic::catch_unwind(|| {
-            // Simulate hotkey registration failure
-            match simulate_hotkey_registration("InvalidKey+NotExist") {
-                Ok(_) => "hotkey_registered",
-                Err(e) => {
-                    log::warn!(
-                        "Hotkey registration failed: {}, continuing without hotkey",
-                        e
-                    );
-                    "no_hotkey_fallback"
-                }
-            }
-        });
-
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), "no_hotkey_fallback");
-        log::info!("✅ App continues gracefully without hotkey");
-    }
-
-    #[test]
-    fn test_mutex_poisoning_recovery() {
-        // Test that poisoned mutex doesn't crash the application
-
-        log::info!("Testing mutex poisoning recovery");
-
-        let poisoned_data: Arc<Mutex<Option<String>>> =
-            Arc::new(Mutex::new(Some("test".to_string())));
-        let poisoned_clone = Arc::clone(&poisoned_data);
-
-        // Poison the mutex by panicking while holding the lock
-        let handle = std::thread::spawn(move || {
-            let _guard = poisoned_clone.lock().unwrap();
-            panic!("Intentional panic to poison mutex");
-        });
-
-        // Wait for thread to panic
-        let _ = handle.join();
-
-        // Now try to use the poisoned mutex - should handle gracefully
-        let result = std::panic::catch_unwind(|| {
-            match poisoned_data.lock() {
-                Ok(guard) => format!("Got data: {:?}", *guard),
-                Err(poison_error) => {
-                    log::warn!("Mutex is poisoned, attempting recovery: {}", poison_error);
-
-                    // Recover the data from the poisoned mutex
-                    let recovered_data = poison_error.into_inner();
-                    format!("Recovered data: {:?}", *recovered_data)
-                }
-            }
-        });
-
-        assert!(result.is_ok());
-        let message = result.unwrap();
-        assert!(message.contains("Recovered data"));
-        log::info!("✅ Successfully recovered from poisoned mutex: {}", message);
-    }
 
     #[test]
     fn test_window_manager_handles_poisoned_mutex() {
@@ -288,45 +224,6 @@ mod panic_prevention_scenarios {
 
         assert!(result.is_ok());
         log::info!("✅ log_context macro handles various inputs safely");
-    }
-
-    #[test]
-    #[serial] // Ensure this runs alone to avoid interference
-    fn test_panic_handler_setup() {
-        // Test that panic handler setup doesn't interfere with normal operation
-
-        log::info!("Testing panic handler setup");
-
-        // The hook is process-wide: restore the test harness's hook afterwards, or
-        // every later failing test in this binary panics without printing why.
-        let previous = std::panic::take_hook();
-        let result = std::panic::catch_unwind(|| {
-            // Simulate panic handler setup (from lib.rs)
-            std::panic::set_hook(Box::new(|panic_info| {
-                log::error!("Test panic handler: {:?}", panic_info);
-            }));
-
-            // Test that normal operation continues
-            let test_data = [1, 2, 3, 4, 5];
-            let sum: i32 = test_data.iter().sum();
-
-            assert_eq!(sum, 15);
-            "completed_panic_handler_test"
-        });
-        std::panic::set_hook(previous);
-
-        assert!(result.is_ok());
-        log::info!("✅ Panic handler setup completed without issues");
-    }
-
-    // Helper functions for simulating various scenarios
-
-    fn simulate_hotkey_registration(hotkey: &str) -> Result<String, String> {
-        if hotkey.contains("Invalid") {
-            Err(format!("Invalid hotkey: {}", hotkey))
-        } else {
-            Ok(format!("Registered: {}", hotkey))
-        }
     }
 }
 

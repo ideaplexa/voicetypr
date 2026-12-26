@@ -78,17 +78,6 @@ fn is_windows_native_executable(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
 }
 
-/// Compatibility helper retained for callers/tests that only need to identify
-/// the two classic Windows batch suffixes. Full resolution uses
-/// `is_script_launcher`, which also rejects PowerShell, shell, and WSH forms.
-#[cfg(test)]
-fn is_windows_batch_shim(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
-        return false;
-    };
-    matches!(ext.to_ascii_lowercase().as_str(), "cmd" | "bat")
-}
-
 /// Script and shell launcher suffixes are never accepted as executable
 /// candidates. Extensionless Unix shebang binaries remain supported.
 fn is_script_launcher(path: &Path) -> bool {
@@ -469,81 +458,5 @@ mod tests {
         let path = std::env::join_paths(std::iter::once(dir.path())).unwrap();
         let resolved = which::which_in(name, Some(path), dir.path());
         assert!(resolved.is_err());
-    }
-
-    // ─── extension policy: reject `.cmd`/`.bat` shims before Command::new ────
-    //
-    // `resolve_binary` post-filters its `which_in` result so a Windows batch
-    // shim (`.cmd`/`.bat`) never reaches `Command::new` — executing it would
-    // hand the child's argv to `cmd.exe`'s batch parser. The policy is a pure,
-    // platform-independent string test on the extension; these pin it
-    // case-insensitively without depending on Windows or a real shim on disk.
-
-    #[test]
-    fn batch_shim_extensions_are_rejected_case_insensitively() {
-        // `.cmd`/`.bat` in ANY casing are the rejected batch extensions.
-        assert!(is_windows_batch_shim(Path::new("C:\\Tools\\claude.cmd")));
-        assert!(is_windows_batch_shim(Path::new("C:\\Tools\\claude.CMD")));
-        assert!(is_windows_batch_shim(Path::new("C:\\Tools\\claude.Cmd")));
-        assert!(is_windows_batch_shim(Path::new(
-            "/usr/local/bin/claude.bat"
-        )));
-        assert!(is_windows_batch_shim(Path::new(
-            "/usr/local/bin/claude.Bat"
-        )));
-        assert!(is_windows_batch_shim(Path::new(
-            "/usr/local/bin/claude.BAT"
-        )));
-    }
-
-    #[test]
-    fn native_executable_extensions_pass_the_policy() {
-        // Native executables and mixed-case variants are NOT batch shims.
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\claude.exe")));
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\claude.EXE")));
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\claude.Exe")));
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\edit.com")));
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\edit.COM")));
-    }
-
-    #[test]
-    fn extensionless_path_passes_the_policy() {
-        // An extensionless binary (the Unix shape: `claude`, `pi`, `omp`) is
-        // never a batch shim.
-        assert!(!is_windows_batch_shim(Path::new("/usr/local/bin/claude")));
-        assert!(!is_windows_batch_shim(Path::new("claude")));
-        assert!(!is_windows_batch_shim(Path::new("/usr/local/bin/omp")));
-    }
-
-    #[test]
-    fn batch_shim_policy_is_specific_to_cmd_and_bat() {
-        // Only `.cmd`/`.bat` are rejected. Unrelated extensions, a `.cmd`-like
-        // substring in the FILE NAME, and a trailing non-shim extension all
-        // pass — guards against an over-broad or over-eager relaxation.
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\claude.ps1")));
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\claude.sh")));
-        assert!(!is_windows_batch_shim(Path::new(
-            "C:\\Tools\\claude.cmd-backup"
-        )));
-        // `cmd.bat.txt` → final extension is `.txt`, not a shim.
-        assert!(!is_windows_batch_shim(Path::new("C:\\Tools\\cmd.bat.txt")));
-    }
-
-    #[test]
-    fn which_result_then_policy_rejects_bat_shim_fixture() {
-        // Integration guard: a `.bat` file that `which_in` WOULD resolve is
-        // still rejected once the resolver's filter runs, so no batch file can
-        // reach Command::new. The `.bat` name is taken literally on every
-        // platform (on Unix `which` matches the whole name; on Windows via
-        // PATHEXT), so the fixture resolves and the policy then rejects it.
-        let dir = tempfile::TempDir::new().unwrap();
-        let name = "voicetypr-shim-fixture.bat";
-        let bin = dir.path().join(name);
-        write_resolver_fixture(&bin);
-        let path = std::env::join_paths(std::iter::once(dir.path())).unwrap();
-        let resolved = which::which_in(name, Some(path), dir.path()).unwrap();
-        assert_eq!(resolved, bin);
-        // …the resolver's extension policy rejects it as a batch shim.
-        assert!(is_windows_batch_shim(&resolved));
     }
 }

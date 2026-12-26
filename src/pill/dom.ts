@@ -25,4 +25,3 @@ export function createIslandDom(host: HTMLElement) {
     committed: get<HTMLSpanElement>('.pill-committed'), tentative: get<HTMLSpanElement>('.pill-tentative'),
     announcement: get<HTMLDivElement>('.pill-announcement') };
 }
-export type IslandDom = ReturnType<typeof createIslandDom>;

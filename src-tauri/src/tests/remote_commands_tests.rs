@@ -185,18 +185,6 @@ fn test_get_local_ips_format() {
 // ============================================================================
 
 #[test]
-fn test_firewall_status_struct_creation() {
-    let status = FirewallStatus {
-        firewall_enabled: true,
-        app_allowed: false,
-        may_be_blocked: true,
-    };
-    assert!(status.firewall_enabled);
-    assert!(!status.app_allowed);
-    assert!(status.may_be_blocked);
-}
-
-#[test]
 fn test_firewall_status_serialization() {
     let status = FirewallStatus {
         firewall_enabled: true,
@@ -207,45 +195,6 @@ fn test_firewall_status_serialization() {
     assert!(json.contains("\"firewall_enabled\":true"));
     assert!(json.contains("\"app_allowed\":true"));
     assert!(json.contains("\"may_be_blocked\":false"));
-}
-
-#[test]
-fn test_firewall_status_no_firewall_means_allowed() {
-    // When firewall is disabled, app should be allowed and not blocked
-    let status = FirewallStatus {
-        firewall_enabled: false,
-        app_allowed: true,
-        may_be_blocked: false,
-    };
-    assert!(!status.firewall_enabled);
-    assert!(status.app_allowed);
-    assert!(!status.may_be_blocked);
-}
-
-#[test]
-fn test_firewall_status_firewall_enabled_not_allowed() {
-    // When firewall is enabled but app not allowed, may be blocked
-    let status = FirewallStatus {
-        firewall_enabled: true,
-        app_allowed: false,
-        may_be_blocked: true,
-    };
-    assert!(status.firewall_enabled);
-    assert!(!status.app_allowed);
-    assert!(status.may_be_blocked);
-}
-
-#[test]
-fn test_firewall_status_firewall_enabled_allowed() {
-    // When firewall is enabled and app allowed, not blocked
-    let status = FirewallStatus {
-        firewall_enabled: true,
-        app_allowed: true,
-        may_be_blocked: false,
-    };
-    assert!(status.firewall_enabled);
-    assert!(status.app_allowed);
-    assert!(!status.may_be_blocked);
 }
 
 // ============================================================================
@@ -632,76 +581,6 @@ fn test_saved_connection_deserialization_missing_model() {
     let conn: SavedConnection = serde_json::from_str(json).unwrap();
     assert_eq!(conn.id, "conn_old");
     assert!(conn.model.is_none());
-}
-
-#[test]
-fn test_saved_connection_equality() {
-    let conn1 = SavedConnection {
-        tls: None,
-        plaintext_allowed: false,
-        id: "same_id".to_string(),
-        host: "192.168.1.1".to_string(),
-        port: 8080,
-        password: None,
-        name: None,
-        created_at: 1000,
-        model: None,
-        status: ConnectionStatus::Unknown,
-        last_checked: 0,
-        capabilities: None,
-    };
-
-    let conn2 = SavedConnection {
-        tls: None,
-        plaintext_allowed: false,
-        id: "same_id".to_string(),
-        host: "192.168.1.1".to_string(),
-        port: 8080,
-        password: None,
-        name: None,
-        created_at: 1000,
-        model: None,
-        status: ConnectionStatus::Unknown,
-        last_checked: 0,
-        capabilities: None,
-    };
-
-    assert_eq!(conn1, conn2);
-}
-
-#[test]
-fn test_saved_connection_inequality() {
-    let conn1 = SavedConnection {
-        tls: None,
-        plaintext_allowed: false,
-        id: "id1".to_string(),
-        host: "192.168.1.1".to_string(),
-        port: 8080,
-        password: None,
-        name: None,
-        created_at: 1000,
-        model: None,
-        status: ConnectionStatus::Unknown,
-        last_checked: 0,
-        capabilities: None,
-    };
-
-    let conn2 = SavedConnection {
-        tls: None,
-        plaintext_allowed: false,
-        id: "id2".to_string(),
-        host: "192.168.1.1".to_string(),
-        port: 8080,
-        password: None,
-        name: None,
-        created_at: 1000,
-        model: None,
-        status: ConnectionStatus::Unknown,
-        last_checked: 0,
-        capabilities: None,
-    };
-
-    assert_ne!(conn1, conn2);
 }
 
 // ============================================================================

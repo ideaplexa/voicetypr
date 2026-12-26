@@ -14,7 +14,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/contexts/ReadinessContext", () => ({
-  useCanRecord: () => true,
   useCanAutoInsert: () => true,
   useReadiness: () => ({
     canRecord: true,

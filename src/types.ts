@@ -304,25 +304,7 @@ export type TrialStartError =
   | "trial_rate_limited"
   | "trial_failed";
 
-/** Backend-only app identity: icon_key is opaque and never contains a path. */
-export interface DictationContext {
-  generation: number;
-  app: { name: string; icon_key: string | null };
-  polish: {
-    will_run: boolean;
-    style: "clean" | "writing" | "notes" | "message" | "code" | null;
-    key_ok: boolean;
-    keep_words: boolean;
-  };
-  mic: { name: string; tooltip: string; ok: boolean };
-  engine: { short_name: string; kind: "local" | "cloud" | "network" };
-  language: { code: string; label: string };
-  mode: "hold" | "toggle";
-  changed_since_last: boolean;
-  show_start_card: boolean;
-}
 export interface PillAudioLevel { generation: number; level: number }
-export type PillPointer = { inside: true; x: number; y: number } | { inside: false };
 
 export type ConnectionStatus = "Unknown" | "Online" | "Offline" | "AuthFailed" | "IdentityChanged" | "SelfConnection";
 export interface TlsPin {
@@ -357,5 +339,3 @@ export interface SavedConnection {
   plaintext_allowed?: boolean;
   capabilities?: Partial<RemoteCapabilities> | null;
 }
-
-export type { IndicLanguage, IndicOutputRule, IndicOutputSettings, IndicScript, IndicPunctuation, IndicNumerals, IndicEnglishTerms } from "@/types/writing";

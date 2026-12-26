@@ -62,13 +62,11 @@ pub use client_ops::{
 pub use firewall::{
     get_firewall_status, get_local_machine_id, open_firewall_settings, FirewallStatus,
 };
-#[allow(unused_imports)]
 pub use servers::{
     add_remote_server, check_remote_server_status, discover_remote_servers,
     get_active_remote_server, get_file_peer, list_remote_servers,
     refresh_active_remote_server_status, refresh_remote_servers, remove_remote_server,
     set_active_remote_server, source_choice_required, test_remote_server, update_remote_server,
-    FilePeer,
 };
 #[allow(unused_imports)]
 pub(crate) use servers::{

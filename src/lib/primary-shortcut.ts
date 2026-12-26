@@ -3,12 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type PrimaryMode = "toggle" | "push_to_talk";
 
-export interface PrimaryShortcut {
-  binding: ShortcutBinding | null;
-  hotkey: string | undefined;
-  mode: PrimaryMode;
-}
-
 export interface EffectivePrimaryShortcut {
   binding: ShortcutBinding | null;
   hotkey: string | null;
@@ -42,17 +36,4 @@ export function findActivePrimaryBinding(bindings: ShortcutBinding[]): ShortcutB
     (binding.trigger_kind === "modifier_hold" || binding.trigger_kind === "isolated_tap"),
   );
   return eligible.find((binding) => isOnboardingPrimaryId(binding.id)) ?? eligible[0] ?? null;
-}
-
-export function resolvePrimaryShortcut(
-  settings: { hotkey?: string; recording_mode?: PrimaryMode } | null | undefined,
-  bindings: ShortcutBinding[],
-): PrimaryShortcut {
-  const hotkey = settings?.hotkey || undefined;
-  const binding = hotkey ? null : findActivePrimaryBinding(bindings);
-  return {
-    binding,
-    hotkey,
-    mode: binding?.action === "hold_to_record" ? "push_to_talk" : binding ? "toggle" : settings?.recording_mode ?? "toggle",
-  };
 }

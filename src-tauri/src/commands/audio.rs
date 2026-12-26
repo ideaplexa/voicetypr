@@ -140,8 +140,6 @@ use lifecycle::{
     emit_recording_too_short_feedback, revoke_saved_recording, stop_should_reset_to_idle,
     transcription_task_in_flight, DecodeJourneyGuard, DeliveryJourneyGuard,
 };
-#[cfg(test)]
-use outcomes::ai_failure_notice;
 use outcomes::{
     ai_auth_error_message, ai_failure_category, build_writing_history_metadata,
     classify_polish_outcome, emit_enhancing_failed, engine_kind_label, engine_model_label,

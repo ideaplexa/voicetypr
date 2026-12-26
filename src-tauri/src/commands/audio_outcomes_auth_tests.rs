@@ -14,7 +14,6 @@ fn cli_auth_required_is_a_safe_settings_notice() {
 #[test]
 fn cli_outdated_is_a_safe_update_notice() {
     let error = AiProviderError::CliOutdated("agy update");
-    assert_eq!(super::ai_failure_notice(&error), "CLI update required");
     assert_eq!(
         crate::ai::error::user_facing_message(&error),
         "Update required — run agy update"

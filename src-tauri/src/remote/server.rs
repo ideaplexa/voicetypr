@@ -167,42 +167,6 @@ impl Serialize for RemoteServerConfig {
 }
 
 #[cfg(test)]
-impl RemoteServerConfig {
-    /// Validate a password against the configured password
-    ///
-    /// Returns true if:
-    /// - No password is required (self.password is None)
-    /// - The provided password matches the configured password
-    pub fn validate_password(&self, provided: Option<&str>) -> bool {
-        match &self.password {
-            None => true, // No password required
-            Some(required) => {
-                // Password required - check if provided matches
-                provided.map(|p| p == required).unwrap_or(false)
-            }
-        }
-    }
-}
-
-/// Current status of the remote server
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq)]
-pub enum ServerStatus {
-    /// Server is not running
-    Idle,
-    /// Server is running and accepting connections
-    Running { port: u16, connections: usize },
-}
-
-#[cfg(test)]
-impl ServerStatus {
-    /// Check if the server is currently running
-    pub fn is_running(&self) -> bool {
-        matches!(self, ServerStatus::Running { .. })
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

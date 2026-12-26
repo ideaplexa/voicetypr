@@ -1,13 +1,5 @@
 export const TRANSCRIPTION_STREAM_EVENT = "transcription-stream" as const;
 
-export interface EngineStreamCapabilities {
-  supports_streaming: boolean;
-  supports_committed_prefix: boolean;
-  supports_tentative_tail: boolean;
-  supports_endpointing: boolean;
-  final_only: boolean;
-}
-
 export type TranscriptionStreamEvent =
   | {
       type: "started";

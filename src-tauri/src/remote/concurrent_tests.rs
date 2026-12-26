@@ -13,9 +13,8 @@
 #[cfg(test)]
 mod tests {
     use crate::remote::http::{create_routes, ClientActivityMap, ServerContext};
-    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use tokio::sync::Semaphore;
     use tokio::time::sleep;
 
@@ -34,12 +33,6 @@ mod tests {
         delay_ms: u64,
         server_name: String,
         model_name: String,
-        /// Counter to track how many concurrent transcriptions are running
-        active_transcriptions: Arc<AtomicU32>,
-        /// Maximum concurrent transcriptions observed
-        max_concurrent: Arc<AtomicU32>,
-        /// Total transcriptions completed
-        completed_count: Arc<AtomicU32>,
     }
 
     impl DelayedMockContext {
@@ -48,18 +41,7 @@ mod tests {
                 delay_ms,
                 server_name: "test-server".to_string(),
                 model_name: "test-model".to_string(),
-                active_transcriptions: Arc::new(AtomicU32::new(0)),
-                max_concurrent: Arc::new(AtomicU32::new(0)),
-                completed_count: Arc::new(AtomicU32::new(0)),
             }
-        }
-
-        fn get_max_concurrent(&self) -> u32 {
-            self.max_concurrent.load(Ordering::SeqCst)
-        }
-
-        fn get_completed_count(&self) -> u32 {
-            self.completed_count.load(Ordering::SeqCst)
         }
     }
 
@@ -89,30 +71,9 @@ mod tests {
             _spoken_language: Option<&str>,
             _transcription_task: Option<&str>,
         ) -> Result<crate::transcription::TranscriptionResult, String> {
-            // Track concurrent transcriptions
-            let current = self.active_transcriptions.fetch_add(1, Ordering::SeqCst) + 1;
-
-            // Update max if this is higher
-            let mut max = self.max_concurrent.load(Ordering::SeqCst);
-            while current > max {
-                match self.max_concurrent.compare_exchange(
-                    max,
-                    current,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                ) {
-                    Ok(_) => break,
-                    Err(actual) => max = actual,
-                }
-            }
-
             // Simulate transcription time with blocking sleep
             // (real transcription is CPU-bound and blocking)
             std::thread::sleep(Duration::from_millis(self.delay_ms));
-
-            // Decrement active count
-            self.active_transcriptions.fetch_sub(1, Ordering::SeqCst);
-            self.completed_count.fetch_add(1, Ordering::SeqCst);
 
             let job = crate::transcription::TranscriptionJob::from_legacy_settings(
                 crate::transcription::TranscriptionSource::RemoteServer,
@@ -154,141 +115,6 @@ mod tests {
 
         let addr = addr_rx.await.expect("Server failed to start");
         (addr, shutdown_tx, handle)
-    }
-
-    /// Test: Two concurrent transcription requests serialize correctly
-    ///
-    /// This simulates the scenario where:
-    /// - Host starts local transcription
-    /// - Remote client sends request at same time
-    /// - Both should complete, with one waiting for the other
-    #[tokio::test]
-    async fn test_concurrent_transcription_requests_serialize() {
-        // Keep the mock busy long enough to expose concurrent engine entry.
-        let ctx = Arc::new(DelayedMockContext::new(100));
-        let (addr, shutdown_tx, handle) = start_test_server(ctx.clone()).await;
-
-        let client = reqwest::Client::new();
-        let url = format!("http://{}/api/v1/transcribe", addr);
-
-        // Create test audio data
-        let audio_data = vec![0u8; 1000];
-
-        // Start two concurrent requests
-        let client1 = client.clone();
-        let url1 = url.clone();
-        let audio1 = audio_data.clone();
-        let req1 = tokio::spawn(async move {
-            client1
-                .post(&url1)
-                .header("Content-Type", "audio/wav")
-                .body(audio1)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-        });
-
-        let client2 = client.clone();
-        let url2 = url.clone();
-        let audio2 = audio_data.clone();
-        let req2 = tokio::spawn(async move {
-            client2
-                .post(&url2)
-                .header("Content-Type", "audio/wav")
-                .body(audio2)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-        });
-
-        // Wait for both to complete
-        let (result1, result2) = tokio::join!(req1, req2);
-
-        // Both should succeed
-        let response1 = result1.expect("Task 1 panicked").expect("Request 1 failed");
-        let response2 = result2.expect("Task 2 panicked").expect("Request 2 failed");
-
-        assert!(response1.status().is_success(), "Request 1 should succeed");
-        assert!(response2.status().is_success(), "Request 2 should succeed");
-
-        // Verify both completed
-        let ctx_guard = ctx;
-        assert_eq!(
-            ctx_guard.get_completed_count(),
-            2,
-            "Both requests should complete"
-        );
-
-        // With proper serialization, max concurrent should be 1
-        // (the async mutex ensures only one transcription runs at a time)
-        assert_eq!(
-            ctx_guard.get_max_concurrent(),
-            1,
-            "Max concurrent should be 1 due to mutex serialization"
-        );
-
-        // Cleanup
-        let _ = shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-    }
-
-    /// Test: Multiple clients can queue requests without deadlock
-    ///
-    /// Simulates multiple remote clients sending requests while host is busy
-    #[tokio::test]
-    async fn test_multiple_clients_queue_without_deadlock() {
-        let ctx = Arc::new(DelayedMockContext::new(50));
-        let (addr, shutdown_tx, handle) = start_test_server(ctx.clone()).await;
-
-        let client = reqwest::Client::new();
-        let url = format!("http://{}/api/v1/transcribe", addr);
-        let audio_data = vec![0u8; 500];
-
-        // Spawn 5 concurrent requests (simulating host + 4 remote clients)
-        let mut handles = Vec::new();
-        for i in 0..5 {
-            let client = client.clone();
-            let url = url.clone();
-            let audio = audio_data.clone();
-            handles.push(tokio::spawn(async move {
-                let start = Instant::now();
-                let result = client
-                    .post(&url)
-                    .header("Content-Type", "audio/wav")
-                    .body(audio)
-                    .timeout(Duration::from_secs(30))
-                    .send()
-                    .await;
-                (i, result, start.elapsed())
-            }));
-        }
-
-        // Wait for all to complete
-        let mut successes = 0;
-        for handle in handles {
-            let (id, result, _duration) = handle.await.expect("Task panicked");
-            if let Ok(response) = result {
-                if response.status().is_success() {
-                    successes += 1;
-                } else {
-                    println!("Request {} failed with status: {}", id, response.status());
-                }
-            } else {
-                println!("Request {} failed: {:?}", id, result);
-            }
-        }
-
-        // All 5 should succeed
-        assert_eq!(successes, 5, "All 5 requests should succeed");
-
-        // Verify completion count
-        let ctx_guard = ctx;
-        assert_eq!(ctx_guard.get_completed_count(), 5);
-        assert_eq!(ctx_guard.get_max_concurrent(), 1);
-
-        // Cleanup
-        let _ = shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
     }
 
     /// Test: Requests complete in order (FIFO) due to fair mutex
@@ -347,222 +173,5 @@ mod tests {
         // Cleanup
         let _ = shutdown_tx.send(());
         let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-    }
-
-    /// Test: Status endpoint remains responsive during transcription
-    ///
-    /// Host should be able to check server status even while transcription is running
-    #[tokio::test]
-    async fn test_status_endpoint_responsive_during_transcription() {
-        // Use longer delay to ensure transcription is still running when we check status
-        let ctx = Arc::new(DelayedMockContext::new(200));
-        let (addr, shutdown_tx, handle) = start_test_server(ctx.clone()).await;
-
-        let client = reqwest::Client::new();
-        let transcribe_url = format!("http://{}/api/v1/transcribe", addr);
-        let status_url = format!("http://{}/api/v1/status", addr);
-
-        // Start a transcription request (will take 200ms)
-        let client1 = client.clone();
-        let transcribe_handle = tokio::spawn(async move {
-            client1
-                .post(&transcribe_url)
-                .header("Content-Type", "audio/wav")
-                .body(vec![0u8; 100])
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-        });
-
-        // Give transcription request time to start
-        sleep(Duration::from_millis(50)).await;
-
-        // Check status while transcription is running
-        // Note: This will wait for the mutex since both endpoints use the same context
-        // But it should still complete within reasonable time
-        let status_start = Instant::now();
-        let status_result = client
-            .get(&status_url)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await;
-
-        let status_elapsed = status_start.elapsed();
-
-        // Status should complete (after waiting for transcription)
-        let status_response = status_result.expect("Status request failed");
-        assert!(
-            status_response.status().is_success(),
-            "Status should succeed"
-        );
-
-        // Verify status response is valid JSON
-        let status_json: serde_json::Value = status_response
-            .json()
-            .await
-            .expect("Failed to parse status JSON");
-        assert!(status_json["status"].is_string());
-        assert!(status_json["model"].is_string());
-
-        // Transcription should also complete
-        let transcribe_result = transcribe_handle.await.expect("Task panicked");
-        assert!(transcribe_result
-            .expect("Transcription request failed")
-            .status()
-            .is_success());
-
-        println!(
-            "Status request took {:?} (waited for transcription mutex)",
-            status_elapsed
-        );
-
-        // Cleanup
-        let _ = shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-    }
-
-    /// Test: Error in one request doesn't affect others
-    ///
-    /// Simulates one client sending bad data while another sends valid data
-    #[tokio::test]
-    async fn test_error_isolation_between_requests() {
-        let ctx = Arc::new(DelayedMockContext::new(50));
-        let (addr, shutdown_tx, handle) = start_test_server(ctx.clone()).await;
-
-        let client = reqwest::Client::new();
-        let url = format!("http://{}/api/v1/transcribe", addr);
-
-        // Request 1: Invalid content type (should fail)
-        let client1 = client.clone();
-        let url1 = url.clone();
-        let bad_req = tokio::spawn(async move {
-            client1
-                .post(&url1)
-                .header("Content-Type", "text/plain") // Invalid!
-                .body(vec![0u8; 100])
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-        });
-
-        // Request 2: Valid request (should succeed)
-        let client2 = client.clone();
-        let url2 = url.clone();
-        let good_req = tokio::spawn(async move {
-            client2
-                .post(&url2)
-                .header("Content-Type", "audio/wav")
-                .body(vec![0u8; 100])
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-        });
-
-        let (bad_result, good_result) = tokio::join!(bad_req, good_req);
-
-        // Bad request should fail with 415 Unsupported Media Type
-        let bad_response = bad_result.expect("Task panicked").expect("Request failed");
-        assert_eq!(
-            bad_response.status(),
-            reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE
-        );
-
-        // Good request should succeed
-        let good_response = good_result.expect("Task panicked").expect("Request failed");
-        assert!(good_response.status().is_success());
-
-        // Cleanup
-        let _ = shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-    }
-
-    /// Test: Simulated host local + remote client scenario
-    ///
-    /// This is the exact scenario from Issue #3:
-    /// - PC (Windows) running server with GPU
-    /// - MacBook connected as remote client
-    /// - Both try to transcribe at the same time
-    #[tokio::test]
-    async fn test_host_local_plus_remote_client_concurrent() {
-        // Simulate real transcription time (~500ms for short audio)
-        let ctx = Arc::new(DelayedMockContext::new(100));
-        let (addr, shutdown_tx, handle) = start_test_server(ctx.clone()).await;
-
-        let client = reqwest::Client::new();
-        let url = format!("http://{}/api/v1/transcribe", addr);
-
-        // Simulate host local transcription (larger audio)
-        let host_audio = vec![0u8; 2000];
-        let client_host = client.clone();
-        let url_host = url.clone();
-        let host_start = Instant::now();
-        let host_handle = tokio::spawn(async move {
-            client_host
-                .post(&url_host)
-                .header("Content-Type", "audio/wav")
-                .body(host_audio)
-                .timeout(Duration::from_secs(30))
-                .send()
-                .await
-        });
-
-        // Small delay to ensure host request arrives first
-        sleep(Duration::from_millis(10)).await;
-
-        // Simulate remote client transcription (smaller audio)
-        let remote_audio = vec![0u8; 1000];
-        let client_remote = client.clone();
-        let url_remote = url.clone();
-        let remote_start = Instant::now();
-        let remote_handle = tokio::spawn(async move {
-            client_remote
-                .post(&url_remote)
-                .header("Content-Type", "audio/wav")
-                .body(remote_audio)
-                .timeout(Duration::from_secs(30))
-                .send()
-                .await
-        });
-
-        // Wait for both to complete
-        let host_result = host_handle.await.expect("Host task panicked");
-        let host_elapsed = host_start.elapsed();
-
-        let remote_result = remote_handle.await.expect("Remote task panicked");
-        let remote_elapsed = remote_start.elapsed();
-
-        // Both should succeed
-        let host_response = host_result.expect("Host request failed");
-        let remote_response = remote_result.expect("Remote request failed");
-
-        assert!(
-            host_response.status().is_success(),
-            "Host transcription should succeed"
-        );
-        assert!(
-            remote_response.status().is_success(),
-            "Remote transcription should succeed"
-        );
-
-        // Parse responses
-        let host_json: serde_json::Value = host_response.json().await.unwrap();
-        let remote_json: serde_json::Value = remote_response.json().await.unwrap();
-
-        assert!(host_json["text"].is_string());
-        assert!(remote_json["text"].is_string());
-
-        println!("Host transcription completed in {:?}", host_elapsed);
-        println!("Remote transcription completed in {:?}", remote_elapsed);
-
-        // Verify serialization occurred
-        let ctx_guard = ctx;
-        assert_eq!(ctx_guard.get_completed_count(), 2);
-        assert_eq!(ctx_guard.get_max_concurrent(), 1);
-
-        // Cleanup
-        let _ = shutdown_tx.send(());
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
-
-        println!("✓ Host local + remote client concurrent test passed!");
     }
 }

@@ -4,7 +4,7 @@
 //! transcription capabilities with other Voicetypr instances.
 
 use crate::remote::server::{
-    RemoteServerConfig, ServerStatus, StatusResponse, TranscribeResponse, REMOTE_PROTOCOL_VERSION,
+    RemoteServerConfig, StatusResponse, TranscribeResponse, REMOTE_PROTOCOL_VERSION,
 };
 
 /// Test that StatusResponse serializes correctly
@@ -126,104 +126,6 @@ fn test_server_config_serialization() {
     assert_eq!(restored.port, config.port);
     assert!(restored.password.is_none());
     assert_eq!(restored.enabled, config.enabled);
-}
-
-/// Test password validation - correct password should succeed
-#[test]
-fn test_password_validation_correct() {
-    let config = RemoteServerConfig {
-        port: 47842,
-        password: Some("secret123".to_string()),
-        enabled: true,
-        allow_model_control: false,
-    };
-
-    assert!(config.validate_password(Some("secret123")));
-}
-
-/// Test password validation - wrong password should fail
-#[test]
-fn test_password_validation_wrong() {
-    let config = RemoteServerConfig {
-        port: 47842,
-        password: Some("secret123".to_string()),
-        enabled: true,
-        allow_model_control: false,
-    };
-
-    assert!(!config.validate_password(Some("wrongpassword")));
-}
-
-/// Test password validation - no password provided when required should fail
-#[test]
-fn test_password_validation_missing_when_required() {
-    let config = RemoteServerConfig {
-        port: 47842,
-        password: Some("secret123".to_string()),
-        enabled: true,
-        allow_model_control: false,
-    };
-
-    assert!(!config.validate_password(None));
-}
-
-/// Test password validation - no password required, none provided should succeed
-#[test]
-fn test_password_validation_not_required() {
-    let config = RemoteServerConfig {
-        port: 47842,
-        password: None,
-        enabled: true,
-        allow_model_control: false,
-    };
-
-    assert!(config.validate_password(None));
-}
-
-/// Test password validation - no password required, password provided should still succeed
-#[test]
-fn test_password_validation_not_required_but_provided() {
-    let config = RemoteServerConfig {
-        port: 47842,
-        password: None,
-        enabled: true,
-        allow_model_control: false,
-    };
-
-    // Even if client sends a password, it should be accepted when server doesn't require one
-    assert!(config.validate_password(Some("anything")));
-}
-
-/// Test server status representation
-#[test]
-fn test_server_status_idle() {
-    let status = ServerStatus::Idle;
-    assert!(!status.is_running());
-}
-
-/// Test server status when running
-#[test]
-fn test_server_status_running() {
-    let status = ServerStatus::Running {
-        port: 47842,
-        connections: 0,
-    };
-    assert!(status.is_running());
-}
-
-/// Test server status with active connections
-#[test]
-fn test_server_status_with_connections() {
-    let status = ServerStatus::Running {
-        port: 47842,
-        connections: 3,
-    };
-
-    if let ServerStatus::Running { connections, .. } = status {
-        assert_eq!(connections, 3);
-    } else {
-        panic!("Expected Running status");
-    }
 }
 
 /// Test error response format

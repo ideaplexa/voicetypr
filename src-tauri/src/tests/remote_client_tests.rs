@@ -287,105 +287,6 @@ fn test_remote_server_connection_empty_host() {
     assert_eq!(conn.display_name(), ":47842");
 }
 
-/// Test connection with empty password (Some("") vs None)
-#[test]
-fn test_remote_server_connection_empty_password() {
-    let conn_empty =
-        RemoteServerConnection::new("localhost".to_string(), 47842, Some(String::new()));
-    assert_eq!(conn_empty.password, Some(String::new()));
-
-    let conn_none = RemoteServerConnection::new("localhost".to_string(), 47842, None);
-    assert!(conn_none.password.is_none());
-
-    // They should not be equal
-    assert_ne!(conn_empty.password, conn_none.password);
-}
-
-/// Test PartialEq implementation for RemoteServerConnection
-#[test]
-fn test_remote_server_connection_equality() {
-    let conn1 = RemoteServerConnection::new(
-        "192.168.1.100".to_string(),
-        47842,
-        Some("password".to_string()),
-    );
-    let conn2 = RemoteServerConnection::new(
-        "192.168.1.100".to_string(),
-        47842,
-        Some("password".to_string()),
-    );
-    let conn3 = RemoteServerConnection::new(
-        "192.168.1.100".to_string(),
-        47842,
-        Some("different".to_string()),
-    );
-
-    assert_eq!(conn1, conn2);
-    assert_ne!(conn1, conn3);
-}
-
-/// Test Clone implementation for RemoteServerConnection
-#[test]
-fn test_remote_server_connection_clone() {
-    let original = RemoteServerConnection::new(
-        "192.168.1.100".to_string(),
-        47842,
-        Some("secret".to_string()),
-    );
-    let cloned = original.clone();
-
-    assert_eq!(original, cloned);
-    assert_eq!(original.host, cloned.host);
-    assert_eq!(original.port, cloned.port);
-    assert_eq!(original.password, cloned.password);
-}
-
-/// Test Debug implementation for RemoteServerConnection
-#[test]
-fn test_remote_server_connection_debug() {
-    let conn =
-        RemoteServerConnection::new("localhost".to_string(), 47842, Some("password".to_string()));
-    let debug_str = format!("{:?}", conn);
-
-    assert!(debug_str.contains("RemoteServerConnection"));
-    assert!(debug_str.contains("localhost"));
-    assert!(debug_str.contains("47842"));
-}
-
-/// Test TranscriptionSource equality
-#[test]
-fn test_transcription_source_equality() {
-    assert_eq!(
-        TranscriptionSource::LiveRecording,
-        TranscriptionSource::LiveRecording
-    );
-    assert_eq!(TranscriptionSource::Upload, TranscriptionSource::Upload);
-    assert_ne!(
-        TranscriptionSource::LiveRecording,
-        TranscriptionSource::Upload
-    );
-}
-
-/// Test TranscriptionSource clone
-#[test]
-fn test_transcription_source_clone() {
-    let live = TranscriptionSource::LiveRecording;
-    let upload = TranscriptionSource::Upload;
-
-    assert_eq!(live.clone(), TranscriptionSource::LiveRecording);
-    assert_eq!(upload.clone(), TranscriptionSource::Upload);
-}
-
-/// Test TranscriptionSource debug output
-#[test]
-fn test_transcription_source_debug() {
-    let live_debug = format!("{:?}", TranscriptionSource::LiveRecording);
-    let upload_debug = format!("{:?}", TranscriptionSource::Upload);
-
-    assert_eq!(live_debug, "LiveRecording");
-    assert_eq!(upload_debug, "Upload");
-}
-
 /// Test TranscriptionRequest with empty audio data
 #[test]
 fn test_transcription_request_empty_audio() {
@@ -425,30 +326,6 @@ fn test_remote_server_connection_deserialization_no_password() {
     assert_eq!(conn.host, "localhost");
     assert_eq!(conn.port, 47842);
     assert!(conn.password.is_none());
-}
-
-/// Test TranscriptionSource copy semantics
-#[test]
-fn test_transcription_source_copy() {
-    let source = TranscriptionSource::LiveRecording;
-    let copied = source; // Copy, not move
-
-    // Both should be usable (Copy trait)
-    assert_eq!(source, TranscriptionSource::LiveRecording);
-    assert_eq!(copied, TranscriptionSource::LiveRecording);
-}
-
-/// Test timeout calculation consistency
-#[test]
-fn test_timeout_calculation_consistency() {
-    // Same input should always produce same output
-    let duration = 45_000;
-    let t1 = calculate_timeout_ms(duration, TranscriptionSource::LiveRecording);
-    let t2 = calculate_timeout_ms(duration, TranscriptionSource::LiveRecording);
-    let t3 = calculate_timeout_ms(duration, TranscriptionSource::LiveRecording);
-
-    assert_eq!(t1, t2);
-    assert_eq!(t2, t3);
 }
 
 /// Test all URL methods return valid HTTP URLs

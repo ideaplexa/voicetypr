@@ -32,15 +32,6 @@ mod thresholds {
             .and_then(|v| v.parse().ok())
             .unwrap_or(1.0)
     }
-
-    /// CPU frequency threshold for thermal throttling detection (MHz)
-    #[allow(dead_code)]
-    pub fn cpu_throttle_mhz() -> u64 {
-        std::env::var("VOICETYPR_CPU_THROTTLE_MHZ")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2000)
-    }
 }
 
 /// Global system instance (thread-safe singleton)
@@ -189,86 +180,4 @@ pub fn log_resources_after_operation(operation: &str, duration_ms: u64) {
     );
 
     log::info!("⏱️ Operation completed in {}ms", duration_ms);
-}
-
-/// Check for thermal throttling
-#[allow(dead_code)] // Available for performance diagnostics
-pub fn check_thermal_state() -> bool {
-    // Platform-specific thermal checks
-    #[cfg(target_os = "macos")]
-    {
-        // Check if CPU frequency is reduced
-        let system = match SYSTEM.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => {
-                log::error!("System monitor lock poisoned during thermal check");
-                poisoned.into_inner()
-            }
-        };
-        if let Some(cpu) = system.cpus().first() {
-            let cpu_freq = cpu.frequency();
-
-            // If frequency drops below threshold, likely throttling
-            if cpu_freq < thresholds::cpu_throttle_mhz() {
-                log::warn!(
-                    "⚠️ THERMAL_THROTTLING_DETECTED - CPU frequency: {}MHz (threshold: {}MHz)",
-                    cpu_freq,
-                    thresholds::cpu_throttle_mhz()
-                );
-                return true;
-            }
-        }
-    }
-
-    false
-}
-
-/// Monitor GPU memory (if available)
-#[allow(dead_code)] // Available for GPU diagnostics when needed
-pub fn log_gpu_memory() {
-    #[cfg(target_os = "macos")]
-    {
-        // Use Metal performance shaders info if available
-        if let Ok(output) = std::process::Command::new("system_profiler")
-            .args(["SPDisplaysDataType", "-json"])
-            .output()
-        {
-            if let Ok(_json) = String::from_utf8(output.stdout) {
-                // Parse and log GPU memory
-                log::info!("🎮 GPU_MEMORY_CHECK completed");
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        // Use DXGI or WMI for GPU info
-        log::info!("🎮 GPU_MEMORY_CHECK - Windows GPU monitoring");
-    }
-}
-
-/// Detect if running in virtual machine
-#[allow(dead_code)] // Useful for environment-specific debugging
-pub fn detect_virtual_environment() -> Option<String> {
-    // Check for VM indicators
-    let vm_indicators = vec![
-        ("VirtualBox", vec!["vbox", "virtualbox"]),
-        ("VMware", vec!["vmware"]),
-        ("Parallels", vec!["parallels"]),
-        ("QEMU", vec!["qemu"]),
-        ("Hyper-V", vec!["hyperv", "microsoft corporation"]),
-    ];
-
-    let system_vendor = System::name().unwrap_or_default().to_lowercase();
-
-    for (vm_name, indicators) in vm_indicators {
-        for indicator in indicators {
-            if system_vendor.contains(indicator) {
-                log::warn!("⚠️ VIRTUAL_ENVIRONMENT_DETECTED: {}", vm_name);
-                return Some(vm_name.to_string());
-            }
-        }
-    }
-
-    None
 }
