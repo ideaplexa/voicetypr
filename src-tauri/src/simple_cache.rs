@@ -187,6 +187,10 @@ impl<R: tauri::Runtime> LicenseCache<R> {
         })
     }
 
+    pub fn revision(&self) -> u64 {
+        self.on_disk.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Records that the app now admits recordings by what the file holds, so
     /// the follower stops treating it as another process's change. Call once
     /// the runtime licence state has been set from this transaction; a

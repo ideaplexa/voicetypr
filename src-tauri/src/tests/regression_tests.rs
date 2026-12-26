@@ -298,6 +298,28 @@ mod tests {
         );
     }
 
+    /// Startup license warming must not block Parakeet download recovery or preload.
+    #[test]
+    fn startup_license_check_does_not_block_parakeet_preload() {
+        let src = include_str!("../app_startup.rs").replace("\r\n", "\n");
+        let checks = src
+            .split("async fn perform_startup_checks(")
+            .nth(1)
+            .unwrap();
+        let before_remote = checks
+            .split("refresh_active_remote_server_status_impl")
+            .next()
+            .unwrap();
+        let spawn_block = before_remote
+            .split("tauri::async_runtime::spawn(async move {")
+            .nth(1)
+            .expect("startup license check must be spawned concurrently");
+        assert!(
+            spawn_block.contains("check_license_status_internal"),
+            "check_license_status_internal must execute inside the spawned task, not block perform_startup_checks"
+        );
+    }
+
     /// Regression guard for beta.4: the island's device and window lookups ran
     /// before the mic opened and delayed first audio by 50–200 ms. They must stay
     /// after the readiness decision in `start_recording`.

@@ -1,21 +1,25 @@
-use super::lifecycle::activate_license_internal;
+use super::outcomes::{
+    apply_paid_validation_outcome, apply_trial_status_outcome, no_license_status,
+    PaidValidationOutcome, DEFAULT_ACTIVATION_REPAIR_TIMEOUT,
+};
+use super::startup_cap::{
+    bump_license_generation, cache_provisional_license_status, current_license_generation,
+    decide_background_settlement, provisional_offline_trial_status,
+    provisional_paid_offline_status, race_online_check, BackgroundSettlementAction,
+    BoundedOnlineCheck, STARTUP_ONLINE_CAP,
+};
 use super::state::{
-    format_duration, hours_to_days, is_within_trial_grace_period, offline_trial,
-    should_delete_invalid_license, Cache, CachedLicenseStatus, OfflineTrial, RuntimeLicenseCache,
-    CACHE_TTL_HOURS, LAST_TRIAL_VALIDATION_KEY, LICENSE_CACHE_KEY, LICENSE_CHECK_FAILED,
-    TRIAL_EXPIRES_KEY,
+    format_duration, hours_to_days, Cache, CachedLicense, CachedLicenseStatus, RuntimeLicenseCache,
+    LICENSE_CACHE_KEY,
 };
-use super::store::{
-    cache_license_status, licensed_status, preserve_paid_entitlement, read_license_status_cache,
-    record_successful_validation, revoke_paid_entitlement,
-};
+use super::store::{preserve_paid_entitlement, read_license_status_cache};
 use crate::license::{
-    api_client::{LicenseApiClient, LicenseValidationFailureKind},
-    device, keychain, LicenseState, LicenseStatus, LicenseVerificationState,
+    api_client::{LicenseApiClient, LicenseValidationError},
+    device, keychain, LicenseState, LicenseStatus, LicenseValidateResponse, TrialCheckResponse,
 };
-use crate::simple_cache::{LicenseCache, SetItemOptions};
+use crate::simple_cache::LicenseCache;
 use crate::AppState;
-use chrono::{DateTime, Duration, Utc};
+use chrono::Utc;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Opens the licence cache for a status check. When it can't be opened the
@@ -70,10 +74,20 @@ pub(crate) fn follow_other_processes(app: AppHandle) {
                 continue;
             }
             log::info!("Licence cache changed in another process; checking again");
-            let result = check_license_status(app.clone()).await;
+            let result = check_license_status_from_external_change(app.clone()).await;
             let _ = app.emit("license-status-changed", result.ok());
         }
     });
+}
+
+async fn check_license_status_from_external_change(
+    app: AppHandle,
+) -> Result<LicenseStatus, String> {
+    let validation_lock = app.state::<AppState>().license_validation_lock.clone();
+    let _validation_guard = validation_lock.lock().await;
+    bump_license_generation(&app.state::<AppState>());
+    let cache = &open_for_check(&app).await?;
+    perform_license_status_check(&app, cache).await
 }
 
 pub(super) async fn perform_license_status_check(
@@ -89,7 +103,8 @@ pub(super) async fn perform_license_status_check(
 
 /// Internal implementation of license status check
 async fn check_license_status_impl(app: AppHandle, cache: &Cache) -> Result<LicenseStatus, String> {
-    if CHECK_ONLINE_FIRST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    let startup_online_first = CHECK_ONLINE_FIRST.swap(false, std::sync::atomic::Ordering::SeqCst);
+    if startup_online_first {
         let _ = cache.remove(LICENSE_CACHE_KEY);
     }
 
@@ -182,10 +197,13 @@ async fn check_license_status_impl(app: AppHandle, cache: &Cache) -> Result<Lice
         }
     }
 
+    let check_generation = bump_license_generation(&app.state::<AppState>());
+
     // An unreadable saved license is a recovery error, never an absent license
     // or a reason to query trial status under a newly selected identity.
     let saved_license = keychain::get_license(&app)?;
     let device_hash = device::get_device_hash()?;
+    let had_saved_license = saved_license.is_some();
 
     // First, check if we have a stored license
     if let Some(license_key) = saved_license {
@@ -195,69 +213,70 @@ async fn check_license_status_impl(app: AppHandle, cache: &Cache) -> Result<Lice
         let api_client = LicenseApiClient::new()?;
         let app_version = app.package_info().version.to_string();
 
-        match api_client
-            .validate_license(&license_key, &device_hash, Some(&app_version))
+        let started_at = std::time::Instant::now();
+        let (outcome, repair_timeout) = if startup_online_first {
+            if let Some(provisional) = provisional_paid_offline_status(cache) {
+                let req_key = license_key.clone();
+                let req_device = device_hash.clone();
+                let req_version = app_version.clone();
+                match race_online_check(STARTUP_ONLINE_CAP, async move {
+                    api_client
+                        .validate_license(&req_key, &req_device, Some(&req_version))
+                        .await
+                })
+                .await
+                {
+                    BoundedOnlineCheck::Completed(result) => (
+                        result,
+                        STARTUP_ONLINE_CAP.saturating_sub(started_at.elapsed()),
+                    ),
+                    BoundedOnlineCheck::TimedOut(handle) => {
+                        log::info!(
+                            "Startup license validation exceeded {}ms; using saved offline grace while finishing in background",
+                            STARTUP_ONLINE_CAP.as_millis()
+                        );
+                        cache_provisional_license_status(cache, &provisional);
+                        let expected_revision = cache.revision();
+                        spawn_paid_background_revalidation(
+                            app.clone(),
+                            check_generation,
+                            expected_revision,
+                            license_key,
+                            device_hash,
+                            handle,
+                        );
+                        return Ok(provisional);
+                    }
+                    BoundedOnlineCheck::TaskFailed(err) => {
+                        log::warn!(
+                            "Startup license validation task failed ({}); preserving offline access",
+                            err
+                        );
+                        return preserve_paid_entitlement(cache);
+                    }
+                }
+            } else {
+                (
+                    api_client
+                        .validate_license(&license_key, &device_hash, Some(&app_version))
+                        .await,
+                    DEFAULT_ACTIVATION_REPAIR_TIMEOUT,
+                )
+            }
+        } else {
+            (
+                api_client
+                    .validate_license(&license_key, &device_hash, Some(&app_version))
+                    .await,
+                DEFAULT_ACTIVATION_REPAIR_TIMEOUT,
+            )
+        };
+
+        match apply_paid_validation_outcome(&app, cache, &license_key, outcome, repair_timeout)
             .await
         {
-            Ok(response) if response.data.valid => {
-                log::info!("License is valid");
-                let verification_expires_at = record_successful_validation(cache);
-                let status = licensed_status(
-                    LicenseVerificationState::Verified,
-                    None,
-                    Some(verification_expires_at),
-                );
-                cache_license_status(cache, &status);
-                return Ok(status);
-            }
-            Ok(response) => {
-                let message = response.message.as_deref().unwrap_or_default();
-                if should_delete_invalid_license(message) {
-                    log::warn!("License service definitively rejected the stored license");
-                    revoke_paid_entitlement(&app, cache).await;
-                } else {
-                    log::warn!(
-                        "License could not be verified definitively; preserving paid entitlement"
-                    );
-
-                    if message.to_lowercase().contains("different device") {
-                        log::info!("Attempting to repair the device activation");
-                        match tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            activate_license_internal(license_key.clone(), app.clone(), cache),
-                        )
-                        .await
-                        {
-                            Ok(Ok(status)) => return Ok(status),
-                            Ok(Err(_)) => {
-                                log::warn!(
-                                    "Automatic device activation repair failed; preserving offline access"
-                                );
-                            }
-                            Err(_) => {
-                                log::warn!(
-                                    "Automatic device activation repair timed out; preserving offline access"
-                                );
-                            }
-                        }
-                    }
-
-                    return preserve_paid_entitlement(cache);
-                }
-            }
-            Err(error)
-                if error.kind == LicenseValidationFailureKind::Rejected
-                    && should_delete_invalid_license(&error.message) =>
-            {
-                log::warn!("License service definitively rejected the stored license");
-                revoke_paid_entitlement(&app, cache).await;
-            }
-            Err(_) => {
-                log::warn!(
-                    "License verification unavailable after bounded retries; preserving offline access"
-                );
-                return preserve_paid_entitlement(cache);
-            }
+            PaidValidationOutcome::Settled(result) => return result,
+            PaidValidationOutcome::Revoked => {}
         }
     }
 
@@ -265,227 +284,231 @@ async fn check_license_status_impl(app: AppHandle, cache: &Cache) -> Result<Lice
     log::info!("Checking trial status");
     let api_client = LicenseApiClient::new()?;
 
-    match api_client.trial_status(&device_hash).await {
-        Ok(response) => {
-            if !response.data.started {
-                // The trial starts only when the user asks for it (`start_trial`).
-                log::info!("Trial not started");
-                Ok(LicenseStatus {
-                    status: LicenseState::None,
-                    trial_days_left: None,
-                    license_type: None,
-                    expires_at: None,
-                    verification_state: None,
-                    verification_expires_at: None,
-                })
-            } else if response.data.is_expired {
-                log::info!("Trial has expired");
-                let status = LicenseStatus {
-                    status: LicenseState::Expired,
-                    trial_days_left: Some(0),
-                    license_type: None,
-                    expires_at: None,
-                    verification_state: None,
-                    verification_expires_at: None,
-                };
-
-                // Don't cache expired status - always check
-                log::info!("Not caching expired status - will check on every call");
-                Ok(status)
-            } else {
-                // Backend now returns daysLeft!
-                let trial_days_left = response.data.days_left.unwrap_or(0).max(0);
-
-                log::info!("Trial is active with {} days left", trial_days_left);
-                let status = LicenseStatus {
-                    status: LicenseState::Trial,
-                    trial_days_left: Some(trial_days_left),
-                    license_type: None,
-                    expires_at: response.data.expires_at.clone(),
-                    verification_state: None,
-                    verification_expires_at: None,
-                };
-
-                // Set last successful trial validation timestamp for grace period tracking
-                let validation_time = Utc::now();
-                if let Err(e) = cache.set(
-                    LAST_TRIAL_VALIDATION_KEY,
-                    serde_json::to_value(validation_time).unwrap_or_default(),
-                    None, // No TTL for validation timestamp
-                ) {
-                    log::warn!("Failed to set trial validation timestamp: {}", e);
-                } else {
-                    log::info!("Set trial validation timestamp for grace period tracking");
-                }
-
-                // Cache the trial expiry date from server for offline validation
-                if let Some(expires_at) = &response.data.expires_at {
-                    crate::license::trial_clock::rebase_from_server(
-                        &app,
-                        expires_at,
-                        trial_days_left,
-                    );
-                    log::info!("Caching trial expiry date from server: {}", expires_at);
-                    let cache_options = Some(SetItemOptions {
-                        ttl: Some(CACHE_TTL_HOURS * 60 * 60), // 8 hours TTL for trial cache
-                        compress: None,
-                        compression_method: None,
-                    });
-                    match cache.set(
-                        TRIAL_EXPIRES_KEY,
-                        serde_json::to_value(expires_at).unwrap_or_default(),
-                        cache_options,
-                    ) {
-                        Ok(_) => log::info!("Cached trial expiry date for offline validation"),
-                        Err(e) => log::error!("Failed to cache trial expiry date: {}", e),
-                    }
-                } else {
-                    // No expires_at means something is wrong with device/trial creation
-                    // Don't provide offline support - force online validation
-                    log::error!("API returned trial without expires_at - this indicates a server issue. No offline support.");
-                }
-
-                // Only cache trial status if more than 1 day remaining
-                // This prevents caching a trial that's about to expire
-                if trial_days_left > 1 {
-                    let wrapped_status = CachedLicenseStatus {
-                        status: status.clone(),
-                        cached_at: Utc::now(),
-                    };
-
-                    let cache_options = Some(SetItemOptions {
-                        ttl: Some(CACHE_TTL_HOURS * 60 * 60), // 8 hours in seconds
-                        compress: None,
-                        compression_method: None,
-                    });
-                    match cache.set(
-                        LICENSE_CACHE_KEY,
-                        serde_json::to_value(&wrapped_status).unwrap_or_default(),
-                        cache_options,
-                    ) {
-                        Ok(_) => log::info!(
-                            "Cached trial status for {} hours - {} days remaining",
-                            CACHE_TTL_HOURS,
-                            trial_days_left
-                        ),
-                        Err(e) => log::error!("Failed to cache trial status: {}", e),
-                    }
-                } else {
+    let trial_outcome = if startup_online_first && !had_saved_license {
+        if let Some(provisional) = provisional_offline_trial_status(&app, cache) {
+            let req_device = device_hash.clone();
+            match race_online_check(STARTUP_ONLINE_CAP, async move {
+                api_client.trial_status(&req_device).await
+            })
+            .await
+            {
+                BoundedOnlineCheck::Completed(result) => result,
+                BoundedOnlineCheck::TimedOut(handle) => {
                     log::info!(
-                        "Not caching trial status - only {} days remaining (expires soon)",
-                        trial_days_left
+                        "Startup trial status check exceeded {}ms; using saved offline trial while finishing in background",
+                        STARTUP_ONLINE_CAP.as_millis()
                     );
+                    cache_provisional_license_status(cache, &provisional);
+                    let expected_revision = cache.revision();
+                    spawn_trial_background_revalidation(
+                        app.clone(),
+                        check_generation,
+                        expected_revision,
+                        handle,
+                    );
+                    return Ok(provisional);
                 }
-
-                Ok(status)
+                BoundedOnlineCheck::TaskFailed(err) => {
+                    Err(format!("Trial status task failed: {}", err))
+                }
             }
+        } else {
+            api_client.trial_status(&device_hash).await
         }
-        Err(e) => {
-            log::error!("Failed to check trial status: {}", e);
+    } else {
+        api_client.trial_status(&device_hash).await
+    };
 
-            // FIRST: Check if we have a cached trial expiry date
-            if let Ok(Some(expires_json)) = cache.get(TRIAL_EXPIRES_KEY) {
-                if let Ok(expires_at_str) = serde_json::from_value::<String>(expires_json) {
-                    if let Ok(expires_at) = DateTime::parse_from_rfc3339(&expires_at_str) {
-                        crate::license::trial_clock::observe(&app);
-                        let cached_trial = LicenseStatus {
-                            status: LicenseState::Trial,
-                            trial_days_left: None,
-                            license_type: None,
-                            expires_at: Some(expires_at_str.clone()),
-                            verification_state: None,
-                            verification_expires_at: None,
-                        };
-                        match offline_trial(
-                            crate::license::trial_clock::trial_clock(&cached_trial),
-                            expires_at.with_timezone(&Utc),
-                            Utc::now(),
-                            is_within_trial_grace_period(cache),
-                        ) {
-                            OfflineTrial::Ended => {
-                                log::info!("Trial has expired by the trial clock");
-                                let _ = cache.remove(TRIAL_EXPIRES_KEY);
-                                let _ = cache.remove(LAST_TRIAL_VALIDATION_KEY);
-                                return Ok(LicenseStatus {
-                                    status: LicenseState::Expired,
-                                    trial_days_left: Some(0),
-                                    ..cached_trial
-                                });
-                            }
-                            OfflineTrial::Active { days_left } => {
-                                log::info!("Offline trial access: {} trial days left", days_left);
-                                return Ok(LicenseStatus {
-                                    trial_days_left: Some(days_left),
-                                    ..cached_trial
-                                });
-                            }
-                            OfflineTrial::CheckFailed => {
-                                log::error!("Trial is not past its end but needs an online check");
-                                return Err(LICENSE_CHECK_FAILED.to_string());
-                            }
-                        }
-                    } else {
-                        log::warn!(
-                            "Failed to parse cached trial expiry date: {}",
-                            expires_at_str
-                        );
-                    }
+    apply_trial_status_outcome(&app, cache, trial_outcome, false)
+}
+
+async fn reconcile_external_cache_change(app: &AppHandle, cache: &Cache) {
+    log::info!(
+        "Licence cache changed in another process during background validation; reconciling"
+    );
+    bump_license_generation(&app.state::<AppState>());
+    let result = perform_license_status_check(app, cache).await;
+    let _ = app.emit("license-status-changed", result.ok());
+}
+
+fn spawn_paid_background_revalidation(
+    app: AppHandle,
+    expected_generation: u64,
+    expected_revision: u64,
+    license_key: String,
+    device_hash: String,
+    handle: tokio::task::JoinHandle<Result<LicenseValidateResponse, LicenseValidationError>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let outcome = match handle.await {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                log::warn!("Background license validation task failed: {}", err);
+                Err(LicenseValidationError::unavailable(format!(
+                    "Background license validation task failed: {}",
+                    err
+                )))
+            }
+        };
+
+        let revoked_revision = {
+            let validation_lock = app.state::<AppState>().license_validation_lock.clone();
+            let _validation_guard = validation_lock.lock().await;
+            if current_license_generation(&app.state::<AppState>()) != expected_generation {
+                log::debug!("Discarding stale background license validation result");
+                return;
+            }
+            let cache = match open_for_check(&app).await {
+                Ok(cache) => cache,
+                Err(err) => {
+                    log::warn!(
+                        "Background license validation failed to open cache: {}",
+                        err
+                    );
+                    let _ = app.emit("license-status-changed", Option::<LicenseStatus>::None);
+                    return;
                 }
-            } else {
-                log::warn!("No cached trial expiry date found");
-            }
-
-            // No cached expiry or couldn't parse it - check grace period anyway (backward compatibility)
-            if let Some(_grace_days_remaining) = is_within_trial_grace_period(cache) {
-                log::warn!(
-                    "No cached expiry but within grace period. This shouldn't happen normally."
-                );
-                return Err("Trial validation failed but grace period active. Please reconnect to internet.".to_string());
-            }
-
-            // Check if we have a cached license status to fall back on
-            if let Ok(Some(cached_json)) = read_license_status_cache(cache) {
-                if let Ok(cached) = serde_json::from_value::<CachedLicenseStatus>(cached_json) {
-                    let age = Utc::now().signed_duration_since(cached.cached_at);
-
-                    // Use cached status if it's less than cache TTL
-                    if age < Duration::hours(CACHE_TTL_HOURS as i64) {
-                        log::info!(
-                            "API unavailable, using cached license status from {} ago",
-                            format_duration(&age)
-                        );
-
-                        // For trial users, adjust days remaining based on cache age
-                        let mut status = cached.status.clone();
-                        if status.status == LicenseState::Trial {
-                            if let Some(days) = status.trial_days_left {
-                                // Use ceiling for consistent day calculation
-                                let hours_elapsed = age.num_hours();
-                                let days_elapsed = hours_to_days(hours_elapsed);
-                                status.trial_days_left = Some((days - days_elapsed).max(0));
-                            }
-                        }
-
-                        return Ok(status);
-                    }
-                }
-            }
-
-            // No cached trial data - return no license status
-            log::info!("No cached trial data - returning no license status");
-            let status = LicenseStatus {
-                status: LicenseState::None,
-                trial_days_left: None,
-                license_type: None,
-                expires_at: None,
-                verification_state: None,
-                verification_expires_at: None,
             };
+            match decide_background_settlement(
+                expected_generation,
+                current_license_generation(&app.state::<AppState>()),
+                expected_revision,
+                cache.revision(),
+            ) {
+                BackgroundSettlementAction::DiscardStaleGeneration => {
+                    log::debug!("Discarding stale background license validation result");
+                    return;
+                }
+                BackgroundSettlementAction::ReconcileExternalRevision => {
+                    reconcile_external_cache_change(&app, &cache).await;
+                    return;
+                }
+                BackgroundSettlementAction::Apply => {}
+            }
+            match apply_paid_validation_outcome(
+                &app,
+                &cache,
+                &license_key,
+                outcome,
+                DEFAULT_ACTIVATION_REPAIR_TIMEOUT,
+            )
+            .await
+            {
+                PaidValidationOutcome::Settled(result) => {
+                    *app.state::<AppState>().license_cache.write().await =
+                        RuntimeLicenseCache::from_check(&result);
+                    cache.acknowledge();
+                    let _ = app.emit("license-status-changed", result.ok());
+                    None
+                }
+                PaidValidationOutcome::Revoked => {
+                    let none = no_license_status();
+                    *app.state::<AppState>().license_cache.write().await =
+                        RuntimeLicenseCache::Ready(CachedLicense::new(none.clone()));
+                    cache.acknowledge();
+                    let _ = app.emit("license-status-changed", Some(none));
+                    Some(cache.revision())
+                }
+            }
+        };
 
-            // Don't cache None status - always check
-            Ok(status)
+        let Some(revoked_revision) = revoked_revision else {
+            return;
+        };
+
+        let trial_outcome = match LicenseApiClient::new() {
+            Ok(api_client) => api_client.trial_status(&device_hash).await,
+            Err(err) => Err(err),
+        };
+        let validation_lock = app.state::<AppState>().license_validation_lock.clone();
+        let _validation_guard = validation_lock.lock().await;
+        if current_license_generation(&app.state::<AppState>()) != expected_generation {
+            log::debug!("Discarding stale background post-revocation trial check");
+            return;
         }
-    }
+        let cache = match open_for_check(&app).await {
+            Ok(cache) => cache,
+            Err(err) => {
+                log::warn!("Post-revocation trial check failed to open cache: {}", err);
+                let _ = app.emit("license-status-changed", Option::<LicenseStatus>::None);
+                return;
+            }
+        };
+        match decide_background_settlement(
+            expected_generation,
+            current_license_generation(&app.state::<AppState>()),
+            revoked_revision,
+            cache.revision(),
+        ) {
+            BackgroundSettlementAction::DiscardStaleGeneration => {
+                log::debug!("Discarding stale background post-revocation trial check");
+                return;
+            }
+            BackgroundSettlementAction::ReconcileExternalRevision => {
+                reconcile_external_cache_change(&app, &cache).await;
+                return;
+            }
+            BackgroundSettlementAction::Apply => {}
+        }
+        let result = apply_trial_status_outcome(&app, &cache, trial_outcome, true);
+        *app.state::<AppState>().license_cache.write().await =
+            RuntimeLicenseCache::from_check(&result);
+        cache.acknowledge();
+        let _ = app.emit("license-status-changed", result.ok());
+    });
+}
+
+fn spawn_trial_background_revalidation(
+    app: AppHandle,
+    expected_generation: u64,
+    expected_revision: u64,
+    handle: tokio::task::JoinHandle<Result<TrialCheckResponse, String>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let outcome = match handle.await {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                log::warn!("Background trial status task failed: {}", err);
+                Err(format!("Background trial status task failed: {}", err))
+            }
+        };
+
+        let validation_lock = app.state::<AppState>().license_validation_lock.clone();
+        let _validation_guard = validation_lock.lock().await;
+        if current_license_generation(&app.state::<AppState>()) != expected_generation {
+            log::debug!("Discarding stale background trial status result");
+            return;
+        }
+        let cache = match open_for_check(&app).await {
+            Ok(cache) => cache,
+            Err(err) => {
+                log::warn!("Background trial status failed to open cache: {}", err);
+                let _ = app.emit("license-status-changed", Option::<LicenseStatus>::None);
+                return;
+            }
+        };
+        match decide_background_settlement(
+            expected_generation,
+            current_license_generation(&app.state::<AppState>()),
+            expected_revision,
+            cache.revision(),
+        ) {
+            BackgroundSettlementAction::DiscardStaleGeneration => {
+                log::debug!("Discarding stale background trial status result");
+                return;
+            }
+            BackgroundSettlementAction::ReconcileExternalRevision => {
+                reconcile_external_cache_change(&app, &cache).await;
+                return;
+            }
+            BackgroundSettlementAction::Apply => {}
+        }
+        let result = apply_trial_status_outcome(&app, &cache, outcome, true);
+        *app.state::<AppState>().license_cache.write().await =
+            RuntimeLicenseCache::from_check(&result);
+        cache.acknowledge();
+        let _ = app.emit("license-status-changed", result.ok());
+    });
 }
 
 pub async fn check_license_status_internal(app: &AppHandle) -> Result<LicenseStatus, String> {
