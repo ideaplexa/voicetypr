@@ -75,6 +75,9 @@ fn rest_polling_budget_covers_the_full_executor_budget() {
     );
 }
 
+mod rest_cleanup_tests;
+use rest_cleanup_tests::wait_for_request_count;
+
 #[tokio::test]
 async fn rest_flow_uploads_submits_polls_diarizes_and_deletes() {
     let server = MockServer::start().await;
@@ -126,6 +129,7 @@ async fn rest_flow_uploads_submits_polls_diarizes_and_deletes() {
     assert_eq!(transcript.words[1].speaker_id.as_deref(), Some("Speaker B"));
     assert_eq!(transcript.words[1].confidence, Some(0.92));
 
+    wait_for_request_count(&server, 6).await;
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 6);
     assert_eq!(requests[0].body, AUDIO);
@@ -242,6 +246,7 @@ async fn transcript_job_error_fails_and_still_deletes_the_record() {
     .await
     .unwrap_err();
     assert!(matches!(error, SttError::Server));
+    wait_for_request_count(&server, 4).await;
     server.verify().await;
 }
 

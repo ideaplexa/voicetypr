@@ -50,7 +50,7 @@ pub async fn transcribe_audio_file_for_cli(
     speed_mode_override: Option<bool>,
     cli_options: CliTranscriptionOptions,
 ) -> Result<UploadTranscription, String> {
-    transcribe_audio_file_impl(
+    let result = transcribe_audio_file_impl(
         app,
         file_path,
         model_name,
@@ -63,7 +63,10 @@ pub async fn transcribe_audio_file_for_cli(
         None,
         Some(cli_options),
     )
-    .await
+    .await;
+    // Before the caller prints: a closed output pipe ends the process there.
+    crate::cloud_stt::assemblyai::drain_pending_deletes().await;
+    result
 }
 
 #[allow(clippy::too_many_arguments)]

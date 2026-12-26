@@ -1,6 +1,7 @@
 //! AssemblyAI v2 upload/create/poll transcription and key validation.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE};
@@ -20,6 +21,8 @@ const LABEL: &str = "AssemblyAI";
 const MAX_AUDIO_BYTES: usize = 2_200_000_000;
 pub const POLL_TIMEOUT: Duration = common::REQUEST_TIMEOUT;
 const DELETE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Slightly longer than one delete, so a delete that uses its whole bound still ends first.
+const DELETE_DRAIN_TIMEOUT: Duration = Duration::from_millis(3_500);
 
 fn authorization(key: &str) -> Result<HeaderValue, common::SttError> {
     let mut value = HeaderValue::from_str(key).map_err(|_| common::SttError::Auth)?;
@@ -307,6 +310,89 @@ async fn delete_transcript(client: &reqwest::Client, base_url: &str, key: &str, 
     let _ = tokio::time::timeout(DELETE_TIMEOUT, request).await;
 }
 
+struct PendingDelete {
+    base_url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+static PENDING_DELETES: Mutex<Vec<PendingDelete>> = Mutex::new(Vec::new());
+
+fn track_delete(base_url: String, task: tokio::task::JoinHandle<()>) {
+    let mut pending = PENDING_DELETES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    pending.retain(|entry| !entry.task.is_finished());
+    pending.push(PendingDelete { base_url, task });
+}
+
+fn take_pending_deletes(base_url: Option<&str>) -> Vec<PendingDelete> {
+    let mut pending = PENDING_DELETES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut selected = Vec::new();
+    let mut remaining = Vec::new();
+    for entry in pending.drain(..) {
+        if base_url.is_some_and(|base_url| entry.base_url != base_url) {
+            remaining.push(entry);
+        } else {
+            selected.push(entry);
+        }
+    }
+    *pending = remaining;
+    selected
+}
+
+async fn drain_matching_deletes(base_url: Option<&str>) -> bool {
+    let entries = take_pending_deletes(base_url);
+    if entries.is_empty() {
+        return true;
+    }
+    let wait = async move {
+        for entry in entries {
+            let _ = entry.task.await;
+        }
+    };
+    tokio::time::timeout(DELETE_DRAIN_TIMEOUT, wait)
+        .await
+        .is_ok()
+}
+
+/// A one-shot CLI process must not exit before its deletes have been sent.
+pub async fn drain_pending_deletes() {
+    let _ = drain_matching_deletes(None).await;
+}
+
+#[cfg(test)]
+pub(super) async fn drain_pending_deletes_for(base_url: &str) -> bool {
+    drain_matching_deletes(Some(base_url)).await
+}
+
+/// Deletes the provider's copy when transcription ends for any reason, without making
+/// the caller wait for that round trip.
+struct DeleteTranscriptOnDrop {
+    client: reqwest::Client,
+    base_url: String,
+    key: String,
+    id: String,
+}
+
+impl Drop for DeleteTranscriptOnDrop {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let client = self.client.clone();
+        let base_url = std::mem::take(&mut self.base_url);
+        let key = std::mem::take(&mut self.key);
+        let id = std::mem::take(&mut self.id);
+        let registry_base_url = base_url.clone();
+        let task = runtime.spawn(async move {
+            delete_transcript(&client, &base_url, &key, &id).await;
+        });
+        track_delete(registry_base_url, task);
+    }
+}
+
 async fn poll_transcript(
     client: &reqwest::Client,
     base_url: &str,
@@ -383,7 +469,11 @@ pub(super) async fn transcribe_at(
         disfluencies: Some(true),
     };
     let id = create_transcript(&client, base_url, api_key, &payload).await?;
-    let result = poll_transcript(&client, base_url, api_key, &id).await;
-    delete_transcript(&client, base_url, api_key, &id).await;
-    result
+    let _delete = DeleteTranscriptOnDrop {
+        client: client.clone(),
+        base_url: base_url.to_string(),
+        key: api_key.to_string(),
+        id: id.clone(),
+    };
+    poll_transcript(&client, base_url, api_key, &id).await
 }
