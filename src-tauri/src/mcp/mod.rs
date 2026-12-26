@@ -19,8 +19,7 @@ pub(crate) fn write_line<W: Write>(writer: &mut W, value: &serde_json::Value) ->
 }
 
 pub(crate) async fn run(context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn Error>> {
-    let stdin = std::io::stdin();
-    let mut reader = stdin.lock();
+    let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
     let stdout = std::io::stdout();
     let mut writer = stdout.lock();
     let mut executor = tools::ProductionExecutor::new(context);

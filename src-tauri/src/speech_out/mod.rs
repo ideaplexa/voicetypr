@@ -9,10 +9,12 @@ use clap::Args;
 use serde::Serialize;
 
 use prepare::prepare_agent_reply_for_speech;
-use runner::{SpeechHandle, SpeechRunner, SystemSpeech, VoiceOptions};
+pub(crate) use runner::SpeechHandle;
+use runner::{SpeechRunner, SystemSpeech, VoiceOptions};
 
-const MAX_INPUT_BYTES: usize = 1024 * 1024;
-const MAX_CHARS: u32 = 10_000;
+pub(crate) const MAX_INPUT_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_CHARS: u32 = 10_000;
+pub(crate) const DEFAULT_CHARS: u32 = 2000;
 const PLAYBACK_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Args)]
@@ -31,7 +33,7 @@ pub(crate) struct SpeakArgs {
     #[arg(long)]
     rate: Option<u16>,
     /// Maximum number of characters to speak.
-    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_CHARS)))]
+    #[arg(long, default_value_t = DEFAULT_CHARS, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_CHARS)))]
     max_chars: u32,
     /// Prepare the reply and print metadata without playing audio.
     #[arg(long)]
@@ -48,12 +50,62 @@ impl std::fmt::Debug for SpeakArgs {
 }
 
 #[derive(Serialize)]
-struct SpeechStatus {
+pub(crate) struct SpeechStatus {
     spoken: bool,
     char_count: usize,
     code_blocks_omitted: usize,
     truncated: bool,
     duration_ms: u128,
+}
+
+pub(crate) struct SpeechRequest {
+    handle: SpeechHandle,
+    text: String,
+    options: VoiceOptions,
+    max_chars: u32,
+    dry_run: bool,
+}
+
+impl SpeechRequest {
+    pub(crate) fn new(
+        text: String,
+        voice: Option<String>,
+        rate: Option<u16>,
+        max_chars: u32,
+        dry_run: bool,
+    ) -> Result<Self, String> {
+        if text.len() > MAX_INPUT_BYTES {
+            return Err("Speech input exceeds 1 MiB".into());
+        }
+        if !(1..=MAX_CHARS).contains(&max_chars) {
+            return Err(format!("max_chars must be between 1 and {MAX_CHARS}"));
+        }
+        let options = VoiceOptions::new(voice, rate).map_err(|error| error.to_string())?;
+        Ok(Self {
+            handle: SpeechHandle::default(),
+            text,
+            options,
+            max_chars,
+            dry_run,
+        })
+    }
+
+    pub(crate) fn playback_handle(&self) -> Option<SpeechHandle> {
+        (!self.dry_run).then(|| self.handle.clone())
+    }
+
+    pub(crate) async fn play(self) -> Result<SpeechStatus, String> {
+        speak(
+            &self.text,
+            self.max_chars,
+            self.dry_run,
+            &self.options,
+            &SystemSpeech,
+            &self.handle,
+        )
+        .await
+        .map_err(|error| error.to_string())
+    }
 }
 
 pub(crate) fn run(args: &SpeakArgs) -> Result<(), Box<dyn Error>> {
@@ -81,7 +133,14 @@ pub(crate) fn run(args: &SpeakArgs) -> Result<(), Box<dyn Error>> {
         .build()
         .map_err(|_| "Could not initialize system speech")?;
     let status = runtime.block_on(async {
-        let mut speech = std::pin::pin!(speak(args, input, &options, &SystemSpeech, &handle));
+        let mut speech = std::pin::pin!(speak(
+            input,
+            args.max_chars,
+            args.dry_run,
+            &options,
+            &SystemSpeech,
+            &handle
+        ));
         tokio::select! {
             biased;
             interrupt = tokio::signal::ctrl_c(), if !args.dry_run => {
@@ -110,14 +169,15 @@ pub(crate) fn run(args: &SpeakArgs) -> Result<(), Box<dyn Error>> {
 }
 
 async fn speak(
-    args: &SpeakArgs,
     input: &str,
+    max_chars: u32,
+    dry_run: bool,
     options: &VoiceOptions,
     runner: &impl SpeechRunner,
     handle: &SpeechHandle,
 ) -> Result<SpeechStatus, runner::SpeechError> {
-    let prepared = prepare_agent_reply_for_speech(input, args.max_chars as usize);
-    let spoken = !args.dry_run && !prepared.text.is_empty();
+    let prepared = prepare_agent_reply_for_speech(input, max_chars as usize);
+    let spoken = !dry_run && !prepared.text.is_empty();
     let started = Instant::now();
     if spoken {
         runner
@@ -185,29 +245,40 @@ mod tests {
 
     #[tokio::test]
     async fn speaks_prepared_text_once_and_reports_only_metadata() {
-        let mut args =
-            crate::cli::parse_speak_for_test(&["voicetypr", "speak", "--stdin"]).unwrap();
         let runner = MockRunner(0.into());
         let options = VoiceOptions::new(None, None).unwrap();
         let handle = SpeechHandle::default();
-        let status = speak(&args, "**Private** reply", &options, &runner, &handle)
-            .await
-            .unwrap();
+        let status = speak(
+            "**Private** reply",
+            DEFAULT_CHARS,
+            false,
+            &options,
+            &runner,
+            &handle,
+        )
+        .await
+        .unwrap();
         assert!(status.spoken);
         let status = serde_json::to_value(status).unwrap();
         assert_eq!(status["char_count"], 13);
         assert_eq!(status.as_object().unwrap().len(), 5);
         assert!(!status.to_string().contains("Private"));
 
-        let empty = speak(&args, " \n\t ", &options, &runner, &handle)
+        let empty = speak(" \n\t ", DEFAULT_CHARS, false, &options, &runner, &handle)
             .await
             .unwrap();
         assert!(!empty.spoken);
         assert_eq!(empty.char_count, 0);
-        args.dry_run = true;
-        let dry_run = speak(&args, "```rs\nsecret\n```", &options, &runner, &handle)
-            .await
-            .unwrap();
+        let dry_run = speak(
+            "```rs\nsecret\n```",
+            DEFAULT_CHARS,
+            true,
+            &options,
+            &runner,
+            &handle,
+        )
+        .await
+        .unwrap();
         assert!(!dry_run.spoken);
         assert_eq!(dry_run.code_blocks_omitted, 1);
         assert_eq!(runner.0.get(), 1);
