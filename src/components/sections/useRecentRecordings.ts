@@ -21,6 +21,62 @@ const DAY_GROUP_WITH_YEAR = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
 });
 
+interface RecordingVerificationResult {
+  id: string;
+  filename: string;
+  checked: boolean;
+  exists: boolean;
+}
+
+export function useRecordingVerification({
+  selectedId,
+  history,
+}: {
+  selectedId: string | null;
+  history: TranscriptionHistory[];
+}) {
+  const [result, setResult] = useState<RecordingVerificationResult | null>(null);
+  const selected = useMemo(
+    () => (selectedId ? history.find((item) => item.id === selectedId) : undefined),
+    [selectedId, history],
+  );
+
+  useEffect(() => {
+    const item = selectedId ? history.find((entry) => entry.id === selectedId) : undefined;
+    const filename = item?.recording_file;
+    if (!item || !filename) return;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const exists = await invoke<boolean>("check_recording_exists", { filename });
+        if (!cancelled) {
+          setResult({ id: item.id, filename, checked: true, exists });
+        }
+      } catch {
+        log.error("Failed to verify saved recording availability");
+        if (!cancelled) {
+          setResult({ id: item.id, filename, checked: false, exists: false });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, history]);
+
+  const matches = Boolean(
+    selected?.recording_file &&
+      result?.id === selected.id &&
+      result.filename === selected.recording_file,
+  );
+  return {
+    verified: Boolean(matches && result?.checked && result.exists),
+    checked: Boolean(matches && result?.checked),
+  };
+}
+
 export function useRecentRecordings({
   history,
   onHistoryUpdate,
@@ -29,8 +85,6 @@ export function useRecentRecordings({
   onHistoryUpdate?: () => void;
 }) {
   const [searchQuery, setSearchQuery] = useState("");
-  const [verifiedRecordings, setVerifiedRecordings] = useState<Set<string>>(new Set());
-  const [checkedRecordings, setCheckedRecordings] = useState<Set<string>>(new Set());
   const [sourceFilter, setSourceFilter] = useState("all");
   const [appFilter, setAppFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("all");
@@ -46,42 +100,6 @@ export function useRecentRecordings({
     setLastFilterKey(filterKey);
     setVisibleCount(60);
   }
-
-  useEffect(() => {
-    let cancelled = false;
-    const verifyRecordings = async () => {
-      const candidates = history.filter((item) => item.recording_file);
-      const results = await Promise.all(
-        candidates.map(async (item) => {
-          try {
-            const exists = await invoke<boolean>("check_recording_exists", {
-              filename: item.recording_file,
-            });
-            return { id: item.id, exists };
-          } catch {
-            log.error("Failed to verify saved recording availability");
-            return null;
-          }
-        }),
-      );
-      if (cancelled) return;
-      const verified = new Set<string>();
-      const checked = new Set<string>();
-      for (const result of results) {
-        if (!result) continue;
-        checked.add(result.id);
-        if (result.exists) {
-          verified.add(result.id);
-        }
-      }
-      setCheckedRecordings(checked);
-      setVerifiedRecordings(verified);
-    };
-    void verifyRecordings();
-    return () => {
-      cancelled = true;
-    };
-  }, [history]);
 
   const distinctAppNames = useMemo(() => {
     const names = new Set<string>();
@@ -176,8 +194,6 @@ export function useRecentRecordings({
     setVisibleCount,
     reTranscribingIds: actions.reTranscribingIds,
     reTranscribingModels: actions.reTranscribingModels,
-    verifiedRecordings,
-    checkedRecordings,
     showOriginalIds,
     toggleShowOriginal,
     clearFilters,
