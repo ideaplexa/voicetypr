@@ -115,6 +115,39 @@ describe("Gemini cleanup option", () => {
     expect(await screen.findByText(/cleaned twice/)).toBeInTheDocument();
   });
 
+  it.each([true, false])("shows the live local filler preference (%s) separately from upload cleanup", async (enabled) => {
+    mocks.polishOn = true;
+    mocks.settings = {
+      transcription_mode: "live_preview",
+      gemini_live_streaming: true,
+      gemini_native_cleanup: true,
+      transcript_remove_fillers: enabled,
+    };
+    renderOptions("gemini");
+    const local = screen.getByRole("switch", { name: "Remove filler words" });
+    const upload = screen.getByRole("switch", { name: "Gemini cleanup for uploads" });
+    expect(local).toHaveAttribute("aria-checked", String(enabled));
+    expect(upload).toBeChecked();
+    await userEvent.click(local);
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ transcript_remove_fillers: !enabled });
+    await userEvent.click(upload);
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ gemini_native_cleanup: false });
+    expect(screen.queryByText(/cleaned twice/)).not.toBeInTheDocument();
+  });
+
+  it("labels fallback cleanup outside English without offering English fillers", () => {
+    mocks.settings = { transcription_mode: "live_preview", gemini_live_streaming: true };
+    renderOptions("gemini", "de");
+    expect(screen.getByRole("switch", { name: "Gemini cleanup for uploads" })).not.toBeChecked();
+    expect(screen.queryByRole("switch", { name: "Remove filler words" })).toBeNull();
+  });
+
+  it("keeps the upload selector when Live is opted in but Real-time words is off", () => {
+    mocks.settings = { transcription_mode: "regular", gemini_live_streaming: true };
+    renderOptions("gemini");
+    expect(choice("Voicetypr cleanup")).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("is offered for Gemini only", () => {
     renderOptions("openai");
     expect(screen.queryByRole("button", { name: "Gemini cleanup" })).not.toBeInTheDocument();

@@ -34,6 +34,18 @@ pub(super) async fn take_cloud_ws_final(
     CLOUD_WS_FINAL.take(generation, provider).await
 }
 
+/// Only a usable final bypasses the executor. Keep the upload job unchanged.
+pub(super) async fn resolve_or_upload<E>(
+    job: &crate::transcription::TranscriptionJob,
+    ws_text: Option<String>,
+    upload: impl AsyncFnOnce() -> Result<crate::transcription::TranscriptionResult, E>,
+) -> Result<crate::transcription::TranscriptionResult, E> {
+    match ws_text {
+        Some(text) => Ok(crate::transcription::TranscriptionResult::new(job, text)),
+        None => upload().await,
+    }
+}
+
 pub(crate) fn discard_cloud_final(generation: u64) {
     CLOUD_WS_FINAL.discard(generation);
 }

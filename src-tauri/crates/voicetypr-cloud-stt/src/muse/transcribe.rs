@@ -125,11 +125,7 @@ pub async fn transcribe_wav_at(
     let prepared = prepare_upload(audio_path, &config).map_err(stt_error)?;
     common::check_submission()?;
     let transcript = send_upload(prepared, DEADLINES).await.map_err(stt_error)?;
-    Ok(crate::CloudTranscript {
-        text: transcript.text,
-        words: Vec::new(),
-        whisper_style_hint_sent: false,
-    })
+    Ok(transcript.text.into())
 }
 
 pub(super) fn stt_error(error: MuseError) -> common::SttError {

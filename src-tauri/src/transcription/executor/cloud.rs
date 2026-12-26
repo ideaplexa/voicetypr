@@ -43,11 +43,12 @@ pub(crate) fn execute_cloud_attempt<T>(
     execute(provider.execution_model_id(requested, selected))
 }
 
-pub(super) fn cloud_transcription_result(
+pub(crate) fn cloud_transcription_result(
     job: &TranscriptionJob,
     transcript: crate::cloud_stt::CloudTranscript,
 ) -> TranscriptionResult {
     let mut result = TranscriptionResult::new(job, transcript.text);
     result.whisper_style_hint_sent = transcript.whisper_style_hint_sent;
+    result.gemini_smart_cleanup = transcript.gemini_smart_cleanup;
     result
 }

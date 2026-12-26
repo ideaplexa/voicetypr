@@ -220,6 +220,7 @@ fn minimal_transcription_result() -> crate::transcription::TranscriptionResult {
     crate::transcription::TranscriptionResult {
         raw_text: "hello world".into(),
         whisper_style_hint_sent: false,
+        gemini_smart_cleanup: false,
         engine: "whisper".into(),
         model: "base.en".into(),
         spoken_language: Some("en".into()),

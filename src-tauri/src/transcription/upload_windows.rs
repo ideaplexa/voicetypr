@@ -208,6 +208,8 @@ pub(crate) fn join(
         .collect::<Vec<_>>()
         .join(" ");
     let mut joined = TranscriptionResult::new(job, text);
+    joined.gemini_smart_cleanup =
+        !parts.is_empty() && parts.iter().all(|(_, part)| part.gemini_smart_cleanup);
     let shift = |at: Option<u64>, by: u64| at.map(|ms| ms + by);
     let sum = |total: Option<u64>, add: Option<u64>| match (total, add) {
         (Some(total), Some(add)) => Some(total + add),
