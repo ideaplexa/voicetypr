@@ -1,7 +1,6 @@
 //! Gemini Live transcription over WebSocket (`VERBATIM`, manual VAD).
 //!
-//! Isolated: only the CLI probe calls this. The desktop app stays REST-only for
-//! Gemini until a live-key smoke confirms header auth and event ordering.
+//! Used by the CLI probe and opt-in desktop live preview.
 //!
 //! The provider task converts device audio to 16 kHz mono and brackets it with
 //! `activityStart`/`activityEnd`. Text accumulates as it arrives, but a take

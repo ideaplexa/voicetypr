@@ -468,19 +468,14 @@ pub(super) async fn recognize(
             ws_text = ws_final;
         }
     }
-    let primary = if let Some(text) = ws_text {
-        log::info!(
-            "Cloud WS-final authoritative ({} chars); REST skipped",
-            text.chars().count()
-        );
-        Ok(TranscriptionResult::new(job, text))
-    } else {
+    let primary = cloud_ws::resolve_or_upload(job, ws_text, async || {
         let audio = TranscriptionAudio::desktop(path.to_owned(), whisper_pcm.clone());
         let request = build_desktop_transcription_request(app, engine, job, audio, generation)?;
         transcribe_with_app(app, request)
             .await
             .map_err(desktop_failure_from_transcription_error)
-    };
+    })
+    .await;
     super::router_v2::apply(
         app,
         engine,

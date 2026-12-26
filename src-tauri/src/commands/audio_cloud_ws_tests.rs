@@ -1,7 +1,7 @@
 use super::*;
 
 /// The captured take's mapping into the shared gate, for a take without live
-/// words or paragraphs and with the OpenAI opt-in.
+/// words, paragraphs or opt-ins.
 fn eligible(
     provider: CloudProvider,
     config: &RecordingConfig,
@@ -9,7 +9,16 @@ fn eligible(
     engine: bool,
     has_key: bool,
 ) -> bool {
-    sink_eligible(provider, tap, engine, config, has_key, false, false, true)
+    sink_eligible(
+        provider,
+        tap,
+        engine,
+        config,
+        has_key,
+        false,
+        false,
+        LiveOptIns::default(),
+    )
 }
 
 fn muse_recording_config() -> RecordingConfig {
@@ -147,7 +156,7 @@ fn deepgram_streams_regular_dictation_unless_paragraphs_need_the_upload_path() {
             true,
             live_preview,
             paragraphs,
-            false,
+            LiveOptIns::default(),
         )
     };
     assert!(words(false, false));
@@ -188,9 +197,12 @@ fn openai_realtime_needs_the_saved_opt_in_and_real_time_words() {
         (true, false, false),
         (true, true, true),
     ] {
-        let live = CloudProvider::openai_live(opted_in, live_preview);
+        let live = LiveOptIns {
+            openai: opted_in,
+            gemini: true,
+        };
         assert_eq!(
-            CloudProvider::realtime("openai", live).is_some(),
+            CloudProvider::realtime("openai", live, live_preview).is_some(),
             streams,
             "opted_in={opted_in} live_preview={live_preview}"
         );
@@ -201,7 +213,7 @@ fn openai_realtime_needs_the_saved_opt_in_and_real_time_words() {
                 true,
                 &config,
                 true,
-                false,
+                live_preview,
                 false,
                 live
             ),
@@ -229,4 +241,121 @@ fn openai_realtime_rest_fallback_never_sends_the_live_model() {
     let model = CloudProvider::Openai.resolve_model_id(Some(openai_ws::DEFAULT_MODEL));
     assert_eq!(model, "gpt-transcribe");
     assert_eq!(CloudProvider::Openai.default_model().id, "gpt-transcribe");
+}
+
+#[test]
+fn gemini_stream_uses_capture_format_and_keeps_live_model_out_of_rest() {
+    let mut config = RecordingConfig {
+        current_model: "gemini-transcribe-1".into(),
+        current_engine: "gemini".into(),
+        ..muse_recording_config()
+    };
+    let consent = LiveOptIns {
+        gemini: true,
+        openai: false,
+    };
+    let eligible = |config: &RecordingConfig, preview| {
+        sink_eligible(
+            CloudProvider::Gemini,
+            true,
+            true,
+            config,
+            true,
+            preview,
+            false,
+            consent,
+        )
+    };
+    assert!(eligible(&config, true));
+    assert!(!eligible(&config, false));
+    let word = |phrase: &str, language: &str| crate::writing::CustomWord {
+        phrase: phrase.into(),
+        language: Some(language.into()),
+        enabled: true,
+        spoken_form: None,
+        scope: Default::default(),
+        source: Default::default(),
+    };
+    let writing = crate::writing::WritingSettings {
+        custom_words: vec![word("VoiceTypr", "en"), word("Autre", "fr")],
+        ..Default::default()
+    };
+    config.spoken_languages.push("fr".into());
+    let stream = gemini_stream_config(
+        String::new(),
+        48_000,
+        2,
+        &config.spoken_languages,
+        Some(&writing),
+    );
+    assert_eq!(stream.languages, ["en", "fr"]);
+    assert_eq!(stream.vocabulary, ["VoiceTypr"]);
+    assert_eq!((stream.sample_rate, stream.channels), (48_000, 2));
+    assert_eq!(stream.model, gemini_ws::DEFAULT_MODEL);
+    assert_eq!(
+        CloudProvider::Gemini.resolve_model_id(Some(&stream.model)),
+        config.current_model
+    );
+    config.transcription_task = "translate_to_english".into();
+    assert!(!eligible(&config, true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn gemini_final_or_upload_preserves_dispatch_and_cleanup_provenance() {
+    use crate::cloud_stt::{common::SttError, CloudTranscript};
+    use crate::transcription::{executor, TranscriptionJob, TranscriptionSource};
+    let provider = CloudProvider::Gemini;
+    let job = TranscriptionJob::from_legacy_settings(
+        TranscriptionSource::DesktopRecording,
+        "gemini",
+        "gemini",
+        Some("en".into()),
+        false,
+    );
+    // The catalog currently offers one model. Inject a distinct SMART-capable
+    // selection to catch fallback that accidentally hardcodes the default.
+    const SELECTED: &str = "gemini-3.5-transcribe";
+    assert_ne!(SELECTED, provider.default_model().id);
+    for (final_result, dropped, live) in [
+        (Some(Ok("live")), 0, true),
+        (Some(Err(SttError::Network)), 0, false),
+        (None, 0, false),
+        (Some(Ok(" ")), 0, false),
+        (Some(Ok("incomplete")), 1, false),
+    ] {
+        let registry = CloudWsFinalRegistry::new();
+        let mut outcome = StreamOutcome {
+            session_id: 1,
+            revision: Arc::new(AtomicU64::new(0)),
+            show_preview: true,
+            final_tx: Some(registry.register(1, provider, |_| false)),
+        };
+        if let Some(result) = final_result {
+            outcome.finalize_result(result.map(str::to_owned), dropped, || {}, |_| {});
+        }
+        let ws_text = registry.take(1, provider).await;
+        let mut uploads = Vec::new();
+        let result = resolve_or_upload(&job, ws_text, async || {
+            executor::execute_cloud_attempt(
+                provider,
+                &job.model,
+                || SELECTED,
+                |model| {
+                    uploads.push(model);
+                    let transcript = CloudTranscript {
+                        gemini_smart_cleanup: crate::cloud_stt::gemini::has_native_cleanup(model),
+                        ..String::from("upload").into()
+                    };
+                    Ok::<_, ()>(executor::cloud_transcription_result(&job, transcript))
+                },
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.model, job.model);
+        assert_eq!(result.raw_text, if live { "live" } else { "upload" });
+        assert_eq!(uploads, if live { vec![] } else { vec![SELECTED] });
+        assert_eq!(result.remove_fillers_locally(true), live);
+        assert!(!result.remove_fillers_locally(false));
+    }
 }

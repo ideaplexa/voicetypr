@@ -276,6 +276,10 @@ pub(crate) fn snapshot<R: tauri::Runtime>(
             .get("openai_realtime_streaming")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
+        gemini_live_streaming: store
+            .get("gemini_live_streaming")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         update_channel: UpdateChannel::from_preference(
             stored_update_channel.as_deref(),
             stored_update_channel_explicit,

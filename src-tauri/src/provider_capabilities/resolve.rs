@@ -6,7 +6,7 @@
 //! model without a streaming decode, a LAN peer that cannot stream, or a saved
 //! option that needs the upload path (Deepgram paragraphs).
 
-use super::{parakeet_vocabulary_bias, ParakeetBackend, ProviderEngine};
+use super::{parakeet_vocabulary_bias, LiveOptIns, ParakeetBackend, ProviderEngine};
 use crate::transcription::stream::EngineStreamCapabilities;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -90,7 +90,7 @@ pub fn effective_stream_capabilities(
     model: &str,
     language: &str,
     os: &str,
-    openai_realtime_streaming: bool,
+    opt_ins: LiveOptIns,
 ) -> EngineStreamCapabilities {
     let stream = EngineStreamCapabilities::for_platform(engine, os);
     match engine {
@@ -109,19 +109,22 @@ pub fn effective_stream_capabilities(
         {
             EngineStreamCapabilities::FINAL_ONLY
         }
-        // Opt-in only: the live model bills far above the upload model.
-        ProviderEngine::Openai if openai_realtime_streaming => {
-            EngineStreamCapabilities::OPENAI_LIVE
-        }
+        // Both live protocols provide committed and tentative words with manual VAD.
+        _ if opt_ins.allows(engine) => EngineStreamCapabilities::MANUAL_LIVE,
         _ => stream,
     }
 }
 
 fn delivery(engine: ProviderEngine, model: &str, language: Option<&str>, os: &str) -> DeliveryMode {
-    // The static answer: OpenAI's opt-in is applied by the caller, which also
+    // The static answer: live opt-ins are applied by the caller, which also
     // knows whether Real-time words is on.
-    let stream =
-        effective_stream_capabilities(engine, model, language.unwrap_or_default(), os, false);
+    let stream = effective_stream_capabilities(
+        engine,
+        model,
+        language.unwrap_or_default(),
+        os,
+        LiveOptIns::default(),
+    );
 
     match engine {
         _ if !stream.supports_streaming => DeliveryMode::AfterYouStop,

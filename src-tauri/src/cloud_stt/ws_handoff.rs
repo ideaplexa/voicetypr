@@ -3,7 +3,7 @@
 //! app handles and global state; `commands/audio_cloud_ws.rs` wires it up.
 
 use super::{common::SttError, CloudProvider};
-use crate::provider_capabilities::{effective_stream_capabilities, ProviderEngine};
+use crate::provider_capabilities::{effective_stream_capabilities, LiveOptIns, ProviderEngine};
 use crate::transcription::stream::TranscriptionStreamEvent;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,30 +16,34 @@ use tokio::sync::oneshot;
 const FINAL_AWAIT_TIMEOUT: Duration = Duration::from_secs(4);
 
 impl CloudProvider {
-    /// The cloud providers a recording may stream to. OpenAI's live model bills
-    /// far above its upload model, so it streams only when the take is
-    /// `openai_live` (see [`openai_live`](Self::openai_live)).
-    pub(crate) fn realtime(engine: &str, openai_live: bool) -> Option<Self> {
-        // "auto": membership does not depend on a language.
-        Self::from_id(engine).filter(|provider| provider.streams("auto", openai_live))
+    /// Separately billed models require both consent and a live preview.
+    pub(crate) fn realtime(engine: &str, opt_ins: LiveOptIns, preview: bool) -> Option<Self> {
+        Self::from_id(engine).filter(|provider| provider.streams("auto", opt_ins, preview))
     }
 
-    /// The shared stream capabilities for this provider and language.
-    fn streams(self, language: &str, openai_live: bool) -> bool {
+    fn streams(self, language: &str, opt_ins: LiveOptIns, preview: bool) -> bool {
         ProviderEngine::from_engine_str(self.id()).is_some_and(|engine| {
             let os = std::env::consts::OS;
-            effective_stream_capabilities(engine, "", language, os, openai_live).supports_streaming
+            let consent = if preview {
+                opt_ins
+            } else {
+                LiveOptIns::default()
+            };
+            effective_stream_capabilities(engine, "", language, os, consent).supports_streaming
         })
-    }
-
-    /// Both the saved opt-in and Real-time words are needed.
-    pub(crate) fn openai_live(opted_in: bool, live_preview: bool) -> bool {
-        opted_in && live_preview
     }
 
     /// Whether a take of this provider can have left a WS final to collect.
     pub(crate) fn can_stream(self) -> bool {
-        Self::realtime(self.id(), true).is_some()
+        Self::realtime(
+            self.id(),
+            LiveOptIns {
+                openai: true,
+                gemini: true,
+            },
+            true,
+        )
+        .is_some()
     }
 }
 
@@ -59,25 +63,24 @@ pub(crate) struct StreamEligibility<'a> {
     pub(crate) live_preview: bool,
     /// Deepgram's paragraph option.
     pub(crate) paragraphs: bool,
-    /// See [`CloudProvider::openai_live`].
-    pub(crate) openai_live: bool,
+    pub(crate) opt_ins: LiveOptIns,
 }
 
 /// Pure eligibility gate for a provider's realtime WS. Regular dictation and
 /// live preview both stream whenever the tap/engine gates are on, except:
 /// - Deepgram: paragraphs exist only on its upload path, so regular dictation
 ///   keeps that path while the paragraph option is on. Live preview always streams.
-/// - OpenAI: only with the saved opt-in and Real-time words.
+/// - OpenAI and Gemini: only with the saved opt-in and Real-time words.
 /// - AssemblyAI: its 3.7 realtime models cover 32 languages and natively
 ///   detect/code-switch when no single language is selected; unsupported
 ///   languages route through broader REST.
 pub(crate) fn stream_sink_eligible(take: StreamEligibility<'_>) -> bool {
     let paragraphs_need_upload =
         take.provider == CloudProvider::Deepgram && !take.live_preview && take.paragraphs;
-    let provider_allows = take
-        .provider
-        .streams(take.speech_language, take.openai_live)
-        && !paragraphs_need_upload;
+    let provider_allows =
+        take.provider
+            .streams(take.speech_language, take.opt_ins, take.live_preview)
+            && !paragraphs_need_upload;
     take.streaming_tap_enabled
         && take.streaming_engine_enabled
         && take.engine == take.provider.id()
@@ -319,10 +322,26 @@ mod tests {
             transcribing: true,
             speech_language: "en",
             has_key: true,
-            live_preview: false,
+            live_preview: true,
             paragraphs: false,
-            openai_live: true,
+            opt_ins: LiveOptIns {
+                openai: true,
+                gemini: true,
+            },
         }
+    }
+
+    #[test]
+    fn gemini_needs_its_own_consent_and_preview_even_with_the_tap_on() {
+        let mut take = eligible_take(CloudProvider::Gemini);
+        take.opt_ins.gemini = false;
+        assert!(!stream_sink_eligible(take));
+        take.opt_ins.gemini = true;
+        take.live_preview = false;
+        assert!(!stream_sink_eligible(take));
+        take.live_preview = true;
+        take.opt_ins.openai = false;
+        assert!(stream_sink_eligible(take));
     }
 
     #[test]
@@ -538,7 +557,7 @@ mod tests {
 
     /// The seam and the static stream capabilities are two views of one list.
     #[test]
-    fn openai_opt_in_is_the_only_difference_from_the_static_capabilities() {
+    fn live_opt_ins_are_the_only_difference_from_the_static_capabilities() {
         use crate::transcription::stream::EngineStreamCapabilities;
         for (&provider, os) in CloudProvider::ALL
             .iter()
@@ -547,20 +566,25 @@ mod tests {
             let engine = ProviderEngine::from_engine_str(provider.id()).unwrap();
             let streams = EngineStreamCapabilities::for_platform(engine, os).supports_streaming;
             assert_eq!(
-                CloudProvider::realtime(provider.id(), false).is_some(),
+                CloudProvider::realtime(provider.id(), LiveOptIns::default(), true).is_some(),
                 streams,
                 "{provider:?}"
             );
             assert_eq!(
-                CloudProvider::realtime(provider.id(), true).is_some(),
-                streams || provider == Openai,
+                CloudProvider::realtime(provider.id(), eligible_take(provider).opt_ins, true)
+                    .is_some(),
+                streams || matches!(provider, Openai | CloudProvider::Gemini),
                 "{provider:?}"
             );
             assert_eq!(
                 provider.can_stream(),
-                CloudProvider::realtime(provider.id(), true).is_some()
+                CloudProvider::realtime(provider.id(), eligible_take(provider).opt_ins, true)
+                    .is_some()
             );
         }
-        assert_eq!(CloudProvider::realtime("whisper", true), None);
+        assert_eq!(
+            CloudProvider::realtime("whisper", LiveOptIns::default(), true),
+            None
+        );
     }
 }

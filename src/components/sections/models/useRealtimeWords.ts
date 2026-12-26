@@ -16,7 +16,8 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   const [isActivating, setIsActivating] = useState(false);
   const transcriptionMode = settings?.transcription_mode ?? "regular";
   const speechLanguage = settings?.speech_language;
-  const openaiLive = settings?.openai_realtime_streaming;
+  const liveOptIn =
+    engine === "gemini" ? settings?.gemini_live_streaming : settings?.openai_realtime_streaming;
   const savedModel = settings?.current_model;
   const savedEngine = settings?.current_model_engine;
   const requestRevision = useRef(0);
@@ -38,7 +39,7 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
     return () => {
       requestRevision.current++;
     };
-  }, [engine, modelName, savedEngine, savedModel, speechLanguage, openaiLive, refreshCapabilities]);
+  }, [engine, modelName, savedEngine, savedModel, speechLanguage, liveOptIn, refreshCapabilities]);
 
   // Some settings show in React before Rust has saved them; this follows the save.
   useTauriEvent("settings-changed", refreshCapabilities);

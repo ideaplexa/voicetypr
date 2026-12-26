@@ -8,13 +8,14 @@ use super::{
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink, StreamTapSinkFactory};
 use crate::cloud_stt::{
     assemblyai::ws as assemblyai_ws,
-    deepgram_ws,
+    deepgram_ws, gemini_ws,
     muse::ws as muse_ws,
     openai_ws, soniox_ws,
     ws_handoff::{stream_sink_eligible, CloudWsFinalRegistry, StreamEligibility, StreamOutcome},
     ws_session, CloudProvider,
 };
 use crate::commands::audio_preview_display::PreviewDisplayPolicy;
+use crate::provider_capabilities::LiveOptIns;
 use crate::transcription::stream::{StreamSessionGate, TranscriptionStreamEvent};
 use once_cell::sync::Lazy;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -31,6 +32,18 @@ pub(super) async fn take_cloud_ws_final(
     provider: CloudProvider,
 ) -> Option<String> {
     CLOUD_WS_FINAL.take(generation, provider).await
+}
+
+/// Only a usable final bypasses the executor. Keep the upload job unchanged.
+pub(super) async fn resolve_or_upload<E>(
+    job: &crate::transcription::TranscriptionJob,
+    ws_text: Option<String>,
+    upload: impl AsyncFnOnce() -> Result<crate::transcription::TranscriptionResult, E>,
+) -> Result<crate::transcription::TranscriptionResult, E> {
+    match ws_text {
+        Some(text) => Ok(crate::transcription::TranscriptionResult::new(job, text)),
+        None => upload().await,
+    }
 }
 
 pub(crate) fn discard_cloud_final(generation: u64) {
@@ -87,7 +100,7 @@ fn sink_eligible(
     has_key: bool,
     live_preview: bool,
     paragraphs: bool,
-    openai_live: bool,
+    opt_ins: LiveOptIns,
 ) -> bool {
     stream_sink_eligible(StreamEligibility {
         provider,
@@ -99,7 +112,7 @@ fn sink_eligible(
         has_key,
         live_preview,
         paragraphs,
-        openai_live,
+        opt_ins,
     })
 }
 
@@ -119,8 +132,27 @@ pub(super) fn soniox_stream_sink_eligible(
         has_key,
         false,
         false,
-        false,
+        LiveOptIns::default(),
     )
+}
+
+fn gemini_stream_config(
+    api_key: String,
+    sample_rate: u32,
+    channels: u16,
+    languages: &[String],
+    settings: Option<&crate::writing::WritingSettings>,
+) -> gemini_ws::GeminiStreamConfig {
+    // The curated upload model stays untouched for REST fallback.
+    let mut stream = gemini_ws::GeminiStreamConfig::new(api_key, sample_rate, channels);
+    if let Some(settings) = settings {
+        stream.vocabulary = crate::writing::effective_vocabulary_terms(
+            settings,
+            languages.first().map(String::as_str),
+        );
+    }
+    stream.languages = languages.to_vec();
+    stream
 }
 
 pub(super) fn factory(
@@ -129,12 +161,12 @@ pub(super) fn factory(
     tap: bool,
     engine: bool,
     display: Option<PreviewDisplayPolicy>,
-    openai_live: bool,
+    opt_ins: LiveOptIns,
     generation: u64,
 ) -> Option<StreamTapSinkFactory> {
     // `Some` when this take shows live words.
     let preview = display.is_some();
-    let provider = CloudProvider::realtime(&config.current_engine, openai_live)?;
+    let provider = CloudProvider::realtime(&config.current_engine, opt_ins, preview)?;
     let api_key = crate::secure_store::secure_get(app, provider.key_name())
         .ok()
         .flatten()?;
@@ -149,7 +181,7 @@ pub(super) fn factory(
         !api_key.is_empty(),
         preview,
         paragraphs,
-        openai_live,
+        opt_ins,
     ) {
         return None;
     }
@@ -163,6 +195,16 @@ pub(super) fn factory(
     let app = app.clone();
     let language = config.speech_language.trim();
     let language = (!language.is_empty()).then(|| language.to_owned());
+    // Gemini accepts multiple hints. Keep the resolved language first for vocabulary scope.
+    let gemini_languages = (provider == CloudProvider::Gemini).then(|| {
+        let mut hints = language.iter().cloned().collect::<Vec<_>>();
+        for code in &config.spoken_languages {
+            if !hints.contains(code) {
+                hints.push(code.clone());
+            }
+        }
+        hints
+    });
     Some(Arc::new(move |sample_rate, channels| {
         let gate = Arc::new(Mutex::new(StreamSessionGate::new(generation)));
         let revision = Arc::new(AtomicU64::new(0));
@@ -258,6 +300,19 @@ pub(super) fn factory(
                     },
                     partial,
                 )
+            }
+            CloudProvider::Gemini => {
+                let stream = gemini_stream_config(
+                    api_key,
+                    sample_rate,
+                    channels,
+                    gemini_languages.as_deref()?,
+                    settings.as_ref(),
+                );
+                if !may_open() {
+                    return None;
+                }
+                gemini_ws::open_on(rt.inner(), stream, partial)
             }
             CloudProvider::Openai => {
                 let keywords = settings

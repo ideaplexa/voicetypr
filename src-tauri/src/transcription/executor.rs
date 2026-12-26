@@ -44,6 +44,8 @@ mod tests;
 
 pub use resolve::transcribe_with_app;
 
+#[cfg(test)]
+pub(crate) use cloud::cloud_transcription_result;
 pub(crate) use cloud::ensure_cloud_task_supported;
 pub(crate) use cloud::execute_cloud_attempt;
 pub(crate) use policy::watchdog_budget_for;

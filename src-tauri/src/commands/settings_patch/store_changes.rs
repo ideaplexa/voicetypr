@@ -329,6 +329,13 @@ impl SettingsPatch {
                 settings.openai_realtime_streaming,
             );
         }
+        if self.gemini_live_streaming.is_some() {
+            set(
+                &mut changes,
+                "gemini_live_streaming",
+                settings.gemini_live_streaming,
+            );
+        }
 
         if self.update_channel.is_some() {
             let requested = UpdateChannel::from_stored(Some(&settings.update_channel));

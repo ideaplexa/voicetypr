@@ -58,6 +58,8 @@ pub struct CloudTranscript {
     pub words: Vec<TranscriptionWord>,
     /// True only when the adapter actually sent the style hint in its prompt.
     pub whisper_style_hint_sent: bool,
+    /// The successful Gemini request used native SMART transcription.
+    pub gemini_smart_cleanup: bool,
 }
 
 impl From<String> for CloudTranscript {
@@ -66,6 +68,7 @@ impl From<String> for CloudTranscript {
             text,
             words: vec![],
             whisper_style_hint_sent: false,
+            gemini_smart_cleanup: false,
         }
     }
 }

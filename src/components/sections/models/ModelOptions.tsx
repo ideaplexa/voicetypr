@@ -94,7 +94,12 @@ export function ModelOptions({
   // Every catalog Gemini model has native cleanup, so assume it until told otherwise.
   const geminiCleanup = engine === "gemini" && (capability?.native_cleanup ?? true);
   // English Gemini has two cleaners for the same fillers: offer them as one choice.
-  const oneCleanupChoice = geminiCleanup && showFillers;
+  const geminiLive =
+    engine === "gemini" &&
+    settings?.gemini_live_streaming === true &&
+    settings.transcription_mode === "live_preview";
+  const oneCleanupChoice = geminiCleanup && showFillers && !geminiLive;
+  const geminiCleanupLabel = geminiLive ? "Gemini cleanup for uploads" : "Gemini cleanup";
   const cleanup: Cleanup = settings?.gemini_native_cleanup
     ? "gemini"
     : (settings?.transcript_remove_fillers ?? true)
@@ -107,6 +112,7 @@ export function ModelOptions({
     transcript_remove_fillers?: boolean;
     gemini_native_cleanup?: boolean;
     openai_realtime_streaming?: boolean;
+    gemini_live_streaming?: boolean;
   }) =>
     updateSettings(patch).catch((error) => {
       log.error("Failed to update transcript option:", error);
@@ -128,6 +134,22 @@ export function ModelOptions({
               onCheckedChange={(checked) =>
                 // Real-time words is offered only once the opt-in is saved.
                 void save({ openai_realtime_streaming: checked }).then(realtime.refresh)
+              }
+            />
+          }
+        />
+      ) : null}
+      {engine === "gemini" ? (
+        <OptionRow
+          title="Live streaming (gemini-transcribe-live-1)"
+          description="With Real-time words on, Gemini Live transcribes verbatim and may cost more. If streaming fails, VoiceTypr uploads the recording as usual. Gemini cleanup applies only to uploads."
+          control={
+            <Switch
+              id={`${baseId}-gemini-live`}
+              aria-label="Live streaming (gemini-transcribe-live-1)"
+              checked={settings?.gemini_live_streaming ?? false}
+              onCheckedChange={(checked) =>
+                void save({ gemini_live_streaming: checked }).then(realtime.refresh)
               }
             />
           }
@@ -199,7 +221,11 @@ export function ModelOptions({
       (showFillers || (polishOn && (engine === "parakeet" || engine === "whisper"))) ? (
         <OptionRow
           title="Remove filler words"
-          description="Hesitations like um, uh, and accidental repeats — keeps reactions"
+          description={
+            geminiLive
+              ? "VoiceTypr removes fillers locally from live English dictation. This also applies to uploads when Gemini cleanup is off."
+              : "Hesitations like um, uh, and accidental repeats — keeps reactions"
+          }
           control={
             <Switch
               id={`${baseId}-fillers`}
@@ -211,18 +237,20 @@ export function ModelOptions({
           }
         />
       ) : null}
-      {geminiCleanup && !showFillers ? (
+      {geminiCleanup && !oneCleanupChoice ? (
         <OptionRow
-          title="Gemini cleanup"
+          title={geminiCleanupLabel}
           description={
-            polishOn && settings?.gemini_native_cleanup === true
+            geminiLive
+              ? "Gemini cleans up uploaded recordings, including when live streaming fails. Live transcripts stay verbatim until local processing."
+              : polishOn && settings?.gemini_native_cleanup === true
               ? "Gemini cleans up fillers and punctuation directly (overrides Remove filler words). Polish is also on, so text is cleaned twice; one is enough."
               : "Let Gemini clean up filler words and punctuation directly (overrides Remove filler words when on)."
           }
           control={
             <Switch
               id={`${baseId}-gemini-cleanup`}
-              aria-label="Gemini cleanup"
+              aria-label={geminiCleanupLabel}
               checked={settings?.gemini_native_cleanup ?? false}
               onCheckedChange={(checked) => void save({ gemini_native_cleanup: checked })}
             />

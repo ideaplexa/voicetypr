@@ -82,7 +82,7 @@ fn effective_stream_capabilities_apply_every_model_language_and_opt_in_rule() {
             "en",
             "windows",
             true,
-            S::OPENAI_LIVE,
+            S::MANUAL_LIVE,
         ),
         (E::AssemblyAi, "", "en", "macos", false, S::ASSEMBLYAI),
         (E::AssemblyAi, "", "en-US", "windows", false, S::ASSEMBLYAI),
@@ -154,12 +154,22 @@ fn effective_stream_capabilities_apply_every_model_language_and_opt_in_rule() {
             "en",
             "macos",
             true,
-            S::FINAL_ONLY,
+            S::MANUAL_LIVE,
         ),
+        (E::Gemini, "", "auto", "windows", false, S::FINAL_ONLY),
     ];
     for (engine, model, language, os, opted_in, expected) in cases {
         assert_eq!(
-            effective_stream_capabilities(engine, model, language, os, opted_in),
+            effective_stream_capabilities(
+                engine,
+                model,
+                language,
+                os,
+                super::LiveOptIns {
+                    openai: opted_in && engine == E::Openai,
+                    gemini: opted_in && engine == E::Gemini
+                }
+            ),
             expected,
             "{engine:?} {model} {language} {os} {opted_in}"
         );

@@ -215,9 +215,8 @@ fn parse_completed(response: TranscriptResponse) -> Result<CloudTranscript, comm
         .map(word)
         .collect();
     Ok(CloudTranscript {
-        text,
         words,
-        whisper_style_hint_sent: false,
+        ..text.into()
     })
 }
 

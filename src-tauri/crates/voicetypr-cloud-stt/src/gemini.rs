@@ -345,9 +345,8 @@ pub(super) async fn transcribe_typed_at(
         .await
         .map_err(stt_error)?;
     Ok(crate::CloudTranscript {
-        text,
-        words: Vec::new(),
-        whisper_style_hint_sent: false,
+        gemini_smart_cleanup: config.cleanup && has_native_cleanup(config.model),
+        ..text.into()
     })
 }
 

@@ -99,6 +99,9 @@ pub struct TranscriptionResult {
     /// Never accept this flag from remote/serialized text.
     #[serde(skip)]
     pub(crate) whisper_style_hint_sent: bool,
+    /// Only the successful upload can attest to SMART. Live finals are verbatim.
+    #[serde(skip)]
+    pub(crate) gemini_smart_cleanup: bool,
     pub engine: String,
     pub model: String,
     pub spoken_language: Option<String>,
@@ -116,6 +119,7 @@ impl TranscriptionResult {
         Self {
             raw_text: raw_text.into(),
             whisper_style_hint_sent: false,
+            gemini_smart_cleanup: false,
             engine: job.engine.clone(),
             model: job.model.clone(),
             spoken_language: job.spoken_language.clone(),
@@ -128,6 +132,10 @@ impl TranscriptionResult {
             words: None,
             timings: TranscriptionTimings::default(),
         }
+    }
+
+    pub(crate) fn remove_fillers_locally(&self, enabled: bool) -> bool {
+        enabled && !self.gemini_smart_cleanup
     }
 
     pub fn with_transcript_language(mut self, transcript_language: Option<String>) -> Self {

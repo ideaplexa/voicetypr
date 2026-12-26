@@ -399,9 +399,10 @@ async fn catalog_adapter_sends_smart_only_when_the_user_opted_in() {
     let (_tmp, path) = audio_file();
     for (opted_in, mode) in [(false, "VERBATIM"), (true, "SMART")] {
         let (url, server) = mock(200, success(json!([{ "text": "Hello." }])), Duration::ZERO).await;
-        transcribe_typed_at(&url, KEY, DEFAULT_MODEL, &path, None, "", opted_in)
+        let transcript = transcribe_typed_at(&url, KEY, DEFAULT_MODEL, &path, None, "", opted_in)
             .await
             .unwrap();
+        assert_eq!(transcript.gemini_smart_cleanup, opted_in);
         let (_, request) = server.await.unwrap();
         assert_eq!(
             request["generationConfig"]["audioTranscriptionConfig"]["mode"],
