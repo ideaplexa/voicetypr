@@ -231,6 +231,24 @@ impl ParakeetManager {
         false
     }
 
+    /// Inspection must not recover or remove an interrupted download.
+    pub(crate) fn has_installed_model_read_only(&self) -> bool {
+        crate::parakeet::models::catalog_for_platform(std::env::consts::OS, std::env::consts::ARCH)
+            .into_iter()
+            .any(|definition| {
+                #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                {
+                    self.is_onnx_downloaded(definition.id)
+                }
+                #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+                {
+                    dirs::home_dir().is_some_and(|home| {
+                        model_files_complete(&fluid_audio_model_dir(&home, definition), definition)
+                    })
+                }
+            })
+    }
+
     /// Check if a Parakeet model is available.
     /// FluidAudio stores models in ~/Library/Application Support/FluidAudio/Models/<repo-folder>/.
     #[cfg_attr(

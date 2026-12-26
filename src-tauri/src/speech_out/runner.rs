@@ -57,11 +57,16 @@ impl VoiceOptions {
     }
 }
 
-#[derive(Default)]
-pub(super) struct SpeechHandle(CancellationToken);
+#[derive(Clone, Default)]
+pub(crate) struct SpeechHandle(CancellationToken);
 
 impl SpeechHandle {
-    pub(super) fn stop_speaking(&self) {
+    #[cfg(test)]
+    pub(crate) async fn cancelled(&self) {
+        self.0.cancelled().await;
+    }
+
+    pub(crate) fn stop_speaking(&self) {
         self.0.cancel();
     }
 }

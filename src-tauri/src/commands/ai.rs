@@ -98,6 +98,26 @@ fn should_warm_resolved_ai_provider(
     provider_id == "openai" && custom_route_usable
 }
 
+pub(crate) fn http_polish_configured<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    provider: &str,
+    key: bool,
+    custom_key: bool,
+    selected: bool,
+) -> bool {
+    if selected && selected_ai_provider_and_model(app).is_err() {
+        return false;
+    }
+    let custom = match custom_base_url_from_settings(app) {
+        Some(url) => {
+            validate_custom_base_url(&url).is_ok()
+                && (custom_key || custom_no_auth_from_settings(app, custom_key))
+        }
+        None => provider == PROVIDER_CUSTOM && custom_key,
+    };
+    should_warm_resolved_ai_provider(provider, key, custom)
+}
+
 pub(crate) fn should_warm_ai_provider(app: &tauri::AppHandle, provider_id: &str) -> bool {
     let custom_route_usable = matches!(provider_id, PROVIDER_CUSTOM | "openai")
         && selected_ai_provider_and_model(app).is_ok_and(|(provider, model)| {
@@ -164,6 +184,70 @@ impl AiPolishAttemptError {
         self.model_id = model_id;
         self
     }
+}
+
+#[derive(PartialEq)]
+pub(crate) struct McpPolishRoute {
+    pub provider: String,
+    model: String,
+    endpoint: Option<String>,
+    no_auth: Option<bool>,
+}
+
+pub(crate) fn mcp_polish_route<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<Option<McpPolishRoute>, String> {
+    let store = app
+        .store("settings")
+        .map_err(|_| "Cannot read Polish settings")?;
+    if store.get("ai_enabled").and_then(|v| v.as_bool()) != Some(true) {
+        return Ok(None);
+    }
+    let (provider, model) = stored_selection(&store);
+    Ok(Some(McpPolishRoute {
+        provider,
+        model,
+        // Include legacy OpenAI fallback settings as well as custom routes.
+        endpoint: custom_base_url(&store),
+        no_auth: custom_no_auth(&store),
+    }))
+}
+
+/// Long-lived MCP sessions reload settings between calls. Invalidate the
+/// matching keys before reading disk, including OpenAI's legacy custom route.
+pub(crate) fn refresh_mcp_credentials<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    provider: &str,
+) -> Result<(), String> {
+    match catalog::runtime_kind(provider) {
+        Some("agent_cli") => return Ok(()),
+        None => return Err("Unsupported Polish provider".into()),
+        _ => {}
+    }
+    let selected = provider_key_name(provider);
+    let fallback = (provider == "openai").then(|| provider_key_name(PROVIDER_CUSTOM));
+    {
+        let mut cache = API_KEY_CACHE
+            .lock()
+            .map_err(|_| "Cannot refresh Polish credentials")?;
+        cache.remove(&selected);
+        if let Some(name) = &fallback {
+            cache.remove(name);
+        }
+    }
+    for name in std::iter::once(selected).chain(fallback) {
+        if let Some(key) = secure_store::secure_get(app, &name)
+            .map_err(|_| "Cannot read Polish credentials")?
+            .filter(|key| !key.trim().is_empty())
+        {
+            API_KEY_CACHE
+                .lock()
+                .map_err(|_| "Cannot refresh Polish credentials")?
+                .insert(name, key);
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn executor_for_provider<R: tauri::Runtime>(

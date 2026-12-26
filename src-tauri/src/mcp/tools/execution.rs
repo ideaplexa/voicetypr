@@ -21,19 +21,23 @@ use crate::commands::settings::get_settings;
 const DICTATE_SILENCE_AFTER: Duration = Duration::from_secs(2);
 
 pub(super) fn reload_settings_store<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let Ok(store) = app.store("settings") else {
+    let Ok(store) = app.store_builder("settings").disable_auto_save().build() else {
         return false;
     };
-    let on_disk = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join("settings"))
-        .is_some_and(|path| path.exists());
-    if on_disk {
-        store.reload_ignore_defaults().is_ok()
-    } else {
-        true
+    match store.reload_ignore_defaults() {
+        Ok(()) => true,
+        Err(tauri_plugin_store::Error::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            // Discard any previously registered auto-saving instance. Clearing
+            // that instance in place could write over a concurrent desktop reset.
+            app.store_builder("settings")
+                .create_new()
+                .disable_auto_save()
+                .build()
+                .is_ok()
+        }
+        Err(_) => false,
     }
 }
 
@@ -158,23 +162,7 @@ async fn writing_context(
             transcript_text::packs::sanitize_dictionary_pack_ids(&pack_ids);
     }
     if let Some(project_root) = project_root {
-        let vocabulary = extract_project_vocabulary(project_root, DEFAULT_MAX_TERMS)?;
-        for term in vocabulary.terms {
-            let exists = settings
-                .custom_words
-                .iter()
-                .any(|word| word.phrase.trim().eq_ignore_ascii_case(term.trim()));
-            if !exists {
-                settings.custom_words.push(crate::writing::CustomWord {
-                    scope: crate::writing::TermScope::Global,
-                    source: crate::writing::TermSource::Imported,
-                    phrase: term,
-                    spoken_form: None,
-                    language: None,
-                    enabled: true,
-                });
-            }
-        }
+        add_project_terms(&mut settings, project_terms(project_root.to_owned()).await?);
     }
     let cli_options = CliTranscriptionOptions {
         writing_settings: Some(settings.clone()),
@@ -192,6 +180,87 @@ async fn writing_context(
     }))
 }
 
+fn add_project_terms(settings: &mut crate::writing::WritingSettings, terms: Vec<String>) {
+    for term in terms {
+        let exists = settings
+            .custom_words
+            .iter()
+            .any(|word| word.phrase.trim().eq_ignore_ascii_case(term.trim()));
+        if !exists {
+            settings.custom_words.push(crate::writing::CustomWord {
+                scope: crate::writing::TermScope::Global,
+                source: crate::writing::TermSource::Imported,
+                phrase: term,
+                spoken_form: None,
+                language: None,
+                enabled: true,
+            });
+        }
+    }
+}
+
+async fn project_terms(root: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        extract_project_vocabulary(&root, DEFAULT_MAX_TERMS).map(|v| v.terms)
+    })
+    .await
+    .map_err(|_| "Could not read project vocabulary")?
+}
+
+/// Run after all slow pre-dispatch work. The desktop writes settings and
+/// credentials separately, so reject a route change during the secure read.
+async fn refresh_polish_dispatch<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let reload = || {
+            if !reload_settings_store(&app) {
+                return Err("Cannot read Polish settings".to_string());
+            }
+            crate::commands::ai::mcp_polish_route(&app)
+        };
+        let route = reload()?;
+        if let Some(selected) = &route {
+            crate::commands::ai::refresh_mcp_credentials(&app, &selected.provider)?;
+            if reload()? != route {
+                return Err("Polish settings changed. Please retry.".into());
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Cannot refresh Polish credentials")?
+}
+
+pub(in crate::mcp) async fn polish_tool<R: Runtime>(
+    app: &AppHandle<R>,
+    args: super::PolishArgs,
+    license: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<Value, String> {
+    license.await?;
+    let terms = match args.project_root {
+        Some(root) => project_terms(root).await?,
+        None => Vec::new(),
+    };
+    let options = crate::ai::polish_cli::PolishArgs {
+        app_category: args.app_category,
+        language: args.language,
+        ..Default::default()
+    };
+    refresh_polish_dispatch(app).await?;
+    let result = crate::ai::polish_cli::polish_text(app, &args.text, &options, |settings| {
+        add_project_terms(settings, terms)
+    })
+    .await
+    .map_err(|_| "Could not run Polish. Check your Polish settings.")?;
+    Ok(json!({
+        "text": result.output,
+        "changed": result.output != args.text,
+        "outcome": result.outcome,
+        "provider": result.provider,
+        "model": result.model,
+    }))
+}
+
 pub(crate) async fn ensure_audio_license(app: &AppHandle) -> Result<(), String> {
     crate::license::trial_clock::observe(app);
     let check = check_license_status(app.clone()).await;
@@ -203,7 +272,9 @@ pub(super) async fn transcribe_file_tool(
     args: &TranscribeFileArgs,
 ) -> Result<Value, String> {
     let path = validate_audio_file_path(&args.path)?;
-    let _ = reload_settings_store(app);
+    if !reload_settings_store(app) {
+        return Err("Cannot read transcription settings".into());
+    }
     let settings = get_settings(app.clone()).await?;
     let availability = crate::recognition::recognition_availability_snapshot(app).await;
     let (model, engine) = crate::cli::resolve_cli_model_selection(None, None, &settings)
@@ -268,6 +339,7 @@ async fn transcribe_validated_file(
     let mut warnings = Vec::new();
     let mut ai_applied = false;
     let final_text = if apply_writing {
+        refresh_polish_dispatch(app).await?;
         let writing_result = crate::writing::process_upload_transcription_at(
             app.clone(),
             transcription.clone(),

@@ -2,10 +2,13 @@ use serde_json::{json, Map, Value};
 
 use super::super::project_vocab::{DEFAULT_MAX_TERMS, HARD_MAX_TERMS};
 use super::{
-    DictateArgs, ProjectVocabularyArgs, TranscribeFileArgs, ValidatedToolCall, DICTATE_TOOL,
-    PROJECT_VOCAB_TOOL, STATUS_TOOL, TRANSCRIBE_TOOL,
+    DictateArgs, PolishArgs, ProjectVocabularyArgs, TranscribeFileArgs, ValidatedToolCall,
+    DICTATE_TOOL, POLISH_TOOL, PROJECT_VOCAB_TOOL, SPEAK_TOOL, STATUS_TOOL, TRANSCRIBE_TOOL,
 };
 
+use crate::speech_out::{SpeechRequest, DEFAULT_CHARS, MAX_CHARS, MAX_INPUT_BYTES};
+
+const MAX_POLISH_BYTES: usize = 100 * 1024;
 const DEFAULT_DICTATE_SECONDS: u64 = 30;
 const MAX_DICTATE_SECONDS: u64 = 120;
 
@@ -129,6 +132,35 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 "openWorldHint": false
             }
         }),
+        json!({
+            "name": SPEAK_TOOL,
+            "description": "Read a reply aloud using local system speech. Use only when asked. Dry runs prepare speech without playback. Returns metadata only.",
+            "inputSchema": {
+                "type": "object", "required": ["text"], "additionalProperties": false,
+                "properties": {
+                    "text": {"type":"string","minLength":1,"maxLength":MAX_INPUT_BYTES,"description":"Reply up to 1 MiB of UTF-8."},
+                    "voice": {"type":"string","minLength":1,"maxLength":80,"description":"Installed system voice name."},
+                    "rate": {"type":"integer","minimum":90,"maximum":400},
+                    "max_chars": {"type":"integer","minimum":1,"maximum":MAX_CHARS,"default":DEFAULT_CHARS},
+                    "dry_run": {"type":"boolean","default":false}
+                }
+            },
+            "annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
+        }),
+        json!({
+            "name": POLISH_TOOL,
+            "description": "Polish supplied text with saved Voicetypr settings. Text and optional project vocabulary may be sent to the configured AI provider. Does not paste or save history.",
+            "inputSchema": {
+                "type": "object", "required": ["text"], "additionalProperties": false,
+                "properties": {
+                    "text": {"type":"string","minLength":1,"maxLength":MAX_POLISH_BYTES,"description":"Text up to 100 KiB of UTF-8."},
+                    "app_category": {"type":"string","enum":["ai_apps","chat","email","docs","code","terminal","social","notes","browser","other"]},
+                    "language": {"type":"string","description":"Language code such as en or bn."},
+                    "project_root": {"type":"string","description":"Optional project directory for allowlisted manifest vocabulary."}
+                }
+            },
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true}
+        }),
     ]
 }
 
@@ -143,6 +175,45 @@ pub(crate) fn validate_tool_call(params: &Map<String, Value>) -> Result<Validate
         Some(_) => return Err("tools/call params.arguments must be an object".to_string()),
     };
     match name {
+        SPEAK_TOOL => {
+            reject_unknown(
+                arguments,
+                &["text", "voice", "rate", "max_chars", "dry_run"],
+            )?;
+            let rate = optional_integer(arguments, "rate")?
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| "Invalid speech rate")?;
+            let max_chars =
+                optional_integer(arguments, "max_chars")?.unwrap_or(DEFAULT_CHARS.into());
+            Ok(ValidatedToolCall::Speak(SpeechRequest::new(
+                required_text(arguments)?,
+                optional_string(arguments, "voice")?,
+                rate,
+                u32::try_from(max_chars).map_err(|_| "Invalid max_chars")?,
+                optional_bool(arguments, "dry_run")?.unwrap_or(false),
+            )?))
+        }
+        POLISH_TOOL => {
+            reject_unknown(
+                arguments,
+                &["text", "app_category", "language", "project_root"],
+            )?;
+            let text = required_text(arguments)?;
+            if text.len() > MAX_POLISH_BYTES {
+                return Err("Polish input exceeds 100 KiB".into());
+            }
+            let app_category = optional_string(arguments, "app_category")?
+                .map(|value| serde_json::from_value(Value::String(value)))
+                .transpose()
+                .map_err(|_| "Invalid app_category")?;
+            Ok(ValidatedToolCall::Polish(PolishArgs {
+                text,
+                app_category,
+                language: optional_string(arguments, "language")?,
+                project_root: optional_string(arguments, "project_root")?,
+            }))
+        }
         STATUS_TOOL => {
             reject_unknown(arguments, &[])?;
             Ok(ValidatedToolCall::Status)
@@ -206,13 +277,23 @@ pub(crate) fn validate_tool_call(params: &Map<String, Value>) -> Result<Validate
 }
 
 fn reject_unknown(arguments: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
-    if let Some(key) = arguments
+    if arguments
         .keys()
-        .find(|key| !allowed.iter().any(|allowed| allowed == key))
+        .any(|key| !allowed.iter().any(|allowed| *allowed == key))
     {
-        return Err(format!("Unexpected argument: {key}"));
+        return Err("Unexpected argument".into());
     }
     Ok(())
+}
+
+// Preserve indentation and trailing whitespace for unchanged Polish results.
+fn required_text(arguments: &Map<String, Value>) -> Result<String, String> {
+    arguments
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty() && !text.contains('\0'))
+        .map(str::to_owned)
+        .ok_or_else(|| "text must be a non-empty string without NUL bytes".into())
 }
 
 fn required_string(arguments: &Map<String, Value>, key: &str) -> Result<String, String> {

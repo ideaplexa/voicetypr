@@ -13,13 +13,15 @@ use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 
 #[cfg(test)]
-pub(crate) use execution::cli_dictation_allowed;
+pub(super) use execution::{cli_dictation_allowed, polish_tool};
 use execution::{dictate_tool, reload_settings_store, transcribe_file_tool};
 pub(crate) use execution::{
     ensure_audio_license, ensure_local_file_transcription, validate_audio_file_path,
 };
 pub(crate) use schema::{tool_definitions, validate_tool_call};
 
+pub(crate) const SPEAK_TOOL: &str = "voicetypr_speak";
+pub(crate) const POLISH_TOOL: &str = "voicetypr_polish";
 pub(crate) const STATUS_TOOL: &str = "voicetypr_status";
 pub(crate) const TRANSCRIBE_TOOL: &str = "voicetypr_transcribe_file";
 pub(crate) const DICTATE_TOOL: &str = "voicetypr_dictate";
@@ -48,8 +50,17 @@ pub(crate) struct ProjectVocabularyArgs {
     pub max_terms: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Keep free-form input out of Debug output.
+pub(crate) struct PolishArgs {
+    text: String,
+    app_category: Option<crate::ai::polish_cli::Category>,
+    language: Option<String>,
+    project_root: Option<String>,
+}
+
 pub(crate) enum ValidatedToolCall {
+    Speak(crate::speech_out::SpeechRequest),
+    Polish(PolishArgs),
     Status,
     TranscribeFile(TranscribeFileArgs),
     Dictate(DictateArgs),
@@ -94,16 +105,26 @@ impl ProductionExecutor {
             .app_data_dir()
             .map_err(|error| error.to_string())?;
         crate::recording::file_jobs::startup(data_dir).await;
-        crate::cli::warm_ai_key_cache(&handle)
-            .await
-            .map_err(|error| error.to_string())?;
+
         self.app = Some(app);
         Ok(handle)
     }
 
     async fn execute(&mut self, call: ValidatedToolCall) -> ToolExecution {
+        if let ValidatedToolCall::Speak(request) = call {
+            return match request.play().await {
+                Ok(status) => ToolExecution::Success(json!(status)),
+                Err(message) => ToolExecution::RuntimeError(message),
+            };
+        }
+
         if let ValidatedToolCall::ProjectVocabulary(args) = call {
-            return match extract_project_vocabulary(&args.project_root, args.max_terms) {
+            let result = tokio::task::spawn_blocking(move || {
+                extract_project_vocabulary(&args.project_root, args.max_terms)
+            })
+            .await
+            .unwrap_or_else(|_| Err("Could not read project vocabulary".into()));
+            return match result {
                 Ok(vocabulary) => match serde_json::to_value(vocabulary) {
                     Ok(value) => ToolExecution::Success(value),
                     Err(_) => ToolExecution::RuntimeError(
@@ -122,9 +143,16 @@ impl ProductionExecutor {
 
         let app = match self.ensure_app().await {
             Ok(app) => app,
+            Err(_) if matches!(call, ValidatedToolCall::Polish(_)) => {
+                return ToolExecution::RuntimeError("Could not initialize Polish".into());
+            }
             Err(message) => return ToolExecution::RuntimeError(message),
         };
         let result = match call {
+            ValidatedToolCall::Speak(_) => unreachable!("speech returned early"),
+            ValidatedToolCall::Polish(args) => {
+                execution::polish_tool(&app, args, ensure_audio_license(&app)).await
+            }
             ValidatedToolCall::Status => status_tool(&app).await,
             ValidatedToolCall::TranscribeFile(args) => transcribe_file_tool(&app, &args).await,
             ValidatedToolCall::Dictate(args) => dictate_tool(&app, &args).await,
@@ -172,7 +200,9 @@ impl super::protocol::ToolExecutor for ProductionExecutor {
 }
 
 async fn status_tool(app: &AppHandle) -> Result<Value, String> {
-    let _ = reload_settings_store(app);
+    if !reload_settings_store(app) {
+        return Err("Cannot read Voicetypr settings".into());
+    }
     let settings = get_settings(app.clone()).await?;
     let availability = crate::recognition::recognition_availability_snapshot(app).await;
     let engine = settings.current_model_engine.as_str();

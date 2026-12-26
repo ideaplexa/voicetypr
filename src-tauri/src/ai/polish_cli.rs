@@ -39,6 +39,8 @@ pub enum Category {
     Docs,
     Code,
     Terminal,
+    Social,
+    Browser,
     Notes,
     Other,
 }
@@ -52,6 +54,8 @@ impl Category {
             Self::Docs => A::Docs,
             Self::Code => A::Code,
             Self::Terminal => A::Terminal,
+            Self::Social => A::Social,
+            Self::Browser => A::Browser,
             Self::Notes => A::Notes,
             Self::Other => A::Other,
         };
@@ -66,7 +70,7 @@ impl Category {
 }
 
 // Deliberately no Debug: --text is transcript content.
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct PolishArgs {
     /// Limit app-specific vocabulary to this app.
     #[arg(long)]
@@ -98,8 +102,8 @@ impl std::fmt::Debug for PolishArgs {
     }
 }
 
-pub(crate) fn selection(
-    app: &tauri::AppHandle,
+pub(crate) fn selection<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     provider: Option<&str>,
     model: Option<&str>,
 ) -> Result<(String, String), Box<dyn Error>> {
@@ -125,8 +129,8 @@ pub(crate) fn selection(
     Ok((provider, model))
 }
 
-pub(crate) fn runtime(
-    app: &tauri::AppHandle,
+pub(crate) fn runtime<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     provider: &str,
     model: &str,
     explicit_model: bool,
@@ -166,8 +170,11 @@ fn read_reference(
     ))
 }
 
-pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), Box<dyn Error>> {
-    let text = match args.text {
+pub(crate) async fn run(
+    app: &tauri::AppHandle,
+    mut args: PolishArgs,
+) -> Result<(), Box<dyn Error>> {
+    let text = match args.text.take() {
         Some(text) => text,
         None => {
             let mut text = String::new();
@@ -177,6 +184,22 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
             text
         }
     };
+    let result = polish_text(app, &text, &args, |_| {}).await?;
+    if args.json {
+        println!("{}", serde_json::to_string(&result)?);
+    } else {
+        print!("{}", result.output);
+    }
+    Ok(())
+}
+
+/// Shared headless path. Only the CLI adapter reads stdin or writes stdout.
+pub(crate) async fn polish_text<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    text: &str,
+    args: &PolishArgs,
+    extend_vocabulary: impl FnOnce(&mut crate::writing::WritingSettings),
+) -> Result<PolishOutput, Box<dyn Error>> {
     let store = app
         .store("settings")
         .map_err(|_| "Cannot read Polish settings")?;
@@ -202,10 +225,10 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
         crate::commands::settings::transcript_remove_fillers(&store),
     );
     let result = if !options.preset.requires_ai_formatting()
-        || super::skip::should_skip(&text, options.preset, args.language.as_deref(), disfluency)
+        || super::skip::should_skip(text, options.preset, args.language.as_deref(), disfluency)
     {
         PolishOutput {
-            output: text,
+            output: text.to_owned(),
             outcome: PolishOutcome::Skipped,
             fallback_reason: None,
             provider,
@@ -217,12 +240,13 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
         let mut settings = crate::writing::vocabulary_scope::load(app, None)
             .map_err(|_| "Cannot read writing settings")?;
         settings.vocabulary.context.app_name.clone_from(&args.app);
+        extend_vocabulary(&mut settings);
         let context =
             crate::writing::smart_formatting_ai_context(&settings, args.language.as_deref());
         let hint = args.app_category.and_then(Category::hint);
         polish::measure(
             &runtime,
-            &text,
+            text,
             &options,
             args.language.as_deref(),
             context.as_deref(),
@@ -233,12 +257,7 @@ pub(crate) async fn run(app: &tauri::AppHandle, args: PolishArgs) -> Result<(), 
         )
         .await
     };
-    if args.json {
-        println!("{}", serde_json::to_string(&result)?);
-    } else {
-        print!("{}", result.output);
-    }
-    Ok(())
+    Ok(result)
 }
 
 #[cfg(test)]
