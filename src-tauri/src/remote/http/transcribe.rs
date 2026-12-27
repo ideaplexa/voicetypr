@@ -8,6 +8,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use warp::{http::StatusCode, Filter, Rejection, Reply};
 
 use crate::commands::audio::recording_license_state;
+use crate::remote::paste::remote_paste_allowed;
 use crate::remote::server::{host_license_refusal, ErrorResponse, TranscribeResponse};
 use crate::remote::upload::UploadLimits;
 
@@ -391,10 +392,27 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
                     let trimmed = result.raw_text.trim();
                     if trimmed.is_empty() {
                         Some(false)
+                    } else if ctx.stream_shutdown().is_cancelled()
+                        || !remote_paste_allowed(
+                            ctx.allow_remote_paste(),
+                            ctx.get_password().as_deref(),
+                        )
+                    {
+                        // The server is shutting down or paste was disabled while
+                        // transcription was in flight: never touch the cursor.
+                        Some(false)
                     } else {
                         let text_for_delivery = trimmed.to_string();
                         let ctx_for_delivery = ctx.clone();
                         let paste_result = tokio::task::spawn_blocking(move || {
+                            if ctx_for_delivery.stream_shutdown().is_cancelled()
+                                || !remote_paste_allowed(
+                                    ctx_for_delivery.allow_remote_paste(),
+                                    ctx_for_delivery.get_password().as_deref(),
+                                )
+                            {
+                                return Ok(false);
+                            }
                             ctx_for_delivery.deliver_to_cursor(&text_for_delivery)
                         })
                         .await

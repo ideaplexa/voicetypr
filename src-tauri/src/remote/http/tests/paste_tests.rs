@@ -343,3 +343,145 @@ async fn status_advertises_paste_only_with_password_and_opt_in() {
         "passwordless host must never advertise paste"
     );
 }
+
+struct GatedPasteContext {
+    shutdown: tokio_util::sync::CancellationToken,
+    allow_paste: std::sync::atomic::AtomicBool,
+    started: Arc<Notify>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    delivered_calls: Mutex<Vec<String>>,
+}
+
+impl GatedPasteContext {
+    fn new() -> (Self, std::sync::mpsc::Sender<()>) {
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                shutdown: tokio_util::sync::CancellationToken::new(),
+                allow_paste: std::sync::atomic::AtomicBool::new(true),
+                started: Arc::new(Notify::new()),
+                release: std::sync::Mutex::new(release_rx),
+                delivered_calls: Mutex::new(Vec::new()),
+            },
+            release_tx,
+        )
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.delivered_calls.lock().unwrap().clone()
+    }
+}
+
+impl ServerContext for GatedPasteContext {
+    fn license_cache(&self) -> Arc<RwLock<RuntimeLicenseCache>> {
+        licensed_host_cache()
+    }
+
+    fn get_model_name(&self) -> String {
+        "base.en".to_string()
+    }
+
+    fn get_server_name(&self) -> String {
+        "gated-paste-host".to_string()
+    }
+
+    fn get_password(&self) -> Option<String> {
+        Some("secret".to_string())
+    }
+
+    fn allow_remote_paste(&self) -> bool {
+        self.allow_paste.load(Ordering::SeqCst)
+    }
+
+    fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+        self.shutdown.clone()
+    }
+
+    fn transcribe(
+        &self,
+        _audio_data: &[u8],
+        _spoken_language: Option<&str>,
+        _transcription_task: Option<&str>,
+    ) -> Result<TranscriptionResult, String> {
+        self.started.notify_one();
+        match self
+            .release
+            .lock()
+            .expect("release gate mutex poisoned")
+            .recv_timeout(Duration::from_secs(10))
+        {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test did not release its transcription gate");
+            }
+        }
+        let job = crate::transcription::TranscriptionJob::from_legacy_settings(
+            crate::transcription::TranscriptionSource::RemoteServer,
+            "remote",
+            "base.en",
+            None,
+            false,
+        );
+        Ok(crate::transcription::TranscriptionResult::new(
+            &job,
+            "gated paste text",
+        ))
+    }
+
+    fn deliver_to_cursor(&self, text: &str) -> Result<bool, String> {
+        self.delivered_calls.lock().unwrap().push(text.to_string());
+        Ok(true)
+    }
+}
+
+async fn assert_midflight_paste_skipped(
+    ctx: Arc<GatedPasteContext>,
+    release: std::sync::mpsc::Sender<()>,
+    stop: impl FnOnce(&GatedPasteContext),
+) {
+    let routes = create_routes(
+        ctx.clone(),
+        test_transcription_guard(),
+        test_client_activity(),
+    );
+    let request = tokio::spawn(async move {
+        request_with_delivery(Some("paste_at_cursor"), Some("secret"))
+            .body(b"audio")
+            .reply(&routes)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), ctx.started.notified())
+        .await
+        .expect("transcription should start");
+    stop(&ctx);
+    drop(release);
+    let response = tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .expect("request should finish")
+        .expect("request task panicked");
+    assert_eq!(response.status(), 200);
+    let body: TranscribeResponse = serde_json::from_slice(response.body()).unwrap();
+    assert_eq!(body.text, "gated paste text");
+    assert_eq!(body.delivered, Some(false));
+    assert!(ctx.calls().is_empty(), "cursor must not be touched");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_during_transcription_skips_paste_and_keeps_text() {
+    let (ctx, release) = GatedPasteContext::new();
+    let ctx = Arc::new(ctx);
+    assert_midflight_paste_skipped(ctx.clone(), release, |ctx| {
+        ctx.shutdown.cancel();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabling_paste_during_transcription_skips_paste_and_keeps_text() {
+    let (ctx, release) = GatedPasteContext::new();
+    let ctx = Arc::new(ctx);
+    assert_midflight_paste_skipped(ctx.clone(), release, |ctx| {
+        ctx.allow_paste.store(false, Ordering::SeqCst);
+    })
+    .await;
+}

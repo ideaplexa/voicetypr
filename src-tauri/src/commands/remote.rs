@@ -386,9 +386,11 @@ pub async fn stop_sharing(
     server_manager: State<'_, AsyncMutex<RemoteServerManager>>,
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
 ) -> Result<(), String> {
+    // Disable remote paste before awaiting graceful shutdown so an in-flight
+    // transcription finishing during the drain cannot paste at the cursor.
+    paste::set_remote_paste_enabled(false);
     let mut manager = server_manager.lock().await;
     manager.stop().await;
-    paste::set_remote_paste_enabled(false);
 
     // Persist the sharing disabled state
     {
@@ -466,6 +468,23 @@ pub async fn update_remote_model_control_enabled(
     Ok(())
 }
 
+fn persist_remote_paste_toggle(
+    settings: &mut RemoteSettings,
+    enabled: bool,
+    save: impl FnOnce(&RemoteSettings) -> Result<(), String>,
+) -> Result<(), String> {
+    if settings.route_store != crate::remote::settings::RouteStore::Ready {
+        return Err(remote_store::READ_ONLY.into());
+    }
+    let previous = settings.server_config.allow_remote_paste;
+    settings.server_config.allow_remote_paste = enabled;
+    if let Err(error) = save(settings) {
+        settings.server_config.allow_remote_paste = previous;
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Persist host opt-in for remote paste at cursor without restarting sharing.
 #[tauri::command]
 pub async fn update_remote_paste_enabled(
@@ -475,11 +494,9 @@ pub async fn update_remote_paste_enabled(
 ) -> Result<(), String> {
     {
         let mut settings = remote_settings.lock().await;
-        if settings.route_store != crate::remote::settings::RouteStore::Ready {
-            return Err(remote_store::READ_ONLY.into());
-        }
-        settings.server_config.allow_remote_paste = enabled;
-        save_remote_settings(&app, &settings)?;
+        persist_remote_paste_toggle(&mut settings, enabled, |settings| {
+            save_remote_settings(&app, settings)
+        })?;
     }
     paste::set_remote_paste_enabled(enabled);
     Ok(())

@@ -34,6 +34,23 @@ async fn refreshing_a_removed_peer_cannot_clear_a_newer_choice_or_hold_the_route
 }
 
 #[test]
+fn persist_remote_paste_toggle_rolls_back_on_save_failure() {
+    let mut settings = RemoteSettings::default();
+    settings.server_config.allow_remote_paste = true;
+
+    let result = persist_remote_paste_toggle(&mut settings, false, |_| Err("save failed".into()));
+    assert_eq!(result, Err("save failed".to_string()));
+    assert!(settings.server_config.allow_remote_paste);
+
+    let result = persist_remote_paste_toggle(&mut settings, false, |next| {
+        assert!(!next.server_config.allow_remote_paste);
+        Ok(())
+    });
+    assert!(result.is_ok());
+    assert!(!settings.server_config.allow_remote_paste);
+}
+
+#[test]
 fn test_default_port() {
     assert_eq!(DEFAULT_PORT, 47842);
 }
