@@ -317,7 +317,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
                 "en", "es", "fr", "de", "bg", "hr", "cs", "da", "nl", "et", "fi", "el", "hu", "it",
                 "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "sv", "ru", "uk",
             ],
-            recommended: false,
+            recommended: true,
             speed_score: 9,
             accuracy_score: 10,
             files: &[
@@ -393,7 +393,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             cache_subdir: "parakeet-unified-en-0.6b",
             description: "Native English streaming with punctuation and capitalization",
             languages: &["en"],
-            recommended: true,
+            recommended: false,
             speed_score: 9,
             accuracy_score: 10,
             files: &[
@@ -437,7 +437,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
                 "en", "ar", "bg", "cs", "da", "de", "es", "et", "fi", "fr", "hi", "hr", "hu", "it",
                 "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh",
             ],
-            recommended: true,
+            recommended: false,
             speed_score: 8,
             accuracy_score: 9,
             files: &[
@@ -479,7 +479,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             cache_subdir: "voicetypr/cohere-transcribe-2.0-nano/q8",
             description: "Cohere's compact multilingual model, 8-bit, tentative live preview",
             languages: COHERE_TRANSCRIBE_2_LANGUAGES,
-            recommended: false,
+            recommended: true,
             speed_score: 7,
             accuracy_score: 10,
             files: COHERE_TRANSCRIBE_2_NANO_Q8_FILES,

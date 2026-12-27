@@ -273,15 +273,15 @@ pub async fn get_recognition_availability_snapshot(
     Ok(recognition_availability_snapshot(&app).await)
 }
 
+/// The best downloaded Parakeet model by (recommended, accuracy, speed,
+/// smaller), the same order `router::catalog::todays_order` uses.
 pub(super) fn pick_best_parakeet_model(
     models: Vec<parakeet::ParakeetModelStatus>,
 ) -> Option<String> {
     let mut downloaded: Vec<_> = models.into_iter().filter(|m| m.downloaded).collect();
-    downloaded.sort_by(|a, b| {
-        b.recommended
-            .cmp(&a.recommended)
-            .then(b.accuracy_score.cmp(&a.accuracy_score))
-            .then(a.size.cmp(&b.size))
+    downloaded.sort_by_key(|m| {
+        let best_first = (m.recommended, m.accuracy_score, m.speed_score);
+        (std::cmp::Reverse(best_first), m.size)
     });
     downloaded.first().map(|m| m.name.clone())
 }

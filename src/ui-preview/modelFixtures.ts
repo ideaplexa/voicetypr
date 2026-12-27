@@ -14,11 +14,11 @@ const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
 export const demoModels: ModelInfo[] = [
   ...([
     ["parakeet-tdt-0.6b-v3", "Parakeet V3", "parakeet", true, true, 500_000_000, 9, 9],
-    ["parakeet-ultra", "Parakeet Ultra", "parakeet", false, false, 632_162_964, 9, 10],
+    ["parakeet-ultra", "Parakeet Ultra", "parakeet", true, false, 632_162_964, 9, 10],
     ["parakeet-tdt-0.6b-v2", "Parakeet V2 (English)", "parakeet", false, false, 480_000_000, 9, 8],
     ["parakeet-unified-640ms", "Parakeet Unified (English)", "parakeet", false, false, 620_000_000, 9, 10],
     ["nemotron-multilingual-1120ms", "Nemotron 3.5", "parakeet", false, false, 665_000_000, 8, 9],
-    ["cohere-transcribe-2-nano-8bit", "Cohere Transcribe 2 Nano (8-bit)", "parakeet", false, false, 529_794_507, 7, 10],
+    ["cohere-transcribe-2-nano-8bit", "Cohere Transcribe 2 Nano (8-bit)", "parakeet", true, false, 529_794_507, 7, 10],
     ["cohere-transcribe-2-nano-full", "Cohere Transcribe 2 Nano (full)", "parakeet", false, false, 887_044_372, 7, 10],
     ["cohere-transcribe-2-full", "Cohere Transcribe 2 (full)", "parakeet", false, false, 4_255_175_806, 5, 10],
     ["base.en", "Base (English)", "whisper", false, true, 147_964_211, 8, 5],
