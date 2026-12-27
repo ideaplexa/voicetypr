@@ -71,8 +71,17 @@ fn icon_key_for(process_path: String, kind: IconPathKind) -> Option<IconKey> {
     if !path.is_absolute() || !kind.matches(path) {
         return None;
     }
-    let metadata = std::fs::symlink_metadata(path).ok()?;
-    if metadata.file_type().is_symlink() || !kind.accepts(&metadata) {
+    let metadata = match kind {
+        IconPathKind::AppBundle => std::fs::metadata(path).ok()?,
+        IconPathKind::Executable => {
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            meta
+        }
+    };
+    if !kind.accepts(&metadata) {
         return None;
     }
     Some(IconKey {
