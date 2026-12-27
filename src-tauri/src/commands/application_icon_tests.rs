@@ -103,6 +103,47 @@ fn windows_lookup_requires_an_absolute_existing_exe_file_and_reads_mtime() {
 }
 
 #[test]
+fn windows_lookup_rejects_unc_verbatim_device_and_symlink_paths() {
+    for path in [
+        r"\\server\share\app.exe",
+        "//server/share/app.exe",
+        r"\\?\C:\apps\app.exe",
+        r"\\?\UNC\server\share\app.exe",
+        r"\\.\C:\apps\app.exe",
+        r"\\.\PhysicalDrive0",
+    ] {
+        assert!(
+            !crate::pill::icons::is_local_windows_icon_path(path),
+            "{path}"
+        );
+        assert!(icon_key_for(path.into(), IconPathKind::Executable).is_none());
+    }
+    assert!(crate::pill::icons::is_local_windows_icon_path(
+        r"C:\Program Files\App\app.exe"
+    ));
+    assert!(crate::pill::icons::is_local_windows_icon_path(
+        "C:/Program Files/App/app.exe"
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.exe");
+    std::fs::write(&target, b"binary").unwrap();
+    let link = dir.path().join("link.exe");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+        return;
+    }
+    assert!(icon_key_for(link.to_string_lossy().into(), IconPathKind::Executable).is_none());
+    let key = icon_key_for(target.to_string_lossy().into(), IconPathKind::Executable).unwrap();
+    assert_eq!(
+        key.modified,
+        std::fs::symlink_metadata(&target).unwrap().modified().ok()
+    );
+}
+
+#[test]
 fn main_thread_closure_only_rasterizes_and_copies_pixels() {
     let source = include_str!("application_icon.rs");
     let main = source

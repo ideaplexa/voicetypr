@@ -124,6 +124,26 @@ pub async fn pill_app_icon(window: WebviewWindow, icon_key: String) -> Option<St
     image
 }
 
+/// Only local drive-letter paths may reach `SHGetFileInfoW`; reject UNC,
+/// verbatim, device and rooted paths so the shell never resolves a remote share.
+pub(crate) fn is_local_windows_icon_path(path: &str) -> bool {
+    if path.is_empty() || path.starts_with(r"\\") || path.starts_with("//") {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::{Component, Prefix};
+        matches!(
+            std::path::Path::new(path).components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn windows_icon(path: &str) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -135,6 +155,13 @@ pub(crate) fn windows_icon(path: &str) -> Option<String> {
             UI::{Shell::*, WindowsAndMessaging::*},
         },
     };
+    if !is_local_windows_icon_path(path) {
+        return None;
+    }
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return None;
+    }
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     // All handles are released even when extraction/rendering fails.
     unsafe {

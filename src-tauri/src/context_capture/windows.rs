@@ -29,9 +29,7 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
     TextUnit_Character, UIA_TextPatternId, UIA_WindowControlTypeId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, GA_ROOT,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 const UIA_TIMEOUT_MS: u32 = 100;
 const MAX_RUNTIME_ID_LEN: i32 = 64;
@@ -156,7 +154,7 @@ fn foreground_window_and_pid() -> Result<(isize, u32), Status> {
     }
 }
 
-fn process_image_path(pid: u32) -> Result<String, Status> {
+pub(super) fn process_image_path(pid: u32) -> Result<String, Status> {
     if pid == 0 {
         return Err(Status::Denied);
     }
@@ -238,17 +236,12 @@ fn focused_window_title(
                 .CurrentControlType()
                 .is_ok_and(|control_type| control_type == UIA_WindowControlTypeId)
             {
-                let native = node.CurrentNativeWindowHandle().ok()?;
-                if native.0.is_null() {
-                    return None;
+                if let Ok(native) = node.CurrentNativeWindowHandle() {
+                    if native.0 as isize == hwnd {
+                        title = Some(node.CurrentName().ok()?);
+                        break;
+                    }
                 }
-                let root = GetAncestor(native, GA_ROOT);
-                let resolved = if root.0.is_null() { native } else { root };
-                if resolved.0 as isize != hwnd {
-                    return None;
-                }
-                title = Some(node.CurrentName().ok()?);
-                break;
             }
             let parent = walker.GetParentElement(&node).ok()?;
             if automation
@@ -279,7 +272,8 @@ pub(super) fn matched_projects_in_focused_window(
     if check(deadline, cancelled).is_err() {
         return Vec::new();
     }
-    // Fail closed on unknown processes and password managers; terminals still match.
+    // Unreadable process paths and known password managers fail closed; normal
+    // and unknown desktop apps still match, matching macOS parity.
     let Ok(path) = process_image_path(pid) else {
         return Vec::new();
     };

@@ -67,6 +67,20 @@ pub(super) fn spawn(
             return;
         }
         let matched = if let Some(title) = window_title {
+            #[cfg(target_os = "windows")]
+            if u32::try_from(pid)
+                .ok()
+                .filter(|&p| p > 0)
+                .and_then(|pid| super::windows::process_image_path(pid).ok())
+                .is_some_and(|path| {
+                    matches!(
+                        super::windows_policy::windows_app_policy(&path),
+                        Err(super::Status::Secure)
+                    )
+                })
+            {
+                return;
+            }
             vocabulary_scope::match_projects_in_title(&title, &settings)
         } else {
             #[cfg(target_os = "macos")]

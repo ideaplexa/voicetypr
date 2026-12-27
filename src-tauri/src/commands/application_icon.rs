@@ -62,12 +62,17 @@ impl IconPathKind {
 }
 
 fn icon_key_for(process_path: String, kind: IconPathKind) -> Option<IconKey> {
+    if matches!(kind, IconPathKind::Executable)
+        && !crate::pill::icons::is_local_windows_icon_path(&process_path)
+    {
+        return None;
+    }
     let path = Path::new(&process_path);
     if !path.is_absolute() || !kind.matches(path) {
         return None;
     }
-    let metadata = std::fs::metadata(path).ok()?;
-    if !kind.accepts(&metadata) {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || !kind.accepts(&metadata) {
         return None;
     }
     Some(IconKey {
