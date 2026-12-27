@@ -33,7 +33,9 @@ pub const DEFAULT_MAX_WORDS: usize = 30;
 
 /// Why a take cannot skip Polish. Fixed codes only: a blocker never carries
 /// transcript text, so it is safe to count and report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipBlocker {
     NonEnglish,

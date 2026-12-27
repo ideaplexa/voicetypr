@@ -23,29 +23,16 @@ use transcribe::transcribe_endpoint;
 
 pub(super) use auth::{handle_transcribe_auth_preflight, handle_transcribe_license_preflight};
 
-/// Auth header name
-const AUTH_HEADER: &str = "X-Voicetypr-Key";
-const CONTEXT_HEADER: &str = "X-Voicetypr-Context";
-const DELIVERY_HEADER: &str = "X-Voicetypr-Delivery";
+pub(crate) use voicetypr_core::remote_protocol::{
+    RemoteDeliveryMode as DeliveryMode, AUTH_HEADER, CONTEXT_HEADER, DELIVERY_HEADER,
+    ERROR_REMOTE_PASTE_DISABLED, SPEECH_LANGUAGE_HEADER, TRANSCRIPTION_TASK_HEADER,
+};
 
-/// How the host should deliver the transcription result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DeliveryMode {
-    /// Return text only (default, backwards-compatible).
-    ReturnText,
-    /// Also paste the text at the host's active cursor.
-    PasteAtCursor,
-}
-
+/// Kept at its original path for callers inside `remote::http`; new code uses
+/// [`DeliveryMode::parse_header`] directly.
+#[allow(dead_code)]
 pub(super) fn parse_delivery_mode(raw: Option<&str>) -> Result<DeliveryMode, ()> {
-    match raw.map(str::trim) {
-        None => Ok(DeliveryMode::ReturnText),
-        Some(value) if value.eq_ignore_ascii_case("return_text") => Ok(DeliveryMode::ReturnText),
-        Some(value) if value.eq_ignore_ascii_case("paste_at_cursor") => {
-            Ok(DeliveryMode::PasteAtCursor)
-        }
-        Some(_) => Err(()),
-    }
+    DeliveryMode::parse_header(raw).map_err(|_| ())
 }
 
 /// Maximum time the client waits. The engine keeps its permit while draining.

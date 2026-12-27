@@ -14,7 +14,7 @@ use std::borrow::Cow;
 #[path = "format_rules.rs"]
 mod format_rules;
 
-use self::format_rules::format_line;
+use self::format_rules::format_line_with_disfluency;
 pub use self::format_rules::is_english;
 
 /// A paragraph needs a silence at least this long (milliseconds).
@@ -302,6 +302,19 @@ pub fn format_for_take(
     stage: FormatStageSettings,
     protected: &[String],
 ) -> Option<String> {
+    format_for_take_with_disfluency(text, take, language, stage, stage.remove_fillers, protected)
+}
+
+/// [`format_for_take`] with stutter removal controlled independently from
+/// filler removal. The desktop keeps both tied to `stage.remove_fillers`.
+pub fn format_for_take_with_disfluency(
+    text: &str,
+    take: &TakeTimings<'_>,
+    language: Option<&str>,
+    stage: FormatStageSettings,
+    remove_stutters: bool,
+    protected: &[String],
+) -> Option<String> {
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let pauses = if stage.paragraphs {
             pause_hints_for_take(text, take)
@@ -316,7 +329,13 @@ pub fn format_for_take(
             audio_duration_ms: audio_duration_ms(take),
             protected_terms: protected,
         };
-        match format_transcript(text, &pauses, &opts) {
+        match format_transcript_with_disfluency(
+            text,
+            &pauses,
+            &opts,
+            stage.remove_fillers,
+            remove_stutters,
+        ) {
             Cow::Borrowed(_) => None,
             Cow::Owned(formatted) => Some(formatted),
         }
@@ -368,6 +387,17 @@ pub fn format_transcript<'a>(
     pauses: &[PauseHint],
     opts: &FormatOptions<'_>,
 ) -> Cow<'a, str> {
+    format_transcript_with_disfluency(text, pauses, opts, opts.remove_fillers, opts.remove_fillers)
+}
+
+/// [`format_transcript`] with independent filler and stutter removal controls.
+pub fn format_transcript_with_disfluency<'a>(
+    text: &'a str,
+    pauses: &[PauseHint],
+    opts: &FormatOptions<'_>,
+    remove_fillers: bool,
+    remove_stutters: bool,
+) -> Cow<'a, str> {
     if text.trim().is_empty() {
         return Cow::Borrowed(text);
     }
@@ -415,7 +445,14 @@ pub fn format_transcript<'a>(
         let normalized =
             transcript_text::normalize_transcript_spacing_for_language(line, Some(opts.language));
         let hints = if single_line { pauses } else { &[] };
-        let (formatted, next_at_start) = format_line(&normalized, at_sentence_start, hints, opts);
+        let (formatted, next_at_start) = format_line_with_disfluency(
+            &normalized,
+            at_sentence_start,
+            hints,
+            opts,
+            remove_fillers,
+            remove_stutters,
+        );
         out.push_str(&formatted);
         at_sentence_start = next_at_start;
     }
