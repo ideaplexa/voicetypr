@@ -315,6 +315,13 @@ pub(super) async fn save_settings_with_impl<
     let is_cloud_engine =
         crate::cloud_stt::CloudProvider::from_id(&settings.current_model_engine).is_some();
 
+    // A Windows Nano take outlasting the release keeps its worker until it ends.
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64")),
+        allow(unused_mut)
+    )]
+    let mut worker_still_busy = false;
+
     // At the model preload: the Nano Metal pilot is active only while the
     // model and language suit it, and only one engine's model is resident.
     #[cfg(any(
@@ -327,6 +334,8 @@ pub(super) async fn save_settings_with_impl<
             parakeet.unload_coreml_if_idle().await;
         } else if !serving && nano_metal_was_serving {
             let released = parakeet.release_nano_metal().await;
+            worker_still_busy =
+                cfg!(all(target_os = "windows", target_arch = "x86_64")) && !released;
             if released && is_parakeet_engine && old_model == settings.current_model {
                 crate::parakeet::preload::selected_in_background(
                     app.clone(),
@@ -346,7 +355,9 @@ pub(super) async fn save_settings_with_impl<
             settings.current_model
         );
 
-        if is_parakeet_engine {
+        if worker_still_busy {
+            log::info!("Skipping the preload; the new model loads on its first take");
+        } else if is_parakeet_engine {
             // Warm the selected Parakeet model in the background.
             let app_clone = app.clone();
             let model_name = settings.current_model.clone();

@@ -145,11 +145,16 @@ impl ParakeetManager {
         self.nano_metal.shutdown().await;
     }
 
-    /// The pilot's counterpart of an idle Core ML unload on Windows: the ONNX
-    /// model goes, so one model is resident.
+    /// The pilot's counterpart of an idle Core ML unload on Windows: an idle
+    /// ONNX model goes, so one model is resident. A busy one is left for the
+    /// next Nano take to unload, never cancelled.
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(crate) async fn unload_coreml_if_idle(&self) {
-        self.unload_onnx().await;
+        let Ok(_gate) = crate::parakeet::onnx::LOCAL_MODEL_GATE.try_lock() else {
+            return;
+        };
+        let do_not_wait = std::sync::atomic::AtomicBool::new(true);
+        self.onnx.unload_after_takes(&do_not_wait).await;
     }
 
     /// Reads the store's opt-in at startup, before the catalog is consulted.
@@ -216,6 +221,14 @@ impl ParakeetManager {
     ) -> Result<crate::parakeet::messages::ParakeetResponse, crate::parakeet::error::ParakeetError>
     {
         use crate::commands::dictation_telemetry::{stage_since, Stage};
+        let cancel = options.cancel_flag.clone().unwrap_or_default();
+        // Held for the whole take: no ONNX or Whisper load can slip in between
+        // the unload and the worker, or beside it while it runs.
+        let _gate = Self::lock_local_model_gate_with_cancel(
+            &crate::parakeet::onnx::LOCAL_MODEL_GATE,
+            &cancel,
+        )
+        .await?;
         let started = std::time::Instant::now();
         let result = self
             .nano_metal
@@ -224,8 +237,8 @@ impl ParakeetManager {
                 model_name,
                 &audio_path,
                 options.language.as_deref(),
-                options.cancel_flag.as_deref(),
-                || self.unload_onnx(),
+                Some(&*cancel),
+                || self.onnx.unload_after_takes(&cancel),
             )
             .await;
         if let Some(generation) = options.take_generation {

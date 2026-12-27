@@ -140,6 +140,11 @@ impl ParakeetManager {
         // Already loaded: a take or reload reuses it and leaves Whisper alone
         // while the memory margin is still free.
         let cold = !self.onnx.is_loaded(&directory);
+        // One model resident: an idle Nano worker goes before ONNX loads. The
+        // gate keeps a Nano take from running meanwhile.
+        if cold {
+            self.nano_metal.release().await;
+        }
         if crate::parakeet::onnx::resident::parakeet_load_evicts_whisper(
             cold,
             crate::parakeet::onnx::resident::available_memory(),

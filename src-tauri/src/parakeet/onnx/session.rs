@@ -241,6 +241,15 @@ impl OnnxSession {
         self.slot.unload_if_holding(directory, cancel).await;
     }
 
+    /// Unloads once no admitted take is left, never cancelling one; gives up
+    /// while takes remain if `stop` is set. Call with `LOCAL_MODEL_GATE` held,
+    /// so none is admitted meanwhile.
+    pub async fn unload_after_takes(&self, stop: &AtomicBool) {
+        if let Some(directory) = self.slot.loaded_directory() {
+            self.unload_if_holding(&directory, stop).await;
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.restore.forget();
         self.slot.shutdown().await;

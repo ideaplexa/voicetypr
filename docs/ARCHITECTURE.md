@@ -142,7 +142,7 @@ and `take_result.rs` 83), `transcription/executor.rs` (52-line facade beside
 `gpu_sidecar/tests.rs` 594, `client.rs` 534, `process.rs` 294, `protocol.rs`
 236, `diagnostics.rs` 106, and `paths.rs` 82), `parakeet/manager.rs` (211-line facade beside `manager/catalog.rs`
 401, `lifecycle.rs` 399, `transcription.rs` 308, `tests.rs` 300,
-`client_ops.rs` 132, `nano.rs` 253, `eou.rs` 98, `light.rs` 81, `commands.rs`
+`client_ops.rs` 132, `nano.rs` 266, `eou.rs` 98, `light.rs` 81, `commands.rs`
 66, and `cache.rs` 39), `product_analytics.rs` (626-line root beside `events.rs`
 444, `tests/dictation.rs` 338, `tests/failed_consent.rs` 213,
 `tests/event_worker.rs` 157, `tests/event_validation.rs` 152,
