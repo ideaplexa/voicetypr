@@ -14,7 +14,11 @@ export function localDeliveryLabel(
   if (model.engine === "whisper") return "Live";
   if (model.engine === "parakeet") {
     if (name === "cohere-transcribe-2-nano-8bit" || name === "cohere-transcribe-2-nano-full") {
-      return model.runtime === "onnx" || model.update_size != null || state.nanoMetalPilot
+      // The Windows CPU pilot (runtime "cpu") has no live preview either.
+      return model.runtime === "onnx" ||
+        model.runtime === "cpu" ||
+        model.update_size != null ||
+        state.nanoMetalPilot
         ? "After you stop"
         : "Live";
     }

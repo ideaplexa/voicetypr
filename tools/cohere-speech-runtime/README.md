@@ -55,6 +55,25 @@ CPU runs the same resident encoder and greedy N8 graphs with plain ggml ops
 physical core (performance cores on Apple), at most 8. An op the backend lacks
 ends the load `unsupported_backend` in the warm-up take. x86 builds stop at
 SSE4.2; `-DVT_CPU_AVX2=ON` is a CMake option that no Cargo build sets.
+The app's own Windows whisper.cpp is built with AVX2
+(`.github/actions/ggml-cpu-baseline`), so this worker is slower than it could
+be there; ggml's runtime ISA dispatch needs shared backend libraries
+(`GGML_BACKEND_DL`), which this static build does not use.
+
+On an M-series Mac, CPU time is almost all the encoder's F16 x F32 dot
+products; the Q4_K decoder is about 2% and convolution under 1%.
+`GGML_LLAMAFILE` gave identical text and no measured gain. `GGML_CPU_REPACK` is
+on by default but does nothing here: the weights are not allocated in its
+buffer type, and it covers none of the F16 ones.
+
+## Windows x64 CPU pilot
+
+No installer ships the Windows worker. With the app closed, a tester puts
+`cohere-worker.exe` (CPU build) beside `voicetypr.exe` and `nano-decoder-q4.gguf`
+in `models\parakeet\cohere-nano-metal` under the app's data folder, then sets
+`labs_own_nano_metal: true` in the settings store. On a CPU with AVX2 the app
+then lists Cohere Transcribe 2 Nano (8-bit); it has no live preview, needs a
+chosen language, and no other engine takes over a failed take.
 
 On macOS CPU only:
 

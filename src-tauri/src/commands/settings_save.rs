@@ -7,7 +7,10 @@ use super::{
 use crate::audio::device_watcher::try_start_device_watcher_if_ready;
 use crate::commands::remote::save_remote_settings;
 use crate::commands::updater::UPDATE_CHANNEL_EXPLICIT_KEY;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 use crate::parakeet::ParakeetManager;
 use crate::remote::settings::RemoteSettings;
 use crate::whisper::languages::validate_language;
@@ -109,7 +112,10 @@ pub(super) async fn save_settings_with_impl<
     }
     let old_speech_language = stored_speech_language();
     let (old_engine, old_model) = stored_selection();
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     let nano_metal_was_serving = app
         .try_state::<ParakeetManager>()
         .is_some_and(|parakeet| parakeet.nano_metal_serves(&app, &old_model));
@@ -311,7 +317,10 @@ pub(super) async fn save_settings_with_impl<
 
     // At the model preload: the Nano Metal pilot is active only while the
     // model and language suit it, and only one engine's model is resident.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     if let Some(parakeet) = app.try_state::<ParakeetManager>() {
         let serving = parakeet.nano_metal_serves(&app, &settings.current_model);
         if serving && !nano_metal_was_serving {

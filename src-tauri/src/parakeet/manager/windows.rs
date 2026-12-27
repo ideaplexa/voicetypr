@@ -150,6 +150,10 @@ impl ParakeetManager {
         cancel: Arc<AtomicBool>,
         remote_cache: RemoteCache,
     ) -> Result<(), ParakeetError> {
+        // The CPU pilot's worker loads on the first take; ONNX has no Nano.
+        if crate::parakeet::models::is_cohere_nano_model(model_name) {
+            return Ok(());
+        }
         let pilot = own_v3::candidate(app, model_name);
         let directory = match self.choose_windows_locked(pilot, &cancel).await? {
             Choice::Own {
@@ -266,6 +270,11 @@ impl ParakeetManager {
         options: ParakeetTranscriptionOptions,
     ) -> Result<ParakeetResponse, ParakeetError> {
         use crate::commands::dictation_telemetry::{stage_since, Stage};
+        if crate::parakeet::models::is_cohere_nano_model(model_name) {
+            return self
+                .transcribe_nano_cpu(app, model_name, audio_path, options)
+                .await;
+        }
         let take_generation = options.take_generation;
         let cancel = options
             .cancel_flag

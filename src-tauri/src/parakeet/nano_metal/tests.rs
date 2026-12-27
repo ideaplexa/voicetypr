@@ -3,8 +3,7 @@
 
 use super::*;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 
 const NANO: &str = "cohere-transcribe-2-nano-8bit";
@@ -178,6 +177,7 @@ async fn admitted_take_runs_on_the_worker_and_stays_warm() {
     assert_eq!(f.pids().len(), 1, "the worker stays warm between takes");
 }
 
+mod cpu;
 mod long_take;
 
 #[tokio::test]

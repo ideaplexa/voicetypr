@@ -53,7 +53,7 @@ interface BaseModelInfo {
   url?: string;
   sha256?: string;
   supported_languages?: string[] | null;
-  runtime?: "onnx" | "coreml" | null;
+  runtime?: "onnx" | "coreml" | "cpu" | null;
   gpu_controls_available?: boolean;
 }
 
@@ -151,7 +151,7 @@ export interface AppSettings {
   builtin_polish_enabled?: boolean | null; // Legacy IPC compatibility.
   labs_local_polish_enabled?: boolean | null;
   readonly labs_own_parakeet_v3?: boolean;
-  readonly labs_own_nano_metal?: boolean; // hidden macOS arm64 pilot; set in the store by hand, never by a generic save
+  readonly labs_own_nano_metal?: boolean; // hidden pilot (macOS arm64, Windows x64 CPU); set in the store by hand, never by a generic save
   readonly labs_parakeet_vocabulary_bias?: boolean;
   hotkey: string;
   current_model: string;

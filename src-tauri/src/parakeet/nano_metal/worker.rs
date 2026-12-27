@@ -12,9 +12,10 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 use tokio::time::{timeout, Instant};
 
+use super::platform::Backend;
+
 pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
-pub(super) const TAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A cancel the worker does not acknowledge within this is a hung worker.
 pub(super) const CANCEL_ACK: Duration = Duration::from_millis(100);
 const CANCEL_DRAIN: Duration = Duration::from_millis(500);
@@ -69,20 +70,24 @@ pub(super) struct Worker {
     stdin: ChildStdin,
     lines: mpsc::Receiver<Value>,
     next: u64,
+    take_timeout: Duration,
     /// Killed by us: never reused, even if the kernel has not let it go yet.
     killed: bool,
 }
 
 impl Worker {
-    /// Starts the child and waits for `ready` with a Metal backend.
-    pub(super) async fn spawn(program: &Path) -> Option<Self> {
-        let mut child = Command::new(program)
+    /// Starts the child and waits for `ready` with exactly `backend`.
+    pub(super) async fn spawn(program: &Path, backend: Backend) -> Option<Self> {
+        let mut command = Command::new(program);
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+            .kill_on_drop(true);
+        // CREATE_NO_WINDOW: no console flashes over the user's app.
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let mut child = command.spawn().ok()?;
         let stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let (tx, lines) = mpsc::channel(64);
@@ -114,13 +119,14 @@ impl Worker {
             stdin,
             lines,
             next: 0,
+            take_timeout: backend.take_timeout(),
             killed: false,
         };
         let ready = timeout(READY_TIMEOUT, worker.lines.recv())
             .await
             .ok()
             .flatten();
-        if ready.is_some_and(|r| r["type"] == "ready" && r["backend"] == "metal") {
+        if ready.is_some_and(|r| r["type"] == "ready" && r["backend"] == backend.name()) {
             Some(worker)
         } else {
             worker.kill().await;
@@ -197,7 +203,7 @@ impl Worker {
         let frame: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
         let request = json!({"type": "transcribe", "language": language, "samples": pcm.len()});
         let lost = |first_token| Failure::Lost { first_token };
-        let deadline = Instant::now() + TAKE_TIMEOUT;
+        let deadline = Instant::now() + self.take_timeout;
         // A stop while the frame is still going in gives the worker
         // `CANCEL_DRAIN` to take the rest before it is killed.
         let mut give_up = deadline;
