@@ -91,7 +91,10 @@ place.
 Set by the founder on 2026-12-23. Work is picked from the highest priority that
 has something ready.
 
-### Already shipped (through v2.2.0-beta.7)
+### Already shipped (through v2.2.0-beta.8)
+
+`v2.2.0-beta.8` was published on 2026-12-27 from the `92038a049` main
+snapshot (tag `v2.2.0-beta.8`).
 
 - Cohere Transcribe 2 Nano live preview, and transactional model updates (v5).
 - AssemblyAI 3.7 (streaming and REST), OpenAI `keywords[]` vocabulary,
@@ -100,7 +103,7 @@ has something ready.
   the Labs Local Polish model.
 - Windows tray fix (`Rc` handle kept on the main thread).
 
-Merged on `main` since `v2.2.0-beta.7` (unreleased; candidate for `v2.2.0-beta.8`, snapshot 2026-12-26 at `4e398df47`):
+Included since `v2.2.0-beta.7` through the 2026-12-26 `4e398df47` snapshot:
 
 - **Polish & scoreboard (P1):** Feature consolidation (`Automatic`/`Custom` rules,
   3-way Gemini cleanup), typed repair cues & speculative Polish cache continuity,
@@ -128,12 +131,35 @@ Merged on `main` since `v2.2.0-beta.7` (unreleased; candidate for `v2.2.0-beta.8
   `windows-rc` lanes, and local dev/test speedups (TS 7.1.2, cross-worktree
   Swift sidecar cache, Vitest `vmThreads` + pure-Node project, Rust test fixes
   `#435–#446`).
-- **Remaining `NEEDS-SMOKE` before tagging `v2.2.0-beta.8`:** Mac + Windows GUI
-  smoke on Tauri `2.13.1` (tray, native file dialogs, NSPanel focus, live
-  inline-edit preview + undo, clipboard/audio-clip paste, macOS CoreAudio mic
-  hotplug/Bluetooth), Apple Silicon Nano Metal `>35 s` vs Core ML, signed Intel
-  `macos-x86_64` DMG on Intel hardware, and live key smokes
-  (`openai_realtime_streaming`, `transcribe-gemini --live`).
+
+Since that snapshot, `v2.2.0-beta.8` also shipped:
+
+- `#453` (`ec90bafc8`): capped the startup online license check when a saved
+  offline entitlement exists.
+- `#431` (`a3e40f408`): Muse direct batch upload instead of real-time replay.
+- `#455` (`6b7df3b5e`): opt-in Gemini Live WebSocket desktop streaming
+  (`gemini_live_streaming` + `live_preview`), native-SMART cleanup provenance
+  on `TranscriptionResult`, and upload-fallback model preservation.
+- `#456` (`40528b047`): stdio MCP `voicetypr_speak` (asynchronous playback +
+  disconnect cancellation) and `voicetypr_polish` (licensed headless Polish +
+  per-request credential/settings refresh).
+- `#457` (`5944ca5c0`): read-only headless CLI `voicetypr providers [--json]`
+  and `voicetypr settings [--json]`.
+- `#458` (`92038a049`): atomic custom AI provider configuration
+  (`save_custom_ai_provider_config`) with generation-bound encrypted
+  credentials (`secure_store/custom_ai.rs`).
+
+Smoke status for the published RC:
+
+- Local Apple Silicon RC smoke passed on `Parakeet V3` (6/6, 111–119 ms warm,
+  0.0–0.5% WER), `Cohere Transcribe 2 Nano Full` (2/2, 69.6 s chunked in
+  1,305 ms, 0.0–0.5% WER), `Whisper Large v3 Turbo` (6/6 functional), CLI
+  `providers`/`settings --json`, and stdio MCP.
+- Intel Mac hardware smoke is explicitly skipped by the founder. Live paid
+  cloud-key smokes (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `MUSE_API_KEY`) are
+  deferred.
+- **Remaining `NEEDS-SMOKE` before `v2.2.0` stable:** packaged real-mic Mac
+  and Windows installer smoke.
 
 ### Priority 1 — Polish Intelligence and Feature Consolidation
 
@@ -191,6 +217,32 @@ Plus have not.
 ### Priority 6 — Mobile and Watch
 
 Phase 7. Priority 2 still keeps the speech core portable to iOS and Android.
+
+### 1:1 Cross-Platform Architecture & Execution Waves (2026-12-27)
+
+Founder-approved execution shape for the cross-platform line. It sharpens
+Priorities 2, 5 and 6 without changing their order.
+
+- **One Rust Brain (`voicetypr-core`):** finish extracting
+  writing/Polish/remote-client orchestration alongside the existing Tauri-free
+  `transcript-text`, `voicetypr-cloud-stt` and `voicetypr-speech` crates, with
+  UniFFI bindings for Swift (iOS) and Kotlin (Android).
+- **Curated Hero Model Lineup:** pick 2–3 measured winners across Apple
+  Silicon Core ML/Metal (macOS + iOS) and ONNX/ggml (Windows x64 + Android
+  ARM64) instead of maintaining 8 divergent local models.
+- **3-Mode Execution Router:** (1) on-device local (Core, offline), (2) own
+  desktop as engine over encrypted Phase 4.5 TLS LAN / future Plus relay
+  (`return_text` + `paste_at_cursor` phone/watch-as-mic), and (3) managed
+  cloud / BYOK.
+- **Waves A → D:**
+  - Wave A: 8-model Apple Silicon bake-off including Cohere Nano 8-bit,
+    Parakeet Ultra/Unified/V2/V3 and Nemotron 3.5 → refresh `measurements.rs`
+    and `models.rs`.
+  - Wave B: Mac↔Windows 1:1 parity — Windows ONNX live preview + winning Nano
+    8-bit if justified + P1 Polish skip `11.3% → 32.0%` → `v2.2.0` stable.
+  - Wave C: `voicetypr-core` + `voicetypr-web` Accounts/Sync/Plus + mobile TLS
+    host.
+  - Wave D: Expo iOS/Android + native keyboards + Watch.
 
 ## Phase map
 
