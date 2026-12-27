@@ -1,10 +1,12 @@
 //! Serialized model ownership shared by the Windows adapter and platform-neutral tests.
 mod lifecycle;
+mod preview;
 #[cfg(test)]
 mod tests;
 mod transcription;
 mod types;
 
+pub(crate) use preview::decode_preview;
 pub use types::{Admitted, Model, Output, Slot, Word};
 
 #[cfg(test)]

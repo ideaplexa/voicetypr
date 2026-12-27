@@ -16,6 +16,12 @@ pub(crate) enum EngineUse {
     Dictation,
     /// One window of a file upload.
     UploadWindow,
+    /// One live-preview pass, which only ever takes a free engine.
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64")),
+        allow(dead_code)
+    )]
+    Preview,
 }
 
 impl EngineUse {
@@ -23,6 +29,7 @@ impl EngineUse {
         match self {
             Self::Dictation => "dictation",
             Self::UploadWindow => "upload_window",
+            Self::Preview => "preview",
         }
     }
 }
@@ -183,6 +190,22 @@ impl EnginePriority {
         .await?;
         log_admitted(kind, started.elapsed(), behind);
         Some(turn)
+    }
+
+    /// Takes a free engine for one preview pass; `None` while it is held or a
+    /// dictation waits. Never waits and never logs: it runs about once a second.
+    /// The holder must stop once [`Self::dictation_pending`] turns true.
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64")),
+        allow(dead_code)
+    )]
+    pub(crate) fn try_acquire_preview(&self) -> Option<EngineTurn<'_>> {
+        let mut state = self.state();
+        if !state.admits(EngineUse::Preview) {
+            return None;
+        }
+        state.holder = Some(EngineUse::Preview);
+        Some(EngineTurn { lock: self })
     }
 
     /// [`Self::acquire`] for a caller on a blocking thread, which waits until

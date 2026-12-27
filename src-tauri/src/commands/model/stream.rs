@@ -6,6 +6,7 @@ use crate::emit_to_all;
 use crate::parakeet::manager::ParakeetEouModelStatus;
 use crate::parakeet::ParakeetManager;
 use crate::provider_capabilities::effective_stream_capabilities;
+use crate::provider_capabilities::parakeet_preview_admitted;
 use crate::provider_capabilities::ProviderEngine;
 use crate::remote::settings::RemoteSettings;
 use crate::transcription::stream::EngineStreamCapabilities;
@@ -68,6 +69,15 @@ async fn active_model_capabilities(
         {
             return Ok(EngineStreamCapabilities::FINAL_ONLY);
         }
+    }
+    if engine == ProviderEngine::Parakeet
+        && !parakeet_preview_admitted(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            crate::onnx_runtime::require_cpu,
+        )
+    {
+        return Ok(EngineStreamCapabilities::FINAL_ONLY);
     }
     let settings = crate::commands::settings::get_settings(app.clone()).await?;
     let model = settings.current_model.as_str();
@@ -137,13 +147,7 @@ pub async fn get_active_stream_capabilities(
         eou_model_downloaded: eou_status.downloaded,
         eou_model_path: eou_status.path,
         eou_chunk_ms: eou_status.chunk_ms,
-        transcription_mode: if cfg!(all(target_os = "windows", target_arch = "x86_64"))
-            && provider_engine == ProviderEngine::Parakeet
-        {
-            TRANSCRIPTION_MODE_REGULAR.to_string()
-        } else {
-            settings.transcription_mode
-        },
+        transcription_mode: settings.transcription_mode,
     })
 }
 

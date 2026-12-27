@@ -26,6 +26,17 @@ impl<M> Admitted<M> {
             || self.core.generation.load(Ordering::SeqCst) != self.generation
     }
 
+    /// Like [`Self::lock`], but never waits: `None` while another take, a load
+    /// or an unload holds the model. For best-effort work such as a preview.
+    pub fn try_lock(&self, cancel: &AtomicBool) -> Option<ModelLease<'_, M>> {
+        let state = match self.core.state.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        self.lease(state, cancel).ok()
+    }
+
     /// Takes the model for this take, waiting while another take holds it and
     /// giving up on cancel. Blocks: call only from a blocking thread.
     pub fn lock(&self, cancel: &AtomicBool) -> Result<ModelLease<'_, M>, EngineError> {
@@ -41,6 +52,14 @@ impl<M> Admitted<M> {
                 }
             }
         };
+        self.lease(state, cancel)
+    }
+
+    fn lease<'a>(
+        &self,
+        state: MutexGuard<'a, State<M>>,
+        cancel: &AtomicBool,
+    ) -> Result<ModelLease<'a, M>, EngineError> {
         if self.is_cancelled(cancel) {
             return Err(EngineError::Cancelled);
         }

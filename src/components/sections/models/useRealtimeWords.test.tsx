@@ -132,3 +132,20 @@ describe("useRealtimeWords active source", () => {
     await waitFor(() => expect(result.current.streams).toBe(true));
   });
 });
+
+describe("useRealtimeWords on Windows ONNX Parakeet", () => {
+  beforeEach(() => {
+    mocks.handlers.clear();
+    mocks.settings = { transcription_mode: "live_preview" };
+    mocks.invoke.mockReset();
+  });
+
+  // Rust answers this way for V3 and Ultra on an admitted CPU, and final-only otherwise.
+  it.each([true, false])("follows the backend's streaming answer (%s)", async (admitted) => {
+    mocks.invoke.mockResolvedValue(capabilities(admitted));
+    const { result } = renderHook(() => useRealtimeWords("parakeet", "parakeet-ultra"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(result.current.streams).toBe(admitted));
+    expect(result.current.realtimeOn).toBe(admitted);
+  });
+});

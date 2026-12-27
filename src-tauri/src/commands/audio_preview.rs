@@ -1,6 +1,9 @@
 use super::*;
 use crate::commands::audio_preview_display::{PillStreamEventPayload, PreviewDisplayPolicy};
 
+#[path = "audio_preview_onnx.rs"]
+mod onnx;
+
 struct ParakeetPreviewStreamSink {
     app: AppHandle,
     handle: Arc<ParakeetStreamHandle>,
@@ -107,7 +110,10 @@ pub(super) fn parakeet_preview_sink_eligible(
         && streaming_engine_enabled
         && live_preview_mode
         && !headless
-        && cfg!(target_os = "macos")
+        && cfg!(any(
+            target_os = "macos",
+            all(target_os = "windows", target_arch = "x86_64")
+        ))
         && config.current_engine == "parakeet"
         && !config.current_model.is_empty()
 }
@@ -186,6 +192,10 @@ pub(super) fn build_parakeet_stream_sink_factory(
         config,
     ) {
         return None;
+    }
+    // Windows has no sidecar: its preview decodes on the loaded ONNX model.
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        return onnx::sink_factory(app, config, recording_generation, display);
     }
     let stream_engine = parakeet_stream_engine_for_app(app, &config.current_model)?;
 

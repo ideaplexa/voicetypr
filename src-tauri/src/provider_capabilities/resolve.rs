@@ -95,7 +95,10 @@ pub fn effective_stream_capabilities(
     let stream = EngineStreamCapabilities::for_platform(engine, os);
     match engine {
         ProviderEngine::Parakeet if stream.supports_streaming => {
-            if !crate::parakeet::models::model_supports_live_preview(model) {
+            // Windows previews only what its ONNX runtime decodes.
+            if !crate::parakeet::models::model_supports_live_preview(model)
+                || os == "windows" && crate::parakeet::onnx::download::model(model).is_none()
+            {
                 EngineStreamCapabilities::FINAL_ONLY
             } else if crate::parakeet::models::is_cohere_nano_model(model) {
                 EngineStreamCapabilities::COHERE_NANO_PREVIEW
@@ -113,6 +116,16 @@ pub fn effective_stream_capabilities(
         _ if opt_ins.allows(engine) => EngineStreamCapabilities::MANUAL_LIVE,
         _ => stream,
     }
+}
+
+/// Whether this machine can run a local Parakeet preview. The Windows ONNX
+/// runtime needs x64 and an admitted CPU; `require_cpu` is asked only there.
+pub fn parakeet_preview_admitted(
+    os: &str,
+    arch: &str,
+    require_cpu: impl FnOnce() -> Result<(), &'static str>,
+) -> bool {
+    os != "windows" || arch == "x86_64" && require_cpu().is_ok()
 }
 
 fn delivery(engine: ProviderEngine, model: &str, language: Option<&str>, os: &str) -> DeliveryMode {
