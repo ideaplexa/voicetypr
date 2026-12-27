@@ -1,17 +1,19 @@
 //! An older take in a burst goes back to the field it started in (MOI-1284).
 //! The newest take keeps today's destination, but not while a return owns focus.
 //!
-//! Order: the field is still focused, so it pastes as today; else (macOS) the
-//! text is written straight into the field, confirmed by the field's own
-//! length or selection; else, in a gap (mic free, no typing for a second),
-//! focus goes back to the field, is read back, the take pastes and focus is
-//! given back to the user. Anything else holds the text for Paste here.
+//! Order: the field is still focused, so it pastes as today; else the text is
+//! written straight into the field, confirmed by the field's own length or
+//! selection (macOS) or value (Windows); else, in a gap (mic free, no typing
+//! for a second), focus goes back to the field, is read back, the take pastes
+//! and focus is given back to the user. Anything else holds the text for Paste
+//! here.
 //! A password field is never written to and never returned to. Focus never
 //! goes to a window off the Space or virtual desktop in front: such a field
-//! is written (macOS) or held.
+//! is written or held.
 //!
-//! Only element references and window IDs are kept, in memory: never text,
-//! titles or app names, and nothing about them is logged.
+//! Only element references, window and process IDs are kept, in memory: never
+//! text, titles or app names, and nothing about them is logged. A Windows write
+//! reads the field's text to rewrite it, and drops it with the write.
 use crate::recording::queue::{HeldReason, Verdict};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -23,6 +25,8 @@ use std::time::Instant;
 
 mod borrowed;
 mod landing;
+#[cfg(any(target_os = "windows", test))]
+mod splice;
 
 use borrowed::{capture_allowed, observe_borrowed, UNCONFIRMED};
 pub(crate) use borrowed::{cursor_for_paste, cursor_for_window, Cursor};
@@ -203,12 +207,12 @@ pub(crate) fn window_on_screen(
 }
 
 /// What writing straight into the field did.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Write {
     /// Not possible here; nothing was written.
     NotTried,
-    /// The field's length or selection moved by exactly the text.
+    /// The field showed exactly the text.
     Written,
     /// The write was sent but the field did not show it: it may be there.
     Unconfirmed,

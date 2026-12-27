@@ -1,6 +1,7 @@
 //! The captured field through UI Automation. The element is kept across
 //! threads, so the process keeps a multithreaded apartment alive for it.
-//! There is no straight write on Windows: a return always moves focus.
+//! A field is written straight where that is safe (`windows_write`), else a
+//! return moves focus.
 use super::{FieldNow, Via, Write};
 use std::sync::OnceLock;
 use std::thread;
@@ -17,7 +18,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow, GA_ROOT,
+    GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+    SetForegroundWindow, GA_ROOT,
 };
 
 /// UIA's own IPC limit for each call to another app (a hung app).
@@ -34,6 +36,9 @@ unsafe impl Sync for Automation {}
 pub(in crate::insertion) struct Element {
     element: IUIAutomationElement,
     window: isize,
+    /// The element's and the window's process at capture; 0 when unreadable.
+    process: i32,
+    window_process: u32,
 }
 // SAFETY: as for Automation.
 unsafe impl Send for Element {}
@@ -93,8 +98,19 @@ pub(in crate::insertion) fn focused() -> Option<(Element, bool)> {
             .CurrentIsPassword()
             .map(|secure| secure.as_bool())
             .unwrap_or(true);
-        let window = GetForegroundWindow().0 as isize;
-        Some((Element { element, window }, secure))
+        let front = GetForegroundWindow();
+        let mut window_process = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut window_process));
+        let process = element.CurrentProcessId().unwrap_or(0);
+        Some((
+            Element {
+                element,
+                window: front.0 as isize,
+                process,
+                window_process,
+            },
+            secure,
+        ))
     }
 }
 
@@ -207,10 +223,6 @@ fn on_current_desktop(window: isize) -> Option<bool> {
     }
 }
 
-pub(super) fn write(_: &Element, _: &str, _: &dyn Fn() -> bool, _: &dyn Fn()) -> Write {
-    Write::NotTried
-}
-
 fn alt(up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -278,5 +290,8 @@ fn read_back(element: &Element, tries: u32) -> bool {
 
 #[path = "../../command_mode/selection/windows.rs"]
 pub(crate) mod command;
+#[path = "windows_write.rs"]
+mod straight;
 #[path = "../swap_back/windows.rs"]
 mod swap;
+pub(super) use straight::write;

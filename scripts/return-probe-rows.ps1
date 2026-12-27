@@ -175,19 +175,20 @@ Start-Sleep -Milliseconds 800
 Write-Host "Session $((Get-Process -Id $PID).SessionId), interactive $([Environment]::UserInteractive), screen $([System.Windows.Forms.SystemInformation]::VirtualScreen)"
 
 try {
-  # --- P1: return via SetFocus (or Alt), marker in A, focus back in B --------
+  # --- P1: marker in A (written straight, or returned), focus stays in B -----
   Click 'A'
   if (-not (Focused-On 'A')) { throw "Could not put focus in A: the desktop does not deliver clicks ($(Where-Focus))" }
   $run = Probe 1 { Click 'B'; if (-not (Focused-On 'B')) { throw "Could not put focus in B ($(Where-Focus))" } }
   $s = Host-State
   $j = $run.json
-  $inA = $s.A -like 'A-start|*VT-PROBE-1'; $bClean = $s.B -eq 'B-start|'
+  $inA = $s.A.TrimEnd() -like 'A-start|*VT-PROBE-1'; $bClean = $s.B -eq 'B-start|'
   if (-not $bClean -or ($s.A -ne 'A-start|' -and -not $inA)) { Record 'P1' 'FAIL' 'the marker landed outside A' $run $s }
   elseif (-not $run.clipboard_back) { Record 'P1' 'FAIL' 'the clipboard sentinel was not restored' $run $s }
+  elseif ($j.route -eq 'written' -and $j.read_back -and $j.pasted -eq 'written' -and $inA -and (Focused-On 'B')) { Record 'P1' 'PASS' 'written straight into A, focus stayed in B' $run $s }
   elseif ($j.route -in @('returned via setfocus', 'returned via alt') -and $j.read_back -and $j.pasted -eq 'posted' -and $j.focus_ended -eq 'given_back' -and $inA -and (Focused-On 'B')) { Record 'P1' 'PASS' "$($j.route), marker in A, focus back in B" $run $s }
   else { Record 'P1' 'FAIL' 'no confirmed return with the marker in A and focus back in B' $run $s }
 
-  # --- P2: A minimised after the capture is held, never restored -----------
+  # --- P2: A minimised after the capture is never restored: written or held --
   # The Alt + SetForegroundWindow route is left to hardware: on this runner
   # UIA SetFocus brings a background window forward on its own (P1).
   Click 'A'
@@ -196,7 +197,9 @@ try {
   $s = Host-State
   $j = $run.json
   $quiet = ($s.A -eq $aBefore) -and ($s.B -eq 'B-start|')
-  if (-not $quiet) { Record 'P2' 'FAIL' 'something landed in the minimised A or in B' $run $s }
+  $wrote = ($s.A.TrimEnd() -like "$aBefore*VT-PROBE-2") -and ($s.B -eq 'B-start|')
+  if ($j.route -eq 'written' -and $wrote -and $run.clipboard_back -and (Focused-On 'B')) { Record 'P2' 'PASS' 'written into the minimised A, focus stayed in B' $run $s }
+  elseif (-not $quiet) { Record 'P2' 'FAIL' 'something landed in the minimised A or in B' $run $s }
   elseif (-not $run.clipboard_back) { Record 'P2' 'FAIL' 'the clipboard sentinel was not restored' $run $s }
   elseif ($j.route -eq 'held not_in_front' -and $j.pasted -eq 'none' -and (Focused-On 'B')) { Record 'P2' 'PASS' 'minimised window held, nothing typed, focus stayed in B' $run $s }
   else { Record 'P2' 'FAIL' 'a minimised window was not held' $run $s }
@@ -214,7 +217,7 @@ try {
   elseif ($j.route -eq 'held not_in_front' -and $j.pasted -eq 'none' -and -not $j.read_back -and (Focused-On 'B')) { Record 'P3' 'PASS' 'held, nothing typed, focus stayed in B' $run $s }
   else { Record 'P3' 'FAIL' 'not held' $run $s }
 
-  # --- P4: A2 on another virtual desktop is held; the screen never switches --
+  # --- P4: A2 on another virtual desktop is written or held; no switch ------
   $bHwnd = Hwnd 'B'
   Key-Combo @(0x5B, 0x11, 0x44)   # Win+Ctrl+D: a new desktop, now in front
   if ([Desktops]::OnCurrent($bHwnd) -ne 0) {
@@ -231,7 +234,9 @@ try {
     $s = Host-State
     $j = $run.json
     $quiet = ($s.A2 -eq 'A2-start|') -and ($s.B -eq 'B-start|')
-    if (-not $quiet) { Record 'P4' 'FAIL' 'something landed in A2 or in B' $run $s }
+    $wrote = ($s.A2.TrimEnd() -like 'A2-start|*VT-PROBE-4') -and ($s.B -eq 'B-start|')
+    if ($j.route -eq 'written' -and $wrote -and $run.clipboard_back -and $onB -eq 1 -and $onA2 -eq 0) { Record 'P4' 'PASS' 'written into A2, no desktop switch' $run $s }
+    elseif (-not $quiet) { Record 'P4' 'FAIL' 'something landed in A2 or in B' $run $s }
     elseif (-not $run.clipboard_back) { Record 'P4' 'FAIL' 'the clipboard sentinel changed' $run $s }
     elseif ($onB -ne 1 -or $onA2 -ne 0) { Record 'P4' 'FAIL' "the screen switched desktops (B on current: $onB, A2 on current: $onA2)" $run $s }
     elseif ($j.route -eq 'held not_in_front' -and $j.pasted -eq 'none') { Record 'P4' 'PASS' 'held, no desktop switch' $run $s }
