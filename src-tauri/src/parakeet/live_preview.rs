@@ -7,7 +7,7 @@ mod planner;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::audio::resampler::StreamingResampler;
@@ -50,18 +50,22 @@ pub(crate) fn decode_on_free_engine<M: Model>(
 type Emit = Arc<dyn Fn(TranscriptionStreamEvent) + Send + Sync>;
 
 /// The recorder tap's end of the preview. Every way of ending it trips the
-/// stop flag without waiting for the worker.
+/// stop flag and closes publication without waiting for a decode.
 pub(crate) struct PreviewSink {
     frames: mpsc::Sender<Vec<i16>>,
     stopped: Arc<AtomicBool>,
+    closed: Arc<Mutex<bool>>,
     revision: Arc<AtomicU64>,
     session_id: u64,
     emit: Emit,
 }
 
 impl PreviewSink {
+    /// No partial is published once this returns: publication holds `closed`
+    /// while it emits.
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
+        *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 }
 
@@ -98,18 +102,33 @@ pub(crate) fn open(
     channels: u16,
     emit: Emit,
 ) -> Option<PreviewSink> {
+    open_with(session_id, engine, sample_rate, channels, emit, || {})
+}
+
+/// [`open`] with a hook the worker runs between settling a hypothesis and
+/// publishing it, so a test can stop the take exactly there.
+fn open_with(
+    session_id: u64,
+    engine: impl PreviewEngine,
+    sample_rate: u32,
+    channels: u16,
+    emit: Emit,
+    before_publish: impl Fn() + Send + 'static,
+) -> Option<PreviewSink> {
     let (frames, received) = mpsc::channel();
     let stopped = Arc::new(AtomicBool::new(false));
+    let closed = Arc::new(Mutex::new(false));
     let revision = Arc::new(AtomicU64::new(0));
     let worker = Worker {
         stopped: stopped.clone(),
+        closed: closed.clone(),
         revision: revision.clone(),
         session_id,
         emit: emit.clone(),
     };
     std::thread::Builder::new()
         .name("parakeet-preview".into())
-        .spawn(move || worker.run(received, engine, sample_rate, channels))
+        .spawn(move || worker.run(received, engine, sample_rate, channels, before_publish))
         .ok()?;
     emit(TranscriptionStreamEvent::Started {
         session_id,
@@ -119,6 +138,7 @@ pub(crate) fn open(
     Some(PreviewSink {
         frames,
         stopped,
+        closed,
         revision,
         session_id,
         emit,
@@ -127,6 +147,7 @@ pub(crate) fn open(
 
 struct Worker {
     stopped: Arc<AtomicBool>,
+    closed: Arc<Mutex<bool>>,
     revision: Arc<AtomicU64>,
     session_id: u64,
     emit: Emit,
@@ -139,6 +160,7 @@ impl Worker {
         mut engine: impl PreviewEngine,
         sample_rate: u32,
         channels: u16,
+        before_publish: impl Fn(),
     ) {
         let mut resampler = None;
         if sample_rate as usize != SAMPLE_RATE {
@@ -178,12 +200,17 @@ impl Worker {
             };
             planner.rest_after(started.elapsed());
             if let Some(partial) = planner.apply(&output) {
+                before_publish();
                 self.send(partial);
             }
         }
     }
 
     fn send(&self, partial: Partial) {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return;
+        }
         (self.emit)(TranscriptionStreamEvent::Partial {
             session_id: self.session_id,
             revision: self.revision.fetch_add(1, Ordering::SeqCst) + 1,

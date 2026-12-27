@@ -222,9 +222,17 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
     if app_state
         .pending_start
         .with_active(&app_state, recording_generation, || {
-            // ONNX is final-only. Publish only while this start still owns the take.
-            if cfg!(all(target_os = "windows", target_arch = "x86_64"))
+            // Telemetry must not claim a Windows preview that cannot run. Publish
+            // only while this start still owns the take.
+            if cfg!(target_os = "windows")
+                && route.direct()
                 && config.current_engine == "parakeet"
+                && !super::parakeet_preview_runs(
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    &config.current_model,
+                    crate::onnx_runtime::require_cpu,
+                )
             {
                 app_state
                     .recording_live_preview

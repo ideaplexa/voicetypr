@@ -57,7 +57,7 @@ pub(super) struct Planner {
     confirm_left: u8,
     committed: String,
     committed_end: usize,
-    last_committed_key: String,
+    last_committed: Option<Heard>,
     /// Uncommitted words of the two previous hypotheses.
     history: VecDeque<Vec<Heard>>,
     shown: Option<Partial>,
@@ -120,15 +120,21 @@ impl Planner {
         }
 
         let stable_before = self.end().saturating_sub(TAIL_MARGIN);
-        let mut count = words
-            .iter()
-            .enumerate()
-            .take_while(|(_, word)| {
-                word.end <= stable_before
-                    && self.history.len() == 2
-                    && self.history.iter().all(|prior| agrees(word, prior))
-            })
-            .count();
+        let mut count = 0;
+        if self.history.len() == 2 {
+            let agreed: Vec<Vec<bool>> = self
+                .history
+                .iter()
+                .map(|prior| align(&words, prior, self.committed_end))
+                .collect();
+            count = words
+                .iter()
+                .enumerate()
+                .take_while(|(index, word)| {
+                    word.end <= stable_before && agreed.iter().all(|pass| pass[*index])
+                })
+                .count();
+        }
         if count == 0 && self.samples.len() >= MAX_WINDOW - STEP {
             let old = self.end().saturating_sub(FORCE_AGE);
             count = words.iter().take_while(|word| word.end <= old).count();
@@ -138,7 +144,7 @@ impl Planner {
             append(&mut self.committed, &word.text);
             let gap = next_start.map_or(0, |start| start.saturating_sub(word.end));
             self.committed_end = word.end + gap / 2;
-            self.last_committed_key = word.key;
+            self.last_committed = Some(word);
         }
 
         let mut tentative = self.committed.clone();
@@ -169,7 +175,7 @@ impl Planner {
     /// The hypothesis's words past the committed audio, in absolute samples.
     fn uncommitted(&self, words: &[Word]) -> Vec<Heard> {
         let at = |seconds: f32| self.start + (seconds.max(0.0) * SAMPLE_RATE as f32) as usize;
-        let mut heard: Vec<Heard> = words
+        let heard: Vec<Heard> = words
             .iter()
             .filter(|word| !word.text.trim().is_empty())
             .map(|word| {
@@ -181,15 +187,26 @@ impl Planner {
                     end: at(word.end).max(start),
                 }
             })
-            .filter(|word| (word.start + word.end) / 2 > self.committed_end)
             .collect();
-        // The window's left context can time a committed word slightly late.
-        if heard.first().is_some_and(|word| {
-            word.key == self.last_committed_key && word.start < self.committed_end + TIME_TOLERANCE
-        }) {
-            heard.remove(0);
-        }
+        // The one occurrence that is the last committed word, decoded again: it
+        // overlaps that word's span and starts nearest to it. A repeat spoken
+        // after it is a new word.
+        let again = self.last_committed.as_ref().and_then(|last| {
+            heard
+                .iter()
+                .enumerate()
+                .filter(|(_, word)| word.start < last.end && same_word(word, last))
+                .min_by_key(|(_, word)| word.start.abs_diff(last.start))
+                .map(|(index, _)| index)
+        });
         heard
+            .into_iter()
+            .enumerate()
+            .filter(|(index, word)| {
+                Some(*index) != again && (word.start + word.end) / 2 > self.committed_end
+            })
+            .map(|(_, word)| word)
+            .collect()
     }
 
     #[cfg(test)]
@@ -198,10 +215,28 @@ impl Planner {
     }
 }
 
-fn agrees(word: &Heard, prior: &[Heard]) -> bool {
-    prior
+fn same_word(a: &Heard, b: &Heard) -> bool {
+    a.key == b.key && a.start.abs_diff(b.start) <= TIME_TOLERANCE
+}
+
+/// Which words an earlier hypothesis also heard, matched in order and one to
+/// one, so a single earlier word never vouches for two.
+fn align(words: &[Heard], prior: &[Heard], committed_end: usize) -> Vec<bool> {
+    let prior: Vec<&Heard> = prior
         .iter()
-        .any(|other| other.key == word.key && other.start.abs_diff(word.start) <= TIME_TOLERANCE)
+        .filter(|word| (word.start + word.end) / 2 > committed_end)
+        .collect();
+    let mut next = 0;
+    words
+        .iter()
+        .map(|word| {
+            let found = prior[next..]
+                .iter()
+                .position(|other| same_word(word, other));
+            next += found.map_or(0, |index| index + 1);
+            found.is_some()
+        })
+        .collect()
 }
 
 /// Case and surrounding punctuation flip between passes; a bare mark is itself.

@@ -162,3 +162,107 @@ fn a_blank_pass_keeps_what_is_shown() {
     planner.push(&audio(1.0, SPEECH));
     assert_eq!(planner.apply(&Output::default()), None);
 }
+
+/// Words with explicit absolute spans, limited to the current window.
+fn timed(planner: &Planner, words: &[(&str, f32, f32)]) -> Output {
+    let window = planner.window_start() as f32 / SAMPLE_RATE as f32;
+    Output {
+        text: String::new(),
+        words: words
+            .iter()
+            .filter(|(_, start, _)| *start >= window)
+            .map(|(text, start, end)| Word {
+                text: text.to_string(),
+                start: start - window,
+                end: end - window,
+            })
+            .collect(),
+    }
+}
+
+/// Runs one pass per hypothesis and returns the last thing shown.
+fn passes(planner: &mut Planner, hypotheses: &[&[(&str, f32, f32)]]) -> Partial {
+    let mut shown = None;
+    for words in hypotheses {
+        planner.push(&audio(1.0, SPEECH));
+        let output = timed(planner, words);
+        shown = planner.apply(&output).or(shown);
+    }
+    shown.unwrap()
+}
+
+#[test]
+fn a_quick_repeat_of_the_committed_word_is_kept() {
+    let mut planner = Planner::default();
+    planner.push(&audio(3.0, SPEECH));
+    // At the third pass the first "very" clears the tail and the second does not.
+    let early: &[_] = &[("very", 3.8, 3.95), ("very", 4.0, 4.3)];
+    let first = passes(&mut planner, &[early, early, early]);
+    assert_eq!(
+        (first.committed.as_str(), first.tentative.as_str()),
+        ("very", " very"),
+        "160 ms apart"
+    );
+    let second = passes(&mut planner, &[early, early]);
+    assert_eq!(second.committed, "very very");
+}
+
+#[test]
+fn a_committed_word_heard_slightly_late_is_not_repeated() {
+    let mut planner = Planner::default();
+    planner.push(&audio(3.0, SPEECH));
+    let heard: &[_] = &[("done", 3.0, 3.3)];
+    assert_eq!(
+        passes(&mut planner, &[heard, heard, heard]).committed,
+        "done"
+    );
+    let drifted: &[_] = &[("done", 3.2, 3.55), ("now", 3.7, 4.0)];
+    let after = passes(&mut planner, &[drifted, drifted, drifted]);
+    assert_eq!(after.committed, "done now");
+}
+
+#[test]
+fn one_earlier_word_never_vouches_for_two() {
+    let mut planner = Planner::default();
+    planner.push(&audio(5.0, SPEECH));
+    let once: &[_] = &[("no", 1.0, 1.15)];
+    let twice: &[_] = &[("no", 1.0, 1.15), ("no", 1.16, 1.3)];
+    let partial = passes(&mut planner, &[once, once, twice]);
+    assert_eq!(
+        (partial.committed.as_str(), partial.tentative.as_str()),
+        ("no", " no")
+    );
+}
+
+#[test]
+fn repeated_words_survive_every_window_slide() {
+    let mut planner = Planner::default();
+    // Sixty seconds, every word said twice 160 ms apart.
+    let spoken: Vec<(String, f32, f32)> = (0..60)
+        .flat_map(|i| {
+            let at = i as f32 + 0.3;
+            [
+                (format!("w{i}"), at, at + 0.15),
+                (format!("w{i}"), at + 0.16, at + 0.31),
+            ]
+        })
+        .collect();
+    let spoken: Vec<(&str, f32, f32)> = spoken
+        .iter()
+        .map(|(word, start, end)| (word.as_str(), *start, *end))
+        .collect();
+    let mut committed = String::new();
+    for second in 1..=60 {
+        planner.push(&audio(1.0, SPEECH));
+        let output = timed(&planner, &spoken[..second * 2]);
+        if let Some(partial) = planner.apply(&output) {
+            assert!(partial.committed.starts_with(&committed));
+            committed = partial.committed;
+        }
+    }
+    let words: Vec<&str> = committed.split(' ').collect();
+    assert!(words.len() > 100, "{}", words.len());
+    for (index, word) in words.iter().enumerate() {
+        assert_eq!(*word, format!("w{}", index / 2), "no gap and no extra");
+    }
+}

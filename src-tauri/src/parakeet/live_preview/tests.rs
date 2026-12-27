@@ -282,3 +282,47 @@ async fn events_carry_the_take_and_rising_revisions() {
     };
     assert_eq!(gate.admit(&late), Admit::Closed);
 }
+
+/// The take stops after the worker settled a hypothesis but before it
+/// published it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_partial_is_published_once_finalize_returns() {
+    let slot = Arc::new(instant_slot());
+    load(&slot).await;
+    let (events, received) = mpsc::channel();
+    let (finished, worker_gone) = mpsc::channel();
+    let (reached, paused) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let events = Mutex::new(events);
+    let mut sink = open_with(
+        7,
+        SlotEngine {
+            slot,
+            engine: engine(),
+            gate: Default::default(),
+            finished,
+        },
+        SAMPLE_RATE as u32,
+        1,
+        Arc::new(move |event| {
+            let _ = events.lock().unwrap().send(event);
+        }),
+        move || {
+            reached.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(2)).unwrap();
+        },
+    )
+    .unwrap();
+    sink.send_frame(&vec![3_000; SAMPLE_RATE]);
+    paused.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    assert!(sink.finalize(0).is_none());
+    release.send(()).unwrap();
+    drop(sink);
+    worker_gone.recv_timeout(Duration::from_secs(1)).unwrap();
+    let published: Vec<_> = received.try_iter().collect();
+    assert!(
+        matches!(published[..], [TranscriptionStreamEvent::Started { .. }]),
+        "{published:?}"
+    );
+}
