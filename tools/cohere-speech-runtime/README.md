@@ -65,6 +65,9 @@ cargo build --release --locked --features cpu --bin cohere-worker \
   --manifest-path tools/cohere-speech-runtime/Cargo.toml
 ```
 
+CI builds, tests and lints the Windows worker through
+`.github/actions/cohere-cpu-worker`.
+
 On Windows x64 (PowerShell; MSVC Build Tools, CMake, git and Python 3):
 
 ```

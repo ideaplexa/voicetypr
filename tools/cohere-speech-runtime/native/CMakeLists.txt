@@ -42,6 +42,12 @@ if(NOT APPLE)
         set(GGML_${isa} ${VT_CPU_AVX2} CACHE BOOL "" FORCE)
     endforeach()
 endif()
+# cmake-rs replaces the Release flags under the Visual Studio generator and
+# drops every /O option, which would leave ggml at /Od.
+if(MSVC)
+    set(CMAKE_C_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG")
+    set(CMAKE_CXX_FLAGS_RELEASE "/O2 /Ob2 /DNDEBUG")
+endif()
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)

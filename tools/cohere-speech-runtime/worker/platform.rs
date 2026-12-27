@@ -48,14 +48,32 @@ mod windows {
     use std::fs::File;
     use std::hash::BuildHasher;
     use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::ptr::null_mut;
 
     // The C runtime ggml also uses, so its descriptor 1 is the one moved here.
     extern "C" {
         fn _dup(fd: i32) -> i32;
         fn _dup2(old: i32, new: i32) -> i32;
+        fn _close(fd: i32) -> i32;
         fn _get_osfhandle(fd: i32) -> isize;
         fn _exit(code: i32) -> !;
     }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> RawHandle;
+        fn DuplicateHandle(
+            source_process: RawHandle,
+            source: RawHandle,
+            target_process: RawHandle,
+            target: *mut RawHandle,
+            access: u32,
+            inherit: i32,
+            options: u32,
+        ) -> i32;
+    }
+
+    const DUPLICATE_SAME_ACCESS: u32 = 2;
 
     /// Leaves without running C++ static destructors.
     pub fn leave(code: i32) -> ! {
@@ -68,15 +86,36 @@ mod windows {
     /// `None` if that failed.
     pub fn take_stdout() -> Option<File> {
         let fd = unsafe { _dup(1) };
-        if fd < 0 || unsafe { _dup2(2, 1) } != 0 {
+        if fd < 0 {
             return None;
         }
-        let handle = unsafe { _get_osfhandle(fd) };
+        // The `File` owns a handle of its own, never the one behind a CRT descriptor.
+        let source = unsafe { _get_osfhandle(fd) };
+        let mut handle = null_mut();
         // -1 is an invalid handle, -2 a descriptor with no stream behind it.
-        if handle == -1 || handle == -2 {
+        let copied = source != -1
+            && source != -2
+            && unsafe {
+                let process = GetCurrentProcess();
+                DuplicateHandle(
+                    process,
+                    source as RawHandle,
+                    process,
+                    &mut handle,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            } != 0;
+        let closed = unsafe { _close(fd) } == 0;
+        if !copied {
             return None;
         }
-        Some(unsafe { File::from_raw_handle(handle as RawHandle) })
+        let output = unsafe { File::from_raw_handle(handle) };
+        if !closed || unsafe { _dup2(2, 1) } != 0 {
+            return None;
+        }
+        Some(output)
     }
 
     /// Diagnostic only: unique per process, from std's randomly seeded hasher.

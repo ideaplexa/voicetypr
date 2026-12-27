@@ -233,6 +233,26 @@ test('Nano Metal worker cache is exact-keyed to toolchain + sources and never sk
   assert.ok(bundle.includes('jq -e \'.type == "ready" and .backend == "metal"\''));
 });
 
+test('Windows builds, tests and lints the Cohere CPU worker with MSVC', () => {
+  const uses = 'uses: ./.github/actions/cohere-cpu-worker';
+  assert.ok(job('windows-checks').includes(uses), 'windows-checks');
+  assert.ok(read('../workflows/windows-check.yml').includes(uses), 'windows-check.yml');
+
+  const action = read('../actions/cohere-cpu-worker/action.yml');
+  for (const command of [
+    '$PSNativeCommandUseErrorActionPreference = $true',
+    'pwsh tools/cohere-speech-runtime/native/upstream/fetch.ps1',
+    "'--features', 'cpu'",
+    'cargo build @crate --bin cohere-worker',
+    "-ne 'MaxSpeed'",
+    'cargo test @crate',
+    'cargo clippy @crate --all-targets -- -D warnings',
+  ]) {
+    assert.ok(action.includes(command), `cohere-cpu-worker no longer runs: ${command}`);
+  }
+  assert.doesNotMatch(action, /continue-on-error/);
+});
+
 test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
   for (const [name, runner, timeout] of [
     ['rust-speech-cpu-checks', 'depot-ubuntu-24.04-8', '15'],
