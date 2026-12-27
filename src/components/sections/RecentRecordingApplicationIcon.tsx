@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState, useEffect } from "react";
-import { isMacOS } from "@/lib/platform";
+import { isMacOS, isWindows } from "@/lib/platform";
 import { AppBrandIcon } from "@/components/icons/BrandMarks";
 
 const appIconRequests = new Map<string, Promise<string | null>>();
@@ -23,19 +23,23 @@ export function RecentRecordingApplicationIcon({
   processPath?: string;
   size?: 4 | 7 | 8;
 }) {
-  const [icon, setIcon] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ path: string; icon: string | null } | null>(null);
+  const supportsApplicationIcon = isMacOS || isWindows;
 
   useEffect(() => {
-    if (!isMacOS || !processPath) return;
+    if (!supportsApplicationIcon || !processPath) return;
 
     let cancelled = false;
     void loadApplicationIcon(processPath).then((loadedIcon) => {
-      if (!cancelled) setIcon(loadedIcon);
+      if (!cancelled) setLoaded({ path: processPath, icon: loadedIcon });
     });
     return () => {
       cancelled = true;
     };
-  }, [processPath]);
+  }, [processPath, supportsApplicationIcon]);
+
+  const icon =
+    supportsApplicationIcon && loaded && loaded.path === processPath ? loaded.icon : null;
 
   return (
     <span

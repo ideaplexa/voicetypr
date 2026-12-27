@@ -125,7 +125,7 @@ pub async fn pill_app_icon(window: WebviewWindow, icon_key: String) -> Option<St
 }
 
 #[cfg(target_os = "windows")]
-fn windows_icon(path: &str) -> Option<String> {
+pub(crate) fn windows_icon(path: &str) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use windows::{
         core::PCWSTR,

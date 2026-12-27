@@ -2,7 +2,7 @@
 //! Every blocking call enters and leaves a short-lived COM MTA apartment;
 //! no COM interface pointer ever crosses threads or is stored in `Session`.
 use super::windows_policy::{
-    decode_utf16_bounded, extract_before_and_selection, windows_app_policy,
+    decode_utf16_bounded, decode_window_title, extract_before_and_selection, windows_app_policy,
 };
 use super::Status;
 use crate::ai::context_reference::ContextReference;
@@ -29,7 +29,9 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
     TextUnit_Character, UIA_TextPatternId, UIA_WindowControlTypeId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, GA_ROOT,
+};
 
 const UIA_TIMEOUT_MS: u32 = 100;
 const MAX_RUNTIME_ID_LEN: i32 = 64;
@@ -117,20 +119,25 @@ fn check(deadline: Instant, cancelled: &AtomicBool) -> Result<(), Status> {
     }
 }
 
-fn create_automation() -> Result<IUIAutomation2, Status> {
+fn create_automation_with_timeout(timeout_ms: u32) -> Result<IUIAutomation2, Status> {
+    let timeout_ms = timeout_ms.clamp(1, UIA_TIMEOUT_MS);
     // SAFETY: called inside an active COM MTA apartment on this worker thread.
     unsafe {
         let automation: IUIAutomation2 =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
                 .map_err(|_| Status::Denied)?;
         automation
-            .SetConnectionTimeout(UIA_TIMEOUT_MS)
+            .SetConnectionTimeout(timeout_ms)
             .map_err(|_| Status::Denied)?;
         automation
-            .SetTransactionTimeout(UIA_TIMEOUT_MS)
+            .SetTransactionTimeout(timeout_ms)
             .map_err(|_| Status::Denied)?;
         Ok(automation)
     }
+}
+
+fn create_automation() -> Result<IUIAutomation2, Status> {
+    create_automation_with_timeout(UIA_TIMEOUT_MS)
 }
 
 fn foreground_window_and_pid() -> Result<(isize, u32), Status> {
@@ -190,6 +197,98 @@ fn verify_focused_element(element: &IUIAutomationElement, pid: u32) -> Result<()
         }
         Ok(())
     }
+}
+
+/// Read the foreground window title only in memory for project vocabulary matching.
+fn focused_window_title(
+    pid: u32,
+    max_chars: usize,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Option<String> {
+    check(deadline, cancelled).ok()?;
+    if keytrigger::backend::secure_input_enabled() {
+        return None;
+    }
+    let (hwnd, foreground_pid) = foreground_window_and_pid().ok()?;
+    if foreground_pid != pid {
+        return None;
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return None;
+    }
+    let timeout_ms = remaining.as_millis().clamp(1, u128::from(UIA_TIMEOUT_MS)) as u32;
+    let _apartment = ComApartment::enter().ok()?;
+    let automation = create_automation_with_timeout(timeout_ms).ok()?;
+    check(deadline, cancelled).ok()?;
+    // SAFETY: UIA calls run inside the current thread's active MTA apartment.
+    let focused = unsafe { automation.GetFocusedElement() }.ok()?;
+    verify_focused_element(&focused, pid).ok()?;
+    check(deadline, cancelled).ok()?;
+    // SAFETY: UIA calls run inside the current thread's active MTA apartment.
+    let walker = unsafe { automation.ControlViewWalker() }.ok()?;
+    let mut node = focused;
+    let mut title = None;
+    for _ in 0..=MAX_ANCESTOR_DEPTH {
+        check(deadline, cancelled).ok()?;
+        // SAFETY: UIA calls run inside the current thread's active MTA apartment.
+        unsafe {
+            if node
+                .CurrentControlType()
+                .is_ok_and(|control_type| control_type == UIA_WindowControlTypeId)
+            {
+                let native = node.CurrentNativeWindowHandle().ok()?;
+                if native.0.is_null() {
+                    return None;
+                }
+                let root = GetAncestor(native, GA_ROOT);
+                let resolved = if root.0.is_null() { native } else { root };
+                if resolved.0 as isize != hwnd {
+                    return None;
+                }
+                title = Some(node.CurrentName().ok()?);
+                break;
+            }
+            let parent = walker.GetParentElement(&node).ok()?;
+            if automation
+                .CompareElements(&node, &parent)
+                .is_ok_and(|same| same.as_bool())
+            {
+                return None;
+            }
+            node = parent;
+        }
+    }
+    let title = title?;
+    check(deadline, cancelled).ok()?;
+    if foreground_window_and_pid().ok()? != (hwnd, pid)
+        || keytrigger::backend::secure_input_enabled()
+    {
+        return None;
+    }
+    decode_window_title(&title, max_chars)
+}
+
+pub(super) fn matched_projects_in_focused_window(
+    pid: u32,
+    settings: &crate::writing::WritingSettings,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Vec<String> {
+    if check(deadline, cancelled).is_err() {
+        return Vec::new();
+    }
+    // Fail closed on unknown processes and password managers; terminals still match.
+    let Ok(path) = process_image_path(pid) else {
+        return Vec::new();
+    };
+    if matches!(windows_app_policy(&path), Err(Status::Secure)) {
+        return Vec::new();
+    }
+    focused_window_title(pid, 512, deadline, cancelled)
+        .map(|title| crate::writing::vocabulary_scope::match_projects_in_title(&title, settings))
+        .unwrap_or_default()
 }
 
 fn reject_embedded_terminal(
