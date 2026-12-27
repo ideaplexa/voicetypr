@@ -53,7 +53,7 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `cloud_stt/` | app-side `CloudProvider` catalog, secure-store key lookup, vocabulary/normalization/generation adapters (`adapters.rs`, `soniox_app.rs`), and WS preview handoff (`ws_handoff.rs`); pure HTTP/WebSocket provider protocols, TLS connector, and `StreamingResampler` (temporary re-export debt until a neutral DSP crate) live in `crates/voicetypr-cloud-stt/src/` (Soniox under `soniox/`, Deepgram, OpenAI, Groq, Cohere, Gemini, Meta Muse, AssemblyAI) |
 | `remote/` | LAN network sharing (warp HTTP server/client, UDP discovery) |
 | `writing/` | post-recognition text: vocabulary, library rules, app category, Polish pipeline |
-| `crates/voicetypr-core/` | Tauri-free policy shared by front ends: Polish skip gate and repair cues, app category, terminal-agent detection, browser-site classification, `ContextHint`, `EnhancementPreset`, and offline writing stages (spoken punctuation, voice commands, correction detection, Indic output preferences, snippet matching, language scopes); the app re-exports or adapts them from `ai/`, `writing/` and `whisper/languages.rs` |
+| `crates/voicetypr-core/` | Tauri-free policy shared by front ends: Polish skip gate and repair cues, app category, terminal-agent detection, browser-site classification, `ContextHint`, `EnhancementPreset`, and offline writing stages (spoken punctuation, voice commands, correction detection, Indic output preferences, snippet matching, language scopes, app/website rule matching, snippet/replacement/dictionary rules with the final restoration guard, and the local format stage); the app re-exports or adapts them from `ai/`, `writing/` and `whisper/languages.rs` |
 | `local_polish/` | bundled local cleanup helper worker, verified model delivery, Labs and Light implementations |
 | `ai/` | Polish providers: HTTP APIs, agent CLIs (Claude Code, pi, omp; `agent_cli.rs` shell plus `agent_cli/` runtime modules), prompts, catalog |
 | `license/`, `secure_store.rs` | licensing; AES-256-GCM encrypted `secure.dat` for secrets |
@@ -81,9 +81,10 @@ and `files.rs` 24), `remote/client.rs` (42-line facade beside
 `client/requests.rs` 271, `tests.rs` 227, `error.rs` 179, `types.rs` 133,
 `http.rs` 114, `transport.rs` 105, and `timeout.rs` 49), `observability.rs` (25-line facade beside
 `observability/completion.rs` 288, `schema.rs` 250, `trace.rs` 233, `peeks.rs` 96,
-`vocabulary.rs` 95, `startup.rs` 58, `emit.rs` 42, and `version.rs` 42), `writing/library_rules.rs` (29-line facade beside
-`library_rules/tests.rs` 561, `replacements.rs` 287, `final_guard.rs` 124,
-`rules.rs` 80, and `matching.rs` 35), `whisper/eager_final.rs` (64-line facade beside
+`vocabulary.rs` 95, `startup.rs` 58, `emit.rs` 42, and `version.rs` 42), `crates/voicetypr-core/src/library_rules.rs` (28-line facade beside
+`library_rules/tests.rs` 551, `replacements.rs` 286, `final_guard.rs` 169,
+`rules.rs` 104, and `matching.rs` 35; the 44-line app adapter is
+`writing/library_rules.rs`), `whisper/eager_final.rs` (64-line facade beside
 `eager_final/capture.rs` 236, `worker.rs` 229, `types.rs` 201, `finish.rs` 195,
 `pcm.rs` 154, and `telemetry.rs` 75), `commands/audio.rs` (431-line root beside
 `audio_start_command.rs` 570 and `audio_stop_command.rs` 117), `secure_store.rs` (35-line facade beside
@@ -156,10 +157,11 @@ and `exceptions.rs` 38), `writing/pipeline.rs` (38-line facade beside `pipeline/
 facade beside `sidecar_tests.rs` 666, `sidecar_client.rs` 476,
 `sidecar_stream.rs` 394, `sidecar_process.rs` 306, `sidecar_protocol.rs` 255,
 `sidecar_stream_types.rs` 187, and `sidecar_swift_log_tests.rs` 14),
-`writing/format.rs` (456-line facade beside `format_rules.rs`
-572, `format_tests_casing.rs` 393, `format_tests_stutters.rs` 389,
-`format_tests_pipeline.rs` 355, `format_tests_paragraphs.rs` 327, and
-`format_tests_fillers.rs` 279), `commands/text.rs` (667-line facade beside
+`crates/voicetypr-core/src/format.rs` (489-line facade beside `format_rules.rs`
+574, `format_tests_casing.rs` 393, `format_tests_stutters.rs` 389,
+`format_tests_fillers.rs` 277, and `format_tests_paragraphs.rs` 274; the
+163-line app adapter `writing/format.rs` keeps `format_tests_pipeline.rs` 309 and
+`format_tests_transcription.rs` 79), `commands/text.rs` (667-line facade beside
 `text_clipboard.rs` 671, `text_clipboard_tests.rs` 400, `text_platform.rs` 358,
 and `text_tests.rs` 253), `cli/` (`cli/mod.rs` 572-line facade beside `tests.rs` 573,
 `transcribe_tests.rs` 529, `record.rs` 466, `entry.rs` 376, `transcribe.rs` 345,

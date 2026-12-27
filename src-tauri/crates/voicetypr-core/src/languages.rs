@@ -446,6 +446,17 @@ pub fn supported_language_base(value: &str) -> Option<String> {
     Some(base.to_string())
 }
 
+pub fn normalize_language_scope(value: Option<&str>) -> Option<String> {
+    value.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        // Preserve legacy invalid scopes instead of reinterpreting them.
+        Some(supported_language_base(trimmed).unwrap_or_else(|| value.to_string()))
+    })
+}
+
 /// An unscoped entry matches every language; a scoped one needs the same base.
 pub fn language_scope_matches(scope: Option<&str>, transcript_language: Option<&str>) -> bool {
     match scope {

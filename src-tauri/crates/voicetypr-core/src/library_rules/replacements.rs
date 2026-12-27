@@ -3,11 +3,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use regex::{Regex, RegexBuilder};
 
-use super::super::{
-    language_scope_matches, normalize_language_scope, AppliedWritingOperation, CustomWord,
-    TextReplacementRule, WritingOperationKind,
-};
 use super::matching::{candidate_has_boundaries, span_in_protected_token};
+use crate::languages::{language_scope_matches, normalize_language_scope};
+use crate::library_terms::{CustomWord, TextReplacementRule};
+use crate::writing_record::{AppliedWritingOperation, WritingOperationKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LibraryRuleSourceKind {
@@ -16,7 +15,7 @@ pub(super) enum LibraryRuleSourceKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LibraryRuleApplication {
+pub struct LibraryRuleApplication {
     pub(super) source_form: String,
     pub(super) target_text: String,
     pub(super) source_kind: LibraryRuleSourceKind,

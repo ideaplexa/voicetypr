@@ -264,60 +264,6 @@ fn hints_skip_untimed_gaps_and_ignore_punctuation_only_tokens() {
 }
 
 #[test]
-fn transcription_hints_use_segments() {
-    let result = transcription("one two. three four.").with_segments(vec![
-        segment(" one two.", 0, 1_000),
-        segment(" three four.", 4_000, 5_000),
-    ]);
-    let hints = pause_hints_for_transcription("one two. three four.", &result);
-    assert_eq!(
-        hints,
-        vec![PauseHint {
-            words_before: 2,
-            gap_ms: 3_000
-        }]
-    );
-    assert_eq!(audio_duration_ms(&result), Some(5_000));
-}
-
-#[test]
-fn transcription_hints_are_empty_when_text_was_rewritten() {
-    let result = transcription("one two. three four.").with_segments(vec![
-        segment(" one two.", 0, 1_000),
-        segment(" three four.", 4_000, 5_000),
-    ]);
-    assert!(pause_hints_for_transcription("one two. three.", &result).is_empty());
-    assert!(pause_hints_for_transcription("one two.\nthree four.", &result).is_empty());
-}
-
-#[test]
-fn transcription_hints_prefer_timed_words() {
-    let mut result = transcription("a b c");
-    result.words = Some(
-        ["a", "b", "c"]
-            .iter()
-            .enumerate()
-            .map(|(i, text)| TranscriptionWord {
-                text: (*text).to_string(),
-                start_ms: Some(i as u64 * 3_000),
-                end_ms: Some(i as u64 * 3_000 + 500),
-                speaker_id: None,
-                confidence: None,
-            })
-            .collect(),
-    );
-    let hints = pause_hints_for_transcription("a b c", &result);
-    assert_eq!(hints.len(), 2);
-    assert_eq!(
-        hints[0],
-        PauseHint {
-            words_before: 1,
-            gap_ms: 2_500
-        }
-    );
-}
-
-#[test]
 fn native_casing_engines_are_named() {
     assert!(engine_has_native_casing("parakeet"));
     assert!(engine_has_native_casing("Soniox"));

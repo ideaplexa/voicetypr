@@ -1,3 +1,4 @@
+#[cfg(test)]
 pub(super) use voicetypr_core::snippets::match_snippet;
 
 #[cfg(test)]

@@ -5,21 +5,69 @@
 //! settings are saved, and the browser host is extracted in memory and dropped
 //! with the take.
 
-use super::browser_site::{host_matches_domain, normalize_domain_target};
-use super::{classify, AppCategory, AppFormattingRule, ContextHint};
+use serde::{Deserialize, Serialize};
+
+use crate::app_category::{classify, AppCategory};
+use crate::browser_site::{host_matches_domain, normalize_domain_target};
+use crate::context_hint::ContextHint;
+use crate::preset::EnhancementPreset;
+
+fn default_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppDeliveryMode {
+    /// Transcribe, polish and insert text, as Voicetypr always has.
+    #[default]
+    Text,
+    /// Skip transcription and paste the voice clip itself as a file.
+    AudioClip,
+}
+
+/// Whether an app rule chooses a style. Absent on rules saved before it existed,
+/// which keep their old meaning (see `pipeline::destination_profile`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRuleStyleMode {
+    /// The global style and the automatic guidance for the app.
+    Automatic,
+    /// The rule's `preset`, replacing that guidance.
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppFormattingRule {
+    pub app_name: String,
+    pub preset: EnhancementPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_mode: Option<AppRuleStyleMode>,
+    /// Whether `preset` applies. Enter after pasting does not depend on it.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    /// Press Enter once after a dictation pasted into this app, see
+    /// `insertion::send`. Off unless the user turned it on.
+    #[serde(default)]
+    pub press_enter: bool,
+    /// What a dictation into this app delivers. Missing in settings written
+    /// before audio clips existed, so legacy rules deserialize as text.
+    #[serde(default)]
+    pub delivery_mode: AppDeliveryMode,
+}
 
 /// Domain matches always outrank app-name matches: a rule for
 /// `mail.google.com` is more specific than one for `Google Chrome`.
 const DOMAIN_MATCH_BASE: usize = 1 << 16;
 
-pub(crate) fn domain_target(raw: &str) -> Option<String> {
+pub fn domain_target(raw: &str) -> Option<String> {
     normalize_domain_target(raw)
 }
 
 /// Whether free-form target text is URL-shaped. Rejected URL-shaped input must
 /// never fall back to a raw app name: paths, queries and fragments can carry
 /// secrets, and a partial URL is never a stable application identity.
-pub(crate) fn looks_like_url(raw: &str) -> bool {
+pub fn looks_like_url(raw: &str) -> bool {
     let value = raw.trim();
     let lower = value.to_ascii_lowercase();
     value.contains("://")
@@ -31,7 +79,7 @@ pub(crate) fn looks_like_url(raw: &str) -> bool {
 /// Canonical cross-platform app identity for target matching. Windows process
 /// stems (`chrome`, `msedge.exe`) and picker display names (`Google Chrome`,
 /// `Microsoft Edge`) denote the same destination.
-pub(crate) fn canonical_app_identity(raw: &str) -> String {
+pub fn canonical_app_identity(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
     match stem {
@@ -45,16 +93,13 @@ pub(crate) fn canonical_app_identity(raw: &str) -> String {
     }
 }
 
-pub(crate) fn same_app_identity(left: &str, right: &str) -> bool {
+pub fn same_app_identity(left: &str, right: &str) -> bool {
     canonical_app_identity(left) == canonical_app_identity(right)
 }
 
 /// Match specificity of one rule against the destination. Larger wins; equal
 /// values are ties for the caller's tie-break policy.
-pub(crate) fn rule_match_specificity(
-    rule: &AppFormattingRule,
-    active_app: &ContextHint,
-) -> Option<usize> {
+pub fn rule_match_specificity(rule: &AppFormattingRule, active_app: &ContextHint) -> Option<usize> {
     let target = rule.app_name.trim().to_ascii_lowercase();
     if target.is_empty() {
         return None;
@@ -76,7 +121,7 @@ pub(crate) fn rule_match_specificity(
 /// Case-insensitive app-name target matching shared by formatting rules and
 /// Agent Note targets. Non-terminal apps use the established substring rule;
 /// terminals require an exact name so a loose row never runs a command.
-pub(crate) fn app_name_target_matches(target: &str, active_app: &ContextHint) -> bool {
+pub fn app_name_target_matches(target: &str, active_app: &ContextHint) -> bool {
     let dotted = target.trim().contains('.');
     let target = canonical_app_identity(target);
     let Some(app_name) = active_app.app_name.as_deref().map(canonical_app_identity) else {
@@ -94,7 +139,7 @@ pub(crate) fn app_name_target_matches(target: &str, active_app: &ContextHint) ->
 
 /// The first strongest matching rule. Ties keep settings order; callers that
 /// need tie semantics use [`rule_match_specificity`] directly.
-pub(crate) fn strongest_rule<'a, I>(
+pub fn strongest_rule<'a, I>(
     rules: I,
     active_app: &ContextHint,
 ) -> Option<(&'a AppFormattingRule, usize)>
@@ -119,7 +164,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::prompts::EnhancementPreset;
 
     fn rule(name: &str) -> AppFormattingRule {
         AppFormattingRule {
@@ -128,7 +172,7 @@ mod tests {
             style_mode: None,
             enabled: true,
             press_enter: false,
-            delivery_mode: crate::writing::AppDeliveryMode::Text,
+            delivery_mode: AppDeliveryMode::Text,
         }
     }
 

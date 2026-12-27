@@ -139,20 +139,9 @@ pub fn compile_whisper_initial_prompt_for_settings(
 /// Removes a leading [`WHISPER_STYLE_HINT`] (any case) that a recognizer echoed
 /// back as a standalone sentence. An attached suffix (e.g. "transcript.txt")
 /// or a mention elsewhere in prose is not an echo.
+#[cfg(test)]
 pub fn strip_whisper_style_hint(text: &str) -> &str {
-    let trimmed = text.trim_start();
-    match trimmed.get(..WHISPER_STYLE_HINT.len()) {
-        Some(head)
-            if head.eq_ignore_ascii_case(WHISPER_STYLE_HINT)
-                && trimmed[WHISPER_STYLE_HINT.len()..]
-                    .chars()
-                    .next()
-                    .is_none_or(char::is_whitespace) =>
-        {
-            trimmed[WHISPER_STYLE_HINT.len()..].trim_start()
-        }
-        _ => text,
-    }
+    voicetypr_core::library_rules::strip_echoed_hint(text, WHISPER_STYLE_HINT)
 }
 
 /// Sanitizes a single term destined for the AI reference list: strips control
