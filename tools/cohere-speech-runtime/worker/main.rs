@@ -3,31 +3,19 @@
 //! original descriptor is kept for the writer thread and descriptor 1 is
 //! pointed at stderr before any native code runs.
 
+mod platform;
 mod protocol;
 
 use cohere_speech_runtime::{Decode, Failure, Runtime, MAX_SAMPLES};
+use platform::leave;
 use protocol::{Command, Fatal, Refused, Request};
 use serde_json::{json, Value};
-use std::fs::File;
-use std::io::{BufReader, Read, Write};
-use std::os::fd::{FromRawFd, RawFd};
+use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
-
-extern "C" {
-    fn dup(fd: i32) -> i32;
-    fn dup2(old: i32, new: i32) -> i32;
-    fn _exit(code: i32) -> !;
-}
-
-/// Leaves without running C++ static destructors, so no Metal teardown races
-/// the exit; the OS reclaims the GPU allocations.
-fn leave(code: i32) -> ! {
-    unsafe { _exit(code) }
-}
 
 const OUTPUT_QUEUE: usize = 64;
 const EXIT_PROTOCOL: i32 = 65;
@@ -262,27 +250,8 @@ fn admit(shared: &Shared, work: &SyncSender<Work>, request: Request) {
     }
 }
 
-fn protocol_stdout() -> File {
-    let fd: RawFd = unsafe { dup(1) };
-    if fd < 0 || unsafe { dup2(2, 1) } < 0 {
-        leave(EXIT_OUTPUT)
-    }
-    unsafe { File::from_raw_fd(fd) }
-}
-
-fn worker_id() -> String {
-    let mut random = [0u8; 8];
-    if File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut random))
-        .is_err()
-    {
-        leave(EXIT_INTERNAL)
-    }
-    random.iter().map(|v| format!("{v:02x}")).collect()
-}
-
 fn main() {
-    let mut output = protocol_stdout();
+    let mut output = platform::take_stdout().unwrap_or_else(|| leave(EXIT_OUTPUT));
     let (out, lines) = mpsc::sync_channel::<Line>(OUTPUT_QUEUE);
     std::thread::spawn(move || {
         for line in lines {
@@ -307,7 +276,7 @@ fn main() {
         json!({
             "type": "ready",
             "protocol": 1,
-            "worker_id": worker_id(),
+            "worker_id": platform::worker_id().unwrap_or_else(|| leave(EXIT_INTERNAL)),
             "backend": cohere_speech_runtime::native_available().then_some("metal"),
         }),
         None,

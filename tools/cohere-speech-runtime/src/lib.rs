@@ -211,6 +211,13 @@ impl Runtime {
         })
     }
 
+    /// Test hook: cached against rebuild-per-pass verifier records on this
+    /// take's encoding. Returns how many matched, or the native status.
+    #[doc(hidden)]
+    pub fn verify_parity(&mut self, features: &Features, prompt: &[i32; 6]) -> Result<u32, i32> {
+        self.nano.verify_parity(features, prompt)
+    }
+
     pub fn prompt(&self, language: &str) -> Result<[i32; 6], TakeError> {
         let prompt = self
             .tokenizer
