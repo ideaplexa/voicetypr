@@ -8482,6 +8482,7 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "voicetypr-cloud-stt",
+ "voicetypr-core",
  "voicetypr-speech",
  "warp",
  "webpki-roots 0.26.11",
@@ -8518,6 +8519,14 @@ dependencies = [
  "warp",
  "webpki-roots 0.26.11",
  "wiremock",
+]
+
+[[package]]
+name = "voicetypr-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "transcript-text",
 ]
 
 [[package]]

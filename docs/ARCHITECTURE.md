@@ -22,8 +22,9 @@ src/                         React main window and vanilla DOM island
   lib/EventCoordinator.ts    routes backend events to main / pill / onboarding
   types.ts, types/           shared types — mirror Rust structs by hand
 src-tauri/                   Rust backend (workspace: ., crates/keytrigger,
-                             crates/transcript-text, crates/voicetypr-cloud-stt,
-                             crates/voicetypr-speech, crates/vulkan-device-select)
+                             crates/transcript-text, crates/voicetypr-core,
+                             crates/voicetypr-cloud-stt, crates/voicetypr-speech,
+                             crates/vulkan-device-select)
 sidecar/parakeet-swift/      macOS Parakeet engine (Swift + FluidAudio 0.17.4)
 sidecar/whisper-vulkan/      Windows GPU Whisper engine (Rust + whisper-rs/Vulkan)
 plans/                       plan ledger (README.md), SMOKE.md, MASTER-PLAN.md
@@ -52,6 +53,7 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `cloud_stt/` | app-side `CloudProvider` catalog, secure-store key lookup, vocabulary/normalization/generation adapters (`adapters.rs`, `soniox_app.rs`), and WS preview handoff (`ws_handoff.rs`); pure HTTP/WebSocket provider protocols, TLS connector, and `StreamingResampler` (temporary re-export debt until a neutral DSP crate) live in `crates/voicetypr-cloud-stt/src/` (Soniox under `soniox/`, Deepgram, OpenAI, Groq, Cohere, Gemini, Meta Muse, AssemblyAI) |
 | `remote/` | LAN network sharing (warp HTTP server/client, UDP discovery) |
 | `writing/` | post-recognition text: vocabulary, library rules, app category, Polish pipeline |
+| `crates/voicetypr-core/` | Tauri-free policy shared by front ends: Polish skip gate and repair cues, app category, terminal-agent detection, `ContextHint`, `EnhancementPreset`; the app re-exports them from `ai/` and `writing/` |
 | `local_polish/` | bundled local cleanup helper worker, verified model delivery, Labs and Light implementations |
 | `ai/` | Polish providers: HTTP APIs, agent CLIs (Claude Code, pi, omp; `agent_cli.rs` shell plus `agent_cli/` runtime modules), prompts, catalog |
 | `license/`, `secure_store.rs` | licensing; AES-256-GCM encrypted `secure.dat` for secrets |
