@@ -27,6 +27,10 @@ const v2: LocalModelInfo = {
   kind: "local", downloaded: true, requires_setup: false, recommended: false, size: 480_000_000,
   speed_score: 9, accuracy_score: 8, supported_languages: ["en"], url: "", sha256: "",
 };
+const ultra: LocalModelInfo = {
+  ...v2, name: "parakeet-ultra", display_name: "Parakeet Ultra", recommended: true,
+  size: 632_162_964, accuracy_score: 10, supported_languages: ["en", "de", "pl"],
+};
 const v3: LocalModelInfo = {
   ...v2, name: "parakeet-tdt-0.6b-v3", display_name: "Parakeet V3", supported_languages: ["en", "de", "pl"],
 };
@@ -86,7 +90,7 @@ function switched(change: typeof germanSwitch | typeof turkishSwitch) {
 describe("Transcription languages", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    modelRows = [v2, v3, base, turbo];
+    modelRows = [ultra, v2, v3, base, turbo];
     saved = { hotkey: "CommandOrControl+Shift+Space", current_model: v3.name, current_model_engine: "parakeet", speech_language: "en", spoken_languages: ["en", "de", "pl"], theme: "system" };
     switchNotice = pending = reject = null;
     undoOutcome = "restored";
@@ -95,7 +99,7 @@ describe("Transcription languages", () => {
       switch (command) {
         case "get_settings": return saved;
         case "save_settings": saved = args?.settings as AppSettings; return null;
-        case "get_model_recommendation": return saved.spoken_languages?.length === 1 ? source(v2, "Parakeet V2") : source(v3);
+        case "get_model_recommendation": return source(ultra, "Parakeet Ultra");
         case "get_engine_switch": return switchNotice;
         case "get_pending_language": return pending;
         case "dismiss_pending_language":
@@ -223,11 +227,12 @@ describe("Transcription languages", () => {
     saved = { ...saved, spoken_languages: ["en"] };
     const view = render(show());
     expect(await screen.findByText("Recommended for English")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Use Parakeet V2 (English)" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Use Parakeet Ultra" })).toBeInTheDocument();
     view.unmount();
     saved = { ...saved, spoken_languages: ["en", "de", "pl"] };
     render(show());
     expect(await screen.findByText("Recommended for your languages")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Use Parakeet Ultra" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).toBeChecked();
   });
 

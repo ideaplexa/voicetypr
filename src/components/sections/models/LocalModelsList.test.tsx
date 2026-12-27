@@ -27,7 +27,7 @@ const ultra: ModelInfo = {
   ...v3,
   name: "parakeet-ultra",
   display_name: "Parakeet Ultra",
-  recommended: false,
+  recommended: true,
   accuracy_score: 10,
   size: 948_100_405,
 };

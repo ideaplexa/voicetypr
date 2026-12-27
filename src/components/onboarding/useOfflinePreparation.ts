@@ -27,6 +27,17 @@ export function suggestedSpeechLanguage(saved: string | undefined, locales: read
 
 const LANGUAGE_CHOSEN = "onboarding-language-chosen";
 
+function bestRecommended(management: OnboardingDesktopProps["modelManagement"], language: string): string | undefined {
+  return management.modelOrder
+    .map((name) => management.models[name])
+    .filter((model) => model && isLocalModel(model) && model.recommended && supportsSpokenLanguage(model, language))
+    .sort(
+      (a, b) =>
+        (b.accuracy_score ?? 0) - (a.accuracy_score ?? 0) ||
+        (b.speed_score ?? 0) - (a.speed_score ?? 0),
+    )[0]?.name;
+}
+
 function languageModelPatch(management: OnboardingDesktopProps["modelManagement"], current: string | undefined, language: string) {
   const selected = current ? management.models[current] : undefined;
   if (selected && (!isLocalModel(selected) || supportsSpokenLanguage(selected, language))) return {};
@@ -34,7 +45,7 @@ function languageModelPatch(management: OnboardingDesktopProps["modelManagement"
     const model = management.models[name];
     return model && isLocalModel(model) && supportsSpokenLanguage(model, language);
   });
-  const name = compatible.find((candidate) => management.models[candidate].recommended) ?? compatible[0];
+  const name = bestRecommended(management, language) ?? compatible[0];
   return name ? { current_model: name, current_model_engine: management.models[name].engine } : {};
 }
 
@@ -75,7 +86,7 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
   const selected = settings?.current_model;
   // The best match for the language, shown as "Recommended"; an already
   // selected compatible model still wins for what Continue prepares.
-  const bestMatch = compatible.find((name) => management.models[name].recommended);
+  const bestMatch = bestRecommended(management, language);
   const recommended = (selected && compatible.includes(selected) ? selected : undefined) ?? bestMatch ?? compatible[0];
   const name = target ?? recommended;
   const model = name ? management.models[name] : undefined;

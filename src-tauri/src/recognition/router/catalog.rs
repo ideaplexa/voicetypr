@@ -16,8 +16,8 @@ pub(super) fn speaks(engine: &str, model: &str, language: &str) -> bool {
 }
 
 /// The order today's auto-select uses: Parakeet by (recommended, accuracy,
-/// smaller), then Whisper by (recommended, accuracy, smaller), or by speed
-/// first on a machine that runs Whisper on the CPU.
+/// speed, smaller), then Whisper by (recommended, accuracy, smaller), or by
+/// speed first on a machine that runs Whisper on the CPU.
 pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
     let (os, arch, parakeet_cpu) = match machine {
         Machine::MacAppleSilicon => ("macos", "aarch64", true),
@@ -36,6 +36,7 @@ pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)
         b.recommended
             .cmp(&a.recommended)
             .then(b.accuracy_score.cmp(&a.accuracy_score))
+            .then(b.speed_score.cmp(&a.speed_score))
             .then(a.estimated_size.cmp(&b.estimated_size))
     });
     let whisper_on_cpu = matches!(

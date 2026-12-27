@@ -20,7 +20,7 @@ fn windows_lists_ultra_only_once_it_is_published() {
         "Parakeet V3 retrained by Moondream for higher accuracy"
     );
     assert_eq!(ultra.languages.len(), 25);
-    assert!(!ultra.recommended);
+    assert!(ultra.recommended);
     assert_eq!(ultra.estimated_size, 948_100_405);
     assert!(ultra.files.is_empty());
 }
@@ -40,6 +40,7 @@ fn windows_catalog_lists_v3_at_its_download_size_and_ultra_once_published() {
     assert!(ULTRA.is_available());
     assert_eq!(models.len(), 2);
     assert_eq!(models[1].id, "parakeet-ultra");
+    assert!(models[1].recommended);
     assert_eq!(models[1].repo_id, "ideaplexa/parakeet-ultra-onnx-u8");
     assert!(catalog_for_platform("windows", "aarch64").is_empty());
     assert!(catalog_for_platform("linux", "x86_64").is_empty());
@@ -71,7 +72,27 @@ fn mac_catalog_does_not_use_windows_cpu_admission() {
 }
 
 #[test]
-fn cohere_rows_match_the_sidecar_folders_and_are_not_recommended() {
+fn recommended_rows_follow_the_2026_12_27_bake_off() {
+    for (id, recommended) in [
+        ("parakeet-ultra", true),
+        ("parakeet-tdt-0.6b-v3", true),
+        ("cohere-transcribe-2-nano-8bit", true),
+        ("parakeet-tdt-0.6b-v2", false),
+        ("parakeet-unified-640ms", false),
+        ("nemotron-multilingual-1120ms", false),
+        ("cohere-transcribe-2-nano-full", false),
+        ("cohere-transcribe-2-full", false),
+    ] {
+        let model = AVAILABLE_MODELS
+            .iter()
+            .find(|model| model.id == id)
+            .expect(id);
+        assert_eq!(model.recommended, recommended, "{id}");
+    }
+}
+
+#[test]
+fn cohere_rows_match_the_sidecar_folders_and_only_nano_8bit_is_recommended() {
     for (id, folder) in [
         (
             "cohere-transcribe-2-nano-8bit",
@@ -91,7 +112,7 @@ fn cohere_rows_match_the_sidecar_folders_and_are_not_recommended() {
             .find(|model| model.id == id)
             .expect(id);
         assert_eq!(model.cache_subdir, folder);
-        assert!(!model.recommended);
+        assert_eq!(model.recommended, id == "cohere-transcribe-2-nano-8bit");
         assert!(model.kind.is_cohere());
         let nano = model.kind.is_cohere_nano();
         assert_eq!(model.kind.has_streaming_decode(), nano);

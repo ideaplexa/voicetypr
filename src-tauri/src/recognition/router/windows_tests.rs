@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use super::super::whisper_small_wer::FLEURS as WHISPER_FLEURS;
 use super::catalog::{speaks, todays_order};
-use super::measurements::{LARGE_V3, LONG_TAKES, TURBO, V3, WINDOWS_LAPTOP};
+use super::measurements::{
+    LARGE_V3, LONG_TAKES, TURBO, ULTRA, V3, WINDOWS_LAPTOP, WINDOWS_LAPTOP_AND_VOIC_40,
+};
 use super::routing::{language_download_choice, recommendation, route, LanguageDownload};
 use super::test_support::{best, route_for, route_spoken, WINDOWS_CPU, WINDOWS_GPU};
 use super::types::{Choice, Evidence, Facts, Gpu, Machine, Reason};
@@ -40,10 +42,10 @@ fn moi_1533_t3_windows_cpu_lists_small_without_recommending_it_above_cutoff() {
 }
 
 #[test]
-fn moi_1533_t4_windows_cpu_prefers_v3_with_small_also_available() {
+fn moi_1533_t4_windows_cpu_prefers_ultra_with_small_also_available() {
     for language in ["de", "pl"] {
         let r = route_for(WINDOWS_CPU, language, &[V3, "small"], &[]);
-        assert_eq!(r.best.map(|choice| choice.model), Some(V3), "{language}");
+        assert_eq!(r.best.map(|choice| choice.model), Some(ULTRA), "{language}");
         assert_eq!(r.ready.map(|choice| choice.model), Some(V3), "{language}");
         assert!(r.others.iter().any(|c| c.model == "small"), "{language}");
         assert!(recommendation(&Facts {
@@ -163,7 +165,7 @@ fn catalog_coverage_preserves_explicit_downloads_after_small_margin() {
         let route = route_for(WINDOWS_CPU, language, &[V3, MULTILINGUAL_SMALL], &[]);
         assert_eq!(
             route.best.map(|choice| choice.model),
-            Some(V3),
+            Some(ULTRA),
             "{language}"
         );
     }
@@ -210,7 +212,7 @@ fn moi_1533_t10_t11_t12_language_download_offers_follow_the_windows_cpu_policy()
     let german = route_for(WINDOWS_CPU, "de", &[], &[]);
     assert!(matches!(
         language_download_choice(&german, "de"),
-        LanguageDownload::Model(Choice { model: V3, .. })
+        LanguageDownload::Model(Choice { model: ULTRA, .. })
     ));
     for language in ["bn", "sq"] {
         let r = route_for(WINDOWS_CPU, language, &[], &[]);
@@ -269,7 +271,7 @@ fn on_windows_parakeet_on_the_cpu_wins_and_turbo_on_a_proven_gpu_is_the_short_ta
     for language in ["de", "es", "pl"] {
         assert_eq!(
             best(WINDOWS_CPU, language),
-            (V3, Reason::TodaysChoice, Evidence::Unproven),
+            (ULTRA, Reason::TodaysChoice, Evidence::Unproven),
             "{language}"
         );
     }
@@ -292,29 +294,39 @@ fn on_windows_parakeet_on_the_cpu_wins_and_turbo_on_a_proven_gpu_is_the_short_ta
             let b = r.best.unwrap();
             assert_eq!(
                 (b.model, b.reason, b.evidence),
-                (V3, reason, evidence),
+                (ULTRA, reason, evidence),
                 "{spoken:?}"
             );
             if downloaded.contains(&V3) {
-                assert_eq!(r.ready, Some(b), "{spoken:?}");
+                let ready = r.ready.unwrap();
+                assert_eq!(
+                    (ready.model, ready.reason),
+                    (V3, Reason::AlreadyDownloaded),
+                    "{spoken:?}"
+                );
             }
         }
     }
-    for language in ["en", "de", "es", "pl"] {
+    // Ultra leads V3 only where it was measured on Windows, and only those
+    // rows cite VOIC-40.
+    for (language, parakeet, source) in [
+        ("en", ULTRA, WINDOWS_LAPTOP_AND_VOIC_40),
+        ("de", V3, WINDOWS_LAPTOP),
+        ("es", V3, WINDOWS_LAPTOP),
+        ("pl", ULTRA, WINDOWS_LAPTOP_AND_VOIC_40),
+    ] {
         let r = route_for(WINDOWS_GPU, language, &[TURBO], &[]);
         let b = r.best.unwrap();
         assert_eq!(
             (b.model, b.reason),
-            (V3, Reason::KeepsLongDictations),
+            (parakeet, Reason::KeepsLongDictations),
             "{language}"
         );
         let turbo = r.others.iter().find(|c| c.model == TURBO).unwrap();
         assert_eq!(
             (turbo.reason, turbo.evidence),
-            (
-                Reason::MoreAccurateOnShortTakes,
-                Evidence::Measured(WINDOWS_LAPTOP)
-            )
+            (Reason::MoreAccurateOnShortTakes, Evidence::Measured(source)),
+            "{language}"
         );
         assert_eq!(
             r.ready.unwrap().model,

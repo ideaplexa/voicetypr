@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use super::catalog::{speaks, todays_order};
 use super::measurements::{
-    APPLE_SILICON_MEASURED, FLEURS, FLEURS_100_ULTRA, FLEURS_EN_V2, FLEURS_ULTRA, LONG_TAKES,
-    LONG_TAKE_LOSS, TURBO, ULTRA, V2, V3, WHISPER,
+    APPLE_SILICON_BAKE_OFF, APPLE_SILICON_MEASURED, FLEURS, FLEURS_100_ULTRA, FLEURS_ULTRA,
+    LONG_TAKES, LONG_TAKE_LOSS, NANO_8BIT, TURBO, ULTRA, V2, V3, WHISPER,
 };
 use super::routing::{language_download_choice, route, LanguageDownload};
 use super::test_support::{best, route_for, route_spoken, WINDOWS_CPU};
@@ -56,9 +56,9 @@ fn apple_silicon_follows_the_real_speech_measurements() {
     assert_eq!(
         best(mac, "en"),
         (
-            V2,
+            ULTRA,
             Reason::AsAccurateAndFaster,
-            Evidence::Measured(FLEURS_EN_V2)
+            Evidence::Measured(APPLE_SILICON_BAKE_OFF)
         )
     );
     for (language, source) in [
@@ -78,8 +78,6 @@ fn apple_silicon_follows_the_real_speech_measurements() {
             "{language}"
         );
     }
-    // English: Ultra is lower than Turbo in only 2.5% of resamples.
-    assert_ne!(best(mac, "en").0, ULTRA);
     for language in ["de", "es", "fr", "it", "pt"] {
         let r = route_for(mac, language, &[], &[]);
         let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
@@ -105,48 +103,61 @@ fn ultra_is_a_new_choice_only_and_a_downloaded_model_still_runs_now() {
             "{language}"
         );
     }
-    // Swedish has no Ultra measurement.
-    assert_ne!(best(Machine::MacAppleSilicon, "sv").0, ULTRA);
-    // Windows has no Ultra rows yet.
+    // Swedish has no Ultra measurement; today's recommended order picks it.
+    assert_eq!(
+        best(Machine::MacAppleSilicon, "sv"),
+        (ULTRA, Reason::TodaysChoice, Evidence::Unproven)
+    );
+    // Windows lists Ultra too, and its CPU order picks it over V3.
     let windows = Machine::WindowsX64 {
         gpu: Gpu::None,
         parakeet_cpu: true,
     };
-    assert_ne!(best(windows, "de").0, ULTRA);
+    assert_eq!(best(windows, "de").0, ULTRA);
 }
 
 #[test]
-fn ultra_takes_v3s_place_behind_turbo_and_v2_in_english_dutch_and_polish() {
+fn ultra_leads_english_for_one_or_many_languages_and_v2_stays_a_fallback() {
     let mac = Machine::MacAppleSilicon;
     let r = route_spoken(mac, "en", &["en"], &[], &[]);
     let b = r.best.unwrap();
     assert_eq!(
         (b.model, b.reason, b.evidence),
         (
-            V2,
+            ULTRA,
             Reason::AsAccurateAndFaster,
-            Evidence::Measured(FLEURS_EN_V2)
+            Evidence::Measured(APPLE_SILICON_BAKE_OFF)
         )
     );
     let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
-    assert_eq!(others[..3], [TURBO, ULTRA, V3]);
-    let multilingual_english = route_spoken(mac, "en", &["en", "de"], &[], &[]);
-    for (language, r, ahead) in [
-        ("en", multilingual_english, &[V2, TURBO, V3][..]),
-        ("nl", route_for(mac, "nl", &[], &[]), &[TURBO, V3]),
-        ("pl", route_for(mac, "pl", &[], &[]), &[TURBO, V3]),
-    ] {
+    assert_eq!(others[..4], [V2, NANO_8BIT, TURBO, V3]);
+    let multilingual = route_spoken(mac, "en", &["en", "de"], &[], &[]);
+    assert_eq!(multilingual.best.unwrap().model, ULTRA);
+    // A downloaded legacy model still runs now until the user switches.
+    let r = route_spoken(mac, "en", &["en"], &[V3], &[]);
+    assert_eq!(r.best.unwrap().model, ULTRA);
+    let ready = r.ready.unwrap();
+    assert_eq!((ready.model, ready.reason), (V3, Reason::AlreadyDownloaded));
+}
+
+#[test]
+fn ultra_keeps_dutch_and_polish_long_takes_ahead_of_turbo() {
+    let mac = Machine::MacAppleSilicon;
+    for language in ["nl", "pl"] {
+        let r = route_for(mac, language, &[], &[]);
         let b = r.best.unwrap();
         assert_eq!(
-            (b.model, b.reason),
-            (ULTRA, Reason::KeepsLongDictations),
+            (b.model, b.reason, b.evidence),
+            (
+                ULTRA,
+                Reason::KeepsLongDictations,
+                Evidence::Measured(LONG_TAKES)
+            ),
             "{language}"
         );
         let others: Vec<_> = r.others.iter().map(|c| c.model).collect();
-        assert_eq!(others[..ahead.len()], *ahead, "{language}");
-    }
-    for (language, spoken) in [("en", &["en", "de"][..]), ("nl", &["nl"]), ("pl", &["pl"])] {
-        let r = route_spoken(mac, language, spoken, &[V3], &[]);
+        assert_eq!(others[..2], [TURBO, V3], "{language}");
+        let r = route_spoken(mac, language, &[language], &[V3], &[]);
         assert_eq!(r.best.unwrap().model, ULTRA, "{language}");
         let ready = r.ready.unwrap();
         assert_eq!(
@@ -155,6 +166,33 @@ fn ultra_takes_v3s_place_behind_turbo_and_v2_in_english_dutch_and_polish() {
             "{language}"
         );
     }
+}
+
+#[test]
+fn the_english_only_bake_off_is_never_cited_for_an_unmeasured_language() {
+    for language in ["ja", "zh", "ko", "ar", "vi"] {
+        assert_eq!(
+            best(Machine::MacAppleSilicon, language),
+            (NANO_8BIT, Reason::TodaysChoice, Evidence::Unproven),
+            "{language}"
+        );
+    }
+}
+
+#[test]
+fn a_downloaded_legacy_model_keeps_running_now_until_the_user_switches() {
+    let mac = Machine::MacAppleSilicon;
+    let r = route_for(mac, "en", &[V2], &[]);
+    assert_eq!(r.best.unwrap().model, ULTRA);
+    let ready = r.ready.unwrap();
+    assert_eq!((ready.model, ready.reason), (V2, Reason::AlreadyDownloaded));
+    let r = route_for(mac, "ja", &["cohere-transcribe-2-nano-full"], &[]);
+    assert_eq!(r.best.unwrap().model, NANO_8BIT);
+    let ready = r.ready.unwrap();
+    assert_eq!(
+        (ready.model, ready.reason),
+        ("cohere-transcribe-2-nano-full", Reason::AlreadyDownloaded)
+    );
 }
 
 #[test]
@@ -207,7 +245,7 @@ fn an_engine_that_loses_long_takes_is_never_chosen_over_one_that_does_not() {
 fn english_only_models_are_chosen_only_for_someone_who_speaks_only_english() {
     let r = route_spoken(Machine::MacAppleSilicon, "en", &["en", "de"], &[V2], &[]);
     let b = r.best.unwrap();
-    assert_eq!((b.model, b.reason), (ULTRA, Reason::KeepsLongDictations));
+    assert_eq!((b.model, b.reason), (ULTRA, Reason::AsAccurateAndFaster));
     assert!(
         r.ready.is_none(),
         "V2 alone never runs for someone who also speaks German"
@@ -222,12 +260,11 @@ fn english_only_models_are_chosen_only_for_someone_who_speaks_only_english() {
 
 #[test]
 fn an_unmeasured_language_keeps_todays_choice() {
+    // Swedish has no measurement; the recommended catalog order picks Ultra.
     assert_eq!(
         best(Machine::MacAppleSilicon, "sv"),
-        (V3, Reason::TodaysChoice, Evidence::Unproven)
+        (ULTRA, Reason::TodaysChoice, Evidence::Unproven)
     );
-    // Nemotron speaks Japanese and today's order puts it first; unmeasured, so it stays.
-    assert_eq!(best(Machine::MacAppleSilicon, "ja").2, Evidence::Unproven);
 }
 
 #[test]
@@ -252,7 +289,7 @@ fn large_v3_and_nemotron_are_never_the_best_on_a_measured_language() {
 #[test]
 fn without_the_best_model_downloaded_the_best_downloaded_one_runs_now() {
     let r = route_for(Machine::MacAppleSilicon, "en", &[V3, TURBO], &[]);
-    assert_eq!(r.best.unwrap().model, V2);
+    assert_eq!(r.best.unwrap().model, ULTRA);
     let ready = r.ready.unwrap();
     assert_eq!(
         (ready.model, ready.reason),
@@ -317,7 +354,7 @@ fn windows_and_intel_keep_todays_order_until_measured() {
     };
     assert_eq!(
         best(cpu_parakeet, "sv"),
-        (V3, Reason::TodaysChoice, Evidence::Unproven)
+        (ULTRA, Reason::TodaysChoice, Evidence::Unproven)
     );
     assert_eq!(best(Machine::MacIntel, "en").0, TURBO);
 }
@@ -343,6 +380,13 @@ fn unmeasured_parakeet_order_matches_todays_auto_select() {
         .collect();
     let today = crate::recognition::model_selection::pick_best_parakeet_model(statuses).unwrap();
     assert_eq!(todays_order(Machine::MacAppleSilicon)[0].1, today);
+    assert_eq!(todays_order(Machine::MacAppleSilicon)[0].1, ULTRA);
+}
+
+#[test]
+fn equally_accurate_recommended_models_are_ranked_by_speed_before_size() {
+    // Nano 8-bit is the smaller download, Ultra the faster model.
+    assert_eq!(best(Machine::MacAppleSilicon, "el").0, ULTRA);
 }
 
 #[test]
