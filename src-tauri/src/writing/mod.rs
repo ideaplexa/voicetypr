@@ -1,10 +1,10 @@
 use voicetypr_core::app_category;
 pub(crate) mod app_rules;
-pub(crate) mod browser_site;
+pub(crate) use voicetypr_core::browser_site;
 #[cfg(test)]
 mod browser_site_tests;
 pub(crate) mod clipboard_transaction;
-mod corrections;
+use voicetypr_core::corrections;
 #[cfg(test)]
 mod edge_case_bank_tests;
 mod format;
@@ -24,9 +24,7 @@ pub(crate) use pipeline::DestinationProfile;
 #[cfg(test)]
 pub(crate) use pipeline::RuleGuidance;
 pub use terminal_agents::PolishDestination;
-mod spoken_punctuation;
-#[cfg(test)]
-mod spoken_punctuation_controls_tests;
+use voicetypr_core::spoken_punctuation;
 pub(crate) mod tone;
 mod vocabulary;
 pub(crate) mod vocabulary_scope;
@@ -34,7 +32,7 @@ pub(crate) mod vocabulary_scope;
 mod vocabulary_scope_tests;
 pub(crate) mod vocabulary_usage;
 pub(crate) use vocabulary::SPOKEN_FORM;
-mod voice_commands;
+use voicetypr_core::voice_commands;
 
 #[allow(unused_imports)]
 pub use app_category::{category_label, category_prompt_hint, classify, AppCategory};

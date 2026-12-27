@@ -141,10 +141,10 @@ punctuation shows its effect in the pull request's diff:
 | Test | Measures | Baseline |
 |---|---|---|
 | `ai::real_speech_guard_tests` | The cleanup guard on real engine output: engine output returned unchanged or turned into the reference (15% WER or less), which it should let through, and meaning changes it catches (one digit changed, a negation dropped or added, the sentence returned in another language whole or from halfway) | `guard-baseline.json` |
-| `writing::spoken_punctuation_controls_tests` | Hand-written control sentences: mark names used as words ("Das Komma fehlt.") must stay, dictated commands must convert | `spoken-punctuation-baseline.json` |
+| `voicetypr-core` `spoken_punctuation_controls_tests` | Hand-written control sentences: mark names used as words ("Das Komma fehlt.") must stay, dictated commands must convert | `spoken-punctuation-baseline.json` |
 
 When a change moves a number on purpose, accept it with
-`cd src-tauri && VOICETYPR_UPDATE_BASELINE=1 cargo test --lib -- real_speech_guard_tests spoken_punctuation_controls_tests`
+`cd src-tauri && VOICETYPR_UPDATE_BASELINE=1 cargo test --lib -- real_speech_guard_tests && VOICETYPR_UPDATE_BASELINE=1 cargo test -p voicetypr-core spoken_punctuation_controls_tests`
 and commit the baseline. The controls are invented text that tests the rules,
 not speech accuracy. Rebuild the fixture after a new engine run with
 `node scripts/real-speech/build_replay_fixture.mjs --runs <out>/runs.jsonl --corpus <dir>/fleurs --out perf-corpus/real-speech/fleurs-replay.jsonl`.

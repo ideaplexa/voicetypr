@@ -79,8 +79,8 @@ mod spanish;
 mod tables;
 mod types;
 
-pub(crate) use apply::apply_spoken_punctuation;
-pub(super) use apply::{break_for_phrase, escape_word};
+pub use apply::apply_spoken_punctuation;
+pub(crate) use apply::{break_for_phrase, escape_word};
 pub use reference::spoken_punctuation_reference;
 
 #[cfg(test)]

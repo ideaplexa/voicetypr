@@ -5,6 +5,7 @@ mod store;
 mod tests;
 mod types;
 
+#[allow(unused_imports)]
 pub use indic::{
     IndicEnglishTerms, IndicNumerals, IndicOutputRule, IndicOutputSettings, IndicPunctuation,
     IndicScript,

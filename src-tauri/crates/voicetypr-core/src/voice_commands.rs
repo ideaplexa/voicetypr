@@ -19,10 +19,10 @@
 //! types "send". Line and paragraph phrases come from the spoken punctuation
 //! table of the transcript language; the other four are English.
 
-use super::spoken_punctuation::{apply_spoken_punctuation, break_for_phrase, escape_word};
+use crate::spoken_punctuation::{apply_spoken_punctuation, break_for_phrase, escape_word};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VoiceCommand {
+pub enum VoiceCommand {
     NewLine,
     NewParagraph,
     UndoThat,
@@ -32,7 +32,7 @@ pub(crate) enum VoiceCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Utterance {
+pub enum Utterance {
     /// The whole dictation is this command; nothing is typed.
     Command(VoiceCommand),
     /// An escaped command ("literal send"): type this text instead.
@@ -63,7 +63,7 @@ fn command_for(phrase: &str, transcript_language: Option<&str>) -> Option<VoiceC
 /// Decide what one finished dictation is. `spoken_punctuation` says whether
 /// that stage will run on the text afterwards, so an escaped phrase it owns is
 /// left for it to unescape.
-pub(crate) fn classify_utterance(
+pub fn classify_utterance(
     text: &str,
     transcript_language: Option<&str>,
     spoken_punctuation: bool,

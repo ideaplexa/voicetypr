@@ -5,7 +5,7 @@
 //! spoken-punctuation-baseline.json, so a change in either direction shows in
 //! the pull request. Rerun with VOICETYPR_UPDATE_BASELINE=1 to accept it.
 //! Output carries ids and counts only, never sentence text.
-use super::spoken_punctuation::apply_spoken_punctuation;
+use crate::spoken_punctuation::apply_spoken_punctuation;
 use std::collections::BTreeMap;
 
 #[derive(serde::Deserialize)]
@@ -27,9 +27,7 @@ struct Counts {
 
 fn repo_file(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("perf-corpus/real-speech")
+        .join("../../../perf-corpus/real-speech")
         .join(name)
 }
 

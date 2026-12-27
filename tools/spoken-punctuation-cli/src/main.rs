@@ -2,11 +2,8 @@
 //! harness: one JSON object {"text", "lang"} per stdin line in, one {"text"}
 //! per stdout line out (unchanged when no command matched).
 
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/writing/spoken_punctuation.rs"]
-mod spoken_punctuation;
-
 use std::io::{self, BufRead, Write};
+use voicetypr_core::spoken_punctuation;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = io::stdout();

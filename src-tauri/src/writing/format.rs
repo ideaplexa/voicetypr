@@ -58,12 +58,7 @@ const STUTTERS: &[&str] = &[
     "where", "though", "although", "unless", "how", "which", "this", "these", "those", "would",
     "could", "should", "am", "just",
 ];
-/// Words whose trailing period does not end a sentence.
-pub(super) const ABBREVIATIONS: &[&str] = &[
-    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "inc", "ltd", "co",
-    "corp", "dept", "est", "fig", "no", "nr", "vol", "approx", "gen", "sen", "rep", "gov", "lt",
-    "col", "capt", "sgt", "hon", "rev", "pres", "al", "ca", "bzw", "usw", "min", "max", "tel",
-];
+pub(super) use voicetypr_core::abbreviations::ABBREVIATIONS;
 /// Additional abbreviations for German transcripts only.
 const GERMAN_ABBREVIATIONS: &[&str] = &[
     "ggf", "bzw", "usw", "z.b", "zb", "d.h", "u.a", "u.u", "o.ä", "vgl", "bspw", "evtl", "inkl",

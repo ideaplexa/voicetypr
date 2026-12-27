@@ -8,10 +8,6 @@ fn default_enabled() -> bool {
     true
 }
 
-fn default_preserve_literal() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TextReplacementRule {
     pub from: String,
@@ -83,17 +79,7 @@ impl CustomWord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Snippet {
-    pub trigger: String,
-    pub body: String,
-    #[serde(default)]
-    pub language: Option<String>,
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
-    #[serde(default = "default_preserve_literal")]
-    pub preserve_literal: bool,
-}
+pub use voicetypr_core::snippets::Snippet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
