@@ -29,7 +29,10 @@ const HEADER: usize = 44;
 pub(super) fn supported(engine: &str, model: &str, tls: bool) -> bool {
     tls && !model.is_empty()
         && matches!(engine, "whisper" | "parakeet")
-        && (engine != "parakeet" || crate::parakeet::models::model_streams(model))
+        // A host streams Parakeet through the macOS sidecar only; the Windows
+        // ONNX preview is for the desktop pill.
+        && (engine != "parakeet"
+            || cfg!(target_os = "macos") && crate::parakeet::models::model_streams(model))
         && ProviderEngine::from_engine_str(engine)
             .is_some_and(|e| EngineStreamCapabilities::for_engine(e).supports_streaming)
 }

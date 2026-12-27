@@ -189,6 +189,23 @@ impl OnnxSession {
         self.slot.admit(directory, cancel).map(Admission)
     }
 
+    /// See [`crate::parakeet::live_preview::decode_on_free_engine`].
+    pub(crate) fn decode_preview(
+        &self,
+        serves: impl Fn(&Path) -> bool,
+        samples: &[f32],
+        stopped: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Output> {
+        crate::parakeet::live_preview::decode_on_free_engine(
+            &crate::transcription::engine_priority::ENGINE,
+            &super::LOCAL_MODEL_GATE,
+            &self.slot,
+            serves,
+            samples,
+            stopped,
+        )
+    }
+
     pub async fn transcribe_wav(
         &self,
         admission: Admission,

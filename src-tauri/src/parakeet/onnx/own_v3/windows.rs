@@ -64,6 +64,11 @@ impl WindowsPilot {
         }
     }
 
+    /// Every folder a V3 take may have loaded its model from.
+    pub(crate) fn directories(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.own).chain(self.ort.iter().map(|(directory, _)| directory))
+    }
+
     pub(crate) fn quick_check(&self) -> bool {
         let own = manifest();
         download::is_downloaded(&self.own, own.revision, own.files)

@@ -229,7 +229,7 @@ take (tray, state events; the hotkey stops it like any recording).
 | Engine | Where | Live preview | Notes |
 |---|---|---|---|
 | Whisper | in-process; Windows GPU via sidecar | decode-ahead re-decode | Metal on Apple Silicon; English default |
-| Parakeet TDT v3 | macOS Swift sidecar; Windows x64 in-process ONNX | macOS decode-ahead; Windows final only | 25 European languages; CTC custom vocabulary on macOS only |
+| Parakeet TDT v3 | macOS Swift sidecar; Windows x64 in-process ONNX | decode-ahead on both (Windows: `parakeet/live_preview.rs`, loaded model on a free engine only); complete-WAV final | 25 European languages; CTC custom vocabulary on macOS only |
 | Parakeet Unified (EN) | Swift sidecar | native streaming | best English preview |
 | Nemotron multilingual | Swift sidecar | native streaming | |
 | Soniox | cloud | realtime WS (`stt-rt-v6`) | WS final authoritative; REST `stt-async-v6` fallback |

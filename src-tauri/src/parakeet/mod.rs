@@ -1,6 +1,9 @@
 pub mod download;
 pub mod error;
 pub(crate) mod keep_warm;
+/// Windows ONNX live preview; portable so it is tested on every platform.
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+pub(crate) mod live_preview;
 pub mod manager;
 pub mod messages;
 pub mod models;

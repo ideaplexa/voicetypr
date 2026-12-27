@@ -7,8 +7,8 @@
 pub(crate) mod command;
 mod resolve;
 pub use resolve::{
-    effective_stream_capabilities, resolve, DeliveryMode, PrivacyFact, ResolvedCapability,
-    VocabularyStrategy,
+    effective_stream_capabilities, parakeet_preview_admitted, resolve, DeliveryMode, PrivacyFact,
+    ResolvedCapability, VocabularyStrategy,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

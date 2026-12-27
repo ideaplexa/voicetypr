@@ -63,7 +63,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows the download size of each export", () => {
     list(v3);
     expect(screen.queryByRole("radio", { name: "Use Parakeet V3" })).not.toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("25 languages · 948 MB · Live")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     expect(screen.queryByText(/Update available/)).not.toBeInTheDocument();
   });
@@ -71,7 +71,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows Ultra as its own row at its own size", () => {
     list(ultra);
     expect(screen.getByText("Parakeet Ultra")).toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB · After you stop")).toBeInTheDocument();
+    expect(screen.getByText("25 languages · 948 MB · Live")).toBeInTheDocument();
   });
 
   it("keeps an earlier download in use and offers the update in the row", async () => {

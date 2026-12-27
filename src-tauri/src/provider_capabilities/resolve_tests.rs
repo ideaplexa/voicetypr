@@ -48,7 +48,20 @@ fn language_platform_and_runtime_narrow_the_answer() {
         "windows",
         None,
     );
-    assert_eq!(windows.delivery, AfterYouStop);
+    assert_eq!(windows.delivery, LivePreview);
+
+    for (os, arch, cpu, admitted) in [
+        ("windows", "x86_64", Ok(()), true),
+        ("windows", "x86_64", Err("no AVX2"), false),
+        ("windows", "aarch64", Ok(()), false),
+        ("macos", "aarch64", Err("never asked"), true),
+    ] {
+        assert_eq!(
+            parakeet_preview_admitted(os, arch, || cpu),
+            admitted,
+            "{os} {arch}"
+        );
+    }
 
     let own = |language| {
         resolve(
@@ -101,6 +114,22 @@ fn effective_stream_capabilities_apply_every_model_language_and_opt_in_rule() {
         (
             E::Parakeet,
             "parakeet-tdt-0.6b-v3",
+            "en",
+            "windows",
+            false,
+            S::PARAKEET,
+        ),
+        (
+            E::Parakeet,
+            "parakeet-ultra",
+            "en",
+            "windows",
+            false,
+            S::PARAKEET,
+        ),
+        (
+            E::Parakeet,
+            "parakeet-unified-640ms",
             "en",
             "windows",
             false,

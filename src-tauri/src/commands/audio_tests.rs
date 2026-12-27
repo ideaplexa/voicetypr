@@ -1486,8 +1486,8 @@ fn parakeet_stream_sink_factory_skips_regular_mode_with_dev_flags() {
     );
 
     // Live-preview mode: same dev flags, live preview ON → eligible on macOS
-    // (decode-ahead preview path preserved); the Windows ONNX backend is
-    // final-only, so it stays ineligible there.
+    // (decode-ahead preview path preserved). This model has no ONNX export, so
+    // it stays ineligible on Windows.
     assert_eq!(
         parakeet_preview_sink_eligible(true, true, true, false, &config),
         cfg!(target_os = "macos"),

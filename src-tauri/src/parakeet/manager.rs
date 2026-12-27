@@ -33,6 +33,8 @@ mod warm;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod windows_preview;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) use windows::WhisperBackend;
 
 #[cfg(all(test, not(all(target_os = "windows", target_arch = "x86_64"))))]

@@ -118,7 +118,11 @@ fn install(app: &tauri::AppHandle, engine: ProviderEngine, model: &str) -> Insta
     match engine {
         ProviderEngine::Parakeet => Install {
             parakeet_backend: parakeet_backend(app, model),
-            preview_blocked: cfg!(target_os = "macos")
+            preview_blocked: !super::parakeet_preview_admitted(
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                crate::onnx_runtime::require_cpu,
+            ) || cfg!(target_os = "macos")
                 && crate::parakeet::models::is_cohere_nano_model(model)
                 && app
                     .try_state::<crate::parakeet::ParakeetManager>()

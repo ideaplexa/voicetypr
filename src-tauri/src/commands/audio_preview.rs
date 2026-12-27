@@ -1,6 +1,12 @@
 use super::*;
 use crate::commands::audio_preview_display::{PillStreamEventPayload, PreviewDisplayPolicy};
 
+#[path = "audio_preview_onnx.rs"]
+mod onnx;
+#[cfg(test)]
+#[path = "audio_preview_tests.rs"]
+mod tests;
+
 struct ParakeetPreviewStreamSink {
     app: AppHandle,
     handle: Arc<ParakeetStreamHandle>,
@@ -107,9 +113,32 @@ pub(super) fn parakeet_preview_sink_eligible(
         && streaming_engine_enabled
         && live_preview_mode
         && !headless
-        && cfg!(target_os = "macos")
         && config.current_engine == "parakeet"
         && !config.current_model.is_empty()
+        && parakeet_preview_runs(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            &config.current_model,
+            crate::onnx_runtime::require_cpu,
+        )
+}
+
+/// Whether this machine previews a local Parakeet take of `model`: the sidecar
+/// on macOS, and on Windows only an ONNX model on an admitted x64 CPU.
+pub(super) fn parakeet_preview_runs(
+    os: &str,
+    arch: &str,
+    model: &str,
+    require_cpu: impl FnOnce() -> Result<(), &'static str>,
+) -> bool {
+    match os {
+        "macos" => true,
+        "windows" => {
+            crate::parakeet::onnx::download::model(model).is_some()
+                && crate::provider_capabilities::parakeet_preview_admitted(os, arch, require_cpu)
+        }
+        _ => false,
+    }
 }
 
 /// The live-preview engine for a sidecar model; `None` for a model that has
@@ -186,6 +215,10 @@ pub(super) fn build_parakeet_stream_sink_factory(
         config,
     ) {
         return None;
+    }
+    // Windows has no sidecar: its preview decodes on the loaded ONNX model.
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        return onnx::sink_factory(app, config, recording_generation, display);
     }
     let stream_engine = parakeet_stream_engine_for_app(app, &config.current_model)?;
 

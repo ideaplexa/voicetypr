@@ -2,9 +2,9 @@ import type { ModelInfo } from "@/types";
 
 /**
  * Truthful local delivery, mirroring EngineStreamCapabilities and the Parakeet
- * catalog: Whisper, native streaming Parakeet, and macOS Cohere Transcribe 2
- * Nano decode while you speak; Cohere Transcribe 2 Full and Windows ONNX
- * Parakeet finish after you stop.
+ * catalog: Whisper, Parakeet (including Windows ONNX V3 and Ultra), and macOS
+ * Cohere Transcribe 2 Nano decode while you speak; Cohere Transcribe 2 Full
+ * finishes after you stop.
  */
 export function localDeliveryLabel(
   name: string,
@@ -18,9 +18,8 @@ export function localDeliveryLabel(
         ? "After you stop"
         : "Live";
     }
-    return model.runtime === "onnx" || name.startsWith("cohere-transcribe-2-")
-      ? "After you stop"
-      : "Live";
+    // Windows ONNX Parakeet (V3, Ultra) previews like the macOS sidecar models.
+    return name.startsWith("cohere-transcribe-2-") ? "After you stop" : "Live";
   }
   return "After you stop";
 }

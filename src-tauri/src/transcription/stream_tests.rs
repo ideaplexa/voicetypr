@@ -161,6 +161,10 @@ fn committed_monotonicity_rejects_non_char_boundary_prefix_lengths() {
 fn capability_shape_for_every_current_engine() {
     assert_eq!(
         EngineStreamCapabilities::for_platform(ProviderEngine::Parakeet, "windows"),
+        EngineStreamCapabilities::PARAKEET,
+    );
+    assert_eq!(
+        EngineStreamCapabilities::for_platform(ProviderEngine::Parakeet, "linux"),
         EngineStreamCapabilities::FINAL_ONLY,
     );
     assert_eq!(
@@ -173,7 +177,9 @@ fn capability_shape_for_every_current_engine() {
     // pasted text; REST-on-WAV runs only as fallback. Deepgram realtime streaming
     // (plan 044) mirrors Soniox's stance. The rest are final-only.
     for local_decode_ahead in [ProviderEngine::Whisper, ProviderEngine::Parakeet] {
-        if local_decode_ahead == ProviderEngine::Parakeet && !cfg!(target_os = "macos") {
+        if local_decode_ahead == ProviderEngine::Parakeet
+            && !cfg!(any(target_os = "macos", target_os = "windows"))
+        {
             continue;
         }
         assert_eq!(
