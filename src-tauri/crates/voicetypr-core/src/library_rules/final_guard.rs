@@ -1,8 +1,8 @@
 use regex::RegexBuilder;
 
-use super::super::{AppliedWritingOperation, WritingOperationKind};
 use super::matching::{candidate_has_boundaries, span_in_protected_token};
 use super::replacements::LibraryRuleApplication;
+use crate::writing_record::{AppliedWritingOperation, WritingOperationKind};
 
 fn exact_target_is_present(text: &str, start: usize, target_text: &str) -> bool {
     let Some(end) = start.checked_add(target_text.len()) else {
@@ -122,7 +122,7 @@ fn collect_final_guard_candidates(
     candidates
 }
 
-pub(crate) fn apply_final_restoration_guard(
+pub fn apply_final_restoration_guard(
     text: &str,
     provenance: &[LibraryRuleApplication],
     literal_locked: bool,

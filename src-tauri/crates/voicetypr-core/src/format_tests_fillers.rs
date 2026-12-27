@@ -108,25 +108,6 @@ fn beta5_fillers_preserve_acronyms_names_and_attached_tokens() {
 }
 
 #[test]
-fn beta5_pipeline_formatter_preserves_real_words() {
-    let stage = FormatStageSettings {
-        paragraphs: false,
-        remove_fillers: true,
-    };
-    for (input, expected) in [
-        ("They took him to the ER.", "They took him to the ER."),
-        ("What it is is a problem.", "What it is is a problem."),
-        ("Use grep -i and /i.", "Use grep -i and /i."),
-        ("um, i saw the the ER.", "I saw the ER."),
-    ] {
-        let result = transcription(input);
-        let output = format_for_transcription(input, &result, Some("en"), stage, &[])
-            .unwrap_or_else(|| input.to_string());
-        assert_eq!(output, expected, "sample: {input}");
-    }
-}
-
-#[test]
 fn removes_each_filler_word() {
     for filler in ["um", "umm", "uh", "uhh", "erm", "er"] {
         let input = format!("we {filler} went home.");

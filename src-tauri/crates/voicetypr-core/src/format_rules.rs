@@ -121,7 +121,7 @@ fn language_base(language: &str) -> String {
         .to_ascii_lowercase()
 }
 
-pub(in crate::writing) fn is_english(language: &str) -> bool {
+pub fn is_english(language: &str) -> bool {
     language_base(language) == "en"
 }
 

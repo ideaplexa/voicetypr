@@ -368,17 +368,6 @@ impl EffectiveConfig {
 /// Supported base code, optionally followed by an ISO region (two letters or three digits).
 pub(in crate::writing) use voicetypr_core::languages::supported_language_base;
 
-pub(crate) fn normalize_language_scope(value: Option<&str>) -> Option<String> {
-    value.and_then(|value| {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        // Preserve legacy invalid scopes instead of reinterpreting them.
-        Some(supported_language_base(trimmed).unwrap_or_else(|| value.to_string()))
-    })
-}
-
 pub(super) fn resolve_output_language(
     profile: &WritingProfile,
     transcription: &TranscriptionResult,
@@ -401,7 +390,7 @@ pub(crate) fn effective_transcript_language(transcription: &TranscriptionResult)
         })
 }
 
-pub(crate) use voicetypr_core::languages::language_scope_matches;
+pub(crate) use voicetypr_core::languages::{language_scope_matches, normalize_language_scope};
 
 /// Capture the destination app for every desktop transcription. App identity is
 /// local history metadata and may drive explicit App Rules; AI availability only

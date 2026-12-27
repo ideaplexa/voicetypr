@@ -3,11 +3,15 @@
 
 pub mod abbreviations;
 pub mod app_category;
+pub mod app_rules;
 pub mod browser_site;
 pub mod context_hint;
 pub mod corrections;
+pub mod format;
 pub mod indic;
 pub mod languages;
+pub mod library_rules;
+pub mod library_terms;
 pub mod preset;
 pub mod repair_cues;
 pub mod skip;

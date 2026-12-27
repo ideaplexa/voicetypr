@@ -1,5 +1,5 @@
 use voicetypr_core::app_category;
-pub(crate) mod app_rules;
+pub(crate) use voicetypr_core::app_rules;
 pub(crate) use voicetypr_core::browser_site;
 #[cfg(test)]
 mod browser_site_tests;
@@ -56,9 +56,9 @@ pub use vocabulary::{
     compile_assemblyai_rest_keyterms, compile_assemblyai_ws_keyterms, compile_context_for_target,
     compile_deepgram_keyterms, compile_openai_keywords, compile_parakeet_custom_vocabulary,
     compile_soniox_context, compile_whisper_initial_prompt_for_settings,
-    parakeet_vocabulary_for_model, parakeet_vocabulary_for_request, strip_whisper_style_hint,
-    with_whisper_style_hint, ProviderContextCapabilities, ProviderContextTarget, SonioxContext,
-    SonioxContextField, WHISPER_STYLE_HINT,
+    parakeet_vocabulary_for_model, parakeet_vocabulary_for_request, with_whisper_style_hint,
+    ProviderContextCapabilities, ProviderContextTarget, SonioxContext, SonioxContextField,
+    WHISPER_STYLE_HINT,
 };
 
 pub(crate) use corrections::{corrected_words, CorrectedWord};

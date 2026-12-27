@@ -17,11 +17,13 @@ pub use parakeet::{
     parakeet_vocabulary_for_request,
 };
 pub(crate) use prompts::cloud_prompt;
+#[cfg(test)]
+pub use prompts::strip_whisper_style_hint;
 pub(crate) use prompts::SPOKEN_FORM;
 pub use prompts::{
     compile_context_for_target, compile_whisper_initial_prompt_for_settings,
-    strip_whisper_style_hint, with_whisper_style_hint, ProviderContextCapabilities,
-    ProviderContextTarget, WHISPER_STYLE_HINT,
+    with_whisper_style_hint, ProviderContextCapabilities, ProviderContextTarget,
+    WHISPER_STYLE_HINT,
 };
 pub use soniox::{compile_soniox_context, SonioxContext, SonioxContextField};
 pub(crate) use terms::{case_protected_vocabulary_terms, effective_vocabulary_terms};

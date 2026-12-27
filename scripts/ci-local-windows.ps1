@@ -32,7 +32,7 @@ Local Windows CI runner
 
 Default checks:
   - cargo check
-  - cargo test
+  - cargo test --workspace
 
 Use -GpuSidecar to also compile the bundled optional Vulkan sidecar.
 The main app still builds CPU-safe; the sidecar is the only Vulkan-linked binary.
@@ -105,8 +105,8 @@ try {
     cargo check
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Step "cargo test (src-tauri CPU-safe main app)"
-    cargo test
+    Write-Step "cargo test --workspace (src-tauri CPU-safe main app and crates)"
+    cargo test --workspace
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 finally {
