@@ -4,26 +4,27 @@
 //! [`site_category`] parses only the authority host in memory and returns an
 //! `Option<AppCategory>` from the closed exact-host table.
 
-use super::{classify, AppCategory, ContextHint};
+use crate::app_category::{classify, AppCategory};
+use crate::context_hint::ContextHint;
 
 /// Maximum URL length accepted by [`site_category`].
 const MAX_URL_BYTES: usize = 4096;
 
 /// Take-scoped ephemeral browser site snapshot for Polish prompt category resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct BrowserDestinationState {
-    pub(crate) is_browser: bool,
-    pub(crate) site_category: Option<AppCategory>,
-    pub(crate) site_pending: bool,
+pub struct BrowserDestinationState {
+    pub is_browser: bool,
+    pub site_category: Option<AppCategory>,
+    pub site_pending: bool,
 }
 
 /// The verified active-tab destination, extracted in memory for one take.
 /// The host is never logged or persisted; it lives only in the take-scoped
 /// queue/hint long enough to evaluate explicit website rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BrowserSite {
-    pub(crate) host: String,
-    pub(crate) category: Option<AppCategory>,
+pub struct BrowserSite {
+    pub host: String,
+    pub category: Option<AppCategory>,
 }
 
 /// Closed exact-host lookup table. Subdomains never inherit from parent hosts.
@@ -90,7 +91,7 @@ const SITES: &[(&str, AppCategory)] = &[
 
 /// Fail-closed RFC authority host parser. Extracts and validates only the
 /// lowercased ASCII DNS host for `http`/`https` URLs.
-pub(crate) fn host_of(url: &str) -> Option<String> {
+pub fn host_of(url: &str) -> Option<String> {
     if url.len() > MAX_URL_BYTES
         || url.bytes().any(|b| b < 0x21 || b == 0x7f)
         || url.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -160,7 +161,7 @@ pub(crate) fn host_of(url: &str) -> Option<String> {
 /// Normalize a user-entered website target: either a bare domain or a pasted
 /// HTTP(S) URL. The clean output is a lowercase ASCII DNS host without scheme,
 /// credentials, port, path, query, fragment, or a leading `www.`.
-pub(crate) fn normalize_domain_target(raw: &str) -> Option<String> {
+pub fn normalize_domain_target(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
@@ -177,7 +178,7 @@ pub(crate) fn normalize_domain_target(raw: &str) -> Option<String> {
 /// Whether an ephemeral browser host is exactly a website target or one of its
 /// subdomains. The boundary check means `evilchatgpt.com` never matches
 /// `chatgpt.com`.
-pub(crate) fn host_matches_domain(host: &str, target: &str) -> bool {
+pub fn host_matches_domain(host: &str, target: &str) -> bool {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     let target = target.trim().trim_end_matches('.').to_ascii_lowercase();
     !host.is_empty()
@@ -189,7 +190,7 @@ pub(crate) fn host_matches_domain(host: &str, target: &str) -> bool {
 }
 
 /// Classify an already extracted lowercase host without exposing it.
-pub(crate) fn category_for_host(host: &str) -> Option<AppCategory> {
+pub fn category_for_host(host: &str) -> Option<AppCategory> {
     SITES
         .iter()
         .find_map(|&(known, category)| (known == host).then_some(category))
@@ -197,7 +198,7 @@ pub(crate) fn category_for_host(host: &str) -> Option<AppCategory> {
 
 /// Extract the ephemeral site destination from a browser tab URL. The raw URL
 /// is dropped by the caller immediately after this in-memory parse.
-pub(crate) fn site_from_url(url: &str) -> Option<BrowserSite> {
+pub fn site_from_url(url: &str) -> Option<BrowserSite> {
     let host = host_of(url)?;
     let category = category_for_host(&host);
     Some(BrowserSite { host, category })
@@ -205,7 +206,7 @@ pub(crate) fn site_from_url(url: &str) -> Option<BrowserSite> {
 
 /// Classify a browser tab URL into an [`AppCategory`] without exposing the URL or host.
 #[cfg(test)]
-pub(crate) fn site_category(url: &str) -> Option<AppCategory> {
+pub fn site_category(url: &str) -> Option<AppCategory> {
     site_from_url(url).and_then(|site| site.category)
 }
 
@@ -216,7 +217,7 @@ pub(crate) fn site_category(url: &str) -> Option<AppCategory> {
 /// 1. Enabled matching physical app rule -> `None` (no automatic category nudge).
 /// 2. Verified browser destination -> ephemeral `site_category`, else `Browser`.
 /// 3. Ordinary desktop app -> physical `classify(hint)`.
-pub(crate) fn resolve_polish_category(
+pub fn resolve_polish_category(
     has_matching_app_rule: bool,
     physical_hint: Option<&ContextHint>,
     browser: BrowserDestinationState,

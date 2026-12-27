@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::ai::error::AiProviderError;
 use crate::ai::prompts::EnhancementPreset;
 pub use voicetypr_core::context_hint::ContextHint;
+pub use voicetypr_core::writing_record::{
+    AppliedWritingOperation, WritingOperationKind, WritingWarning,
+};
 
 #[derive(Debug, Clone)]
 pub enum WritingError {
@@ -45,35 +48,6 @@ impl std::error::Error for WritingError {}
 pub struct WritingProfile {
     pub mode: EnhancementPreset,
     pub final_text_language: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WritingOperationKind {
-    TranscriptCleanup,
-    Replacement,
-    Snippet,
-    Translation,
-    AiCleanup,
-    // Spoken punctuation commands; also keeps history from the earlier, removed
-    // spoken-command feature deserializable.
-    VoiceCommand,
-    FinalGuard,
-    /// Shared local formatting: capitals, spacing, optional fillers, paragraph breaks.
-    FormatTranscript,
-    IndicOutput,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppliedWritingOperation {
-    pub kind: WritingOperationKind,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WritingWarning {
-    pub code: String,
-    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

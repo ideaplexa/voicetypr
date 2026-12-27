@@ -10,7 +10,6 @@ use crate::commands::settings::{
 };
 use crate::recording::take::TakeId;
 use crate::transcription::TranscriptionResult;
-use crate::whisper::languages::is_language_supported;
 use crate::writing::{
     classify, load_writing_settings, sanitize_writing_settings, AppCategory, AppFormattingRule,
     ContextHint, PolishDestination, WritingProfile, WritingSettings,
@@ -367,23 +366,7 @@ impl EffectiveConfig {
 }
 
 /// Supported base code, optionally followed by an ISO region (two letters or three digits).
-pub(in crate::writing) fn supported_language_base(value: &str) -> Option<String> {
-    let lowercase = value.trim().to_ascii_lowercase();
-    let mut parts = lowercase.split(['-', '_']);
-    let base = parts.next()?;
-    if !is_language_supported(base) {
-        return None;
-    }
-    if let Some(region) = parts.next() {
-        let valid_region = (region.len() == 2
-            && region.bytes().all(|byte| byte.is_ascii_alphabetic()))
-            || (region.len() == 3 && region.bytes().all(|byte| byte.is_ascii_digit()));
-        if !valid_region || parts.next().is_some() {
-            return None;
-        }
-    }
-    Some(base.to_string())
-}
+pub(in crate::writing) use voicetypr_core::languages::supported_language_base;
 
 pub(crate) fn normalize_language_scope(value: Option<&str>) -> Option<String> {
     value.and_then(|value| {
@@ -418,20 +401,7 @@ pub(crate) fn effective_transcript_language(transcription: &TranscriptionResult)
         })
 }
 
-pub(crate) fn language_scope_matches(
-    scope: Option<&str>,
-    transcript_language: Option<&str>,
-) -> bool {
-    match scope {
-        Some(scope) => supported_language_base(scope).is_some_and(|base| {
-            transcript_language
-                .and_then(supported_language_base)
-                .as_deref()
-                == Some(base.as_str())
-        }),
-        None => true,
-    }
-}
+pub(crate) use voicetypr_core::languages::language_scope_matches;
 
 /// Capture the destination app for every desktop transcription. App identity is
 /// local history metadata and may drive explicit App Rules; AI availability only

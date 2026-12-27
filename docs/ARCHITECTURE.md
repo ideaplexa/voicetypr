@@ -53,7 +53,7 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `cloud_stt/` | app-side `CloudProvider` catalog, secure-store key lookup, vocabulary/normalization/generation adapters (`adapters.rs`, `soniox_app.rs`), and WS preview handoff (`ws_handoff.rs`); pure HTTP/WebSocket provider protocols, TLS connector, and `StreamingResampler` (temporary re-export debt until a neutral DSP crate) live in `crates/voicetypr-cloud-stt/src/` (Soniox under `soniox/`, Deepgram, OpenAI, Groq, Cohere, Gemini, Meta Muse, AssemblyAI) |
 | `remote/` | LAN network sharing (warp HTTP server/client, UDP discovery) |
 | `writing/` | post-recognition text: vocabulary, library rules, app category, Polish pipeline |
-| `crates/voicetypr-core/` | Tauri-free policy shared by front ends: Polish skip gate and repair cues, app category, terminal-agent detection, `ContextHint`, `EnhancementPreset`; the app re-exports them from `ai/` and `writing/` |
+| `crates/voicetypr-core/` | Tauri-free policy shared by front ends: Polish skip gate and repair cues, app category, terminal-agent detection, browser-site classification, `ContextHint`, `EnhancementPreset`, and offline writing stages (spoken punctuation, voice commands, correction detection, Indic output preferences, snippet matching, language scopes); the app re-exports or adapts them from `ai/`, `writing/` and `whisper/languages.rs` |
 | `local_polish/` | bundled local cleanup helper worker, verified model delivery, Labs and Light implementations |
 | `ai/` | Polish providers: HTTP APIs, agent CLIs (Claude Code, pi, omp; `agent_cli.rs` shell plus `agent_cli/` runtime modules), prompts, catalog |
 | `license/`, `secure_store.rs` | licensing; AES-256-GCM encrypted `secure.dat` for secrets |
@@ -104,7 +104,7 @@ and `types.rs` 30), `media/controller.rs` (158-line facade beside
 `tail_shadow_tests.rs` 561, `tail_shadow/measure.rs` 247, `route.rs` 154,
 `timings.rs` 89, `load.rs` 71, and `observe.rs` 69), `commands/model.rs` (26-line facade beside
 `model/downloads.rs` 576, `lifecycle.rs` 275, `catalog.rs` 241, `stream.rs` 206,
-and `vocabulary.rs` 113), `writing/spoken_punctuation.rs` (88-line facade beside
+and `vocabulary.rs` 113), `crates/voicetypr-core/src/spoken_punctuation.rs` (88-line facade beside
 `spoken_punctuation/rules.rs` 189, `french.rs` 139, `render.rs` 125, `apply.rs` 121,
 `spanish.rs` 121, `matcher.rs` 118, `portuguese.rs` 100, `german.rs` 95,
 `italian.rs` 92, `types.rs` 90, `dutch.rs` 83, `english.rs` 71, `polish.rs` 41,

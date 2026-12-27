@@ -3,7 +3,7 @@
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CorrectedWord {
+pub struct CorrectedWord {
     /// What the dictation contained.
     pub heard: String,
     /// What the user changed it to.
@@ -185,7 +185,7 @@ fn candidate(heard: &[Token<'_>], word: &[Token<'_>]) -> Option<CorrectedWord> {
 /// Words the user replaced between `before` and `after`, in reading order.
 /// Added or removed text, long rewrites, punctuation and ordinary-word changes
 /// are ignored.
-pub(crate) fn corrected_words(before: &str, after: &str) -> Vec<CorrectedWord> {
+pub fn corrected_words(before: &str, after: &str) -> Vec<CorrectedWord> {
     let (before, after) = (normalized(before), normalized(after));
     let (before, after) = (tokens(&before), tokens(&after));
     let prefix = before

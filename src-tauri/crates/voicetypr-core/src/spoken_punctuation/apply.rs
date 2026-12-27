@@ -13,10 +13,7 @@ use super::SpokenPunctuationTrigger as Trigger;
 /// Polish; regional codes such as `de-AT` use their base table).
 ///
 /// Returns `None` for other or unknown languages, or when nothing changed.
-pub(crate) fn apply_spoken_punctuation(
-    text: &str,
-    transcript_language: Option<&str>,
-) -> Option<String> {
+pub fn apply_spoken_punctuation(text: &str, transcript_language: Option<&str>) -> Option<String> {
     let matcher = matcher_for(transcript_language)?;
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
@@ -104,7 +101,7 @@ pub(crate) fn apply_spoken_punctuation(
 /// The line or paragraph break a whole phrase names in the transcript
 /// language, for voice commands. `phrase` is already lowercase with single
 /// spaces. Prefix-only phrases are not offered.
-pub(in crate::writing) fn break_for_phrase(
+pub(crate) fn break_for_phrase(
     phrase: &str,
     transcript_language: Option<&str>,
 ) -> Option<&'static str> {
@@ -116,6 +113,6 @@ pub(in crate::writing) fn break_for_phrase(
 }
 
 /// The transcript language's escape word ("literal"), for voice commands.
-pub(in crate::writing) fn escape_word(transcript_language: Option<&str>) -> Option<&'static str> {
+pub(crate) fn escape_word(transcript_language: Option<&str>) -> Option<&'static str> {
     matcher_for(transcript_language).map(|matcher| matcher.language.escape)
 }
