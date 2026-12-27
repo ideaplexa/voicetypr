@@ -70,6 +70,7 @@ async fn transcribe_owned_permit_held_when_handler_future_dropped() {
             TranscribeRequestParts {
                 auth_key: None,
                 content_type: "audio/wav".to_string(),
+                delivery: None,
                 spoken_language: None,
                 transcription_task: None,
                 request_context: None,

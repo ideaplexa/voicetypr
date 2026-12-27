@@ -31,7 +31,6 @@ use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Listener, Manager};
-
 fn cached_license(status: LicenseState) -> CachedLicense {
     CachedLicense::new(LicenseStatus {
         status,
@@ -565,6 +564,7 @@ fn remote_transcription_result_preserves_server_metadata() {
             duration_ms: 1234,
             model: "base.en".to_string(),
             transcript_language: Some("en".to_string()),
+            delivered: None,
         },
     );
 

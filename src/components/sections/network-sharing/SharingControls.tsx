@@ -21,12 +21,14 @@ interface SharingControlsProps {
   savingPort: boolean;
   savingPassword: boolean;
   savingModelControl: boolean;
+  savingRemotePaste: boolean;
   onPortChange: (value: string) => void;
   onPasswordChange: (value: string) => void;
   onTogglePasswordVisibility: () => void;
   onSavePort: () => void;
   onSavePassword: () => Promise<boolean> | void;
   onToggleModelControl: (checked: boolean) => void;
+  onToggleRemotePaste: (checked: boolean) => void;
   onCopyAddress: (ip: string) => void;
   onRecheckFirewall: () => void;
 }
@@ -43,12 +45,14 @@ export function SharingControls({
   savingPort,
   savingPassword,
   savingModelControl,
+  savingRemotePaste,
   onPortChange,
   onPasswordChange,
   onTogglePasswordVisibility,
   onSavePort,
   onSavePassword,
   onToggleModelControl,
+  onToggleRemotePaste,
   onCopyAddress,
   onRecheckFirewall,
 }: SharingControlsProps) {
@@ -206,14 +210,17 @@ export function SharingControls({
           savingPort={savingPort}
           savingPassword={savingPassword}
           savingModelControl={savingModelControl}
+          savingRemotePaste={savingRemotePaste}
           passwordConfigured={status.password_configured}
           allowModelControl={status.allow_model_control}
+          allowRemotePaste={status.allow_remote_paste}
           onPortChange={onPortChange}
           onPasswordChange={onPasswordChange}
           onTogglePasswordVisibility={onTogglePasswordVisibility}
           onSavePort={onSavePort}
           onSavePassword={onSavePassword}
           onToggleModelControl={onToggleModelControl}
+          onToggleRemotePaste={onToggleRemotePaste}
         />
       </div>
     </div>

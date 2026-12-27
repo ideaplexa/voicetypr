@@ -18,6 +18,7 @@ use crate::remote::client::{
 use crate::remote::discovery::DiscoveredRemoteServer;
 use crate::remote::lifecycle::{BindingResult, RemoteServerManager, SharingStatus};
 use crate::remote::model_control;
+use crate::remote::paste;
 use crate::remote::server::{RemoteModelControlSnapshot, RemoteModelControlUpdate, StatusResponse};
 use crate::remote::settings::{ConnectionStatus, RemoteSettings, SavedConnection};
 use crate::whisper::manager::WhisperManager;
@@ -95,6 +96,7 @@ pub(crate) async fn reset_remote_state<R: tauri::Runtime>(
         .ok_or_else(|| "Network settings state unavailable".to_string())?;
     *settings_state.lock().await = RemoteSettings::default();
     model_control::set_model_control_enabled(false);
+    paste::set_remote_paste_enabled(false);
 
     match app.store(remote_store::FILE) {
         Ok(store) => {
@@ -180,6 +182,7 @@ pub struct SharingStatusView {
     pub password_configured: bool,
     pub binding_results: Vec<BindingResult>,
     pub allow_model_control: bool,
+    pub allow_remote_paste: bool,
     /// Set when this host refuses transcription on its license.
     pub host_license_refusal: Option<&'static str>,
 }
@@ -188,6 +191,7 @@ impl SharingStatusView {
     fn from_parts(
         status: SharingStatus,
         allow_model_control: bool,
+        allow_remote_paste: bool,
         host_license_refusal: Option<&'static str>,
     ) -> Self {
         Self {
@@ -200,6 +204,7 @@ impl SharingStatusView {
             password_configured: status.password_configured,
             binding_results: status.binding_results,
             allow_model_control,
+            allow_remote_paste,
             host_license_refusal,
         }
     }
@@ -230,6 +235,7 @@ pub async fn start_sharing(
         let settings = remote_settings.lock().await;
         ensure_sharing_can_start(&settings)?;
         model_control::set_model_control_enabled(settings.server_config.allow_model_control);
+        paste::set_remote_paste_enabled(settings.server_config.allow_remote_paste);
     }
 
     let previous_password = secure_get_optional(&app, SHARING_PASSWORD_KEY)?
@@ -382,6 +388,7 @@ pub async fn stop_sharing(
 ) -> Result<(), String> {
     let mut manager = server_manager.lock().await;
     manager.stop().await;
+    paste::set_remote_paste_enabled(false);
 
     // Persist the sharing disabled state
     {
@@ -419,9 +426,12 @@ pub async fn get_sharing_status(
         let manager = server_manager.lock().await;
         manager.get_status()
     };
-    let allow_model_control = {
+    let (allow_model_control, allow_remote_paste) = {
         let settings = remote_settings.lock().await;
-        settings.server_config.allow_model_control
+        (
+            settings.server_config.allow_model_control,
+            settings.server_config.allow_remote_paste,
+        )
     };
     let observe_app = app.clone();
     let _ = tokio::task::spawn_blocking(move || crate::license::trial_clock::observe(&observe_app))
@@ -432,6 +442,7 @@ pub async fn get_sharing_status(
     Ok(SharingStatusView::from_parts(
         status,
         allow_model_control,
+        allow_remote_paste,
         crate::remote::server::host_license_refusal(license),
     ))
 }
@@ -452,6 +463,25 @@ pub async fn update_remote_model_control_enabled(
         save_remote_settings(&app, &settings)?;
     }
     model_control::set_model_control_enabled(enabled);
+    Ok(())
+}
+
+/// Persist host opt-in for remote paste at cursor without restarting sharing.
+#[tauri::command]
+pub async fn update_remote_paste_enabled(
+    app: AppHandle,
+    enabled: bool,
+    remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
+) -> Result<(), String> {
+    {
+        let mut settings = remote_settings.lock().await;
+        if settings.route_store != crate::remote::settings::RouteStore::Ready {
+            return Err(remote_store::READ_ONLY.into());
+        }
+        settings.server_config.allow_remote_paste = enabled;
+        save_remote_settings(&app, &settings)?;
+    }
+    paste::set_remote_paste_enabled(enabled);
     Ok(())
 }
 

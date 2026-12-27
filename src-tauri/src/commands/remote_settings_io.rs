@@ -418,6 +418,7 @@ pub fn load_remote_settings(app: &AppHandle) -> RemoteSettings {
     );
 
     model_control::set_model_control_enabled(settings.server_config.allow_model_control);
+    paste::set_remote_paste_enabled(settings.server_config.allow_remote_paste);
 
     settings
 }

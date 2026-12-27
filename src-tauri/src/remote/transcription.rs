@@ -368,6 +368,22 @@ impl ServerContext for RealTranscriptionContext {
                 .block_on(self.set_shared_model(model_id.to_string(), engine.to_string()))
         })
     }
+
+    fn deliver_to_cursor(&self, text: &str) -> Result<bool, String> {
+        let app = self
+            .app_handle
+            .clone()
+            .ok_or_else(|| "Remote paste requires app context".to_string())?;
+        let text = text.to_string();
+        // The HTTP handler calls this from `spawn_blocking`, so awaiting the
+        // existing desktop insertion path here does not block a runtime worker.
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| "Remote paste requires a Tokio runtime".to_string())?;
+        match runtime.block_on(crate::commands::text::insert_text_posted(app, text)) {
+            Ok(pasted) => Ok(pasted),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[cfg(test)]

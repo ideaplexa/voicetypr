@@ -27,6 +27,7 @@ const INITIAL_STATUS: SharingStatus = {
   password_configured: false,
   binding_results: [],
   allow_model_control: false,
+  allow_remote_paste: false,
   host_license_refusal: null,
 };
 
@@ -136,6 +137,7 @@ export function useSharingStatus() {
   const [savingPort, setSavingPort] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [savingModelControl, setSavingModelControl] = useState(false);
+  const [savingRemotePaste, setSavingRemotePaste] = useState(false);
   const [modelDisplayName, setModelDisplayName] = useState<string | null>(null);
   const [hasShareableModel, setHasShareableModel] = useState<boolean>(true);
   const [currentSelectionShareable, setCurrentSelectionShareable] = useState<boolean>(true);
@@ -302,6 +304,8 @@ export function useSharingStatus() {
     setSavingPassword,
     savingModelControl,
     setSavingModelControl,
+    savingRemotePaste,
+    setSavingRemotePaste,
     modelDisplayName,
     hasShareableModel,
     currentSelectionShareable,

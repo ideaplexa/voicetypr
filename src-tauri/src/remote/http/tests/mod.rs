@@ -1,6 +1,7 @@
 mod admission;
 mod auth_tests;
 mod control_tests;
+mod paste_tests;
 mod status_tests;
 pub(super) mod support;
 mod transcribe_concurrency_tests;

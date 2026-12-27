@@ -15,6 +15,7 @@ export interface SharingStatus {
   password_configured: boolean;
   binding_results: BindingResult[];
   allow_model_control: boolean;
+  allow_remote_paste: boolean;
   host_license_refusal?: HostLicenseRefusal | null;
 }
 

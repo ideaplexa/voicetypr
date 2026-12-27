@@ -5,7 +5,7 @@ use warp::{http::StatusCode, Rejection, Reply};
 use crate::license::recording_readiness::wait_for_recording_license;
 use crate::remote::server::{host_license_refusal, ErrorResponse};
 
-use super::ServerContext;
+use super::{parse_delivery_mode, DeliveryMode, ServerContext};
 
 /// Waits for a pending check like the hotkey does; anything but ready refuses.
 pub(in crate::remote) async fn handle_transcribe_license_preflight<T: ServerContext + 'static>(
@@ -72,6 +72,58 @@ pub(in crate::remote) async fn handle_transcribe_auth_preflight<T: ServerContext
             StatusCode::UNAUTHORIZED,
         ))),
     }
+}
+
+/// Why a valid delivery mode is refused for this host, if it is.
+pub(super) fn delivery_refusal(
+    mode: DeliveryMode,
+    allow_remote_paste: bool,
+    password: Option<&str>,
+) -> Option<&'static str> {
+    match mode {
+        DeliveryMode::ReturnText => None,
+        DeliveryMode::PasteAtCursor
+            if crate::remote::paste::remote_paste_allowed(allow_remote_paste, password) =>
+        {
+            None
+        }
+        DeliveryMode::PasteAtCursor => Some("remote_paste_disabled"),
+    }
+}
+
+/// Delivery preflight for POST /api/v1/transcribe. Runs AFTER the auth preflight
+/// and BEFORE the permit/body filters. An unknown `X-Voicetypr-Delivery` value
+/// returns 400; `paste_at_cursor` is refused with 403 unless the host opted in
+/// and requires a non-empty password. Valid modes fall through to the main route.
+pub(in crate::remote) async fn handle_transcribe_delivery_preflight<T: ServerContext + 'static>(
+    delivery: Option<String>,
+    ctx: Arc<T>,
+) -> Result<Box<dyn Reply>, Rejection> {
+    let mode = match parse_delivery_mode(delivery.as_deref()) {
+        Ok(mode) => mode,
+        Err(()) => {
+            return Ok(delivery_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_delivery_mode",
+            ))
+        }
+    };
+
+    let password = ctx.get_password();
+    if let Some(error) = delivery_refusal(mode, ctx.allow_remote_paste(), password.as_deref()) {
+        return Ok(delivery_error(StatusCode::FORBIDDEN, error));
+    }
+
+    Err(warp::reject::not_found())
+}
+
+fn delivery_error(status: StatusCode, code: &'static str) -> Box<dyn Reply> {
+    Box::new(warp::reply::with_status(
+        warp::reply::json(&ErrorResponse {
+            error: code.to_string(),
+        }),
+        status,
+    ))
 }
 
 /// Content-type preflight for POST /api/v1/transcribe. Runs AFTER the auth preflight

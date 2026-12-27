@@ -413,6 +413,7 @@ export function createFixtures(options: PreviewOptions) {
     password_configured: true,
     binding_results: [{ ip: "192.168.1.20", success: true, error: null, interface_name: "Wi-Fi" }],
     allow_model_control: false,
+    allow_remote_paste: false,
   };
   const firewall: FirewallStatus = { firewall_enabled: false, app_allowed: true, may_be_blocked: false };
   const history = options.empty ? [] : demoHistory;

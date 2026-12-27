@@ -323,6 +323,8 @@ export interface RemoteCapabilities {
   accepts_request_context: boolean;
   max_context_bytes: number;
   acceleration: string[];
+  /** Host opted in to remote paste at cursor and requires a password. */
+  supports_paste_at_cursor?: boolean;
 }
 
 export interface SavedConnection {

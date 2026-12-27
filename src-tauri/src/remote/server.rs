@@ -23,6 +23,9 @@ pub struct RemoteCapabilities {
     pub max_context_bytes: u32,
     #[serde(default)]
     pub acceleration: Vec<String>,
+    /// True only when the host opted in to remote paste and requires a password.
+    #[serde(default)]
+    pub supports_paste_at_cursor: bool,
 }
 
 /// Response from the /api/v1/status endpoint
@@ -52,6 +55,12 @@ pub struct TranscribeResponse {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_language: Option<String>,
+    /// Present only for `X-Voicetypr-Delivery: paste_at_cursor` requests.
+    /// `Some(true)` when the host pasted at its cursor, `Some(false)` when the
+    /// transcript was empty or the host paste did not complete. `text` is still
+    /// returned so the client never loses the dictated text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
 }
 
 /// Error response for API endpoints
@@ -136,6 +145,10 @@ pub struct RemoteServerConfig {
     /// Whether trusted remote clients may switch the shared model
     #[serde(default)]
     pub allow_model_control: bool,
+    /// Whether trusted remote clients may paste dictated text at this host's cursor.
+    /// Only effective when a non-empty password is configured.
+    #[serde(default)]
+    pub allow_remote_paste: bool,
 }
 
 impl Default for RemoteServerConfig {
@@ -145,6 +158,7 @@ impl Default for RemoteServerConfig {
             password: None,
             enabled: false,
             allow_model_control: false,
+            allow_remote_paste: false,
         }
     }
 }
@@ -154,7 +168,7 @@ impl Serialize for RemoteServerConfig {
     where
         S: serde::Serializer,
     {
-        let mut state = serializer.serialize_struct("RemoteServerConfig", 4)?;
+        let mut state = serializer.serialize_struct("RemoteServerConfig", 5)?;
         state.serialize_field("port", &self.port)?;
         state.serialize_field(
             "has_password",
@@ -162,6 +176,7 @@ impl Serialize for RemoteServerConfig {
         )?;
         state.serialize_field("enabled", &self.enabled)?;
         state.serialize_field("allow_model_control", &self.allow_model_control)?;
+        state.serialize_field("allow_remote_paste", &self.allow_remote_paste)?;
         state.end()
     }
 }
@@ -177,6 +192,7 @@ mod tests {
         assert!(config.password.is_none());
         assert!(!config.enabled);
         assert!(!config.allow_model_control);
+        assert!(!config.allow_remote_paste);
     }
 
     #[test]
@@ -198,6 +214,7 @@ mod tests {
                 accepts_request_context: true,
                 max_context_bytes: 900,
                 acceleration: vec!["cpu".to_string()],
+                supports_paste_at_cursor: false,
             }),
         };
 
@@ -226,6 +243,7 @@ mod tests {
             duration_ms: 42,
             model: "base.en".to_string(),
             transcript_language: None,
+            delivered: None,
         })
         .unwrap();
 
@@ -233,6 +251,21 @@ mod tests {
         assert_eq!(value["duration_ms"], 42);
         assert_eq!(value["model"], "base.en");
         assert!(value.get("transcript_language").is_none());
+        assert!(value.get("delivered").is_none());
+    }
+
+    #[test]
+    fn transcribe_response_serializes_delivered_when_present() {
+        let value = serde_json::to_value(TranscribeResponse {
+            text: "hello".to_string(),
+            duration_ms: 42,
+            model: "base.en".to_string(),
+            transcript_language: None,
+            delivered: Some(false),
+        })
+        .unwrap();
+
+        assert_eq!(value["delivered"], false);
     }
 
     #[test]

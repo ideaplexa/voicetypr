@@ -12,13 +12,14 @@ use crate::remote::server::{host_license_refusal, ErrorResponse, TranscribeRespo
 use crate::remote::upload::UploadLimits;
 
 use super::auth::{
-    auth_matches, handle_transcribe_auth_preflight, handle_transcribe_content_type_preflight,
+    auth_matches, delivery_refusal, handle_transcribe_auth_preflight,
+    handle_transcribe_content_type_preflight, handle_transcribe_delivery_preflight,
     handle_transcribe_license_preflight, host_license_refused,
 };
 use super::{
-    prune_stale_clients, with_client_activity, with_context, ClientActivityMap, ServerContext,
-    AUTH_HEADER, CONTEXT_HEADER, MAX_CONTEXT_HEADER_BYTES, MAX_CONTEXT_HEADER_ENCODED_BYTES,
-    RECENT_CLIENT_WINDOW,
+    parse_delivery_mode, prune_stale_clients, with_client_activity, with_context,
+    ClientActivityMap, DeliveryMode, ServerContext, AUTH_HEADER, CONTEXT_HEADER, DELIVERY_HEADER,
+    MAX_CONTEXT_HEADER_BYTES, MAX_CONTEXT_HEADER_ENCODED_BYTES, RECENT_CLIENT_WINDOW,
 };
 
 /// POST /api/v1/transcribe - Accepts audio and returns transcription
@@ -38,6 +39,14 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
         .and(warp::header::optional::<String>(AUTH_HEADER))
         .and(with_context(ctx.clone()))
         .and_then(handle_transcribe_auth_preflight);
+
+    // Delivery preflight runs after auth and before the permit/body filters so an
+    // invalid or disallowed delivery mode never holds the permit or buffers audio.
+    let delivery_error_route = warp::path!("api" / "v1" / "transcribe")
+        .and(warp::post())
+        .and(warp::header::optional::<String>(DELIVERY_HEADER))
+        .and(with_context(ctx.clone()))
+        .and_then(handle_transcribe_delivery_preflight);
 
     // Content-type preflight runs after auth and before the permit/body filters so a
     // non-audio request can never hold the single transcription permit or stream its
@@ -59,6 +68,7 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
         .and(warp::post())
         .and(warp::header::optional::<String>(AUTH_HEADER))
         .and(warp::header::<String>("content-type"))
+        .and(warp::header::optional::<String>(DELIVERY_HEADER))
         .and(warp::header::optional::<String>(
             "X-Voicetypr-Speech-Language",
         ))
@@ -79,6 +89,7 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
         .and_then(
             move |auth_key,
                   content_type,
+                  delivery,
                   spoken_language,
                   transcription_task,
                   request_context,
@@ -107,6 +118,7 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
                         TranscribeRequestParts {
                             auth_key,
                             content_type,
+                            delivery,
                             spoken_language,
                             transcription_task,
                             request_context,
@@ -126,6 +138,7 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
         );
 
     auth_error_route
+        .or(delivery_error_route)
         .or(content_type_error_route)
         .or(license_error_route)
         .or(main_route)
@@ -172,6 +185,7 @@ fn decode_context_header(encoded_context: Option<String>) -> Option<String> {
 pub(super) struct TranscribeRequestParts {
     pub(super) auth_key: Option<String>,
     pub(super) content_type: String,
+    pub(super) delivery: Option<String>,
     pub(super) spoken_language: Option<String>,
     pub(super) transcription_task: Option<String>,
     pub(super) request_context: Option<String>,
@@ -198,6 +212,7 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
     let TranscribeRequestParts {
         auth_key,
         content_type,
+        delivery,
         spoken_language,
         transcription_task,
         request_context,
@@ -223,7 +238,7 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
     );
 
     // Check authentication (defense-in-depth; the auth preflight already enforced this).
-    if let Some(required_password) = required_password {
+    if let Some(required_password) = required_password.as_deref() {
         // A configured-but-empty password is not a valid credential: fail closed,
         // mirroring the auth preflight so defense-in-depth agrees even if a request
         // reaches here with an empty configured password.
@@ -240,7 +255,7 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
             ));
         }
         match auth_key {
-            Some(provided) if auth_matches(&provided, &required_password) => {
+            Some(provided) if auth_matches(&provided, required_password) => {
                 info!("[Remote Server] Transcription request authenticated successfully");
             }
             _ => {
@@ -256,6 +271,39 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
                 ));
             }
         }
+    }
+
+    // Check delivery mode (defense-in-depth; the delivery preflight already enforced this).
+    let delivery_mode = match parse_delivery_mode(delivery.as_deref()) {
+        Ok(mode) => mode,
+        Err(()) => {
+            warn!(
+                "[Remote Server] Transcription request REJECTED - invalid delivery mode on '{}'",
+                server_name
+            );
+            return Ok(warp::reply::with_status(
+                warp::reply::json(&ErrorResponse {
+                    error: "invalid_delivery_mode".to_string(),
+                }),
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+    };
+    if let Some(error) = delivery_refusal(
+        delivery_mode,
+        ctx.allow_remote_paste(),
+        required_password.as_deref(),
+    ) {
+        warn!(
+            "[Remote Server] Transcription request REJECTED - {} on '{}'",
+            error, server_name
+        );
+        return Ok(warp::reply::with_status(
+            warp::reply::json(&ErrorResponse {
+                error: error.to_string(),
+            }),
+            StatusCode::FORBIDDEN,
+        ));
     }
 
     // The preflight waited; recheck without waiting in case it changed during upload.
@@ -337,11 +385,39 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
             ))
         }
         Ok(Ok(result)) => {
+            let delivered = match delivery_mode {
+                DeliveryMode::ReturnText => None,
+                DeliveryMode::PasteAtCursor => {
+                    let trimmed = result.raw_text.trim();
+                    if trimmed.is_empty() {
+                        Some(false)
+                    } else {
+                        let text_for_delivery = trimmed.to_string();
+                        let ctx_for_delivery = ctx.clone();
+                        let paste_result = tokio::task::spawn_blocking(move || {
+                            ctx_for_delivery.deliver_to_cursor(&text_for_delivery)
+                        })
+                        .await
+                        .unwrap_or_else(|error| Err(format!("delivery task failed: {error}")));
+                        match paste_result {
+                            Ok(pasted) => Some(pasted),
+                            Err(_) => {
+                                warn!(
+                                    "[Remote Server] Remote paste failed on '{}'; returning text to client",
+                                    server_name
+                                );
+                                Some(false)
+                            }
+                        }
+                    }
+                }
+            };
             let response = TranscribeResponse {
                 text: result.raw_text,
                 duration_ms: result.timings.processing_duration_ms.unwrap_or_default(),
                 model: result.model,
                 transcript_language: result.transcript_language,
+                delivered,
             };
             info!(
                 "🎯 [Remote Server] Transcription COMPLETED on '{}': {} chars in {}ms using '{}'",

@@ -58,6 +58,7 @@ fn test_transcribe_response_serialization() {
         duration_ms: 3500,
         model: "large-v3-turbo".to_string(),
         transcript_language: Some("en".to_string()),
+        delivered: None,
     };
 
     let json = serde_json::to_string(&response).unwrap();
@@ -100,12 +101,14 @@ fn test_server_config_custom() {
         password: Some("secret123".to_string()),
         enabled: true,
         allow_model_control: true,
+        allow_remote_paste: true,
     };
 
     assert_eq!(config.port, 8080);
     assert_eq!(config.password, Some("secret123".to_string()));
     assert!(config.enabled);
     assert!(config.allow_model_control);
+    assert!(config.allow_remote_paste);
 }
 
 /// Test server configuration serialization for settings storage
@@ -116,6 +119,7 @@ fn test_server_config_serialization() {
         password: Some("mypassword".to_string()),
         enabled: true,
         allow_model_control: false,
+        allow_remote_paste: false,
     };
 
     let json = serde_json::to_string(&config).unwrap();
