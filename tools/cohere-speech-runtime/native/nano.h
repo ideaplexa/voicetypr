@@ -41,6 +41,13 @@ int32_t vt_nano_transcribe(vt_nano *, const float *mel, size_t mel_count, uint32
 
 void vt_nano_free(vt_nano *);
 
+/* Test entry points. Parity compares the cached verifier's records byte for byte
+ * with rebuild-per-pass ones across span buckets; *compared counts records.
+ * The self-test covers cache keying, eviction and the width knob, without a model. */
+int32_t vt_nano_verify_parity(vt_nano *, const float *mel, size_t mel_count, uint32_t frames,
+                              uint32_t valid, const int32_t *prompt, uint32_t *compared);
+int32_t vt_verify_cache_selftest(void);
+
 #ifdef __cplusplus
 }
 #endif

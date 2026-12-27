@@ -71,6 +71,8 @@ void Session::clear() {
 #endif
     ready = false;
     frames = position = 0;
+    // Cached verifier graphs view the KV tensors released below.
+    verify_cache.clear();
     cache.clear();
     cache_buffer.clear();
     cache_ctx.reset();

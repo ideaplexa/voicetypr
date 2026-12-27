@@ -11,6 +11,11 @@ publish = false
 name = "cohere-worker"
 path = "worker/main.rs"
 
+# Developer benchmark; never built by build.sh or shipped.
+[[bin]]
+name = "cohere-bench"
+path = "worker/bench.rs"
+
 [features]
 default = []
 # Native Metal runtime; builds only for macOS arm64 (aarch64-apple-darwin).

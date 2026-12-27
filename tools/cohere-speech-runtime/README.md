@@ -16,6 +16,11 @@ static ggml, and two ggml copies cannot share one binary.
   positions (confidence >= 0.7, >= 0.35, else 1). A draft only changes how many
   positions a pass checks, so the token ids are greedy N8's exactly
   (`tests/golden.rs`). Without the head it decodes plain N8.
+  `VT_NANO_SPEC_WIDTH` (1 to 8, default 4, read once) changes the largest k
+  for measurements.
+- **Verifier graphs**: kept per take, one per (k, 128-position span), at most
+  12, least recently used dropped first; reset or the end of the take frees
+  them. Rebuild-per-pass stays as the reference they match byte for byte.
 - **Limits**: at most 35 s of audio (3,501 encoder frames) and 506 tokens. A
   token cap is the error `decode_limit`, never a truncated result.
 
@@ -35,6 +40,32 @@ command-buffer extension build with runtime profiling off. Output is
 `dist/cohere-worker-aarch64-apple-darwin`, replaced only when its bytes change.
 Without the `metal` feature the crate builds, on any Unix, a worker that
 reports no backend; the protocol tests can run there.
+
+`native/CMakeLists.txt` takes `VT_BACKEND_METAL` (default on for Apple) and
+`VT_BACKEND_VULKAN` (default off; no Nano kernels yet). CPU is always built.
+Without Metal only the backend-neutral sources build and there is no worker.
+
+## Benchmark
+
+`cohere-bench` is a developer tool that is neither staged nor shipped. After
+`build.sh`:
+
+```
+export VT_COHERE_UPSTREAM="$PWD/tools/cohere-speech-runtime/.upstream" MACOSX_DEPLOYMENT_TARGET=14.0
+cargo build --release --locked --features metal --target aarch64-apple-darwin \
+  --manifest-path tools/cohere-speech-runtime/Cargo.toml --bin cohere-worker --bin cohere-bench
+cohere-bench --manifest clips.json --model-dir <dir> --out report.json \
+  [--mode worker|inproc] [--worker <path>] [--warmup 1] [--reps 3] [--include-text]
+python3 tools/cohere-speech-runtime/bench/wer.py report.json
+```
+
+The manifest is `{"clips": [{"id", "language", "path", "reference"?}]}`, where
+`path` is mono 16 kHz f32le PCM relative to the manifest. `--mode worker`
+drives a `cohere-worker` (by default the one beside the bench) over the
+protocol, so `--worker` can point at an older build for comparison. `--mode
+inproc` needs the `metal` feature. The report has median and p95 times per
+clip and their sums; transcripts and references go into it only with
+`--include-text`, which `wer.py` needs, and are never printed.
 
 ## Protocol (version 1)
 
@@ -71,8 +102,9 @@ refusal), `decode_failed`, `decode_limit`. A cancelled take ends with
 
 `cargo test` runs the protocol tests and the process tests
 (`worker_never_writes_non_protocol_stdout`, EOF exit, fatal exit). The
-exact-output golden and the real-model cancel test need the side-loaded model
-and the public FLEURS clips; see `tests/golden.rs`.
+exact-output golden, the cached-verifier parity test and the real-model cancel
+test need the side-loaded model and the public FLEURS clips; see
+`tests/golden.rs`.
 
 ## Licences
 

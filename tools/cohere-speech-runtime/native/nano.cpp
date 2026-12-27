@@ -1,6 +1,7 @@
 #include "nano.h"
 #include "internal.h"
 #include "diagnostics.h"
+#include "verify-cache.h"
 #include "gguf.h"
 #include "ggml-metal.h"
 #include <algorithm>
@@ -169,16 +170,16 @@ struct PrefixScorer {
         if (end >= bestv) return {VT_NANO_EOS, std::exp(end - Z)};
         return {bestc, std::exp(bestv - Z)};
     }
-    std::vector<int32_t> draft(double &conf) const {
+    std::vector<int32_t> draft(double &conf, int length) const {
         std::vector<int32_t> d;
         State h = emitted;
         conf = 1.0;
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < length; ++k) {
             auto [c, p] = best(h);
             if (k == 0) conf = p;
             d.push_back(c);
             if (c == VT_NANO_EOS) break;
-            if (k < 2) h = extend(h, c);
+            if (k + 1 < length) h = extend(h, c);
         }
         return d;
     }
@@ -197,6 +198,11 @@ void setup(vt_cohere_session &s) {
     v.frontend_layout = VT_COHERE_FRONTEND_CHANNEL_FAST;
     cohere::require(vt_cohere_session_encoder_layout(&s, 1) == VT_COHERE_OK, VT_COHERE_STATE);
     cohere::require(vt_cohere_session_decoder_partition(&s, 1) == VT_COHERE_OK, VT_COHERE_STATE);
+}
+
+uint32_t draft_width() {
+    static const uint32_t width = cohere::spec_width(std::getenv("VT_NANO_SPEC_WIDTH"));
+    return width;
 }
 
 void ok(int32_t status) { cohere::require(status == VT_COHERE_OK, status); }
@@ -296,18 +302,21 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
             std::vector<int32_t> h{int32_t(chunk.decisions[0].token)};
             bool stop = chunk.stop != 0;
             if (!stop) ps.accept(h.back());
+            const uint32_t width = draft_width();
             while (!stop) {
                 cohere::require(!cancelled(cancel), VT_COHERE_CANCELLED);
                 double conf = 0;
-                const auto draft = ps.draft(conf);
-                uint32_t k = conf >= 0.7 ? 4u : conf >= 0.35 ? 2u : 1u;
+                const auto draft = ps.draft(conf, int(width) - 1);
+                uint32_t k = conf >= 0.7 ? width : conf >= 0.35 ? std::min(width, 2u) : 1u;
                 k = std::min<uint32_t>(k, uint32_t(draft.size()) + 1);
                 k = std::min<uint32_t>(k, VT_NANO_LIMIT - uint32_t(d.size()));
                 int32_t window[8] = {};
                 window[0] = h.back();
                 for (uint32_t j = 1; j < k; ++j) window[j] = draft[j - 1];
                 int32_t raw[8][4] = {};
-                cohere::verify_positions(s.value, window, k, 1, raw, true);
+                // The persistent graph; rebuild-per-pass is the reference it must match.
+                if (s.value.decoder_partition == 1) cohere::verify_cached(s.value, window, k, raw);
+                else cohere::verify_positions(s.value, window, k, 1, raw, true);
                 ++stats->passes;
                 uint32_t a = 1;
                 while (a < k && raw[a - 1][3] == 0 && raw[a - 1][0] == window[a]) ++a;
@@ -333,6 +342,88 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
         for (const auto &x : d) if (x.token != VT_NANO_EOS) tokens[n++] = x.token;
         *count = n;
         stats->tokens = uint32_t(d.size());
+    });
+}
+
+extern "C" int32_t vt_nano_verify_parity(vt_nano *nano, const float *mel, size_t mel_count, uint32_t frames,
+                                         uint32_t valid, const int32_t *prompt, uint32_t *compared) {
+    if (compared) *compared = 0;
+    return guard([&] {
+        cohere::require(nano && mel && prompt && compared && frames <= VT_NANO_MAX_FRAMES &&
+                        mel_count == size_t(frames) * VT_NANO_MEL_BINS && valid > 0 && valid <= frames);
+        vt_cohere_session s{cohere::Session(nano->model)};
+        setup(s);
+        ok(vt_cohere_encode(&s, mel, mel_count, frames, valid));
+        vt_cohere_greedy_chunk chunk{};
+        chunk.struct_size = sizeof(chunk);
+        chunk.version = 1;
+        ok(vt_cohere_greedy_begin(&s, 77, prompt, VT_NANO_PROMPT, VT_NANO_EOS, VT_NANO_LIMIT, &chunk));
+        auto &v = s.value;
+        // Any tokens make a valid self-KV history; both verifiers read the same one.
+        auto token = [](uint32_t i) { return int32_t(512 + i * 37 % 8000); };
+        uint32_t filled = v.position;
+        // Both sides of each bucket edge, then back down so earlier entries rerun.
+        // With k = 3 this also overflows the cap and evicts live graphs.
+        for (uint32_t position : {6u, 50u, 124u, 128u, 129u, 300u, 400u, 300u, 129u, 128u, 50u, 6u}) {
+            while (filled < position) {
+                const uint32_t n = std::min(8u, position - filled);
+                int32_t fill[8], raw[8][4];
+                for (uint32_t j = 0; j < n; ++j) fill[j] = token(filled + j);
+                v.position = filled;
+                cohere::verify_positions(v, fill, n, 1, raw, true);
+                filled += n;
+            }
+            v.position = position;
+            for (uint32_t k : {1u, 2u, 3u, 4u}) {
+                int32_t window[8], other[8], fresh[8][4], cached[8][4], scratch[8][4];
+                for (uint32_t j = 0; j < k; ++j) {
+                    window[j] = token(position * 3 + j);
+                    other[j] = token(position * 5 + j + 1);
+                }
+                cohere::verify_positions(v, window, k, 1, fresh, true);
+                // Twice, so a graph built here is also checked on its rerun. The
+                // other window first overwrites the KV rows, so a cached pass
+                // that failed to write its own would not match.
+                for (int pass = 0; pass < 2; ++pass) {
+                    cohere::verify_positions(v, other, k, 1, scratch, true);
+                    cohere::verify_cached(v, window, k, cached);
+                    cohere::require(std::memcmp(fresh, cached, size_t(k) * 16) == 0, VT_COHERE_COMPUTE);
+                    *compared += k;
+                }
+                cohere::require(v.verify_cache.size() <= cohere::VERIFY_CACHE_CAP, VT_COHERE_STATE);
+            }
+        }
+        ok(vt_cohere_session_reset(&s));
+        cohere::require(v.verify_cache.empty(), VT_COHERE_STATE);
+    });
+}
+
+extern "C" int32_t vt_verify_cache_selftest() {
+    return guard([] {
+        struct Key { uint32_t k, span; };
+        std::vector<std::shared_ptr<Key>> cache;
+        auto add = [&](uint32_t k, uint32_t span) {
+            cohere::verify_make_room(cache);
+            cache.push_back(std::make_shared<Key>(Key{k, span}));
+        };
+        for (uint32_t span = 128; span <= 384; span += 128)
+            for (uint32_t k = 1; k <= 4; ++k) add(k, span);
+        cohere::require(cache.size() == cohere::VERIFY_CACHE_CAP, VT_COHERE_STATE);
+        cohere::require(!cohere::verify_find(cache, 1, 512), VT_COHERE_STATE);
+        cohere::require(cohere::verify_find(cache, 1, 128) && cache.back()->k == 1 && cache.back()->span == 128,
+                        VT_COHERE_STATE);
+        add(1, 512);
+        cohere::require(cache.size() == cohere::VERIFY_CACHE_CAP && cohere::verify_find(cache, 1, 128) &&
+                            !cohere::verify_find(cache, 2, 128),
+                        VT_COHERE_STATE);
+        cohere::require(cohere::verify_span(128, 512) == 128 && cohere::verify_span(129, 512) == 256 &&
+                            cohere::verify_span(500, 512) == 512,
+                        VT_COHERE_STATE);
+        cohere::require(cohere::spec_width(nullptr) == 4 && cohere::spec_width("") == 4 &&
+                            cohere::spec_width("x") == 4 && cohere::spec_width("2x") == 4 &&
+                            cohere::spec_width("0") == 1 && cohere::spec_width("-3") == 1 &&
+                            cohere::spec_width("6") == 6 && cohere::spec_width("99999999999999999999") == 8,
+                        VT_COHERE_STATE);
     });
 }
 

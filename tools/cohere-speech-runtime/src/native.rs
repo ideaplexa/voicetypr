@@ -68,6 +68,17 @@ mod ffi {
             stats: *mut Stats,
         ) -> i32;
         pub fn vt_nano_free(nano: *mut c_void);
+        pub fn vt_nano_verify_parity(
+            nano: *mut c_void,
+            mel: *const f32,
+            mel_count: usize,
+            frames: u32,
+            valid: u32,
+            prompt: *const i32,
+            compared: *mut u32,
+        ) -> i32;
+        #[cfg(test)]
+        pub fn vt_verify_cache_selftest() -> i32;
     }
 }
 
@@ -189,9 +200,45 @@ impl Nano {
     }
 }
 
+impl Nano {
+    #[cfg(cohere_native)]
+    pub fn verify_parity(&mut self, features: &Features, prompt: &[i32; 6]) -> Result<u32, i32> {
+        let mut compared = 0u32;
+        let status = unsafe {
+            ffi::vt_nano_verify_parity(
+                self.ptr,
+                features.data.as_ptr(),
+                features.data.len(),
+                features.frames,
+                features.valid,
+                prompt.as_ptr(),
+                &mut compared,
+            )
+        };
+        if status == 0 {
+            Ok(compared)
+        } else {
+            Err(status)
+        }
+    }
+
+    #[cfg(not(cohere_native))]
+    pub fn verify_parity(&mut self, _: &Features, _: &[i32; 6]) -> Result<u32, i32> {
+        Err(3)
+    }
+}
+
 #[cfg(cohere_native)]
 impl Drop for Nano {
     fn drop(&mut self) {
         unsafe { ffi::vt_nano_free(self.ptr) }
+    }
+}
+
+#[cfg(all(test, cohere_native))]
+mod tests {
+    #[test]
+    fn verifier_cache_keys_evicts_and_clamps_the_width() {
+        assert_eq!(unsafe { super::ffi::vt_verify_cache_selftest() }, 0);
     }
 }

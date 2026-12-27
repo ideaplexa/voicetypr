@@ -131,3 +131,25 @@ fn pinned_features_give_golden_token_ids_in_spec_and_plain_decode() {
         serde_json::from_slice(&std::fs::read(&golden_path).expect("golden file")).unwrap();
     assert_eq!(produced, golden);
 }
+
+/// Cached and rebuild-per-pass verifier records are byte identical for
+/// k = 1..4 on both sides of every span bucket (positions 6 to 400).
+#[test]
+#[ignore = "needs the side-loaded Nano model and FLEURS clips"]
+fn cached_verifier_records_match_rebuilt_ones() {
+    let model = PathBuf::from(std::env::var_os("VT_NANO_MODEL").expect("VT_NANO_MODEL"));
+    let clips = PathBuf::from(std::env::var_os("VT_NANO_CLIPS").expect("VT_NANO_CLIPS"));
+    let mut runtime = Runtime::load(&model.join("nano-decoder-q4.gguf"), None).expect("load");
+    for clip in &CLIPS {
+        let samples = pcm(&clips, clip);
+        let features = runtime.features(&samples).expect("features");
+        let prompt = runtime.prompt(clip.language).expect("prompt");
+        // 12 positions x (1 + 2 + 3 + 4) records x 2 cached passes.
+        assert_eq!(
+            runtime.verify_parity(&features, &prompt),
+            Ok(240),
+            "{}",
+            clip.name
+        );
+    }
+}

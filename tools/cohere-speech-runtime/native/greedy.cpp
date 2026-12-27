@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "verify-cache.h"
 #include <algorithm>
 #include <cstring>
 #if defined(VT_COHERE_HAS_METAL) && defined(VT_COHERE_RESIDENT_ENCODER)
@@ -152,42 +153,45 @@ void verify_cached(Session &s,const int32_t *tokens,uint32_t count,int32_t (*raw
     require(s.decoder_partition==1&&!s.decoder_partition_capture&&count>=1&&count<=8&&s.position+count<=s.self_capacity&&
         !s.model->position_tracking&&!s.model->cb_profile,VT_COHERE_STATE);
     for(uint32_t j=0;j<count;++j)require(tokens[j]>=0&&uint32_t(tokens[j])<s.model->c.vocab_size,VT_COHERE_STATE);
-    const uint32_t need=s.position+count;
-    VerifyEntry *e=nullptr;
-    for(auto &x:s.verify_cache)if(x->k==count){e=x.get();break;}
-    if(!e){s.verify_cache.push_back(std::make_shared<VerifyEntry>());e=s.verify_cache.back().get();e->k=count;}
-    if(e->g&&need>e->span)e->g.reset();
+    const uint32_t need=s.position+count,span=verify_span(need,s.self_capacity),tmin=verify_tmin(span);
+    require(tmin<=s.position+1&&need<=span,VT_COHERE_STATE);
     int32_t pos[8],tf=int32_t(s.position)+1;for(uint32_t j=0;j<count;++j)pos[j]=int32_t(s.position+j);
-    if(!e->g) {
-        const uint32_t span=std::min<uint32_t>(s.self_capacity,(need+127)/128*128);
-        const uint32_t tmin=span>136?span-135:1u;
-        require(tmin<=s.position+1&&need<=span,VT_COHERE_STATE);
-        const size_t bound=512+count*(512+512*size_t(s.model->c.decoder_layers));
-        size_t capacity=4096;while(capacity<bound)capacity*=2;
-        e->g=std::make_unique<Graph>(s,capacity);auto &g=*e->g;g.greedy_decoder_graph=true;g.verifier_v2=true;s.profile_phase=7;s.profile_layer=64;
-        e->tokens=g.input(GGML_TYPE_I32,{int64_t(count)},tokens,size_t(count)*4);
-        e->positions=g.input(GGML_TYPE_I32,{int64_t(count)},pos,size_t(count)*4);
-        e->tfirst=g.input(GGML_TYPE_I32,{1},&tf,4);
-        auto x=ggml_get_rows(g.ctx,s.model->at("model.decoder.embed_tokens.weight"),e->tokens);
-        for(uint32_t layer=0;layer<s.model->c.decoder_layers;++layer)x=g.verifier_chain_layer(x,layer,e->positions,e->tfirst,tmin,span);
-        x=g.norm(x,"model.decoder.norm",s.model->c.decoder_epsilon);
-        Tensor args[]={g.decoder_group(x,{"model.decoder.embed_tokens"})[0]};
-        e->records=ggml_custom_4d(g.ctx,GGML_TYPE_I32,4,count,1,1,args,1,nullptr,1,const_cast<char *>("vt_cohere_top2_v1"));
-        ggml_set_output(e->records);g.expand(e->records);
-        require(size_t(ggml_graph_n_nodes(g.graph))<=bound,VT_COHERE_LIMIT);
-        e->span=span;
-        g.run({e->records});
-    } else {
-        for(auto &input:e->g->inputs) {
-            if(input.first==e->tokens)std::memcpy(input.second.data(),tokens,size_t(count)*4);
-            else if(input.first==e->positions)std::memcpy(input.second.data(),pos,size_t(count)*4);
-            else if(input.first==e->tfirst)std::memcpy(input.second.data(),&tf,4);
+    auto e=verify_find(s.verify_cache,count,span);
+    try {
+        if(!e) {
+            verify_make_room(s.verify_cache);
+            e=std::make_shared<VerifyEntry>();e->k=count;e->span=span;
+            const size_t bound=512+count*(512+512*size_t(s.model->c.decoder_layers));
+            size_t capacity=4096;while(capacity<bound)capacity*=2;
+            e->g=std::make_unique<Graph>(s,capacity);auto &g=*e->g;g.greedy_decoder_graph=true;g.verifier_v2=true;s.profile_phase=7;s.profile_layer=64;
+            e->tokens=g.input(GGML_TYPE_I32,{int64_t(count)},tokens,size_t(count)*4);
+            e->positions=g.input(GGML_TYPE_I32,{int64_t(count)},pos,size_t(count)*4);
+            e->tfirst=g.input(GGML_TYPE_I32,{1},&tf,4);
+            auto x=ggml_get_rows(g.ctx,s.model->at("model.decoder.embed_tokens.weight"),e->tokens);
+            for(uint32_t layer=0;layer<s.model->c.decoder_layers;++layer)x=g.verifier_chain_layer(x,layer,e->positions,e->tfirst,tmin,span);
+            x=g.norm(x,"model.decoder.norm",s.model->c.decoder_epsilon);
+            Tensor args[]={g.decoder_group(x,{"model.decoder.embed_tokens"})[0]};
+            e->records=ggml_custom_4d(g.ctx,GGML_TYPE_I32,4,count,1,1,args,1,nullptr,1,const_cast<char *>("vt_cohere_top2_v1"));
+            ggml_set_output(e->records);g.expand(e->records);
+            require(size_t(ggml_graph_n_nodes(g.graph))<=bound,VT_COHERE_LIMIT);
+            g.run({e->records});
+            s.verify_cache.push_back(e);
+        } else {
+            for(auto &input:e->g->inputs) {
+                if(input.first==e->tokens)std::memcpy(input.second.data(),tokens,size_t(count)*4);
+                else if(input.first==e->positions)std::memcpy(input.second.data(),pos,size_t(count)*4);
+                else if(input.first==e->tfirst)std::memcpy(input.second.data(),&tf,4);
+            }
+            e->g->rerun();
         }
-        e->g->rerun();
-    }
 #if defined(VT_COHERE_HAS_METAL) && defined(VT_COHERE_RESIDENT_ENCODER)
-    if(s.model->o.backend==VT_COHERE_METAL)require(ggml_backend_metal_cohere_completed_ok(s.model->backend),VT_COHERE_COMPUTE);
+        if(s.model->o.backend==VT_COHERE_METAL)require(ggml_backend_metal_cohere_completed_ok(s.model->backend),VT_COHERE_COMPUTE);
 #endif
+    } catch(...) {
+        // A graph that failed once is never reused.
+        s.verify_cache.erase(std::remove(s.verify_cache.begin(),s.verify_cache.end(),e),s.verify_cache.end());
+        throw;
+    }
     ggml_backend_tensor_get(e->records,raw,0,size_t(count)*16);
     s.check();
 }
