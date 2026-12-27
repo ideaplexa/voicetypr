@@ -1,9 +1,12 @@
-//! Exact-output contract for the Nano Metal runtime. Needs the side-loaded
+//! Exact-output contract for the Nano runtime, on Metal and on CPU. Needs the side-loaded
 //! model and the public FLEURS clips, so it is ignored by default:
 //!
 //! VT_NANO_MODEL=<dir with nano-decoder-q4.gguf and drafter-v1/> \
 //! VT_NANO_CLIPS=<frozen-en-ja-100 dir> \
 //! cargo test --release --features metal --test golden -- --ignored
+//!
+//! `--features cpu` (or VT_COHERE_BACKEND=cpu) runs the same golden ids on the
+//! CPU backend, which has no spec path.
 //!
 //! VT_NANO_GOLDEN_BLESS=1 rewrites tests/golden/nano-q4.json (never in CI).
 
@@ -91,7 +94,8 @@ fn pinned_features_give_golden_token_ids_in_spec_and_plain_decode() {
         Some((head_w.as_path(), head_b.as_path())),
     )
     .expect("load");
-    assert!(runtime.spec(), "the CTC head must load for the spec arm");
+    let metal = cohere_speech_runtime::backend() == Some("metal");
+    assert_eq!(runtime.spec(), metal, "the CTC head loads on Metal only");
     let mut produced = Vec::new();
     for clip in &CLIPS {
         let samples = pcm(&clips, clip);
@@ -105,7 +109,7 @@ fn pinned_features_give_golden_token_ids_in_spec_and_plain_decode() {
             let (spec, stats) = runtime
                 .decode(&features, &prompt, Decode::Auto, &cancel, &mut || {})
                 .expect("spec decode");
-            assert_eq!(stats.spec, 1);
+            assert_eq!(stats.spec, u32::from(metal));
             assert_eq!(spec, plain, "{}: spec-v1 differs from greedy N8", clip.name);
         }
         produced.push(json!({
@@ -137,6 +141,9 @@ fn pinned_features_give_golden_token_ids_in_spec_and_plain_decode() {
 #[test]
 #[ignore = "needs the side-loaded Nano model and FLEURS clips"]
 fn cached_verifier_records_match_rebuilt_ones() {
+    if cohere_speech_runtime::backend() != Some("metal") {
+        return; // The verifier is Metal kernels.
+    }
     let model = PathBuf::from(std::env::var_os("VT_NANO_MODEL").expect("VT_NANO_MODEL"));
     let clips = PathBuf::from(std::env::var_os("VT_NANO_CLIPS").expect("VT_NANO_CLIPS"));
     let mut runtime = Runtime::load(&model.join("nano-decoder-q4.gguf"), None).expect("load");

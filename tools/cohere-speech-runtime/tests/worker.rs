@@ -19,6 +19,18 @@ const TYPES: [&str; 9] = [
     "fatal",
 ];
 
+/// What this build's `ready` line must name.
+fn expected_backend() -> Option<&'static str> {
+    let cpu_forced = std::env::var("VT_COHERE_BACKEND").is_ok_and(|v| v == "cpu");
+    if cfg!(feature = "metal") && !cpu_forced {
+        Some("metal")
+    } else if cfg!(feature = "cpu") {
+        Some("cpu")
+    } else {
+        None
+    }
+}
+
 struct Worker {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -57,7 +69,9 @@ impl Worker {
             lines,
             next: 0,
         };
-        assert_eq!(worker.next_line(Duration::from_secs(10))["type"], "ready");
+        let ready = worker.next_line(Duration::from_secs(10));
+        assert_eq!(ready["type"], "ready");
+        assert_eq!(ready["backend"], json!(expected_backend()));
         worker
     }
 
@@ -216,7 +230,7 @@ fn real_takes_keep_stdout_clean_and_cancel_acks_within_100ms() {
     let loaded = w.next_line(Duration::from_secs(120));
     assert_eq!(
         (loaded["type"].clone(), loaded["spec"].clone()),
-        (json!("loaded"), json!(true))
+        (json!("loaded"), json!(expected_backend() == Some("metal")))
     );
     let pcm = read_clip(clips.join("ja_jp/17808260654685775088.f32le"));
     let samples = json!(pcm.len() / 4);

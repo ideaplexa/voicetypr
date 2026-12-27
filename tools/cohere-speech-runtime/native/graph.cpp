@@ -563,7 +563,8 @@ Tensor Graph::encoder_layer(Tensor x, uint32_t i) {
 
 void Graph::expand(Tensor t) { ggml_build_forward_expand(graph, t); }
 static bool abort_graph(void * data) {
-    return static_cast<Session *>(data)->cancelled.load(std::memory_order_acquire);
+    const auto &s = *static_cast<Session *>(data);
+    return s.cancelled.load(std::memory_order_acquire) || cancel_requested(s.cancel_word);
 }
 void Graph::run(const std::vector<Tensor> & outputs) {
     if(build_start) {

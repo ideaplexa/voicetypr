@@ -18,8 +18,10 @@ path = "worker/bench.rs"
 
 [features]
 default = []
-# Native Metal runtime; builds only for macOS arm64 (aarch64-apple-darwin).
-metal = ["dep:cmake"]
+# Native runtime on the ggml CPU backend (macOS, Windows x64).
+cpu = ["dep:cmake"]
+# Adds the Metal backend; builds only for macOS arm64 (aarch64-apple-darwin).
+metal = ["cpu"]
 
 [dependencies]
 tokenizers = { version = "=0.22.2", default-features = false, features = ["unstable_wasm"] }

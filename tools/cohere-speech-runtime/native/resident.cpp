@@ -17,7 +17,7 @@ void load_ctc_head(Session &s,const char *weights,const char *bias) {
     s.ctc_w=ggml_new_tensor_2d(*s.ctc_ctx,GGML_TYPE_F16,1024,16385);s.ctc_b=ggml_new_tensor_1d(*s.ctc_ctx,GGML_TYPE_F32,16385);
     s.ctc_buffer.ptr=ggml_backend_alloc_ctx_tensors(*s.ctc_ctx,s.model->backend);require(s.ctc_buffer.ptr!=nullptr,VT_COHERE_MEMORY);
     for(auto pair:{std::make_pair(s.ctc_w,weights),std::make_pair(s.ctc_b,bias)}) {
-        FILE *f=std::fopen(pair.second,"rb");require(f!=nullptr,VT_COHERE_READ);std::vector<uint8_t> bytes(ggml_nbytes(pair.first));
+        FILE *f=ggml_fopen(pair.second,"rb");require(f!=nullptr,VT_COHERE_READ);std::vector<uint8_t> bytes(ggml_nbytes(pair.first));
         const size_t got=std::fread(bytes.data(),1,bytes.size(),f);const bool eof=std::fgetc(f)==EOF;std::fclose(f);require(got==bytes.size()&&eof,VT_COHERE_READ);
         ggml_backend_tensor_set(pair.first,bytes.data(),0,bytes.size());
     }

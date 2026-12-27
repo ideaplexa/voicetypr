@@ -5,3 +5,5 @@ src-tauri/models/onnxruntime/ThirdPartyNotices.txt -text -diff
 src-tauri/models/local-polish/* -text -diff
 src-tauri/models/local-light/* -text -diff
 *.cmake text eol=lf
+# The Nano upstream patch is admitted by SHA-256; keep its bytes on every OS.
+tools/cohere-speech-runtime/native/upstream/*.patch -text
