@@ -24,14 +24,17 @@ pub(crate) struct Facts<'a> {
 }
 
 impl Facts<'_> {
-    fn win32(&self) -> bool {
-        self.framework == "Win32" || self.framework == "WinForm"
+    /// A text box backed by a Win32 edit window, whose selection is read and
+    /// set by window message.
+    pub(crate) fn edit_window(&self) -> bool {
+        self.plain_text_box() && matches!(self.framework, "Win32" | "WinForm")
     }
 
-    /// A text box known to hold plain text only, so rewriting its value loses
-    /// nothing. Web and Electron fields are not: an `<input>` looks the same
-    /// as a rich `contenteditable` here, whose formatting a rewrite destroys.
-    fn plain_text_box(&self) -> bool {
+    /// A native text box known to hold plain text only, the only field written
+    /// at all. Web and Electron fields never are, even when empty: setting the
+    /// value of a rich `contenteditable` reads back as written while the app's
+    /// own editor state never gets the text.
+    pub(crate) fn plain_text_box(&self) -> bool {
         match self.framework {
             "Win32" => self.class.eq_ignore_ascii_case("Edit"),
             "WinForm" => self.class.to_ascii_uppercase().contains(".EDIT."),
@@ -41,30 +44,22 @@ impl Facts<'_> {
     }
 }
 
-/// The field's one selection as its TextPattern shows it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct View<'a> {
-    pub(crate) document: &'a [u16],
-    /// The document before the selection, and the selected text. None when
-    /// there is not exactly one selection.
-    pub(crate) selection: Option<(&'a [u16], &'a [u16])>,
-}
-
 /// The one value a write may set.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) value: Vec<u16>,
-    /// Where the caret belongs afterwards, when it can be put there: setting a
-    /// native text box's value moves it to the start.
+    /// Where the caret belongs afterwards, in a field whose caret can be set:
+    /// setting an edit window's value moves it to the start.
     pub(crate) caret: Option<usize>,
 }
 
 /// The value that writes `text` over the field's selection, or None when that
-/// cannot be done without risking what the field holds.
+/// cannot be done without risking what the field holds. `selection` is its
+/// start and end in UTF-16 units, where it can be read.
 pub(crate) fn plan(
     facts: &Facts<'_>,
     value: &[u16],
-    view: Option<View<'_>>,
+    selection: Option<(usize, usize)>,
     text: &str,
 ) -> Option<Plan> {
     if !facts.same_field
@@ -72,7 +67,8 @@ pub(crate) fn plan(
         || facts.read_only
         || !facts.enabled
         || !facts.edit_control
-        || (facts.win32() && facts.multiline_window)
+        || !facts.plain_text_box()
+        || (facts.edit_window() && facts.multiline_window)
         || value.len() > MAX_VALUE
         // Line breaks mean different things to different fields: paste them.
         || text.is_empty()
@@ -81,25 +77,11 @@ pub(crate) fn plan(
         return None;
     }
     let (start, end) = if value.is_empty() {
-        // Content the value does not show (an embedded object) is not empty.
-        if view.is_some_and(|view| !view.document.is_empty() && view.document != [u16::from(b'\n')])
-        {
-            return None;
-        }
         (0, 0)
     } else {
-        if !facts.plain_text_box() {
-            return None;
-        }
-        // The selection's offsets mean nothing unless both reads agree.
-        let view = view.filter(|view| view.document == value)?;
-        let (prefix, selected) = view.selection?;
-        let start = prefix.len();
-        let end = start.checked_add(selected.len())?;
-        if value.get(..start)? != prefix
-            || value.get(start..end)? != selected
-            || splits_pair(value, start)
-            || splits_pair(value, end)
+        // Only an edit window tells its selection without taking focus.
+        let (start, end) = selection.filter(|_| facts.edit_window())?;
+        if start > end || end > value.len() || splits_pair(value, start) || splits_pair(value, end)
         {
             return None;
         }
@@ -117,7 +99,7 @@ pub(crate) fn plan(
     next.extend_from_slice(&value[end..]);
     Some(Plan {
         value: next,
-        caret: facts.plain_text_box().then_some(caret),
+        caret: facts.edit_window().then_some(caret),
     })
 }
 

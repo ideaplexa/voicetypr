@@ -35,6 +35,7 @@ public static class Native {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
 }
 [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IVirtualDesktopManager {
@@ -181,10 +182,14 @@ try {
   $run = Probe 1 { Click 'B'; if (-not (Focused-On 'B')) { throw "Could not put focus in B ($(Where-Focus))" } }
   $s = Host-State
   $j = $run.json
-  $inA = $s.A.TrimEnd() -like 'A-start|*VT-PROBE-1'; $bClean = $s.B -eq 'B-start|'
-  if (-not $bClean -or ($s.A -ne 'A-start|' -and -not $inA)) { Record 'P1' 'FAIL' 'the marker landed outside A' $run $s }
+  # A straight write always adds the space after '|'; a paste adds it only when
+  # it can read the field in time. Anything else, a second copy above all, fails.
+  $written = $s.A -ceq 'A-start| VT-PROBE-1'
+  $inA = $written -or ($s.A -ceq 'A-start|VT-PROBE-1')
+  $bClean = $s.B -ceq 'B-start|'
+  if (-not $bClean -or ($s.A -cne 'A-start|' -and -not $inA)) { Record 'P1' 'FAIL' 'the marker landed outside A' $run $s }
   elseif (-not $run.clipboard_back) { Record 'P1' 'FAIL' 'the clipboard sentinel was not restored' $run $s }
-  elseif ($j.route -eq 'written' -and $j.read_back -and $j.pasted -eq 'written' -and $inA -and (Focused-On 'B')) { Record 'P1' 'PASS' 'written straight into A, focus stayed in B' $run $s }
+  elseif ($j.route -eq 'written' -and $j.read_back -and $j.pasted -eq 'written' -and $written -and (Focused-On 'B')) { Record 'P1' 'PASS' 'written straight into A, focus stayed in B' $run $s }
   elseif ($j.route -in @('returned via setfocus', 'returned via alt') -and $j.read_back -and $j.pasted -eq 'posted' -and $j.focus_ended -eq 'given_back' -and $inA -and (Focused-On 'B')) { Record 'P1' 'PASS' "$($j.route), marker in A, focus back in B" $run $s }
   else { Record 'P1' 'FAIL' 'no confirmed return with the marker in A and focus back in B' $run $s }
 
@@ -194,11 +199,13 @@ try {
   Click 'A'
   $aBefore = (Host-State).A
   $run = Probe 2 { [Native]::ShowWindow((Hwnd 'A'), 6) | Out-Null; Start-Sleep -Milliseconds 300; Click 'B' }
+  $minimised = [Native]::IsIconic((Hwnd 'A'))
   $s = Host-State
   $j = $run.json
-  $quiet = ($s.A -eq $aBefore) -and ($s.B -eq 'B-start|')
-  $wrote = ($s.A.TrimEnd() -like "$aBefore*VT-PROBE-2") -and ($s.B -eq 'B-start|')
-  if ($j.route -eq 'written' -and $wrote -and $run.clipboard_back -and (Focused-On 'B')) { Record 'P2' 'PASS' 'written into the minimised A, focus stayed in B' $run $s }
+  $quiet = ($s.A -ceq $aBefore) -and ($s.B -ceq 'B-start|')
+  $wrote = ($s.A -ceq "$aBefore VT-PROBE-2") -and ($s.B -ceq 'B-start|')
+  if (-not $minimised) { Record 'P2' 'FAIL' 'A did not stay minimised' $run $s }
+  elseif ($j.route -eq 'written' -and $j.read_back -and $j.pasted -eq 'written' -and $wrote -and $run.clipboard_back -and (Focused-On 'B')) { Record 'P2' 'PASS' 'written into the minimised A, focus stayed in B' $run $s }
   elseif (-not $quiet) { Record 'P2' 'FAIL' 'something landed in the minimised A or in B' $run $s }
   elseif (-not $run.clipboard_back) { Record 'P2' 'FAIL' 'the clipboard sentinel was not restored' $run $s }
   elseif ($j.route -eq 'held not_in_front' -and $j.pasted -eq 'none' -and (Focused-On 'B')) { Record 'P2' 'PASS' 'minimised window held, nothing typed, focus stayed in B' $run $s }
@@ -234,8 +241,8 @@ try {
     $s = Host-State
     $j = $run.json
     $quiet = ($s.A2 -eq 'A2-start|') -and ($s.B -eq 'B-start|')
-    $wrote = ($s.A2.TrimEnd() -like 'A2-start|*VT-PROBE-4') -and ($s.B -eq 'B-start|')
-    if ($j.route -eq 'written' -and $wrote -and $run.clipboard_back -and $onB -eq 1 -and $onA2 -eq 0) { Record 'P4' 'PASS' 'written into A2, no desktop switch' $run $s }
+    $wrote = ($s.A2 -ceq 'A2-start| VT-PROBE-4') -and ($s.B -ceq 'B-start|')
+    if ($j.route -eq 'written' -and $j.read_back -and $j.pasted -eq 'written' -and $wrote -and $run.clipboard_back -and $onB -eq 1 -and $onA2 -eq 0 -and (Focused-On 'B')) { Record 'P4' 'PASS' 'written into A2, no desktop switch' $run $s }
     elseif (-not $quiet) { Record 'P4' 'FAIL' 'something landed in A2 or in B' $run $s }
     elseif (-not $run.clipboard_back) { Record 'P4' 'FAIL' 'the clipboard sentinel changed' $run $s }
     elseif ($onB -ne 1 -or $onA2 -ne 0) { Record 'P4' 'FAIL' "the screen switched desktops (B on current: $onB, A2 on current: $onA2)" $run $s }

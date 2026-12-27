@@ -2,84 +2,68 @@
 //! The straight write: the field's value set whole through ValuePattern, only
 //! as [`splice::plan`] allows, and believed only when it reads back. Nothing
 //! here moves focus, and no field text is kept or logged.
-use super::super::splice::{self, Facts, Outcome, View};
+use super::super::splice::{self, Facts, Outcome};
 use super::*;
 use windows::core::BSTR;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Accessibility::{
-    IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End as END, TextPatternRangeEndpoint_Start as START,
-    TextUnit_Character, UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    IUIAutomationValuePattern, UIA_EditControlTypeId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, GetWindowThreadProcessId, ES_MULTILINE, GWL_STYLE,
+    GetWindowLongW, GetWindowThreadProcessId, IsWindowUnicode, SendMessageTimeoutW, ES_MULTILINE,
+    GWL_STYLE, SMTO_ABORTIFHUNG,
 };
 
-/// The field's value and selection, as read together.
-#[derive(PartialEq, Eq)]
-struct Contents {
-    value: Vec<u16>,
-    document: Option<Vec<u16>>,
-    selection: Option<(Vec<u16>, Vec<u16>)>,
-}
-
-impl Contents {
-    fn view(&self) -> Option<View<'_>> {
-        self.document.as_deref().map(|document| View {
-            document,
-            selection: self
-                .selection
-                .as_ref()
-                .map(|(prefix, selected)| (prefix.as_slice(), selected.as_slice())),
-        })
-    }
-}
-
-fn text_of(range: &IUIAutomationTextRange) -> Option<Vec<u16>> {
-    // SAFETY: a live range inside an MTA apartment. One unit past the cap, so
-    // a truncated document is never taken for the whole one.
-    let text = unsafe { range.GetText(splice::MAX_VALUE as i32 + 1) }.ok()?;
-    Some(text.to_vec())
-}
-
-fn selected(
-    pattern: &IUIAutomationTextPattern,
-    document: &IUIAutomationTextRange,
-) -> Option<(Vec<u16>, Vec<u16>)> {
-    // SAFETY: live pattern and ranges inside an MTA apartment; the prefix is
-    // a range of our own, so moving its end moves nothing in the field.
-    unsafe {
-        let ranges = pattern.GetSelection().ok()?;
-        if ranges.Length().ok()? != 1 {
-            return None;
-        }
-        let selection = ranges.GetElement(0).ok()?;
-        let prefix = document.Clone().ok()?;
-        prefix.MoveEndpointByRange(END, &selection, START).ok()?;
-        Some((text_of(&prefix)?, text_of(&selection)?))
-    }
-}
+// Winuser.h values; the crate keeps them behind the unused Controls feature.
+const EM_GETSEL: u32 = 0x00B0;
+const EM_SETSEL: u32 = 0x00B1;
 
 fn value_of(pattern: &IUIAutomationValuePattern) -> Option<Vec<u16>> {
     // SAFETY: a live pattern inside an MTA apartment.
     Some(unsafe { pattern.CurrentValue() }.ok()?.to_vec())
 }
 
-fn contents(element: &Element, value: &IUIAutomationValuePattern) -> Option<Contents> {
-    // SAFETY: UIA calls inside an MTA apartment.
-    let pattern: Option<IUIAutomationTextPattern> =
-        unsafe { element.element.GetCurrentPatternAs(UIA_TextPatternId) }.ok();
-    // SAFETY: as above.
-    let range = pattern
-        .as_ref()
-        .and_then(|pattern| unsafe { pattern.DocumentRange() }.ok());
-    Some(Contents {
-        value: value_of(value)?,
-        document: range.as_ref().and_then(text_of),
-        selection: pattern
-            .as_ref()
-            .zip(range.as_ref())
-            .and_then(|(pattern, range)| selected(pattern, range)),
-    })
+/// An edit window's message, bounded like every other call to another app.
+fn send(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    // SAFETY: the callers send system edit messages, whose pointers Windows
+    // marshals across processes; a hung app is given up on.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window,
+            message,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG,
+            TIMEOUT_MS,
+            None,
+        )
+    };
+    sent.0 != 0
+}
+
+/// The selection of a Win32 edit window, in UTF-16 units. An ANSI window
+/// counts in bytes of its code page, so it answers None.
+fn selection(window: HWND) -> Option<(usize, usize)> {
+    // SAFETY: only reads the window's kind.
+    if !unsafe { IsWindowUnicode(window) }.as_bool() {
+        return None;
+    }
+    let (mut start, mut end) = (u32::MAX, u32::MAX);
+    let sent = send(
+        window,
+        EM_GETSEL,
+        WPARAM(&mut start as *mut u32 as usize),
+        LPARAM(&mut end as *mut u32 as isize),
+    );
+    // Offsets left untouched are no selection: the plan refuses them.
+    sent.then_some((start as usize, end as usize))
+}
+
+/// The field's edit window, when it has one.
+fn edit_window(element: &Element) -> Option<HWND> {
+    // SAFETY: UIA call inside an MTA apartment.
+    let window = unsafe { element.element.CurrentNativeWindowHandle() }.ok()?;
+    (!window.0.is_null()).then_some(window)
 }
 
 /// The captured element, still in the process and window it was captured in
@@ -140,44 +124,11 @@ fn with_facts<T>(
     }
 }
 
-/// Put the caret after the written text, where a paste would leave it. Best
-/// effort: the text is already confirmed.
-fn place_caret(element: &Element, value: &[u16], caret: usize) {
-    // UIA moves by characters (a surrogate pair or CRLF may be one), so move
-    // by code points and check what the range then covers.
-    let Ok(steps) = i32::try_from(char::decode_utf16(value[..caret].iter().copied()).count())
-    else {
-        return;
-    };
-    // SAFETY: UIA calls inside an MTA apartment on ranges of our own.
-    unsafe {
-        let Ok(pattern) = element
-            .element
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-        else {
-            return;
-        };
-        let Ok(range) = pattern.DocumentRange() else {
-            return;
-        };
-        if range.MoveEndpointByRange(END, &range, START).is_err()
-            || range.Move(TextUnit_Character, steps).is_err()
-        {
-            return;
-        }
-        let Ok(prefix) = pattern.DocumentRange() else {
-            return;
-        };
-        if prefix.MoveEndpointByRange(END, &range, START).is_ok()
-            && text_of(&prefix).as_deref() == Some(&value[..caret])
-        {
-            let _ = range.Select();
-        }
-    }
-}
-
 /// Write the text over the field's selection without moving focus (R3).
 /// `commit` is the take's last check, right before the write.
+///
+/// No TextPattern range is ever used: the Win32 edit proxy takes focus in
+/// `Select`, `Move` and `MoveEndpointByRange`.
 pub(in crate::insertion::return_to_field) fn write(
     element: &Element,
     text: &str,
@@ -198,17 +149,22 @@ pub(in crate::insertion::return_to_field) fn write(
     }) else {
         return Write::NotTried;
     };
-    // Refuse a protected field before anything in it is read.
-    if with_facts(automation, element, &value, |facts| {
-        !facts.same_field || facts.password || facts.read_only || !facts.edit_control
-    }) {
+    // Refuse any other field before anything in it is read.
+    let (allowed, window) = with_facts(automation, element, &value, |facts| {
+        (
+            facts.same_field && !facts.password && !facts.read_only && facts.plain_text_box(),
+            facts.edit_window().then(|| edit_window(element)).flatten(),
+        )
+    });
+    if !allowed {
         return Write::NotTried;
     }
-    let Some(before) = contents(element, &value) else {
+    let Some(before) = value_of(&value) else {
         return Write::NotTried;
     };
+    let selected = window.and_then(selection);
     let Some(planned) = with_facts(automation, element, &value, |facts| {
-        splice::plan(facts, &before.value, before.view(), text)
+        splice::plan(facts, &before, selected, text)
     }) else {
         return Write::NotTried;
     };
@@ -216,12 +172,14 @@ pub(in crate::insertion::return_to_field) fn write(
         return Write::Discarded;
     }
     // The whole value is replaced, so anything that changed since the plan
-    // would be lost: check again at the write itself.
-    let unchanged = contents(element, &value).is_some_and(|now| now == before)
-        && with_facts(automation, element, &value, |facts| {
-            facts.same_field && !facts.password && !facts.read_only && facts.enabled
-        });
-    if !unchanged {
+    // would be lost. Every other question is asked first, and the value is
+    // read last, so typing has as little time as possible to slip in.
+    let ready = with_facts(automation, element, &value, |facts| {
+        facts.same_field && !facts.password && !facts.read_only && facts.enabled
+    }) && window.and_then(selection) == selected
+        && is_focused(element) == Some(false)
+        && value_of(&value).as_ref() == Some(&before);
+    if !ready {
         uncommit();
         return Write::NotTried;
     }
@@ -233,15 +191,17 @@ pub(in crate::insertion::return_to_field) fn write(
     for _ in 0..5 {
         thread::sleep(Duration::from_millis(20));
         let after = value_of(&value);
-        outcome = splice::outcome(failed, &before.value, &planned.value, after.as_deref());
+        outcome = splice::outcome(failed, &before, &planned.value, after.as_deref());
         if outcome != Outcome::Unconfirmed {
             break;
         }
     }
     match outcome {
         Outcome::Written => {
-            if let Some(caret) = planned.caret {
-                place_caret(element, &planned.value, caret);
+            // Where a paste would leave it. EM_SETSEL moves no focus; the text
+            // is confirmed, so a failure here changes nothing.
+            if let Some((window, caret)) = window.zip(planned.caret) {
+                let _ = send(window, EM_SETSEL, WPARAM(caret), LPARAM(caret as isize));
             }
             Write::Written
         }

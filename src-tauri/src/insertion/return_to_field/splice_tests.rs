@@ -18,136 +18,114 @@ fn native() -> Facts<'static> {
     }
 }
 
-/// A Chromium or Electron edit control.
-fn web() -> Facts<'static> {
+fn framework(framework: &'static str, class: &'static str) -> Facts<'static> {
     Facts {
-        framework: "Chrome",
-        class: "",
+        framework,
+        class,
         ..native()
     }
 }
 
-/// `value` with `before|selected` of the selection, written with `text`.
-fn write_at(facts: &Facts<'_>, before: &str, selected: &str, after: &str, text: &str) -> Plan {
+/// `before|selected|after`, with `selected` selected, written with `text`.
+fn write_at(before: &str, selected: &str, after: &str, text: &str) -> Plan {
     let value = utf16(&format!("{before}{selected}{after}"));
-    let (before, selected) = (utf16(before), utf16(selected));
-    let view = View {
-        document: &value,
-        selection: Some((&before, &selected)),
-    };
-    plan(facts, &value, Some(view), text).expect("a safe write")
+    let start = utf16(before).len();
+    let end = start + utf16(selected).len();
+    plan(&native(), &value, Some((start, end)), text).expect("a safe write")
 }
 
 #[test]
-fn an_empty_field_takes_the_text_as_it_is() {
+fn an_empty_native_text_box_takes_the_text_as_it_is() {
     let planned = plan(&native(), &[], None, "Hello there").unwrap();
     assert_eq!(planned.value, utf16("Hello there"));
     assert_eq!(planned.caret, Some(11));
-    // A web field too, but its caret is left alone.
-    let planned = plan(&web(), &[], None, "Hello").unwrap();
-    assert_eq!(planned.value, utf16("Hello"));
-    assert_eq!(planned.caret, None);
+    // WPF and XAML boxes have no edit window to place a caret in.
+    for framework_id in ["WPF", "XAML"] {
+        let planned = plan(&framework(framework_id, "TextBox"), &[], None, "Hello").unwrap();
+        assert_eq!(planned.value, utf16("Hello"));
+        assert_eq!(planned.caret, None);
+    }
+}
+
+/// A rich editor reads back a set value that its app never receives.
+#[test]
+fn web_and_unknown_fields_are_never_written_even_when_empty() {
+    for (framework_id, class) in [
+        ("Chrome", ""),
+        ("Chrome", "Edit"),
+        ("Gecko", ""),
+        ("", ""),
+        ("Win32", "RICHEDIT50W"),
+        ("WinForm", "WindowsForms10.RichEdit20W.app.0.1"),
+        ("XAML", "RichEditBox"),
+    ] {
+        let facts = framework(framework_id, class);
+        assert_eq!(
+            plan(&facts, &[], None, "hi"),
+            None,
+            "{framework_id} {class}"
+        );
+        let value = utf16("draft");
+        assert_eq!(plan(&facts, &value, Some((5, 5)), "hi"), None);
+    }
 }
 
 #[test]
-fn an_empty_value_over_content_is_not_an_empty_field() {
-    let object = utf16("\u{fffc}");
-    let view = View {
-        document: &object,
-        selection: None,
-    };
-    assert_eq!(plan(&web(), &[], Some(view), "Hello"), None);
+fn only_an_edit_window_is_rewritten_when_it_holds_text() {
+    let value = utf16("draft");
+    for (framework_id, class, safe) in [
+        ("Win32", "Edit", true),
+        ("WinForm", "WindowsForms10.EDIT.app.0.1", true),
+        ("WPF", "TextBox", false),
+        ("XAML", "TextBox", false),
+    ] {
+        let facts = framework(framework_id, class);
+        assert_eq!(
+            plan(&facts, &value, Some((5, 5)), "hi").is_some(),
+            safe,
+            "{framework_id} {class}"
+        );
+    }
 }
 
 #[test]
 fn text_is_spliced_at_the_caret_with_the_space_a_paste_would_get() {
-    let planned = write_at(&native(), "one", "", " three", "two");
+    let planned = write_at("one", "", " three", "two");
     assert_eq!(planned.value, utf16("one two three"));
     assert_eq!(planned.caret, Some(7));
 }
 
 #[test]
 fn text_replaces_only_the_selection() {
-    let planned = write_at(&native(), "keep ", "old", " this", "new");
+    let planned = write_at("keep ", "old", " this", "new");
     assert_eq!(planned.value, utf16("keep new this"));
     assert_eq!(planned.caret, Some(8));
 }
 
 #[test]
 fn offsets_are_utf16_units() {
-    let planned = write_at(&native(), "héllo 😀", "", " 🎉end", "ok");
+    let planned = write_at("héllo 😀", "", " 🎉end", "ok");
     assert_eq!(planned.value, utf16("héllo 😀 ok 🎉end"));
     assert_eq!(planned.caret, Some(11));
-    let planned = write_at(&native(), "a ", "😀", " b", "🎉");
+    let planned = write_at("a ", "😀", " b", "🎉");
     assert_eq!(planned.value, utf16("a 🎉 b"));
 }
 
 #[test]
-fn a_selection_inside_a_surrogate_pair_is_not_written() {
+fn an_unknown_or_impossible_selection_never_touches_text() {
     let value = utf16("a😀b");
-    let view = View {
-        document: &value,
-        selection: Some((&value[..2], &[])),
-    };
-    assert_eq!(plan(&native(), &value, Some(view), "x"), None);
-}
-
-#[test]
-fn an_unknown_or_disagreeing_caret_never_touches_text() {
-    let value = utf16("draft");
-    let other = utf16("draft\n");
-    let wrong = utf16("xx");
-    for view in [
+    for selection in [
         None,
-        Some(View {
-            document: &value,
-            selection: None,
-        }),
-        Some(View {
-            document: &other,
-            selection: Some((&other[..5], &[])),
-        }),
-        Some(View {
-            document: &value,
-            selection: Some((&wrong, &[])),
-        }),
-        Some(View {
-            document: &value,
-            selection: Some((&value, &wrong)),
-        }),
+        Some((3, 1)), // Backwards.
+        Some((0, 5)), // Past the end.
+        Some((5, 5)), // Past the end.
+        Some((2, 2)), // Inside the surrogate pair.
+        Some((0, 2)), // Ends inside it.
     ] {
-        assert_eq!(plan(&native(), &value, view, "hi"), None, "{view:?}");
-    }
-}
-
-#[test]
-fn only_plain_text_boxes_are_rewritten_when_they_hold_text() {
-    let value = utf16("draft");
-    let view = Some(View {
-        document: &value,
-        selection: Some((&value, &[])),
-    });
-    for (framework, class, safe) in [
-        ("Win32", "Edit", true),
-        ("WinForm", "WindowsForms10.EDIT.app.0.1", true),
-        ("WPF", "TextBox", true),
-        ("XAML", "TextBox", true),
-        ("Win32", "RICHEDIT50W", false),
-        ("WinForm", "WindowsForms10.RichEdit20W.app.0.1", false),
-        ("XAML", "RichEditBox", false),
-        ("Chrome", "", false),
-        ("Gecko", "", false),
-        ("", "", false),
-    ] {
-        let facts = Facts {
-            framework,
-            class,
-            ..native()
-        };
         assert_eq!(
-            plan(&facts, &value, view, "hi").is_some(),
-            safe,
-            "{framework} {class}"
+            plan(&native(), &value, selection, "x"),
+            None,
+            "{selection:?}"
         );
     }
 }
@@ -190,11 +168,7 @@ fn line_breaks_and_oversized_values_are_left_to_the_paste() {
     assert_eq!(plan(&native(), &[], None, "one\ntwo"), None);
     assert_eq!(plan(&native(), &[], None, ""), None);
     let value = vec![u16::from(b'a'); MAX_VALUE + 1];
-    let view = View {
-        document: &value,
-        selection: Some((&value, &[])),
-    };
-    assert_eq!(plan(&native(), &value, Some(view), "hi"), None);
+    assert_eq!(plan(&native(), &value, Some((0, 0)), "hi"), None);
 }
 
 #[test]
