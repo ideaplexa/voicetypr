@@ -1,4 +1,4 @@
-mod app_category;
+use voicetypr_core::app_category;
 pub(crate) mod app_rules;
 pub(crate) mod browser_site;
 #[cfg(test)]

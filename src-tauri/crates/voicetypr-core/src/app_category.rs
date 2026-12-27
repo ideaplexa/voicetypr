@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::writing::ContextHint;
+use crate::context_hint::ContextHint;
 
 /// Curated AI assistant and agent app tokens. Checked first: text dictated
 /// here is a prompt, not a chat message.
@@ -209,7 +209,7 @@ fn classify_name(name: &str) -> Option<AppCategory> {
 /// Windows `\` separators. Done manually (not via [`std::path::Path`]) so the
 /// stem resolves correctly regardless of the host platform — e.g. a Windows
 /// path captured on a machine classified on macOS.
-pub(super) fn process_stem_lower(process_path: &str) -> Option<String> {
+pub fn process_stem_lower(process_path: &str) -> Option<String> {
     let file_name = process_path.rsplit(['/', '\\']).next()?;
     let stem = file_name
         .rsplit_once('.')
@@ -262,7 +262,7 @@ pub fn category_prompt_hint(category: AppCategory) -> Option<&'static str> {
 
 /// Replaces the Terminal nudge when nothing shows whether a shell or an agent
 /// is reading: exact where it is technical, never rewritten into a command.
-pub(crate) const UNKNOWN_TERMINAL_HINT: &str = "This is a terminal, and the text may be a command or a plain sentence. Keep commands, flags, file paths, identifiers and casing exactly as spoken. Keep sentences as sentences; do not turn them into shell commands. Do not add a trailing period to a command.";
+pub const UNKNOWN_TERMINAL_HINT: &str = "This is a terminal, and the text may be a command or a plain sentence. Keep commands, flags, file paths, identifiers and casing exactly as spoken. Keep sentences as sentences; do not turn them into shell commands. Do not add a trailing period to a command.";
 
 /// Human-readable label for a category (e.g. for the history badge).
 pub fn category_label(category: AppCategory) -> &'static str {
@@ -283,7 +283,6 @@ pub fn category_label(category: AppCategory) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::writing::ContextHint;
 
     fn hint(app_name: Option<&str>, process_path: Option<&str>) -> ContextHint {
         ContextHint {

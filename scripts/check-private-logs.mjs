@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const RUST_SCAN_ROOTS = ['src-tauri/src', 'src-tauri/crates/voicetypr-cloud-stt/src'];
+const RUST_SCAN_ROOTS = ['src-tauri/src', 'src-tauri/crates/voicetypr-cloud-stt/src', 'src-tauri/crates/voicetypr-core/src'];
 
 function* rustFiles(dir) {
   if (!existsSync(dir)) return;

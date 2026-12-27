@@ -1,0 +1,15 @@
+[package]
+name = "voicetypr-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Platform-neutral dictation policy shared by every front end. No Tauri and no
+# OS APIs: this crate must build for desktop and mobile targets.
+[lib]
+name = "voicetypr_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+transcript-text = { path = "../transcript-text" }
