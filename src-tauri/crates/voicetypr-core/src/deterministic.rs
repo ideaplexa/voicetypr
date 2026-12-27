@@ -19,7 +19,7 @@ use crate::format::{
     TakeTimings as CoreTakeTimings, TimedSpan as CoreTimedSpan,
 };
 use crate::indic::{Delivery, IndicOutputSettings};
-use crate::languages::language_scope_matches;
+use crate::languages::{is_language_supported, language_scope_matches};
 use crate::library_rules::{
     apply_final_restoration_guard, apply_replacement_rules, apply_snippet_rule, sanitize_transcript,
 };
@@ -30,7 +30,7 @@ use crate::snippets::Snippet;
 use crate::spoken_punctuation::apply_spoken_punctuation;
 use crate::terminal_agents::{detect_terminal_agent, PolishDestination};
 use crate::voice_commands::{classify_utterance, Utterance, VoiceCommand};
-use crate::writing_record::{AppliedWritingOperation, WritingOperationKind};
+use crate::writing_record::{AppliedWritingOperation, WritingOperationKind, WritingWarning};
 
 /// Owned, serde-friendly span timing for a take.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +145,26 @@ pub struct DeterministicOutcome {
     pub skip_blocker: Option<SkipBlocker>,
     #[serde(default)]
     pub operations: Vec<AppliedWritingOperation>,
+    #[serde(default)]
+    pub warnings: Vec<WritingWarning>,
+}
+
+/// Matches desktop `present_language`: sentinel values and unsupported
+/// languages are absent, while supported tags keep their spelling.
+fn present_transcript_language(language: Option<&str>) -> Option<&str> {
+    language.map(str::trim).filter(|language| {
+        !language.is_empty()
+            && !language.eq_ignore_ascii_case("auto")
+            && !language.eq_ignore_ascii_case("same_as_transcript")
+            && is_language_supported(
+                language
+                    .split(['-', '_'])
+                    .next()
+                    .unwrap_or(language)
+                    .to_ascii_lowercase()
+                    .as_str(),
+            )
+    })
 }
 
 fn resolve_destination(input: &DeterministicInput) -> (AppCategory, Option<PolishDestination>) {
@@ -189,7 +209,7 @@ fn protected_terms_for(
 
 /// Run the pure deterministic writing stages for one take.
 pub fn run_deterministic(input: &DeterministicInput) -> DeterministicOutcome {
-    let language = input.transcript_language.as_deref();
+    let language = present_transcript_language(input.transcript_language.as_deref());
     let (app_category, polish_destination) = resolve_destination(input);
     let mut operations = Vec::new();
 
@@ -206,6 +226,7 @@ pub fn run_deterministic(input: &DeterministicInput) -> DeterministicOutcome {
                     should_skip_polish: true,
                     skip_blocker: None,
                     operations: Vec::new(),
+                    warnings: Vec::new(),
                 };
             }
             Utterance::Literal(literal) => working = literal,
@@ -263,6 +284,8 @@ pub fn run_deterministic(input: &DeterministicInput) -> DeterministicOutcome {
 
     let protected_terms =
         protected_terms_for(&input.protected_terms, &input.replacements, language);
+    // Desktop hosted Polish decides its skip on the pre-format library text.
+    let pre_format_text = library.text.clone();
     let mut text = library.text.clone();
     if input.format_text && !library.literal_locked {
         let words: Option<Vec<CoreTimedSpan<'_>>> = input
@@ -312,8 +335,8 @@ pub fn run_deterministic(input: &DeterministicInput) -> DeterministicOutcome {
     text = guarded;
     operations.extend(guard_operations);
 
+    let mut warnings = Vec::new();
     if !library.literal_locked {
-        let mut warnings = Vec::new();
         Delivery {
             code: language.unwrap_or(""),
             settings: input.indic_settings,
@@ -329,21 +352,23 @@ pub fn run_deterministic(input: &DeterministicInput) -> DeterministicOutcome {
     let polish_eligible = input.polish_enabled
         && input.preset.requires_ai_formatting()
         && !library.literal_locked
-        && !text.trim().is_empty();
+        && !pre_format_text.trim().is_empty();
     let (should_skip_polish, skip_blocker) = if !polish_eligible {
         (true, None)
     } else {
         let disfluency = DisfluencyPolicy::from_remove_fillers(input.remove_fillers);
         let blockers = skip::skip_blockers_with_word_limit(
-            &text,
+            &pre_format_text,
             input.preset,
             language,
             disfluency,
             Some(DEFAULT_MAX_WORDS),
         );
         let blocker = blockers.first().copied();
-        let skip =
-            blocker.is_none() && skip::should_skip(&text, input.preset, language, disfluency);
+        // Spoken punctuation bypasses the skip gate, matching desktop Polish.
+        let skip = !input.spoken_punctuation
+            && blocker.is_none()
+            && skip::should_skip(&pre_format_text, input.preset, language, disfluency);
         (skip, blocker)
     };
 
@@ -356,6 +381,7 @@ pub fn run_deterministic(input: &DeterministicInput) -> DeterministicOutcome {
         should_skip_polish,
         skip_blocker,
         operations,
+        warnings,
     }
 }
 

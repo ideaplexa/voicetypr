@@ -1,5 +1,5 @@
 use super::*;
-use crate::indic::{IndicNumerals, IndicOutputRule, IndicPunctuation};
+use crate::indic::{IndicNumerals, IndicOutputRule, IndicPunctuation, IndicScript};
 
 fn input(raw_text: &str) -> DeterministicInput {
     DeterministicInput {
@@ -14,6 +14,16 @@ fn bengali_native_settings() -> IndicOutputSettings {
         bn: IndicOutputRule {
             punctuation: IndicPunctuation::Native,
             numerals: IndicNumerals::Native,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn bengali_romanized_settings() -> IndicOutputSettings {
+    IndicOutputSettings {
+        bn: IndicOutputRule {
+            script: IndicScript::Romanized,
             ..Default::default()
         },
         ..Default::default()
@@ -177,6 +187,49 @@ fn indic_output_preferences_apply_to_final_text() {
         .operations
         .iter()
         .any(|operation| operation.kind == WritingOperationKind::IndicOutput));
+    assert!(outcome.warnings.is_empty());
+}
+
+#[test]
+fn indic_warning_is_surfaced_on_outcome() {
+    let outcome = run_deterministic(&DeterministicInput {
+        raw_text: "মোট ৭।".to_string(),
+        transcript_language: Some("bn".to_string()),
+        indic_settings: bengali_romanized_settings(),
+        format_text: false,
+        ..input("")
+    });
+
+    assert_eq!(outcome.final_text, "মোট ৭।");
+    assert!(outcome
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "indic_script_unavailable"));
+}
+
+#[test]
+fn sentinel_languages_are_treated_as_absent() {
+    for language in [
+        "",
+        "   ",
+        "auto",
+        "AUTO",
+        " same_as_transcript ",
+        "SAME_AS_TRANSCRIPT",
+    ] {
+        let outcome = run_deterministic(&DeterministicInput {
+            raw_text: "Um, this that plan".to_string(),
+            transcript_language: Some(language.to_string()),
+            format_text: true,
+            remove_fillers: true,
+            auto_paragraphs: false,
+            ..input("")
+        });
+        assert_eq!(
+            outcome.final_text, "This that plan",
+            "language: {language:?}"
+        );
+    }
 }
 
 #[test]
@@ -202,6 +255,32 @@ fn skip_polish_decision_and_blocker() {
     });
     assert!(!filler.should_skip_polish);
     assert_eq!(filler.skip_blocker, Some(SkipBlocker::FillerOrHedgeWord));
+
+    // Desktop decides skip on pre-format text even when the delivered text is formatted.
+    let pre_format = run_deterministic(&DeterministicInput {
+        raw_text: "Um, hello.".to_string(),
+        preset: EnhancementPreset::CleanDictation,
+        polish_enabled: true,
+        format_text: true,
+        remove_fillers: true,
+        ..input("")
+    });
+    assert_eq!(pre_format.final_text, "Hello.");
+    assert!(!pre_format.should_skip_polish);
+    assert_eq!(
+        pre_format.skip_blocker,
+        Some(SkipBlocker::FillerOrHedgeWord)
+    );
+
+    let spoken_punctuation = run_deterministic(&DeterministicInput {
+        raw_text: "Ready.".to_string(),
+        preset: EnhancementPreset::CleanDictation,
+        polish_enabled: true,
+        format_text: false,
+        spoken_punctuation: true,
+        ..input("")
+    });
+    assert!(!spoken_punctuation.should_skip_polish);
 
     let reshaping = run_deterministic(&DeterministicInput {
         raw_text: "Ready.".to_string(),
