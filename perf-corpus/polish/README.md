@@ -86,9 +86,14 @@ voicetypr polish-eval --skip-shadow --golden perf-corpus/polish/local/real.jsonl
 ```
 
 Offline: no provider, key or network. It writes `skip-shadow.json` and `.md`
-(counts, rates and case ids only) for `baseline_skip_rs` (the production
-`ai/skip.rs`) and `candidate_lexical_shadow` (an experiment in
-`ai/polish_eval/skip_score.rs`; nothing in the app calls it). Both assume
+(counts, rates and case ids only) for `baseline_skip_rs` (the `ai/skip.rs`
+rules frozen in `ai/polish_eval/skip_legacy.rs`, so later production changes
+still compare against them) and `candidate_lexical_shadow` (an experiment in
+`ai/polish_eval/skip_score.rs`; nothing in the app calls it). The candidate
+keeps every production check and relaxes two: no word cap, and "no", "like",
+"sorry", "rather" and "actually" pass with a plain word on both sides. It is
+English only until other languages have labels. An unpunctuated correction such
+as "Monday no Tuesday" still looks ordinary to it. Both assume
 "Remove filler words" is on. Off-style cases are counted as Polish disabled,
 outside the matrix. A positive is a skip: precision is `tp/(tp+fp)`, recall
 `tp/(tp+fn)`, false-skip rate `fp/(fp+tn)`; an empty denominator is null.

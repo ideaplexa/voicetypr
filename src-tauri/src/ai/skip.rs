@@ -149,20 +149,38 @@ pub(crate) fn skip_blockers_with_word_limit(
     {
         blockers.push(SkipBlocker::RepairOrCommandPhrase);
     }
-    // All adjacent repeated n-grams, including single words and punctuation variants.
     // A repeated reaction ("haha haha"), or a kept hesitation, is meant.
-    let meant = |word: &&str| {
+    let meant = |word: &str| {
         is_protected_reaction(word)
-            || disfluency == DisfluencyPolicy::Keep && ENGLISH_HESITATIONS.contains(word)
+            || disfluency == DisfluencyPolicy::Keep && ENGLISH_HESITATIONS.contains(&word)
     };
-    if (1..=words.len() / 2).any(|size| {
-        words
-            .windows(size * 2)
-            .any(|w| w[..size] == w[size..] && !w.iter().all(meant))
-    }) {
+    if has_adjacent_repeat(&words, meant) {
         blockers.push(SkipBlocker::AdjacentRepeat);
     }
     blockers
+}
+
+/// Any n-gram directly followed by itself ("send it send it"), unless every
+/// word in it is `meant`. One pass per n-gram length with no re-slicing, so an
+/// uncapped take stays cheap even when it repeats meant words throughout.
+pub(crate) fn has_adjacent_repeat(words: &[&str], meant: impl Fn(&str) -> bool) -> bool {
+    let meant: Vec<bool> = words.iter().map(|word| meant(word)).collect();
+    (1..=words.len() / 2).any(|size| {
+        // Consecutive positions equal to the one `size` later, and the last
+        // position holding a word that is not meant.
+        let (mut run, mut unmeant) = (0, None);
+        words
+            .iter()
+            .zip(&words[size..])
+            .enumerate()
+            .any(|(index, (word, later))| {
+                if !meant[index] {
+                    unmeant = Some(index);
+                }
+                run = if word == later { run + 1 } else { 0 };
+                run >= size && unmeant.is_some_and(|last| last + size > index)
+            })
+    })
 }
 
 #[cfg(test)]
@@ -311,6 +329,29 @@ mod tests {
             "Ship it today, scratch that, tomorrow.",
         ] {
             assert!(!skips(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn repeat_scan_matches_the_window_comparison_it_replaced() {
+        const VOCABULARY: [&str; 3] = ["a", "b", "haha"];
+        let meant = |word: &str| word == "haha";
+        for length in 0..=8_u32 {
+            for mut code in 0..3_usize.pow(length) {
+                let words: Vec<_> = (0..length)
+                    .map(|_| {
+                        let word = VOCABULARY[code % 3];
+                        code /= 3;
+                        word
+                    })
+                    .collect();
+                let naive = (1..=words.len() / 2).any(|size| {
+                    words
+                        .windows(size * 2)
+                        .any(|w| w[..size] == w[size..] && !w.iter().all(|word| meant(word)))
+                });
+                assert_eq!(has_adjacent_repeat(&words, meant), naive, "{words:?}");
+            }
         }
     }
 
