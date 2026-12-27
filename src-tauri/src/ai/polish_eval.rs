@@ -17,6 +17,7 @@ use std::{
 
 mod after_format;
 mod fixture;
+mod skip_legacy;
 mod skip_report;
 mod skip_score;
 mod weak_labels;

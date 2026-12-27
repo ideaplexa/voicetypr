@@ -17,7 +17,7 @@ pub(crate) fn contains_any_phrase(words: &[&str], phrases: &[&str]) -> bool {
 }
 
 /// The text before and after each whole-word occurrence of `phrase`.
-fn whole_matches<'a>(
+pub(crate) fn whole_matches<'a>(
     lower: &'a str,
     phrase: &'a str,
 ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {

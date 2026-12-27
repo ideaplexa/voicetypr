@@ -8,18 +8,15 @@ mod render;
 use self::{load::load, render::scoreboard};
 use super::{
     after_format,
+    skip_legacy::{self, MAX_WORDS},
     skip_score::{self, DECIDERS, POLICY},
     weak_labels::WeakLabels,
 };
-use crate::ai::{
-    polish_cli::Style,
-    polish_score::GoldenCase,
-    skip::{skip_blockers_with_word_limit, SkipBlocker, DEFAULT_MAX_WORDS},
-};
+use crate::ai::{polish_cli::Style, polish_score::GoldenCase, skip::SkipBlocker};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, fs, path::Path};
 
-const WORD_LIMITS: [Option<usize>; 4] = [Some(DEFAULT_MAX_WORDS), Some(60), Some(100), None];
+const WORD_LIMITS: [Option<usize>; 4] = [Some(MAX_WORDS), Some(60), Some(100), None];
 /// Upper word count of each bucket; the last is open-ended.
 const BUCKETS: [(&str, usize); 6] = [
     ("0", 0),
@@ -199,11 +196,10 @@ fn calibrate<'a>(takes: impl Iterator<Item = Take<'a>>) -> Option<Calibration> {
             continue;
         }
         // One scan per take: a word limit only ever adds `WordLimit`.
-        let mut current =
-            skip_blockers_with_word_limit(take.input, preset, take.language, POLICY, None);
+        let mut current = skip_legacy::blockers(take.input, preset, take.language, POLICY, None);
         let unlimited = current.is_empty();
         let words = take.input.split_whitespace().count();
-        if words > DEFAULT_MAX_WORDS {
+        if words > MAX_WORDS {
             current.push(SkipBlocker::WordLimit);
             // Variants are declared in check order.
             current.sort_unstable();

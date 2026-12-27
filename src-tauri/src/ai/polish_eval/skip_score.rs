@@ -1,22 +1,24 @@
 //! Offline shadow benchmark of skip policies against `safe_to_skip` labels.
 //! Nothing here affects the app; `skip_report` loads the rows and writes reports.
-use crate::ai::{polish_score::GoldenCase, prompts::EnhancementPreset, skip};
+use super::skip_legacy;
+use crate::ai::{
+    polish_score::GoldenCase,
+    prompts::EnhancementPreset,
+    repair_cues::{contains_any_phrase, whole_matches, word_tokens},
+    skip::{self, SkipBlocker},
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use transcript_text::disfluency::{is_protected_reaction, DisfluencyPolicy};
+use transcript_text::disfluency::DisfluencyPolicy;
 
 /// Takes are scored with "Remove filler words" on, the app's default.
 pub(super) const POLICY: DisfluencyPolicy = DisfluencyPolicy::RemoveHesitations;
 
 pub(super) type Decider = fn(&str, EnhancementPreset, Option<&str>) -> bool;
 pub(super) const DECIDERS: [(&str, Decider); 2] = [
-    ("baseline_skip_rs", baseline),
+    ("baseline_skip_rs", skip_legacy::should_skip),
     ("candidate_lexical_shadow", candidate),
 ];
-
-fn baseline(input: &str, preset: EnhancementPreset, language: Option<&str>) -> bool {
-    skip::should_skip(input, preset, language, POLICY)
-}
 
 fn base_language(language: &str) -> String {
     language
@@ -27,91 +29,57 @@ fn base_language(language: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Hesitations and take-backs per language. Substring matches err towards
-/// running Polish.
-fn markers(language: &str) -> Option<&'static [&'static str]> {
-    Some(match language {
-        "en" => &[
-            "you know",
-            "i mean",
-            "i meant",
-            "sort of",
-            "kind of",
-            "no wait",
-            "wait no",
-            ", no,",
-            ", no ",
-            "scratch that",
-            "new line",
-            "new paragraph",
-            "make that",
-            "actually make",
-            "actually, make",
-            "or rather",
-            ", rather,",
-            ", like,",
-            ", sorry,",
-        ],
-        "es" => &["eh ", "ehm", "em ", "o sea", "no, mejor"],
-        "fr" => &["euh", "heu ", "non, plutôt", "enfin non"],
-        "de" => &["äh", "öhm", "ich meine", "nein, "],
-        "ja" => &["えっと", "えーと", "えー、", "あのー", "じゃなくて"],
-        "hi" => &["उम", "अं,", "नहीं, "],
-        "bn" => &["উম", "আমম", "না, "],
-        _ => return None,
+/// Words production always sends to Polish that the candidate allows mid-clause.
+const BENIGN_INLINE: [&str; 5] = ["no", "like", "sorry", "rather", "actually"];
+
+/// Unpunctuated take-backs that production catches only through a benign word.
+const CANDIDATE_TAKE_BACKS: [&str; 5] = [
+    "i meant",
+    "no wait",
+    "wait no",
+    "or rather",
+    "actually make",
+];
+
+/// A benign word is ordinary only with a plain word on both sides. Leading,
+/// trailing or set apart by punctuation, it is shaped like a correction.
+fn has_correction_shaped_word(lower: &str) -> bool {
+    BENIGN_INLINE.iter().any(|word| {
+        whole_matches(lower, word).any(|(before, after)| {
+            !(before.trim_end().ends_with(char::is_alphanumeric)
+                && after.trim_start().starts_with(char::is_alphanumeric))
+        })
     })
 }
 
-/// Experimental: no word cap, other languages, and benign "no", "like",
-/// "sorry", "rather" and "actually" only count inside a take-back phrase.
+/// Experimental, English only: the production checks with two relaxations, no
+/// word cap and benign words inside a clause. It only ever adds guards beyond
+/// that. Other languages wait for per-language labels.
 fn candidate(input: &str, preset: EnhancementPreset, language: Option<&str>) -> bool {
-    let Some(language) = language.map(base_language) else {
-        return false;
-    };
-    let Some(markers) = markers(&language) else {
-        return false;
-    };
-    if !matches!(
-        preset,
-        EnhancementPreset::CleanDictation | EnhancementPreset::Message | EnhancementPreset::Notes
-    ) || input.trim() != input
-        || input.contains(['\n', '\t'])
-        || input.contains("  ")
-        || !input.ends_with(['.', '!', '?', '。', '！', '？', '।'])
+    if skip::skip_blockers_with_word_limit(input, preset, language, POLICY, None)
+        .iter()
+        .any(|&blocker| blocker != SkipBlocker::FillerOrHedgeWord)
     {
         return false;
     }
-    // Every sentence starts capitalized, in scripts that have case.
+    // Every later sentence starts capitalized too.
     let lowercase_start = |sentence: &str| {
         sentence
             .chars()
             .find(|c| c.is_alphabetic())
             .is_some_and(char::is_lowercase)
     };
-    if lowercase_start(input)
-        || [". ", "! ", "? "]
-            .iter()
-            .any(|end| input.split(end).any(lowercase_start))
+    if [". ", "! ", "? "]
+        .iter()
+        .any(|end| input.split(end).any(lowercase_start))
     {
         return false;
     }
     let lower = input.to_lowercase();
-    if markers.iter().any(|marker| lower.contains(marker)) {
-        return false;
-    }
-    // Split on spacing and punctuation only: combining vowel signs stay in words.
-    let words: Vec<_> = lower
-        .split(|c: char| c.is_whitespace() || ".,!?;:。、！？।\"()".contains(c))
-        .filter(|w| !w.is_empty())
-        .collect();
-    if language == "en" && words.iter().any(|w| POLICY.removes(w)) {
-        return false;
-    }
-    !(1..=words.len() / 2).any(|size| {
-        words
-            .windows(size * 2)
-            .any(|w| w[..size] == w[size..] && !w.iter().all(|w| is_protected_reaction(w)))
-    })
+    let words = word_tokens(&lower);
+    !words.iter().any(|word| POLICY.removes(word))
+        && !has_correction_shaped_word(&lower)
+        && !contains_any_phrase(&words, &CANDIDATE_TAKE_BACKS)
 }
 
 #[derive(Default, Serialize)]
