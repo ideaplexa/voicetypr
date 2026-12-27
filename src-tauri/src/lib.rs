@@ -67,7 +67,6 @@ pub fn show_dock_icon(app: &tauri::AppHandle) {
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     log::debug!("Dock icon shown (ActivationPolicy::Regular)");
 }
-
 #[cfg(target_os = "macos")]
 pub fn hide_dock_icon(app: &tauri::AppHandle) {
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -117,7 +116,7 @@ use commands::{
         refresh_active_remote_server_status, refresh_remote_servers, remove_remote_server,
         set_active_remote_server, source_choice_required, start_sharing, stop_sharing,
         test_remote_server, transcribe_remote, update_remote_model_control_enabled,
-        update_remote_server, update_remote_transcription_control,
+        update_remote_paste_enabled, update_remote_server, update_remote_transcription_control,
     },
     reset::reset_app_data,
     settings::*,
@@ -477,6 +476,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             stop_sharing,
             get_sharing_status,
             update_remote_model_control_enabled,
+            update_remote_paste_enabled,
             get_local_ips,
             get_local_machine_id,
             get_firewall_status,

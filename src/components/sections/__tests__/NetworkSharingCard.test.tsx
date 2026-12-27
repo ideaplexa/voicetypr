@@ -62,10 +62,10 @@ function sharingStatus(overrides: Record<string, unknown> = {}) {
     password_configured: true,
     binding_results: [],
     allow_model_control: false,
+    allow_remote_paste: false,
     ...overrides,
   };
 }
-
 function shareableModel(overrides: Record<string, unknown> = {}) {
   return {
     name: "large-v3-turbo",

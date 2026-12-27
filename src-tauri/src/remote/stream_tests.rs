@@ -16,7 +16,6 @@ use tokio::{
     sync::{RwLock, Semaphore},
 };
 use tokio_tungstenite::tungstenite::Error;
-
 struct Host {
     pin: String,
     guard: Arc<Semaphore>,
@@ -73,7 +72,6 @@ fn lan_streaming_does_not_advertise_cohere_preview_models() {
     }
     assert_eq!(ok("parakeet-tdt-0.6b-v3"), cfg!(target_os = "macos"));
 }
-
 fn result(text: &str) -> TranscriptionResult {
     let job = TranscriptionJob::from_legacy_settings(
         TranscriptionSource::RemoteServer,
@@ -680,6 +678,7 @@ async fn slow_stream_final_uses_caller_budget_without_running_batch() {
             model: "tiny".into(),
             duration_ms: 80,
             transcript_language: Some("en".into()),
+            delivered: None,
         });
     });
     let batch_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -691,6 +690,7 @@ async fn slow_stream_final_uses_caller_budget_without_running_batch() {
             model: "tiny".into(),
             duration_ms: 1,
             transcript_language: None,
+            delivered: None,
         })
     })
     .await

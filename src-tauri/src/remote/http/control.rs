@@ -131,6 +131,10 @@ async fn handle_status<T: ServerContext + 'static>(
     let mut capabilities = remote_capabilities_for_engine(&engine);
     capabilities.supports_streaming =
         crate::remote::stream::supported(&engine, &model, ctx.tls_fingerprint().is_some());
+    capabilities.supports_paste_at_cursor = crate::remote::paste::remote_paste_allowed(
+        ctx.allow_remote_paste(),
+        ctx.get_password().as_deref(),
+    );
     let response = StatusResponse {
         status: "ok".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -168,6 +172,7 @@ pub(super) fn remote_capabilities_for_engine(engine: &str) -> RemoteCapabilities
                 0
             },
             acceleration: vec!["cpu".to_string()],
+            supports_paste_at_cursor: false,
         },
         None => RemoteCapabilities {
             acceleration: vec!["cpu".to_string()],

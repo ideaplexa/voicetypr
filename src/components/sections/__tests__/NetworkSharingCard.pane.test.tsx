@@ -41,6 +41,7 @@ describe("NetworkSharingCard settings pane", () => {
             { ip: "192.168.1.20", success: true, error: null, interface_name: "Wi-Fi" },
           ],
           allow_model_control: false,
+          allow_remote_paste: false,
         });
       if (command === "get_local_ips") return Promise.resolve([]);
       if (command === "get_model_status")
@@ -74,11 +75,13 @@ describe("NetworkSharingCard settings pane", () => {
     expect(screen.queryByLabelText("Port")).not.toBeInTheDocument();
     expect(screen.queryByText("Firewall")).not.toBeInTheDocument();
     expect(screen.queryByText("Allow model changes")).not.toBeInTheDocument();
+    expect(screen.queryByText("Allow paste at cursor")).not.toBeInTheDocument();
 
     await userEvent.click(details);
     expect(await screen.findByLabelText("Port")).toBeInTheDocument();
     expect(screen.getByText("Network addresses")).toBeInTheDocument();
     expect(screen.getByText("Firewall")).toBeInTheDocument();
     expect(screen.getByText("Allow model changes")).toBeInTheDocument();
+    expect(screen.getByText("Allow paste at cursor")).toBeInTheDocument();
   });
 });

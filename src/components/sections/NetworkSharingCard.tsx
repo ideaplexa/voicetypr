@@ -34,6 +34,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     setSavingPort: sharing.setSavingPort,
     setSavingPassword: sharing.setSavingPassword,
     setSavingModelControl: sharing.setSavingModelControl,
+    setSavingRemotePaste: sharing.setSavingRemotePaste,
     fetchStatus: sharing.fetchStatus,
     fetchFirewallStatus: sharing.fetchFirewallStatus,
     updateSettings: sharing.updateSettings,
@@ -54,8 +55,10 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     savingPort: sharing.savingPort,
     savingPassword: sharing.savingPassword,
     savingModelControl: sharing.savingModelControl,
+    savingRemotePaste: sharing.savingRemotePaste,
     passwordConfigured: sharing.status.password_configured,
     allowModelControl: sharing.status.allow_model_control,
+    allowRemotePaste: sharing.status.allow_remote_paste,
     onPortChange: sharing.setPort,
     onPasswordChange: sharing.setPassword,
     onTogglePasswordVisibility: () => sharing.setShowPassword(!sharing.showPassword),
@@ -65,6 +68,9 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     onSavePassword: () => actions.handleSavePassword(),
     onToggleModelControl: (checked: boolean) => {
       void actions.handleToggleModelControl(checked);
+    },
+    onToggleRemotePaste: (checked: boolean) => {
+      void actions.handleToggleRemotePaste(checked);
     },
   };
 
@@ -360,6 +366,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           savingPort={sharing.savingPort}
           savingPassword={sharing.savingPassword}
           savingModelControl={sharing.savingModelControl}
+          savingRemotePaste={sharing.savingRemotePaste}
           onPortChange={sharing.setPort}
           onPasswordChange={sharing.setPassword}
           onTogglePasswordVisibility={() => sharing.setShowPassword(!sharing.showPassword)}
@@ -369,6 +376,9 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           onSavePassword={() => actions.handleSavePassword()}
           onToggleModelControl={(checked) => {
             void actions.handleToggleModelControl(checked);
+          }}
+          onToggleRemotePaste={(checked) => {
+            void actions.handleToggleRemotePaste(checked);
           }}
           onCopyAddress={actions.copyAddress}
           onRecheckFirewall={sharing.fetchFirewallStatus}

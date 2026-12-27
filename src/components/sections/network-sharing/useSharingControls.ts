@@ -24,6 +24,7 @@ interface SharingControlsInput {
   setSavingPort: (saving: boolean) => void;
   setSavingPassword: (saving: boolean) => void;
   setSavingModelControl: (saving: boolean) => void;
+  setSavingRemotePaste: (saving: boolean) => void;
   fetchStatus: () => Promise<void>;
   fetchFirewallStatus: () => Promise<void>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<void>;
@@ -45,6 +46,7 @@ export function useSharingControls({
   setSavingPort,
   setSavingPassword,
   setSavingModelControl,
+  setSavingRemotePaste,
   fetchStatus,
   fetchFirewallStatus,
   updateSettings,
@@ -67,6 +69,23 @@ export function useSharingControls({
       await fetchStatus();
     } finally {
       setSavingModelControl(false);
+    }
+  };
+
+  const handleToggleRemotePaste = async (checked: boolean) => {
+    setSavingRemotePaste(true);
+    try {
+      await invoke("update_remote_paste_enabled", { enabled: checked });
+      setStatus((current) => ({ ...current, allow_remote_paste: checked }));
+      toast.success(
+        checked ? "Paste at cursor enabled for trusted devices" : "Paste at cursor disabled",
+      );
+    } catch (error) {
+      log.error("Failed to update remote paste setting:", error);
+      toast.error("Failed to update paste at cursor setting");
+      await fetchStatus();
+    } finally {
+      setSavingRemotePaste(false);
     }
   };
 
@@ -171,6 +190,7 @@ export function useSharingControls({
     }
 
     let disabledModelControl = false;
+    let disabledRemotePaste = false;
 
     savingPasswordRef.current = true;
     setSavingPassword(true);
@@ -178,6 +198,10 @@ export function useSharingControls({
       if (!password && status.allow_model_control) {
         await invoke("update_remote_model_control_enabled", { enabled: false });
         disabledModelControl = true;
+      }
+      if (!password && status.allow_remote_paste) {
+        await invoke("update_remote_paste_enabled", { enabled: false });
+        disabledRemotePaste = true;
       }
       await invoke("stop_sharing");
       await invoke("start_sharing", {
@@ -188,6 +212,9 @@ export function useSharingControls({
       });
       if (disabledModelControl) {
         setStatus((current) => ({ ...current, allow_model_control: false }));
+      }
+      if (disabledRemotePaste) {
+        setStatus((current) => ({ ...current, allow_remote_paste: false }));
       }
       setPassword("");
       setSavedPassword("");
@@ -212,7 +239,18 @@ export function useSharingControls({
           setStatus((current) => ({ ...current, allow_model_control: true }));
         } catch (restoreModelControlError) {
           log.error("Failed to restore remote model control:", restoreModelControlError);
-          toast.error("Failed to update password; sharing restored without remote model changes");
+          toast.error("Failed to update password; sharing restored without remote host changes");
+          await fetchStatus();
+          return false;
+        }
+      }
+      if (disabledRemotePaste) {
+        try {
+          await invoke("update_remote_paste_enabled", { enabled: true });
+          setStatus((current) => ({ ...current, allow_remote_paste: true }));
+        } catch (restoreRemotePasteError) {
+          log.error("Failed to restore remote paste setting:", restoreRemotePasteError);
+          toast.error("Failed to update password; sharing restored without remote host changes");
           await fetchStatus();
           return false;
         }
@@ -237,6 +275,7 @@ export function useSharingControls({
 
   return {
     handleToggleModelControl,
+    handleToggleRemotePaste,
     handleToggleSharing,
     handleSavePort,
     handleSavePassword,

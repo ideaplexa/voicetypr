@@ -18,8 +18,10 @@ interface ConnectionSettingsPanelProps {
   savingPort: boolean;
   savingPassword: boolean;
   savingModelControl: boolean;
+  savingRemotePaste: boolean;
   passwordConfigured: boolean;
   allowModelControl: boolean;
+  allowRemotePaste: boolean;
   onPortChange: (value: string) => void;
   onPasswordChange: (value: string) => void;
   onTogglePasswordVisibility: () => void;
@@ -27,6 +29,7 @@ interface ConnectionSettingsPanelProps {
   /** Resolves false when nothing was saved. */
   onSavePassword: () => Promise<boolean> | void;
   onToggleModelControl: (checked: boolean) => void;
+  onToggleRemotePaste: (checked: boolean) => void;
 }
 
 export function ConnectionSettingsPanel({
@@ -41,14 +44,17 @@ export function ConnectionSettingsPanel({
   savingPort,
   savingPassword,
   savingModelControl,
+  savingRemotePaste,
   passwordConfigured,
   allowModelControl,
+  allowRemotePaste,
   onPortChange,
   onPasswordChange,
   onTogglePasswordVisibility,
   onSavePort,
   onSavePassword,
   onToggleModelControl,
+  onToggleRemotePaste,
 }: ConnectionSettingsPanelProps) {
   const [editingPassword, setEditingPassword] = useState(false);
   const savePasswordAndClose = async () => {
@@ -170,6 +176,23 @@ export function ConnectionSettingsPanel({
         {!passwordConfigured ? (
           <p className="pb-3 text-xs text-muted-foreground">
             Set a password to allow trusted devices to change models.
+          </p>
+        ) : null}
+        <SettingsPaneRow
+          title={<Label htmlFor="allow-remote-paste">Allow paste at cursor</Label>}
+          description="Let authenticated devices paste dictated text at this computer's cursor."
+          control={
+            <Switch
+              id="allow-remote-paste"
+              checked={allowRemotePaste}
+              onCheckedChange={onToggleRemotePaste}
+              disabled={savingRemotePaste || !passwordConfigured}
+            />
+          }
+        />
+        {!passwordConfigured ? (
+          <p className="pb-3 text-xs text-muted-foreground">
+            Set a password to allow trusted devices to paste at this computer's cursor.
           </p>
         ) : null}
         </>
@@ -294,6 +317,34 @@ export function ConnectionSettingsPanel({
         {!passwordConfigured && (
           <p className="text-xs text-muted-foreground">
             Add a sharing password first so only trusted devices can change the shared model.
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <Label htmlFor="allow-remote-paste" className="text-sm">
+              Allow trusted devices to paste at this computer&apos;s cursor
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              Requires a sharing password so only authenticated devices can paste dictated text
+              directly at this computer&apos;s cursor.
+            </p>
+          </div>
+          <Switch
+            id="allow-remote-paste"
+            checked={allowRemotePaste}
+            onCheckedChange={(checked) => {
+              void onToggleRemotePaste(checked);
+            }}
+            disabled={savingRemotePaste || !passwordConfigured}
+          />
+        </div>
+        {!passwordConfigured && (
+          <p className="text-xs text-muted-foreground">
+            Add a sharing password first so only trusted devices can paste at this computer&apos;s
+            cursor.
           </p>
         )}
       </div>

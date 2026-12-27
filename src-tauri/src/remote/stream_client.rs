@@ -291,6 +291,7 @@ async fn exchange(
                                 model: model.clone(),
                                 duration_ms: *duration_ms,
                                 transcript_language: transcript_language.clone(),
+                                delivered: None,
                             };
                             publish(e);
                             return Some(result);

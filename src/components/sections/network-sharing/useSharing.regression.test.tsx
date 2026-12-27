@@ -56,6 +56,7 @@ function sharingStatus(overrides: Partial<SharingStatus> = {}): SharingStatus {
     password_configured: false,
     binding_results: [],
     allow_model_control: false,
+    allow_remote_paste: false,
     host_license_refusal: null,
     ...overrides,
   };
@@ -79,6 +80,7 @@ function useSharingHarness() {
     setSavingPort: sharing.setSavingPort,
     setSavingPassword: sharing.setSavingPassword,
     setSavingModelControl: sharing.setSavingModelControl,
+    setSavingRemotePaste: sharing.setSavingRemotePaste,
     fetchStatus: sharing.fetchStatus,
     fetchFirewallStatus: sharing.fetchFirewallStatus,
     updateSettings: sharing.updateSettings,
@@ -254,4 +256,34 @@ describe("network sharing settings regressions", () => {
       expect(startSharingCalls()).toHaveLength(1);
     },
   );
+
+  it("persists remote paste opt-in and disables it when the password is removed", async () => {
+    mocks.sharingStatus.current = sharingStatus({
+      enabled: true,
+      port: 47842,
+      model_name: "base.en",
+      password_configured: true,
+    });
+    const { result } = renderHook(() => useSharingHarness());
+    await waitFor(() => expect(result.current.status.enabled).toBe(true));
+
+    await act(async () => {
+      await result.current.handleToggleRemotePaste(true);
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("update_remote_paste_enabled", { enabled: true });
+    expect(result.current.status.allow_remote_paste).toBe(true);
+
+    mocks.sharingStatus.current = sharingStatus({
+      enabled: true,
+      port: 47842,
+      model_name: "base.en",
+      password_configured: true,
+    });
+    act(() => result.current.setPassword(""));
+    await act(async () => {
+      await result.current.handleSavePassword();
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("update_remote_paste_enabled", { enabled: false });
+    expect(result.current.status.allow_remote_paste).toBe(false);
+  });
 });

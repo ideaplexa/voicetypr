@@ -26,6 +26,27 @@ pub(super) use auth::{handle_transcribe_auth_preflight, handle_transcribe_licens
 /// Auth header name
 const AUTH_HEADER: &str = "X-Voicetypr-Key";
 const CONTEXT_HEADER: &str = "X-Voicetypr-Context";
+const DELIVERY_HEADER: &str = "X-Voicetypr-Delivery";
+
+/// How the host should deliver the transcription result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeliveryMode {
+    /// Return text only (default, backwards-compatible).
+    ReturnText,
+    /// Also paste the text at the host's active cursor.
+    PasteAtCursor,
+}
+
+pub(super) fn parse_delivery_mode(raw: Option<&str>) -> Result<DeliveryMode, ()> {
+    match raw.map(str::trim) {
+        None => Ok(DeliveryMode::ReturnText),
+        Some(value) if value.eq_ignore_ascii_case("return_text") => Ok(DeliveryMode::ReturnText),
+        Some(value) if value.eq_ignore_ascii_case("paste_at_cursor") => {
+            Ok(DeliveryMode::PasteAtCursor)
+        }
+        Some(_) => Err(()),
+    }
+}
 
 /// Maximum time the client waits. The engine keeps its permit while draining.
 const REMOTE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -110,6 +131,14 @@ pub trait ServerContext: Send + Sync {
     }
     fn allow_model_control(&self) -> bool {
         crate::remote::model_control::is_model_control_enabled()
+    }
+    fn allow_remote_paste(&self) -> bool {
+        crate::remote::paste::is_remote_paste_enabled()
+    }
+    /// Paste `text` at the host's active cursor. `Ok(true)` when pasted,
+    /// `Ok(false)` when the host left it on the clipboard without pasting.
+    fn deliver_to_cursor(&self, _text: &str) -> Result<bool, String> {
+        Err("remote_paste_unavailable".to_string())
     }
     fn transcribe(
         &self,
