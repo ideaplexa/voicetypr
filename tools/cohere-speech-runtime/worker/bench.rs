@@ -208,7 +208,7 @@ impl Engine {
             Some(path) => path.clone(),
             None => std::env::current_exe()
                 .map_err(|_| "cannot locate cohere-worker; pass --worker")?
-                .with_file_name("cohere-worker"),
+                .with_file_name(format!("cohere-worker{}", std::env::consts::EXE_SUFFIX)),
         };
         let mut worker = Worker::start(&path)?;
         let mut request = json!({"type": "load", "model_path": model});

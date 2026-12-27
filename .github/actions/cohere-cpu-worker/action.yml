@@ -1,0 +1,27 @@
+name: Cohere CPU worker (Windows x64)
+description: Fetch the pinned upstream, then build, test and lint cohere-worker on the CPU backend with MSVC.
+
+runs:
+  using: composite
+  steps:
+    - name: Build, test and lint the Cohere CPU worker
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        $start = Get-Date
+        # A short target of its own: ggml's MSBuild tree is deep, and the app cache stays as it is.
+        $env:CARGO_TARGET_DIR = [IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE '..\c'))
+        $env:VT_COHERE_UPSTREAM = Join-Path $env:GITHUB_WORKSPACE 'tools\cohere-speech-runtime\.upstream'
+        pwsh tools/cohere-speech-runtime/native/upstream/fetch.ps1 $env:VT_COHERE_UPSTREAM
+        $crate = @('--locked', '--release', '--features', 'cpu', '--manifest-path', 'tools/cohere-speech-runtime/Cargo.toml')
+        cargo build @crate --bin cohere-worker
+        # cmake-rs drops /O2 under the Visual Studio generator unless the project restores it.
+        $project = Get-Item "$env:CARGO_TARGET_DIR/release/build/cohere-speech-runtime-*/out/build/ggml/src/ggml-cpu.vcxproj"
+        $release = ([xml](Get-Content -Raw $project)).Project.ItemDefinitionGroup | Where-Object { $_.Condition -like '*Release|x64*' }
+        if ($release.ClCompile.Optimization -ne 'MaxSpeed' -or $release.ClCompile.PreprocessorDefinitions -notmatch 'NDEBUG') {
+          throw 'ggml-cpu was not built with /O2 and NDEBUG'
+        }
+        cargo test @crate
+        cargo clippy @crate --all-targets -- -D warnings
+        "Cohere CPU worker build and tests: $([int]((Get-Date) - $start).TotalSeconds)s" >> $env:GITHUB_STEP_SUMMARY

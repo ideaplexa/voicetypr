@@ -17,6 +17,7 @@ pub struct Stats {
 }
 
 const LIMIT: usize = 506;
+const UNSUPPORTED: i32 = 3;
 const CANCELLED: i32 = 6;
 const STATUS_LIMIT: i32 = 8;
 
@@ -24,6 +25,8 @@ fn take_failure(status: i32) -> Failure {
     match status {
         CANCELLED => Failure::Cancelled,
         STATUS_LIMIT => Failure::DecodeLimit,
+        // A graph op the backend cannot run; the load-time warm-up meets it first.
+        UNSUPPORTED => Failure::UnsupportedBackend,
         4 | 10 => Failure::Memory,
         _ => Failure::DecodeFailed,
     }
@@ -31,7 +34,7 @@ fn take_failure(status: i32) -> Failure {
 
 fn load_failure(status: i32) -> Failure {
     match status {
-        3 => Failure::UnsupportedBackend,
+        UNSUPPORTED => Failure::UnsupportedBackend,
         4 | 10 => Failure::Memory,
         _ => Failure::LoadFailed,
     }
@@ -43,6 +46,7 @@ mod ffi {
     use std::ffi::{c_char, c_void};
     pub type FirstToken = unsafe extern "C" fn(*mut c_void);
     extern "C" {
+        pub fn vt_nano_backend() -> u32;
         pub fn vt_nano_open(
             model: *const c_char,
             head_weights: *const c_char,
@@ -87,6 +91,20 @@ pub const AVAILABLE: bool = true;
 #[cfg(not(cohere_native))]
 pub const AVAILABLE: bool = false;
 
+/// `"cpu"` or `"metal"`: what a load uses. `None` without the native runtime.
+pub fn backend() -> Option<&'static str> {
+    #[cfg(cohere_native)]
+    {
+        // vt_cohere_backend: CPU is 0, Metal is 1. No state, only the environment.
+        match unsafe { ffi::vt_nano_backend() } {
+            0 => Some("cpu"),
+            _ => Some("metal"),
+        }
+    }
+    #[cfg(not(cohere_native))]
+    None
+}
+
 pub struct Nano {
     #[cfg(cohere_native)]
     ptr: *mut std::ffi::c_void,
@@ -96,10 +114,12 @@ pub struct Nano {
 // The native handle has no thread affinity; one owner calls it at a time.
 unsafe impl Send for Nano {}
 
+/// The native side opens paths as UTF-8 (`ggml_fopen` widens them on Windows),
+/// so a path that is not Unicode cannot be loaded.
 #[cfg(cohere_native)]
 fn c_path(path: &Path) -> Result<std::ffi::CString, Failure> {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Failure::LoadFailed)
+    let text = path.to_str().ok_or(Failure::LoadFailed)?;
+    std::ffi::CString::new(text).map_err(|_| Failure::LoadFailed)
 }
 
 #[cfg(cohere_native)]
@@ -237,6 +257,19 @@ impl Drop for Nano {
 
 #[cfg(all(test, cohere_native))]
 mod tests {
+    #[test]
+    fn paths_reach_native_code_as_utf8_and_non_unicode_ones_are_refused() {
+        let path = std::path::Path::new("modèles/モデル.gguf");
+        let c = super::c_path(path).unwrap();
+        assert_eq!(c.to_bytes(), "modèles/モデル.gguf".as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw = std::ffi::OsStr::from_bytes(b"model-\xff.gguf");
+            assert_eq!(super::c_path(raw.as_ref()), Err(crate::Failure::LoadFailed));
+        }
+    }
+
     #[test]
     fn verifier_cache_keys_evicts_and_clamps_the_width() {
         assert_eq!(unsafe { super::ffi::vt_verify_cache_selftest() }, 0);

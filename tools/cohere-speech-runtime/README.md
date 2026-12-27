@@ -1,7 +1,7 @@
-# Cohere Transcribe 2 Nano on Metal (`cohere-worker`)
+# Cohere Transcribe 2 Nano (`cohere-worker`)
 
-Voicetypr's own runtime for Cohere Transcribe 2 Nano on Apple Silicon, run as
-a separate warm process behind the hidden `labs_own_nano_metal` pilot. It is a
+Voicetypr's own runtime for Cohere Transcribe 2 Nano, run as
+a separate warm process. The app ships only the Apple Silicon Metal build, behind the hidden `labs_own_nano_metal` pilot. It is a
 process and not a library because the app's whisper-rs already links its own
 static ggml, and two ggml copies cannot share one binary.
 
@@ -30,7 +30,7 @@ static ggml, and two ggml copies cannot share one binary.
 bash tools/cohere-speech-runtime/build.sh   # Apple Silicon macOS only
 ```
 
-`native/upstream/fetch.sh` checks out whisper.cpp at
+`native/upstream/fetch.sh` (Windows: `fetch.ps1`) checks out whisper.cpp at
 45acbbae461c975622bdb6093176b6ddabd1b9ff, applies
 `native/upstream/whisper.cpp-45acbba-cohere-metal.patch` (its SHA-256 is pinned in
 the script) and verifies every changed upstream file against
@@ -38,12 +38,49 @@ the script) and verifies every changed upstream file against
 worker is built in the configuration the speed measurements used: the
 command-buffer extension build with runtime profiling off. Output is
 `dist/cohere-worker-aarch64-apple-darwin`, replaced only when its bytes change.
-Without the `metal` feature the crate builds, on any Unix, a worker that
-reports no backend; the protocol tests can run there.
+## Backends
 
-`native/CMakeLists.txt` takes `VT_BACKEND_METAL` (default on for Apple) and
-`VT_BACKEND_VULKAN` (default off; no Nano kernels yet). CPU is always built.
-Without Metal only the backend-neutral sources build and there is no worker.
+| Cargo feature | Backends | Targets |
+| --- | --- | --- |
+| none | none; the worker reports no backend (protocol tests) | any |
+| `cpu` | ggml CPU | macOS, Windows x64 |
+| `metal` (includes `cpu`) | Metal, CPU | `aarch64-apple-darwin` |
+
+A Metal build uses Metal; a CPU build uses CPU. `VT_COHERE_BACKEND=cpu` (or
+`metal`) overrides this, mainly to test CPU on a Mac. A Metal device that
+cannot start fails the load; there is no silent fall back to the slower CPU.
+
+CPU runs the same resident encoder and greedy N8 graphs with plain ggml ops
+(decoder partition 0, no spec-v1; the draft head is ignored), on one thread per
+physical core (performance cores on Apple), at most 8. An op the backend lacks
+ends the load `unsupported_backend` in the warm-up take. x86 builds stop at
+SSE4.2; `-DVT_CPU_AVX2=ON` is a CMake option that no Cargo build sets.
+
+On macOS CPU only:
+
+```
+export VT_COHERE_UPSTREAM="$PWD/tools/cohere-speech-runtime/.upstream"
+tools/cohere-speech-runtime/native/upstream/fetch.sh "$VT_COHERE_UPSTREAM"
+cargo build --release --locked --features cpu --bin cohere-worker \
+  --manifest-path tools/cohere-speech-runtime/Cargo.toml
+```
+
+CI builds, tests and lints the Windows worker through
+`.github/actions/cohere-cpu-worker`.
+
+On Windows x64 (PowerShell; MSVC Build Tools, CMake, git and Python 3):
+
+```
+$env:VT_COHERE_UPSTREAM = "$PWD\tools\cohere-speech-runtime\.upstream"
+tools\cohere-speech-runtime\native\upstream\fetch.ps1 $env:VT_COHERE_UPSTREAM
+cargo build --release --locked --features cpu --bin cohere-worker `
+  --manifest-path tools\cohere-speech-runtime\Cargo.toml
+```
+
+`native/CMakeLists.txt` builds the static library `vt_cohere_native` behind the
+C interface in `native/nano.h` (UTF-8 paths). It takes `VT_BACKEND_METAL`
+(default on for Apple) and `VT_BACKEND_VULKAN` (default off; no Nano kernels
+yet). CPU is always built.
 
 ## Benchmark
 
@@ -83,7 +120,7 @@ Stderr carries no text, audio, path or key; the app discards it.
 | `cancel` | `target_id` | `cancel_ack` {`target_id`, `draining`} at once; the target then ends `cancelled` |
 | `shutdown` | | `bye`, then exit 0 |
 
-`ready` {`protocol`, `worker_id`, `backend`: `"metal"` or null} is printed at
+`ready` {`protocol`, `worker_id`, `backend`: `"metal"`, `"cpu"` or null} is printed at
 start. One load or take runs at a time; another gets `error` `busy`. A
 malformed line, a missing id, a reused id or a PCM frame longer than 35 s is
 `fatal` and the worker exits 65, because it cannot find the next request.
@@ -102,8 +139,8 @@ refusal), `decode_failed`, `decode_limit`. A cancelled take ends with
 
 `cargo test` runs the protocol tests and the process tests
 (`worker_never_writes_non_protocol_stdout`, EOF exit, fatal exit). The
-exact-output golden, the cached-verifier parity test and the real-model cancel
-test need the side-loaded model and the public FLEURS clips; see
+exact-output golden, the cached-verifier parity test (Metal only) and the
+real-model cancel test need the side-loaded model and the public FLEURS clips; see
 `tests/golden.rs`.
 
 ## Licences

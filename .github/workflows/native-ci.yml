@@ -369,6 +369,9 @@ jobs:
       - name: Clippy
         run: cd src-tauri && cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Build and test the Cohere CPU worker
+        uses: ./.github/actions/cohere-cpu-worker
+
       - name: Build and run Rust tests on Windows
         shell: pwsh
         working-directory: src-tauri

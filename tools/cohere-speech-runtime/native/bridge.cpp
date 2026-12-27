@@ -59,7 +59,7 @@ Tensor Model::at(const std::string & name) const {
     return it->second;
 }
 void Session::check() const {
-    require(!cancelled.load(std::memory_order_acquire), VT_COHERE_CANCELLED);
+    require(!cancelled.load(std::memory_order_acquire) && !cancel_requested(cancel_word), VT_COHERE_CANCELLED);
 }
 void Session::clear() {
     greedy_generated=greedy_limit=greedy_eos=0;greedy_pending=0;greedy_generation=0;

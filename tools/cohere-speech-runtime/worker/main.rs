@@ -1,4 +1,4 @@
-//! `cohere-worker`: Cohere Transcribe 2 Nano on Metal as a warm child process.
+//! `cohere-worker`: Cohere Transcribe 2 Nano as a warm child process.
 //! The wire protocol is in README.md. Stdout carries protocol lines only: the
 //! original descriptor is kept for the writer thread and descriptor 1 is
 //! pointed at stderr before any native code runs.
@@ -277,7 +277,7 @@ fn main() {
             "type": "ready",
             "protocol": 1,
             "worker_id": platform::worker_id().unwrap_or_else(|| leave(EXIT_INTERNAL)),
-            "backend": cohere_speech_runtime::native_available().then_some("metal"),
+            "backend": cohere_speech_runtime::backend(),
         }),
         None,
     );

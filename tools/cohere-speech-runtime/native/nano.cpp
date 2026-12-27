@@ -1,16 +1,22 @@
 #include "nano.h"
+#include "host.h"
 #include "internal.h"
 #include "diagnostics.h"
 #include "verify-cache.h"
 #include "gguf.h"
+#include "ggml-cpu.h"
+#ifdef VT_COHERE_HAS_METAL
 #include "ggml-metal.h"
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -20,7 +26,7 @@ uint64_t micros(Clock::time_point t) {
     return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t).count());
 }
 
-std::shared_ptr<cohere::Model> load_model(const char *path) {
+std::shared_ptr<cohere::Model> load_model(const char *path, uint32_t backend) {
     auto m = std::make_shared<cohere::Model>();
     m->c = {};
     m->o = {};
@@ -31,7 +37,9 @@ std::shared_ptr<cohere::Model> load_model(const char *path) {
     c.subsampling_channels = 256; c.subsampling_stages = 3; c.subsampling_kernel = 3;
     c.subsampling_stride = 2; c.convolution_kernel = 9;
     c.encoder_epsilon = c.decoder_epsilon = 2.44140625e-10f; c.rope_theta = 10000;
-    m->o.backend = VT_COHERE_METAL; m->o.threads = 2; m->o.max_frames = VT_NANO_MAX_FRAMES;
+    m->o.backend = backend;
+    m->o.threads = backend == VT_COHERE_CPU ? cohere::default_cpu_threads() : 2;
+    m->o.max_frames = VT_NANO_MAX_FRAMES;
     m->o.max_tokens = 512; m->o.quant_mode = VT_COHERE_NATIVE_DOT;
     ggml_context *metadata = nullptr;
     gguf_context *uf = gguf_init_from_file(path, {true, &metadata});
@@ -67,12 +75,20 @@ std::shared_ptr<cohere::Model> load_model(const char *path) {
         m->tensors.emplace(item.first, t);
         payloads.push_back({t, gguf_get_data_offset(uf) + gguf_get_tensor_offset(uf, index)});
     }
-    m->backend = ggml_backend_metal_init();
-    cohere::require(m->backend != nullptr, VT_COHERE_UNSUPPORTED);
+    if (backend == VT_COHERE_CPU) {
+        m->backend = ggml_backend_cpu_init();
+        cohere::require(m->backend != nullptr, VT_COHERE_MEMORY);
+        ggml_backend_cpu_set_n_threads(m->backend, int(m->o.threads));
+    } else {
+#ifdef VT_COHERE_HAS_METAL
+        m->backend = ggml_backend_metal_init();
+#endif
+        cohere::require(m->backend != nullptr, VT_COHERE_UNSUPPORTED);
+    }
     m->weights.ptr = ggml_backend_alloc_ctx_tensors(*m->ctx, m->backend);
     cohere::require(m->weights.ptr != nullptr, VT_COHERE_MEMORY);
     ggml_backend_buffer_set_usage(m->weights.ptr, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
     cohere::require(bool(file), VT_COHERE_READ);
     std::vector<uint8_t> bytes(1 << 20);
     for (auto &p : payloads) {
@@ -186,8 +202,6 @@ struct PrefixScorer {
     void accept(int32_t c) { emitted = extend(emitted, c); }
 };
 
-bool cancelled(const uint32_t *flag) { return flag && __atomic_load_n(flag, __ATOMIC_ACQUIRE) != 0; }
-
 void setup(vt_cohere_session &s) {
     auto &v = s.value;
     v.experiment = true;
@@ -196,11 +210,16 @@ void setup(vt_cohere_session &s) {
     v.subsampler_execution = VT_COHERE_SUBSAMPLER_POINTWISE;
     v.depthwise_execution = VT_COHERE_DEPTHWISE_DIRECT;
     v.frontend_layout = VT_COHERE_FRONTEND_CHANNEL_FAST;
-    cohere::require(vt_cohere_session_encoder_layout(&s, 1) == VT_COHERE_OK, VT_COHERE_STATE);
-    cohere::require(vt_cohere_session_decoder_partition(&s, 1) == VT_COHERE_OK, VT_COHERE_STATE);
+    // The fused encoder layout and partition-1 decoder are Metal kernels; CPU keeps plain ggml ops.
+#ifdef GGML_METAL_CB_PROFILE
+    if (v.model->o.backend == VT_COHERE_METAL) {
+        cohere::require(vt_cohere_session_encoder_layout(&s, 1) == VT_COHERE_OK, VT_COHERE_STATE);
+        cohere::require(vt_cohere_session_decoder_partition(&s, 1) == VT_COHERE_OK, VT_COHERE_STATE);
+    }
+#endif
 }
 
-uint32_t draft_width() {
+[[maybe_unused]] uint32_t draft_width() {
     static const uint32_t width = cohere::spec_width(std::getenv("VT_NANO_SPEC_WIDTH"));
     return width;
 }
@@ -220,18 +239,33 @@ struct vt_nano {
     std::unique_ptr<cohere::Session> head;
 };
 
+extern "C" uint32_t vt_nano_backend() {
+    const char *wanted = std::getenv("VT_COHERE_BACKEND");
+    if (wanted && !std::strcmp(wanted, "cpu")) return VT_COHERE_CPU;
+    if (wanted && !std::strcmp(wanted, "metal")) return VT_COHERE_METAL;
+#ifdef VT_COHERE_HAS_METAL
+    return VT_COHERE_METAL;
+#else
+    return VT_COHERE_CPU;
+#endif
+}
+
 extern "C" int32_t vt_nano_open(const char *model_path, const char *head_weights, const char *head_bias,
                                 vt_nano **out, uint32_t *spec) {
     return guard([&] {
         cohere::require(model_path && out && spec && !*out);
         *spec = 0;
         ggml_log_set([](enum ggml_log_level, const char *, void *) {}, nullptr);
+#ifdef VT_COHERE_HAS_METAL
         // The measured configuration: Metal tensor ops off, whatever the environment says.
         setenv("GGML_METAL_TENSOR_DISABLE", "1", 1);
         unsetenv("GGML_METAL_TENSOR_ENABLE");
+#endif
+        const uint32_t backend = vt_nano_backend();
         auto nano = std::make_unique<vt_nano>();
-        nano->model = load_model(model_path);
-        if (head_weights && head_bias) {
+        nano->model = load_model(model_path, backend);
+        // The spec verifier is partition-1 Metal ops, so CPU ignores the draft head.
+        if (backend == VT_COHERE_METAL && head_weights && head_bias) {
             auto holder = std::make_unique<cohere::Session>(nano->model);
             try {
                 cohere::load_ctc_head(*holder, head_weights, head_bias);
@@ -260,16 +294,18 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
         stats->spec = spec ? 1 : 0;
         vt_cohere_session s{cohere::Session(nano->model)};
         setup(s);
+        // A CPU graph runs for seconds, so it also polls the word from ggml's abort callback.
+        if (nano->model->o.backend == VT_COHERE_CPU) s.value.cancel_word = cancel;
         if (spec) {
             s.value.ctc_w = nano->head->ctc_w;
             s.value.ctc_b = nano->head->ctc_b;
             s.value.ctc_mode = 2;
         }
-        cohere::require(!cancelled(cancel), VT_COHERE_CANCELLED);
+        cohere::require(!cohere::cancel_requested(cancel), VT_COHERE_CANCELLED);
         auto t = Clock::now();
         ok(vt_cohere_encode(&s, mel, mel_count, frames, valid));
         stats->encode_us = micros(t);
-        cohere::require(!cancelled(cancel), VT_COHERE_CANCELLED);
+        cohere::require(!cohere::cancel_requested(cancel), VT_COHERE_CANCELLED);
         std::vector<vt_cohere_greedy_decision> d;
         d.reserve(VT_NANO_LIMIT);
         auto first = [&] {
@@ -287,11 +323,14 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
                 for (uint32_t i = 0; i < chunk.count; ++i) d.push_back(chunk.decisions[i]);
                 if (!d.empty() && !stats->first_token) first();
                 if (chunk.stop) break;
-                cohere::require(!cancelled(cancel), VT_COHERE_CANCELLED);
+                cohere::require(!cohere::cancel_requested(cancel), VT_COHERE_CANCELLED);
                 ok(vt_cohere_greedy_next(&s, 77, 8, &chunk));
                 ++stats->passes;
             }
         } else {
+#ifndef GGML_METAL_CB_PROFILE
+            throw cohere::Failure{VT_COHERE_STATE};
+#else
             PrefixScorer ps;
             ps.load(s.value);
             ok(vt_cohere_greedy_begin(&s, 77, prompt, VT_NANO_PROMPT, VT_NANO_EOS, VT_NANO_LIMIT, &chunk));
@@ -304,7 +343,7 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
             if (!stop) ps.accept(h.back());
             const uint32_t width = draft_width();
             while (!stop) {
-                cohere::require(!cancelled(cancel), VT_COHERE_CANCELLED);
+                cohere::require(!cohere::cancel_requested(cancel), VT_COHERE_CANCELLED);
                 double conf = 0;
                 const auto draft = ps.draft(conf, int(width) - 1);
                 uint32_t k = conf >= 0.7 ? width : conf >= 0.35 ? std::min(width, 2u) : 1u;
@@ -335,6 +374,7 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
                     ps.accept(raw[j][0]);
                 }
             }
+#endif
         }
         stats->decode_us = micros(t);
         cohere::require(d.size() < VT_NANO_LIMIT || d.back().token == VT_NANO_EOS, VT_COHERE_LIMIT);
@@ -348,9 +388,14 @@ extern "C" int32_t vt_nano_transcribe(vt_nano *nano, const float *mel, size_t me
 extern "C" int32_t vt_nano_verify_parity(vt_nano *nano, const float *mel, size_t mel_count, uint32_t frames,
                                          uint32_t valid, const int32_t *prompt, uint32_t *compared) {
     if (compared) *compared = 0;
+#ifndef GGML_METAL_CB_PROFILE
+    (void)nano; (void)mel; (void)mel_count; (void)frames; (void)valid; (void)prompt;
+    return VT_COHERE_UNSUPPORTED;
+#else
     return guard([&] {
         cohere::require(nano && mel && prompt && compared && frames <= VT_NANO_MAX_FRAMES &&
                         mel_count == size_t(frames) * VT_NANO_MEL_BINS && valid > 0 && valid <= frames);
+        cohere::require(nano->model->o.backend == VT_COHERE_METAL, VT_COHERE_UNSUPPORTED);
         vt_cohere_session s{cohere::Session(nano->model)};
         setup(s);
         ok(vt_cohere_encode(&s, mel, mel_count, frames, valid));
@@ -396,6 +441,7 @@ extern "C" int32_t vt_nano_verify_parity(vt_nano *nano, const float *mel, size_t
         ok(vt_cohere_session_reset(&s));
         cohere::require(v.verify_cache.empty(), VT_COHERE_STATE);
     });
+#endif
 }
 
 extern "C" int32_t vt_verify_cache_selftest() {

@@ -8,8 +8,10 @@
 extern "C" {
 #endif
 
-/* Cohere Transcribe 2 Nano on Metal: resident encoder, decoder partition 1,
- * GPU greedy N8, and the spec-v1 prefix drafter when the CTC head is loaded.
+/* Cohere Transcribe 2 Nano: the backend-agnostic C boundary of the static
+ * library. Both backends run the resident encoder graph and greedy N8. Metal
+ * adds the fused encoder layout, decoder partition 1 and the spec-v1 prefix
+ * drafter when the CTC head is loaded. Model and head paths are UTF-8.
  * Status codes are vt_cohere_status values. One thread owns a vt_nano and
  * calls every function except the caller-owned cancel word. */
 
@@ -24,8 +26,13 @@ typedef struct {
 
 typedef void (*vt_nano_first_token_fn)(void *user);
 
+/* The backend the next vt_nano_open uses, as a vt_cohere_backend: Metal when
+ * built with it, else CPU. VT_COHERE_BACKEND=cpu or metal overrides; asking for
+ * Metal in a build without it makes the open fail VT_COHERE_UNSUPPORTED. */
+uint32_t vt_nano_backend(void);
+
 /* head_weights and head_bias may both be NULL for plain greedy N8. A head that
- * fails to load also leaves the model on plain N8; *spec reports which. */
+ * fails to load, or any head on CPU, leaves the model on plain N8; *spec reports which. */
 int32_t vt_nano_open(const char *model_path, const char *head_weights, const char *head_bias,
                      vt_nano **out, uint32_t *spec);
 

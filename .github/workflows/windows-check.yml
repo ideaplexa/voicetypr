@@ -49,6 +49,10 @@ jobs:
           env-vars: GGML CMAKE
           workspaces: src-tauri
 
+      # native-ci.yml is called at @main, so this is the pre-merge MSVC proof for a branch.
+      - name: Build and test the Cohere CPU worker
+        uses: ./.github/actions/cohere-cpu-worker
+
       - name: Assert Parakeet ONNX dependency is absent on Windows ARM64
         shell: pwsh
         run: |

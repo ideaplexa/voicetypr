@@ -1,15 +1,16 @@
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(cohere_native)");
-    #[cfg(feature = "metal")]
-    native();
+    #[cfg(feature = "cpu")]
+    native(cfg!(feature = "metal"));
 }
 
-#[cfg(feature = "metal")]
-fn native() {
+#[cfg(feature = "cpu")]
+fn native(metal: bool) {
     use std::{env, path::PathBuf};
     let target = env::var("TARGET").unwrap();
-    assert_eq!(
-        target, "aarch64-apple-darwin",
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    assert!(
+        !metal || target == "aarch64-apple-darwin",
         "the metal feature builds only for aarch64-apple-darwin"
     );
     println!("cargo:rerun-if-changed=native");
@@ -20,33 +21,48 @@ fn native() {
     );
     println!("cargo:rerun-if-changed={}", upstream.join("ggml").display());
     let out = env::var("OUT_DIR").unwrap();
-    let dst = cmake::Config::new("native")
+    // `canonicalize` returns a `\\?\` path on Windows, which CMake cannot read.
+    let upstream = if os == "windows" {
+        std::path::absolute(upstream)
+    } else {
+        upstream.canonicalize()
+    }
+    .expect("VT_COHERE_UPSTREAM must exist");
+    let mut config = cmake::Config::new("native");
+    config
         .profile("Release")
-        .define(
-            "VT_COHERE_UPSTREAM",
-            upstream
-                .canonicalize()
-                .expect("VT_COHERE_UPSTREAM must exist"),
-        )
-        .define("CMAKE_OSX_DEPLOYMENT_TARGET", "14.0")
+        .define("VT_COHERE_UPSTREAM", upstream)
+        .define("VT_BACKEND_METAL", if metal { "ON" } else { "OFF" })
         .define("BUILD_SHARED_LIBS", "OFF")
         .define("CMAKE_ARCHIVE_OUTPUT_DIRECTORY", &out)
         .define("CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE", &out)
-        .build_target("vt_cohere_native")
-        .build();
+        .build_target("vt_cohere_native");
+    if os == "macos" {
+        config.define("CMAKE_OSX_DEPLOYMENT_TARGET", "14.0");
+    }
+    let dst = config.build();
     println!("cargo:rustc-link-search=native={}", dst.display());
-    for lib in [
-        "vt_cohere_native",
-        "ggml",
-        "ggml-cpu",
-        "ggml-metal",
-        "ggml-base",
-    ] {
+    for lib in ["vt_cohere_native", "ggml", "ggml-cpu"]
+        .into_iter()
+        .chain(metal.then_some("ggml-metal"))
+        .chain(["ggml-base"])
+    {
         println!("cargo:rustc-link-lib=static={lib}");
     }
-    for framework in ["Metal", "MetalKit", "Foundation", "Accelerate"] {
-        println!("cargo:rustc-link-lib=framework={framework}");
+    match os.as_str() {
+        "macos" | "ios" => {
+            println!("cargo:rustc-link-lib=framework=Accelerate");
+            if metal {
+                for framework in ["Metal", "MetalKit", "Foundation"] {
+                    println!("cargo:rustc-link-lib=framework={framework}");
+                }
+            }
+            println!("cargo:rustc-link-lib=c++");
+        }
+        // ggml-cpu reads the processor name from the registry.
+        "windows" => println!("cargo:rustc-link-lib=advapi32"),
+        "android" => println!("cargo:rustc-link-lib=c++_shared"),
+        _ => println!("cargo:rustc-link-lib=stdc++"),
     }
-    println!("cargo:rustc-link-lib=c++");
     println!("cargo:rustc-cfg=cohere_native");
 }

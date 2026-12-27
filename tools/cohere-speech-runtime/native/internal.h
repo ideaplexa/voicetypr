@@ -2,6 +2,7 @@
 
 #include "cohere.h"
 #include "diagnostics.h"
+#include "host.h"
 #ifdef GGML_METAL_CB_PROFILE
 #include "ggml-metal-position.h"
 #endif
@@ -91,6 +92,8 @@ struct VerifyEntry;
 struct Session {
     std::shared_ptr<Model> model;
     std::atomic<bool> cancelled{false};
+    // A second, caller-owned cancel word (vt_nano sets it for CPU takes).
+    const uint32_t *cancel_word = nullptr;
     std::unique_ptr<Context> cache_ctx;
     Buffer cache_buffer;
     std::unique_ptr<Context> self_ctx;

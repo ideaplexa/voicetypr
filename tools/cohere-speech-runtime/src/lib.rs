@@ -1,7 +1,8 @@
-//! Cohere Transcribe 2 Nano on Apple Metal: Rust frontend and tokenizer around
-//! the native runtime (resident encoder, GPU greedy N8, spec-v1 prefix drafter).
-//! The native runtime exists only on macOS arm64 with the `metal` feature;
-//! elsewhere `Runtime::load` reports `UnsupportedBackend`.
+//! Cohere Transcribe 2 Nano: Rust frontend and tokenizer around the native
+//! runtime (resident encoder and greedy N8; on Metal also the spec-v1 prefix
+//! drafter). The `cpu` feature builds it for the ggml CPU backend, `metal` adds
+//! the Metal backend (macOS arm64). Without either, `Runtime::load` reports
+//! `UnsupportedBackend`.
 
 #[allow(dead_code)]
 mod frontend;
@@ -92,10 +93,7 @@ pub struct Features {
     pub valid: u32,
 }
 
-/// True when this build carries the native Metal runtime.
-pub fn native_available() -> bool {
-    native::AVAILABLE
-}
+pub use native::backend;
 
 pub struct Runtime {
     frontend: frontend::Frontend,
@@ -171,8 +169,8 @@ impl Runtime {
         self.nano.spec()
     }
 
-    /// Runs one second of silence through every stage so Metal compiles the
-    /// encoder and decoder pipelines before the first real take.
+    /// Runs one second of silence through every stage before the first real take:
+    /// Metal compiles its pipelines, and an op the backend lacks fails here.
     pub fn warm(&mut self) -> Result<(), Failure> {
         let silence = vec![0.0f32; SAMPLE_RATE];
         self.transcribe(&silence, "en", Decode::Auto, &AtomicU32::new(0), &mut || {})
