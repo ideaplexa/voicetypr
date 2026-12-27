@@ -126,7 +126,10 @@ pub struct ParakeetManager {
     real_transcription_active: AtomicBool,
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     keep_warm: super::keep_warm::KeepWarm,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     nano_metal: super::nano_metal::NanoMetal,
     #[allow(dead_code)]
     http: Client,
@@ -186,7 +189,10 @@ pub struct ParakeetStreamRequest<'a> {
 
 impl ParakeetManager {
     pub fn new(root_dir: PathBuf) -> Self {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64")
+        ))]
         let nano_metal = crate::parakeet::nano_metal::NanoMetal::new(&root_dir);
         Self {
             client: ParakeetClient::new("parakeet-sidecar"),
@@ -200,7 +206,10 @@ impl ParakeetManager {
             real_transcription_active: AtomicBool::new(false),
             #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
             keep_warm: Default::default(),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(any(
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(target_os = "windows", target_arch = "x86_64")
+            ))]
             nano_metal,
             http: Client::new(),
         }

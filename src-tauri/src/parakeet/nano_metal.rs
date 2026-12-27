@@ -1,6 +1,7 @@
-//! Hidden, default-off macOS arm64 pilot: Cohere Transcribe 2 Nano on our own
-//! Metal runtime, run by the `cohere-worker` child, with the Core ML sidecar as
-//! the fallback. Store-owned `labs_own_nano_metal`, no UI. While the pilot
+//! Hidden, default-off pilot: Cohere Transcribe 2 Nano on our own runtime, run
+//! by the `cohere-worker` child: Metal on macOS arm64 with the Core ML sidecar as
+//! the fallback, CPU on Windows x64 with none (`platform`). Below, the fallback,
+//! retiring and Core ML are the macOS path. Store-owned `labs_own_nano_metal`, no UI. While the pilot
 //! serves a model, Core ML is not loaded for it: one model is resident. Any
 //! failure before the first token stops the worker, loads Core ML and runs that
 //! same take there, and the rest of the session stays on Core ML. A failure
@@ -15,6 +16,7 @@
 
 mod long_take;
 mod package;
+mod platform;
 mod worker;
 
 use std::future::Future;
@@ -24,10 +26,13 @@ use std::time::Instant;
 
 use super::error::ParakeetError;
 use super::messages::ParakeetResponse;
+#[cfg(test)]
+use package::MODEL;
 use package::{admit, read_audio, Package, Pins, MODELS, PINS, SAMPLE_RATE};
 pub(crate) use package::{route, Attempt, Fallback, Route};
 #[cfg(all(test, unix))]
-use package::{Pinned, HEAD_BIAS, HEAD_WEIGHTS, MODEL};
+use package::{Pinned, HEAD_BIAS, HEAD_WEIGHTS};
+use platform::{cpu_admitted, Backend};
 #[cfg(all(test, unix))]
 use sha2::{Digest, Sha256};
 use worker::{Failure, Worker};
@@ -36,6 +41,12 @@ pub(crate) const FLAG: &str = "labs_own_nano_metal";
 /// Side-loaded files live in this folder under the Parakeet models root.
 pub(crate) const DIRECTORY: &str = "cohere-nano-metal";
 const WORKER: &str = "cohere-worker";
+/// The side-loaded model's size, for the CPU pilot's catalog row.
+#[cfg_attr(
+    not(all(target_os = "windows", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+pub(crate) const MODEL_BYTES: u64 = PINS.model.size;
 /// Exit teardown waits this long for a take or load in flight to let go.
 const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often admission and load look at the take's cancel and app exit.
@@ -62,6 +73,9 @@ pub(crate) struct NanoMetal {
     /// The bundled worker beside the app's executable; never a `$PATH` lookup.
     program: Option<PathBuf>,
     pins: Pins,
+    backend: Option<Backend>,
+    /// The store's opt-in as read at startup; only the CPU catalog row reads it.
+    armed: AtomicBool,
     session: tokio::sync::Mutex<Session>,
     exiting: AtomicBool,
     /// Set by the first fallback (or a lost worker): Core ML for the rest of
@@ -102,10 +116,13 @@ pub(crate) struct CoreMlLoadGuard<'a>(#[allow(dead_code)] tokio::sync::MutexGuar
 
 impl NanoMetal {
     pub(crate) fn new(models_root: &Path) -> Self {
-        let program = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|dir| dir.join(WORKER)));
-        Self::with(models_root.join(DIRECTORY), program, PINS)
+        let program = std::env::current_exe().ok().and_then(|exe| {
+            let name = format!("{WORKER}{}", std::env::consts::EXE_SUFFIX);
+            exe.parent().map(|dir| dir.join(name))
+        });
+        let mut pilot = Self::with(models_root.join(DIRECTORY), program, PINS);
+        pilot.backend = Backend::for_target(std::env::consts::OS, std::env::consts::ARCH);
+        pilot
     }
 
     fn with(directory: PathBuf, program: Option<PathBuf>, pins: Pins) -> Self {
@@ -113,6 +130,8 @@ impl NanoMetal {
             directory,
             program,
             pins,
+            backend: Some(Backend::Metal),
+            armed: AtomicBool::new(false),
             session: tokio::sync::Mutex::new(Session::default()),
             exiting: AtomicBool::new(false),
             retired: AtomicBool::new(false),
@@ -131,8 +150,13 @@ impl NanoMetal {
     pub(crate) fn serves(&self, enabled: bool, model: &str, language: Option<&str>) -> bool {
         matches!(route(enabled, model, language), Route::Own(_))
             && !self.retired.load(Ordering::SeqCst)
-            && std::fs::symlink_metadata(self.directory.join(self.pins.model.name))
-                .is_ok_and(|meta| meta.is_file() && meta.len() == self.pins.model.size)
+            && self.target_ready()
+            && self.model_present()
+    }
+
+    fn model_present(&self) -> bool {
+        std::fs::symlink_metadata(self.directory.join(self.pins.model.name))
+            .is_ok_and(|meta| meta.is_file() && meta.len() == self.pins.model.size)
     }
 
     /// A pilot take, or this take on Core ML. On a fallback the worker has
@@ -239,12 +263,17 @@ impl NanoMetal {
             }
             .fetch_add(1, Ordering::SeqCst);
             log::info!(
-                "NANO_METAL_TAKE engine=coreml fallbacks={} routed_long={} routed_other={}",
+                "NANO_METAL_TAKE engine={} fallbacks={} routed_long={} routed_other={}",
+                if self.backend == Some(Backend::Cpu) {
+                    "none"
+                } else {
+                    "coreml"
+                },
                 self.fallbacks.load(Ordering::SeqCst),
                 self.routed_long.load(Ordering::SeqCst),
                 self.routed_other.load(Ordering::SeqCst)
             );
-            self.retired.store(true, Ordering::SeqCst);
+            self.retire();
             self.release().await;
         }
         (attempt, unloaded_coreml)
@@ -330,7 +359,7 @@ impl NanoMetal {
                 // A worker that had to be killed over a cancel hung: retired.
                 if !session.worker.as_mut().is_some_and(Worker::alive) {
                     session.worker = None;
-                    self.retired.store(true, Ordering::SeqCst);
+                    self.retire();
                 }
                 log::info!(
                     "NANO_METAL_TAKE engine=own spec={} outcome=cancelled",
@@ -345,7 +374,7 @@ impl NanoMetal {
                         if let Some(mut lost) = session.worker.take() {
                             lost.kill().await;
                         }
-                        self.retired.store(true, Ordering::SeqCst);
+                        self.retire();
                         Fallback::Lost
                     }
                     _ => Fallback::Refused,
@@ -393,6 +422,10 @@ impl NanoMetal {
         session: &mut Session,
         stop: &impl Fn() -> bool,
     ) -> Result<(), Option<Fallback>> {
+        let backend = self.backend.ok_or(Some(Fallback::Load))?;
+        if backend == Backend::Cpu && !cpu_admitted() {
+            return Err(Some(Fallback::Load));
+        }
         if session.package.is_none() {
             let directory = self.directory.clone();
             let pins = self.pins;
@@ -407,12 +440,15 @@ impl NanoMetal {
             if worker.alive() {
                 return Ok(());
             }
-            // Died between takes (jetsam, a GPU reset): lost, so the pilot retires.
+            // Died between takes (jetsam, a GPU reset): lost, so the pilot
+            // retires. CPU has nowhere else to go and starts a fresh worker.
             session.worker = None;
-            return Err(Some(Fallback::Lost));
+            if backend == Backend::Metal {
+                return Err(Some(Fallback::Lost));
+            }
         }
         let program = self.program.as_deref().ok_or(Some(Fallback::Load))?;
-        let mut worker = until_stopped(Worker::spawn(program), stop)
+        let mut worker = until_stopped(Worker::spawn(program, backend), stop)
             .await
             .ok_or(None)?
             .ok_or(Some(Fallback::Load))?;

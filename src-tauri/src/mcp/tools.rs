@@ -173,7 +173,6 @@ impl ProductionExecutor {
             cache.lock().await.clear();
         }
         if let Some(manager) = handle.try_state::<ParakeetManager>() {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             manager.shutdown_nano_metal().await;
             manager.shutdown().await;
         }

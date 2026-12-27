@@ -273,6 +273,7 @@ pub(crate) async fn recover_downloads(app: &AppHandle) {
     // before taking the availability snapshot or choosing a model to preload.
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
+        app.state::<ParakeetManager>().arm_nano_pilot(app);
         let onnx_root = app
             .path()
             .app_data_dir()

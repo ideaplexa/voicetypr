@@ -561,7 +561,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
                         cache.lock().await.clear();
                     }
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                     if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
                         parakeet.shutdown_nano_metal().await;
                     }

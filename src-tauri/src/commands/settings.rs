@@ -51,7 +51,10 @@ pub use settings_system::{
 
 #[path = "settings_store.rs"]
 pub(crate) mod settings_store;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 pub(crate) use settings_store::load_own_nano_metal;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) use settings_store::{load_own_parakeet_v3, load_parakeet_vocabulary_bias};

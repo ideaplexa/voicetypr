@@ -6,11 +6,21 @@ use crate::parakeet::messages::ParakeetCommand;
 
 use super::ParakeetManager;
 
+/// The one Nano row the CPU pilot lists; both ids run the same side-loaded file.
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+const NANO_CPU_MODEL: &str = "cohere-transcribe-2-nano-8bit";
+
 impl ParakeetManager {
     /// The Nano Metal pilot's worker serves this model under the current
     /// settings: Core ML is not loaded for it ahead of time, only on the
     /// pilot's first fallback. The language is the one a desktop take sends.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
         &self,
         app: &tauri::AppHandle<R>,
@@ -41,7 +51,10 @@ impl ParakeetManager {
     /// Stops the pilot's worker on the bounded exit path; a model or setting
     /// change is not a fallback, so the worker starts again once it serves.
     /// Returns `true` if a resident worker was stopped.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     pub(crate) async fn release_nano_metal(&self) -> bool {
         self.nano_metal.release().await
     }
@@ -110,7 +123,10 @@ impl ParakeetManager {
         }
     }
 
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
     pub(crate) fn nano_metal_serves<R: tauri::Runtime>(
         &self,
         _app: &tauri::AppHandle<R>,
@@ -119,10 +135,132 @@ impl ParakeetManager {
         false
     }
 
-    /// Exit teardown for the Nano Metal pilot's worker; runs beside the
-    /// in-process model cache clear, before analytics shut down.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    /// Exit teardown for the Nano pilot's worker; runs beside the in-process
+    /// model cache clear, before analytics shut down.
     pub async fn shutdown_nano_metal(&self) {
+        #[cfg(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64")
+        ))]
         self.nano_metal.shutdown().await;
+    }
+
+    /// The pilot's counterpart of an idle Core ML unload on Windows: an idle
+    /// ONNX model goes, so one model is resident. A busy one is left for the
+    /// next Nano take to unload, never cancelled.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) async fn unload_coreml_if_idle(&self) {
+        let Ok(_gate) = crate::parakeet::onnx::LOCAL_MODEL_GATE.try_lock() else {
+            return;
+        };
+        let do_not_wait = std::sync::atomic::AtomicBool::new(true);
+        self.onnx.unload_after_takes(&do_not_wait).await;
+    }
+
+    /// Reads the store's opt-in at startup, before the catalog is consulted.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) fn arm_nano_pilot(&self, app: &tauri::AppHandle) {
+        use tauri_plugin_store::StoreExt;
+        if let Ok(store) = app.store("settings") {
+            self.nano_metal
+                .arm(crate::commands::settings::load_own_nano_metal(&store));
+        }
+    }
+
+    /// The Windows CPU pilot's catalog row, hidden unless the store opted in
+    /// and the CPU, the worker and the model file are all there.
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
+    pub(super) fn nano_cpu_definition(
+        &self,
+        model_name: &str,
+    ) -> Option<&'static crate::parakeet::models::ParakeetModelDefinition> {
+        (model_name == NANO_CPU_MODEL && self.nano_metal.listed())
+            .then(|| {
+                crate::parakeet::models::AVAILABLE_MODELS
+                    .iter()
+                    .find(|model| model.id == NANO_CPU_MODEL)
+            })
+            .flatten()
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(super) fn nano_cpu_status(&self) -> Option<super::ParakeetModelStatus> {
+        let definition = self.nano_cpu_definition(NANO_CPU_MODEL)?;
+        Some(super::ParakeetModelStatus {
+            name: definition.id.to_string(),
+            display_name: definition.display_name.to_string(),
+            size: crate::parakeet::nano_metal::MODEL_BYTES,
+            url: String::new(),
+            sha256: String::new(),
+            downloaded: true,
+            speed_score: definition.speed_score,
+            accuracy_score: definition.accuracy_score,
+            recommended: false,
+            engine: "parakeet".to_string(),
+            supported_languages: definition
+                .languages
+                .iter()
+                .map(|language| (*language).to_string())
+                .collect(),
+            runtime: "cpu".to_string(),
+            update_size: None,
+        })
+    }
+
+    /// Cohere Nano on the CPU pilot: no other engine can take it over.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(super) async fn transcribe_nano_cpu(
+        &self,
+        app: &tauri::AppHandle,
+        model_name: &str,
+        audio_path: std::path::PathBuf,
+        options: super::ParakeetTranscriptionOptions,
+    ) -> Result<crate::parakeet::messages::ParakeetResponse, crate::parakeet::error::ParakeetError>
+    {
+        use crate::commands::dictation_telemetry::{stage_since, Stage};
+        let cancel = options.cancel_flag.clone().unwrap_or_default();
+        // Held for the whole take: no ONNX or Whisper load can slip in between
+        // the unload and the worker, or beside it while it runs.
+        let _gate = Self::lock_local_model_gate_with_cancel(
+            &crate::parakeet::onnx::LOCAL_MODEL_GATE,
+            &cancel,
+        )
+        .await?;
+        let started = std::time::Instant::now();
+        let result = self
+            .nano_metal
+            .take_without_fallback(
+                self.nano_metal_serves(app, model_name),
+                model_name,
+                &audio_path,
+                options.language.as_deref(),
+                Some(&*cancel),
+                || self.onnx.unload_after_takes(&cancel),
+            )
+            .await;
+        if let Some(generation) = options.take_generation {
+            stage_since(generation, Stage::Inference, started);
+        }
+        if result.is_ok() {
+            self.last_inference_ms.store(
+                started.elapsed().as_millis() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        result
+    }
+
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
+    pub(super) fn nano_cpu_definition(
+        &self,
+        _model_name: &str,
+    ) -> Option<&'static crate::parakeet::models::ParakeetModelDefinition> {
+        None
     }
 }

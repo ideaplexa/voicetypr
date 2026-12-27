@@ -7,7 +7,10 @@ use super::{
 use crate::audio::device_watcher::try_start_device_watcher_if_ready;
 use crate::commands::remote::save_remote_settings;
 use crate::commands::updater::UPDATE_CHANNEL_EXPLICIT_KEY;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 use crate::parakeet::ParakeetManager;
 use crate::remote::settings::RemoteSettings;
 use crate::whisper::languages::validate_language;
@@ -109,7 +112,10 @@ pub(super) async fn save_settings_with_impl<
     }
     let old_speech_language = stored_speech_language();
     let (old_engine, old_model) = stored_selection();
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     let nano_metal_was_serving = app
         .try_state::<ParakeetManager>()
         .is_some_and(|parakeet| parakeet.nano_metal_serves(&app, &old_model));
@@ -309,15 +315,27 @@ pub(super) async fn save_settings_with_impl<
     let is_cloud_engine =
         crate::cloud_stt::CloudProvider::from_id(&settings.current_model_engine).is_some();
 
+    // A Windows Nano take outlasting the release keeps its worker until it ends.
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64")),
+        allow(unused_mut)
+    )]
+    let mut worker_still_busy = false;
+
     // At the model preload: the Nano Metal pilot is active only while the
     // model and language suit it, and only one engine's model is resident.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     if let Some(parakeet) = app.try_state::<ParakeetManager>() {
         let serving = parakeet.nano_metal_serves(&app, &settings.current_model);
         if serving && !nano_metal_was_serving {
             parakeet.unload_coreml_if_idle().await;
         } else if !serving && nano_metal_was_serving {
             let released = parakeet.release_nano_metal().await;
+            worker_still_busy =
+                cfg!(all(target_os = "windows", target_arch = "x86_64")) && !released;
             if released && is_parakeet_engine && old_model == settings.current_model {
                 crate::parakeet::preload::selected_in_background(
                     app.clone(),
@@ -337,7 +355,9 @@ pub(super) async fn save_settings_with_impl<
             settings.current_model
         );
 
-        if is_parakeet_engine {
+        if worker_still_busy {
+            log::info!("Skipping the preload; the new model loads on its first take");
+        } else if is_parakeet_engine {
             // Warm the selected Parakeet model in the background.
             let app_clone = app.clone();
             let model_name = settings.current_model.clone();

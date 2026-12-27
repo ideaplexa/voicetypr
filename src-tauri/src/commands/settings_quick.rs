@@ -12,7 +12,10 @@ pub(crate) async fn save_quick_setting<R: RecordingRuntime>(
     change: QuickSetting,
 ) -> Result<(), String> {
     let is_language_change = matches!(change, QuickSetting::Language(_));
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     let nano_metal_was_serving = if is_language_change {
         use tauri::Manager;
         use tauri_plugin_store::StoreExt;
@@ -46,7 +49,10 @@ pub(crate) async fn save_quick_setting<R: RecordingRuntime>(
 
     // Quick language changes bypass full `save_settings`, so mirror the Nano
     // Metal one-model-resident transition here whenever speech_language changes.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     if is_language_change {
         use tauri::Manager;
         use tauri_plugin_store::StoreExt;

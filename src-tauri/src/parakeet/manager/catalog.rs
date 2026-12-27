@@ -63,6 +63,7 @@ impl ParakeetManager {
                         .collect(),
                     runtime: "onnx".to_string(),
                 })
+                .chain(self.nano_cpu_status())
                 .collect();
         }
         #[cfg(not(any(
@@ -111,6 +112,7 @@ impl ParakeetManager {
         crate::parakeet::models::catalog_for_platform(std::env::consts::OS, std::env::consts::ARCH)
             .into_iter()
             .find(|model| model.id == model_name)
+            .or_else(|| self.nano_cpu_definition(model_name))
     }
 
     pub async fn open_stream(
@@ -258,7 +260,8 @@ impl ParakeetManager {
     pub fn is_model_downloaded(&self, definition: &ParakeetModelDefinition) -> bool {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
-            return self.is_onnx_downloaded(definition.id);
+            return self.is_onnx_downloaded(definition.id)
+                || self.nano_cpu_definition(definition.id).is_some();
         }
         #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
         {
