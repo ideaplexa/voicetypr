@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::Instant;
 use tauri::{async_runtime::Mutex as AsyncMutex, Manager};
 
-// Import our logging utilities
 use crate::utils::logger::*;
 mod agent_loop;
 mod ai;
@@ -405,6 +404,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ai::starting_style::polish_status,
             cache_ai_api_key,
             validate_ai_api_key,
+            commands::ai::ai_custom::save_custom_ai_provider_config,
             set_openai_config,
             get_openai_config,
             test_openai_endpoint,

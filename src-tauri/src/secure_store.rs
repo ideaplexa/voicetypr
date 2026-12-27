@@ -1,4 +1,5 @@
 mod crypto;
+pub(crate) mod custom_ai;
 mod operations;
 mod store;
 #[cfg(test)]

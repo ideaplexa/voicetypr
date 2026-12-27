@@ -5,7 +5,6 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Dispatch, SetStateAction } from "react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/utils/error";
-import { removeApiKey, saveApiKey } from "@/utils/keyring";
 
 export function EnhancementsProviderModals({
   showApiKeyModal,
@@ -67,44 +66,15 @@ export function EnhancementsProviderModals({
             const trimmedModel = model.trim();
             const trimmedKey = apiKey?.trim() || "";
 
-            const noAuth = !trimmedKey;
-
-            if (trimmedKey) {
-              await saveApiKey("custom", trimmedKey, {
-                baseUrl: trimmedBase,
-                model: trimmedModel,
-                noAuth: false,
-              });
-            } else {
-              await invoke("validate_ai_api_key", {
-                args: {
-                  provider: "custom",
-                  apiKey: "",
-                  baseUrl: trimmedBase,
-                  model: trimmedModel,
-                  noAuth: true,
-                },
-              });
-            }
-
-            await invoke("set_openai_config", {
-              args: { baseUrl: trimmedBase, noAuth },
-            });
-
-            await invoke("update_ai_settings", {
-              enabled: aiSettings.enabled,
-              provider: "custom",
+            await invoke("save_custom_ai_provider_config", {
+              baseUrl: trimmedBase,
               model: trimmedModel,
+              apiKey: trimmedKey,
+              enabled: aiSettings.enabled,
             });
-
-            if (!trimmedKey) {
-              await removeApiKey("custom").catch(() => undefined);
-            }
 
             setCustomModelName(trimmedModel);
             setOpenAIDefaultBaseUrl(trimmedBase);
-            // 'api-key-saved' fires before update_ai_settings and can flip
-            // `enabled` off mid-save; restore the value Rust just persisted.
             setAISettings((prev) => ({
               ...prev,
               enabled: aiSettings.enabled,

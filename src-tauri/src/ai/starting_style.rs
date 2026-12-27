@@ -28,8 +28,13 @@ fn enabled_preset(stored: Option<&str>) -> EnhancementPreset {
 
 /// Global Polish options for turning Polish on: the starting style once, else Clean.
 pub(crate) fn take_enabled_options<R: tauri::Runtime>(store: &Store<R>) -> EnhancementOptions {
-    let stored = store.get(KEY);
+    let options = enabled_options(store);
     store.delete(KEY);
+    options
+}
+
+pub(crate) fn enabled_options<R: tauri::Runtime>(store: &Store<R>) -> EnhancementOptions {
+    let stored = store.get(KEY);
     EnhancementOptions {
         preset: enabled_preset(stored.as_ref().and_then(|value| value.as_str())),
     }

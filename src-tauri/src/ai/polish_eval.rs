@@ -397,11 +397,12 @@ pub(crate) async fn run_live(app: &tauri::AppHandle, args: EvalArgs) -> EvalResu
         let m = args
             .model
             .get(if args.model.len() == 1 { 0 } else { index });
+        let explicit_model = m.is_some();
         let (p, m) = polish_cli::selection(app, p.map(String::as_str), m.map(String::as_str))?;
         if !safe_label(&p) || !safe_label(&m) && !m.is_empty() {
             return Err("Invalid provider/model metadata".into());
         }
-        runtimes.push(polish_cli::runtime(app, &p, &m)?);
+        runtimes.push(polish_cli::runtime(app, &p, &m, explicit_model)?);
     }
     let mut selected = BTreeSet::new();
     if runtimes
@@ -412,7 +413,7 @@ pub(crate) async fn run_live(app: &tauri::AppHandle, args: EvalArgs) -> EvalResu
     }
     let judge_runtime = if let Some(spec) = &args.judge {
         Some(resolve_judge(spec, &runtimes, |p, m| {
-            polish_cli::runtime(app, p, m)
+            polish_cli::runtime(app, p, m, true)
         })?)
     } else {
         None

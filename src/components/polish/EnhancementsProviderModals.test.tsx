@@ -93,38 +93,23 @@ describe("EnhancementsProviderModals custom provider save", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(mocks.removeApiKey).toHaveBeenCalledWith("custom"));
-
-    expect(mocks.invoke).toHaveBeenCalledWith("validate_ai_api_key", {
-      args: {
-        provider: "custom",
-        apiKey: "",
-        baseUrl: "http://localhost:11434/v1",
-        model: "local-model",
-        noAuth: true,
-      },
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled());
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(mocks.invoke).toHaveBeenLastCalledWith("save_custom_ai_provider_config", {
+      baseUrl: "http://localhost:11434/v1",
+      model: "local-model",
+      apiKey: "",
+      enabled: false,
     });
-    expect(mocks.invoke).toHaveBeenCalledWith("set_openai_config", {
-      args: { baseUrl: "http://localhost:11434/v1", noAuth: true },
-    });
+    expect(mocks.removeApiKey).not.toHaveBeenCalled();
     expect(mocks.getApiKey).not.toHaveBeenCalled();
     expect(mocks.saveApiKey).not.toHaveBeenCalled();
-    expect(
-      mocks.invoke.mock.calls.some(
-        ([command, payload]) =>
-          command === "cache_ai_api_key" ||
-          (JSON.stringify(payload) ?? "").includes("old-endpoint-secret"),
-      ),
-    ).toBe(false);
   });
 
-  it("keeps Polish enabled when 'api-key-saved' turns it off mid-save", async () => {
+  it("saves the credential and enabled selection in one command", async () => {
     let state: AISettings = { ...aiSettings, enabled: true, provider: "openai", model: "gpt" };
     const setAISettings = vi.fn((next: AISettings | ((prev: AISettings) => AISettings)) => {
       state = typeof next === "function" ? next(state) : next;
-    });
-    mocks.saveApiKey.mockImplementation(async () => {
-      state = { ...state, provider: "custom", enabled: false };
     });
     renderModals({ aiSettings: state, setAISettings });
 
@@ -138,6 +123,30 @@ describe("EnhancementsProviderModals custom provider save", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(setAISettings).toHaveBeenCalled());
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(mocks.invoke).toHaveBeenLastCalledWith("save_custom_ai_provider_config", {
+      baseUrl: "http://localhost:11434/v1",
+      model: "local-model",
+      apiKey: "test-key",
+      enabled: true,
+    });
+    expect(mocks.saveApiKey).not.toHaveBeenCalled();
     expect(state).toMatchObject({ enabled: true, provider: "custom", model: "local-model" });
+  });
+
+  it("keeps the previous selection and modal open when the transaction fails", async () => {
+    const setAISettings = vi.fn();
+    const setShowOpenAIConfig = vi.fn();
+    const setProviderApiKeys = vi.fn();
+    renderModals({ setAISettings, setShowOpenAIConfig, setProviderApiKeys });
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).not.toBeDisabled());
+    mocks.invoke.mockRejectedValueOnce(new Error("Save failed"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+    expect(setAISettings).not.toHaveBeenCalled();
+    expect(setShowOpenAIConfig).not.toHaveBeenCalled();
+    expect(setProviderApiKeys).not.toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
   });
 });

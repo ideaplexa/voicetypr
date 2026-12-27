@@ -39,7 +39,7 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
             if cache.contains_key(&key_name) {
                 continue;
             }
-            match secure_store::secure_get(app, &key_name) {
+            match crate::commands::keyring::read_key(app, &key_name) {
                 Ok(Some(value)) => {
                     cache.insert(key_name.to_string(), value);
                     log::info!("Warmed an API key from secure store");
@@ -60,7 +60,7 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
             {
                 let key_name = provider_key_name(&provider);
                 if !provider.is_empty() && !cache.contains_key(&key_name) {
-                    match secure_store::secure_get(app, &key_name) {
+                    match crate::commands::keyring::read_key(app, &key_name) {
                         Ok(Some(value)) => {
                             cache.insert(key_name.clone(), value);
                             log::info!("Warmed the selected provider's API key from secure store");
@@ -80,22 +80,6 @@ pub fn warm_ai_key_cache_from_secure_store(app: &tauri::AppHandle) {
     }
 }
 
-// Readiness counts a configured endpoint even when no key is cached.
-// Native OpenAI only accepts the legacy setting here, not the new custom URL.
-pub(super) fn has_configured_endpoint<R: tauri::Runtime>(
-    provider: &str,
-    store: &tauri_plugin_store::Store<R>,
-) -> bool {
-    match provider {
-        "openai" => store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some(),
-        PROVIDER_CUSTOM => {
-            store.get(CUSTOM_BASE_URL_KEY).is_some()
-                || store.get(LEGACY_OPENAI_BASE_URL_KEY).is_some()
-        }
-        _ => false,
-    }
-}
-
 pub(super) fn has_cached_key(provider: &str) -> Result<bool, String> {
     let cache = API_KEY_CACHE
         .lock()
@@ -105,12 +89,19 @@ pub(super) fn has_cached_key(provider: &str) -> Result<bool, String> {
 
 pub(super) fn has_provider_config<R: tauri::Runtime>(
     provider: &str,
-    store: &tauri_plugin_store::Store<R>,
+    model: &str,
+    app: &tauri::AppHandle<R>,
 ) -> Result<bool, String> {
-    Ok(has_cached_key(provider)? || has_configured_endpoint(provider, store))
+    if provider == PROVIDER_CUSTOM {
+        return Ok(ai_custom::resolve(app, Some(model)).is_ok());
+    }
+    Ok(has_cached_key(provider)?
+        || (provider == "openai" && ai_custom::resolve(app, Some(model)).is_ok()))
 }
 
-pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, String> {
+pub(crate) fn has_ai_model_and_key<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<bool, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
     let (provider, model) = stored_selection(&store);
     if provider.is_empty() {
@@ -127,7 +118,7 @@ pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, Strin
         return Ok(false);
     }
 
-    has_provider_config(&provider, &store)
+    has_provider_config(&provider, &model, app)
 }
 
 /// Validate a custom OpenAI-compatible base URL.
@@ -140,6 +131,13 @@ pub(crate) fn has_ai_model_and_key(app: &tauri::AppHandle) -> Result<bool, Strin
 /// schemes are rejected.
 pub(super) fn validate_custom_base_url(raw: &str) -> Result<(), String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "Invalid endpoint URL".to_string())?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Remove credentials, query parameters and fragments from the endpoint".into());
+    }
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Endpoint must be an http(s) URL".to_string());
     }
@@ -261,7 +259,7 @@ pub struct CacheApiKeyArgs {
 }
 
 #[tauri::command]
-pub async fn cache_ai_api_key(_app: tauri::AppHandle, args: CacheApiKeyArgs) -> Result<(), String> {
+pub async fn cache_ai_api_key(app: tauri::AppHandle, args: CacheApiKeyArgs) -> Result<(), String> {
     let CacheApiKeyArgs { provider, api_key } = args;
     validate_provider_name(&provider)?;
 
@@ -283,6 +281,16 @@ pub async fn cache_ai_api_key(_app: tauri::AppHandle, args: CacheApiKeyArgs) -> 
     })?;
 
     let key_name = provider_key_name(&provider);
+    // A frontend/CLI warmup may have read the previous key before a save.
+    // Re-resolve under the commit lock so it cannot put that credential back.
+    if provider == PROVIDER_CUSTOM {
+        if let Ok((_, Some(current))) = ai_custom::resolve(&app, None) {
+            cache.insert(key_name, current);
+        } else {
+            cache.remove(&key_name);
+        }
+        return Ok(());
+    }
     cache.insert(key_name.clone(), api_key);
 
     log::info!("API key cached for provider: {}", provider);

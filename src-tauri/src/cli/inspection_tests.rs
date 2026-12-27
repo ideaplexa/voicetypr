@@ -278,11 +278,13 @@ async fn selected_http_provider_needs_a_model_and_legacy_openai_can_use_custom_a
         json!("https://CANARY-host.invalid/v1"),
     );
     store.set("ai_custom_no_auth", json!(false));
-    let ready = |custom_key| {
-        crate::commands::ai::http_polish_configured(app.handle(), "openai", false, custom_key, true)
-    };
-    assert!(!ready(false));
-    assert!(ready(true));
+    crate::secure_store::initialize_encryption_key().unwrap();
+    let ready = || crate::commands::ai::http_polish_configured(app.handle(), "openai", false, true);
+    assert!(!ready());
+    crate::secure_store::secure_set(app.handle(), "ai_api_key_custom", "sk-legacy-custom").unwrap();
+    assert!(ready());
+    crate::secure_store::secure_delete(app.handle(), "ai_api_key_custom").unwrap();
+    assert!(!ready());
     store.set("ai_custom_no_auth", json!(true));
-    assert!(ready(false));
+    assert!(ready());
 }

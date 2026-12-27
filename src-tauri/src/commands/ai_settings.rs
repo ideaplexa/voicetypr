@@ -181,8 +181,8 @@ pub async fn get_ai_settings_for_provider(
     read_ai_settings(&app, Some(provider))
 }
 
-pub(super) fn read_ai_settings(
-    app: &tauri::AppHandle,
+pub(super) fn read_ai_settings<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     requested: Option<String>,
 ) -> Result<AISettings, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
@@ -192,18 +192,27 @@ pub(super) fn read_ai_settings(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
+    // OpenAI without its own key routes to the custom model namespace.
+    let fallback = !has_cached_key("openai")? && custom_base_url(&store).is_some();
+    let resolve_model = |provider: &str, model: String| {
+        let runtime = if fallback && provider == "openai" {
+            PROVIDER_CUSTOM
+        } else {
+            provider
+        };
+        catalog::resolve_model(runtime, &model).unwrap_or(model)
+    };
     // The active view resolves ai_model directly. A provider-specific view
     // uses its remembered model, even if it is also the active provider.
     let (current_provider, mut current_model) = stored_selection(&store);
     if requested.is_none() {
-        current_model =
-            catalog::resolve_model(&current_provider, &current_model).unwrap_or(current_model);
+        current_model = resolve_model(&current_provider, current_model);
     }
     let models_by_provider: HashMap<_, _> =
         load_models_by_provider(&store, &current_provider, &current_model)
             .into_iter()
             .map(|(provider, model)| {
-                let model = catalog::resolve_model(&provider, &model).unwrap_or(model);
+                let model = resolve_model(&provider, model);
                 (provider, model)
             })
             .collect();
@@ -231,7 +240,7 @@ pub(super) fn read_ai_settings(
         .get("ai_model_needs_reselection")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let has_api_key = has_provider_config(&provider, &store)?;
+    let has_api_key = has_provider_config(&provider, &model, app)?;
 
     Ok(AISettings {
         enabled,
@@ -264,14 +273,12 @@ pub async fn update_ai_settings(
         return Err("Please select a model before enabling AI enhancement".to_string());
     }
 
+    let previous = ai_custom::selection_generation(&app)?;
     // Subscription CLIs authenticate out of band. Only the two compatible
     // routes consult settings for a configured endpoint in lieu of a key.
     if enabled && catalog::runtime_kind(&provider) != Some("agent_cli") {
         let configured = match provider.as_str() {
-            "openai" | PROVIDER_CUSTOM => {
-                let store = app.store("settings").map_err(|e| e.to_string())?;
-                has_provider_config(&provider, &store)?
-            }
+            "openai" | PROVIDER_CUSTOM => has_provider_config(&provider, &model, &app)?,
             _ => has_cached_key(&provider)?,
         };
         if !configured {
@@ -293,6 +300,7 @@ pub async fn update_ai_settings(
     persist_settings_and_invalidate(
         &app,
         |store| {
+            let _guard = ai_custom::lock_selection(&app, &provider, &model, enabled, previous)?;
             let mut models_by_provider = load_models_by_provider(store, &provider, &model);
             remember_provider_model(&mut models_by_provider, &provider, &model);
 
@@ -541,16 +549,6 @@ pub(super) fn custom_base_url_from_settings<R: tauri::Runtime>(
         .and_then(|store| custom_base_url(&store))
 }
 
-pub(super) fn custom_no_auth_from_settings<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    has_key: bool,
-) -> bool {
-    app.store("settings")
-        .ok()
-        .and_then(|store| custom_no_auth(&store))
-        .unwrap_or(!has_key)
-}
-
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct OpenAIConfig {
     #[serde(rename = "baseUrl")]
@@ -572,21 +570,7 @@ pub async fn set_openai_config(
     app: tauri::AppHandle,
     args: SetOpenAIConfigArgs,
 ) -> Result<(), String> {
-    validate_custom_base_url(&args.base_url)?;
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    store.set(
-        CUSTOM_BASE_URL_KEY,
-        serde_json::Value::String(args.base_url),
-    );
-    if let Some(no_auth) = args.no_auth {
-        // Backward-compatibility: accept but not required
-        store.set(CUSTOM_NO_AUTH_KEY, serde_json::Value::Bool(no_auth));
-    }
-    store
-        .save()
-        .map_err(|e| format!("Failed to save AI settings: {}", e))?;
-    crate::commands::ai_lifecycle::invalidate();
-    Ok(())
+    ai_custom::edit_config(app, Some(args)).await
 }
 
 #[tauri::command]
