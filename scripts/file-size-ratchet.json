@@ -53,7 +53,7 @@
   "src-tauri/src/whisper/eager_final/overlap/sidecar_tests.rs": 911,
   "src-tauri/src/whisper/eager_final/overlap/tests.rs": 1043,
   "src-tauri/src/whisper/eager_final/tests.rs": 1247,
-  "src/components/AppContainer.test.tsx": 763,
+  "src/components/AppContainer.test.tsx": 746,
   "src/components/RemoteServerCard.test.tsx": 884,
   "src/components/RemoteServerCard.tsx": 622,
   "src/components/polish/useAiProviderSettings.ts": 709,

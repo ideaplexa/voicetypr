@@ -25,9 +25,9 @@ const OnboardingDesktop = lazy(() =>
     default: m.OnboardingDesktop,
   })),
 );
-const UpdateAnnouncementDialog = lazy(() =>
-  import("@/components/UpdateAnnouncementDialog").then((m) => ({
-    default: m.UpdateAnnouncementDialog,
+const WhatsNewDialog = lazy(() =>
+  import("@/components/WhatsNewDialog").then((m) => ({
+    default: m.WhatsNewDialog,
   })),
 );
 
@@ -187,7 +187,8 @@ export function AppContainer() {
       {(settings?.onboarding_completed === true || openedWithoutFinishing === "setup") && <PrivacyConsentDialog />}
       {updateDialogMounted && (
         <Suspense fallback={null}>
-          <UpdateAnnouncementDialog
+          <WhatsNewDialog
+            justUpdated
             version={justUpdatedVersion}
             onClose={() => setJustUpdatedVersion(null)}
           />

@@ -7,21 +7,21 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 beforeEach(() => vi.mocked(invoke).mockReset());
 
 const version = "2.1.0-beta.6";
-const url = `https://github.com/ideaplexa/voicetypr/releases/tag/v${version}`;
+const url = `https://voicetypr.com/changelog#v${version}`;
 const fallback = "This update includes fixes and improvements.";
 const show = (body: string | null) => {
   vi.mocked(invoke).mockResolvedValue({ version, body });
   return render(<WhatsNewDialog version={version} onClose={() => {}} />);
 };
 
-it("offers the installed-version release page when offline", async () => {
+it("offers the installed-version changelog when offline", async () => {
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "get_release_notes") throw new Error("offline");
     return undefined;
   });
   render(<WhatsNewDialog version={version} onClose={() => {}} />);
   expect(await screen.findByText(fallback)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "See full release notes" })).toHaveAttribute("href", url);
+  expect(screen.getByRole("link", { name: "Full changelog" })).toHaveAttribute("href", url);
 });
 
 it("renders manifest highlights as bullets and opens links externally", async () => {
@@ -31,7 +31,7 @@ it("renders manifest highlights as bullets and opens links externally", async ()
   expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", {
     url: "https://example.com/fix", with: null,
   });
-  fireEvent.click(screen.getByRole("link", { name: "See full release notes" }));
+  fireEvent.click(screen.getByRole("link", { name: "Full changelog" }));
   expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", { url, with: null });
 });
 
@@ -40,7 +40,7 @@ it.each(["See the release notes for v2.1.0-beta.6", "  See the full release note
   async (body) => {
     show(body);
     expect(await screen.findByText(fallback)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "See full release notes" })).toHaveAttribute("href", url);
+    expect(screen.getByRole("link", { name: "Full changelog" })).toHaveAttribute("href", url);
     expect(screen.queryByText("See the release notes for v2.1.0-beta.6")).toBeNull();
   },
 );
@@ -49,7 +49,7 @@ it("normalizes an installed version with a leading v", async () => {
   vi.mocked(invoke).mockResolvedValue({ version, body: "- Better dictation" });
   render(<WhatsNewDialog version={`v${version}`} onClose={() => {}} />);
   expect(await screen.findByRole("listitem")).toHaveTextContent("Better dictation");
-  expect(screen.getByRole("link", { name: "See full release notes" })).toHaveAttribute("href", url);
+  expect(screen.getByRole("link", { name: "Full changelog" })).toHaveAttribute("href", url);
 });
 
 it("keeps bad, very long notes in a bounded, keyboard-scrollable area", async () => {
@@ -59,7 +59,7 @@ it("keeps bad, very long notes in a bounded, keyboard-scrollable area", async ()
   expect(region).toHaveClass("max-h-[45vh]", "min-h-0", "overflow-y-auto", "overflow-x-hidden");
   expect(region).toHaveAttribute("tabindex", "0");
   expect(screen.getByRole("dialog")).toHaveClass("max-h-[85dvh]");
-  expect(region).not.toContainElement(screen.getByRole("link", { name: "See full release notes" }));
+  expect(region).not.toContainElement(screen.getByRole("link", { name: "Full changelog" }));
 });
 
 it("renders markdown without raw HTML, remote images or unsafe links", async () => {
@@ -87,7 +87,7 @@ it("ignores a stale response after switching versions", async () => {
   expect(await screen.findByText("Current highlights")).toBeInTheDocument();
   await act(async () => { resolve({ version: "2.1.0-beta.5", body: "- Stale highlights" }); });
   expect(screen.queryByText("Stale highlights")).toBeNull();
-  expect(screen.getByRole("link", { name: "See full release notes" })).toHaveAttribute("href", url);
+  expect(screen.getByRole("link", { name: "Full changelog" })).toHaveAttribute("href", url);
 });
 
 it("dismisses the overview", async () => {
@@ -95,6 +95,15 @@ it("dismisses the overview", async () => {
   const onClose = vi.fn();
   render(<WhatsNewDialog version={version} onClose={onClose} />);
   await screen.findByText("Better dictation");
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("shows highlights immediately after an update, in one dialog", async () => {
+  vi.mocked(invoke).mockResolvedValue({ version, body: "- Better dictation" });
+  render(<WhatsNewDialog justUpdated version={version} onClose={() => {}} />);
+  expect(screen.getByRole("dialog", { name: `Updated to Voicetypr ${version}` })).toBeInTheDocument();
+  expect(await screen.findByRole("listitem")).toHaveTextContent("Better dictation");
+  expect(screen.getByRole("link", { name: "Full changelog" })).toHaveAttribute("href", url);
+  expect(screen.queryByRole("button", { name: "See what's new" })).toBeNull();
 });

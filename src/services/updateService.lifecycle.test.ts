@@ -110,7 +110,7 @@ describe("UpdateService lifecycle races", () => {
 
     beforeEach(() => {
       stateReads = [];
-      vi.mocked(message).mockResolvedValue("Update");
+      vi.mocked(message).mockResolvedValue("Install and restart");
       vi.mocked(invoke).mockImplementation((command) => {
         if (command === "get_distribution_info") return Promise.resolve(direct);
         if (command === "check_for_app_update") return Promise.resolve(beta);

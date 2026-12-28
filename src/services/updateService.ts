@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import type { AppSettings, UpdateChannel } from "@/types";
 import { createLogger } from "@/lib/logger";
-import { openReleaseLink, releasePageUrl } from "@/lib/releaseNotes";
+import { openReleaseLink, promptHighlights, releasePageUrl } from "@/lib/releaseNotes";
 import { isStoreDistribution, type DistributionInfo } from "@/types/distribution";
 import {
   classifyStaleInstallError,
@@ -454,20 +454,26 @@ export class UpdateService {
     this.setStatus({ install: "prompting" });
     try {
       // Native three-button messages work even when the main window is hidden in the tray.
-      // Manifest notes belong only in What's new, never in an install confirmation.
-      // rfd's macOS backend has no cancel-key option: AppKit binds Escape by this title.
+      // The prompt carries only a short plain-text summary of the manifest highlights.
+      // rfd's macOS backend has no cancel-key option: AppKit binds Escape by the "Cancel" title.
+      // No "&" in labels: Windows reads it as a keyboard mnemonic.
+      const highlights = promptHighlights(update.body);
       const choice = await message(
-        `Voicetypr ${update.version} is available.\n\nDownload and install it now? The app will restart when recording ends.`,
+        [
+          `Voicetypr ${update.version} is available.`,
+          ...(highlights ? [highlights] : []),
+          "Download and install it now? The app will restart when recording ends.",
+        ].join("\n\n"),
         {
           title: "Update Available",
           kind: "info",
-          buttons: { yes: "Update", no: "View notes", cancel: "Cancel" },
+          buttons: { yes: "Install and restart", no: "Full changelog", cancel: "Cancel" },
         },
       );
-      if (choice === "View notes") {
+      if (choice === "Full changelog") {
         await openReleaseLink(releasePageUrl(update.version));
       }
-      if (choice !== "Update") {
+      if (choice !== "Install and restart") {
         this.setStatus({ install: "idle" });
         return;
       }
