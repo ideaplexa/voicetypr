@@ -27,6 +27,11 @@ src-tauri/                   Rust backend (workspace: ., crates/keytrigger,
                              crates/vulkan-device-select)
 sidecar/parakeet-swift/      macOS Parakeet engine (Swift + FluidAudio 0.17.4)
 sidecar/whisper-vulkan/      Windows GPU Whisper engine (Rust + whisper-rs/Vulkan)
+tools/                       standalone crates outside the desktop workspace:
+                             voicetypr-mobile-ffi (C-ABI JSON FFI over voicetypr-core
+                             for iOS XCFramework / Android JNI), plus cohere-speech-runtime,
+                             spoken-punctuation-cli, output-guard-cli, parakeet-onnx-spike,
+                             rust-speech-cpu
 plans/                       plan ledger (README.md), SMOKE.md, MASTER-PLAN.md
 docs/                        research, reports, reviews, this file, RELEASING.md
 ```
@@ -59,6 +64,13 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `license/`, `secure_store.rs` | licensing; AES-256-GCM encrypted `secure.dat` for secrets |
 | `telemetry.rs`, `product_analytics.rs` | PostHog errors and product events |
 | `media/`, `menu/`, `window_manager.rs`, `utils/` | media pause, tray, window/pill placement, logging |
+
+`tools/voicetypr-mobile-ffi/` wraps `voicetypr-core` (deterministic facade,
+correction learning, `remote_protocol` wire types and constants, supported
+languages) as a standalone panic-safe C-ABI JSON library
+(`rlib`/`staticlib`/`cdylib`) for iOS Swift and Android JNI. It depends only on
+`voicetypr-core`, `serde` and `serde_json` from its own `[workspace]`, so
+building mobile/SDK artifacts never changes the desktop `src-tauri/Cargo.lock`.
 
 Oversized files (split them as part of the 2.1 clean-core work; don't grow
 them). Every original clean-core monolith in this list — and every follow-up
