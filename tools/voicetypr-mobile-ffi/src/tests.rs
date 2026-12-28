@@ -10,7 +10,7 @@ use voicetypr_core::remote_protocol::{
 
 type JsonEntry = extern "C" fn(*const c_char) -> *mut c_char;
 
-const JSON_ENTRY_POINTS: [(&str, JsonEntry); 4] = [
+const JSON_ENTRY_POINTS: [(&str, JsonEntry); 8] = [
     ("run_deterministic", voicetypr_core_run_deterministic),
     ("extract_corrections", voicetypr_core_extract_corrections),
     ("parse_remote_status", voicetypr_core_parse_remote_status),
@@ -18,6 +18,10 @@ const JSON_ENTRY_POINTS: [(&str, JsonEntry); 4] = [
         "parse_remote_transcribe",
         voicetypr_core_parse_remote_transcribe,
     ),
+    ("sync_validate_record", voicetypr_core_sync_validate_record),
+    ("sync_merge_batch", voicetypr_core_sync_merge_batch),
+    ("sync_entity_id", voicetypr_core_sync_entity_id),
+    ("sync_hlc_advance", voicetypr_core_sync_hlc_advance),
 ];
 
 fn call_raw(ptr: *mut c_char) -> String {
@@ -480,7 +484,7 @@ fn panic_boundary_returns_fixed_code_without_panic_message() {
 
 #[test]
 fn c_header_declares_every_exported_c_symbol() {
-    let source = include_str!("lib.rs");
+    let source = concat!(include_str!("lib.rs"), include_str!("sync.rs"));
     let marker = "extern \"C\" fn ";
     let mut exported: Vec<String> = Vec::new();
     let mut rest = source;
@@ -497,7 +501,7 @@ fn c_header_declares_every_exported_c_symbol() {
     }
     exported.sort();
     exported.dedup();
-    assert_eq!(exported.len(), 8, "unexpected export list: {exported:?}");
+    assert_eq!(exported.len(), 12, "unexpected export list: {exported:?}");
 
     let header = include_str!("../include/voicetypr_core.h");
     let mut declared: Vec<String> = Vec::new();
@@ -523,4 +527,181 @@ fn c_header_declares_every_exported_c_symbol() {
     declared.sort();
     declared.dedup();
     assert_eq!(declared, exported, "header and Rust exports must match");
+}
+
+fn stamp(wall_ms: u64, counter: u32, device: &str) -> Value {
+    json!({ "wall_ms": wall_ms, "counter": counter, "device_id": device })
+}
+
+fn snippet_record(id: &str, wall_ms: u64, device: &str, body: Option<&str>) -> Value {
+    let mut record = json!({
+        "schema_version": 2,
+        "kind": "snippet",
+        "id": id,
+        "hlc": stamp(wall_ms, 0, device),
+        "tombstone": body.is_none(),
+    });
+    if let Some(body) = body {
+        record["payload"] = json!({ "body": body });
+    }
+    record
+}
+
+fn merge_reply(local: Value, incoming: Value) -> Value {
+    let reply = call_value(
+        json!({ "local": local, "incoming": incoming }),
+        voicetypr_core_sync_merge_batch,
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["data"].clone()
+}
+
+#[test]
+fn sync_validate_record_rejects_secret_keys_without_echoing_them() {
+    let valid = call_value(
+        snippet_record("sn_1", 1, "phone", Some("my password is in the vault")),
+        voicetypr_core_sync_validate_record,
+    );
+    assert_ok_data(&valid, &json!({ "valid": true }));
+
+    let mut poisoned = snippet_record("sn_1", 1, "phone", Some("x"));
+    poisoned["payload"] = json!({ "a": [{ "openAIApiKey": "sk-canary-value" }] });
+    let input = CString::new(poisoned.to_string()).expect("no NUL");
+    let raw = call_raw(voicetypr_core_sync_validate_record(input.as_ptr()));
+    assert!(!raw.contains("sk-canary-value") && !raw.to_lowercase().contains("apikey"));
+    let reply: Value = serde_json::from_str(&raw).expect("JSON envelope");
+    assert_ok_data(
+        &reply,
+        &json!({ "valid": false, "reason": "forbidden_key" }),
+    );
+
+    // Unknown envelope fields are checked too.
+    let mut envelope = snippet_record("sn_1", 1, "phone", None);
+    envelope["client_secret"] = json!("x");
+    assert_ok_data(
+        &call_value(envelope, voicetypr_core_sync_validate_record),
+        &json!({ "valid": false, "reason": "forbidden_key" }),
+    );
+}
+
+/// Pinned values computed outside this repository's Rust code (FNV-1a-128 over
+/// length-prefixed parts), matching the two vectors frozen in the core.
+#[test]
+fn sync_entity_ids_match_pinned_vectors() {
+    let vectors = [
+        (
+            json!({ "kind": "enabled_pack", "pack_id": "developer" }),
+            "ep_4ea42b56248f4c70bb0aaabf920d2834",
+        ),
+        (
+            json!({ "kind": "writing_setting", "field_key": "speech_language" }),
+            "ws_eac5e7ed820a0cd6972069919d795ac4",
+        ),
+        (
+            json!({ "kind": "custom_word", "word": { "phrase": "  Zoe\u{308} ", "language": "en-US" } }),
+            "cw_2de7dd50e0eff0a1853f50c86bb676c4",
+        ),
+        (
+            json!({ "kind": "replacement_rule", "rule": { "from": " Git Hub", "to": "GitHub", "language": "de-AT" } }),
+            "rr_8035aa427ae488417adbeba48b125b8e",
+        ),
+        (
+            json!({ "kind": "snippet", "snippet": { "trigger": "IŞIK", "body": "x", "language": "tr" } }),
+            "sn_63dcf478c8d80a86af96cb697f26ed03",
+        ),
+        (
+            json!({ "kind": "app_rule", "rule": { "app_name": "https://www.ChatGPT.com/c/abc", "preset": "Code" } }),
+            "ar_f2e5c37222ca7a10cdc82057298b4755",
+        ),
+        (
+            json!({ "kind": "tone_profile", "app_or_domain": "slack-desktop" }),
+            "tp_929a9ec36cf666c31ada5814ee0992a0",
+        ),
+    ];
+    for (input, id) in vectors {
+        let reply = call_value(input, voicetypr_core_sync_entity_id);
+        assert_ok_data(&reply, &json!({ "id": id }));
+    }
+    assert_error(
+        &call_value(json!({ "kind": "nope" }), voicetypr_core_sync_entity_id),
+        "invalid_json",
+    );
+}
+
+#[test]
+fn sync_merge_batch_is_commutative_and_keeps_tombstones() {
+    let left = json!([
+        snippet_record("sn_b", 10, "a", Some("old")),
+        snippet_record("sn_a", 30, "a", Some("mine")),
+    ]);
+    let right = json!([
+        snippet_record("sn_b", 20, "b", None),
+        snippet_record("sn_a", 5, "b", Some("stale")),
+    ]);
+    let forward = merge_reply(left.clone(), right.clone());
+    let backward = merge_reply(right.clone(), left.clone());
+    let expected = json!([
+        snippet_record("sn_a", 30, "a", Some("mine")),
+        snippet_record("sn_b", 20, "b", None),
+    ]);
+    assert_eq!(forward["records"], expected);
+    assert_eq!(backward["records"], expected);
+    assert_eq!(
+        forward["applied"],
+        json!([{ "kind": "snippet", "id": "sn_b" }])
+    );
+    assert_eq!(
+        forward["unchanged"],
+        json!([{ "kind": "snippet", "id": "sn_a" }])
+    );
+
+    // Replaying the old copy must not resurrect the deletion.
+    let replay = merge_reply(expected.clone(), left);
+    assert_eq!(replay["records"], expected);
+    assert_eq!(replay["applied"], json!([]));
+}
+
+#[test]
+fn sync_merge_batch_reports_rejections_from_both_sides() {
+    let mut poisoned = snippet_record("sn_bad", 99, "a", Some("x"));
+    poisoned["payload"] = json!({ "api_key": "x" });
+    let mut saturating = snippet_record("sn_far", 1, "a", Some("x"));
+    saturating["hlc"] = stamp(u64::MAX, 0, "a");
+    let good = snippet_record("sn_ok", 1, "a", Some("keep"));
+
+    let data = merge_reply(json!([saturating]), json!([poisoned, good.clone()]));
+    assert_eq!(data["records"], json!([good]));
+    assert_eq!(
+        data["rejected"],
+        json!([{ "index": 0, "reason": "forbidden_key" }])
+    );
+    assert_eq!(
+        data["local_rejected"],
+        json!([{ "index": 0, "reason": "wall_clock_out_of_range" }])
+    );
+    assert_eq!(data["unchanged"], json!([]));
+}
+
+#[test]
+fn sync_hlc_advance_ticks_and_receives() {
+    let advance = |input: Value| call_value(input, voicetypr_core_sync_hlc_advance);
+    // Stalled wall clock: the counter moves instead.
+    assert_ok_data(
+        &advance(json!({ "local": stamp(100, 0, "a"), "now_ms": 50, "device_id": "a" })),
+        &stamp(100, 1, "a"),
+    );
+    assert_ok_data(
+        &advance(json!({
+            "local": stamp(100, 3, "a"), "remote": stamp(500, 2, "b"),
+            "now_ms": 50, "device_id": "a",
+        })),
+        &stamp(500, 3, "a"),
+    );
+    for bad in [
+        json!({ "local": stamp(1, 0, "a"), "remote": stamp(u64::MAX, 0, "b"), "now_ms": 1, "device_id": "a" }),
+        json!({ "local": stamp(u64::MAX, 0, "a"), "now_ms": 1, "device_id": "a" }),
+        json!({ "local": stamp(1, 0, "a"), "now_ms": 1, "device_id": "  " }),
+    ] {
+        assert_error(&advance(bad), "invalid_stamp");
+    }
 }

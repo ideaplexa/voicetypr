@@ -3,7 +3,8 @@
 Standalone, panic-safe C ABI over `voicetypr-core` for mobile SDKs, iOS
 keyboard extensions and Android JNI apps. It wraps the exact offline Rust
 writing brain (`deterministic::run_deterministic`, correction learning,
-`remote_protocol` Phase 4.5 TLS wire types and the supported-language table)
+`remote_protocol` Phase 4.5 TLS wire types, the supported-language table and
+the `sync_profile` cross-device contract)
 without Tauri, audio code or any desktop dependency.
 
 The crate lives outside the desktop workspace and depends only on
@@ -29,8 +30,10 @@ The crate lives outside the desktop workspace and depends only on
 ```
 
 - Fixed error codes: `null_input`, `invalid_utf8`, `invalid_json`,
-  `internal_error`, `internal_panic`. Errors never echo transcript text,
+  `internal_error`, `internal_panic`, `invalid_stamp` (HLC advance only).
+  Errors never echo transcript text,
   inputs or panic messages.
+- The `voicetypr_core_sync_*` exports are additive, so the ABI version stays 1.
 - Every non-NULL `char *` return must be freed with
   `voicetypr_core_string_free(ptr)` (safe no-op on NULL).
 - All entry points catch unwinds; no panic crosses the C boundary.
@@ -46,10 +49,52 @@ The crate lives outside the desktop workspace and depends only on
 | `voicetypr_core_parse_remote_transcribe(response_json)` | `TranscribeResponse` | `{text, duration_ms, model, transcript_language?, delivered?}` (optional fields omitted when absent) |
 | `voicetypr_core_remote_protocol_constants()` | — | `{protocol_version, headers, delivery, license_refusal_codes, license_refusal_messages}` |
 | `voicetypr_core_supported_languages()` | — | `[{"code": "...", "name": "..."}]` sorted by code |
+| `voicetypr_core_sync_validate_record(record_json)` | `SyncRecord` | `{"valid": true}` or `{"valid": false, "reason": "..."}` |
+| `voicetypr_core_sync_merge_batch(input_json)` | `{"local": [...], "incoming": [...]}` | `{records, applied, unchanged, rejected, local_rejected}` |
+| `voicetypr_core_sync_entity_id(input_json)` | tagged by `kind` (below) | `{"id": "..."}` |
+| `voicetypr_core_sync_hlc_advance(input_json)` | `{local, remote?, now_ms, device_id}` | `Hlc` `{wall_ms, counter, device_id}` |
 | `voicetypr_core_string_free(ptr)` | owned pointer or NULL | — |
 
 `DeterministicInput` / `DeterministicOutcome` JSON is the serde shape defined in
 `src-tauri/crates/voicetypr-core/src/deterministic.rs`.
+
+## Sync profile
+
+The record shape and rules are defined in
+`src-tauri/crates/voicetypr-core/src/sync_profile.rs`. Clients should not
+re-implement IDs, validation, the clock or the merge.
+
+`sync_entity_id` inputs (the nested objects are the core serde types):
+
+```json
+{ "kind": "custom_word", "word": { "phrase": "Tauri", "language": "en" } }
+{ "kind": "replacement_rule", "rule": { "from": "git hub", "to": "GitHub" } }
+{ "kind": "snippet", "snippet": { "trigger": "my address", "body": "..." } }
+{ "kind": "app_rule", "rule": { "app_name": "chatgpt.com", "preset": "Code" } }
+{ "kind": "enabled_pack", "pack_id": "developer" }
+{ "kind": "tone_profile", "app_or_domain": "Slack" }
+{ "kind": "writing_setting", "field_key": "speech_language" }
+```
+
+Validation reasons: `zero_schema_version`, `invalid_kind`, `invalid_entity_id`,
+`invalid_device_id`, `wall_clock_out_of_range`, `tombstone_with_payload`,
+`missing_payload`, `payload_too_deep`, `payload_too_large`, `forbidden_key`
+(and `key_mismatch`, which a batch merge cannot produce).
+
+`sync_merge_batch` output:
+
+- `records`: the merged set, sorted by kind then id, deletions included.
+- `applied`: `{kind, id}` keys whose record came from `incoming`.
+- `unchanged`: keys present in `incoming` that changed nothing.
+- `rejected` / `local_rejected`: `{index, reason}` into `incoming` / `local`.
+
+A rejected local record is not in `records`, and a valid incoming record for the
+same key is then listed in `applied`. Do not treat absence as deletion, and
+leave your entry for a locally rejected record untouched. A record with the
+wrong JSON shape fails the whole call with `invalid_json`.
+
+The key canary checks key names only: build payloads from allow-listed fields,
+and never log them.
 
 ## Build
 
