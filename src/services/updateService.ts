@@ -189,11 +189,7 @@ export class UpdateService {
     await this.performRelaunch();
   }
 
-  /**
-   * Set whether user is in an active session (recording/transcribing)
-   * Auto-updates are skipped when session is active
-   * When session ends, pending relaunch will be triggered
-   */
+  /** Auto-updates skip an active recording session; a pending relaunch runs when it ends. */
   setSessionActive(active: boolean): void {
     if (active !== this.isSessionActive) {
       this.isSessionActive = active;
@@ -207,9 +203,7 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Perform relaunch with backend verification and error handling
-   */
+  /** Relaunches once the backend confirms no active session. */
   private async performRelaunch(): Promise<void> {
     if (await this.usesStoreUpdates() || this.restarting) return;
     this.restarting = true;
@@ -249,11 +243,7 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Read and clear the just-updated version marker (one-shot).
-   * Returns the version string if the app was just updated, then clears it.
-   * Returns null if no marker exists.
-   */
+  /** Reads and clears the one-shot just-updated version marker; null when there is none. */
   getJustUpdatedVersion(): string | null {
     if (isStoreDistribution(this.distributionInfo)) {
       localStorage.removeItem(JUST_UPDATED_KEY);
@@ -307,11 +297,7 @@ export class UpdateService {
     return isStoreDistribution(await this.getDistributionInfo());
   }
 
-  /**
-   * Initialize the update service
-   * - Checks for updates on startup if enabled
-   * - Sets up daily update checks
-   */
+  /** Checks on startup and schedules daily checks, when enabled. */
   async initialize(settings: AppSettings): Promise<void> {
     const generation = ++this.initializeEpoch;
     const current = () => generation === this.initializeEpoch;
@@ -335,9 +321,7 @@ export class UpdateService {
     this.setupDailyUpdateCheck(generation);
   }
 
-  /**
-   * Request notification permission (call after onboarding)
-   */
+  /** Call after onboarding. */
   async requestNotificationPermission(): Promise<boolean> {
     if (await this.usesStoreUpdates()) {
       return false;
@@ -363,9 +347,6 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Send a system notification (macOS notification center)
-   */
   private async sendSystemNotification(title: string, body: string): Promise<void> {
     try {
       let permitted = await isPermissionGranted();
@@ -381,11 +362,7 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Check for updates in the background.
-   * Background checks notify the user; they never download or install automatically.
-   * Runs on startup and daily when automatic update checks are enabled.
-   */
+  /** Startup and daily check: notifies, never downloads or installs. */
   async checkForUpdatesInBackground(): Promise<void> {
     const outcome = await this.runCheck(true);
     if (outcome.kind === "update") await this.handleUpdateAvailable(outcome.update, true);
@@ -572,17 +549,12 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Set up daily update checks
-   */
   private setupDailyUpdateCheck(generation: number): void {
     if (generation !== this.initializeEpoch) return;
-    // Clear any existing timer
     if (this.updateCheckTimer) {
       clearInterval(this.updateCheckTimer);
     }
 
-    // Set up interval for daily checks
     this.updateCheckTimer = window.setInterval(() => {
       this.checkForUpdatesInBackground();
     }, UPDATE_CHECK_INTERVAL);
@@ -590,9 +562,6 @@ export class UpdateService {
     log.debug("Daily update check scheduled");
   }
 
-  /**
-   * Clean up resources
-   */
   dispose(): void {
     this.initializeEpoch += 1;
     if (this.updateCheckTimer) {
@@ -602,5 +571,4 @@ export class UpdateService {
   }
 }
 
-// Export singleton instance
 export const updateService = UpdateService.getInstance();

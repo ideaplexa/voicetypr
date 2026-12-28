@@ -57,6 +57,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const tries = useTryAllowance();
   const [remembered, setRemembered] = useState<ScreenId | null>(null);
   const [trialPending, setTrialPending] = useState(false);
+  const [unlockedHere, setUnlockedHere] = useState(false);
   const [polishProvider, setPolishProvider] = useState<string | null>(null);
 
   // The models whose failed download this screen shows with its reason and Retry; everywhere else,
@@ -302,6 +303,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
               .finally(() => setTrialPending(false));
           }}
           onActivateLicense={onActivateLicense}
+          onUnlocked={() => setUnlockedHere(true)}
           onRecheckLicense={onRecheckLicense}
           onFinish={() => void flow.completeOnboarding(remembered ?? undefined)}
           onOpenGuide={() => {
@@ -329,13 +331,17 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   // The ways out are always in the same place, the foot of the window opposite Back:
   // Report a problem, Finish later, then Skip for now. All three wait while the shortcut editor captures keys.
   const leaveDisabled = busy || exits.leaving || flow.selectingRemote || flow.isSavingCompletion;
+  // The permissions screen has its own skip while Accessibility is off; one is enough.
+  const ownSkip = currentStep === "permissions" && isMacOS && permissions.accessibility.status !== "granted" && !flow.nextDisabled;
+  // "You're Ready" has nothing left to finish.
+  const ready = currentStep === "buy" && (unlockedHere || licenseStatus?.status === "licensed" || licenseStatus?.status === "trial");
   const right = flow.isEditingHotkey ? null : (
     <div className="flex items-center gap-6">
       <QuietButton className="py-1.5 font-normal" onClick={() => flow.onReportOpenChange(true)}>Report a problem</QuietButton>
-      {exits.canFinishLater ? (
+      {exits.canFinishLater && !ready ? (
         <QuietButton className="py-1.5" disabled={leaveDisabled} onClick={() => void exits.finishLater()}>Finish later</QuietButton>
       ) : null}
-      {exits.canSkip && currentStep !== "polish" ? <QuietNext disabled={leaveDisabled} onClick={skipStep}>Skip for now</QuietNext> : null}
+      {exits.canSkip && currentStep !== "polish" && !ownSkip ? <QuietNext disabled={leaveDisabled} onClick={skipStep}>Skip for now</QuietNext> : null}
     </div>
   );
 

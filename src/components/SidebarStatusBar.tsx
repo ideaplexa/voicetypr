@@ -3,6 +3,7 @@ import { Download, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { licenseScreen } from "@/components/navigation";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useUpdateStatus } from "@/hooks/useUpdateStatus";
 import { cn } from "@/lib/utils";
 import type { LicenseStatus } from "@/types";
@@ -36,6 +37,8 @@ export function SidebarStatusBar({
   const timer = useRef<number | undefined>(undefined);
   const { checking, available, install, restartVersion, checkNow, promptInstall, restartNow } = useUpdateStatus();
   const installing = install === "prompting" || install === "installing";
+  const { policy } = useEnterprisePolicy();
+  const updatesBlocked = policy.disable_auto_update || policy.local_only;
   useEffect(() => {
     void getVersion()
       .then(setVersion)
@@ -95,9 +98,9 @@ export function SidebarStatusBar({
     <button
       type="button"
       onClick={() => void promptInstall()}
-      disabled={installing}
+      disabled={updatesBlocked || installing}
       aria-label={installing ? `Installing update ${available.version}` : `Update ${available.version} available. Install`}
-      title={installing ? "Installing…" : `Update ${available.version} available`}
+      title={updatesBlocked ? blockedNotice(policy) : installing ? "Installing…" : `Update ${available.version} available`}
       className={cn("relative flex size-6 items-center justify-center rounded-[6px] bg-sage-bg text-sage", focusRing)}
     >
       <Download className={cn("size-[13px]", installing && "animate-pulse")} />
@@ -107,10 +110,10 @@ export function SidebarStatusBar({
     <button
       type="button"
       onClick={() => void check()}
-      disabled={checking || installing}
+      disabled={updatesBlocked || checking || installing}
       aria-label={checking ? "Checking for updates" : "Check for updates"}
-      title={checking ? "Checking…" : "Check for updates"}
-      className={cn("flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:text-foreground", focusRing)}
+      title={updatesBlocked ? blockedNotice(policy) : checking ? "Checking…" : "Check for updates"}
+      className={cn("flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:text-foreground disabled:opacity-50", focusRing)}
     >
       <RefreshCw className={cn("size-[13px]", checking && "animate-spin")} />
     </button>

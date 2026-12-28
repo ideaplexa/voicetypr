@@ -382,13 +382,13 @@ export function ModelsSection({
             statusLine={statusLine}
           />
           <section
-            aria-label="Spoken language"
+            aria-label="Your languages"
             className="flex min-w-0 flex-col justify-center gap-2 border-t border-border px-[18px] py-3.5 sm:border-t-0 sm:border-l"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[13px] font-medium leading-[normal] text-foreground">
-                  Spoken language
+                  Dictating in
                 </p>
                 <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
                   The language you're speaking now.
@@ -407,7 +407,7 @@ export function ModelsSection({
             <div className="flex items-center justify-between gap-3 border-t border-border pt-2">
               <div className="min-w-0">
                 <p className="text-[13px] font-medium leading-[normal] text-foreground">
-                  Languages you speak
+                  Other languages I speak
                 </p>
                 <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
                   Voicetypr recommends the models that cover all of them.

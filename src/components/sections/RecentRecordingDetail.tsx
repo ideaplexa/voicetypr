@@ -134,9 +134,10 @@ export function RecentRecordingDetail({
   };
   return (
     <div className="h-full overflow-y-auto p-[22px]">
-      <div className="flex items-start justify-between gap-2">
-        <p className="min-w-0 pt-[9px] text-[12px] text-muted-foreground">{meta}</p>
-        <div className="flex shrink-0 items-center gap-[2px]">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        {/* One line: when it doesn't fit beside the actions, they move below it. */}
+        <p title={meta} className="max-w-full truncate pt-[9px] text-[12px] text-muted-foreground">{meta}</p>
+        <div className="ml-auto flex shrink-0 items-center gap-[2px]">
           {!inProgress && !cleared && (
             <Button size="sm" className="mr-1" onClick={() => void copy(text)}>
               <Copy className="size-[15px]" />

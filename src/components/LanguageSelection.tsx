@@ -92,7 +92,7 @@ export function LanguageSelection({
               </CommandGroup>
             ) : null}
             {(priorityLanguages ? [
-              { heading: "Languages you speak", items: priorityLanguages.flatMap((code) => displayed.filter((language) => language.value === code)) },
+              { heading: "Your languages", items: priorityLanguages.flatMap((code) => displayed.filter((language) => language.value === code)) },
               { heading: "All languages", items: displayed.filter((language) => !priorityLanguages.includes(language.value)) },
             ] : [{ heading: undefined, items: displayed }]).filter(({ items }) => items.length).map(({ heading, items }) => (
             <CommandGroup key={heading ?? "languages"} heading={heading}>

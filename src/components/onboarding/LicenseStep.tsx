@@ -32,6 +32,7 @@ export function LicenseStep({
   onRecheckLicense,
   onFinish,
   onOpenGuide,
+  onUnlocked,
   notice,
 }: {
   licenseStatus?: LicenseStatus | null;
@@ -50,6 +51,8 @@ export function LicenseStep({
   onRecheckLicense?: () => Promise<void>;
   onFinish: () => void;
   onOpenGuide: () => void;
+  /** A key or a trial was accepted here, before the license status catches up. */
+  onUnlocked?: () => void;
   notice?: ReactNode;
 }) {
   const [enteringKey, setEnteringKey] = useState(false);
@@ -88,7 +91,10 @@ export function LicenseStep({
         onBuy={() => setEnteringKey(false)}
         onActivate={async (key) => {
           const error = await (onActivateLicense?.(key) ?? Promise.resolve("License activation is unavailable"));
-          if (error === null) setUnlocked("licensed");
+          if (error === null) {
+              setUnlocked("licensed");
+              onUnlocked?.();
+            }
           return error;
         }}
       />
@@ -135,7 +141,10 @@ export function LicenseStep({
         onBuy={buy}
         onStartTrial={async (name, email) => {
           const error = await (onStartTrial?.(name, email) ?? Promise.resolve("trial_failed" as const));
-          if (error === null) setUnlocked("trial");
+          if (error === null) {
+            setUnlocked("trial");
+            onUnlocked?.();
+          }
           return error;
         }}
       />

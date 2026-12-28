@@ -1,7 +1,7 @@
 import { MicrophoneCheck } from "@/components/onboarding/MicrophoneCheck";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import type { MicrophoneTestStatus } from "@/components/onboarding/useMicrophoneTest";
-import { SecondaryButton, Tag } from "@/components/onboarding/Frame";
+import { PrimaryButton, SecondaryButton, Tag } from "@/components/onboarding/Frame";
 import { isMacOS } from "@/lib/platform";
 import { Accessibility, Mic, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -39,8 +39,10 @@ export function PermissionsStep({
   const action = (type: Kind) => {
     const status = permissions[type].status;
     if (status === "granted") return <Tag>Allowed</Tag>;
+    // Accessibility is the screen's main action until granted: pasting depends on it.
+    const ActionButton = type === "accessibility" ? PrimaryButton : SecondaryButton;
     return (
-      <SecondaryButton
+      <ActionButton
         disabled={status === "checking" || isRequestingPermission === type}
         onClick={() => void onRequest(type)}
       >
@@ -48,7 +50,7 @@ export function PermissionsStep({
           : status !== "not_determined" ? "Open System Settings"
           : type === "microphone" ? "Allow microphone"
           : "Enable Accessibility"}
-      </SecondaryButton>
+      </ActionButton>
     );
   };
   return (

@@ -102,6 +102,22 @@ describe("Settings pane controls", () => {
     expect(checkNow).not.toHaveBeenCalled();
   });
 
+  it("shows automatic updates off and disabled, with no manual check, under Local-only", async () => {
+    const fixtures = createFixtures({ platform: "macos", theme: "light", empty: false });
+    vi.mocked(invoke).mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "get_enterprise_policy" ? { local_only: true, disable_auto_update: true } : fixtures[command],
+      ),
+    );
+    state.settings = { ...state.settings!, check_updates_automatically: true };
+    render(<SettingsTab pane="general" onPaneChange={vi.fn()} />);
+    const toggle = await screen.findByRole("switch", { name: "Check for updates automatically" });
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Check now" })).toBeDisabled();
+    expect(screen.getAllByText("Off in Local-only").length).toBeGreaterThan(0);
+  });
+
   it("renders app shortcut actions without the dictation shortcut", async () => {
     render(<SettingsTab pane="shortcuts" onPaneChange={vi.fn()} />);
     expect(await screen.findByText("Cancel dictation")).toBeInTheDocument();

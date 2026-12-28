@@ -101,13 +101,14 @@ export function SetupStep({
           onMicrophoneStatus={setMicrophoneStatus}
         />
         <div className="flex flex-col items-center gap-1.5">
-          <PrimaryButton disabled={nextDisabled || saving || micTrouble} onClick={onNext}>Continue</PrimaryButton>
-          <div className="flex flex-wrap items-center justify-center gap-x-4">
-            {micTrouble ? <QuietButton disabled={saving} onClick={onNext}>Continue anyway</QuietButton> : null}
-            {permissions.accessibility.status === "granted" ? null : (
-              <QuietButton disabled={nextDisabled || saving} onClick={onSkipAccessibility}>Skip Accessibility, I’ll paste myself</QuietButton>
-            )}
-          </div>
+          {permissions.accessibility.status === "granted" ? (
+            <>
+              <PrimaryButton disabled={nextDisabled || saving || micTrouble} onClick={onNext}>Continue</PrimaryButton>
+              {micTrouble ? <QuietButton disabled={saving} onClick={onNext}>Continue anyway</QuietButton> : null}
+            </>
+          ) : (
+            <QuietButton disabled={nextDisabled || saving} onClick={onSkipAccessibility}>Skip Accessibility, I’ll paste myself</QuietButton>
+          )}
         </div>
       </section>
     );

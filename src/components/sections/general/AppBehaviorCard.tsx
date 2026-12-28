@@ -22,6 +22,7 @@ import { isStoreDistribution, type DistributionInfo } from "@/types/distribution
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Rocket } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useUpdateStatus } from "@/hooks/useUpdateStatus";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -79,6 +80,8 @@ export function AppBehaviorCard({
   const [isChangingUpdateChannel, setIsChangingUpdateChannel] = useState(false);
   const [version, setVersion] = useState("—");
   const update = useUpdateStatus();
+  const { policy } = useEnterprisePolicy();
+  const updatesBlocked = policy.disable_auto_update || policy.local_only;
 
   useEffect(() => {
     if (!showUpdates) return;
@@ -157,10 +160,10 @@ export function AppBehaviorCard({
       toast.success(channel === "beta" ? "Beta updates enabled" : "Stable updates enabled", {
         description:
           channel === "beta"
-            ? "Checking for the latest beta. Beta builds may be less stable."
+            ? `${updatesBlocked ? "" : "Checking for the latest beta. "}Beta builds may be less stable.`
             : "Future checks use stable releases. Switching does not downgrade an installed beta.",
       });
-      await handleCheckUpdate();
+      if (!updatesBlocked) await handleCheckUpdate();
     } catch (error) {
       log.error("Failed to change update channel:", error);
       toast.error("Failed to change update channel");
@@ -211,7 +214,7 @@ export function AppBehaviorCard({
                       type="button"
                       size="sm"
                       onClick={() => void update.promptInstall()}
-                      disabled={update.install !== "idle"}
+                      disabled={updatesBlocked || update.install !== "idle"}
                     >
                       {update.install === "idle" ? "Install" : "Installing…"}
                     </Button>
@@ -221,7 +224,7 @@ export function AppBehaviorCard({
                       variant="outline"
                       size="sm"
                       onClick={() => void handleCheckUpdate()}
-                      disabled={update.checking || isCheckingUpdate || update.install !== "idle"}
+                      disabled={updatesBlocked || update.checking || isCheckingUpdate || update.install !== "idle"}
                     >
                       Check now
                     </Button>
@@ -231,13 +234,14 @@ export function AppBehaviorCard({
               <SettingsPaneRow
                 className="min-h-[66px]"
                 title="Check for updates automatically"
-                description="Look once a day and tell you when one is ready."
+                description={updatesBlocked ? blockedNotice(policy) : "Look once a day and tell you when one is ready."}
                 control={
                   <Switch
                     id="check-updates-automatically"
                     aria-label="Check for updates automatically"
-                    checked={checkUpdatesAutomatically ?? true}
+                    checked={!updatesBlocked && (checkUpdatesAutomatically ?? true)}
                     onCheckedChange={onCheckUpdatesAutomaticallyChange}
+                    disabled={updatesBlocked}
                   />
                 }
               />
@@ -352,22 +356,24 @@ export function AppBehaviorCard({
               <FieldContent>
                 <FieldTitle>Check for updates automatically</FieldTitle>
                 <FieldDescription>
-                  Check the selected channel daily and ask before downloading or installing
-                  anything.
+                  {updatesBlocked
+                    ? blockedNotice(policy)
+                    : "Check the selected channel daily and ask before downloading or installing anything."}
                 </FieldDescription>
               </FieldContent>
               <div className="flex flex-col items-end gap-2">
                 <Switch
                   id="check-updates-automatically"
-                  checked={checkUpdatesAutomatically ?? true}
+                  checked={!updatesBlocked && (checkUpdatesAutomatically ?? true)}
                   onCheckedChange={onCheckUpdatesAutomaticallyChange}
+                  disabled={updatesBlocked}
                 />
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   onClick={handleCheckUpdate}
-                  disabled={isCheckingUpdate}
+                  disabled={updatesBlocked || isCheckingUpdate}
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isCheckingUpdate ? "animate-spin" : ""}`} />
                   {isCheckingUpdate ? "Checking" : "Check updates"}
