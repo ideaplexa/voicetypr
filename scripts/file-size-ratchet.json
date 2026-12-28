@@ -23,12 +23,12 @@
   "src-tauri/src/commands/text_clipboard_legacy.rs": 646,
   "src-tauri/src/context_capture/hint.rs": 640,
   "src-tauri/src/context_capture/macos.rs": 847,
-  "src-tauri/src/lib.rs": 620,
+  "src-tauri/src/lib.rs": 619,
   "src-tauri/src/license/api_client.rs": 665,
   "src-tauri/src/mcp/project_vocab.rs": 665,
   "src-tauri/src/outcome/wire.rs": 757,
   "src-tauri/src/parakeet/messages.rs": 672,
-  "src-tauri/src/parakeet/nano_metal/tests.rs": 828,
+  "src-tauri/src/parakeet/nano_metal/tests.rs": 827,
   "src-tauri/src/parakeet/onnx/download.rs": 696,
   "src-tauri/src/parakeet/onnx/resident.rs": 706,
   "src-tauri/src/product_analytics.rs": 626,
@@ -64,6 +64,6 @@
   "src/components/sections/__tests__/RecentRecordings.test.tsx": 807,
   "src/components/sections/__tests__/ShortcutsSection.test.tsx": 876,
   "src/components/ui/sidebar.tsx": 690,
-  "src/hooks/useModelManagement.ts": 695,
+  "src/hooks/useModelManagement.ts": 694,
   "src/pill/renderer.ts": 823
 }
