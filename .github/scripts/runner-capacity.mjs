@@ -9,7 +9,10 @@ import { fileURLToPath } from 'node:url';
 export const NOT_ACQUIRED = 'was not acquired by Runner';
 const FAILED = new Set(['failure', 'cancelled', 'timed_out']);
 const RETRY_WORKFLOW = 'ci-runner-retry.yml';
+const CI_WORKFLOW = 'ci.yml';
 const CI_WORKFLOW_PATH = '.github/workflows/ci.yml';
+const MACOS_HOSTED_LABEL = 'macos-15';
+const MACOS_DEPOT_LABEL = 'depot-macos-26';
 
 export function isRunnerCapacity(job, annotationMessages) {
   return (
@@ -23,14 +26,32 @@ export function failedJobs(jobs) {
   return jobs.filter((job) => job.status === 'completed' && FAILED.has(job.conclusion));
 }
 
-// classified: [{ name, conclusion, capacity }] for every failed job of one attempt.
+export function isDepotMacosFallbackEligible(classified) {
+  const capacityJobs = classified.filter((job) => job.capacity);
+  return (
+    capacityJobs.some((job) => (job.labels ?? []).includes(MACOS_HOSTED_LABEL)) &&
+    !capacityJobs.some((job) => (job.labels ?? []).includes(MACOS_DEPOT_LABEL))
+  );
+}
+
+export function canDispatchDepotFallback(run) {
+  return Boolean(
+    run?.head_branch &&
+    run?.head_sha &&
+    run?.repository?.full_name &&
+    run?.head_repository?.full_name === run.repository.full_name,
+  );
+}
+
+// classified: [{ name, conclusion, labels, capacity }] for every failed job of one attempt.
 export function retryPlan(attempt, classified) {
   const capacity = classified.filter((job) => job.capacity).map((job) => job.name);
   const real = classified.filter((job) => !job.capacity);
-  if (capacity.length === 0) return { action: 'none', capacity, real };
-  if (real.length > 0) return { action: 'real-failure', capacity, real };
-  if (attempt > 1) return { action: 'exhausted', capacity, real };
-  return { action: 'retry', capacity, real };
+  const depotMacosFallback = isDepotMacosFallbackEligible(classified);
+  if (capacity.length === 0) return { action: 'none', capacity, real, depotMacosFallback: false };
+  if (real.length > 0) return { action: 'real-failure', capacity, real, depotMacosFallback: false };
+  if (attempt > 1) return { action: 'exhausted', capacity, real, depotMacosFallback: false };
+  return { action: 'retry', capacity, real, depotMacosFallback };
 }
 
 export function summaryLines(plan) {
@@ -43,7 +64,11 @@ export function summaryLines(plan) {
     lines.push(`- **${name}**: ${outcome}, and not for lack of a runner.`);
   }
   lines.push('');
-  if (plan.action === 'retry') {
+  if (plan.action === 'retry' && plan.depotMacosFallback) {
+    lines.push(
+      'Only runner capacity failed (including macos-15), so CI dispatches one fallback run on depot-macos-26 (or re-runs failed jobs for forks) when this run finishes.',
+    );
+  } else if (plan.action === 'retry') {
     lines.push('Only runner capacity failed, so CI re-runs the failed jobs once when this run finishes.');
   } else if (plan.action === 'exhausted') {
     lines.push('GitHub had no runner on the automatic retry either. Re-run the failed jobs by hand later.');
@@ -89,6 +114,7 @@ export async function classifyAttempt(request, runId, attempt) {
     classified.push({
       name: job.name,
       conclusion: job.conclusion,
+      labels: job.labels ?? [],
       capacity: isRunnerCapacity(job, annotations.map((annotation) => annotation.message ?? '')),
     });
   }
@@ -131,6 +157,31 @@ async function whyNotRetry(request, run) {
   return null;
 }
 
+export async function executeRetry(request, run, plan) {
+  if (plan.depotMacosFallback && canDispatchDepotFallback(run)) {
+    const encodedBranch = run.head_branch.split('/').map(encodeURIComponent).join('/');
+    const headRef = await request('GET', `/git/ref/heads/${encodedBranch}`).catch(() => null);
+    if (!headRef?.object?.sha) {
+      return `Branch ${run.head_branch} no longer exists; skipping Depot fallback dispatch.`;
+    }
+    if (headRef.object.sha !== run.head_sha) {
+      return `Branch ${run.head_branch} moved past ${run.head_sha.slice(0, 7)}; skipping Depot fallback dispatch.`;
+    }
+    try {
+      await request('POST', `/actions/workflows/${CI_WORKFLOW}/dispatches`, {
+        ref: run.head_branch,
+        inputs: { use_depot_macos: 'true' },
+      });
+      return `Dispatched ${CI_WORKFLOW} on ${run.head_branch} (${run.head_sha.slice(0, 7)}) with use_depot_macos=true.`;
+    } catch (error) {
+      await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});
+      return `Could not dispatch Depot fallback (${error.message}); re-ran the failed jobs of run ${run.id} instead.`;
+    }
+  }
+  await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});
+  return `Re-ran the failed jobs of run ${run.id}.`;
+}
+
 async function rerun(runId) {
   if (!/^\d+$/.test(runId ?? '')) throw new Error('rerun needs a numeric run id');
   const request = api();
@@ -151,13 +202,14 @@ async function rerun(runId) {
     return;
   }
   // Read again just before the re-run: a person may have re-run it, or a newer run started.
-  const again = await whyNotRetry(request, await request('GET', `/actions/runs/${runId}`));
+  const latestRun = await request('GET', `/actions/runs/${runId}`);
+  const again = await whyNotRetry(request, latestRun);
   if (again) {
     writeSummary([again]);
     return;
   }
-  await request('POST', `/actions/runs/${runId}/rerun-failed-jobs`, {});
-  writeSummary([...summaryLines(plan), '', `Re-ran the failed jobs of run ${runId}.`]);
+  const outcome = await executeRetry(request, latestRun, plan);
+  writeSummary([...summaryLines(plan), '', outcome]);
 }
 
 const isEntrypoint = process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);

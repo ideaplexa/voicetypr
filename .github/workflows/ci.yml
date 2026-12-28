@@ -19,6 +19,11 @@ on:
         required: false
         default: false
         type: boolean
+      use_depot_macos:
+        description: 'Use Depot macOS arm64 runners (depot-macos-26) instead of GitHub-hosted macos-15'
+        required: false
+        default: false
+        type: boolean
   schedule:
     # Nightly full CI on main (includes the real 10.5-minute faultDisk wait).
     - cron: '0 4 * * *'

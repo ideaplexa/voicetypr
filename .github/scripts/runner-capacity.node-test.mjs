@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { NOT_ACQUIRED, classifyAttempt, failedJobs, isRunnerCapacity, retryPlan, summaryLines } from './runner-capacity.mjs';
+import {
+  NOT_ACQUIRED,
+  canDispatchDepotFallback,
+  classifyAttempt,
+  executeRetry,
+  failedJobs,
+  isDepotMacosFallbackEligible,
+  isRunnerCapacity,
+  retryPlan,
+  summaryLines,
+} from './runner-capacity.mjs';
 
 const notAcquired = [
   `The job ${NOT_ACQUIRED} of type hosted even after multiple attempts`,
@@ -72,5 +82,137 @@ describe('runner capacity', () => {
     assert.match(text, /\*\*native \/ build-macos\*\*: GitHub had no runner for it, so it never started\. This is not a build failure\./);
     assert.match(text, /\*\*native \/ build-windows\*\*: failed, and not for lack of a runner\./);
     assert.match(text, /not re-run automatically/);
+  });
+
+  it('marks macos-15 capacity misses eligible for Depot fallback, never windows-only or already-Depot runs', () => {
+    const macHosted = { name: 'native / macos-checks', labels: ['macos-15'], capacity: true };
+    const macDepot = { name: 'native / macos-checks', labels: ['depot-macos-26'], capacity: true };
+    const winHosted = { name: 'native / windows-checks', labels: ['windows-2022'], capacity: true };
+
+    assert.equal(isDepotMacosFallbackEligible([macHosted]), true);
+    assert.equal(isDepotMacosFallbackEligible([macHosted, winHosted]), true);
+    assert.equal(isDepotMacosFallbackEligible([winHosted]), false);
+    assert.equal(isDepotMacosFallbackEligible([macDepot]), false);
+    assert.equal(isDepotMacosFallbackEligible([macHosted, macDepot]), false);
+
+    const plan = retryPlan(1, [macHosted]);
+    assert.equal(plan.action, 'retry');
+    assert.equal(plan.depotMacosFallback, true);
+    assert.match(summaryLines(plan).join('\n'), /dispatches one fallback run on depot-macos-26/);
+  });
+
+  it('dispatches ci.yml with use_depot_macos=true for same-repo branches whose tip matches head_sha', async () => {
+    const calls = [];
+    const run = {
+      id: 99,
+      head_branch: 'fix/updater-stale-offer',
+      head_sha: 'abcdef1234567890',
+      repository: { full_name: 'ideaplexa/voicetypr' },
+      head_repository: { full_name: 'ideaplexa/voicetypr' },
+    };
+    const request = async (method, path, body) => {
+      calls.push({ method, path, body });
+      if (path === '/git/ref/heads/fix/updater-stale-offer') return { object: { sha: run.head_sha } };
+      return null;
+    };
+    const plan = retryPlan(1, [{ name: 'native / macos-checks', labels: ['macos-15'], capacity: true }]);
+    const message = await executeRetry(request, run, plan);
+    assert.match(message, /Dispatched ci\.yml on fix\/updater-stale-offer .* use_depot_macos=true/);
+    assert.deepEqual(calls, [
+      { method: 'GET', path: '/git/ref/heads/fix/updater-stale-offer', body: undefined },
+      {
+        method: 'POST',
+        path: '/actions/workflows/ci.yml/dispatches',
+        body: { ref: 'fix/updater-stale-offer', inputs: { use_depot_macos: 'true' } },
+      },
+    ]);
+  });
+
+  it('skips Depot dispatch when the branch moved or was deleted', async () => {
+    const baseRun = {
+      id: 100,
+      head_branch: 'feat/test',
+      head_sha: '1111111111111111',
+      repository: { full_name: 'ideaplexa/voicetypr' },
+      head_repository: { full_name: 'ideaplexa/voicetypr' },
+    };
+    const plan = retryPlan(1, [{ name: 'native / macos-checks', labels: ['macos-15'], capacity: true }]);
+
+    const movedCalls = [];
+    const movedMsg = await executeRetry(
+      async (method, path) => {
+        movedCalls.push(`${method} ${path}`);
+        return { object: { sha: '2222222222222222' } };
+      },
+      baseRun,
+      plan,
+    );
+    assert.match(movedMsg, /moved past 1111111/);
+    assert.deepEqual(movedCalls, ['GET /git/ref/heads/feat/test']);
+
+    const deletedCalls = [];
+    const deletedMsg = await executeRetry(
+      async (method, path) => {
+        deletedCalls.push(`${method} ${path}`);
+        throw new Error('HTTP 404');
+      },
+      baseRun,
+      plan,
+    );
+    assert.match(deletedMsg, /no longer exists/);
+    assert.deepEqual(deletedCalls, ['GET /git/ref/heads/feat/test']);
+  });
+
+  it('keeps fork PRs and windows-only capacity misses on rerun-failed-jobs, and falls back if dispatch fails (422)', async () => {
+    const forkRun = {
+      id: 101,
+      head_branch: 'patch-1',
+      head_sha: 'aaaaaaa000000000',
+      repository: { full_name: 'ideaplexa/voicetypr' },
+      head_repository: { full_name: 'someone-else/voicetypr' },
+    };
+    assert.equal(canDispatchDepotFallback(forkRun), false);
+    const macPlan = retryPlan(1, [{ name: 'native / macos-checks', labels: ['macos-15'], capacity: true }]);
+    const forkCalls = [];
+    await executeRetry(
+      async (method, path) => {
+        forkCalls.push(`${method} ${path}`);
+        return null;
+      },
+      forkRun,
+      macPlan,
+    );
+    assert.deepEqual(forkCalls, ['POST /actions/runs/101/rerun-failed-jobs']);
+
+    const sameRepoRun = { ...forkRun, id: 102, head_repository: forkRun.repository };
+    const winPlan = retryPlan(1, [{ name: 'native / windows-checks', labels: ['windows-2022'], capacity: true }]);
+    const winCalls = [];
+    await executeRetry(
+      async (method, path) => {
+        winCalls.push(`${method} ${path}`);
+        return null;
+      },
+      sameRepoRun,
+      winPlan,
+    );
+    assert.deepEqual(winCalls, ['POST /actions/runs/102/rerun-failed-jobs']);
+
+    const staleBranchCalls = [];
+    const fallbackMsg = await executeRetry(
+      async (method, path) => {
+        staleBranchCalls.push(`${method} ${path}`);
+        if (path.startsWith('/git/ref/')) return { object: { sha: sameRepoRun.head_sha } };
+        if (path.endsWith('/dispatches')) throw new Error('POST /actions/workflows/ci.yml/dispatches: HTTP 422');
+        return null;
+      },
+      sameRepoRun,
+      macPlan,
+    );
+    assert.match(fallbackMsg, /Could not dispatch Depot fallback .* re-ran the failed jobs of run 102/);
+    assert.deepEqual(staleBranchCalls, [
+      'GET /git/ref/heads/patch-1',
+      'POST /actions/workflows/ci.yml/dispatches',
+      'POST /actions/runs/102/rerun-failed-jobs',
+    ]);
   });
 });
