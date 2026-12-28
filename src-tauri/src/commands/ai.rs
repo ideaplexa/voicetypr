@@ -15,8 +15,7 @@ use crate::commands::settings::{
     TRANSCRIPTION_TASK_TRANSCRIBE,
 };
 use crate::writing::{
-    load_writing_settings, save_writing_settings, spoken_punctuation_reference,
-    SpokenPunctuationLanguage, WritingSettings,
+    load_writing_settings, spoken_punctuation_reference, SpokenPunctuationLanguage, WritingSettings,
 };
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};

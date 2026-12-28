@@ -195,6 +195,18 @@ impl<R: tauri::Runtime> Drop for ImmediatePolishOffGuard<R> {
     }
 }
 
+/// The one way to write the writing settings while the app runs: `build` reads
+/// what it merges with under the same lock as the write.
+pub(crate) async fn save_writing_locked<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    build: impl FnOnce() -> Result<crate::writing::WritingSettings, String>,
+) -> Result<crate::writing::WritingSettings, String> {
+    let _guard = SETTINGS_SAVE_LOCK.lock().await;
+    let writing = build()?;
+    crate::writing::save_writing_settings(app, &writing)?;
+    Ok(writing)
+}
+
 pub(crate) async fn persist_settings_and_invalidate<F, M>(
     app: &AppHandle,
     mutate: F,
@@ -204,10 +216,12 @@ where
     F: FnOnce(&tauri_plugin_store::Store<tauri::Wry>) -> Result<(), String>,
     M: FnOnce(String) -> String,
 {
+    let guard = SETTINGS_SAVE_LOCK.lock().await;
     let store = app.store("settings").map_err(|e| e.to_string())?;
     mutate(&store)?;
     store.save().map_err(|e| map_save_error(e.to_string()))?;
     drop(store);
+    drop(guard);
 
     crate::commands::audio::invalidate_recording_config_cache(app).await;
     crate::menu::runtime::refresh(app);

@@ -234,6 +234,7 @@ pub(crate) fn handle_second_instance(app: &tauri::AppHandle, args: &[String]) ->
             return;
         };
         let save = if app.try_state::<crate::AppState>().is_some() {
+            let _settings = crate::commands::settings::SETTINGS_SAVE_LOCK.lock().await;
             request.add.save(&app)
         } else {
             Err("Voicetypr is starting. Retry the Dictionary change.".into())

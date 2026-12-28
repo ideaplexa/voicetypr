@@ -62,18 +62,9 @@ mod writing;
 #[cfg(test)]
 mod tests;
 
-// Helper functions for macOS dock icon visibility
-#[cfg(target_os = "macos")]
-pub fn show_dock_icon(app: &tauri::AppHandle) {
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-    log::debug!("Dock icon shown (ActivationPolicy::Regular)");
-}
-#[cfg(target_os = "macos")]
-pub fn hide_dock_icon(app: &tauri::AppHandle) {
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    log::debug!("Dock icon hidden (ActivationPolicy::Accessory)");
-}
 use app_startup::show_main_window;
+#[cfg(target_os = "macos")]
+pub use app_startup::{hide_dock_icon, show_dock_icon};
 use app_tray::{get_tray_status, retry_tray_creation};
 use commands::telemetry::{
     defer_privacy_consent_for_session, get_product_analytics_status, get_report_diagnostics,
@@ -373,6 +364,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::account::account_revoke_device,
             commands::account::account_start_trial,
             commands::account::account_logout,
+            commands::account::account_get_credits,
+            commands::account::account_create_billing_portal,
+            commands::account::account_sync_now,
             check_license_status,
             revalidate_license,
             start_trial,

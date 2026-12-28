@@ -227,6 +227,12 @@ pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
         Err(error) => errors.push(error),
     }
 
+    // Held to the end: no profile sync writes while the reset runs.
+    let (_sync_stopped, sync_erased) = crate::account::sync::reset(&app).await;
+    if let Err(error) = sync_erased {
+        errors.push(format!("Failed to clear profile sync data: {error}"));
+    }
+
     match crate::writing::tone::reset_tone_profiles(app.clone(), None) {
         Ok(()) => cleared_items.push("Learned tone profiles".to_string()),
         Err(error) => errors.push(error.to_string()),

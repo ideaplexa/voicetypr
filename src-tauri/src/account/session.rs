@@ -6,6 +6,7 @@ use super::storage::SessionStore;
 use super::types::*;
 use chrono::{DateTime, Duration, Utc};
 use std::future::Future;
+use std::pin::Pin;
 use tokio::sync::Mutex;
 
 /// How close to expiry an access token is replaced before use.
@@ -16,6 +17,19 @@ pub struct AccountSessionManager {
     store: Box<dyn SessionStore>,
     /// Held for every read and change of the saved session.
     state: Mutex<SessionState>,
+    /// Runs after the server ended the session, with no lock held here.
+    on_expired: Option<ExpiredHook>,
+}
+
+type ExpiredHook = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// Equal only while one sign-in lasts.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SessionIdentity {
+    pub account_id: String,
+    pub device_id: String,
+    sign_outs: u64,
+    expiries: u64,
 }
 
 #[derive(Default)]
@@ -25,6 +39,8 @@ struct SessionState {
     unsaved: Option<StoredAccountSession>,
     /// Advances on every sign-out, so a sign-in started before it is dropped.
     sign_outs: u64,
+    /// Advances when the server ends a session.
+    expiries: u64,
 }
 
 impl AccountSessionManager {
@@ -33,7 +49,16 @@ impl AccountSessionManager {
             client,
             store,
             state: Mutex::default(),
+            on_expired: None,
         }
+    }
+
+    pub(crate) fn on_expired(
+        mut self,
+        hook: impl Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
+    ) -> Self {
+        self.on_expired = Some(Box::new(hook));
+        self
     }
 
     pub async fn start_email_otp(
@@ -112,6 +137,38 @@ impl AccountSessionManager {
         .await
     }
 
+    pub async fn credits(&self) -> Result<AccountCreditsResponse, AccountError> {
+        let client = &self.client;
+        self.with_valid_access_token(
+            |token| async move { client.get_account_credits(&token).await },
+        )
+        .await
+    }
+
+    pub async fn billing_portal(&self) -> Result<BillingPortalResponse, AccountError> {
+        let client = &self.client;
+        self.with_valid_access_token(
+            |token| async move { client.create_billing_portal(&token).await },
+        )
+        .await
+    }
+
+    pub(crate) fn client(&self) -> &AccountApiClient {
+        &self.client
+    }
+
+    /// Who is signed in now. `None` when signed out.
+    pub(crate) async fn identity(&self) -> Result<Option<SessionIdentity>, AccountError> {
+        let mut state = self.state.lock().await;
+        let session = self.current(&mut state)?;
+        Ok(session.map(|session| SessionIdentity {
+            account_id: session.account.id,
+            device_id: session.device.id,
+            sign_outs: state.sign_outs,
+            expiries: state.expiries,
+        }))
+    }
+
     /// The local session is removed even when the server can't be reached.
     pub async fn logout(&self) -> Result<(), AccountError> {
         let session = {
@@ -164,8 +221,37 @@ impl AccountSessionManager {
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T, AccountError>>,
     {
+        self.authorized(None, call).await
+    }
+
+    /// Like [`Self::with_valid_access_token`], but never as another account:
+    /// for calls that carry one account's data.
+    pub(crate) async fn with_account_token<T, F, Fut>(
+        &self,
+        account_id: &str,
+        call: F,
+    ) -> Result<T, AccountError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, AccountError>>,
+    {
+        self.authorized(Some(account_id), call).await
+    }
+
+    async fn authorized<T, F, Fut>(
+        &self,
+        account_id: Option<&str>,
+        call: F,
+    ) -> Result<T, AccountError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, AccountError>>,
+    {
         let saved = self.current(&mut *self.state.lock().await)?;
         let mut session = saved.ok_or(AccountError::SignedOut)?;
+        if account_id.is_some_and(|id| id != session.account.id) {
+            return Err(AccountError::SessionExpired);
+        }
         if expires_soon(&session.expires_at) {
             session = self.replace(&session).await?;
         }
@@ -207,7 +293,12 @@ impl AccountSessionManager {
             }
             Err(AccountError::Unauthorized) => {
                 state.unsaved = None;
+                state.expiries += 1;
                 self.store.delete()?;
+                drop(state);
+                if let Some(expired) = &self.on_expired {
+                    expired().await;
+                }
                 Err(AccountError::SessionExpired)
             }
             Err(error) => Err(error),
