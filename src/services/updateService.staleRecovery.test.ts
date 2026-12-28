@@ -538,4 +538,43 @@ describe("UpdateService stale-offer recovery", () => {
     expect(message).toHaveBeenCalledTimes(1);
     expect(service.getStatus()).toMatchObject({ install: "idle", available: null });
   });
+
+  it("ignores a concurrent tray manual check during stale-offer recovery and never re-prompts a rejected version", async () => {
+    const staleOffer: AppUpdateInfo = { version: "2.2.0-beta.8", body: "", channel: "beta" };
+    let resolveRefresh!: (value: AppUpdateInfo | null) => void;
+    let checkCount = 0;
+
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_distribution_info") return direct;
+      if (command === "check_for_app_update") {
+        checkCount += 1;
+        if (checkCount === 1) return staleOffer;
+        return new Promise<AppUpdateInfo | null>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      if (command === "install_app_update") {
+        throw "Available update changed from 2.2.0-beta.8 to 2.2.0-beta.10; check again before installing";
+      }
+      return undefined;
+    });
+
+    await service.checkNow();
+    vi.mocked(message).mockResolvedValue("Update");
+
+    const installing = service.promptInstall();
+    await vi.waitFor(() => expect(checkCount).toBe(2));
+
+    // Tray "Check for Updates" triggers while recovery is awaiting the refresh check.
+    const trayCheck = service.checkForUpdatesManually();
+    resolveRefresh(staleOffer);
+    await Promise.all([installing, trayCheck]);
+
+    expect(message).toHaveBeenCalledTimes(1);
+    expect(service.getStatus()).toMatchObject({
+      install: "idle",
+      available: null,
+      result: "error",
+    });
+  });
 });

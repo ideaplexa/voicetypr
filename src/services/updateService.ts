@@ -392,14 +392,18 @@ export class UpdateService {
     // Background failures stay quiet: the status shows them, no toast.
   }
 
-  /**
-   * Check for updates with user feedback (manual check)
-   */
+  private isInstallBusy(): boolean {
+    return this.status.install === "prompting" || this.status.install === "installing";
+  }
+
+  /** Check for updates with user feedback (manual check). */
   async checkForUpdatesManually(): Promise<void> {
+    if (this.isInstallBusy()) return;
     if (await this.usesStoreUpdates()) {
       toast.info("Updates are handled by Microsoft Store");
       return;
     }
+    if (this.isInstallBusy()) return;
     toast.info("Checking for updates...");
     let outcome = await this.runCheck(false);
     if (outcome.kind === "skipped") outcome = await this.runCheck(false);
@@ -418,14 +422,12 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Handle when an update is available
-   */
   private async handleUpdateAvailable(
     update: AppUpdateInfo,
     isBackgroundCheck: boolean,
   ): Promise<void> {
     if (this.status.install === "restart_pending") return;
+    if (this.status.available?.version !== update.version) return;
     if (isBackgroundCheck) {
       toast.info(`Update ${update.version} is available. Open Settings to install it.`);
       await this.sendSystemNotification(
@@ -434,7 +436,6 @@ export class UpdateService {
       );
       return;
     }
-
     await this.beginInstall(update);
   }
 
