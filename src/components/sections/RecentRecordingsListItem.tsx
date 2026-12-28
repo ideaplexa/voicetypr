@@ -2,6 +2,7 @@ import { memo } from "react";
 import type { KeyboardEvent } from "react";
 import type { TranscriptionHistory } from "@/types";
 import { sourceLabel } from "./recentRecordingsHelpers";
+import { appDisplayName } from "@/lib/appDisplayName";
 import { parseHistoryDate } from "@/lib/history-date";
 import { RecentRecordingApplicationIcon } from "./RecentRecordingApplicationIcon";
 
@@ -23,6 +24,8 @@ interface RecentRecordingsListItemProps {
   hasDraft: boolean;
   onSelect: (id: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, id: string) => void;
+  /** The app's newest known executable, for rows saved without one. */
+  fallbackProcessPath?: string;
 }
 
 /**
@@ -38,9 +41,11 @@ export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
   hasDraft,
   onSelect,
   onKeyDown,
+  fallbackProcessPath,
 }: RecentRecordingsListItemProps) {
-  const app = item.writing?.context_hint?.app_name;
-  const name = app && app !== "Other" ? app : sourceLabel(item.writing?.source);
+  const rawApp = item.writing?.context_hint?.app_name;
+  const app = rawApp && rawApp !== "Other" ? appDisplayName(rawApp) : undefined;
+  const name = app ?? sourceLabel(item.writing?.source);
   return (
     <button
       id={`history-item-${item.id}`}
@@ -54,10 +59,10 @@ export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
         <span
           className={`inline-flex min-w-0 items-center gap-1 truncate ${selected ? "text-[14px] text-sage" : ""}`}
         >
-          {app && app !== "Other" && item.writing?.context_hint?.process_path ? (
+          {app ? (
             <RecentRecordingApplicationIcon
               appName={app}
-              processPath={item.writing.context_hint.process_path}
+              processPath={item.writing?.context_hint?.process_path || fallbackProcessPath}
             />
           ) : null}
           {name}

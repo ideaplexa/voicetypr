@@ -204,14 +204,14 @@ export function appBrandId(appName: string): AppBrandMarkId {
   if (app.includes("cursor")) return "cursor";
   if (app.includes("claude")) return "claude";
   if (app.includes("linear")) return "linear";
-  if (app.includes("notes") || app.includes("apple.notes")) return "notes";
+  if (app.includes("notes") || app.includes("apple.notes") || /notepad|onenote/.test(app)) return "notes";
   if (app.includes("visual studio code") || app.includes("vscode") || app.includes("com.microsoft.vscode") || /(?:^|[\s/.-])code(?:$|[\s/.-])/.test(app)) return "vscode";
-  if (app.includes("iterm") || app.includes("terminal") || app.includes("ghostty") || app.includes("warp") || app.includes("alacritty") || app.includes("kitty")) return "terminal";
+  if (app.includes("iterm") || app.includes("terminal") || app.includes("ghostty") || app.includes("warp") || app.includes("alacritty") || app.includes("kitty") || app.includes("wezterm") || app.includes("powershell") || app.includes("command prompt")) return "terminal";
   if (app.includes("mail") || app.includes("outlook") || app.includes("gmail")) return "mail";
   if (app.includes("chrome")) return "chrome";
   if (app.includes("safari")) return "safari";
   if (/(?:^|[\s/.-])arc(?:$|[\s/.-])/.test(app)) return "arc";
-  if (app.includes("browser") || app.includes("firefox") || app.includes("edge") || app.includes("brave")) return "browser";
+  if (app.includes("browser") || app.includes("firefox") || app.includes("edge") || app.includes("brave") || /\b(?:vivaldi|opera|zen)\b/.test(app)) return "browser";
   return "generic-app";
 }
 

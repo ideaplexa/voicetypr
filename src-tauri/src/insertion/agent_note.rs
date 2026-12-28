@@ -250,7 +250,13 @@ pub(crate) fn in_app(plan: &NotePlan) -> bool {
     };
     active_win_pos_rs::get_active_window()
         .ok()
-        .is_some_and(|window| same_app(&window.app_name, app))
+        .is_some_and(|window| {
+            let name = crate::context_capture::app_display_name::window_name(
+                window.app_name,
+                &window.process_path,
+            );
+            same_app(&name, app)
+        })
 }
 
 /// Physical app check plus live website revalidation for website-scoped notes,

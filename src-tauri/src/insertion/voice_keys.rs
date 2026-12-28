@@ -157,7 +157,12 @@ pub(crate) fn before_paste() -> BeforePaste {
             process_id: window.process_id,
             window_id: window.window_id.clone(),
         }),
-        app_name: window.map(|window| window.app_name),
+        app_name: window.map(|window| {
+            crate::context_capture::app_display_name::window_name(
+                window.app_name,
+                &window.process_path,
+            )
+        }),
         key_downs: keytrigger::text_key_downs(),
     }
 }

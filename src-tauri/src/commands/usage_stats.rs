@@ -11,6 +11,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
+use crate::context_capture::app_display_name;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct UsageStats {
     first_use: Option<String>,
@@ -211,11 +213,11 @@ impl UsageAggregate {
             .and_then(Value::as_str)
             .filter(|name| !name.trim().is_empty())
         {
-            if let Some(total) = self.apps.get_mut(name) {
-                *total += words;
-            } else {
-                self.apps.insert(name.to_string(), words);
-            }
+            // Older rows stored executable stems; merge them with today's names.
+            *self
+                .apps
+                .entry(app_display_name::normalize(name))
+                .or_default() += words;
         }
     }
 
@@ -239,13 +241,13 @@ impl UsageAggregate {
         if path.is_empty() {
             return;
         }
+        let name = app_display_name::normalize(name);
         if self
             .icon_paths
-            .get(name)
+            .get(&name)
             .is_none_or(|(latest, _)| timestamp > *latest)
         {
-            self.icon_paths
-                .insert(name.to_string(), (timestamp, path.to_string()));
+            self.icon_paths.insert(name, (timestamp, path.to_string()));
         }
     }
     #[cfg(test)]
@@ -419,6 +421,28 @@ mod tests {
         assert!(!serialized.contains("/latest"));
         assert!(!serialized.contains("process_path"));
     }
+    #[test]
+    fn executable_stems_merge_with_product_names_and_keep_the_newest_icon() {
+        let mut aggregate = UsageAggregate::default();
+        for (name, stamp, path) in [
+            ("Microsoft Edge", "2026-10-03T11:00:00Z", "/newest"),
+            ("msedge", "2026-10-03T10:00:00Z", "/older"),
+        ] {
+            let value = json!({"text": "two words", "writing": {"context_hint": {"app_name": name, "process_path": path}}});
+            aggregate.add(&value, day("2026-10-03"), None);
+            aggregate.remember_icon(&value, stamp);
+        }
+        let stats = aggregate.finish_with_icons(|path| Some(path.to_string()));
+        assert_eq!(
+            stats.apps,
+            vec![UsageApp {
+                name: "Microsoft Edge".into(),
+                words: 4,
+                icon_key: Some("/newest".into())
+            }]
+        );
+    }
+
     #[test]
     fn empty_history() {
         assert_eq!(UsageAggregate::default().finish(), UsageStats::default());

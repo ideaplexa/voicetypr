@@ -89,6 +89,27 @@ pub fn canonical_app_identity(raw: &str) -> String {
         "brave" | "brave browser" => "brave browser".into(),
         "code" | "vscode" | "vs code" | "visual studio code" => "visual studio code".into(),
         "arc" | "arc browser" => "arc browser".into(),
+        "code - insiders" | "vs code insiders" | "visual studio code - insiders" => {
+            "visual studio code - insiders".into()
+        }
+        "opera" | "opera internet browser" => "opera".into(),
+        "zen" | "zen browser" => "zen".into(),
+        "windowsterminal" | "wt" | "windows terminal" | "windows terminal host" => {
+            "windows terminal".into()
+        }
+        "wezterm-gui" | "wezterm" => "wezterm".into(),
+        "powershell" | "pwsh" | "windows powershell" => "windows powershell".into(),
+        "cmd" | "command prompt" | "windows command processor" => "command prompt".into(),
+        "winword" | "microsoft word" => "microsoft word".into(),
+        "excel" | "microsoft excel" => "microsoft excel".into(),
+        "powerpnt" | "microsoft powerpoint" => "microsoft powerpoint".into(),
+        "olk" | "outlook" | "microsoft outlook" => "microsoft outlook".into(),
+        "ms-teams" | "teams" | "microsoft teams" => "microsoft teams".into(),
+        "onenote" | "microsoft onenote" => "microsoft onenote".into(),
+        "whatsapp" | "whatsapp.root" => "whatsapp".into(),
+        "telegram" | "telegram desktop" => "telegram".into(),
+        "explorer" | "windows explorer" | "file explorer" => "file explorer".into(),
+        "mstsc" | "remote desktop connection" | "remote desktop" => "remote desktop".into(),
         _ => stem.into(),
     }
 }

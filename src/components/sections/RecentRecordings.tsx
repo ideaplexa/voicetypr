@@ -168,6 +168,7 @@ export function RecentRecordings({
             historyLength={history.length}
             filteredHistory={recordings.filteredHistory}
             groupedHistory={recordings.groupedHistory}
+            appPaths={recordings.appPaths}
             visibleCount={recordings.visibleCount}
             onLoadMore={handleLoadMore}
             selectedId={selectedId}

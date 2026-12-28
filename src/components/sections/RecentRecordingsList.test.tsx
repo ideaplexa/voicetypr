@@ -3,10 +3,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptionHistory } from "@/types";
 import { RecentRecordingsList } from "./RecentRecordingsList";
 
-const iconRenders = vi.hoisted(() => ({ byApp: new Map<string, number>() }));
+const iconRenders = vi.hoisted(() => ({
+  byApp: new Map<string, number>(),
+  paths: new Map<string, string | undefined>(),
+}));
 
 vi.mock("./RecentRecordingApplicationIcon", () => ({
-  RecentRecordingApplicationIcon: ({ appName }: { appName: string }) => {
+  RecentRecordingApplicationIcon: ({
+    appName,
+    processPath,
+  }: {
+    appName: string;
+    processPath?: string;
+  }) => {
+    iconRenders.paths.set(appName, processPath);
     iconRenders.byApp.set(appName, (iconRenders.byApp.get(appName) ?? 0) + 1);
     return null;
   },
@@ -29,6 +39,7 @@ function renderList(selectedId: string | null, onSelect = vi.fn()) {
     historyLength: items.length,
     filteredHistory: items,
     groupedHistory: { Today: items },
+    appPaths: new Map<string, string>(),
     visibleCount: 60,
     onLoadMore: vi.fn(),
     isLoading: false,
@@ -50,6 +61,31 @@ function renderList(selectedId: string | null, onSelect = vi.fn()) {
 
 describe("RecentRecordingsList rows", () => {
   beforeEach(() => iconRenders.byApp.clear());
+
+  it("names an old executable stem and borrows that app's newest icon path", () => {
+    const old = {
+      ...makeItem("old"),
+      writing: { context_hint: { app_name: "msedge" } },
+    } as unknown as TranscriptionHistory;
+    render(
+      <RecentRecordingsList
+        historyLength={1}
+        filteredHistory={[old]}
+        groupedHistory={{ Today: [old] }}
+        appPaths={new Map([["Microsoft Edge", "/apps/edge"]])}
+        visibleCount={60}
+        onLoadMore={vi.fn()}
+        selectedId={null}
+        onSelect={vi.fn()}
+        isLoading={false}
+        loadError={null}
+        hotkey="Alt+Space"
+        readinessStatus={{ ready: true, label: "Ready" } as never}
+      />,
+    );
+    expect(screen.getByText("Microsoft Edge")).toBeInTheDocument();
+    expect(iconRenders.paths.get("Microsoft Edge")).toBe("/apps/edge");
+  });
 
   it("re-renders only the rows whose selection changed", () => {
     const { rerender } = renderList("a");

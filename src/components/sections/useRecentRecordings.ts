@@ -5,6 +5,7 @@ import { getModelDisplayName } from "@/lib/model-display";
 import { createLogger } from "@/lib/logger";
 import { sourceLabel } from "./recentRecordingsHelpers";
 import { parseHistoryDate } from "@/lib/history-date";
+import { appDisplayName, newestAppPaths } from "@/lib/appDisplayName";
 import { useRecentRecordingsActions } from "./useRecentRecordingsActions";
 
 const log = createLogger("recordings");
@@ -29,6 +30,7 @@ interface RecordingVerificationResult {
 }
 
 interface IndexedHistoryEntry {
+  appName: string;
   item: TranscriptionHistory;
   date: Date | null;
   time: number;
@@ -123,10 +125,12 @@ export function useRecentRecordings({
     const names = new Set<string>();
     for (const item of history) {
       const app = item.writing?.context_hint?.app_name;
-      if (app) names.add(app);
+      if (app) names.add(appDisplayName(app));
     }
     return [...names].sort();
   }, [history]);
+
+  const appPaths = useMemo(() => newestAppPaths(history), [history]);
 
   // Precompute parsed timestamps, lowercase search strings, and descending sort
   // order once per history array so search keystrokes never re-parse or re-sort.
@@ -136,13 +140,15 @@ export function useRecentRecordings({
         const parsed = parseHistoryDate(item.timestamp);
         const dayDate = parsed ? new Date(parsed) : null;
         dayDate?.setHours(0, 0, 0, 0);
+        const appName = appDisplayName(item.writing?.context_hint?.app_name ?? "");
         return {
           item,
           date: dayDate,
           time: parsed ? parsed.getTime() : -Infinity,
           dayTime: dayDate ? dayDate.getTime() : null,
           textLower: item.text.toLowerCase(),
-          appLower: item.writing?.context_hint?.app_name?.toLowerCase() ?? "",
+          appName,
+          appLower: appName.toLowerCase(),
           sourceLower: sourceLabel(item.writing?.source).toLowerCase(),
           modelLower: item.model ? item.model.toLowerCase() : "",
           modelDisplayLower: item.model ? (getModelDisplayName(item.model) ?? "").toLowerCase() : "",
@@ -173,7 +179,7 @@ export function useRecentRecordings({
         if (sourceFilter === "cli" && src !== "cli") return false;
       }
 
-      if (appFilter !== "all" && entry.item.writing?.context_hint?.app_name !== appFilter) {
+      if (appFilter !== "all" && entry.appName !== appFilter) {
         return false;
       }
 
@@ -268,6 +274,7 @@ export function useRecentRecordings({
     dateFilter,
     setDateFilter,
     distinctAppNames,
+    appPaths,
     filteredHistory,
     groupedHistory,
     visibleCount,

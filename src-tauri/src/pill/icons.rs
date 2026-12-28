@@ -124,7 +124,7 @@ pub async fn pill_app_icon(window: WebviewWindow, icon_key: String) -> Option<St
     image
 }
 
-/// Only local drive-letter paths may reach `SHGetFileInfoW`; reject UNC,
+/// Only local drive-letter paths may reach the shell; reject UNC,
 /// verbatim, device and rooted paths so the shell never resolves a remote share.
 pub(crate) fn is_local_windows_icon_path(path: &str) -> bool {
     if path.is_empty() || path.starts_with(r"\\") || path.starts_with("//") {
@@ -144,100 +144,28 @@ pub(crate) fn is_local_windows_icon_path(path: &str) -> bool {
     }
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn windows_icon(path: &str) -> Option<String> {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use windows::{
-        core::PCWSTR,
-        Win32::{
-            Graphics::Gdi::*,
-            Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
-            UI::{Shell::*, WindowsAndMessaging::*},
-        },
-    };
-    if !is_local_windows_icon_path(path) {
+/// Metadata of an executable the shell may open: a local drive path with no
+/// `..`, naming a file that is not a symlink. Packaged app reparse points that
+/// are not links to another location are files and pass.
+pub(crate) fn local_icon_file(path: &str) -> Option<std::fs::Metadata> {
+    let file = std::path::Path::new(path);
+    if !is_local_windows_icon_path(path)
+        || file
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return None;
     }
-    let metadata = std::fs::symlink_metadata(path).ok()?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return None;
-    }
-    let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-    // All handles are released even when extraction/rendering fails.
-    unsafe {
-        let mut info = SHFILEINFOW::default();
-        if SHGetFileInfoW(
-            PCWSTR(wide.as_ptr()),
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            Some(&mut info),
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
-        ) == 0
-        {
-            return None;
-        }
-        let result = (|| {
-            let dc = CreateCompatibleDC(None);
-            if dc.0.is_null() {
-                return None;
-            }
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = 64;
-            bmi.bmiHeader.biHeight = -64;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            let mut bits = std::ptr::null_mut();
-            let bitmap = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            {
-                Ok(bitmap) => bitmap,
-                Err(_) => {
-                    let _ = DeleteDC(dc);
-                    return None;
-                }
-            };
-            let previous = SelectObject(dc, HGDIOBJ(bitmap.0));
-            std::ptr::write_bytes(bits, 0, 64 * 64 * 4);
-            let drawn = DrawIconEx(dc, 0, 0, info.hIcon, 64, 64, 0, None, DI_NORMAL).is_ok();
-            let mut pixels = std::slice::from_raw_parts(bits.cast::<u8>(), 64 * 64 * 4).to_vec();
-            let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 0);
-            // Older icons carry only an AND mask. Preserve their transparency.
-            let mask_ok =
-                has_alpha || DrawIconEx(dc, 0, 0, info.hIcon, 64, 64, 0, None, DI_MASK).is_ok();
-            if !has_alpha && mask_ok {
-                let mask = std::slice::from_raw_parts(bits.cast::<u8>(), 64 * 64 * 4);
-                for (pixel, mask_pixel) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
-                    pixel[3] = 255 - mask_pixel[0];
-                }
-            }
-            SelectObject(dc, previous);
-            let _ = DeleteObject(HGDIOBJ(bitmap.0));
-            let _ = DeleteDC(dc);
-            if !drawn || !mask_ok {
-                return None;
-            }
-            // DIBs are BGRA; modern Shell icons carry premultiplied alpha.
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-                if pixel[3] > 0 && pixel[3] < 255 {
-                    for channel in 0..3 {
-                        pixel[channel] =
-                            (pixel[channel] as u32 * 255 / pixel[3] as u32).min(255) as u8;
-                    }
-                }
-            }
-            let image = image::RgbaImage::from_raw(64, 64, pixels)?;
-            let mut png = std::io::Cursor::new(Vec::new());
-            image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-            Some(format!(
-                "data:image/png;base64,{}",
-                STANDARD.encode(png.into_inner())
-            ))
-        })();
-        let _ = DestroyIcon(info.hIcon);
-        result
-    }
+    let metadata = std::fs::symlink_metadata(file).ok()?;
+    (!metadata.file_type().is_symlink() && metadata.is_file()).then_some(metadata)
 }
+
+#[cfg(target_os = "windows")]
+pub(crate) use windows_shell::windows_icon;
+
+#[cfg(target_os = "windows")]
+#[path = "icons_windows.rs"]
+mod windows_shell;
 
 #[cfg(test)]
 mod tests {
@@ -258,6 +186,26 @@ mod tests {
         assert!(entry.image.is_none());
         entry.cache_image("/old", None, Some("stale".into()));
         assert!(entry.image.is_none());
+    }
+
+    #[test]
+    fn icon_lookup_accepts_only_plain_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("app.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let accepts = |path: &std::path::Path| local_icon_file(path.to_str().unwrap()).is_some();
+        assert!(accepts(&exe));
+        assert!(!accepts(dir.path()));
+        assert!(!accepts(&dir.path().join("missing.exe")));
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        assert!(!accepts(&dir.path().join("sub/../app.exe")));
+        assert!(local_icon_file(r"\\server\share\app.exe").is_none());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.exe");
+            std::os::unix::fs::symlink(&exe, &link).unwrap();
+            assert!(!accepts(&link));
+        }
     }
 
     #[test]

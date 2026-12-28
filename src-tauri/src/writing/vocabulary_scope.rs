@@ -1,6 +1,7 @@
 //! Resolve only the pinned start app. A late foreground lookup could leak terms.
 use super::{
     app_category::process_stem_lower,
+    app_rules::canonical_app_identity,
     language_scope_matches,
     vocabulary_usage::{self, Usage},
     TermScope, TermSource, WritingSettings,
@@ -69,11 +70,7 @@ fn normalized(s: &str) -> String {
 
 fn normalized_app_id(s: &str) -> String {
     let trimmed = normalized(s);
-    trimmed
-        .strip_suffix(".app")
-        .or_else(|| trimmed.strip_suffix(".exe"))
-        .unwrap_or(&trimmed)
-        .to_owned()
+    canonical_app_identity(trimmed.strip_suffix(".app").unwrap_or(&trimmed))
 }
 
 pub(crate) fn has_enabled_project_terms(settings: &WritingSettings) -> bool {

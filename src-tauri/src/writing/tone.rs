@@ -69,11 +69,12 @@ pub(crate) fn active_app(app: &AppHandle) -> Option<ActiveApp> {
     if keytrigger::backend::secure_input_enabled() {
         return None;
     }
-    let key = app_key(&window.app_name)?;
-    Some(ActiveApp {
-        key,
-        app_name: window.app_name,
-    })
+    let app_name = crate::context_capture::app_display_name::window_name(
+        window.app_name,
+        &window.process_path,
+    );
+    let key = app_key(&app_name)?;
+    Some(ActiveApp { key, app_name })
 }
 
 pub(crate) fn active_key(app: &AppHandle) -> Option<String> {

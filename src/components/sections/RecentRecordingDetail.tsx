@@ -1,3 +1,4 @@
+import { appDisplayName } from "@/lib/appDisplayName";
 import { useEffect, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, FolderOpen, Loader2, Pencil, RotateCcw, Sparkles, Trash2, Undo2, X } from "lucide-react";
@@ -88,7 +89,7 @@ export function RecentRecordingDetail({
   const failed = item.status === "failed";
   const inProgress = item.status === "in_progress" || reTranscribing;
   const app = item.writing?.context_hint?.app_name;
-  const name = app && app !== "Other" ? app : sourceLabel(item.writing?.source);
+  const name = app && app !== "Other" ? appDisplayName(app) : sourceLabel(item.writing?.source);
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
   const polishMode = item.writing?.ai_applied ? item.writing.mode : undefined;
   const polishPreset = polishMode ? migratePreset(polishMode) : null;

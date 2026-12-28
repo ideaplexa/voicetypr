@@ -9,6 +9,7 @@ import { isMacOS } from "@/lib/platform";
 import type { RecordingMode, TranscriptionHistory } from "@/types";
 import { RecentRecordingsListItem } from "./RecentRecordingsListItem";
 import type { HomeStatus } from "@/lib/home-readiness";
+import { appDisplayName } from "@/lib/appDisplayName";
 
 const START_HINT: Record<RecordingMode, { verb: string; rest: string }> = {
   push_to_talk: { verb: "Hold", rest: "while you speak." },
@@ -20,6 +21,7 @@ export interface RecentRecordingsListProps {
   historyLength: number;
   filteredHistory: TranscriptionHistory[];
   groupedHistory: Record<string, TranscriptionHistory[]>;
+  appPaths: ReadonlyMap<string, string>;
   visibleCount: number;
   onLoadMore: () => void;
   selectedId: string | null;
@@ -39,6 +41,7 @@ export function RecentRecordingsList({
   historyLength,
   filteredHistory,
   groupedHistory,
+  appPaths,
   visibleCount,
   onLoadMore,
   selectedId,
@@ -140,6 +143,9 @@ export function RecentRecordingsList({
               hasDraft={item.id in drafts}
               onSelect={handleSelect}
               onKeyDown={handleKeyDown}
+              fallbackProcessPath={appPaths.get(
+                appDisplayName(item.writing?.context_hint?.app_name ?? ""),
+              )}
             />
           ))}
         </div>

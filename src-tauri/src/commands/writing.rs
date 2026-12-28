@@ -107,25 +107,11 @@ fn running_target_apps() -> Vec<String> {
                 .map(|(stem, _)| stem)
                 .unwrap_or(file)
                 .trim();
-            (!stem.is_empty()).then(|| canonical_windows_app_name(stem))
+            (!stem.is_empty()).then(|| crate::context_capture::app_display_name::normalize(stem))
         })
         .collect::<Vec<_>>();
     names.sort_unstable();
     names
-}
-
-#[cfg(target_os = "windows")]
-fn canonical_windows_app_name(stem: &str) -> String {
-    match stem.to_ascii_lowercase().as_str() {
-        "chrome" => "Google Chrome".into(),
-        "msedge" => "Microsoft Edge".into(),
-        "firefox" => "Firefox".into(),
-        "brave" => "Brave".into(),
-        "code" => "VS Code".into(),
-        "windowsterminal" => "Windows Terminal".into(),
-        "wezterm-gui" => "WezTerm".into(),
-        _ => stem.into(),
-    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

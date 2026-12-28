@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { useSettings } from "@/contexts/SettingsContext";
 
@@ -11,6 +12,17 @@ const DARK_QUERY = "(prefers-color-scheme: dark)";
  */
 export function normalizeTheme(value: string | null | undefined): ThemePreference {
   return value === "dark" || value === "light" ? value : "system";
+}
+
+/** The native title bar follows the app's theme; `null` hands it back to the OS. */
+function syncWindowTheme(theme: ThemePreference) {
+  try {
+    void getCurrentWindow()
+      .setTheme(theme === "system" ? null : theme)
+      .catch(() => {});
+  } catch {
+    // No Tauri window (browser preview, tests).
+  }
 }
 
 /**
@@ -27,6 +39,10 @@ export function useTheme() {
       ? "dark"
       : "light",
   );
+
+  useEffect(() => {
+    syncWindowTheme(theme);
+  }, [theme]);
 
   useEffect(() => {
     const media = window.matchMedia(DARK_QUERY);

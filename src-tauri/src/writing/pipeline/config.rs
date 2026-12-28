@@ -414,7 +414,10 @@ pub(crate) fn capture_app_with_pid() -> Option<(u64, ContextHint)> {
     Some((
         window.process_id,
         ContextHint {
-            app_name: Some(window.app_name),
+            app_name: Some(crate::context_capture::app_display_name::window_name(
+                window.app_name,
+                &window.process_path,
+            )),
             window_title: if window.title.trim().is_empty() {
                 None
             } else {
