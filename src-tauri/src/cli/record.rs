@@ -207,6 +207,7 @@ pub(super) async fn run_record(
                     fingerprint: args.server_fingerprint.clone(),
                     plaintext_allowed: args.server_allow_plaintext,
                     language_override: None,
+                    delivery: None,
                 },
                 writing.as_ref(),
             )

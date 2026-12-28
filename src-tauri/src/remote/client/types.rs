@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use voicetypr_core::remote_protocol::RemoteDeliveryMode;
 
 /// Source of audio for transcription (affects timeout calculation)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +100,8 @@ pub struct TranscriptionRequest {
     pub transcription_task: Option<String>,
     /// Optional privacy-preserving request context for engines that advertise support.
     pub context: Option<String>,
+    /// Optional result delivery mode requested from the host.
+    pub delivery: Option<RemoteDeliveryMode>,
 }
 
 impl TranscriptionRequest {
@@ -113,6 +116,7 @@ impl TranscriptionRequest {
             spoken_language: None,
             transcription_task: None,
             context: None,
+            delivery: None,
         }
     }
 
@@ -128,6 +132,11 @@ impl TranscriptionRequest {
 
     pub fn with_context(mut self, context: Option<String>) -> Self {
         self.context = context;
+        self
+    }
+
+    pub fn with_delivery(mut self, delivery: Option<RemoteDeliveryMode>) -> Self {
+        self.delivery = delivery;
         self
     }
 }

@@ -4,6 +4,9 @@ use reqwest::StatusCode;
 use std::time::Duration;
 
 use crate::remote::server::{host_license_refusal_message, ErrorResponse};
+use voicetypr_core::remote_protocol::{
+    RemoteDeliveryMode, DELIVERY_HEADER, ERROR_INVALID_DELIVERY_MODE, ERROR_REMOTE_PASTE_DISABLED,
+};
 
 use super::error::{classify_reqwest_error, RemoteClientError, RemoteEndpoint};
 use super::http::{lossy_body, parse_json_value, read_capped_bytes};
@@ -184,6 +187,15 @@ pub async fn update_model_control(
     parse_json_value(endpoint, body.as_ref())
 }
 
+pub(super) fn delivery_header_value(request: &TranscriptionRequest) -> Option<&'static str> {
+    match request.delivery {
+        Some(RemoteDeliveryMode::PasteAtCursor) => {
+            Some(RemoteDeliveryMode::PasteAtCursor.as_header_value())
+        }
+        None | Some(RemoteDeliveryMode::ReturnText) => None,
+    }
+}
+
 pub(super) fn context_header_value(request: &TranscriptionRequest) -> Option<String> {
     request
         .context
@@ -226,6 +238,9 @@ pub async fn transcribe_audio(
     if let Some(context) = context_header_value(&request) {
         request_builder = request_builder.header("X-Voicetypr-Context", context);
     }
+    if let Some(delivery) = delivery_header_value(&request) {
+        request_builder = request_builder.header(DELIVERY_HEADER, delivery);
+    }
 
     // Move the audio body in last so the header borrows above stay valid.
     let request_builder = request_builder.body(request.audio_data);
@@ -250,13 +265,25 @@ pub async fn transcribe_audio(
         });
     }
 
-    if status == StatusCode::FORBIDDEN {
-        if let Some(message) = serde_json::from_slice::<ErrorResponse>(body.as_ref())
+    let error_code = || {
+        serde_json::from_slice::<ErrorResponse>(body.as_ref())
             .ok()
-            .and_then(|error| host_license_refusal_message(&error.error))
-        {
+            .map(|error| error.error)
+    };
+
+    if status == StatusCode::FORBIDDEN {
+        let code = error_code();
+        if let Some(message) = code.as_deref().and_then(host_license_refusal_message) {
             return Err(RemoteClientError::HostLicense { endpoint, message });
         }
+        if code.as_deref() == Some(ERROR_REMOTE_PASTE_DISABLED) {
+            return Err(RemoteClientError::RemotePasteDisabled { endpoint });
+        }
+    }
+    if status == StatusCode::BAD_REQUEST
+        && error_code().as_deref() == Some(ERROR_INVALID_DELIVERY_MODE)
+    {
+        return Err(RemoteClientError::InvalidDeliveryMode { endpoint });
     }
 
     if !status.is_success() {

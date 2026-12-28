@@ -73,13 +73,16 @@ pub fn from_remote_client_error(
     use RemoteClientError as E;
 
     let code = match err {
-        E::AuthFailed { .. } | E::HostLicense { .. } => TranscriptionErrorCode::Unauthorized,
+        E::AuthFailed { .. } | E::HostLicense { .. } | E::RemotePasteDisabled { .. } => {
+            TranscriptionErrorCode::Unauthorized
+        }
         E::Timeout { .. } => TranscriptionErrorCode::Timeout,
         // Per the shared error contract, every remaining remote-client failure
         // (connect, HTTP status, response decode/schema, request build, task
         // join) is a transport failure (design doc line 171).
         E::IdentityChanged { .. }
         | E::ConnectFailed { .. }
+        | E::InvalidDeliveryMode { .. }
         | E::HttpStatus { .. }
         | E::ResponseDecode { .. }
         | E::ResponseSchema { .. }
@@ -92,6 +95,10 @@ pub fn from_remote_client_error(
             "The server identity changed. Verify its fingerprint in Edit Server."
         }
         E::HostLicense { message, .. } => message,
+        E::RemotePasteDisabled { .. } | E::InvalidDeliveryMode { .. } => {
+            return TranscriptionError::new(code, source, err.to_string())
+                .with_detail(remote_detail(err));
+        }
         _ => user_message_for_code(code),
     };
     TranscriptionError::new(code, source, message).with_detail(remote_detail(err))

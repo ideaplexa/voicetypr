@@ -261,6 +261,9 @@ struct TranscribeArgs {
     /// Read the remote server password from stdin (safer than --password for automation).
     #[arg(long)]
     password_stdin: bool,
+    /// Remote delivery: return-text (default) or paste-at-cursor on the host.
+    #[arg(long, value_enum, default_value = "return-text")]
+    deliver: transcribe::DeliverArg,
     /// Apply the desktop writing pipeline to local results: vocabulary, replacements, snippets, spoken punctuation, deterministic formatting, and Polish when configured. Default keeps raw recognizer output.
     #[arg(long)]
     apply_writing: bool,
@@ -545,6 +548,9 @@ pub(crate) async fn warm_ai_key_cache(app: &tauri::AppHandle) -> Result<(), Box<
 }
 
 fn print_transcript(payload: &serde_json::Value) {
+    if payload["delivered"] == false {
+        eprintln!("The other computer did not paste the text. It is printed here instead.");
+    }
     if let Some(warnings) = payload
         .get("warnings")
         .or_else(|| payload.pointer("/metadata/warnings"))

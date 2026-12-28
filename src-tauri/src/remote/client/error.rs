@@ -32,6 +32,14 @@ pub enum RemoteClientError {
         endpoint: RemoteEndpoint,
         message: &'static str,
     },
+    /// The host opted out of remote paste at cursor.
+    RemotePasteDisabled {
+        endpoint: RemoteEndpoint,
+    },
+    /// The host rejected the requested delivery mode.
+    InvalidDeliveryMode {
+        endpoint: RemoteEndpoint,
+    },
     Timeout {
         endpoint: RemoteEndpoint,
         timeout_ms: u64,
@@ -72,6 +80,12 @@ impl fmt::Display for RemoteClientError {
             Self::IdentityChanged{..}=>f.write_str("Server identity changed. Verify the fingerprint before trusting this server again."),
             Self::AuthFailed { .. } => f.write_str("Authentication failed"),
             Self::HostLicense { message, .. } => f.write_str(message),
+            Self::RemotePasteDisabled { .. } => f.write_str(
+                "The other computer has remote paste at cursor disabled. Enable Allow paste at cursor in its Sharing settings and try again.",
+            ),
+            Self::InvalidDeliveryMode { .. } => f.write_str(
+                "The other computer rejected the delivery mode. Update Voicetypr on both computers and try again.",
+            ),
             Self::Timeout {
                 timeout_ms, detail, ..
             } => {
@@ -104,6 +118,8 @@ impl RemoteClientError {
             Self::IdentityChanged { endpoint }
             | Self::AuthFailed { endpoint, .. }
             | Self::HostLicense { endpoint, .. }
+            | Self::RemotePasteDisabled { endpoint }
+            | Self::InvalidDeliveryMode { endpoint }
             | Self::Timeout { endpoint, .. }
             | Self::ConnectFailed { endpoint, .. }
             | Self::HttpStatus { endpoint, .. }

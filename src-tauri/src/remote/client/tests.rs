@@ -1,12 +1,14 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use reqwest::StatusCode;
+use voicetypr_core::remote_protocol::{RemoteDeliveryMode, DELIVERY_HEADER};
 
-use super::error::{classify_reqwest_error, RemoteEndpoint};
+use super::error::{classify_reqwest_error, RemoteClientError, RemoteEndpoint};
 use super::http::{parse_json_value, read_capped_bytes, redact_body};
-use super::requests::context_header_value;
+use super::requests::{context_header_value, transcribe_audio};
 use super::timeout::{calculate_timeout_ms, timeout_ms_for_wav_file, wav_duration_ms};
 use super::types::{RemoteServerConnection, TranscriptionRequest, TranscriptionSource};
+use crate::remote::server::TranscribeResponse;
 
 fn write_wav(path: &std::path::Path, sample_rate: u32, channels: u16, secs: f32) {
     let spec = hound::WavSpec {
@@ -249,4 +251,96 @@ async fn read_capped_bytes_returns_body_within_limit() {
         .await
         .expect("body within cap should be returned");
     assert_eq!(body, payload);
+}
+
+/// A consented legacy (plaintext) host whose transcribe endpoint replies with `response`.
+async fn transcribe_against(
+    delivery: Option<RemoteDeliveryMode>,
+    response: wiremock::ResponseTemplate,
+) -> (
+    Result<TranscribeResponse, RemoteClientError>,
+    wiremock::Request,
+) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/status"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "protocol_version": 2 })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/transcribe"))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+
+    let address = server.address();
+    let mut connection =
+        RemoteServerConnection::new(address.ip().to_string(), address.port(), None);
+    connection.plaintext_allowed = true;
+    let request =
+        TranscriptionRequest::new(vec![1], TranscriptionSource::Upload).with_delivery(delivery);
+    let result = transcribe_audio(&connection, request, 5_000).await;
+    let sent = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|request| request.url.path() == "/api/v1/transcribe")
+        .expect("transcribe request should be sent");
+    (result, sent)
+}
+
+fn transcript_reply(delivered: Option<bool>) -> wiremock::ResponseTemplate {
+    let mut body = serde_json::json!({ "text": "hello", "duration_ms": 1, "model": "base" });
+    if let Some(delivered) = delivered {
+        body["delivered"] = delivered.into();
+    }
+    wiremock::ResponseTemplate::new(200).set_body_json(body)
+}
+
+#[tokio::test]
+async fn return_text_delivery_sends_no_header() {
+    for delivery in [None, Some(RemoteDeliveryMode::ReturnText)] {
+        let (result, sent) = transcribe_against(delivery, transcript_reply(None)).await;
+        assert_eq!(result.unwrap().delivered, None);
+        assert!(!sent.headers.contains_key(DELIVERY_HEADER));
+    }
+}
+
+#[tokio::test]
+async fn paste_delivery_sends_header_and_surfaces_the_host_result() {
+    for delivered in [true, false] {
+        let (result, sent) = transcribe_against(
+            Some(RemoteDeliveryMode::PasteAtCursor),
+            transcript_reply(Some(delivered)),
+        )
+        .await;
+        assert_eq!(result.unwrap().delivered, Some(delivered));
+        assert_eq!(sent.headers[DELIVERY_HEADER], "paste_at_cursor");
+    }
+}
+
+#[tokio::test]
+async fn delivery_refusals_are_typed_errors() {
+    let refusal = |status: u16, code: &str| {
+        wiremock::ResponseTemplate::new(status).set_body_json(serde_json::json!({ "error": code }))
+    };
+    let paste = Some(RemoteDeliveryMode::PasteAtCursor);
+
+    let (result, _) = transcribe_against(paste, refusal(403, "remote_paste_disabled")).await;
+    assert!(matches!(
+        result,
+        Err(RemoteClientError::RemotePasteDisabled { .. })
+    ));
+
+    let (result, _) = transcribe_against(paste, refusal(400, "invalid_delivery_mode")).await;
+    assert!(matches!(
+        result,
+        Err(RemoteClientError::InvalidDeliveryMode { .. })
+    ));
 }
