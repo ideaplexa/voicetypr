@@ -1,6 +1,7 @@
 //! What this device remembers between syncs, in `account_sync_state.json`.
 
 use super::super::client::AccountError;
+use super::mapper::{fingerprints, Entities};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -31,6 +32,10 @@ pub(super) struct LocalSyncState {
     pub seen: BTreeMap<SyncKey, String>,
     /// Staged and not yet taken by the server.
     pub dirty: BTreeSet<SyncKey>,
+    /// Everything the settings held at the last sign-out, synced or not, as
+    /// hashes: none of it may reach another account. Empty while signed in.
+    #[serde(default, with = "pairs")]
+    pub left: BTreeMap<SyncKey, String>,
 }
 
 impl Default for LocalSyncState {
@@ -47,6 +52,7 @@ impl Default for LocalSyncState {
             joined: false,
             seen: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            left: BTreeMap::new(),
         }
     }
 }
@@ -76,19 +82,22 @@ impl LocalSyncState {
     }
 
     /// Drops the account's data and pull position. Only key hashes remain.
-    pub fn sign_out(&mut self) {
+    /// `local` is what the settings hold now, if they could be read.
+    pub fn sign_out(&mut self, local: Option<&Entities>) {
         *self = Self {
             account_id: std::mem::take(&mut self.account_id),
             seen: std::mem::take(&mut self.seen),
             dirty: std::mem::take(&mut self.dirty),
+            left: local.map(fingerprints).unwrap_or_default(),
             ..Self::default()
         };
     }
 
-    /// Makes the state `account_id`'s before a sync. `present` says whether an
-    /// entry is in the local settings now.
-    pub fn claim(&mut self, account_id: &str, present: impl Fn(&SyncKey) -> bool) {
+    /// Makes the state `account_id`'s, at its sign-in or before a sync.
+    /// `local` is what the settings hold now.
+    pub fn claim(&mut self, account_id: &str, local: &Entities) {
         if self.account_id == account_id {
+            self.left.clear();
             // Signed back in (the store is gone): edits that never reached
             // the server still go.
             if self.store.is_empty() {
@@ -98,12 +107,21 @@ impl LocalSyncState {
             }
             return;
         }
-        self.sign_out();
-        self.account_id = account_id.to_owned();
-        self.dirty.clear();
-        // Another account: keep only what is still here, so that nothing the
-        // last account had is uploaded or counted as a deletion.
-        self.seen.retain(|key, _| present(key));
+        let mut seen = BTreeMap::new();
+        // Another account: what was here when the last one left counts as
+        // already seen, so none of it is uploaded or counted as a deletion.
+        if !self.account_id.is_empty() {
+            seen = std::mem::take(&mut self.left);
+            if seen.is_empty() {
+                seen = fingerprints(local);
+            }
+            seen.retain(|key, _| local.contains_key(key));
+        }
+        *self = Self {
+            account_id: account_id.to_owned(),
+            seen,
+            ..Self::default()
+        };
     }
 }
 

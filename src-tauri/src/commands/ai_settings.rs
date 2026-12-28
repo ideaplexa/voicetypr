@@ -509,7 +509,7 @@ pub async fn update_writing_settings(
     settings: WritingSettings,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    save_writing_settings(&app, &settings)?;
+    crate::commands::settings::save_writing_locked(&app, || Ok(settings)).await?;
     // Writing settings are persisted by writing::settings; keep one invalidation immediately after that save.
     crate::commands::audio::invalidate_recording_config_cache(&app).await;
     Ok(())

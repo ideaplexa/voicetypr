@@ -1,7 +1,7 @@
 //! The engine wired to the app: its settings store and data directory.
 
 use super::super::client::AccountError;
-use super::engine::{ProfileStore, ProfileSyncEngine, SyncNowSummary};
+use super::engine::{ProfileStore, ProfileSyncEngine, ResetGuard, SyncNowSummary};
 use super::mapper::ProfileSnapshot;
 use super::state::STATE_FILE;
 use crate::ai::prompts::{self, EnhancementOptions};
@@ -100,10 +100,10 @@ pub(crate) async fn sync_now(app: &AppHandle) -> Result<SyncNowSummary, AccountE
     Ok(summary)
 }
 
-/// Call after a sign-out. A failure is only logged: the sign-out stands.
+/// Call after a sign-in ends. A failure is only logged: the sign-out stands.
 pub(crate) async fn forget_account(app: &AppHandle) {
     let cleared = match state_path(app) {
-        Ok(path) => engine(app).forget(&path).await,
+        Ok(path) => engine(app).forget(&path, &AppProfile(app)).await,
         Err(error) => Err(error),
     };
     if let Err(error) = cleared {
@@ -111,10 +111,29 @@ pub(crate) async fn forget_account(app: &AppHandle) {
     }
 }
 
-/// For an app data reset: the emptied settings must not read as deletions.
-pub(crate) fn forget_device(app: &AppHandle) -> Result<(), AccountError> {
-    match std::fs::remove_file(state_path(app)?) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(AccountError::Storage),
-        _ => Ok(()),
+/// Call after a sign-in. A failure is only logged: the next sync claims the state.
+pub(crate) async fn account_signed_in(app: &AppHandle, account_id: &str) {
+    let claimed = match state_path(app) {
+        Ok(path) => {
+            let engine = engine(app);
+            engine.signed_in(&path, &AppProfile(app), account_id).await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = claimed {
+        log::warn!("Profile sync state was not handed over: {error}");
     }
+}
+
+/// For an app data reset: the emptied settings must not read as deletions, and
+/// a sync in flight must not bring the data back. Keep the guard until the
+/// reset is done.
+pub(crate) async fn reset(app: &AppHandle) -> (ResetGuard, Result<(), AccountError>) {
+    let engine = engine(app);
+    let guard = engine.invalidate();
+    let erased = match state_path(app) {
+        Ok(path) => engine.erase(&path).await,
+        Err(error) => Err(error),
+    };
+    (guard, erased)
 }

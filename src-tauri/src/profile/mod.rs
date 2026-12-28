@@ -610,29 +610,29 @@ async fn import_parsed_desktop(
     mode: ImportMode,
 ) -> Result<ProfileImportResult, String> {
     let current = settings::get_settings(app.clone()).await?;
-    let writing = match mode {
-        ImportMode::Replace => {
-            let replacement = replacement_settings(&current, &parsed.bundle.settings);
-            settings::save_settings_for_profile_import(
-                app.clone(),
-                replacement,
-                Some(true),
-                Some(portable_changed_keys()),
-            )
-            .await?;
-            parsed.bundle.writing.clone()
-        }
-        ImportMode::Merge => {
-            let existing = writing::load_writing_settings(&app)?;
-            merge_writing_settings(&existing, &parsed.bundle.writing)
-        }
-    };
-    writing::save_writing_settings(&app, &writing)?;
+    if mode == ImportMode::Replace {
+        settings::save_settings_for_profile_import(
+            app.clone(),
+            replacement_settings(&current, &parsed.bundle.settings),
+            Some(true),
+            Some(portable_changed_keys()),
+        )
+        .await?;
+    }
+    let writing = settings::save_writing_locked(&app, || {
+        Ok(match mode {
+            ImportMode::Replace => parsed.bundle.writing.clone(),
+            ImportMode::Merge => merge_writing_settings(
+                &writing::load_writing_settings(&app)?,
+                &parsed.bundle.writing,
+            ),
+        })
+    })
+    .await?;
     if mode == ImportMode::Replace {
         save_imported_enhancement_preset(app.clone(), parsed.bundle.enhancement_preset.as_deref())
             .await?;
     }
-    // Writing settings feed the next recording's formatter and engine vocabulary.
     crate::commands::audio::invalidate_recording_config_cache(&app).await;
     Ok(import_result(parsed, &current, &writing, mode))
 }

@@ -20,10 +20,16 @@ use tauri::{AppHandle, Manager, State};
 pub(crate) fn manager(app: &AppHandle) -> Result<State<'_, AccountSessionManager>, AccountError> {
     if app.try_state::<AccountSessionManager>().is_none() {
         // A second `manage` of the same type is ignored, so there is one lock.
-        app.manage(AccountSessionManager::new(
+        let expired = app.clone();
+        let manager = AccountSessionManager::new(
             AccountApiClient::new()?,
             Box::new(SecureSessionStore(app.clone())),
-        ));
+        )
+        .on_expired(move || {
+            let app = expired.clone();
+            Box::pin(async move { sync::forget_account(&app).await })
+        });
+        app.manage(manager);
     }
     Ok(app.state())
 }

@@ -8,7 +8,9 @@ mod mapper;
 mod state;
 
 #[cfg(test)]
+mod regression_tests;
+#[cfg(test)]
 mod tests;
 
-pub(crate) use desktop::{forget_account, forget_device, sync_now};
+pub(crate) use desktop::{account_signed_in, forget_account, reset, sync_now};
 pub use engine::SyncNowSummary;

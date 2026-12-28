@@ -6,6 +6,7 @@ use super::storage::SessionStore;
 use super::types::*;
 use chrono::{DateTime, Duration, Utc};
 use std::future::Future;
+use std::pin::Pin;
 use tokio::sync::Mutex;
 
 /// How close to expiry an access token is replaced before use.
@@ -16,7 +17,11 @@ pub struct AccountSessionManager {
     store: Box<dyn SessionStore>,
     /// Held for every read and change of the saved session.
     state: Mutex<SessionState>,
+    /// Runs after the server ended the session, with no lock held here.
+    on_expired: Option<ExpiredHook>,
 }
+
+type ExpiredHook = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Equal only while one sign-in lasts.
 #[derive(Clone, PartialEq, Eq)]
@@ -24,6 +29,7 @@ pub(crate) struct SessionIdentity {
     pub account_id: String,
     pub device_id: String,
     sign_outs: u64,
+    expiries: u64,
 }
 
 #[derive(Default)]
@@ -33,6 +39,8 @@ struct SessionState {
     unsaved: Option<StoredAccountSession>,
     /// Advances on every sign-out, so a sign-in started before it is dropped.
     sign_outs: u64,
+    /// Advances when the server ends a session.
+    expiries: u64,
 }
 
 impl AccountSessionManager {
@@ -41,7 +49,16 @@ impl AccountSessionManager {
             client,
             store,
             state: Mutex::default(),
+            on_expired: None,
         }
+    }
+
+    pub(crate) fn on_expired(
+        mut self,
+        hook: impl Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
+    ) -> Self {
+        self.on_expired = Some(Box::new(hook));
+        self
     }
 
     pub async fn start_email_otp(
@@ -148,6 +165,7 @@ impl AccountSessionManager {
             account_id: session.account.id,
             device_id: session.device.id,
             sign_outs: state.sign_outs,
+            expiries: state.expiries,
         }))
     }
 
@@ -275,7 +293,12 @@ impl AccountSessionManager {
             }
             Err(AccountError::Unauthorized) => {
                 state.unsaved = None;
+                state.expiries += 1;
                 self.store.delete()?;
+                drop(state);
+                if let Some(expired) = &self.on_expired {
+                    expired().await;
+                }
                 Err(AccountError::SessionExpired)
             }
             Err(error) => Err(error),

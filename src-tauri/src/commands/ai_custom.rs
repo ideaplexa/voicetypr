@@ -197,9 +197,12 @@ pub async fn save_custom_ai_provider_config(
 ) -> Result<(), String> {
     let config = CustomConfig::validate(&base_url, &model, &api_key, enabled).await?;
     let saving = app.clone();
-    tauri::async_runtime::spawn_blocking(move || config.commit(&saving, &API_KEY_CACHE))
-        .await
-        .map_err(|_| FAILED)??;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _settings = crate::commands::settings::SETTINGS_SAVE_LOCK.blocking_lock();
+        config.commit(&saving, &API_KEY_CACHE)
+    })
+    .await
+    .map_err(|_| FAILED)??;
     let _ = app.emit("api-key-saved", json!({"provider": PROVIDER_CUSTOM}));
     notify(&app).await;
     Ok(())

@@ -3,7 +3,10 @@
 
 use super::state::LocalSyncState;
 use crate::ai::prompts::EnhancementPreset;
-use crate::writing::{sanitize_writing_settings, TermScope, WritingSettings};
+use crate::writing::{
+    sanitize_writing_settings, AppFormattingRule, CustomWord, Snippet, TermScope,
+    TextReplacementRule, WritingSettings,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -46,9 +49,14 @@ fn setting_key(field: &str) -> SyncKey {
 }
 
 /// An app or project name that is really a path stays on this device.
-fn is_path(name: &str) -> bool {
+pub(super) fn is_path(name: &str) -> bool {
     let name = name.trim();
-    name.starts_with('/') || name.starts_with('~') || name.contains('\\')
+    let drive =
+        matches!(name.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
+    let file_url = name
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
+    drive || file_url || name.starts_with('/') || name.starts_with('~') || name.contains('\\')
 }
 
 fn portable_scope(scope: &TermScope) -> bool {
@@ -142,6 +150,54 @@ fn fingerprint(payload: &Value) -> String {
     hex::encode(Sha256::digest(payload.to_string().as_bytes()))
 }
 
+pub(super) fn fingerprints(entities: &Entities) -> BTreeMap<SyncKey, String> {
+    entities
+        .iter()
+        .map(|(key, payload)| (key.clone(), fingerprint(payload)))
+        .collect()
+}
+
+/// `payload` as this version understands it: only the fields it owns.
+fn understood<T: DeserializeOwned + Serialize>(payload: &Value) -> Value {
+    serde_json::from_value::<T>(payload.clone())
+        .and_then(serde_json::to_value)
+        .unwrap_or_default()
+}
+
+/// `new` written over `old`. Fields a newer version added stay; a field this
+/// version owns (in `known`) and no longer sends goes.
+fn overlay(old: Value, known: &Value, new: Value) -> Value {
+    match (old, new) {
+        (Value::Object(mut old), Value::Object(new)) => {
+            if let Some(known) = known.as_object() {
+                for key in known.keys().filter(|key| !new.contains_key(*key)) {
+                    old.remove(key);
+                }
+            }
+            for (key, value) in new {
+                let value = match old.remove(&key) {
+                    Some(previous) => overlay(previous, &known[key.as_str()], value),
+                    None => value,
+                };
+                old.insert(key, value);
+            }
+            Value::Object(old)
+        }
+        (_, new) => new,
+    }
+}
+
+fn keep_unknown(kind: &SyncEntityKind, old: &Value, new: Value) -> Value {
+    let known = match kind {
+        SyncEntityKind::CustomWord => understood::<CustomWord>(old),
+        SyncEntityKind::ReplacementRule => understood::<TextReplacementRule>(old),
+        SyncEntityKind::Snippet => understood::<Snippet>(old),
+        SyncEntityKind::AppRule => understood::<AppFormattingRule>(old),
+        _ => Value::Null,
+    };
+    overlay(old.clone(), &known, new)
+}
+
 /// Records local changes and deletions since `state.seen`. Call it only after a
 /// complete pull. Returns how many entries are not fit to send.
 pub(super) fn stage(
@@ -174,7 +230,9 @@ pub(super) fn stage(
                 }
             }
         }
-        let known = stored.is_some_and(|record| record.payload.as_ref() == Some(payload));
+        let known = stored
+            .and_then(|record| record.payload.as_ref())
+            .is_some_and(|old| *old == keep_unknown(&key.kind, old, payload.clone()));
         if known || put(state, key, Some(payload.clone()), now_ms, device_id) {
             state.seen.insert(key.clone(), print);
         } else {
@@ -204,14 +262,22 @@ fn put(
     now_ms: u64,
     device_id: &str,
 ) -> bool {
+    // Whatever a newer client put on the record goes back with the edit.
+    let existing = state.store.get(key);
+    let payload = payload.map(|new| match existing.and_then(|r| r.payload.as_ref()) {
+        Some(old) => keep_unknown(&key.kind, old, new),
+        None => new,
+    });
     let record = SyncRecord {
-        schema_version: SYNC_PROFILE_SCHEMA_VERSION,
+        schema_version: existing.map_or(SYNC_PROFILE_SCHEMA_VERSION, |r| {
+            r.schema_version.max(SYNC_PROFILE_SCHEMA_VERSION)
+        }),
         kind: key.kind.clone(),
         id: key.id.clone(),
         tombstone: payload.is_none(),
         payload,
         hlc: state.clock.tick(now_ms, device_id),
-        extra: BTreeMap::new(),
+        extra: existing.map(|r| r.extra.clone()).unwrap_or_default(),
     };
     if validate_record(&record).is_err() {
         return false;

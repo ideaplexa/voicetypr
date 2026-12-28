@@ -30,10 +30,12 @@ pub async fn account_email_verify(
         .map_err(|_| self::code(AccountError::RequestFailed))?
         .map_err(self::code)?;
     let account = account::manager(&app).map_err(self::code)?;
-    account
+    let status = account
         .verify_email_otp(&email, &code, &device)
         .await
-        .map_err(self::code)
+        .map_err(self::code)?;
+    sync::account_signed_in(&app, &status.account.id).await;
+    Ok(status)
 }
 
 #[tauri::command]

@@ -10,7 +10,7 @@ use crate::writing::{
     TextReplacementRule, WritingSettings,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use voicetypr_core::sync_profile::{
@@ -18,7 +18,7 @@ use voicetypr_core::sync_profile::{
     SyncStore,
 };
 
-fn word(phrase: &str) -> CustomWord {
+pub(super) fn word(phrase: &str) -> CustomWord {
     CustomWord {
         scope: TermScope::Global,
         source: TermSource::Manual,
@@ -29,7 +29,7 @@ fn word(phrase: &str) -> CustomWord {
     }
 }
 
-fn snippet(trigger: &str, body: &str) -> Snippet {
+pub(super) fn snippet(trigger: &str, body: &str) -> Snippet {
     Snippet {
         trigger: trigger.into(),
         body: body.into(),
@@ -59,7 +59,7 @@ fn app_rule(app: &str) -> AppFormattingRule {
     }
 }
 
-fn profile() -> ProfileSnapshot {
+pub(super) fn profile() -> ProfileSnapshot {
     ProfileSnapshot {
         writing: WritingSettings::default(),
         writing_saved: false,
@@ -233,21 +233,26 @@ fn a_large_push_is_split_by_count_and_by_size() {
 }
 
 #[derive(Default)]
-struct Account {
+pub(super) struct Account {
     seq: u64,
-    records: BTreeMap<SyncKey, (u64, SyncRecord)>,
+    pub(super) records: BTreeMap<SyncKey, (u64, SyncRecord)>,
 }
 
 #[derive(Default)]
-struct Server {
-    accounts: HashMap<String, Account>,
+pub(super) struct Server {
+    pub(super) accounts: HashMap<String, Account>,
     /// Written by "another device" just before the next push is handled.
     before_next_push: Vec<SyncRecord>,
     refuse_pushes: bool,
+    pub(super) refuse_refresh: bool,
+    /// IDs the server rejects.
+    pub(super) refuse_ids: HashSet<String>,
+    /// Runs while the next push is in flight.
+    pub(super) during_next_push: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Server {
-    fn store(&mut self, who: &str, record: SyncRecord) -> (bool, Option<SyncRecord>) {
+    pub(super) fn store(&mut self, who: &str, record: SyncRecord) -> (bool, Option<SyncRecord>) {
         let account = self.accounts.entry(who.into()).or_default();
         let key = record.key();
         let mut current = SyncStore::new();
@@ -265,6 +270,13 @@ impl Server {
     }
 
     fn reply(&mut self, request: &Recorded) -> Reply {
+        if request.route == "POST /api/v1/auth/refresh" {
+            assert!(self.refuse_refresh);
+            return super::super::tests::fail(401, "unauthorized");
+        }
+        if request.route == "POST /api/v1/auth/logout" {
+            return ok(json!({}));
+        }
         let token = request.authorization.clone().unwrap_or_default();
         let who = token.trim_start_matches("Bearer access-").to_string();
         if let Some(query) = request
@@ -304,8 +316,16 @@ impl Server {
         let records: Vec<SyncRecord> =
             serde_json::from_value(request.body["records"].clone()).unwrap();
         let (mut applied, mut ignored, mut newer) = (0, 0, Vec::new());
+        let mut rejected = Vec::new();
+        if let Some(run) = self.during_next_push.take() {
+            run();
+        }
         for record in records {
             assert!(validate_record(&record).is_ok());
+            if self.refuse_ids.contains(&record.id) {
+                rejected.push(json!({"kind": record.kind, "id": record.id, "reason": "test"}));
+                continue;
+            }
             let (stored, theirs) = self.store(&who, record);
             applied += u64::from(stored);
             ignored += u64::from(!stored);
@@ -313,13 +333,13 @@ impl Server {
         }
         let cursor = self.accounts[&who].seq.to_string();
         ok(
-            json!({"applied": applied, "ignored": ignored, "rejected": [],
+            json!({"applied": applied, "ignored": ignored, "rejected": rejected,
                   "cursor": cursor, "serverRecords": newer}),
         )
     }
 }
 
-struct MemoryProfile(Mutex<ProfileSnapshot>);
+pub(super) struct MemoryProfile(pub(super) Mutex<ProfileSnapshot>);
 
 impl ProfileStore for MemoryProfile {
     fn load(&self) -> Result<ProfileSnapshot, AccountError> {
@@ -334,26 +354,26 @@ impl ProfileStore for MemoryProfile {
     }
 }
 
-struct Device {
+pub(super) struct Device {
     name: &'static str,
-    session: super::super::tests::MemoryStore,
-    manager: AccountSessionManager,
-    engine: ProfileSyncEngine,
-    profile: MemoryProfile,
-    path: PathBuf,
+    pub(super) session: super::super::tests::MemoryStore,
+    pub(super) manager: AccountSessionManager,
+    pub(super) engine: Arc<ProfileSyncEngine>,
+    pub(super) profile: Arc<MemoryProfile>,
+    pub(super) path: PathBuf,
     _dir: tempfile::TempDir,
 }
 
 impl Device {
-    fn new(base: &str, name: &'static str, account: &str) -> Self {
+    pub(super) fn new(base: &str, name: &'static str, account: &str) -> Self {
         let session = super::super::tests::MemoryStore::default();
         let dir = tempfile::tempdir().unwrap();
         let device = Self {
             name,
             manager: manager(base.to_string(), &session),
             session,
-            engine: ProfileSyncEngine::default(),
-            profile: MemoryProfile(Mutex::new(profile())),
+            engine: Arc::default(),
+            profile: Arc::new(MemoryProfile(Mutex::new(profile()))),
             path: dir.path().join(STATE_FILE),
             _dir: dir,
         };
@@ -361,7 +381,7 @@ impl Device {
         device
     }
 
-    fn sign_in(&self, account: &str) {
+    pub(super) fn sign_in(&self, account: &str) {
         let mut session = super::super::tests::session_json("x", "refresh", 900);
         session["accessToken"] = json!(format!("access-{account}"));
         session["account"]["id"] = json!(account);
@@ -369,14 +389,32 @@ impl Device {
         *self.session.0.lock().unwrap() = Some(session.to_string());
     }
 
-    async fn sync(&self) -> SyncNowSummary {
+    pub(super) async fn sync(&self) -> SyncNowSummary {
         self.engine
-            .sync_now(&self.manager, &self.path, &self.profile)
+            .sync_now(&self.manager, &self.path, &*self.profile)
             .await
             .unwrap()
     }
 
-    fn edit(&self, change: impl FnOnce(&mut ProfileSnapshot)) {
+    pub(super) async fn try_sync(&self) -> Result<SyncNowSummary, AccountError> {
+        self.engine
+            .sync_now(&self.manager, &self.path, &*self.profile)
+            .await
+    }
+
+    pub(super) async fn sign_out(&self) {
+        self.manager.logout().await.ok();
+        self.engine
+            .forget(&self.path, &*self.profile)
+            .await
+            .unwrap();
+    }
+
+    pub(super) fn on_disk(&self) -> String {
+        std::fs::read_to_string(&self.path).unwrap()
+    }
+
+    pub(super) fn edit(&self, change: impl FnOnce(&mut ProfileSnapshot)) {
         let mut profile = self.profile.0.lock().unwrap();
         change(&mut profile);
         profile.writing_saved = true;
@@ -386,17 +424,17 @@ impl Device {
         self.profile.0.lock().unwrap().clone()
     }
 
-    fn words(&self) -> Vec<String> {
+    pub(super) fn words(&self) -> Vec<String> {
         let words = self.now().writing.custom_words;
         words.into_iter().map(|w| w.phrase).collect()
     }
 
-    fn state(&self) -> Value {
+    pub(super) fn state(&self) -> Value {
         serde_json::from_slice(&std::fs::read(&self.path).unwrap()).unwrap()
     }
 }
 
-async fn server() -> (String, Arc<Mutex<Server>>, Arc<Mutex<Vec<Recorded>>>) {
+pub(super) async fn server() -> (String, Arc<Mutex<Server>>, Arc<Mutex<Vec<Recorded>>>) {
     let server = Arc::new(Mutex::new(Server::default()));
     let handler = server.clone();
     let (base, log) = serve(move |request| handler.lock().unwrap().reply(request)).await;
@@ -470,10 +508,10 @@ async fn a_failed_push_is_sent_by_the_next_sync_even_across_a_sign_out() {
         let a = Device::new(&base, "dev-a", account);
         a.edit(|p| p.writing.custom_words.push(word("Unsent")));
         server.lock().unwrap().refuse_pushes = true;
-        let failed = a.engine.sync_now(&a.manager, &a.path, &a.profile).await;
+        let failed = a.try_sync().await;
         assert_eq!(failed, Err(AccountError::Unavailable));
         if sign_out {
-            a.engine.forget(&a.path).await.unwrap();
+            a.engine.forget(&a.path, &*a.profile).await.unwrap();
         }
         server.lock().unwrap().refuse_pushes = false;
         assert_eq!(a.sync().await.pushed, 1, "sign_out={sign_out}");
@@ -490,7 +528,7 @@ async fn another_account_gets_nothing_from_the_last_one() {
     });
     a.sync().await;
 
-    a.engine.forget(&a.path).await.unwrap();
+    a.engine.forget(&a.path, &*a.profile).await.unwrap();
     let kept = std::fs::read_to_string(&a.path).unwrap();
     assert!(!kept.contains("OnlyInOne"));
     assert_eq!(a.state()["cursor"], "0");
@@ -518,7 +556,7 @@ async fn signing_back_in_keeps_deletions_made_on_both_sides() {
     a.sync().await;
     b.sync().await;
 
-    a.engine.forget(&a.path).await.unwrap();
+    a.engine.forget(&a.path, &*a.profile).await.unwrap();
     b.edit(|p| p.writing.custom_words.retain(|w| w.phrase != "GoneThere"));
     b.sync().await;
     a.edit(|p| p.writing.custom_words.retain(|w| w.phrase != "GoneHere"));

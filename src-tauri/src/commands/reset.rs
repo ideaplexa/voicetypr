@@ -227,7 +227,9 @@ pub async fn reset_app_data(app: AppHandle) -> Result<ResetResult, String> {
         Err(error) => errors.push(error),
     }
 
-    if let Err(error) = crate::account::sync::forget_device(&app) {
+    // Held to the end: no profile sync writes while the reset runs.
+    let (_sync_stopped, sync_erased) = crate::account::sync::reset(&app).await;
+    if let Err(error) = sync_erased {
         errors.push(format!("Failed to clear profile sync data: {error}"));
     }
 
