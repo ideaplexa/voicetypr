@@ -1,0 +1,68 @@
+//! Account commands. None of them returns a token.
+
+use crate::account::{
+    self, AccountError, AccountMeResponse, AccountStatusSnapshot, AccountTrialStatus,
+    EmailOtpStartResponse,
+};
+use tauri::AppHandle;
+
+fn code(error: AccountError) -> String {
+    error.code().to_string()
+}
+
+#[tauri::command]
+pub async fn account_email_start(
+    app: AppHandle,
+    email: String,
+) -> Result<EmailOtpStartResponse, String> {
+    let account = account::manager(&app).map_err(code)?;
+    account.start_email_otp(&email).await.map_err(code)
+}
+
+#[tauri::command]
+pub async fn account_email_verify(
+    app: AppHandle,
+    email: String,
+    code: String,
+) -> Result<AccountStatusSnapshot, String> {
+    let device = tauri::async_runtime::spawn_blocking(account::current_device_info)
+        .await
+        .map_err(|_| self::code(AccountError::RequestFailed))?
+        .map_err(self::code)?;
+    let account = account::manager(&app).map_err(self::code)?;
+    account
+        .verify_email_otp(&email, &code, &device)
+        .await
+        .map_err(self::code)
+}
+
+#[tauri::command]
+pub async fn account_get_me(app: AppHandle) -> Result<Option<AccountMeResponse>, String> {
+    let account = account::manager(&app).map_err(code)?;
+    account.me().await.map_err(code)
+}
+
+#[tauri::command]
+pub async fn account_revoke_device(app: AppHandle, device_id: String) -> Result<(), String> {
+    let account = account::manager(&app).map_err(code)?;
+    account.revoke_device(&device_id).await.map_err(code)
+}
+
+#[tauri::command]
+pub async fn account_start_trial(
+    app: AppHandle,
+    name: Option<String>,
+    notice_version: Option<String>,
+) -> Result<AccountTrialStatus, String> {
+    let account = account::manager(&app).map_err(code)?;
+    account
+        .start_trial(name.as_deref(), notice_version.as_deref())
+        .await
+        .map_err(code)
+}
+
+#[tauri::command]
+pub async fn account_logout(app: AppHandle) -> Result<(), String> {
+    let account = account::manager(&app).map_err(code)?;
+    account.logout().await.map_err(code)
+}
