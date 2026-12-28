@@ -4,13 +4,14 @@ use tauri::AppHandle;
 /// Validate key names to prevent edge cases and security issues
 fn validate_key(key: &str) -> Result<(), String> {
     // Values only the app itself may read or change: the try count, the trial
-    // clock and the paid licence key.
+    // clock, the paid licence key and the account session.
     if key.starts_with(secure_store::custom_ai::PREFIX)
         || [
             secure_store::custom_ai::BINDING,
             crate::license::access::TRY_KEY,
             crate::license::trial_clock::KEY,
             crate::license::keychain::LICENSE_KEY_NAME,
+            crate::account::storage::ACCOUNT_SESSION_KEY,
         ]
         .contains(&key)
     {
@@ -141,5 +142,10 @@ mod tests {
     #[test]
     fn the_app_window_cannot_read_or_replace_the_licence_key() {
         assert!(validate_key(crate::license::keychain::LICENSE_KEY_NAME).is_err());
+    }
+
+    #[test]
+    fn the_app_window_cannot_touch_the_account_session() {
+        assert!(validate_key("account_session").is_err());
     }
 }

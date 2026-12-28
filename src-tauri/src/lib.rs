@@ -3,6 +3,7 @@ use std::time::Instant;
 use tauri::{async_runtime::Mutex as AsyncMutex, Manager};
 
 use crate::utils::logger::*;
+mod account;
 mod agent_loop;
 mod ai;
 mod app_logging;
@@ -215,21 +216,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // When a second instance is launched, bring the existing window to focus
             show_main_window(app);
         }))
-        .plugin({
-            #[cfg(target_os = "macos")]
-            let autostart = tauri_plugin_autostart::init(
-                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-                None::<Vec<&str>>,
-            );
-
-            #[cfg(not(target_os = "macos"))]
-            let autostart = tauri_plugin_autostart::init(
-                tauri_plugin_autostart::MacosLauncher::LaunchAgent, // This param is ignored on non-macOS
-                None::<Vec<&str>>,
-            );
-
-            autostart
-        })
+        // The launcher argument is ignored off macOS.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None::<Vec<&str>>,
+        ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init());
@@ -376,6 +367,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             recording::onboarding_try::cancel_onboarding_try,
             request_microphone_permission,
             test_automation_permission,
+            commands::account::account_email_start,
+            commands::account::account_email_verify,
+            commands::account::account_get_me,
+            commands::account::account_revoke_device,
+            commands::account::account_start_trial,
+            commands::account::account_logout,
             check_license_status,
             revalidate_license,
             start_trial,

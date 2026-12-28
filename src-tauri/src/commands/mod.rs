@@ -1,3 +1,4 @@
+pub mod account;
 pub mod ai;
 pub(crate) mod ai_lifecycle;
 pub mod ai_polish_stats;
