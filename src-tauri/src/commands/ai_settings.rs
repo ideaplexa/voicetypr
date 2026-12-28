@@ -154,6 +154,9 @@ pub struct AISettings {
     /// The same gate dictation uses before it runs Polish.
     #[serde(rename = "polishReady", default)]
     pub polish_ready: bool,
+    /// Providers whose configured endpoint keeps text on this computer.
+    #[serde(rename = "onDeviceProviders", default)]
+    pub on_device_providers: Vec<String>,
 }
 
 // Validation pattern for providers
@@ -272,6 +275,10 @@ pub(super) fn read_ai_settings<R: tauri::Runtime>(
         ai_model_needs_reselection,
         saved_style: saved_style(&store),
         polish_ready: has_ai_model_and_key(app)?,
+        on_device_providers: on_device_providers(
+            custom_base_url(&store).as_deref(),
+            has_cached_key("openai")?,
+        ),
     })
 }
 

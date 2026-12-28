@@ -83,8 +83,12 @@ export function CloudProviderRow({
     supportsFastMode,
     latencyChipCopy,
   } = model;
-  // A custom server may be on this computer; the backend checks its address.
-  const blocked = provider.isCustom ? undefined : props.blocked;
+  // The backend says which endpoints are on this computer. A custom server
+  // stays configurable so a remote address can be moved there.
+  const onDevice = props.aiSettings.onDeviceProviders;
+  const refused = onDevice?.includes(provider.id) ? undefined : props.blocked;
+  const blocked = provider.isCustom ? undefined : refused;
+  const notice = provider.isCustom ? (hasKey && onDevice ? refused : undefined) : refused;
 
   return (
     <div className={providerRowShellClass(isSelected, false)}>
@@ -96,13 +100,13 @@ export function CloudProviderRow({
             <h3 className="pointer-events-none text-sm font-semibold text-foreground">
               {provider.name}
             </h3>
-            {isSelected && (
+            {isSelected && !notice && (
               <Badge variant="secondary" className="text-sage">
                 Active
               </Badge>
             )}
-            {(blocked ?? statusCopy) && (
-              <span className="text-xs text-muted-foreground">{blocked ?? statusCopy}</span>
+            {(notice ?? statusCopy) && (
+              <span className="text-xs text-muted-foreground">{notice ?? statusCopy}</span>
             )}
           </div>
           {!provider.isCustom && hasKey && (

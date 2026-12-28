@@ -40,6 +40,8 @@ mod ai_catalog;
 pub(crate) mod ai_custom;
 #[path = "ai_keys.rs"]
 mod ai_keys;
+#[path = "ai_on_device.rs"]
+mod ai_on_device;
 #[path = "ai_polish_choices.rs"]
 mod ai_polish_choices;
 #[path = "ai_settings.rs"]
@@ -48,6 +50,7 @@ mod ai_settings;
 #[cfg(test)]
 use ai_catalog::*;
 use ai_keys::*;
+use ai_on_device::on_device_providers;
 use ai_polish_choices::*;
 use ai_settings::*;
 

@@ -86,6 +86,28 @@ pub struct LanguageStatus {
     /// On this device with nothing ready that honours the choice, and no model
     /// the router would pick for the language here either.
     pub no_local_model: bool,
+    /// Downloaded on-device models that can transcribe the language, best first.
+    pub local_compatible: Vec<String>,
+}
+
+fn compatible_local(language: &str, local: &[(String, String, String, u8, bool)]) -> Vec<String> {
+    let mut ready: Vec<_> = local
+        .iter()
+        .filter(|(engine, model, _, _, downloaded)| {
+            *downloaded && crate::menu::languages::can_transcribe(engine, model, language)
+        })
+        .collect();
+    ready.sort_by_key(|(engine, model, _, accuracy, _)| {
+        (
+            !crate::menu::languages::resolve(engine, model, None, language).honoured(),
+            std::cmp::Reverse(*accuracy),
+            model.clone(),
+        )
+    });
+    ready
+        .into_iter()
+        .map(|(_, model, ..)| model.clone())
+        .collect()
 }
 
 /// Picks among ready sources in the order of measured accuracy on real speech
@@ -99,6 +121,12 @@ pub(crate) fn best_alternative(
     cloud_with_key: &[(String, String, String)],
     local: &[(String, String, String, u8)],
 ) -> Option<LanguageAlternative> {
+    // A source the policy refuses is never suggested.
+    let cloud_with_key = if crate::enterprise_policy::current().blocks_cloud_stt() {
+        &[]
+    } else {
+        cloud_with_key
+    };
     let honours = |engine: &str, model: &str, cloud_model: Option<&str>| {
         crate::menu::languages::resolve(engine, model, cloud_model, language).honoured()
     };
@@ -209,6 +237,7 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
                 |(_, _, label, ..)| label.clone(),
             ),
     };
+    let local_compatible = compatible_local(&settings.speech_language, &local);
     if resolution.honoured() {
         return Ok(LanguageStatus {
             resolution,
@@ -217,6 +246,7 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
             source_label,
             download: None,
             no_local_model: false,
+            local_compatible,
         });
     }
     let ready: Vec<(String, String, String, u8)> = local
@@ -279,6 +309,7 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
         source_label,
         download,
         no_local_model,
+        local_compatible,
     })
 }
 
@@ -397,6 +428,44 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_blocked_cloud_provider_is_never_suggested() {
+        let soniox = vec![(
+            "soniox".to_string(),
+            "Soniox".to_string(),
+            "stt-async-v6".to_string(),
+        )];
+        assert!(best_alternative("de", false, &soniox, &[]).is_some());
+        let _policy = crate::enterprise_policy::override_for_test(
+            crate::enterprise_policy::EnterprisePolicy {
+                local_only: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(best_alternative("de", false, &soniox, &[]), None);
+    }
+
+    #[test]
+    fn only_downloaded_models_that_can_transcribe_the_language_are_compatible() {
+        let model = |name: &str, accuracy: u8, downloaded: bool| {
+            (
+                "whisper".to_string(),
+                name.to_string(),
+                name.to_string(),
+                accuracy,
+                downloaded,
+            )
+        };
+        let local = [
+            model("base.en", 9, true),
+            model("large-v3", 9, false),
+            model("base", 5, true),
+            model("large-v3-turbo", 8, true),
+        ];
+        assert_eq!(compatible_local("de", &local), ["large-v3-turbo", "base"]);
+        assert!(compatible_local("de", &local[..2]).is_empty());
+    }
 
     #[tokio::test]
     async fn remote_language_is_not_restricted_by_the_inactive_local_model() {

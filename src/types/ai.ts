@@ -87,6 +87,8 @@ export interface AISettings {
   savedStyle?: EnhancementPreset | null;
   /** The backend gate dictation uses before it runs Polish. */
   polishReady?: boolean;
+  /** Providers whose configured endpoint keeps text on this computer (backend loopback check). */
+  onDeviceProviders?: string[];
 }
 
 export interface AIModel {

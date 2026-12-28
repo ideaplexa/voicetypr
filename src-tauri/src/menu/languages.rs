@@ -123,6 +123,13 @@ pub fn resolve(
     }
 }
 
+/// Whether the source can transcribe the language at all, including one that
+/// picks the language itself.
+pub fn can_transcribe(engine: &str, model: &str, requested: &str) -> bool {
+    let requested = crate::whisper::languages::validate_language(Some(requested));
+    codes(model, engine, None).contains(&requested)
+}
+
 pub fn supported(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<(String, String)> {
     let codes = codes(model, engine, cloud_model);
     let common = ["en", "es", "fr", "de", "zh", "ja", "pt", "hi"];

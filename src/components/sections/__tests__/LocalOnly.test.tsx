@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnterprisePolicySummary } from "@/types";
 import { LocalOnlyCard } from "../LocalOnlyCard";
@@ -19,11 +20,17 @@ import type { ProviderRowProps, ProviderRowViewModel } from "@/components/polish
 const app = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
   updateSettings: vi.fn(),
+  refreshSettings: vi.fn(),
 }));
 
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/contexts/SettingsContext", () => ({
-  useSettings: () => ({ settings: app.settings, updateSettings: app.updateSettings }),
+  useSettings: () => ({
+    settings: app.settings,
+    updateSettings: app.updateSettings,
+    refreshSettings: app.refreshSettings,
+  }),
 }));
 vi.mock("@/contexts/LicenseContext", () => ({
   useLicense: () => ({ status: { status: "licensed", trial_days_left: null }, isLoading: false }),
@@ -47,11 +54,19 @@ const policy = (values: Partial<EnterprisePolicySummary> = {}): EnterprisePolicy
 let current = policy();
 let remote: string | null = null;
 let downloaded = true;
+let installed: string[] = [];
+/** What the backend's language table answers, best first. */
+let compatible: string[] = [];
+let disconnectFails = false;
 
 beforeEach(() => {
   current = policy();
   remote = null;
   downloaded = true;
+  installed = ["base.en"];
+  compatible = ["base.en"];
+  disconnectFails = false;
+  app.refreshSettings.mockReset().mockResolvedValue(undefined);
   app.settings = { current_model: "soniox", current_model_engine: "soniox", speech_language: "en" };
   app.updateSettings.mockReset().mockResolvedValue(undefined);
   vi.mocked(ask).mockReset().mockResolvedValue(true);
@@ -63,10 +78,15 @@ beforeEach(() => {
     if (command === "get_model_status") {
       return {
         models: [
-          { name: "base.en", engine: "whisper", kind: "local", downloaded, accuracy_score: 5, requires_setup: false },
+          ...installed.map((name) => ({ name, engine: "whisper", kind: "local", downloaded, accuracy_score: 5, requires_setup: false })),
           { name: "soniox", engine: "soniox", kind: "cloud", downloaded: true, accuracy_score: 10, requires_setup: false },
         ],
       };
+    }
+    if (command === "get_language_status") return { local_compatible: downloaded ? compatible : [] };
+    if (command === "set_active_remote_server") {
+      if (disconnectFails) throw new Error("nope");
+      remote = null;
     }
     return undefined;
   });
@@ -115,6 +135,54 @@ describe("LocalOnlyCard", () => {
       expect(invoke).toHaveBeenCalledWith("set_active_remote_server", { serverId: null }),
     );
     expect(app.updateSettings).toHaveBeenCalledWith({ local_only_mode: true });
+  });
+
+  it("skips an incompatible previous model for one that speaks the language", async () => {
+    app.settings = { current_model: "base.en", current_model_engine: "whisper", speech_language: "de" };
+    remote = "desk";
+    installed = ["base.en", "large-v3-turbo"];
+    compatible = ["large-v3-turbo"];
+    render(<LocalOnlyCard />);
+    await userEvent.click(toggle());
+    await waitFor(() =>
+      expect(app.updateSettings).toHaveBeenCalledWith({
+        local_only_mode: true,
+        current_model: "large-v3-turbo",
+        current_model_engine: "whisper",
+      }),
+    );
+  });
+
+  it("offers a download instead of selecting a model that can't do the language", async () => {
+    app.settings = { current_model: "soniox", current_model_engine: "soniox", speech_language: "de" };
+    compatible = [];
+    render(<LocalOnlyCard />);
+    await userEvent.click(toggle());
+    await waitFor(() => expect(app.updateSettings).toHaveBeenCalledWith({ local_only_mode: true }));
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining("can transcribe German"), expect.anything());
+  });
+
+  it("keeps Local-only on and offers a retry when disconnecting the computer fails", async () => {
+    app.settings = { current_model: "base.en", current_model_engine: "whisper", speech_language: "en" };
+    app.updateSettings.mockImplementation(async (patch) => {
+      app.settings = { ...app.settings, ...patch };
+    });
+    remote = "desk";
+    disconnectFails = true;
+    render(<LocalOnlyCard />);
+    await userEvent.click(toggle());
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(toast.error).toHaveBeenCalledWith(
+      "Local-only is on, but Voicetypr couldn't disconnect the other computer.",
+    );
+    expect(app.updateSettings).not.toHaveBeenCalledWith({ local_only_mode: false });
+    expect(app.refreshSettings).toHaveBeenCalled();
+    expect(toggle()).toBeChecked();
+
+    disconnectFails = false;
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument());
+    expect(remote).toBeNull();
   });
 
   it("locks the switch when the organization requires Local-only", async () => {
@@ -229,6 +297,7 @@ describe("gated controls", () => {
   const rowProps = (provider: object) =>
     ({
       provider,
+      aiSettings: {},
       blocked: "Off in Local-only",
       getError: () => null,
       getModels: () => [],

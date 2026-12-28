@@ -160,7 +160,11 @@ pub async fn set_speech_language(
                     Some(source(&app, choice.engine, choice.model).await),
                     (choice.reason == Reason::TooSlowHere).then_some(LanguageGuidance::Slow),
                 ),
-                LanguageDownload::Cloud => (None, Some(LanguageGuidance::Cloud)),
+                LanguageDownload::Cloud => (
+                    None,
+                    (!crate::enterprise_policy::current().blocks_cloud_stt())
+                        .then_some(LanguageGuidance::Cloud),
+                ),
                 LanguageDownload::None => (None, None),
             };
             let request = PendingLanguage {

@@ -36,6 +36,8 @@ interface EnhancementSettingsProps {
   aiFormattingEnabled: boolean;
   cleanDictationEnabled?: boolean;
   writingSettingsDisabled?: boolean;
+  /** The configured provider is off by policy. */
+  aiBlocked?: boolean;
   speechLanguage?: string;
   ownPolish?: boolean;
   providerRow?: ReactNode;
@@ -55,6 +57,7 @@ export function EnhancementSettings({
   aiFormattingEnabled,
   cleanDictationEnabled = false,
   writingSettingsDisabled = false,
+  aiBlocked = false,
   speechLanguage = "auto",
   ownPolish = false,
   providerRow,
@@ -72,7 +75,7 @@ export function EnhancementSettings({
     if (aiFormattingEnabled) return true;
     return cleanDictationEnabled && mode === "CleanDictation";
   };
-  const controlsDisabled = writingSettingsDisabled || polishOff;
+  const controlsDisabled = writingSettingsDisabled || polishOff || aiBlocked;
   const showIndic = shouldShowIndicOutput({
     speechLanguage,
     finalTextLanguage,

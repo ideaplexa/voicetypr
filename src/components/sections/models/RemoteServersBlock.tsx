@@ -141,7 +141,7 @@ export function RemoteServersBlock({ remotes, visible, blocked }: RemoteServersB
                     key={server.id}
                     compact
                     server={server}
-                    isActive={activeRemoteServer === server.id}
+                    isActive={!blocked && activeRemoteServer === server.id}
                     onSelect={handleSelectRemoteServer}
                     onDeselect={handleDeselectRemoteServer}
                     onRemove={handleRemoveRemoteServer}

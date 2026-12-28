@@ -32,6 +32,8 @@ export interface LanguageStatus {
   download: LanguageAlternative | null;
   /** On this device, nothing ready and no model the router would pick for the language. */
   no_local_model: boolean;
+  /** Downloaded on-device models that can transcribe the language, best first. */
+  local_compatible?: string[];
 }
 
 export interface LanguageNotice {

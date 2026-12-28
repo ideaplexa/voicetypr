@@ -311,7 +311,7 @@ fn on_device_client() -> Result<reqwest::Client, MappedAiProviderError> {
         .ok_or_else(|| MappedAiProviderError::new(AiProviderError::Network))
 }
 
-fn is_loopback(base_url: &str) -> bool {
+pub(crate) fn is_loopback(base_url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(base_url) else {
         return false;
     };

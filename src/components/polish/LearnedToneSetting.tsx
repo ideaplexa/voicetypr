@@ -25,9 +25,10 @@ interface Props {
   enabled: boolean;
   keepWords: boolean;
   onEnabledChange: (enabled: boolean) => void;
+  disabled?: boolean;
 }
 
-export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Props) {
+export function LearnedToneSetting({ enabled, keepWords, onEnabledChange, disabled }: Props) {
   const [profiles, setProfiles] = useState<ToneSummary[]>([]);
   const [target, setTarget] = useState<FeedbackTarget | null>(null);
   const [draft, setDraft] = useState<{ id: string; text: string } | null>(null);
@@ -105,7 +106,7 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
     <section className="space-y-3 rounded-lg border p-4" aria-label="Learned tone">
       <div className="flex items-center justify-between gap-3">
         <label htmlFor="learned-tone" className="text-sm font-medium">Learn tone per app</label>
-        <Switch id="learned-tone" aria-label="Learn tone per app" checked={enabled} onCheckedChange={onEnabledChange} />
+        <Switch id="learned-tone" aria-label="Learn tone per app" checked={enabled} onCheckedChange={onEnabledChange} disabled={disabled} />
       </div>
       <p className="text-sm text-muted-foreground">
         Tell Voicetypr whether you kept or changed a recent dictation, and it learns how you write in each app. This stays on this device. After three examples in an app, Polish with your own provider can match your style there.
