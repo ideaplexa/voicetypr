@@ -33,6 +33,12 @@ const ERROR_INVALID_JSON: &str = "invalid_json";
 const ERROR_INTERNAL_ERROR: &str = "internal_error";
 const ERROR_INTERNAL_PANIC: &str = "internal_panic";
 
+mod sync;
+pub use sync::{
+    voicetypr_core_sync_entity_id, voicetypr_core_sync_hlc_advance,
+    voicetypr_core_sync_merge_batch, voicetypr_core_sync_validate_record,
+};
+
 /// Input for [`voicetypr_core_extract_corrections`].
 #[derive(Deserialize)]
 struct ExtractCorrectionsInput {
