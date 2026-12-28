@@ -26,14 +26,14 @@ export function AudioUploadDropzone({
         <div className="space-y-1">
           <Upload className="h-7 w-7 mx-auto text-sage animate-pulse" />
           <p className="text-sm font-medium text-sage">Drop your audio or video file here</p>
-          <p className="text-xs text-muted-foreground">WAV, MP3, M4A, FLAC, OGG, MP4, WebM</p>
+          <p className="text-xs text-muted-foreground">WAV, MP3, M4A, FLAC, OGG, MP4 or WebM</p>
         </div>
       ) : (
         <div className="space-y-3">
           <div className="space-y-1">
             <Upload className="h-7 w-7 mx-auto text-muted-foreground" />
-            <p className="text-sm font-medium">Drag & drop your audio or video file here</p>
-            <p className="text-xs text-muted-foreground">or click to browse</p>
+            <p className="text-sm font-medium">Drop an audio or video file</p>
+            <p className="text-xs text-muted-foreground">WAV, MP3, M4A, FLAC, OGG, MP4 or WebM</p>
           </div>
           <Button
             onClick={(event) => {
@@ -45,7 +45,7 @@ export function AudioUploadDropzone({
             disabled={isProcessing}
           >
             <Upload className="h-4 w-4 mr-2" />
-            Select File
+            Choose file
           </Button>
         </div>
       )}

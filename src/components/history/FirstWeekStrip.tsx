@@ -2,8 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/settings/SettingsButton";
-import { DiscoveryArt } from "@/components/discovery/DiscoveryArt";
-import { Badge } from "@/components/ui/badge";
 import { useReadiness } from "@/contexts/ReadinessContext";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useRealtimeWords } from "@/components/sections/models/useRealtimeWords";
@@ -25,7 +23,6 @@ const computer = isMacOS ? "Mac" : "PC";
 
 interface CardCopy {
   title: string;
-  line: string;
   needs?: string;
   action: string;
 }
@@ -33,34 +30,33 @@ interface CardCopy {
 function firstWeekCopy(id: FirstWeekCardId, accessibilityMissing: boolean, polishReady: PolishReadiness | null): CardCopy {
   switch (id) {
     case "hold":
-      return { title: "Hold to talk", line: "Hold your shortcut while you talk, then let go to paste.", action: "Turn on" };
+      return { title: "Hold to talk", action: "Turn on" };
     case "dictionary":
-      return { title: "Teach it your words", line: "Add names and terms so Voicetypr gets them right.", action: "Open Dictionary" };
+      return { title: "Teach it your words", action: "Open Dictionary" };
     case "polish":
-      return { title: "Polish", line: "Clean up fillers, false starts and punctuation, with a style per app.", needs: polishReady === "needs_provider" ? "Needs a provider" : polishReady === "turn_on" ? "Turn on first" : undefined, action: "Set up Polish" };
+      return { title: "Polish", needs: polishReady === "needs_provider" ? "Needs a provider" : polishReady === "turn_on" ? "Turn on first" : undefined, action: "Set up Polish" };
     case "voice_commands":
       return {
         title: "Say “new line”",
-        line: "Say only the command, like “new line” or “undo that”, then stop.",
         needs: accessibilityMissing ? "Needs Accessibility" : undefined,
         action: "Turn on",
       };
     case "realtime":
-      return { title: "Watch the words appear", line: "Turn on Real-time words to see text while you talk.", action: "Turn on" };
+      return { title: "Watch the words appear", action: "Turn on" };
     case "file":
-      return { title: "Transcribe a file", line: "Drop in a recording or a video and get the text.", action: "Choose a file" };
+      return { title: "Transcribe a file", action: "Choose a file" };
     case "share":
-      return { title: `Share this ${computer}`, line: "Let your other computers on a trusted network use this one as their engine.", needs: "Needs a second computer", action: "Set up sharing" };
+      return { title: `Share this ${computer}`, needs: "Needs a second computer", action: "Set up sharing" };
   }
 }
 
-export function FirstWeekCard({ sourceReady, polishOn, polishReady, dictionaryEmpty, holdToTalk, shortcut, onNavigate, onNavigateSettingsPane }: {
+/** One quiet line for the first week. Mounted through the whole week, card or not, so days are counted. */
+export function FirstWeekStrip({ sourceReady, polishOn, polishReady, dictionaryEmpty, holdToTalk, onNavigate, onNavigateSettingsPane }: {
   sourceReady: boolean;
   polishOn: boolean | null;
   polishReady: PolishReadiness | null;
   dictionaryEmpty: boolean | null;
   holdToTalk: boolean | null;
-  shortcut: string[];
   onNavigate?: (screen: ScreenId) => void;
   onNavigateSettingsPane?: (pane: SettingsPane) => void;
 }) {
@@ -156,17 +152,19 @@ export function FirstWeekCard({ sourceReady, polishOn, polishReady, dictionaryEm
     }
   };
 
+  const day = Math.min(progress.day, FIRST_WEEK_LENGTH);
   return (
-    <section aria-labelledby="first-week-title" data-first-week-card={id} className="relative grid items-center gap-5 rounded-[16px] border border-border bg-card p-5 pr-12 sm:grid-cols-[150px_1fr]">
-      <DiscoveryArt kind={id} shortcut={shortcut} />
-      <div className="flex min-w-0 flex-col items-start gap-1.5">
-        <p className="font-mono text-[11.5px] leading-[normal] text-sage">Day {Math.min(progress.day, FIRST_WEEK_LENGTH)} of {FIRST_WEEK_LENGTH} · Your first week</p>
-        <h2 id="first-week-title" className="text-[17px] leading-[normal] font-semibold text-foreground">{copy.title}</h2>
-        <p className="text-[13.5px] leading-[20px] text-muted-foreground">{copy.line}</p>
-        {copy.needs ? <Badge variant="secondary" className="bg-muted font-medium text-muted-foreground">{copy.needs}</Badge> : null}
-        <Button size="sm" className="mt-1.5" disabled={busy} onClick={() => void act()}>{copy.action}</Button>
+    <section aria-label="Your first week" data-first-week-card={id} className="flex shrink-0 items-center gap-3 rounded-[10px] border border-border bg-card py-1 pr-1.5 pl-3.5">
+      <p className="shrink-0 font-mono text-[11.5px] text-sage">Day {day} of {FIRST_WEEK_LENGTH}</p>
+      <div role="progressbar" aria-label="First week" aria-valuenow={day} aria-valuemin={0} aria-valuemax={FIRST_WEEK_LENGTH} className="h-1 w-16 shrink-0 overflow-hidden rounded bg-muted">
+        <div className="h-full rounded bg-sage" style={{ width: `${(day / FIRST_WEEK_LENGTH) * 100}%` }} />
       </div>
-      <Button variant="ghost" size="icon-sm" className="absolute top-3 right-3 text-muted-foreground" aria-label={`Hide “${copy.title}”`} onClick={() => void retire()}>
+      <p className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+        {copy.title}
+        {copy.needs ? <span className="font-normal text-muted-foreground"> · {copy.needs}</span> : null}
+      </p>
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => void act()}>{copy.action}</Button>
+      <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`Hide “${copy.title}”`} onClick={() => void retire()}>
         <X className="size-4" />
       </Button>
     </section>

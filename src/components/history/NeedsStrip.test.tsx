@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { homeNeeds } from "@/lib/home-needs";
-import { NeedsYou } from "@/components/tabs/overview/NeedsAndTips";
+import { NeedsStrip } from "@/components/history/NeedsStrip";
 
 it.each([true, false])("offers retry, available alternatives, and deletion after retry fails: alternative=%s", async (alternative) => {
   const rows = homeNeeds({
@@ -10,7 +10,7 @@ it.each([true, false])("offers retry, available alternatives, and deletion after
     updateVersion: null, status: { label: "Ready", ready: true }, accessibilityMissing: false,
   });
   const act = vi.fn();
-  render(<NeedsYou rows={rows} onAct={act} />);
+  render(<NeedsStrip rows={rows} onAct={act} />);
   const user = userEvent.setup();
   expect(screen.getByText("Soniox couldn't transcribe this")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: /^Retry again:/ }));

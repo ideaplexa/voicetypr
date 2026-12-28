@@ -4,7 +4,7 @@ import { Check } from "lucide-react";
 import { isMacOS } from "@/lib/platform";
 import type { LicenseStatus, TrialStartError } from "@/types";
 import { TrialStartForm } from "@/components/TrialStartForm";
-import { formatLicenseStatus } from "@/components/sections/accountLicenseUtils";
+import { formatLicenseStatus, MANAGE_LICENSE_URL, openExternalLink, trialDaysLabel } from "@/components/sections/accountLicenseUtils";
 
 interface LicenseStatusCardProps {
   status: LicenseStatus | null;
@@ -46,7 +46,7 @@ export function LicenseStatusCard({
             : licensed && status.verification_state && status.verification_state !== "verified"
               ? "Couldn’t verify your license. Connect to the internet, then recheck."
               : status?.status === "trial"
-                ? `${status.trial_days_left ?? 0} days remaining in your trial`
+                ? trialDaysLabel(status.trial_days_left)
                 : trialNotStarted
                   ? "All of Voicetypr, free for 7 days. No card. The clock starts when you click, not before."
                   : undefined
@@ -62,6 +62,11 @@ export function LicenseStatusCard({
         >
           Recheck
         </Button>
+        {licensed && (
+          <Button variant="ghost" size="sm" onClick={() => void openExternalLink(MANAGE_LICENSE_URL)}>
+            Manage license
+          </Button>
+        )}
         {licensed && (
           <Button
             variant="ghost"

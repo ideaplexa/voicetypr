@@ -37,7 +37,7 @@ export function capabilityGroups(streams: boolean, polish: PolishReadiness | nul
         streams
           ? { id: "realtime", art: "realtime", title: "Real-time words", line: "See the text while you talk.", badge: "Works now", target: { screen: "transcription", label: "Open Transcription" } }
           : { id: "realtime", art: "realtime", title: "Real-time words", line: "See the text while you talk.", badge: "Needs a source that streams", target: { screen: "transcription", label: "Open Transcription" } },
-        { id: "kept", art: "retry", title: "Retry a failed take", line: "If a take can't be transcribed, retry it from Home while its audio is kept.", badge: "Works now", target: { pane: "storage", label: "Open Storage" } },
+        { id: "kept", art: "retry", title: "Retry a failed take", line: "If a take can't be transcribed, retry it from History while its audio is kept.", badge: "Works now", target: { pane: "storage", label: "Open Storage" } },
         { id: "tray", art: "tray", title: isMacOS ? "Menu bar" : "System tray", line: `Start, stop, retry and switch settings from the Voicetypr icon in the ${isMacOS ? "menu bar" : "system tray"}.`, badge: "Works now" },
         { id: "media", art: "media", title: "Pause media and sounds", line: "Pause playing media while you dictate, and choose optional sounds.", badge: "Works now", target: { screen: "recording", label: "Open Recording" } },
       ],

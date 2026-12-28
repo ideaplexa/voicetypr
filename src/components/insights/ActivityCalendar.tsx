@@ -70,6 +70,7 @@ export function ActivityCalendar({ days }: { days: UsageDay[] }) {
         <div data-pencil-name="Title" className="flex items-center gap-2">
           <h2 className="text-sm font-semibold">Activity</h2>
           <span className="text-[12.5px] text-muted-foreground">{activeDays} active days</span>
+          <span className="text-[12.5px] text-text-3">Last 10 months</span>
         </div>
         <div
           data-pencil-name="Legend"

@@ -463,7 +463,7 @@ it("saves a named scope, filters by it and resets usage separately", async () =>
     command === "get_vocabulary_usage" ? [{ hit_count: 7, last_used_at: 123 }] : undefined,
   );
   await user.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("7 hits")).toBeInTheDocument();
+  expect(await screen.findByText("Used 7 times")).toBeInTheDocument();
   expect(useWritingSettings.getState().settings.custom_words[0]?.scope).toEqual({ kind: "app", app_name: "Slack" });
   expect(within(screen.getByRole("region", { name: "Dictionary" })).getByText("Slack")).toBeInTheDocument();
   expect(document.querySelector('[data-brand="app-slack"]')).toBeInTheDocument();
@@ -471,7 +471,8 @@ it("saves a named scope, filters by it and resets usage separately", async () =>
   expect(screen.queryByText("JEV")).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("Filter by scope"), "app:slack");
   expect(screen.getByText("JEV")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Reset usage" }));
+  await user.click(screen.getByRole("button", { name: "Word actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Reset usage" }));
   expect(invoke).toHaveBeenCalledWith("reset_vocabulary_usage");
 });
 
@@ -510,6 +511,7 @@ it("creates, displays, filters, edits and resets stale project-scoped words", as
   await user.selectOptions(screen.getByLabelText("Filter by scope"), "project:my-repo");
   await user.click(screen.getByRole("button", { name: "Delete HyperFrames" }));
   expect(useWritingSettings.getState().settings.custom_words).toEqual([]);
+  expect(screen.queryByLabelText("Filter by scope")).not.toBeInTheDocument();
   expect(screen.getByText(/No words yet/)).toBeInTheDocument();
 });
 

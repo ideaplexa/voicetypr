@@ -76,14 +76,14 @@ describe("sourceLabel", () => {
   it("maps desktop_recording to This device", () => {
     expect(sourceLabel("desktop_recording")).toBe("This device");
   });
-  it("maps audio_file to Upload", () => {
-    expect(sourceLabel("audio_file")).toBe("Upload");
+  it("maps audio_file to Files", () => {
+    expect(sourceLabel("audio_file")).toBe("Files");
   });
-  it("maps audio_bytes to Upload", () => {
-    expect(sourceLabel("audio_bytes")).toBe("Upload");
+  it("maps audio_bytes to Files", () => {
+    expect(sourceLabel("audio_bytes")).toBe("Files");
   });
-  it("maps remote_server to Remote", () => {
-    expect(sourceLabel("remote_server")).toBe("Remote");
+  it("maps remote_server to Other computers", () => {
+    expect(sourceLabel("remote_server")).toBe("Other computers");
   });
   it("defaults unknown/undefined source to This device", () => {
     expect(sourceLabel(undefined)).toBe("This device");

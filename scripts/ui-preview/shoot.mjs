@@ -41,7 +41,7 @@ async function waitForServer() {
 }
 
 const macScreens = [
-  ["Home", "home"], ["History", "history"], ["Insights", "insights"], ["Transcription", "transcription"],
+  ["History", "history"], ["Insights", "insights"], ["Transcription", "transcription"],
   ["Polish", "polish"], ["Dictionary", "dictionary"], ["Recording", "recording"], ["Settings", "settings-general"],
   ["Help & feedback", "help"],
 ];
@@ -121,7 +121,7 @@ try {
           if (await page.getByRole("dialog").count()) await page.keyboard.press("Escape");
           if (!shouldCaptureScreen(id) && !(id === "insights" && ["share-card", "insights-week", "insights-month", "insights-empty"].some((shot) => shouldCaptureScreen(shot))) && !(id === "history" && ["history-detail", "history-empty", "history-transcribe-file"].some((shot) => shouldCaptureScreen(shot))) && !(id === "settings-general" && selectedPanes.some(([, paneId]) => shouldCaptureScreen(paneId)))) continue;
           if (id === "settings-general") {
-            await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Home", exact: true }).click();
+            await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "History", exact: true }).click();
           }
           await page.getByRole("navigation", { name: label === "Settings" || label === "Help & feedback" ? "Support navigation" : "Main navigation" }).getByRole("button", { name: label, exact: true }).click();
           await page.waitForTimeout(180);
@@ -159,7 +159,7 @@ try {
             }
           }
           if (id === "insights") await page.setViewportSize({ width: 1000, height: 680 });
-          if (sidebar === "rail" && id === "home") {
+          if (sidebar === "rail" && id === "history") {
             const tooltipName = `${id}-tooltip`;
             if (shouldCaptureScreen(tooltipName)) {
               await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "History", exact: true }).hover();
@@ -198,7 +198,7 @@ try {
         }
         if (shouldCaptureScreen("license")) {
           if (await page.getByRole("dialog").count()) await page.keyboard.press("Escape");
-          await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Home", exact: true }).click();
+          await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "History", exact: true }).click();
           await page.getByRole("button", { name: /Pro\. Open License/ }).click();
           await page.waitForTimeout(180);
           await capture("license");

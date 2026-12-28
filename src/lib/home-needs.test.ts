@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { homeNeeds, homeTips } from "./home-needs";
+import { homeNeeds } from "./home-needs";
 
 const ready = { label: "Ready", ready: true };
 const none = { kept: [], updateVersion: null, status: ready, accessibilityMissing: false };
@@ -19,21 +19,21 @@ describe("homeNeeds", () => {
   it("does not treat a model download as a problem", () => {
     expect(homeNeeds({ ...none, status: { label: "Downloading", ready: false, pending: true, screen: "transcription" } })).toEqual([]);
   });
-  it("orders kept recordings, update, then setup problems", () => {
+  it("orders kept recordings, then what blocks dictation, then the update", () => {
     const rows = homeNeeds({
       kept: [{ id: "a", engine_short: "Soniox", alt_engine_short: null, alt_engine_id: null, remaining_ms: 61_000, busy: false }],
       updateVersion: "2.1.0",
       status: { label: "No model yet", ready: false, screen: "transcription" },
       accessibilityMissing: true,
     });
-    expect(rows.map((row) => row.id)).toEqual(["kept:a", "update", "source", "accessibility"]);
+    expect(rows.map((row) => row.id)).toEqual(["kept:a", "source", "accessibility", "update"]);
     expect(rows[0].description).toContain("2 more minutes");
     expect(rows[0].action).toEqual({ kind: "retry", id: "a", engine: null });
   });
-  it("puts setup left for later before what it would have set up, reopening setup where it was left", () => {
-    const rows = homeNeeds({ ...none, setupLeftAt: "your shortcut", status: { label: "No model yet", ready: false, screen: "transcription" } });
-    expect(rows.map((row) => row.id)).toEqual(["setup", "source"]);
-    expect(rows[0]).toMatchObject({ title: "Finish setting up", description: "Pick up where you left off: your shortcut.", button: "Continue setup", action: { kind: "setup" } });
+  it("puts blockers before trial, unfinished setup and update, reopening setup where it was left", () => {
+    const rows = homeNeeds({ ...none, setupLeftAt: "your shortcut", status: { label: "No model yet", ready: false, screen: "transcription" }, trialDaysLeft: 0, updateVersion: "2.1.0" });
+    expect(rows.map((row) => row.id)).toEqual(["source", "trial", "setup", "update"]);
+    expect(rows[2]).toMatchObject({ title: "Finish setting up", description: "Pick up where you left off: your shortcut.", button: "Continue setup", action: { kind: "setup" } });
   });
   it("disables the update row while installing and offers Restart once installed", () => {
     const [installing] = homeNeeds({ ...none, updateVersion: "2.1.0", updateInstall: "installing" });
@@ -79,16 +79,12 @@ describe("homeNeeds", () => {
     const [row] = homeNeeds({ ...none, kept: [{ id: "a", engine_short: "Parakeet", alt_engine_short: "Parakeet", alt_engine_id: "v3", remaining_ms: 1000, busy: false, retry_ready: false }] });
     expect(row).toMatchObject({ button: "Finishing…", disabled: true, discard: { kind: "discard", id: "a" } });
   });
-});
-
-describe("homeTips", () => {
-  it("shows each tip only when it applies", () => {
-    expect(homeTips({ polishOn: false, dictionaryEmpty: true }).map((tip) => tip.id)).toEqual(["polish", "dictionary"]);
-    expect(homeTips({ polishOn: true, dictionaryEmpty: true }).map((tip) => tip.id)).toEqual(["dictionary"]);
-    expect(homeTips({ polishOn: false, dictionaryEmpty: false }).map((tip) => tip.id)).toEqual(["polish"]);
-    expect(homeTips({ polishOn: true, dictionaryEmpty: false })).toEqual([]);
-  });
-  it("waits for unknown state instead of guessing", () => {
-    expect(homeTips({ polishOn: null, dictionaryEmpty: null })).toEqual([]);
+  it("warns about the trial only in its last two days", () => {
+    expect(homeNeeds({ ...none, trialDaysLeft: 3 })).toEqual([]);
+    expect([2, 1, 0].map((trialDaysLeft) => homeNeeds({ ...none, trialDaysLeft })[0].title)).toEqual([
+      "Your trial ends in 2 days",
+      "Your trial ends tomorrow",
+      "Your trial ends today",
+    ]);
   });
 });

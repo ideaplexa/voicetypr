@@ -5,6 +5,14 @@ import type { LicenseStatus } from "@/types";
 
 const log = createLogger("account");
 
+export const MANAGE_LICENSE_URL = "https://polar.sh/ideaplexa/portal";
+
+export function trialDaysLabel(days: number | undefined): string | undefined {
+  if (days === undefined) return undefined;
+  if (days <= 0) return "Ends today";
+  return `${days} day${days === 1 ? "" : "s"} left`;
+}
+
 export async function openExternalLink(url: string) {
   try {
     await open(url);
@@ -22,11 +30,7 @@ export function formatLicenseStatus(status: LicenseStatus | null, isLoading: boo
     case "licensed":
       return `Licensed`;
     case "trial":
-      return status.trial_days_left !== undefined
-        ? status.trial_days_left > 0
-          ? `Trial - ${status.trial_days_left} day${status.trial_days_left > 1 ? "s" : ""}`
-          : "Trial expires today"
-        : "Trial";
+      return "Free trial";
     case "expired":
       return "Trial ended";
     case "none":

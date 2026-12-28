@@ -92,7 +92,7 @@ export function recoveryCard(e: DictationRecovery, now: number): FeedbackCard {
     const sub = e.unsaved ? 'Only part may be available. It may not survive quitting.' : e.retry_ready === false ? 'Waiting for audio to finish…' : e.partial.disk_full ? 'Partial audio · Free up space, then retry' : 'Only part of the audio was kept';
     return {...card(`recovery:${e.id}`,title,sub,null,'amber',actions),recoveryGeneration:e.generation,retryFailed:false,closeLabel:'Close, recording kept',glyph:'bang',expiresAt:now+e.expires_in_ms};
   }
-  const sub = e.retry_ready === false ? 'Audio is still finishing…' : e.kind === 'unknown' ? 'Audio may be incomplete · Manage in Home' : e.expires_in_ms > 600_000 ? 'Audio kept up to 7 days · Manage in Home' : e.kind === 'no_speech' && e.expires_in_ms <= 30_000 ? 'Audio kept for 30 s' : 'Temporary audio · Manage in Home';
+  const sub = e.retry_ready === false ? 'Audio is still finishing…' : e.kind === 'unknown' ? 'Audio may be incomplete · Manage in History' : e.expires_in_ms > 600_000 ? 'Audio kept up to 7 days · Manage in History' : e.kind === 'no_speech' && e.expires_in_ms <= 30_000 ? 'Audio kept for 30 s' : 'Temporary audio · Manage in History';
   return {...card(`recovery:${e.id}`,e.kind==='no_speech' ? titles[e.kind] : `${titles[e.kind]} · Recording kept`,sub,null,e.kind === 'no_speech' ? 'neutral' : 'amber',actions),recoveryGeneration:e.generation,retryFailed:false,closeLabel:'Close, recording kept',glyph:e.kind==='no_speech' ? 'quiet' : 'bang',expiresAt:now+e.expires_in_ms,...(e.kind==='no_speech' ? {micStatus:{generation:e.generation,resolves:'new_take' as const}} : {})};
 }
 /** Never surface native/provider errors: they may contain paths or other private data. */
@@ -105,16 +105,16 @@ export function retryErrorCard(error: unknown): FeedbackCard {
     'Recording is still finalizing':'Audio is still finishing. Try again shortly.',
     'Dictation is busy':'Finish the current dictation, then retry.',
     'Recording is already being retried':'This recording is already being retried.',
-    'Requested engine is not ready':'That engine is no longer ready. Check your engine in Home.',
-    'Requested local engine is not ready':'That engine is no longer ready. Check your engine in Home.',
-    'Retry failed; recording remains available until expiry':'Retry failed. Audio is still kept temporarily in Home → Needs you.',
+    'Requested engine is not ready':'That engine is no longer ready. Check your engine in History.',
+    'Requested local engine is not ready':'That engine is no longer ready. Check your engine in History.',
+    'Retry failed; recording remains available until expiry':'Retry failed. Audio is still kept temporarily in History → Needs you.',
     'Retry failed; recording is no longer available':'Retry failed. The temporary recording is no longer available.',
     'Retry discarded':'Retry was cancelled.',
   };
-  return card('retry-error',"Couldn't retry",typeof error === 'string' && Object.prototype.hasOwnProperty.call(messages,error) ? messages[error] : 'Open Home → Needs you to check the recording and retry.',null,'amber');
+  return card('retry-error',"Couldn't retry",typeof error === 'string' && Object.prototype.hasOwnProperty.call(messages,error) ? messages[error] : 'Open History → Needs you to check the recording and retry.',null,'amber');
 }
 export function deleteErrorCard(): FeedbackCard {
-  return card('delete-error',"Couldn't delete audio",'Recording is still kept. Try Delete audio again in Home.',6000,'amber');
+  return card('delete-error',"Couldn't delete audio",'Recording is still kept. Try Delete audio again in History.',6000,'amber');
 }
 const commandSkipped = {
   nothing_to_delete:'nothing to take back',
@@ -138,13 +138,13 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',null,'amber');
     case 'disk_full': return e.captured_ms === null
-      ? card(e.kind,'Disk full · recording kept','Free up space, then retry it from Home',null,'amber')
+      ? card(e.kind,'Disk full · recording kept','Free up space, then retry it from History',null,'amber')
       : e.captured_ms > 0
       ? card(e.kind,`Disk full · cut short at ${elapsed(Math.floor(e.captured_ms/1000))}`,'The audio before that is kept. Free up space, then retry it.',null,'amber')
       : card(e.kind,'Disk full · nothing was recorded','Free up space to keep dictating',null,'amber');
     case 'write_failed': return e.captured_ms === 0
       ? card(e.kind,"Couldn't save the audio · nothing was recorded",'Try dictating again',null,'amber')
-      : card(e.kind,e.captured_ms === null ? "Couldn't save all the audio · recording kept" : `Couldn't save all the audio · cut short at ${elapsed(Math.floor(e.captured_ms/1000))}`,'The audio before that is kept. Retry it from Home.',null,'amber');
+      : card(e.kind,e.captured_ms === null ? "Couldn't save all the audio · recording kept" : `Couldn't save all the audio · cut short at ${elapsed(Math.floor(e.captured_ms/1000))}`,'The audio before that is kept. Retry it from History.',null,'amber');
     case 'mic_silent_live': return {...card(`mic_silent_live:${e.generation}`,'Your mic sent silence — is it muted?','',null,'amber',[action('Choose mic','choose_mic')]),liveGeneration:e.generation};
     case 'mic_silent': return {...card(e.kind,'Your mic sent silence — is it muted?','',5000,'amber',[action('Choose mic','choose_mic')]),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'mic_switched': return card(e.kind,'Mic switched','Dictate again when ready',5000,'neutral');

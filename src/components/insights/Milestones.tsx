@@ -15,7 +15,10 @@ export function Milestones({ stats }: { stats: UsageStats }) {
       className="min-w-0 rounded-[14px] ring-1 ring-inset ring-border bg-card px-5 py-4"
     >
       <div data-pencil-name="Head" className="mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-semibold">Milestones</h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-semibold">Milestones</h2>
+          <span className="text-[12.5px] text-text-3">All time</span>
+        </div>
         <span className="text-xs text-text-3">{earned} of 10</span>
       </div>
       <div

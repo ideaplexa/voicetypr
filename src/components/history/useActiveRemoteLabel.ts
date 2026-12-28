@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { createLogger } from "@/lib/logger";
 
-const log = createLogger("overview-tab");
+const log = createLogger("history-notices");
 
 interface SavedConnection {
   id: string;
@@ -35,7 +35,7 @@ export function useActiveRemoteLabel(remoteSelected: boolean): string | null {
             (activeServer ? `${activeServer.host}:${activeServer.port}` : "Remote Voicetypr"),
         );
       } catch (error) {
-        log.error("[OverviewTab] Failed to load active remote Voicetypr:", error);
+        log.error("[HistoryNotices] Failed to load active remote Voicetypr:", error);
         if (!cancelled) {
           setActiveRemoteLabel("Remote Voicetypr");
         }

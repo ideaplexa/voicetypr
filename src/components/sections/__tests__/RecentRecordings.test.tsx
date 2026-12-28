@@ -106,7 +106,7 @@ describe("RecentRecordings re-transcription", () => {
       return null;
     });
     render(<RecentRecordings history={[historyItem]} onHistoryUpdate={vi.fn()} />);
-    await user.click(await screen.findByTitle("Re-transcribe with current source"));
+    await user.click(await screen.findByTitle("Transcribe again"));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/choose a ready transcription source/i)));
     expect(invokeMock).not.toHaveBeenCalledWith("save_retranscription", expect.anything());
     expect(invokeMock).not.toHaveBeenCalledWith("transcribe_remote", expect.anything());
@@ -145,7 +145,7 @@ describe("RecentRecordings re-transcription", () => {
 
     render(<RecentRecordings history={[historyItem]} onHistoryUpdate={vi.fn()} />);
 
-    const retranscribeButton = await screen.findByTitle("Re-transcribe with current source");
+    const retranscribeButton = await screen.findByTitle("Transcribe again");
     await user.click(retranscribeButton);
 
     await waitFor(() => {
@@ -198,11 +198,11 @@ describe("RecentRecordings re-transcription", () => {
 
     render(<RecentRecordings history={[historyItem]} onHistoryUpdate={onHistoryUpdate} />);
 
-    const retranscribeButton = await screen.findByTitle("Re-transcribe with current source");
+    const retranscribeButton = await screen.findByTitle("Transcribe again");
     await user.click(retranscribeButton);
 
     await waitFor(() => {
-      expect(screen.getByTitle("Re-transcribe with current source")).toBeDisabled();
+      expect(screen.getByTitle("Transcribe again")).toBeDisabled();
       expect(screen.getByText("Re-transcribing with Small (English)...")).toBeInTheDocument();
       expect(invokeMock).toHaveBeenCalledWith("save_retranscription", {
         text: "In progress...",
@@ -255,7 +255,7 @@ describe("RecentRecordings re-transcription", () => {
 
     render(<RecentRecordings history={[historyItem]} onHistoryUpdate={onHistoryUpdate} />);
 
-    const retranscribeButton = await screen.findByTitle("Re-transcribe with current source");
+    const retranscribeButton = await screen.findByTitle("Transcribe again");
     await user.click(retranscribeButton);
 
     await waitFor(() => {
@@ -278,7 +278,7 @@ describe("RecentRecordings re-transcription", () => {
       />,
     );
 
-    const retranscribeButton = await screen.findByTitle("Re-transcribe with current source");
+    const retranscribeButton = await screen.findByTitle("Transcribe again");
 
     expect(retranscribeButton).toBeDisabled();
     expect(
@@ -294,7 +294,7 @@ describe("RecentRecordings re-transcription", () => {
       />,
     );
 
-    const retranscribeButton = await screen.findByTitle("Re-transcribe with current source");
+    const retranscribeButton = await screen.findByTitle("Transcribe again");
 
     expect(retranscribeButton).toBeEnabled();
   });
@@ -322,9 +322,9 @@ describe("RecentRecordings re-transcription", () => {
     );
 
     expect(
-      await screen.findByText("Transcription failed - recording unavailable for retry"),
+      await screen.findByText("Couldn't transcribe this, and the audio is no longer saved."),
     ).toBeInTheDocument();
-    expect(screen.queryByTitle("Re-transcribe with current source")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Transcribe again")).not.toBeInTheDocument();
   });
 });
 
@@ -352,7 +352,7 @@ it("uses Soniox when it is the current cloud transcription source", async () => 
 
   render(<RecentRecordings history={[historyItem]} onHistoryUpdate={vi.fn()} />);
 
-  const retranscribeButton = await screen.findByTitle("Re-transcribe with current source");
+  const retranscribeButton = await screen.findByTitle("Transcribe again");
   await user.click(retranscribeButton);
 
   await waitFor(() => {
@@ -462,7 +462,7 @@ describe("before polish detail", () => {
     render(<RecentRecordings history={[item]} onHistoryUpdate={vi.fn()} />);
 
     // Default: copy copies the polished text
-    await user.click(await screen.findByTitle("Copy"));
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
     expect(writeTextMock).toHaveBeenLastCalledWith("AI formatted text");
 
     // The original block has its own copy action.
@@ -470,7 +470,7 @@ describe("before polish detail", () => {
     expect(writeTextMock).toHaveBeenLastCalledWith("raw transcript before AI");
 
     // Detail copy still copies the polished text.
-    await user.click(screen.getByTitle("Copy"));
+    await user.click(screen.getByRole("button", { name: "Copy" }));
     expect(writeTextMock).toHaveBeenLastCalledWith("AI formatted text");
   });
 
@@ -770,14 +770,13 @@ describe("History split view", () => {
     expect(screen.getAllByRole("button", { name: "Transcribe a file…" })).toHaveLength(2);
   });
 
-  it("routes an empty, unready History to the Home readiness blocker", async () => {
+  it("leaves the readiness fix to the Needs-you strip in an empty History", () => {
     mockSettings.current_model = "";
     mockReadiness.canRecord = false;
     mockReadiness.selectedModelAvailable = false;
-    const onNavigate = vi.fn();
-    render(<RecentRecordings history={[]} onNavigate={onNavigate} />);
-    await userEvent.click(screen.getByRole("button", { name: "No model yet — Choose a model" }));
-    expect(onNavigate).toHaveBeenCalledWith("transcription");
+    render(<RecentRecordings history={[]} />);
+    expect(screen.getByText("Your dictations will show up here.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Choose a model/ })).not.toBeInTheDocument();
   });
 
   it("shows the shortcut when empty History is ready", () => {

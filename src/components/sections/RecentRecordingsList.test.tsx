@@ -37,7 +37,6 @@ function renderList(selectedId: string | null, onSelect = vi.fn()) {
     recordingMode: "toggle" as const,
     drafts: {},
     readinessStatus: { ready: true, label: "Ready" } as never,
-    onReadinessAction: vi.fn(),
   };
   const view = render(
     <RecentRecordingsList {...props} selectedId={selectedId} onSelect={onSelect} />,

@@ -136,7 +136,7 @@ describe("AccountSection license verification", () => {
   it("opens the existing license management portal from an unlicensed state", async () => {
     mockUseLicense.mockReturnValue({ ...mockUseLicense(), status: { status: "none" } });
     render(<AccountSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Manage License" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find my key" }));
     await waitFor(() => expect(open).toHaveBeenCalledWith("https://polar.sh/ideaplexa/portal"));
   });
 

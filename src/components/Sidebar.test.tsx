@@ -50,7 +50,6 @@ describe("Sidebar navigation", () => {
     renderSidebar();
     const main = within(screen.getByRole("navigation", { name: "Main navigation" }));
     expect(main.getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Home",
       "History",
       "Insights",
       "Recording",
@@ -133,10 +132,10 @@ describe("Sidebar navigation", () => {
       "aria-current",
       "page",
     );
-    await user.click(screen.getByRole("button", { name: "Voicetypr Home" }));
+    await user.click(screen.getByRole("button", { name: "Voicetypr History" }));
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(screen.getByRole("button", { name: /Pro. Open License/ }));
-    expect(change.mock.calls.map(([section]) => section)).toEqual(["home", "settings", "license"]);
+    expect(change.mock.calls.map(([section]) => section)).toEqual(["history", "settings", "license"]);
   });
 
   it("shows legacy destinations as their current sidebar destination", () => {
@@ -173,7 +172,7 @@ describe("Sidebar navigation", () => {
       "data-state",
       "collapsed",
     );
-    expect(screen.getByRole("button", { name: "Home" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "History" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Help & feedback" })).toBeInTheDocument();
   });
 });

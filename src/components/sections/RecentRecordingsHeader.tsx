@@ -1,13 +1,5 @@
-import { PageHeader, InfoButton } from "@/components/settings/settings-ui";
+import { PageHeader } from "@/components/settings/settings-ui";
 import { Button } from "@/components/settings/SettingsButton";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,38 +30,7 @@ export function RecentRecordingsHeader({
 }: RecentRecordingsHeaderProps) {
   return (
     <PageHeader
-      title={
-        <span className="inline-flex items-center gap-1">
-          History
-          <Dialog>
-            <DialogTrigger render={<InfoButton label="History guide" />} />
-            <DialogContent className="sm:max-w-lg">
-              <DialogHeader>
-                <DialogTitle>History guide</DialogTitle>
-                <DialogDescription>
-                  History stores completed transcripts so you can reuse, export, delete, or
-                  re-transcribe them.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-3 text-sm leading-6 text-muted-foreground">
-                <p>
-                  <strong className="text-foreground">Search</strong> filters saved transcripts by
-                  text and source metadata.
-                </p>
-                <p>
-                  <strong className="text-foreground">Re-transcribe</strong> reruns a saved audio
-                  take with your current transcription source. It only appears when the original
-                  audio file was saved.
-                </p>
-                <p>
-                  <strong className="text-foreground">Export</strong> saves transcript history as
-                  JSON, plain text, or Markdown.
-                </p>
-              </div>
-            </DialogContent>
-          </Dialog>
-        </span>
-      }
+      title="History"
       description={`${historyLength.toLocaleString()} dictation${historyLength === 1 ? "" : "s"} · stored only on this ${isMacOS ? "Mac" : "PC"}`}
       action={
         <>

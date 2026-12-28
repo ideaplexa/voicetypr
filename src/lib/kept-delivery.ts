@@ -19,8 +19,8 @@ export function deliveryError(error: unknown): string | undefined {
     case "The original source isn’t available. Reconnect it or choose an on-device model.": return error;
     case "Check the destination; History failed and the recording expired": return "Check before pasting. History failed and the recording expired.";
     case "History failed and the recording expired": return "History failed and the recording expired.";
-    case "Check the destination; History failed": return "Check before pasting. Save to History in Home.";
-    case "Text delivery failed": return "Couldn't deliver the text. Retry in Home.";
+    case "Check the destination; History failed": return "Check before pasting. Then save it from History.";
+    case "Text delivery failed": return "Couldn't deliver the text. Retry in History.";
     case "Could not save to History": return "Couldn't save to History. Retry won't paste again.";
     case "Text delivery failed; audio no longer available": return "Couldn't deliver the text. The recording expired.";
     case "Check the destination before pasting again": return "Check the destination before pasting again.";

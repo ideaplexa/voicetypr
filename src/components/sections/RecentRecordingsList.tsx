@@ -32,8 +32,7 @@ export interface RecentRecordingsListProps {
   onTranscribeFile?: () => void;
   hotkey: string;
   recordingMode: RecordingMode;
-  readinessStatus: HomeStatus;
-  onReadinessAction: () => void;
+  readinessStatus: Pick<HomeStatus, "ready" | "label" | "pending">;
 }
 
 export function RecentRecordingsList({
@@ -52,7 +51,6 @@ export function RecentRecordingsList({
   hotkey,
   recordingMode,
   readinessStatus,
-  onReadinessAction,
 }: RecentRecordingsListProps) {
   const visible = filteredHistory.slice(0, visibleCount);
   // Keyboard handler reads the latest list/select through refs so its identity
@@ -111,16 +109,9 @@ export function RecentRecordingsList({
               {START_HINT[recordingMode].rest}
             </p>
           ) : (
-            <div className="space-y-2 text-sm">
-              <p className="text-muted-foreground">Your dictations will show up here.</p>
-              <button
-                type="button"
-                onClick={onReadinessAction}
-                className="font-medium text-foreground underline"
-              >
-                {readinessStatus.label} —{" "}
-                {readinessStatus.label === "No model yet" ? "Choose a model" : "Review settings"}
-              </button>
+            <div className="space-y-2 text-sm text-muted-foreground">
+              <p>Your dictations will show up here.</p>
+              {readinessStatus.pending && <p>{readinessStatus.label}</p>}
             </div>
           )
         ) : (

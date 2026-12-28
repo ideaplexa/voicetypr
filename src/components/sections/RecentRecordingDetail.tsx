@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, FolderOpen, Loader2, Pencil, RotateCcw, Sparkles, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -65,6 +65,7 @@ export function RecentRecordingDetail({
   const [saved, setSaved] = useState<string | null>(null);
   const [offered, setOffered] = useState<string[]>([]);
   const text = saved ?? item.text;
+  // The list must not move on to a newer dictation while an edit is unsaved.
   const saveEdit = async () => {
     if (draft === null) return;
     setSaving(true);
@@ -116,7 +117,7 @@ export function RecentRecordingDetail({
     `${words} word${words === 1 ? "" : "s"}`,
     duration != null
       ? duration < 60_000
-        ? `${(duration / 1000).toFixed(1)} s`
+        ? `${(duration / 1000).toFixed(1)}\u00a0s`
         : formatDurationMs(duration)
       : null,
   ]
@@ -136,15 +137,10 @@ export function RecentRecordingDetail({
         <p className="min-w-0 pt-[9px] text-[12px] text-muted-foreground">{meta}</p>
         <div className="flex shrink-0 items-center gap-[2px]">
           {!inProgress && !cleared && (
-            <button
-              type="button"
-              aria-label="Copy"
-              title="Copy"
-              onClick={() => void copy(text)}
-              className="grid size-[33px] place-items-center rounded-[10px] text-muted-foreground hover:bg-muted"
-            >
+            <Button size="sm" className="mr-1" onClick={() => void copy(text)}>
               <Copy className="size-[15px]" />
-            </button>
+              Copy
+            </Button>
           )}
           {!inProgress && !failed && draft === null && (
             <button
@@ -171,8 +167,8 @@ export function RecentRecordingDetail({
           {verified && (
             <button
               type="button"
-              aria-label="Re-transcribe with current source"
-              title="Re-transcribe with current source"
+              aria-label="Transcribe again"
+              title="Transcribe again"
               disabled={inProgress}
               onClick={() => void onReTranscribe(item)}
               className="grid size-[33px] place-items-center rounded-[10px] text-muted-foreground hover:bg-muted disabled:opacity-50"
@@ -214,17 +210,17 @@ export function RecentRecordingDetail({
       {failed && (
         <p className="mt-3 text-sm text-muted-foreground">
           {verified
-            ? "Transcription failed - recording preserved"
+            ? "Couldn't transcribe this. The audio is saved, so you can try again."
             : checked
-              ? "Transcription failed - recording unavailable for retry"
-              : "Transcription failed"}
+              ? "Couldn't transcribe this, and the audio is no longer saved."
+              : "Couldn't transcribe this."}
         </p>
       )}
       {item.writing?.translation_failed && !failed && !inProgress && (
         <p className="mt-3 text-sm text-muted-foreground">
           {item.writing.target_language
-            ? `Translation to ${item.writing.target_language} failed - saved untranslated`
-            : "Translation failed - saved untranslated"}
+            ? `Couldn't translate this to ${item.writing.target_language}. Saved in the original language.`
+            : "Couldn't translate this. Saved in the original language."}
         </p>
       )}
       {polishFallback && !failed && !inProgress && (

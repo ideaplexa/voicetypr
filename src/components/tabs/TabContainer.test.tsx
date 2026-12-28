@@ -10,27 +10,22 @@ import type { SettingsPane } from "@/components/navigation";
 import type { ScreenId } from "@/components/navigation";
 
 vi.mock("./RecordingsTab", () => ({
-  RecordingsTab: ({ onTranscribeFile }: { onTranscribeFile?: () => void }) => (
+  RecordingsTab: ({
+    onTranscribeFile,
+    onNavigateSettingsPane,
+  }: {
+    onTranscribeFile?: () => void;
+    onNavigateSettingsPane?: (pane: SettingsPane) => void;
+  }) => (
     <>
       <h1>History screen</h1>
       <button onClick={onTranscribeFile}>Transcribe a file…</button>
+      <button onClick={() => onNavigateSettingsPane?.("shortcuts")}>Status chip</button>
     </>
   ),
 }));
 vi.mock("./InsightsTab", () => ({ InsightsTab: () => <h1>Insights</h1> }));
 vi.mock("./RecordingTab", () => ({ RecordingTab: () => <h1>Recording screen</h1> }));
-vi.mock("./OverviewTab", () => ({
-  OverviewTab: ({
-    onNavigateSettingsPane,
-  }: {
-    onNavigateSettingsPane: (pane: SettingsPane) => void;
-  }) => (
-    <>
-      <h1>Home screen</h1>
-      <button onClick={() => onNavigateSettingsPane("shortcuts")}>Status chip</button>
-    </>
-  ),
-}));
 const platform = vi.hoisted(() => ({ isMacOS: true }));
 vi.mock("@/lib/platform", () => platform);
 vi.mock("@/contexts/LicenseContext", () => ({
@@ -94,7 +89,7 @@ describe("TabContainer destinations", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
   });
   it.each<[ScreenId, string]>([
-    ["home", "Home screen"],
+    ["home", "History screen"],
     ["history", "History screen"],
     ["insights", "Insights"],
     ["transcription", "Transcription screen"],
@@ -112,7 +107,7 @@ describe("TabContainer destinations", () => {
   });
 
   it.each<[ScreenId, string]>([
-    ["overview", "Home screen"],
+    ["overview", "History screen"],
     ["recordings", "History screen"],
     ["models", "Transcription screen"],
     ["formatting", "Polish screen"],
@@ -127,6 +122,15 @@ describe("TabContainer destinations", () => {
     expect(
       await screen.findByRole("heading", { name: heading, level: heading === "Settings" ? 1 : undefined }),
     ).toBeInTheDocument();
+  });
+
+  it("never remounts History when navigating between its aliases", async () => {
+    const view = render(<TabContainer activeSection="history" />);
+    const page = screen.getByRole("heading", { name: "History screen" });
+    for (const id of ["home", "overview", "recordings", "audio", "history"] as const) {
+      view.rerender(<TabContainer activeSection={id} />);
+      expect(screen.getByRole("heading", { name: "History screen", hidden: true })).toBe(page);
+    }
   });
 
   it("reopens file transcription on repeated native menu navigation", async () => {
@@ -255,7 +259,7 @@ describe("Settings modal navigation", () => {
       await userEvent.keyboard("{Escape}");
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       expect(trigger).toHaveFocus();
-      expect(screen.getByRole("heading", { name: "Home screen" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "History screen" })).toBeInTheDocument();
     },
   );
 
@@ -269,7 +273,7 @@ describe("Settings modal navigation", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("opens a Home status chip at its pane and restores focus when closed", async () => {
+  it("opens a History status chip at its pane and restores focus when closed", async () => {
     render(<TabContainer activeSection="home" />);
     const trigger = screen.getByRole("button", { name: "Status chip" });
     await userEvent.click(trigger);

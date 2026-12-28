@@ -81,7 +81,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
   it("renders upload controls without a second page heading", () => {
     render(<AudioUploadSection />);
     expect(screen.queryByRole("heading", { name: "Transcribe a file…" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Audio file" })).toBeInTheDocument();
+    expect(screen.getByText("Drop an audio or video file")).toBeInTheDocument();
   });
 
   describe("Critical Path: Upload and Transcribe", () => {
@@ -99,7 +99,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
         return null;
       });
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await screen.findByText("choice.wav");
       const transcribe = screen.getByRole("button", { name: /transcribe/i });
       await user.click(transcribe);
@@ -136,7 +136,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       render(<AudioUploadSection />);
 
       // User selects a file
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
 
       // File appears
@@ -181,7 +181,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       });
 
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
 
       expect(screen.queryByText(/sample result/i)).toBeInTheDocument();
@@ -204,7 +204,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       expect(screen.getByText(/sample result/i)).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: /transcribe another file/i }));
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /select file/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /choose file/i })).toBeInTheDocument();
     });
 
     it("points back to the unsaved result if the dialog closes while History is saving", async () => {
@@ -222,7 +222,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
         return null;
       });
       const dialog = render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await user.click(screen.getByRole("button", { name: "Transcribe" }));
       expect(useUploadStore.getState().committing).toBe(true);
       dialog.unmount();
@@ -242,7 +242,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       const availability = new Promise<void>((resolve) => { finishCheck = resolve; });
       vi.mocked(open).mockResolvedValueOnce("/audio/a.wav").mockResolvedValueOnce("/audio/b.wav");
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       vi.mocked(invoke).mockImplementation(async (cmd) => {
         if (cmd === "get_recognition_availability_snapshot") return availability;
         if (cmd === "transcribe_audio_file") return { text: "Result", words: null };
@@ -250,7 +250,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       });
       await user.click(screen.getByRole("button", { name: "Transcribe" }));
       await user.click(screen.getByRole("button", { name: "Change" }));
-      await user.click(screen.getByRole("button", { name: /select file/i }));
+      await user.click(screen.getByRole("button", { name: /choose file/i }));
       await act(async () => finishCheck());
 
       expect(invoke).not.toHaveBeenCalledWith("transcribe_audio_file", expect.anything());
@@ -271,7 +271,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
         return null;
       });
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await user.click(screen.getByRole("button", { name: "Transcribe" }));
       await user.click(screen.getByRole("button", { name: "Copy" }));
       const drop = vi.mocked(listen).mock.calls.find(([name]) => name === "tauri://drag-drop")![1];
@@ -296,11 +296,11 @@ describe("AudioUploadSection - Essential User Flows", () => {
         return null;
       });
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await user.click(screen.getByRole("button", { name: "Transcribe" }));
       await user.click(screen.getByRole("button", { name: "Copy" }));
       await user.click(screen.getByRole("button", { name: "Transcribe Another File" }));
-      await user.click(screen.getByRole("button", { name: /select file/i }));
+      await user.click(screen.getByRole("button", { name: /choose file/i }));
       await user.click(screen.getByRole("button", { name: "Transcribe" }));
       await act(async () => finishCopy());
       expect(copy).toHaveBeenCalledWith("Result 1");
@@ -330,7 +330,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       });
 
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
       await user.click(await screen.findByRole("button", { name: "Cancel" }));
 
@@ -360,7 +360,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       });
 
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
       await user.click(await screen.findByRole("button", { name: "Cancel" }));
       expect(await screen.findByText("Cancelling...")).toBeInTheDocument();
@@ -408,7 +408,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       });
 
       render(<AudioUploadSection />);
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
       await waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("diarize_audio_file", {
@@ -466,7 +466,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await waitFor(() => screen.getByText(/interview.wav/));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
 
@@ -525,7 +525,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       render(<AudioUploadSection />);
 
       // Select and transcribe
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/file.mp3/));
 
@@ -560,7 +560,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       render(<AudioUploadSection />);
 
       // Select file
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/huge-file.wav/));
 
@@ -592,7 +592,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       render(<AudioUploadSection />);
 
       // Select file
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/file.mp3/));
 
@@ -639,7 +639,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/remote-file.mp3/));
 
@@ -696,7 +696,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/remote-history.mp3/));
 
@@ -761,7 +761,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/soniox-file.mp3/));
 
@@ -826,7 +826,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/deepgram-file.mp3/));
 
@@ -861,7 +861,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/file.mp3/));
 
@@ -884,7 +884,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       render(<AudioUploadSection />);
 
       // Try to select unsupported file
-      await user.click(screen.getByRole("button", { name: /select file/i }));
+      await user.click(screen.getByRole("button", { name: /choose file/i }));
 
       // Should either:
       // 1. Not show the file (filtered by dialog)
@@ -934,7 +934,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       render(<AudioUploadSection />);
 
       // Select file
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/file.mp3/));
 
@@ -978,7 +978,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await waitFor(() => screen.getByText(/meeting-a.mp3/));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
       await waitFor(() => {
@@ -1040,7 +1040,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       render(<AudioUploadSection />);
 
       // Select and transcribe
-      const selectButton = await screen.findByRole("button", { name: /select file/i });
+      const selectButton = await screen.findByRole("button", { name: /choose file/i });
       await user.click(selectButton);
       await waitFor(() => screen.getByText(/silent.mp3/));
 
@@ -1082,7 +1082,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
     render(<AudioUploadSection />);
 
-    const selectButton = await screen.findByRole("button", { name: /select file/i });
+    const selectButton = await screen.findByRole("button", { name: /choose file/i });
     await user.click(selectButton);
     await waitFor(() => screen.getByText(/offline-remote.mp3/));
 
@@ -1113,7 +1113,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       return null;
     });
     render(<AudioUploadSection />);
-    await user.click(await screen.findByRole("button", { name: /select file/i }));
+    await user.click(await screen.findByRole("button", { name: /choose file/i }));
     await screen.findByText("clicked.wav");
     await user.click(screen.getByRole("button", { name: /transcribe/i }));
     await waitFor(() => expect(finish).toBeDefined());
@@ -1176,7 +1176,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await waitFor(() => screen.getByText(/meeting.mp3/));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
 
@@ -1211,7 +1211,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       render(<AudioUploadSection />);
 
-      await user.click(await screen.findByRole("button", { name: /select file/i }));
+      await user.click(await screen.findByRole("button", { name: /choose file/i }));
       await waitFor(() => screen.getByText(/plain.mp3/));
       await user.click(await screen.findByRole("button", { name: /transcribe/i }));
 

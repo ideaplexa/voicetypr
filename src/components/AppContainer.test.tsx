@@ -290,7 +290,7 @@ describe("AppContainer", () => {
       expect((window as any).__testEventCallbacks?.["hotkey-registration-failed"]).toBeInstanceOf(Function);
       expect((window as Window & { __testEventCallbacks?: Record<string, unknown> }).__testEventCallbacks?.["no-speech-detected"]).toBeUndefined();
     });
-    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: home");
+    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: history");
 
     act(() => {
       (window as any).__testEventCallbacks["hotkey-registration-failed"]({
@@ -383,7 +383,7 @@ describe("AppContainer", () => {
         });
       });
 
-      expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: home");
+      expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: history");
       expect(screen.getByText("Settings pane: license")).toBeInTheDocument();
       expect(toastErrorMock).toHaveBeenCalledWith("License Required", {
         description: "Restore your license",
@@ -435,7 +435,7 @@ describe("AppContainer", () => {
   it("opens the Troubleshooting pane through the new Settings destination", () => {
     render(<AppContainer />);
     fireEvent.click(screen.getByRole("button", { name: "Open Troubleshooting" }));
-    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: home");
+    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: history");
     expect(screen.getByText("Settings pane: advanced")).toBeInTheDocument();
   });
 

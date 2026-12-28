@@ -109,7 +109,7 @@ pub enum DictateAction {
     /// print the text and every stage's timing instead of pasting. Nothing is
     /// shown, pasted, copied or saved to History.
     Take,
-    /// List the dictations kept for Retry (Home → Needs you): ids, kinds and
+    /// List the dictations kept for Retry (History → Needs you): ids, kinds and
     /// lengths, never text.
     Kept,
 }

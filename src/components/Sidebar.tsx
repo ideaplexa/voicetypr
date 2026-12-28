@@ -55,8 +55,8 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
             render={
               <button
                 type="button"
-                onClick={() => onSectionChange("home")}
-                aria-label="Voicetypr Home"
+                onClick={() => onSectionChange("history")}
+                aria-label="Voicetypr History"
                 className={cn(
                   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 flex items-center gap-2 rounded-[8px] p-0 text-left hover:bg-sidebar-accent",
                   collapsed ? "size-9 justify-center" : "w-full",
@@ -78,7 +78,7 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
             hidden={!collapsed}
             className={railTooltipClass}
           >
-            Voicetypr Home
+            Voicetypr History
           </TooltipContent>
         </Tooltip>
       </SidebarHeader>

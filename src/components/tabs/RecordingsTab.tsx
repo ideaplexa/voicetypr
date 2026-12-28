@@ -1,8 +1,7 @@
 import { useSettings } from "@/contexts/SettingsContext";
 import { useActiveTrigger } from "@/hooks/useActiveTrigger";
 import { useTranscriptionHistory } from "@/hooks/useTranscriptionHistory";
-import { useState } from "react";
-import { takeHistoryInspection } from "@/lib/history-inspection";
+import { HistoryNotices } from "@/components/history/HistoryNotices";
 import { RecentRecordings } from "../sections/RecentRecordings";
 import type { ScreenId, SettingsPane } from "@/components/navigation";
 import type { SourceFilter } from "@/components/sections/models/types";
@@ -29,20 +28,22 @@ export function RecordingsTab({
   // trigger lives in ShortcutSettings), so `kbdLabel` falls back to the modifier
   // key token — never the stale "Cmd+Shift+Space" default.
   const { kbdLabel } = useActiveTrigger(settings);
-  const [inspectionId] = useState(() => takeHistoryInspection());
 
   return (
     <RecentRecordings
       history={history}
-      initialSelectedId={inspectionId}
+      notices={
+        <HistoryNotices
+          onNavigate={onNavigate}
+          onNavigateSettingsPane={onNavigateSettingsPane}
+          onSourceFilterChange={onSourceFilterChange}
+        />
+      }
       onTranscribeFile={onTranscribeFile}
       hotkey={kbdLabel}
       onHistoryUpdate={refreshHistory}
       isLoading={isLoading}
       loadError={loadError}
-      onNavigate={onNavigate}
-      onNavigateSettingsPane={onNavigateSettingsPane}
-      onSourceFilterChange={onSourceFilterChange}
     />
   );
 }

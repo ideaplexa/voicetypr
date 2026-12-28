@@ -47,11 +47,11 @@ export function sourceLabel(source: string | undefined): string {
   switch (source) {
     case "audio_file":
     case "audio_bytes":
-      return "Upload";
+      return "Files";
     case "remote_server":
-      return "Remote";
+      return "Other computers";
     case "cli":
-      return "CLI";
+      return "Command line";
     case "desktop_recording":
     default:
       return "This device";
