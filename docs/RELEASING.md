@@ -33,12 +33,16 @@
   run summary as runner capacity or a real failure. It does not go by the
   native job's result: with one native job cancelled unacquired and another
   passed, GitHub reports that result as neither failure nor cancelled. Its step
-  never fails the run. If every failure was runner capacity, it
-  dispatches `ci-runner-retry.yml`, which waits for the run to finish and
-  re-runs its failed jobs once. A second miss is left for a person. GitHub
-  dispatches only workflows the default branch has, so `ci-runner-retry.yml`
-  must also exist on `main`; the dispatched run uses the copy on the run's
-  branch.
+  never fails the run. If every failure was runner capacity on a same-repository
+  run (fork PRs have read-only tokens and are re-run manually by a maintainer),
+  it dispatches `ci-runner-retry.yml`, which waits for the run to finish and
+  either dispatches one fresh `ci.yml` fallback run on `depot-macos-26` (when a
+  main GitHub `macos-15` lane starved and the branch tip still matches; fallback
+  runs never auto-retry a second time) or re-runs the failed jobs in place once
+  (for non-macOS misses, scoped `rust-speech-cpu-macos` PR lanes, or un-rebased
+  PR branches). A second miss is left for a person. GitHub dispatches only
+  workflows the default branch has, so `ci-runner-retry.yml` must also exist on
+  `main`; the dispatched run uses the copy on the run's branch.
 - Rust caches are saved on `main`, `release/**` and `b9/batch`. PR jobs can
   restore dependencies without filling the cache with per-PR builds. To stay
   within GitHub Actions' repository cache budget, `macos-checks` and `macos-rc`

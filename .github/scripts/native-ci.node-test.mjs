@@ -36,11 +36,18 @@ test('reusable native workflow exposes boolean lane inputs with safe defaults', 
   );
 });
 
+const MACOS_ARM64_RUNNER =
+  "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}";
+const MACOS_CHECKS_CACHE_KEY =
+  "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-arm64-checks' || 'macos-arm64-checks' }}";
+const MACOS_ISOLATED_CACHE_KEY =
+  "${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}";
+
 test('release gates depend on enabled lanes and propagate only their success', () => {
   for (const [platform, runner, lanes] of [
     [
       'macos',
-      'macos-15',
+      MACOS_ARM64_RUNNER,
       [
         ['macos-checks', 'run_macos_checks'],
         ['macos-rc', 'run_macos_checks'],
@@ -143,9 +150,10 @@ test('macos-rc runs only the long RC rows in parallel with the full macOS setup'
   }
   assert.ok(rc.includes('uses: Swatinem/rust-cache@'));
   assert.ok(rc.includes('prefix-key: v0-rust-whisper-eager-v1'));
-  assert.ok(rc.includes('shared-key: macos-arm64-checks'));
+  assert.ok(rc.includes(`shared-key: ${MACOS_CHECKS_CACHE_KEY}`));
   assert.ok(rc.includes('save-if: false'));
-  assert.ok(checks.includes('shared-key: macos-arm64-checks'));
+  assert.ok(checks.includes(`shared-key: ${MACOS_CHECKS_CACHE_KEY}`));
+  assert.ok(job('macos-bundle').includes(`key: ${MACOS_ISOLATED_CACHE_KEY}`));
   assert.ok(rc.includes('env-vars: GGML CMAKE'));
   assert.ok(rc.includes('key: rc-check-base-en-a03779c8-${{ hashFiles(\'scripts/rc-check/clips.json\') }}'));
   assert.ok(rc.includes('run: bash scripts/rc-check/ci.sh\n'));
@@ -407,6 +415,20 @@ test('ci.yml exposes conservative classifier outputs and keeps frontend full-sui
     assert.ok(job(control, ci).includes('runs-on: ubuntu-latest'), control);
   }
   assert.ok(job('build-macos-intel', ci).includes('runs-on: macos-15-intel'));
+  assert.match(
+    ci,
+    /run-name: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.use_depot_macos && 'CI \(Depot macOS fallback\)' \|\| 'CI' \}\}/,
+  );
+  assert.match(
+    ci,
+    /use_depot_macos:\n\s+description: 'Use Depot macOS arm64 runners \(depot-macos-26\) instead of GitHub-hosted macos-15'\n\s+required: false\n\s+default: false\n\s+type: boolean/,
+  );
+  assert.ok(
+    job('runner-capacity', ci).includes(
+      "USE_DEPOT_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.use_depot_macos || 'false' }}",
+    ),
+  );
+  assert.ok(!native.includes('use_depot_macos:\n'), 'native-ci.yml must not accept a caller workflow_call runner input');
 });
 
 test('both Vulkan consumers use the checked binary and retain compiler evidence on a cache hit', () => {

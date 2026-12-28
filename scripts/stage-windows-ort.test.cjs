@@ -332,9 +332,12 @@ test("Mac native caches and RUSTFLAGS preserve the CPU VAD and Whisper eager pat
     const source = fs.readFileSync(path.join(repo, ".github/workflows", file), "utf8").replace(/\r\n/g, "\n");
     for (const job of source.split(/(?=^  [\w-]+:)/m)) {
       if (/^  rust-speech-cpu-macos:/.test(job)) continue;
-      // release.yml's Intel pilot selects its macOS runner through a validated
-      // workflow-dispatch choice rather than a literal runs-on label.
-      const macosRunner = /runs-on:\s*(?:depot-)?macos-/.test(job) || job.startsWith("  build-macos-x86_64:\n");
+      // release.yml's Intel pilot and native-ci.yml's macOS Depot fallback select
+      // their macOS runner through validated expressions rather than bare literals.
+      const macosRunner =
+        /runs-on:\s*(?:depot-)?macos-/.test(job) ||
+        /runs-on:[^\n]*'(?:depot-)?macos-/.test(job) ||
+        job.startsWith("  build-macos-x86_64:\n");
       if (!macosRunner || !job.includes("uses: Swatinem/rust-cache@")) continue;
       jobs += 1;
       const cache = job.match(/uses: Swatinem\/rust-cache@[^\n]*\n\s+with:\n([\s\S]*?)(?=\n      -|$)/)?.[1];

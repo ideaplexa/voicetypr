@@ -1,12 +1,15 @@
 name: Native CI
 
 # Reusable native lanes. Primary Windows lanes run on GitHub-hosted
-# windows-2022 and macOS stays on GitHub-hosted macos-15; Depot runners remain
-# only for rust-speech-cpu-checks (depot-ubuntu-24.04-8) and the label-gated
-# return-probe-rows / stop-stage-rows jobs (depot-windows-2022-16); the tiny
-# gate jobs stay on GitHub-hosted ubuntu-latest. Callers cannot inject a
-# runner label, matrix, timeout, or checkout ref. The original caller `github`
-# context (event, ref, sha) is retained, so checkout lands on the caller's revision.
+# windows-2022 and macOS runs on GitHub-hosted macos-15 by default, falling back
+# to Depot depot-macos-26 only on an explicit workflow_dispatch with
+# use_depot_macos=true (used by ci-runner-retry when GitHub macos-15 starves).
+# Depot runners are also used for rust-speech-cpu-checks (depot-ubuntu-24.04-8)
+# and the label-gated return-probe-rows / stop-stage-rows jobs
+# (depot-windows-2022-16); the tiny gate jobs stay on GitHub-hosted
+# ubuntu-latest. Callers cannot inject a runner label, matrix, timeout, or
+# checkout ref. The original caller `github` context (event, ref, sha) is
+# retained, so checkout lands on the caller's revision.
 
 on:
   workflow_call:
@@ -46,7 +49,7 @@ jobs:
   # All macOS lanes need Swift Parakeet via build.rs; only the bundle needs Local Polish.
   macos-checks:
     if: ${{ inputs.run_macos_checks }}
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}
     timeout-minutes: 150
     steps:
       - &checkout
@@ -116,7 +119,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
-          shared-key: macos-arm64-checks
+          shared-key: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-arm64-checks' || 'macos-arm64-checks' }}
           env-vars: GGML CMAKE
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
@@ -154,7 +157,7 @@ jobs:
 
   macos-bundle:
     if: ${{ inputs.run_macos_bundle }}
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}
     timeout-minutes: 150
     steps:
       - *checkout
@@ -175,6 +178,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
+          key: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}
           env-vars: GGML CMAKE
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/b9/batch' }}
           workspaces: src-tauri
@@ -245,7 +249,7 @@ jobs:
 
   macos-rc:
     if: ${{ inputs.run_macos_checks }}
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}
     timeout-minutes: 90
     steps:
       - *checkout
@@ -260,7 +264,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           prefix-key: v0-rust-whisper-eager-v1
-          shared-key: macos-arm64-checks
+          shared-key: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-arm64-checks' || 'macos-arm64-checks' }}
           env-vars: GGML CMAKE
           save-if: false
           workspaces: src-tauri

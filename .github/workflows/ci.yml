@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.use_depot_macos && 'CI (Depot macOS fallback)' || 'CI' }}
 
 # A manual dispatch validates the selected ref; Intel is an explicit legacy lane.
 
@@ -16,6 +17,11 @@ on:
     inputs:
       include_intel:
         description: 'Include the legacy Intel macOS lane'
+        required: false
+        default: false
+        type: boolean
+      use_depot_macos:
+        description: 'Use Depot macOS arm64 runners (depot-macos-26) instead of GitHub-hosted macos-15'
         required: false
         default: false
         type: boolean
@@ -310,6 +316,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RETRY_REF: ${{ github.base_ref || github.ref_name }}
+          USE_DEPOT_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.use_depot_macos || 'false' }}
         run: node .github/scripts/runner-capacity.mjs summarize
 
   # ===========================================
