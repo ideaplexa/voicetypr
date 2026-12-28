@@ -29,7 +29,7 @@ async function readInputs() {
 type SaveState = { status: "saving" } | { status: "failed"; deviceName?: string } | null;
 
 /** The live level, whether we hear you, and the microphone to use. */
-export function MicrophoneCheck({ allowed = true, embedded = false, onOpenSettings, onStatusChange }: { allowed?: boolean; embedded?: boolean; onOpenSettings?: () => void; onStatusChange?: (status: MicrophoneTestStatus) => void }) {
+export function MicrophoneCheck({ allowed = true, embedded = false, onOpenSettings, onStatusChange, prompt }: { prompt?: string; allowed?: boolean; embedded?: boolean; onOpenSettings?: () => void; onStatusChange?: (status: MicrophoneTestStatus) => void }) {
   const { settings, error, refreshSettings } = useSettings();
   const [retrying, setRetrying] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>(null);
@@ -47,10 +47,11 @@ export function MicrophoneCheck({ allowed = true, embedded = false, onOpenSettin
     );
   }
   return <LiveCheck selected={settings.selected_microphone || undefined} onOpenSettings={onOpenSettings} embedded={embedded}
-    saveState={saveState} setSaveState={setSaveState} onStatusChange={onStatusChange} />;
+    saveState={saveState} setSaveState={setSaveState} onStatusChange={onStatusChange} prompt={prompt} />;
 }
 
-function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState, onStatusChange }: {
+function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState, onStatusChange, prompt = "Say something, for example “hello”" }: {
+  prompt?: string;
   selected?: string;
   onOpenSettings?: () => void;
   embedded: boolean;
@@ -113,7 +114,7 @@ function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState
 
   return (
     <div className={embedded
-      ? "flex flex-col items-center gap-[18px] self-stretch rounded-[12px] bg-secondary px-5 py-4"
+      ? "flex flex-col items-center gap-2 self-stretch rounded-[12px] bg-secondary px-5 py-2.5"
       : "flex flex-col items-center gap-[22px] self-stretch rounded-2xl border border-border bg-card p-7"}>
       {enabled && <LevelBars source={levels} size="lg" />}
       {enabled ? <p role="status" className="flex items-center gap-2 text-base font-semibold text-foreground">
@@ -122,13 +123,13 @@ function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState
           : status === "heard" ? "We can hear you"
           : status === "quiet" ? "No sound yet"
           : status === "error" ? "Could not open this microphone"
-          : "Say something, for example “hello”"}
+          : prompt}
       </p> : choices === undefined && visible ? <p role="status">Checking…</p> : null}
       <MicrophoneSelection
         value={selected}
         choices={isWindows ? choices ?? { devices: [] } : undefined}
         disabled={saving || !visible || (isWindows && choices === undefined)}
-        className="h-11 w-full rounded-[10px] px-3.5 text-[15px]"
+        className="h-10 w-full rounded-[10px] px-3.5 text-[15px]"
         onValueChange={choose}
       />
       {visible && (isWindows || problem) ? (

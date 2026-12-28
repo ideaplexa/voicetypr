@@ -420,7 +420,7 @@ export function CaptureControlsCard() {
               )}
             </div>
             <MicrophoneSelection
-              className="w-[220px]"
+              className="w-[260px] max-w-full min-w-0 shrink"
               value={settings.selected_microphone || undefined}
               onValueChange={async (deviceName) => {
                 try {

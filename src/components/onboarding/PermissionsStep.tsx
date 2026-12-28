@@ -10,7 +10,7 @@ type Kind = "microphone" | "accessibility";
 
 function Row({ icon: Icon, title, action, children }: { icon: LucideIcon; title: string; action: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-4 px-5 py-4">
+    <div className="flex items-center gap-4 px-5 py-2.5">
       <span className="flex size-[42px] shrink-0 items-center justify-center rounded-[11px] bg-sage-bg text-sage">
         <Icon aria-hidden="true" className="size-5" />
       </span>
@@ -62,8 +62,8 @@ export function PermissionsStep({
           </p>
         </Row>
         {permissions.microphone.status === "granted" ? (
-          <div className="px-5 pb-5">
-            <MicrophoneCheck embedded onStatusChange={onMicrophoneStatus} onOpenSettings={() => void onRequest("microphone")} />
+          <div className="px-5 pb-3">
+            <MicrophoneCheck embedded prompt="Can Voicetypr hear you?" onStatusChange={onMicrophoneStatus} onOpenSettings={() => void onRequest("microphone")} />
           </div>
         ) : null}
       </div>

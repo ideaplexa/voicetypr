@@ -192,7 +192,7 @@ describe("Transcription source cards", () => {
     expect(screen.getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Another computer" }));
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
-    expect(await screen.findByText("No remote Voicetyprs configured")).toBeInTheDocument();
+    expect(await screen.findByText("No other computers yet")).toBeInTheDocument();
     expect(screen.queryByText("Soniox v6 · Shows words as you speak · Audio files")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "This Mac" }));
     expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true");
@@ -336,7 +336,7 @@ describe("Transcription source cards", () => {
     await user.click(screen.getByRole("button", { name: "Another computer" }));
     rerender(<ControlledSources currentModel="soniox" />);
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("No remote Voicetyprs configured")).toBeInTheDocument();
+    expect(screen.getByText("No other computers yet")).toBeInTheDocument();
     rerender(<ControlledSources currentModel="tiny" />);
     await waitFor(() => expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true"));
   });

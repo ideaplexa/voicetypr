@@ -49,6 +49,9 @@ const panes = [
   ["App shortcuts", "settings-shortcuts"], ["Privacy & storage", "settings-storage"], ["Network sharing", "settings-network"],
   ["Command line", "settings-agent"], ["Troubleshooting", "settings-advanced"], ["License & account", "settings-license"],
 ];
+const screenHeading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true }).waitFor();
+// Settings and its panes are lazy: the pane has content only once its chunk has rendered.
+const settingsPane = (page, id) => page.locator(`[data-settings-pane="${id}"] > *`).first().waitFor();
 const shouldCapture = (platform, theme, name) => !only || `${platform}-${theme}-${name}.png`.includes(only);
 const errors = [];
 const unknown = new Set();
@@ -68,7 +71,7 @@ try {
         page.on("pageerror", (error) => errors.push(`${platform}/${theme}/${name}: ${error.stack ?? error}`));
         page.on("console", (message) => { if (message.text().startsWith("[ui-preview] unknown command:")) unknown.add(message.text()); });
         await page.goto(`${baseUrl}/ui-preview.html?platform=${platform}&theme=${theme}&onboarding=${phase}`, { waitUntil: "networkidle" });
-        await page.getByRole("progressbar", { name: "Setup phase" }).waitFor();
+        await page.getByRole("progressbar", { name: "Setup progress" }).waitFor();
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({ path: path.join(output, `${platform}-${theme}-${name}.png`), animations: "disabled" });
         shots.push(`${platform}-${theme}-${name}.png`);
@@ -124,7 +127,8 @@ try {
             await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "History", exact: true }).click();
           }
           await page.getByRole("navigation", { name: label === "Settings" || label === "Help & feedback" ? "Support navigation" : "Main navigation" }).getByRole("button", { name: label, exact: true }).click();
-          await page.waitForTimeout(180);
+          if (id === "settings-general") await settingsPane(page, "general");
+          else await screenHeading(page, label);
           await page.evaluate(() => document.fonts.ready);
           if (id === "insights") {
             await page.getByText("Words dictated", { exact: true }).waitFor();
@@ -162,6 +166,8 @@ try {
           if (sidebar === "rail" && id === "history") {
             const tooltipName = `${id}-tooltip`;
             if (shouldCaptureScreen(tooltipName)) {
+              // The click that opened History left the pointer on the button; it must leave before a hover opens the tooltip.
+              await page.mouse.move(500, 500);
               await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "History", exact: true }).hover();
               await page.getByRole("tooltip").waitFor();
               await capture(tooltipName);
@@ -175,7 +181,8 @@ try {
               emptyPage.on("pageerror", (error) => errors.push(`${platform}/${theme}/empty: ${error.stack ?? error}`));
               await emptyPage.goto(`${baseUrl}/ui-preview.html?platform=${platform}&theme=${theme}&empty=1&sidebar=${sidebar}`, { waitUntil: "networkidle" });
               await emptyPage.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "History", exact: true }).click();
-              await emptyPage.waitForTimeout(180);
+              await screenHeading(emptyPage, "History");
+              await emptyPage.evaluate(() => document.fonts.ready);
               await emptyPage.screenshot({ path: path.join(output, `${platform}-${theme}-${screenShotName("history-empty")}.png`), animations: "disabled" });
               shots.push(`${platform}-${theme}-${screenShotName("history-empty")}.png`);
               await emptyPage.close();
@@ -191,7 +198,7 @@ try {
             for (const [paneLabel, paneId] of selectedPanes) {
               if (!shouldCaptureScreen(paneId)) continue;
               await page.getByRole("navigation", { name: "Settings panes" }).getByRole("button", { name: paneLabel, exact: true }).click();
-              await page.waitForTimeout(180);
+              await settingsPane(page, paneId.replace("settings-", ""));
               await capture(paneId);
             }
           }
@@ -200,7 +207,7 @@ try {
           if (await page.getByRole("dialog").count()) await page.keyboard.press("Escape");
           await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "History", exact: true }).click();
           await page.getByRole("button", { name: /Pro\. Open License/ }).click();
-          await page.waitForTimeout(180);
+          await settingsPane(page, "license");
           await capture("license");
         }
         await page.close();

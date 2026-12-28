@@ -97,6 +97,7 @@ export function SonioxStorageCard() {
   const action = (
     <Button
       size="sm"
+      variant="outline"
       onClick={() => void handleCleanup()}
       disabled={cleaning}
       aria-label="Clean up stored files"

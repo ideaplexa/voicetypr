@@ -157,9 +157,9 @@ export function RemoteServersBlock({ remotes, visible, blocked }: RemoteServersB
                   <EmptyMedia variant="icon">
                     <Server className="size-5" />
                   </EmptyMedia>
-                  <EmptyTitle>No remote Voicetyprs configured</EmptyTitle>
+                  <EmptyTitle>No other computers yet</EmptyTitle>
                   <EmptyDescription>
-                    Connect another Voicetypr device to use its local model from this machine.
+                    Connect another Voicetypr device to use its local model from this {machineName()}.
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>

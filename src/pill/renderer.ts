@@ -307,7 +307,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     text('.done-count', machine.audioClip ? '· voice clip' : `· ${formatWordCount(machine.words)}`);
     text('.notice-title', state === 'error' ? machine.error : state === 'no_permission' ? 'Allow Accessibility to paste automatically' : machine.audioClip ? 'Audio clip copied' : copiedTitle(deps.mac));
     dom.get('.notice-title').title = dom.get('.notice-title').textContent ?? '';
-    text('.notice-count', state === 'error' || machine.audioClip ? '' : formatWordCount(machine.words));
+    text('.notice-count', state === 'error' || state === 'no_permission' || machine.audioClip ? '' : formatWordCount(machine.words));
     text('.notice-sub', state === 'no_permission' ? `${machine.audioClip ? 'Your voice clip' : 'Your words'} ${machine.audioClip ? 'is' : 'are'} copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : state === 'copied' ? `${outcomeApp || machine.context.app.name || 'The app'} didn't accept the paste` : '');
     dom.get<HTMLButtonElement>('.privacy-settings').hidden = state !== 'no_permission' || !deps.actions.openPrivacySettings;
     text('.privacy-settings', deps.mac ? 'Open System Settings' : 'Open Privacy settings');
@@ -323,7 +323,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       const width = inlineWidth('.note-text');
       if (width) W.to = Math.min(360,width + (state === 'too_short' ? 38 + 14 + 7 + 14 + 2 : 60 + 14 + 8 + 26 + 2));
     } else if (state === 'error') {
-      const width = inlineWidth('.notice-title'); if (width) W.to = Math.min(360,width + 76);
+      const width = inlineWidth('.notice-title'); if (width) W.to = Math.min(360,width + 96);
     } else if (state === 'start') {
       const styleWidth = inlineWidth('.style-name'), micWidth = inlineWidth('.mic-name'), engineWidth = inlineWidth('.engine-chip');
       if (styleWidth && micWidth && engineWidth) W.to = Math.min(340,Math.max(180,styleWidth + (machine.context.polish.style ? 39 : 12) + micWidth + 35 + engineWidth + 38));

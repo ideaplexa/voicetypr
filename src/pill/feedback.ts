@@ -149,7 +149,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
     case 'mic_silent': return {...card(e.kind,'Your mic sent silence — is it muted?','',5000,'amber',[action('Choose mic','choose_mic')]),micStatus:{generation:e.generation,resolves:'new_take'}};
     case 'mic_switched': return card(e.kind,'Mic switched','Dictate again when ready',5000,'neutral');
     case 'translate_failed': return card(e.kind,'Translation failed · using original text');
-    case 'model_fallback': return card(e.kind,`Using ${e.alt_engine_short} · ${e.engine_short} isn't downloaded`);
+    case 'model_fallback': return card(e.kind,`Using ${e.alt_engine_short}`,`${e.engine_short} isn't downloaded`);
     case 'gpu_fallback': return card(e.kind,'GPU unavailable · using the CPU');
     case 'polish_skipped': return card(e.kind,reasons[e.reason]);
     case 'polish_cli_command': return {...card(e.kind,`${e.auth ? 'Sign in required' : 'Update required'} — run ${e.command}`,'',6500,'amber',[{label:'Copy command',call:{command:'copy_cli_command',commandText:e.command}}])};

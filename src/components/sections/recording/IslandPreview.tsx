@@ -33,5 +33,5 @@ export function IslandPreview({ position }: { position: PillIndicatorPosition })
     island.renderStatic();
     return () => { island.destroy(); shadow.replaceChildren(); };
   }, [position]);
-  return <div ref={host} role="img" aria-label={`Listening pill at ${position.replace(/-/g, " ")}`} className="relative h-[120px] w-[300px] max-w-full overflow-hidden rounded-[10px] bg-muted" />;
+  return <div ref={host} role="img" aria-label={`Listening pill at ${position.replace(/-/g, " ")}`} className="relative h-[120px] w-[300px] shrink-0 overflow-hidden rounded-[10px] bg-muted" />;
 }

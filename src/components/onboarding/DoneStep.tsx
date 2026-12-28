@@ -34,12 +34,12 @@ export function DoneStep({
   const now = new Date();
   const clock = now.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
   return (
-    <section className="flex w-[620px] flex-col items-center gap-[34px]">
+    <section className="flex w-[620px] flex-col items-center gap-4">
       <FrameHeading
         title={title}
         line={`${line} Voicetypr stays in your ${isMacOS ? "menu bar" : "system tray"} when this window closes.`}
       />
-      <div aria-hidden="true" className="flex h-14 items-center justify-end gap-5 self-stretch rounded-[14px] border border-border bg-card px-5 text-text-3">
+      <div aria-hidden="true" className="flex h-12 items-center justify-end gap-5 self-stretch rounded-[14px] border border-border bg-card px-5 text-text-3">
         <Wifi className="size-[18px]" />
         <BatteryFull className="size-[18px]" />
         <Search className="size-[18px]" />
@@ -58,7 +58,7 @@ export function DoneStep({
       {summary ? (
         <dl className="flex flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card">
           {summary.map(([name, value]) => (
-            <div key={name} className="flex items-center gap-4 border-b border-border px-5 py-3.5 last:border-b-0">
+            <div key={name} className="flex items-center gap-4 border-b border-border px-5 py-2 last:border-b-0">
               <dt className="w-[150px] text-sm text-muted-foreground">{name}</dt>
               <dd className="min-w-0 flex-1 text-[15px] font-medium text-foreground">{value}</dd>
             </div>
@@ -66,7 +66,7 @@ export function DoneStep({
         </dl>
       ) : null}
       {notice}
-      <div className="flex flex-col items-center gap-3">
+      <div className="flex flex-col items-center gap-2">
         <PrimaryButton disabled={saving} onClick={onFinish}>Start using Voicetypr</PrimaryButton>
         <QuietButton className="text-sage hover:text-sage" disabled={saving} onClick={onSeeCapabilities}>
           <Compass aria-hidden="true" className="size-[15px]" />

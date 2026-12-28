@@ -17,7 +17,7 @@ const notes: Array<[DictationNote,string]> = [
   [{generation:1,kind:'storage_failed'},"Couldn't keep the recording"],
   [{generation:1,kind:'mic_silent'},'Your mic sent silence — is it muted?'],
   [{generation:1,kind:'translate_failed'},'Translation failed · using original text'],
-  [{generation:1,kind:'model_fallback',engine_short:'Whisper',alt_engine_short:'Parakeet'},"Using Parakeet · Whisper isn't downloaded"],
+  [{generation:1,kind:'model_fallback',engine_short:'Whisper',alt_engine_short:'Parakeet'},'Using Parakeet'],
   [{generation:1,kind:'gpu_fallback',engine_short:'Whisper'},'GPU unavailable · using the CPU'],
   ...(['timeout','rate_limited','network','guard','error'] as const).map((reason,i):[DictationNote,string]=>[{generation:1,kind:'polish_skipped',reason},['Polish timed out','Polish rate limit reached','Polish unavailable','Polish not fully applied','Polish failed'][i]]),
   ...(['changed_number','changed_negation','changed_language','changed_content'] as const).map((reason,i):[DictationNote,string]=>[{generation:1,kind:'polish_skipped',reason},['Kept your words: Polish changed a number','Kept your words: Polish changed the meaning','Kept your words: Polish switched language','Kept your words: Polish changed what you said'][i]]),
