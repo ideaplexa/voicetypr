@@ -701,6 +701,10 @@ fn sync_hlc_advance_ticks_and_receives() {
         json!({ "local": stamp(1, 0, "a"), "remote": stamp(u64::MAX, 0, "b"), "now_ms": 1, "device_id": "a" }),
         json!({ "local": stamp(u64::MAX, 0, "a"), "now_ms": 1, "device_id": "a" }),
         json!({ "local": stamp(1, 0, "a"), "now_ms": 1, "device_id": "  " }),
+        json!({ "local": stamp(1, 0, "a"), "now_ms": voicetypr_core::sync_profile::MAX_WALL_MS + 1, "device_id": "a" }),
+        json!({ "local": stamp(1, 0, "a"), "now_ms": u64::MAX, "device_id": "a" }),
+        json!({ "local": stamp(1, 0, "a"), "remote": stamp(2, 0, "b"), "now_ms": voicetypr_core::sync_profile::MAX_WALL_MS + 1, "device_id": "a" }),
+        json!({ "local": stamp(1, 0, "a"), "remote": stamp(2, 0, "b"), "now_ms": u64::MAX, "device_id": "a" }),
     ] {
         assert_error(&advance(bad), "invalid_stamp");
     }

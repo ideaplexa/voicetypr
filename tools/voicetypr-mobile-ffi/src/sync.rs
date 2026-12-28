@@ -11,7 +11,7 @@ use voicetypr_core::snippets::Snippet;
 use voicetypr_core::sync_profile::{
     app_rule_id, custom_word_id, enabled_pack_id, merge_batch, replacement_rule_id, snippet_id,
     tone_profile_id, validate_record, writing_setting_id, Hlc, RejectedRecord, SyncEntityKind,
-    SyncKey, SyncRecord, SyncStore, SyncValidationError, SYNC_PROFILE_SCHEMA_VERSION,
+    SyncKey, SyncRecord, SyncStore, SyncValidationError, MAX_WALL_MS, SYNC_PROFILE_SCHEMA_VERSION,
 };
 
 use crate::{ffi_value, parse_input, to_value};
@@ -141,6 +141,9 @@ fn check_stamp(stamp: &Hlc) -> Result<(), &'static str> {
 }
 
 fn advance(input: AdvanceInput) -> Result<Hlc, &'static str> {
+    if input.now_ms > MAX_WALL_MS {
+        return Err(ERROR_INVALID_STAMP);
+    }
     check_stamp(&input.local)?;
     if let Some(remote) = &input.remote {
         check_stamp(remote)?;
