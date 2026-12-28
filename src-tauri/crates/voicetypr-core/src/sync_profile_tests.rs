@@ -347,6 +347,24 @@ fn forbidden_keys_are_rejected_at_any_depth() {
         "transcript",
         "audio",
         "clipboard",
+        "apiKey1",
+        "api_key2",
+        "openai_api_key2",
+        "token1",
+        "oauth2Token",
+        "v2Secret",
+        "secret2",
+        "password2",
+        "audio1",
+        "OpenAIAPIKey",
+        "AWSAPIKey",
+        "S3APIKey",
+        "XAPIKey",
+        "openaiapikey",
+        "access_key",
+        "accesskey",
+        "AWSAccessKey",
+        "aws_access_key_id",
     ] {
         for payload in [json!({ key: "x" }), json!({ "a": [{ "b": { key: "x" } }] })] {
             assert!(
@@ -371,6 +389,8 @@ fn ordinary_keys_and_values_that_mention_secrets_are_accepted() {
         "body": "my password is in the vault",
         "max_tokens": 4,
         "keyboard": true,
+        "api_keyboard": true,
+        "utf8_body": "x",
     });
     assert_eq!(validate_record(&record(1, "a", Some(payload))), Ok(()));
 }
@@ -383,6 +403,7 @@ fn real_entity_payloads_pass_the_key_canary() {
         serde_json::to_value(TextReplacementRule::default()),
         serde_json::to_value(Snippet::default()),
         serde_json::to_value(crate::indic::IndicOutputSettings::default()),
+        serde_json::to_value(transcript_text::tone::AppToneProfile::default()),
     ] {
         let payload = payload.unwrap();
         assert_eq!(validate_record(&record(1, "a", Some(payload))), Ok(()));
@@ -427,6 +448,57 @@ fn malformed_records_are_rejected_with_a_typed_error() {
     // Exactly at the limit (two bytes of quotes) is fine.
     let fits = json!("x".repeat(MAX_PAYLOAD_BYTES - 2));
     assert_eq!(validate_record(&record(1, "a", Some(fits))), Ok(()));
+}
+
+#[test]
+fn size_counting_matches_canonical_json_and_stops_at_the_limit() {
+    // Nesting, separators and escapes all count, exactly to the byte.
+    let sized =
+        |filler: usize| json!({ "a": [1, true, null, "q\"\n"], "b": {}, "c": "x".repeat(filler) });
+    let overhead = serde_json::to_string(&sized(0)).unwrap().len();
+    let at_limit = sized(MAX_PAYLOAD_BYTES - overhead);
+    assert_eq!(validate_record(&record(1, "a", Some(at_limit))), Ok(()));
+
+    for payload in [
+        sized(MAX_PAYLOAD_BYTES - overhead + 1),
+        json!("x".repeat(MAX_PAYLOAD_BYTES * 4)),
+        json!(vec![1; MAX_PAYLOAD_BYTES]),
+        // The walk ends at the limit, before it reaches the forbidden key.
+        json!(["x".repeat(MAX_PAYLOAD_BYTES), { "api_key": 1 }]),
+    ] {
+        assert_eq!(
+            validate_record(&record(1, "a", Some(payload))),
+            Err(SyncValidationError::PayloadTooLarge)
+        );
+    }
+}
+
+#[test]
+fn the_clock_saturates_instead_of_overflowing_or_rewinding() {
+    let top = hlc(MAX_WALL_MS, u32::MAX, "a");
+    assert_eq!(Hlc::after(MAX_WALL_MS, Some(u32::MAX), "a"), top);
+    assert_eq!(
+        Hlc::after(MAX_WALL_MS - 1, Some(u32::MAX), "a"),
+        hlc(MAX_WALL_MS, 0, "a")
+    );
+    assert_eq!(top.tick(u64::MAX, "a"), top);
+    assert_eq!(top.receive(&hlc(1, 0, "b"), 1, "a"), top);
+    // Out-of-range input clamps to the top, never back to counter zero.
+    let beyond = hlc(u64::MAX, 7, "b");
+    assert_eq!(beyond.tick(1, "a"), top);
+    assert_eq!(hlc(1, 0, "a").receive(&beyond, 1, "a"), top);
+}
+
+#[test]
+fn a_saturated_stamp_is_not_accepted_from_a_peer() {
+    let mut stamped = live(MAX_WALL_MS, "a", "x");
+    stamped.hlc.counter = u32::MAX;
+    assert_eq!(
+        validate_record(&stamped),
+        Err(SyncValidationError::WallClockOutOfRange)
+    );
+    stamped.hlc.counter -= 1;
+    assert_eq!(validate_record(&stamped), Ok(()));
 }
 
 #[test]

@@ -47,8 +47,7 @@ impl Hlc {
     /// stalled or went backwards.
     pub fn tick(&self, now_ms: u64, device_id: &str) -> Self {
         let wall_ms = self.wall_ms.max(now_ms.min(MAX_WALL_MS));
-        let seen = (wall_ms == self.wall_ms).then_some(self.counter);
-        Self::after(wall_ms, seen, device_id)
+        Self::after(wall_ms, self.counter_at(wall_ms), device_id)
     }
 
     /// Local clock after seeing `remote`. Strictly after both stamps. Only feed
@@ -61,19 +60,30 @@ impl Hlc {
             .min(MAX_WALL_MS);
         let seen = [self, remote]
             .into_iter()
-            .filter(|stamp| stamp.wall_ms == wall_ms)
-            .map(|stamp| stamp.counter)
+            .filter_map(|stamp| stamp.counter_at(wall_ms))
             .max();
         Self::after(wall_ms, seen, device_id)
     }
 
+    /// The counter a stamp at `wall_ms` must exceed. A stamp beyond
+    /// [`MAX_WALL_MS`] counts as saturated, so clamping it never rewinds.
+    fn counter_at(&self, wall_ms: u64) -> Option<u32> {
+        if self.wall_ms > MAX_WALL_MS {
+            Some(u32::MAX)
+        } else {
+            (self.wall_ms == wall_ms).then_some(self.counter)
+        }
+    }
+
     /// The first stamp at `wall_ms` after counter `seen`. A full counter carries
-    /// into the next millisecond.
+    /// into the next millisecond, and stays at `(MAX_WALL_MS, u32::MAX)` when
+    /// there is none. [`validate_record`] rejects that saturated stamp.
     fn after(wall_ms: u64, seen: Option<u32>, device_id: &str) -> Self {
         let (wall_ms, counter) = match seen.map(|counter| counter.checked_add(1)) {
             None => (wall_ms, 0),
             Some(Some(counter)) => (wall_ms, counter),
-            Some(None) => (wall_ms.saturating_add(1), 0),
+            Some(None) if wall_ms < MAX_WALL_MS => (wall_ms + 1, 0),
+            Some(None) => (MAX_WALL_MS, u32::MAX),
         };
         Self {
             wall_ms,

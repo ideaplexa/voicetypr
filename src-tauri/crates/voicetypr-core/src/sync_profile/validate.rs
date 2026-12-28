@@ -1,10 +1,12 @@
 //! Record validation, including the secret-key canary.
 
 use std::fmt;
+use std::io;
 
+use serde::Serialize;
 use serde_json::Value;
 
-use super::{merge::canonical_json, SyncEntityKind, SyncRecord};
+use super::{SyncEntityKind, SyncRecord};
 
 /// Canonical JSON bytes of `payload` plus any unknown envelope fields.
 pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
@@ -34,11 +36,17 @@ const FORBIDDEN_TERMS: &[&str] = &[
     "credentials",
     "privatekey",
     "licensekey",
+    "accesskey",
+    "accesskeys",
     "transcript",
     "transcripts",
     "audio",
     "clipboard",
 ];
+
+/// Also matched at the end of a word, where an acronym swallows the boundary
+/// (`OpenAIAPIKey`, `XAPIKey`).
+const FORBIDDEN_SUFFIXES: &[&str] = &["apikey", "apikeys", "accesskey", "accesskeys"];
 
 /// Errors never carry record content, so they are safe to report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +91,7 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max
 }
 
-/// Words of a JSON key, split at punctuation and camel-case boundaries.
+/// Words of a JSON key, split at punctuation, camel-case and digit boundaries.
 fn key_words(key: &str) -> Vec<String> {
     let chars: Vec<char> = key.chars().collect();
     let mut words = vec![String::new()];
@@ -94,9 +102,11 @@ fn key_words(key: &str) -> Vec<String> {
         }
         let previous = index.checked_sub(1).map(|i| chars[i]);
         let next_is_lower = chars.get(index + 1).is_some_and(|next| next.is_lowercase());
-        if ch.is_uppercase()
-            && previous.is_some_and(|p| p.is_lowercase() || (p.is_uppercase() && next_is_lower))
-        {
+        let camel = ch.is_uppercase()
+            && previous.is_some_and(|p| p.is_lowercase() || (p.is_uppercase() && next_is_lower));
+        let digit =
+            previous.is_some_and(|p| p.is_alphanumeric() && p.is_numeric() != ch.is_numeric());
+        if camel || digit {
             words.push(String::new());
         }
         if let Some(word) = words.last_mut() {
@@ -116,9 +126,16 @@ fn forbidden_term(key: &str) -> Option<&'static str> {
         .flat_map(char::to_lowercase)
         .collect();
     let find = |candidate: &str| FORBIDDEN_TERMS.iter().copied().find(|t| *t == candidate);
-    find(&whole).or_else(|| {
-        (0..words.len()).find_map(|start| {
-            (start + 1..=words.len()).find_map(|end| find(&words[start..end].concat()))
+    let suffix = |candidate: &str| {
+        FORBIDDEN_SUFFIXES
+            .iter()
+            .copied()
+            .find(|t| candidate.ends_with(t))
+    };
+    find(&whole).or_else(|| suffix(&whole)).or_else(|| {
+        (1..=words.len()).find_map(|end| {
+            suffix(&words[..end].concat())
+                .or_else(|| (0..end).find_map(|start| find(&words[start..end].concat())))
         })
     })
 }
@@ -130,18 +147,60 @@ fn check_key(key: &str) -> Result<(), SyncValidationError> {
     }
 }
 
-/// Depth is checked on the way down, which also bounds this recursion.
-fn scan(value: &Value, depth: usize) -> Result<(), SyncValidationError> {
+/// Compact JSON bytes still allowed. Writing past it fails, which stops the
+/// serializer without buffering anything.
+struct Budget(usize);
+
+impl io::Write for Budget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.take(bytes.len())
+            .map_err(|_| io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Budget {
+    fn take(&mut self, bytes: usize) -> Result<(), SyncValidationError> {
+        self.0 = self
+            .0
+            .checked_sub(bytes)
+            .ok_or(SyncValidationError::PayloadTooLarge)?;
+        Ok(())
+    }
+
+    fn json(&mut self, value: &(impl Serialize + ?Sized)) -> Result<(), SyncValidationError> {
+        serde_json::to_writer(self, value).map_err(|_| SyncValidationError::PayloadTooLarge)
+    }
+}
+
+/// Counts canonical JSON bytes (key order does not change the length) and checks
+/// keys in one walk that stops at the first limit. The depth check also bounds
+/// this recursion.
+fn scan(value: &Value, depth: usize, budget: &mut Budget) -> Result<(), SyncValidationError> {
     if depth > MAX_PAYLOAD_DEPTH {
         return Err(SyncValidationError::PayloadTooDeep);
     }
     match value {
-        Value::Object(map) => map.iter().try_for_each(|(key, child)| {
-            check_key(key)?;
-            scan(child, depth + 1)
-        }),
-        Value::Array(items) => items.iter().try_for_each(|child| scan(child, depth + 1)),
-        _ => Ok(()),
+        Value::Object(map) => {
+            budget.take(2 + map.len().saturating_sub(1))?;
+            map.iter().try_for_each(|(key, child)| {
+                budget.json(key)?;
+                budget.take(1)?;
+                check_key(key)?;
+                scan(child, depth + 1, budget)
+            })
+        }
+        Value::Array(items) => {
+            budget.take(2 + items.len().saturating_sub(1))?;
+            items
+                .iter()
+                .try_for_each(|child| scan(child, depth + 1, budget))
+        }
+        scalar => budget.json(scalar),
     }
 }
 
@@ -163,7 +222,9 @@ pub fn validate_record(record: &SyncRecord) -> Result<(), SyncValidationError> {
     if !bounded(&record.hlc.device_id, MAX_DEVICE_ID_BYTES) {
         return Err(Error::InvalidDeviceId);
     }
-    if record.hlc.wall_ms > MAX_WALL_MS {
+    // The saturated stamp is refused too: no clock could ever order after it.
+    let saturated = record.hlc.wall_ms == MAX_WALL_MS && record.hlc.counter == u32::MAX;
+    if record.hlc.wall_ms > MAX_WALL_MS || saturated {
         return Err(Error::WallClockOutOfRange);
     }
     match (&record.payload, record.tombstone) {
@@ -172,18 +233,14 @@ pub fn validate_record(record: &SyncRecord) -> Result<(), SyncValidationError> {
         _ => {}
     }
 
-    let mut bytes = 0;
+    let mut budget = Budget(MAX_PAYLOAD_BYTES);
     if let Some(payload) = &record.payload {
-        scan(payload, 0)?;
-        bytes += canonical_json(payload).len();
+        scan(payload, 0, &mut budget)?;
     }
     for (key, value) in &record.extra {
+        budget.take(key.len())?;
         check_key(key)?;
-        scan(value, 1)?;
-        bytes += key.len() + canonical_json(value).len();
-    }
-    if bytes > MAX_PAYLOAD_BYTES {
-        return Err(Error::PayloadTooLarge);
+        scan(value, 1, &mut budget)?;
     }
     Ok(())
 }
