@@ -11,7 +11,7 @@ use crate::commands::audio::{
 use crate::commands::license::RuntimeLicenseCache;
 use crate::commands::settings::get_settings;
 use crate::remote::client::{
-    self, RemoteServerConnection, TranscriptionRequest, TranscriptionSource,
+    self, RemoteDeliveryMode, RemoteServerConnection, TranscriptionRequest, TranscriptionSource,
 };
 use crate::transcription::{
     TranscriptionJob, TranscriptionResult, TranscriptionSource as ContractSource,
@@ -58,6 +58,35 @@ pub(super) async fn run_transcribe_muse(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum DeliverArg {
+    #[value(name = "return-text")]
+    ReturnText,
+    #[value(name = "paste-at-cursor")]
+    PasteAtCursor,
+}
+
+impl DeliverArg {
+    fn remote_delivery(self) -> Option<RemoteDeliveryMode> {
+        match self {
+            Self::ReturnText => None,
+            Self::PasteAtCursor => Some(RemoteDeliveryMode::PasteAtCursor),
+        }
+    }
+}
+
+pub(super) fn validate_delivery(
+    delivery: DeliverArg,
+    has_server: bool,
+) -> Result<(), &'static str> {
+    if delivery == DeliverArg::PasteAtCursor && !has_server {
+        return Err(
+            "--deliver paste-at-cursor only works with --server; local and cloud transcriptions return text only.",
+        );
+    }
+    Ok(())
+}
+
 pub(super) async fn run_transcribe(
     app: &tauri::AppHandle,
     args: TranscribeArgs,
@@ -65,6 +94,9 @@ pub(super) async fn run_transcribe(
     let files: Vec<&PathBuf> = std::iter::once(&args.file).chain(&args.also_file).collect();
     if let Some(missing) = files.iter().find(|file| !file.exists()) {
         return Err(format!("Audio file not found: {}", missing.display()).into());
+    }
+    if let Err(message) = validate_delivery(args.deliver, args.server.is_some()) {
+        return Err(message.into());
     }
     let target = match args.server.as_deref() {
         Some(server) => CliTarget::Remote {
@@ -161,6 +193,7 @@ async fn transcribe_one(
                     fingerprint: args.server_fingerprint.clone(),
                     plaintext_allowed: args.server_allow_plaintext,
                     language_override: args.language.clone(),
+                    delivery: args.deliver.remote_delivery(),
                 },
                 writing,
             )
@@ -258,6 +291,17 @@ pub(super) struct RemoteTranscriptionOptions {
     pub(super) fingerprint: Option<String>,
     pub(super) plaintext_allowed: bool,
     pub(super) language_override: Option<String>,
+    pub(super) delivery: Option<RemoteDeliveryMode>,
+}
+
+pub(super) fn add_remote_delivery_payload_field(
+    payload: &mut serde_json::Value,
+    delivery: Option<RemoteDeliveryMode>,
+    delivered: Option<bool>,
+) {
+    if delivery == Some(RemoteDeliveryMode::PasteAtCursor) {
+        payload["delivered"] = json!(delivered.unwrap_or(false));
+    }
 }
 
 pub(super) async fn transcribe_via_remote(
@@ -295,7 +339,8 @@ pub(super) async fn transcribe_via_remote(
         .with_language_and_task(
             Some(speech_language.clone()),
             Some(transcription_task.clone()),
-        );
+        )
+        .with_delivery(remote.delivery);
     let timeout_ms = client::timeout_ms_for_wav_file(
         normalized_file.path().to_string_lossy().as_ref(),
         TranscriptionSource::Upload,
@@ -327,6 +372,7 @@ pub(super) async fn transcribe_via_remote(
             .map_err(|error| std::io::Error::other(error.user_message()))?,
     };
 
+    let delivered = response.delivered;
     let mut payload = json!({
         "text": writing.final_text,
         "output_language": writing.output_language,
@@ -336,6 +382,7 @@ pub(super) async fn transcribe_via_remote(
         "model": response.model,
         "duration_ms": response.duration_ms,
     });
+    add_remote_delivery_payload_field(&mut payload, remote.delivery, delivered);
     add_cli_writing_payload_fields(&mut payload, cli_writing, true);
     Ok(payload)
 }

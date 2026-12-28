@@ -30,13 +30,16 @@ pub(super) async fn snapshot<R: Runtime>(
     let store = app.store("settings").map_err(|_| "Settings unavailable")?;
     let s = settings_store::snapshot(app, &store);
     let selected = Selection::read(app, &s).await?;
-    let (remote_selected, remote_available) = {
+    let (remote_selected, remote_available, remote_paste) = {
         let state = app.state::<Mutex<RemoteSettings>>();
         let remote = state.lock().await;
         let active = remote.get_active_connection();
         (
             active.is_some(),
             active.is_some_and(|c| c.status == ConnectionStatus::Online),
+            active
+                .and_then(|c| c.capabilities.as_ref())
+                .is_some_and(|capabilities| capabilities.supports_paste_at_cursor),
         )
     };
     let effective = if remote_selected {
@@ -66,6 +69,8 @@ pub(super) async fn snapshot<R: Runtime>(
         report["supports_structured_terms"] = json!(flags.supports_structured_terms);
         report["supports_vocabulary_terms"] = json!(flags.supports_vocabulary_terms);
         report["supports_translate_task"] = json!(flags.supports_translate_task);
+        report["supports_paste_at_cursor"] =
+            json!(engine == ProviderEngine::Remote && remote_paste);
         stt.push(json!({
             "id": engine.as_str(), "selected": selected.engine == Some(engine), "effective": effective == Some(engine),
             "model": model, "configured": configured, "available": available,

@@ -1,5 +1,6 @@
 use clap::Parser;
 use serde_json::json;
+use voicetypr_core::remote_protocol::RemoteDeliveryMode;
 
 use crate::audio::silence_detector::SilenceDetectorEvent;
 use crate::transcription::{
@@ -7,7 +8,10 @@ use crate::transcription::{
 };
 
 use super::record::{resolve_cli_model_selection, wait_for_capture_end, CaptureEnd};
-use super::transcribe::{cli_license_decision, cli_transcription_gate, measure_build_allows_cli};
+use super::transcribe::{
+    add_remote_delivery_payload_field, cli_license_decision, cli_transcription_gate,
+    measure_build_allows_cli, validate_delivery, DeliverArg,
+};
 use super::writing::{
     add_cli_writing_payload_fields, merge_cli_writing_settings, CliWritingContext,
 };
@@ -605,5 +609,47 @@ fn every_transcribing_command_needs_this_devices_license_even_with_a_server() {
             cli_transcription_gate(&command, &Ok(license(LicenseState::Expired))),
             Ok(())
         );
+    }
+}
+
+#[test]
+fn deliver_defaults_to_return_text_and_accepts_both_modes() {
+    let base = ["voicetypr", "transcribe", "--file", "test.wav"];
+    assert_eq!(transcribe_args(&base).deliver, DeliverArg::ReturnText);
+    for (value, expected) in [
+        ("return-text", DeliverArg::ReturnText),
+        ("paste-at-cursor", DeliverArg::PasteAtCursor),
+    ] {
+        let argv = [&base[..], &["--deliver", value]].concat();
+        assert_eq!(transcribe_args(&argv).deliver, expected);
+    }
+    let argv = [&base[..], &["--deliver", "type-it"]].concat();
+    assert!(Cli::try_parse_from(argv).is_err());
+}
+
+#[test]
+fn paste_at_cursor_is_rejected_without_a_remote_server() {
+    let error = validate_delivery(DeliverArg::PasteAtCursor, false).unwrap_err();
+    assert!(error.contains("--server"), "{error}");
+    assert!(validate_delivery(DeliverArg::PasteAtCursor, true).is_ok());
+    assert!(validate_delivery(DeliverArg::ReturnText, false).is_ok());
+    assert!(validate_delivery(DeliverArg::ReturnText, true).is_ok());
+}
+
+#[test]
+fn json_reports_delivered_only_when_paste_was_requested() {
+    for (delivered, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
+        let mut payload = json!({ "text": "hi" });
+        add_remote_delivery_payload_field(
+            &mut payload,
+            Some(RemoteDeliveryMode::PasteAtCursor),
+            delivered,
+        );
+        assert_eq!(payload["delivered"], expected);
+    }
+    for delivery in [None, Some(RemoteDeliveryMode::ReturnText)] {
+        let mut payload = json!({ "text": "hi" });
+        add_remote_delivery_payload_field(&mut payload, delivery, Some(true));
+        assert!(payload.get("delivered").is_none());
     }
 }

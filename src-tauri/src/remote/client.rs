@@ -35,6 +35,9 @@ pub use timeout::timeout_ms_for_wav_file;
 pub use transport::probe_transport;
 
 #[allow(unused_imports)]
+pub use voicetypr_core::remote_protocol::RemoteDeliveryMode;
+
+#[allow(unused_imports)]
 pub use types::RemoteServerConnection;
 #[allow(unused_imports)]
 pub use types::TranscriptionRequest;

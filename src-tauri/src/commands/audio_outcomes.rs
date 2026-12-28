@@ -72,10 +72,12 @@ pub(super) fn transcription_failure_class(failure: &TranscriptionFailure) -> Str
         TranscriptionFailure::Remote(err) => match err {
             RemoteClientError::IdentityChanged { .. }
             | RemoteClientError::AuthFailed { .. }
-            | RemoteClientError::HostLicense { .. } => "remote_auth",
+            | RemoteClientError::HostLicense { .. }
+            | RemoteClientError::RemotePasteDisabled { .. } => "remote_auth",
             RemoteClientError::Timeout { .. } => "remote_timeout",
             RemoteClientError::ConnectFailed { .. } => "remote_connect",
-            RemoteClientError::HttpStatus { .. } => "remote_http",
+            RemoteClientError::HttpStatus { .. }
+            | RemoteClientError::InvalidDeliveryMode { .. } => "remote_http",
             RemoteClientError::ResponseDecode { .. } | RemoteClientError::ResponseSchema { .. } => {
                 "remote_response"
             }
@@ -151,6 +153,8 @@ fn remote_client_error_kind(error: &RemoteClientError) -> &'static str {
         RemoteClientError::IdentityChanged { .. } => "remote_identity_changed",
         RemoteClientError::AuthFailed { .. } => "remote_auth_failed",
         RemoteClientError::HostLicense { .. } => "remote_host_license",
+        RemoteClientError::RemotePasteDisabled { .. } => "remote_paste_disabled",
+        RemoteClientError::InvalidDeliveryMode { .. } => "remote_invalid_delivery_mode",
         RemoteClientError::Timeout { .. } => "remote_timeout",
         RemoteClientError::ConnectFailed { .. } => "remote_connect_failed",
         RemoteClientError::HttpStatus { .. } => "remote_http_status",
