@@ -17,29 +17,36 @@ function loadApplicationIcon(processPath: string): Promise<string | null> {
 export function RecentRecordingApplicationIcon({
   appName,
   processPath,
+  fallbackProcessPath,
   size = 4,
 }: {
   appName: string;
   processPath?: string;
+  /** The app's newest path, tried when this row's own has no icon. */
+  fallbackProcessPath?: string;
   size?: 4 | 7 | 8;
 }) {
-  const [loaded, setLoaded] = useState<{ path: string; icon: string | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; icon: string | null } | null>(null);
   const supportsApplicationIcon = isMacOS || isWindows;
+  const path = processPath || fallbackProcessPath;
+  const fallback = fallbackProcessPath !== path ? fallbackProcessPath : undefined;
+  const key = JSON.stringify([path, fallback]);
 
   useEffect(() => {
-    if (!supportsApplicationIcon || !processPath) return;
+    if (!supportsApplicationIcon || !path) return;
 
     let cancelled = false;
-    void loadApplicationIcon(processPath).then((loadedIcon) => {
-      if (!cancelled) setLoaded({ path: processPath, icon: loadedIcon });
-    });
+    void loadApplicationIcon(path)
+      .then((own) => own ?? (fallback ? loadApplicationIcon(fallback) : null))
+      .then((icon) => {
+        if (!cancelled) setLoaded({ key, icon });
+      });
     return () => {
       cancelled = true;
     };
-  }, [processPath, supportsApplicationIcon]);
+  }, [path, fallback, key, supportsApplicationIcon]);
 
-  const icon =
-    supportsApplicationIcon && loaded && loaded.path === processPath ? loaded.icon : null;
+  const icon = supportsApplicationIcon && loaded && loaded.key === key ? loaded.icon : null;
 
   return (
     <span

@@ -89,6 +89,28 @@ describe("RecentRecordingApplicationIcon", () => {
     expect(screen.getByLabelText("Application: Notepad").querySelector("img")).not.toBeInTheDocument();
   });
 
+  it("tries the app's newest path when the row's own path has no icon", async () => {
+    platform.isMacOS = false;
+    platform.isWindows = true;
+    const stale = String.raw`C:\Apps\Notepad_1\Notepad.exe`;
+    const newest = String.raw`C:\Apps\Notepad_2\Notepad.exe`;
+    const icon = "data:image/png;base64,bmV3ZXN0";
+    invokeMock.mockImplementation(async (_command: string, args?: { processPath?: string }) =>
+      args?.processPath === newest ? icon : null,
+    );
+
+    render(
+      <RecentRecordingApplicationIcon
+        appName="Notepad"
+        processPath={stale}
+        fallbackProcessPath={newest}
+      />,
+    );
+    const badge = screen.getByLabelText("Application: Notepad");
+    await waitFor(() => expect(badge.querySelector("img")).toHaveAttribute("src", icon));
+    expect(invokeMock).toHaveBeenCalledWith("get_application_icon", { processPath: stale });
+  });
+
   it("drops the previous icon while a new process path is loading", async () => {
     platform.isMacOS = false;
     platform.isWindows = true;

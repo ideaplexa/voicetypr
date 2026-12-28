@@ -89,33 +89,42 @@ pub fn canonical_app_identity(raw: &str) -> String {
         "brave" | "brave browser" => "brave browser".into(),
         "code" | "vscode" | "vs code" | "visual studio code" => "visual studio code".into(),
         "arc" | "arc browser" => "arc browser".into(),
-        "code - insiders" | "vs code insiders" | "visual studio code - insiders" => {
-            "visual studio code - insiders".into()
-        }
-        "opera" | "opera internet browser" => "opera".into(),
-        "zen" | "zen browser" => "zen".into(),
-        "windowsterminal" | "wt" | "windows terminal" | "windows terminal host" => {
-            "windows terminal".into()
-        }
-        "wezterm-gui" | "wezterm" => "wezterm".into(),
-        "powershell" | "pwsh" | "windows powershell" => "windows powershell".into(),
-        "cmd" | "command prompt" | "windows command processor" => "command prompt".into(),
-        "winword" | "microsoft word" => "microsoft word".into(),
-        "excel" | "microsoft excel" => "microsoft excel".into(),
-        "powerpnt" | "microsoft powerpoint" => "microsoft powerpoint".into(),
-        "olk" | "outlook" | "microsoft outlook" => "microsoft outlook".into(),
-        "ms-teams" | "teams" | "microsoft teams" => "microsoft teams".into(),
-        "onenote" | "microsoft onenote" => "microsoft onenote".into(),
-        "whatsapp" | "whatsapp.root" => "whatsapp".into(),
-        "telegram" | "telegram desktop" => "telegram".into(),
-        "explorer" | "windows explorer" | "file explorer" => "file explorer".into(),
-        "mstsc" | "remote desktop connection" | "remote desktop" => "remote desktop".into(),
         _ => stem.into(),
     }
 }
 
+/// Identity for matching only: [`canonical_app_identity`] plus the other names
+/// Voicetypr records for the same Windows app. Sync IDs are derived from the
+/// canonical identity, so aliases belong here and never there. `pwsh` and
+/// `powershell` are different shells: a rule for one never covers the other.
+pub fn match_app_identity(raw: &str) -> String {
+    let canonical = canonical_app_identity(raw);
+    match canonical.as_str() {
+        "code - insiders" | "vs code insiders" => "visual studio code - insiders",
+        "opera internet browser" => "opera",
+        "zen browser" => "zen",
+        "windowsterminal" | "wt" | "windows terminal host" => "windows terminal",
+        "wezterm-gui" => "wezterm",
+        "powershell" => "windows powershell",
+        "powershell 7" => "pwsh",
+        "cmd" | "windows command processor" => "command prompt",
+        "winword" => "microsoft word",
+        "excel" => "microsoft excel",
+        "powerpnt" => "microsoft powerpoint",
+        "olk" | "outlook" => "microsoft outlook",
+        "ms-teams" | "teams" => "microsoft teams",
+        "onenote" => "microsoft onenote",
+        "whatsapp.root" => "whatsapp",
+        "telegram desktop" => "telegram",
+        "explorer" | "windows explorer" => "file explorer",
+        "mstsc" | "remote desktop connection" => "remote desktop",
+        _ => return canonical,
+    }
+    .into()
+}
+
 pub fn same_app_identity(left: &str, right: &str) -> bool {
-    canonical_app_identity(left) == canonical_app_identity(right)
+    match_app_identity(left) == match_app_identity(right)
 }
 
 /// Match specificity of one rule against the destination. Larger wins; equal
@@ -144,18 +153,23 @@ pub fn rule_match_specificity(rule: &AppFormattingRule, active_app: &ContextHint
 /// terminals require an exact name so a loose row never runs a command.
 pub fn app_name_target_matches(target: &str, active_app: &ContextHint) -> bool {
     let dotted = target.trim().contains('.');
-    let target = canonical_app_identity(target);
-    let Some(app_name) = active_app.app_name.as_deref().map(canonical_app_identity) else {
+    let Some(app_name) = active_app.app_name.as_deref() else {
         return false;
     };
-    if target.is_empty() || app_name.is_empty() {
-        return false;
-    }
-    if classify(active_app) == AppCategory::Terminal || dotted {
-        app_name == target
-    } else {
-        app_name.contains(&target)
-    }
+    let exact = classify(active_app) == AppCategory::Terminal || dotted;
+    // Aliases only widen what the canonical identities already match.
+    [canonical_app_identity, match_app_identity]
+        .into_iter()
+        .any(|identity| {
+            let (target, app_name) = (identity(target), identity(app_name));
+            !target.is_empty()
+                && !app_name.is_empty()
+                && if exact {
+                    app_name == target
+                } else {
+                    app_name.contains(&target)
+                }
+        })
 }
 
 /// The first strongest matching rule. Ties keep settings order; callers that
@@ -252,6 +266,37 @@ mod tests {
             assert!(same_app_identity(saved, runtime));
         }
         assert!(!same_app_identity("Google Chrome", "msedge.exe"));
+    }
+
+    #[test]
+    fn display_names_match_saved_rules_without_merging_the_two_powershells() {
+        for (saved, runtime) in [
+            ("winword", "Microsoft Word"),
+            ("Microsoft Outlook", "Outlook"),
+            ("cmd", "Command Prompt"),
+            ("VS Code", "VS Code Insiders"),
+        ] {
+            let app = ContextHint {
+                app_name: Some(runtime.into()),
+                ..ContextHint::default()
+            };
+            assert!(app_name_target_matches(saved, &app), "{saved} {runtime}");
+        }
+        for (left, right) in [
+            ("pwsh", "powershell"),
+            ("PowerShell 7", "Windows PowerShell"),
+            ("pwsh", "Windows PowerShell"),
+            ("powershell", "PowerShell 7"),
+        ] {
+            assert!(!same_app_identity(left, right), "{left} {right}");
+            for (saved, runtime) in [(left, right), (right, left)] {
+                let app = ContextHint {
+                    app_name: Some(runtime.into()),
+                    ..ContextHint::default()
+                };
+                assert!(!app_name_target_matches(saved, &app), "{saved} {runtime}");
+            }
+        }
     }
 
     #[test]

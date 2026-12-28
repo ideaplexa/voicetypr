@@ -62,7 +62,8 @@ export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
           {app ? (
             <RecentRecordingApplicationIcon
               appName={app}
-              processPath={item.writing?.context_hint?.process_path || fallbackProcessPath}
+              processPath={item.writing?.context_hint?.process_path}
+              fallbackProcessPath={fallbackProcessPath}
             />
           ) : null}
           {name}

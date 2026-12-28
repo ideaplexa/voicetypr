@@ -11,12 +11,12 @@ const iconRenders = vi.hoisted(() => ({
 vi.mock("./RecentRecordingApplicationIcon", () => ({
   RecentRecordingApplicationIcon: ({
     appName,
-    processPath,
+    fallbackProcessPath,
   }: {
     appName: string;
-    processPath?: string;
+    fallbackProcessPath?: string;
   }) => {
-    iconRenders.paths.set(appName, processPath);
+    iconRenders.paths.set(appName, fallbackProcessPath);
     iconRenders.byApp.set(appName, (iconRenders.byApp.get(appName) ?? 0) + 1);
     return null;
   },

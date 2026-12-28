@@ -34,7 +34,8 @@ const KNOWN: &[(&[&str], &str)] = &[
         "Windows Terminal",
     ),
     (&["wezterm-gui", "wezterm"], "WezTerm"),
-    (&["powershell", "pwsh", "windows powershell"], "PowerShell"),
+    (&["pwsh", "powershell 7"], "PowerShell 7"),
+    (&["powershell", "windows powershell"], "Windows PowerShell"),
     (
         &["cmd", "command prompt", "windows command processor"],
         "Command Prompt",
@@ -78,13 +79,18 @@ const GENERIC_DESCRIPTIONS: &[&str] = &[
     "microsoft windows operating system",
 ];
 
+/// The product one of whose known names satisfies `matches`.
+pub(crate) fn product_where(matches: impl Fn(&str) -> bool) -> Option<&'static str> {
+    KNOWN
+        .iter()
+        .find(|(aliases, _)| aliases.iter().any(|alias| matches(alias)))
+        .map(|(_, display)| *display)
+}
+
 fn known(name: &str) -> Option<&'static str> {
     let lower = name.trim().to_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-    KNOWN
-        .iter()
-        .find(|(aliases, _)| aliases.contains(&stem))
-        .map(|(_, display)| *display)
+    product_where(|alias| alias == stem)
 }
 
 /// The product name for an app name or process stem; unknown names are kept.
@@ -246,6 +252,37 @@ mod tests {
                     "{alias} must stay the same app as {display}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn press_enter_for_one_powershell_never_covers_the_other() {
+        use crate::writing::{AppFormattingRule, ContextHint, WritingSettings};
+        let take = |path: &str| ContextHint {
+            app_name: Some(for_windows_process("", path)),
+            process_path: Some(path.into()),
+            ..Default::default()
+        };
+        let seven = take(r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let windows = take(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert_ne!(seven.app_name, windows.app_name);
+        for (target, allowed, refused) in [
+            ("pwsh", &seven, &windows),
+            ("PowerShell 7", &seven, &windows),
+            ("powershell", &windows, &seven),
+            ("Windows PowerShell", &windows, &seven),
+        ] {
+            let rule: AppFormattingRule = serde_json::from_value(serde_json::json!({
+                "app_name": target, "preset": "Message", "press_enter": true
+            }))
+            .unwrap();
+            let settings = WritingSettings {
+                app_formatting_rules: vec![rule],
+                ..Default::default()
+            };
+            let enters = |app| crate::insertion::send::app_wants_enter(&settings, Some(app));
+            assert!(enters(allowed), "{target}");
+            assert!(!enters(refused), "{target}");
         }
     }
 

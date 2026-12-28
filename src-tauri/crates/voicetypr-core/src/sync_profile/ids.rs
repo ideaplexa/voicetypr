@@ -114,3 +114,30 @@ pub fn tone_profile_id(app_or_domain: &str) -> String {
 pub fn writing_setting_id(field_key: &str) -> String {
     id("ws", &[&fold(field_key)])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// IDs already on users' devices: changing one tombstones the item on every
+    /// client still computing the old value.
+    #[test]
+    fn ids_for_existing_app_names_never_change() {
+        for (name, hash) in [
+            ("winword", "a7aadab8c79c4f04f15084942d5e4bfc"),
+            ("olk", "518a06017e156205d52f5c81a5c30112"),
+            ("Microsoft Outlook", "62a3fa573141abf00d072c8707b076f6"),
+            ("Visual Studio Code", "6c044140cd440ae5c3b3e11dd31f700b"),
+            ("msedge", "e6615e272f474f8867876b6144a5ffcd"),
+            ("cmd", "518a3da89f156205d52f5c81bcd33c46"),
+            ("pwsh", "263fd347734f9d2d515e971e8f5c3f3b"),
+            ("powershell", "73ee012a6c37e04029200fbcfc3d6cbd"),
+        ] {
+            let rule: AppFormattingRule =
+                serde_json::from_value(serde_json::json!({"app_name": name, "preset": "Message"}))
+                    .unwrap();
+            assert_eq!(app_rule_id(&rule), format!("ar_{hash}"), "{name}");
+            assert_eq!(tone_profile_id(name), format!("tp_{hash}"), "{name}");
+        }
+    }
+}
