@@ -10,24 +10,17 @@ import type { AppSettings, UpdateChannel } from "@/types";
 import { createLogger } from "@/lib/logger";
 import { openReleaseLink, releasePageUrl } from "@/lib/releaseNotes";
 import { isStoreDistribution, type DistributionInfo } from "@/types/distribution";
-import { getErrorMessage } from "@/utils/error";
+import {
+  classifyStaleInstallError,
+  decideStaleRefreshAction,
+  type StaleInstallReason,
+} from "@/services/updateStaleRecovery";
 
 const log = createLogger("update");
 
 const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
 const LAST_UPDATE_CHECK_KEY = "last_update_check";
 const JUST_UPDATED_KEY = "just_updated_version";
-const UPDATE_CHANGED_ERROR_PREFIX = "Available update changed from ";
-const UPDATE_NOT_AVAILABLE_ERROR = "No update is currently available";
-
-type StaleInstallReason = "changed" | "unavailable" | null;
-
-function classifyStaleInstallError(error: unknown): StaleInstallReason {
-  const errorMessage = getErrorMessage(error, "");
-  if (errorMessage.startsWith(UPDATE_CHANGED_ERROR_PREFIX)) return "changed";
-  if (errorMessage === UPDATE_NOT_AVAILABLE_ERROR) return "unavailable";
-  return null;
-}
 
 export interface AppUpdateInfo {
   version: string;
@@ -513,7 +506,7 @@ export class UpdateService {
 
   private async recoverFromStaleInstall(
     staleUpdate: AppUpdateInfo,
-    reason: Exclude<StaleInstallReason, null>,
+    reason: StaleInstallReason,
     epoch: number,
     allowRefreshRetry: boolean,
   ): Promise<void> {
@@ -533,12 +526,7 @@ export class UpdateService {
         } catch (storageError) {
           log.warn("Failed to record last update check timestamp:", storageError);
         }
-        this.setStatus({
-          checking: false,
-          available: null,
-          lastChecked: now,
-          result: "current",
-        });
+        this.setStatus({ checking: false, available: null, lastChecked: now, result: "current" });
         toast.info("You're on the latest version!");
         return;
       }
@@ -550,34 +538,17 @@ export class UpdateService {
       if (outcome.kind === "skipped") outcome = await this.runCheck(false);
       if (epoch !== this.channelEpoch) return;
 
-      switch (outcome.kind) {
-        case "update":
-          if (allowRefreshRetry && outcome.update.version !== staleUpdate.version) {
-            toast.info(`Update ${outcome.update.version} is now available.`);
-            handedOff = true;
-            await this.beginInstall(outcome.update, {
-              allowRefreshRetry: false,
-              alreadyLocked: true,
-            });
-            return;
-          }
-          if (outcome.update.version !== staleUpdate.version) {
-            toast.info(`Update ${outcome.update.version} is now available. Try installing again.`);
-          } else {
-            toast.error("Failed to install update");
-          }
-          return;
-        case "current":
-          toast.info("You're on the latest version!");
-          return;
-        case "store":
-          toast.info("Updates are handled by Microsoft Store");
-          return;
-        case "error":
-          toast.error("A newer update is available, but checking for it failed. Try again.");
-          return;
-        default:
-          return;
+      const decision = decideStaleRefreshAction(outcome, staleUpdate.version, allowRefreshRetry);
+      if (decision.kind === "reprompt") {
+        toast.info(decision.toast.message);
+        handedOff = true;
+        await this.beginInstall(decision.update, {
+          allowRefreshRetry: false,
+          alreadyLocked: true,
+        });
+      } else if (decision.kind === "toast") {
+        if (decision.toast.level === "error") toast.error(decision.toast.message);
+        else toast.info(decision.toast.message);
       }
     } finally {
       if (!handedOff) {
