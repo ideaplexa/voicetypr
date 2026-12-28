@@ -80,6 +80,25 @@ impl Drop for DecodeCancel {
     }
 }
 
+/// The cancel flag handed to Parakeet's engine backend for a remote decode.
+///
+/// macOS Core ML stops a cancellation by killing and reaping its sidecar,
+/// forcing a cold model reload. A preemptible preview must not pay that: it
+/// finishes its own short decode and checks cancellation around it instead.
+/// Windows ONNX cancels cooperatively inside its slot, so previews and every
+/// dictation or upload take forward the flag on every platform.
+fn parakeet_engine_cancel(
+    use_case: EngineUse,
+    os: &str,
+    cancelled: &Arc<AtomicBool>,
+) -> Option<Arc<AtomicBool>> {
+    if use_case == EngineUse::Preview && os == "macos" {
+        None
+    } else {
+        Some(Arc::clone(cancelled))
+    }
+}
+
 /// Takes the engine turn for a remote decode. A preview only takes a free
 /// engine and never waits; a dictation or upload window keeps its blocking
 /// priority turn.
@@ -209,6 +228,7 @@ impl RealTranscriptionContext {
                     }),
                     translate_to_english,
                     Arc::clone(&decode_cancel),
+                    turn,
                 )?,
                 _ => {
                     let whisper_language = spoken_language.map(|language| {
@@ -358,6 +378,7 @@ impl RealTranscriptionContext {
     }
 
     /// Transcribe using Parakeet sidecar
+    #[allow(clippy::too_many_arguments)]
     fn transcribe_with_parakeet(
         &self,
         audio_path: &Path,
@@ -366,6 +387,7 @@ impl RealTranscriptionContext {
         spoken_language: Option<String>,
         translate_to_english: bool,
         cancelled: Arc<AtomicBool>,
+        use_case: EngineUse,
     ) -> Result<TranscriptionResult, String> {
         if cancelled.load(Ordering::Relaxed) {
             return Err("Parakeet transcription cancelled".to_string());
@@ -373,6 +395,7 @@ impl RealTranscriptionContext {
         let app_handle = self.app_handle.as_ref().ok_or_else(|| {
             "Parakeet transcription requires AppHandle but none was provided".to_string()
         })?;
+        let engine_cancel = parakeet_engine_cancel(use_case, std::env::consts::OS, &cancelled);
 
         log::info!(
             "Using Parakeet engine for transcription with model '{}'",
@@ -414,17 +437,20 @@ impl RealTranscriptionContext {
                         .load_model_with_cancel(
                             &app_handle_clone,
                             &model_name_owned,
-                            Some(Arc::clone(&cancelled)),
+                            engine_cancel.clone(),
                         )
                         .await
                         .map_err(|e| format!("Failed to load Parakeet model: {}", e))?;
+                }
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("Parakeet transcription cancelled".to_string());
                 }
 
                 // Perform transcription
                 let mut options = crate::parakeet::manager::ParakeetTranscriptionOptions::new(
                     spoken_language.clone(),
                     translate_to_english,
-                    Some(Arc::clone(&cancelled)),
+                    engine_cancel,
                 );
                 options.warm_wait_ms = warm_wait_ms;
                 options.coreml_preloaded = !admission_loads_model;
@@ -437,6 +463,9 @@ impl RealTranscriptionContext {
                     )
                     .await
                     .map_err(|e| format!("Parakeet transcription failed: {}", e))?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("Parakeet transcription cancelled".to_string());
+                }
 
                 match response {
                     ParakeetResponse::Transcription {

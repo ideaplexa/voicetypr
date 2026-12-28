@@ -85,3 +85,21 @@ fn preview_cancel_flag_follows_external_stop_and_waiting_dictation() {
     drop(held);
     waiter.join().unwrap();
 }
+
+#[test]
+fn parakeet_engine_cancel_is_suppressed_only_for_macos_previews() {
+    let flag = Arc::new(AtomicBool::new(false));
+    for (os, use_case, forwarded) in [
+        ("windows", EngineUse::Preview, true),
+        ("macos", EngineUse::Preview, false),
+        ("windows", EngineUse::Dictation, true),
+        ("macos", EngineUse::Dictation, true),
+        ("macos", EngineUse::UploadWindow, true),
+    ] {
+        let got = parakeet_engine_cancel(use_case, os, &flag);
+        assert_eq!(got.is_some(), forwarded, "{os} {use_case:?}");
+        if let Some(got) = got {
+            assert!(Arc::ptr_eq(&got, &flag));
+        }
+    }
+}
