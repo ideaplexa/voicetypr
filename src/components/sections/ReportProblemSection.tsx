@@ -8,6 +8,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { WhatsNewDialog } from "@/components/WhatsNewDialog";
 import { ModelCreditsDialog } from "@/components/ModelCreditsDialog";
 import type { SettingsPane } from "@/components/navigation";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   ChoiceLink,
@@ -27,6 +28,7 @@ import { getModelDisplayName } from "@/lib/model-display";
 import { createLogger } from "@/lib/logger";
 
 const log = createLogger("report-problem");
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function ReportProblemSection({
   onNavigateSettingsPane,
   onOpenCapabilities,
@@ -53,6 +55,8 @@ export function ReportProblemSection({
       active = false;
     };
   }, []);
+  const [email, setEmail] = useState("");
+  const [emailError, setEmailError] = useState("");
   const [message, setMessage] = useState("");
   const [messageError, setMessageError] = useState("");
   const [submitError, setSubmitError] = useState("");
@@ -87,8 +91,19 @@ export function ReportProblemSection({
   }, [clearCopyTimer]);
 
   const handleSubmitReport = async () => {
+    const trimmedEmail = email.trim();
     const trimmedMessage = message.trim();
     let isValid = true;
+
+    if (!trimmedEmail) {
+      setEmailError("Please enter your email address so we can reply.");
+      isValid = false;
+    } else if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      setEmailError("Please enter a valid email address.");
+      isValid = false;
+    } else {
+      setEmailError("");
+    }
 
     if (!trimmedMessage) {
       setMessageError("Please describe the issue you are experiencing.");
@@ -111,7 +126,7 @@ export function ReportProblemSection({
       try {
         data = await gatherManualReportData(
           undefined,
-          undefined,
+          trimmedEmail,
           trimmedMessage,
           currentModelLabel,
         );
@@ -133,6 +148,7 @@ export function ReportProblemSection({
       if (result.success) {
         setSent(true);
         setFallbackReportData(null);
+        setEmail("");
         setMessage("");
         toast.success("Report submitted. Thank you.");
         return;
@@ -188,6 +204,33 @@ export function ReportProblemSection({
       }}
       noValidate
     >
+      <label htmlFor="report-email" className="sr-only">
+        Email address
+      </label>
+      <Input
+        id="report-email"
+        name="email"
+        type="email"
+        autoComplete="email"
+        placeholder="Your email (so we can reply)"
+        value={email}
+        onChange={(event) => {
+          setEmail(event.target.value);
+          if (emailError) setEmailError("");
+          if (submitError) resetSubmitFallback();
+        }}
+        maxLength={254}
+        required
+        disabled={isSubmitting}
+        aria-invalid={Boolean(emailError)}
+        aria-describedby={emailError ? "report-email-error" : undefined}
+        className="h-10 rounded-[10px] border-0 bg-background px-3 text-[13px] leading-[normal] text-foreground shadow-none ring-1 ring-inset ring-border placeholder:text-muted-foreground md:text-[13px]"
+      />
+      {emailError ? (
+        <FieldError id="report-email-error" className="text-muted-foreground">
+          {emailError}
+        </FieldError>
+      ) : null}
       <label htmlFor="report-message" className="sr-only">
         What were you doing, and what went wrong?
       </label>
