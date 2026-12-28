@@ -47,8 +47,8 @@ function minutesAgo(then: number): string {
 
 function updateStatusLine(update: ReturnType<typeof useUpdateStatus>): string {
   if (update.install === "restart_pending") return `Update ${update.restartVersion ?? ""} installed. Restart to finish.`.replace("  ", " ");
-  if (update.install === "installing") return "Installing the update…";
   if (update.checking) return "Checking…";
+  if (update.install === "installing") return "Installing the update…";
   if (update.available) return `Update ${update.available.version} is ready to install.`;
   if (update.result === "error") return "Couldn't check. Try again.";
   if (update.result === "current" && update.lastChecked)
@@ -213,7 +213,7 @@ export function AppBehaviorCard({
                       variant="outline"
                       size="sm"
                       onClick={() => void handleCheckUpdate()}
-                      disabled={update.checking || isCheckingUpdate}
+                      disabled={update.checking || isCheckingUpdate || update.install !== "idle"}
                     >
                       Check now
                     </Button>
@@ -247,7 +247,7 @@ export function AppBehaviorCard({
                     onValueChange={(value) =>
                       value != null && void handleUpdateChannelChange(value)
                     }
-                    disabled={isChangingUpdateChannel || isCheckingUpdate}
+                    disabled={isChangingUpdateChannel || isCheckingUpdate || update.install !== "idle"}
                   >
                     <SelectTrigger className="w-[110px]" aria-label="Update channel">
                       <SelectValue />
@@ -328,7 +328,7 @@ export function AppBehaviorCard({
                 ]}
                 value={updateChannel ?? "stable"}
                 onValueChange={(value) => value != null && void handleUpdateChannelChange(value)}
-                disabled={isChangingUpdateChannel || isCheckingUpdate}
+                disabled={isChangingUpdateChannel || isCheckingUpdate || update.install !== "idle"}
               >
                 <SelectTrigger className="w-full md:w-[190px]" aria-label="Update channel">
                   <SelectValue />

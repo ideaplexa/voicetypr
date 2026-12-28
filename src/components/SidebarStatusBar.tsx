@@ -107,7 +107,7 @@ export function SidebarStatusBar({
     <button
       type="button"
       onClick={() => void check()}
-      disabled={checking}
+      disabled={checking || installing}
       aria-label={checking ? "Checking for updates" : "Check for updates"}
       title={checking ? "Checking…" : "Check for updates"}
       className={cn("flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:text-foreground", focusRing)}

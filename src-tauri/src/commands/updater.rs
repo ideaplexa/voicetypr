@@ -23,6 +23,11 @@ fn updates_itself(identifier: &str) -> bool {
 
 static UPDATE_OPERATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub const UPDATE_CHANNEL_EXPLICIT_KEY: &str = "update_channel_explicit";
+const UPDATE_NOT_AVAILABLE_ERROR: &str = "No update is currently available";
+
+fn update_changed_error(expected: &str, actual: &str) -> String {
+    format!("Available update changed from {expected} to {actual}; check again before installing")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateChannel {
@@ -185,13 +190,10 @@ pub async fn install_app_update(app: AppHandle, expected_version: String) -> Res
         .check()
         .await
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| "No update is currently available".to_string())?;
+        .ok_or_else(|| UPDATE_NOT_AVAILABLE_ERROR.to_string())?;
 
     if update.version != expected_version {
-        return Err(format!(
-            "Available update changed from {expected_version} to {}; check again before installing",
-            update.version
-        ));
+        return Err(update_changed_error(&expected_version, &update.version));
     }
 
     let bytes = update
@@ -220,8 +222,8 @@ mod admission_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        updates_itself, UpdateChannel, BETA_UPDATE_ENDPOINT, STABLE_UPDATE_ENDPOINT,
-        UPDATE_CHANNEL_EXPLICIT_KEY,
+        update_changed_error, updates_itself, UpdateChannel, BETA_UPDATE_ENDPOINT,
+        STABLE_UPDATE_ENDPOINT, UPDATE_CHANNEL_EXPLICIT_KEY, UPDATE_NOT_AVAILABLE_ERROR,
     };
 
     #[test]
@@ -289,6 +291,18 @@ mod tests {
         assert_ne!(
             UpdateChannel::Stable.endpoint(),
             UpdateChannel::Beta.endpoint()
+        );
+    }
+
+    #[test]
+    fn stale_install_error_messages_match_frontend_contract() {
+        assert_eq!(
+            UPDATE_NOT_AVAILABLE_ERROR,
+            "No update is currently available"
+        );
+        assert_eq!(
+            update_changed_error("2.2.0-beta.8", "2.2.0-beta.10"),
+            "Available update changed from 2.2.0-beta.8 to 2.2.0-beta.10; check again before installing"
         );
     }
 }

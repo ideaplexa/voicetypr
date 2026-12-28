@@ -10,12 +10,24 @@ import type { AppSettings, UpdateChannel } from "@/types";
 import { createLogger } from "@/lib/logger";
 import { openReleaseLink, releasePageUrl } from "@/lib/releaseNotes";
 import { isStoreDistribution, type DistributionInfo } from "@/types/distribution";
+import { getErrorMessage } from "@/utils/error";
 
 const log = createLogger("update");
 
 const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
 const LAST_UPDATE_CHECK_KEY = "last_update_check";
 const JUST_UPDATED_KEY = "just_updated_version";
+const UPDATE_CHANGED_ERROR_PREFIX = "Available update changed from ";
+const UPDATE_NOT_AVAILABLE_ERROR = "No update is currently available";
+
+type StaleInstallReason = "changed" | "unavailable" | null;
+
+function classifyStaleInstallError(error: unknown): StaleInstallReason {
+  const errorMessage = getErrorMessage(error, "");
+  if (errorMessage.startsWith(UPDATE_CHANGED_ERROR_PREFIX)) return "changed";
+  if (errorMessage === UPDATE_NOT_AVAILABLE_ERROR) return "unavailable";
+  return null;
+}
 
 export interface AppUpdateInfo {
   version: string;
@@ -60,6 +72,8 @@ export class UpdateService {
   private pendingCheck: Promise<CheckOutcome> | null = null;
   /** Bumped when the update channel changes; a check started under an older epoch is dropped. */
   private channelEpoch = 0;
+  /** Bumped when an authoritative install outcome supersedes any in-flight check. */
+  private checkEpoch = 0;
   private channel: UpdateChannel | null = null;
   private updateCheckTimer: number | null = null;
   private initializeEpoch = 0;
@@ -95,7 +109,8 @@ export class UpdateService {
   private runCheck(background: boolean): Promise<CheckOutcome> {
     if (this.pendingCheck) return this.pendingCheck;
     const epoch = this.channelEpoch;
-    const stale = () => epoch !== this.channelEpoch;
+    const checkEpoch = this.checkEpoch;
+    const stale = () => epoch !== this.channelEpoch || checkEpoch !== this.checkEpoch;
     const run = async (): Promise<CheckOutcome> => {
       let started = false;
       try {
@@ -427,8 +442,14 @@ export class UpdateService {
    * Show update dialog and handle user response. Only one prompt or install runs at a time; a
    * second call while one is open, downloading or waiting for a restart does nothing.
    */
-  private async beginInstall(update: AppUpdateInfo): Promise<void> {
-    if (this.status.install !== "idle") return;
+  private async beginInstall(
+    update: AppUpdateInfo,
+    options: { allowRefreshRetry?: boolean; alreadyLocked?: boolean } = {},
+  ): Promise<void> {
+    const allowRefreshRetry = options.allowRefreshRetry ?? true;
+    const alreadyLocked = options.alreadyLocked ?? false;
+    if (!alreadyLocked && this.status.install !== "idle") return;
+    const epoch = this.channelEpoch;
     this.setStatus({ install: "prompting" });
     try {
       // Native three-button messages work even when the main window is hidden in the tray.
@@ -455,6 +476,11 @@ export class UpdateService {
       return;
     }
 
+    if (epoch !== this.channelEpoch) {
+      this.setStatus({ install: "idle" });
+      return;
+    }
+
     this.setStatus({ install: "installing" });
     toast.info("Downloading update...");
     try {
@@ -462,6 +488,11 @@ export class UpdateService {
         expectedVersion: update.version,
       });
     } catch (error) {
+      const staleReason = classifyStaleInstallError(error);
+      if (staleReason) {
+        await this.recoverFromStaleInstall(update, staleReason, epoch, allowRefreshRetry);
+        return;
+      }
       log.error("Update installation failed:", error);
       toast.error("Failed to install update");
       this.setStatus({ install: "idle" });
@@ -478,6 +509,81 @@ export class UpdateService {
       );
     }
     await this.performRelaunch();
+  }
+
+  private async recoverFromStaleInstall(
+    staleUpdate: AppUpdateInfo,
+    reason: Exclude<StaleInstallReason, null>,
+    epoch: number,
+    allowRefreshRetry: boolean,
+  ): Promise<void> {
+    let handedOff = false;
+    try {
+      if (epoch !== this.channelEpoch) return;
+
+      // Invalidate any in-flight check started before this authoritative install outcome.
+      this.checkEpoch += 1;
+      this.pendingCheck = null;
+
+      if (reason === "unavailable") {
+        log.info("Cached update is no longer available:", staleUpdate.version);
+        const now = Date.now();
+        try {
+          localStorage.setItem(LAST_UPDATE_CHECK_KEY, now.toString());
+        } catch (storageError) {
+          log.warn("Failed to record last update check timestamp:", storageError);
+        }
+        this.setStatus({
+          checking: false,
+          available: null,
+          lastChecked: now,
+          result: "current",
+        });
+        toast.info("You're on the latest version!");
+        return;
+      }
+
+      log.info("Available update changed during install; refreshing offer");
+      this.setStatus({ checking: false, available: null });
+
+      let outcome = await this.runCheck(false);
+      if (outcome.kind === "skipped") outcome = await this.runCheck(false);
+      if (epoch !== this.channelEpoch) return;
+
+      switch (outcome.kind) {
+        case "update":
+          if (allowRefreshRetry && outcome.update.version !== staleUpdate.version) {
+            toast.info(`Update ${outcome.update.version} is now available.`);
+            handedOff = true;
+            await this.beginInstall(outcome.update, {
+              allowRefreshRetry: false,
+              alreadyLocked: true,
+            });
+            return;
+          }
+          if (outcome.update.version !== staleUpdate.version) {
+            toast.info(`Update ${outcome.update.version} is now available. Try installing again.`);
+          } else {
+            toast.error("Failed to install update");
+          }
+          return;
+        case "current":
+          toast.info("You're on the latest version!");
+          return;
+        case "store":
+          toast.info("Updates are handled by Microsoft Store");
+          return;
+        case "error":
+          toast.error("A newer update is available, but checking for it failed. Try again.");
+          return;
+        default:
+          return;
+      }
+    } finally {
+      if (!handedOff) {
+        this.setStatus({ install: "idle" });
+      }
+    }
   }
 
   /**
