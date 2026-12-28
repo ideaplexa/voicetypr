@@ -18,17 +18,38 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarTrigger,
   Sidebar as SidebarPrimitive,
 } from "@/components/ui/sidebar";
 import { useLicense } from "@/contexts/LicenseContext";
 import { useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
-import { Lock } from "lucide-react";
+import { Lock, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { SidebarStatusBar, licenseState } from "@/components/SidebarStatusBar";
 import { isMacOS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
 const railTooltipClass =
   "rounded-[6px] px-[9px] py-[5px] text-[12px] leading-[normal] font-medium shadow-[0_4px_12px_#00000026] [&>[aria-hidden=true]]:hidden";
+
+export function SidebarToggleControl({ className }: { className?: string }) {
+  const { state } = useSidebar();
+  const Icon = state === "expanded" ? PanelLeftClose : PanelLeftOpen;
+  return (
+    <span className={cn("relative inline-flex size-7 shrink-0", className)}>
+      <SidebarTrigger
+        title="Toggle sidebar"
+        className={cn(
+          "size-7 rounded-[7px] text-muted-foreground [&>svg]:hidden",
+          state === "collapsed" && "bg-foreground/[0.04]",
+        )}
+      />
+      <Icon
+        aria-hidden="true"
+        className="pointer-events-none absolute left-[6px] top-[6px] size-4 text-muted-foreground"
+      />
+    </span>
+  );
+}
 
 interface SidebarProps {
   activeSection: ScreenId;
@@ -49,10 +70,16 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
     <SidebarPrimitive
       collapsible="icon"
       data-pencil-name="Sidebar"
-      className={cn("bg-sidebar border-r border-border", isMacOS ? "pt-[44px]" : "pt-9")}
+      className={cn("bg-sidebar border-r border-border", isMacOS ? "pt-[44px]" : "pt-3")}
     >
       <SidebarHeader
-        className={cn("gap-0", collapsed ? "items-center px-0 pb-3 pt-0" : "px-[18px] pb-4 pt-1")}
+        className={cn(
+          isMacOS
+            ? cn("gap-0", collapsed ? "items-center px-0 pb-3 pt-0" : "px-[18px] pb-4 pt-1")
+            : collapsed
+              ? "flex-col items-center gap-2 px-0 pb-3 pt-1"
+              : "flex-row items-center justify-between gap-2 pb-3.5 pl-[18px] pr-[10px] pt-1",
+        )}
       >
         <Tooltip>
           <TooltipTrigger
@@ -63,7 +90,7 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
                 aria-label="Voicetypr History"
                 className={cn(
                   "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 flex items-center gap-2 rounded-[8px] p-0 text-left hover:bg-sidebar-accent",
-                  collapsed ? "size-9 justify-center" : "w-full",
+                  collapsed ? "size-9 justify-center" : isMacOS ? "w-full" : "min-w-0 flex-1",
                 )}
               />
             }
@@ -85,6 +112,7 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
             Voicetypr History
           </TooltipContent>
         </Tooltip>
+        {!isMacOS ? <SidebarToggleControl /> : null}
       </SidebarHeader>
       <SidebarContent className={cn("gap-0 overflow-y-auto", collapsed ? "px-0" : "px-[10px]")}>
         <nav aria-label="Main navigation">
