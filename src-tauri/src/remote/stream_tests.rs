@@ -70,7 +70,96 @@ fn lan_streaming_does_not_advertise_cohere_preview_models() {
     for suffix in ["nano-8bit", "nano-full", "full"] {
         assert!(!ok(&format!("cohere-transcribe-2-{suffix}")));
     }
-    assert_eq!(ok("parakeet-tdt-0.6b-v3"), cfg!(target_os = "macos"));
+    let onnx_host = cfg!(target_os = "macos")
+        || cfg!(all(target_os = "windows", target_arch = "x86_64"))
+            && crate::onnx_runtime::require_cpu().is_ok();
+    assert_eq!(ok("parakeet-tdt-0.6b-v3"), onnx_host);
+    assert_eq!(ok("parakeet-ultra"), onnx_host);
+}
+
+#[test]
+fn supported_for_target_covers_whisper_parakeet_windows_and_tls() {
+    // Whisper streams on every platform over TLS; no TLS or empty model never.
+    for os in ["macos", "windows", "linux"] {
+        assert!(stream::supported_for_target(
+            "whisper", "tiny", true, os, "x86_64", false
+        ));
+    }
+    assert!(!stream::supported_for_target(
+        "whisper", "tiny", false, "windows", "x86_64", true
+    ));
+    assert!(!stream::supported_for_target(
+        "whisper", "", true, "windows", "x86_64", true
+    ));
+
+    // macOS Parakeet streams through the sidecar except its Cohere models.
+    assert!(stream::supported_for_target(
+        "parakeet",
+        "parakeet-tdt-0.6b-v3",
+        true,
+        "macos",
+        "aarch64",
+        false
+    ));
+    assert!(stream::supported_for_target(
+        "parakeet",
+        "parakeet-ultra",
+        true,
+        "macos",
+        "aarch64",
+        false
+    ));
+    assert!(!stream::supported_for_target(
+        "parakeet",
+        "cohere-transcribe-2-full",
+        true,
+        "macos",
+        "aarch64",
+        true
+    ));
+
+    // Windows x64 streams ONNX V3/Ultra only on admitted x64 CPUs.
+    for model in ["parakeet-tdt-0.6b-v3", "parakeet-ultra"] {
+        assert!(
+            stream::supported_for_target("parakeet", model, true, "windows", "x86_64", true),
+            "{model}"
+        );
+        assert!(
+            !stream::supported_for_target("parakeet", model, true, "windows", "x86_64", false),
+            "{model}"
+        );
+        assert!(
+            !stream::supported_for_target("parakeet", model, true, "windows", "aarch64", true),
+            "{model}"
+        );
+        assert!(
+            !stream::supported_for_target("parakeet", model, false, "windows", "x86_64", true),
+            "{model}"
+        );
+    }
+    // Non-ONNX and Cohere Parakeet models do not stream from a Windows host.
+    for model in [
+        "parakeet-tdt-0.6b-v2",
+        "cohere-transcribe-2-nano-8bit",
+        "cohere-transcribe-2-full",
+    ] {
+        assert!(
+            !stream::supported_for_target("parakeet", model, true, "windows", "x86_64", true),
+            "{model}"
+        );
+    }
+    // Parakeet streaming stays macOS and Windows only.
+    assert!(!stream::supported_for_target(
+        "parakeet",
+        "parakeet-ultra",
+        true,
+        "linux",
+        "x86_64",
+        true
+    ));
+    assert!(!stream::supported_for_target(
+        "soniox", "any", true, "macos", "aarch64", true
+    ));
 }
 fn result(text: &str) -> TranscriptionResult {
     let job = TranscriptionJob::from_legacy_settings(
@@ -432,7 +521,7 @@ async fn disconnected_preview_does_not_stack_and_signals_cancel() {
             _wav: &[u8],
             _: Option<&str>,
             _: Option<&str>,
-            cancelled: &std::sync::atomic::AtomicBool,
+            cancelled: Arc<std::sync::atomic::AtomicBool>,
         ) -> Result<TranscriptionResult, String> {
             let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_in_flight.fetch_max(active, Ordering::SeqCst);
@@ -546,112 +635,6 @@ async fn disconnected_preview_does_not_stack_and_signals_cancel() {
 }
 
 #[tokio::test]
-async fn preview_separates_committed_and_tentative_across_window_boundary() {
-    struct MultiWindowHost {
-        pin: String,
-        guard: Arc<Semaphore>,
-        cache: Arc<RwLock<crate::commands::license::RuntimeLicenseCache>>,
-        shutdown: tokio_util::sync::CancellationToken,
-        calls: AtomicUsize,
-    }
-    impl ServerContext for MultiWindowHost {
-        fn tls_fingerprint(&self) -> Option<String> {
-            Some(self.pin.clone())
-        }
-        fn get_password(&self) -> Option<String> {
-            Some("fixture".into())
-        }
-        fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
-            self.shutdown.clone()
-        }
-        fn get_model_name(&self) -> String {
-            "tiny".into()
-        }
-        fn get_server_name(&self) -> String {
-            "fixture".into()
-        }
-        fn license_cache(&self) -> Arc<RwLock<crate::commands::license::RuntimeLicenseCache>> {
-            self.cache.clone()
-        }
-        fn preview_window(
-            &self,
-            _wav: &[u8],
-            _: Option<&str>,
-            _: Option<&str>,
-        ) -> Result<TranscriptionResult, String> {
-            let n = self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(result(if n == 0 { "hello" } else { "world" }))
-        }
-        fn transcribe(
-            &self,
-            _wav: &[u8],
-            _: Option<&str>,
-            _: Option<&str>,
-        ) -> Result<TranscriptionResult, String> {
-            Ok(result("hello world"))
-        }
-    }
-
-    let (acceptor, pin) = crate::tls::sharing::load("fixture3", None, |_| Ok(())).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let peer = Peer::new(
-        "127.0.0.1".into(),
-        listener.local_addr().unwrap().port(),
-        Some("fixture".into()),
-    )
-    .with_trust(Some(pin.clone()), false);
-    let host = Arc::new(MultiWindowHost {
-        pin,
-        guard: Arc::new(Semaphore::new(1)),
-        cache: http::licensed_host_cache(),
-        shutdown: Default::default(),
-        calls: AtomicUsize::new(0),
-    });
-    let routes = http::create_routes_with_limits(
-        host.clone(),
-        host.guard.clone(),
-        Default::default(),
-        Duration::from_secs(5),
-        512 * 1024,
-        UploadLimits::default(),
-    );
-    let task = tokio::spawn(warp::serve(routes).serve_incoming_with_graceful_shutdown(
-        tls_incoming(listener, acceptor),
-        std::future::pending(),
-    ));
-
-    let mut ws = connect(&peer).await.unwrap();
-    let start_8k = Control::Start {
-        session_id: 9,
-        sample_rate: 8000,
-        channels: 1,
-        language: None,
-        context: None,
-    };
-    ws.send(Message::text(serde_json::to_string(&start_8k).unwrap()))
-        .await
-        .unwrap();
-    assert!(matches!(event(&mut ws).await, Event::Started { .. }));
-    // Send 6.5s at 8kHz mono (104,000 bytes) in <=64KiB chunks: window 1 is complete (96,000B),
-    // leaving 8,000B for window 2 tentative.
-    ws.send(Message::binary(vec![0; 60000])).await.unwrap();
-    ws.send(Message::binary(vec![0; 44000])).await.unwrap();
-
-    let first = event(&mut ws).await;
-    assert!(
-        matches!(first, Event::Partial { ref committed, ref tentative, .. } if committed == "hello" && tentative.is_empty()),
-        "expected committed first window, got {first:?}"
-    );
-    let second = event(&mut ws).await;
-    assert!(
-        matches!(second, Event::Partial { ref committed, ref tentative, .. } if committed == "hello" && tentative == " world"),
-        "expected space-separated tentative across window boundary, got {second:?}"
-    );
-    task.abort();
-    host.shutdown.cancel();
-}
-
-#[tokio::test]
 async fn slow_stream_final_uses_caller_budget_without_running_batch() {
     let peer = Peer::new("127.0.0.1".into(), 9999, None);
     let job = TranscriptionJob::from_legacy_settings(
@@ -698,3 +681,6 @@ async fn slow_stream_final_uses_caller_budget_without_running_batch() {
     assert_eq!(resp.text, "slow streamed final");
     assert!(!batch_called.load(Ordering::SeqCst));
 }
+
+#[path = "stream_window_tests.rs"]
+mod window_tests;

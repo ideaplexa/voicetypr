@@ -27,14 +27,56 @@ use warp::{
 pub(super) const CHUNK: usize = 64 * 1024;
 const HEADER: usize = 44;
 pub(super) fn supported(engine: &str, model: &str, tls: bool) -> bool {
-    tls && !model.is_empty()
-        && matches!(engine, "whisper" | "parakeet")
-        // A host streams Parakeet through the macOS sidecar only; the Windows
-        // ONNX preview is for the desktop pill.
-        && (engine != "parakeet"
-            || cfg!(target_os = "macos") && crate::parakeet::models::model_streams(model))
-        && ProviderEngine::from_engine_str(engine)
-            .is_some_and(|e| EngineStreamCapabilities::for_engine(e).supports_streaming)
+    supported_for_target(
+        engine,
+        model,
+        tls,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        crate::provider_capabilities::parakeet_preview_admitted(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            crate::onnx_runtime::require_cpu,
+        ),
+    )
+}
+
+/// Pure platform capability answer for LAN full-duplex streaming.
+/// macOS decodes Parakeet in its sidecar; Windows x64 decodes only its ONNX
+/// models on an admitted CPU (`parakeet_cpu_admitted`). Whisper streams
+/// everywhere its provider allows. Callers pass the runtime facts so this can
+/// be tested for every platform from any build.
+pub(super) fn supported_for_target(
+    engine: &str,
+    model: &str,
+    tls: bool,
+    os: &str,
+    arch: &str,
+    parakeet_cpu_admitted: bool,
+) -> bool {
+    if !tls || model.is_empty() || !matches!(engine, "whisper" | "parakeet") {
+        return false;
+    }
+    let Some(provider) = ProviderEngine::from_engine_str(engine) else {
+        return false;
+    };
+    if !EngineStreamCapabilities::for_platform(provider, os).supports_streaming {
+        return false;
+    }
+    match engine {
+        "whisper" => true,
+        "parakeet" => match os {
+            "macos" => crate::parakeet::models::model_streams(model),
+            "windows" => {
+                arch == "x86_64"
+                    && parakeet_cpu_admitted
+                    && crate::parakeet::onnx::download::model(model).is_some()
+                    && crate::parakeet::models::model_streams(model)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 pub(super) fn route<T: ServerContext + 'static>(
@@ -129,6 +171,9 @@ async fn serve<T: ServerContext + 'static>(
             ),
         ) => res.unwrap_or(Err(("timeout", 1008)))
     };
+    // The session is over: release any native preview/final work before the
+    // close frames can wait on the peer.
+    drop(cancel_guard);
     if let Err((reason, code)) = outcome {
         fail(&mut socket, id, rev + 1, reason, code).await;
     } else {
@@ -312,7 +357,7 @@ async fn session<T: ServerContext + 'static>(
                         &wav(window, sample_rate, channels),
                         lang.as_deref(),
                         prompt.as_deref(),
-                        &cancel,
+                        cancel,
                     );
                     (complete, end, result)
                 }));
@@ -365,6 +410,7 @@ async fn session<T: ServerContext + 'static>(
                 }
                 match control(&m)? {
                     Control::Cancel => {
+                        preview_cancel.store(true, Ordering::Relaxed);
                         return emit(
                             ws,
                             Event::Cancelled {
@@ -372,7 +418,7 @@ async fn session<T: ServerContext + 'static>(
                                 revision: *rev + 1,
                             },
                         )
-                        .await
+                        .await;
                     }
                     Control::Stop if data.len() > HEADER => {
                         preview_cancel.store(true, Ordering::Relaxed);
@@ -383,6 +429,7 @@ async fn session<T: ServerContext + 'static>(
             }
         }
     }
+    let decode_cancel = Arc::clone(&final_cancel);
     let decode = async move {
         // The native job owns both permits until it actually returns, even
         // when the peer cancels or the network deadline expires.
@@ -401,7 +448,7 @@ async fn session<T: ServerContext + 'static>(
                 language.as_deref(),
                 Some("transcribe"),
                 context.as_deref(),
-                &final_cancel,
+                decode_cancel,
             )
         })
         .await
@@ -421,6 +468,7 @@ async fn session<T: ServerContext + 'static>(
                     continue;
                 }
                 if matches!(control(&m)?, Control::Cancel) {
+                    final_cancel.store(true, Ordering::Relaxed);
                     return emit(
                         ws,
                         Event::Cancelled {
