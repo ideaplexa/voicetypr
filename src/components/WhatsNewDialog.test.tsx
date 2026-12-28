@@ -107,3 +107,13 @@ it("shows highlights immediately after an update, in one dialog", async () => {
   expect(screen.getByRole("link", { name: "Full changelog" })).toHaveAttribute("href", url);
   expect(screen.queryByRole("button", { name: "See what's new" })).toBeNull();
 });
+
+it("never flashes Voicetypr undefined when version clears on close", async () => {
+  vi.mocked(invoke).mockResolvedValue({ version, body: "- Better dictation" });
+  const { rerender } = render(<WhatsNewDialog version={version} onClose={() => {}} />);
+  expect(await screen.findByText("Better dictation")).toBeInTheDocument();
+  expect(screen.getByText(`Voicetypr ${version}`)).toBeInTheDocument();
+  rerender(<WhatsNewDialog version={null} onClose={() => {}} />);
+  expect(screen.queryByText(/undefined/i)).toBeNull();
+  expect(screen.queryByText(/Loading highlights/)).toBeNull();
+});

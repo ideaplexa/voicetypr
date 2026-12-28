@@ -28,6 +28,17 @@ interface WhatsNewDialogProps {
 
 export function WhatsNewDialog({ version, justUpdated = false, onClose }: WhatsNewDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const [lastShown, setLastShown] = useState<{ version: string; justUpdated: boolean } | null>(
+    version ? { version, justUpdated } : null,
+  );
+  if (
+    version &&
+    (lastShown?.version !== version || lastShown.justUpdated !== justUpdated)
+  ) {
+    setLastShown({ version, justUpdated });
+  }
+  const displayVersion = version ?? lastShown?.version ?? null;
+  const displayJustUpdated = version ? justUpdated : (lastShown?.justUpdated ?? justUpdated);
   const [result, setResult] = useState<{ requested: string; notes: ReleaseNotes | null } | null>(
     null,
   );
@@ -45,13 +56,14 @@ export function WhatsNewDialog({ version, justUpdated = false, onClose }: WhatsN
       active = false;
     };
   }, [version]);
-  const loaded = result?.requested === version;
+  const loaded = displayVersion !== null && result?.requested === displayVersion;
   const notes = loaded ? result?.notes : null;
+  const normalizedVersion = displayVersion?.replace(/^v/, "") ?? "";
   const highlights =
-    notes?.version.replace(/^v/, "") === version?.replace(/^v/, "")
+    displayVersion !== null && notes?.version.replace(/^v/, "") === normalizedVersion
       ? releaseHighlights(notes?.body)
       : null;
-  const url = releasePageUrl(version ?? "");
+  const url = releasePageUrl(displayVersion ?? "");
 
   return (
     <Dialog open={Boolean(version)} onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -61,11 +73,11 @@ export function WhatsNewDialog({ version, justUpdated = false, onClose }: WhatsN
         className="flex max-h-[85dvh] min-w-0 flex-col sm:max-w-lg"
       >
         <DialogHeader>
-          <DialogTitle className={justUpdated ? "pr-8 leading-snug" : undefined}>
-            {justUpdated ? `Updated to Voicetypr ${version?.replace(/^v/, "")}` : "What's new"}
+          <DialogTitle className={displayJustUpdated ? "pr-8 leading-snug" : undefined}>
+            {displayJustUpdated ? `Updated to Voicetypr ${normalizedVersion}` : "What's new"}
           </DialogTitle>
           <DialogDescription>
-            {justUpdated ? "What's new in this release" : `Voicetypr ${version?.replace(/^v/, "")}`}
+            {displayJustUpdated ? "What's new in this release" : `Voicetypr ${normalizedVersion}`}
           </DialogDescription>
         </DialogHeader>
         <div

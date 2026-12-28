@@ -30,6 +30,7 @@ export function blockedNotice(policy: EnterprisePolicySummary): string {
  */
 export function useEnterprisePolicy() {
   const [policy, setPolicy] = useState<EnterprisePolicySummary>(UNMANAGED);
+  const [loaded, setLoaded] = useState(false);
   const latest = useRef(0);
   const refresh = useCallback(async () => {
     const read = ++latest.current;
@@ -38,6 +39,8 @@ export function useEnterprisePolicy() {
       if (next && read === latest.current) setPolicy(next);
     } catch (error) {
       log.warn("Failed to read the organization policy:", error);
+    } finally {
+      if (read === latest.current) setLoaded(true);
     }
   }, []);
   useEffect(() => {
@@ -47,5 +50,5 @@ export function useEnterprisePolicy() {
     })();
   }, [refresh]);
   useTauriEvent("settings-changed", refresh);
-  return { policy, refresh };
+  return { policy, loaded, refresh };
 }

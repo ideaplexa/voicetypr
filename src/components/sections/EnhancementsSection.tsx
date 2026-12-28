@@ -35,7 +35,7 @@ import { presetRequiresAiFormatting } from "@/types/ai";
 
 export function EnhancementsSection() {
   const readiness = useReadinessState();
-  const { policy } = useEnterprisePolicy();
+  const { policy, loaded: policyLoaded } = useEnterprisePolicy();
   const cloudBlocked = policy.disable_cloud_polish ? blockedNotice(policy) : undefined;
   const { settings, updateSettings } = useSettings();
   const [providerSearch, setProviderSearch] = useState("");
@@ -102,6 +102,8 @@ export function EnhancementsSection() {
     readinessAiReady: readiness?.ai_ready,
     settingsLoaded,
     providerSetupOpen,
+    cloudPolishBlocked: policy.disable_cloud_polish,
+    policyLoaded,
     onPolishEnabled: handlePolishEnabled,
     onModelSelected: () => setProviderSetupOpen(true),
     onEnabledModelSelected: handleEnabledModelSelected,
@@ -248,15 +250,29 @@ export function EnhancementsSection() {
 
   const showGuidedSetup = settingsLoaded && !hasSelectedModel;
   useEffect(() => {
+    if (!policyLoaded || policy.disable_cloud_polish) return;
+    if (isAgentCliProvider(aiSettings.provider) && !agentCliStatus[aiSettings.provider] && !agentCliProbing[aiSettings.provider]) {
+      void probeAgentCli(aiSettings.provider, false);
+    }
     if (!providerSetupOpen || providerTab !== "local") return;
 
     for (const candidate of providers) {
       if (!isAgentCliProvider(candidate.id)) continue;
-      if (!agentCliStatus[candidate.id]) {
+      if (!agentCliStatus[candidate.id] && !agentCliProbing[candidate.id]) {
         void probeAgentCli(candidate.id, false);
       }
     }
-  }, [agentCliStatus, providerSetupOpen, probeAgentCli, providerTab, providers]);
+  }, [
+    aiSettings.provider,
+    agentCliProbing,
+    agentCliStatus,
+    policy.disable_cloud_polish,
+    policyLoaded,
+    providerSetupOpen,
+    probeAgentCli,
+    providerTab,
+    providers,
+  ]);
 
   const localLightControl = <LocalLightSetting onStatusChange={setLocalLightStatus} />;
   return (

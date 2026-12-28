@@ -72,5 +72,6 @@ describe("Polish with a custom server under a cloud block", () => {
     expect(await screen.findByText("Ready")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("switch", { name: "Polish" })).toBeChecked());
     expect(screen.queryByText("Off in Local-only")).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("probe_agent_cli", expect.anything());
   });
 });

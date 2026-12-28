@@ -40,13 +40,13 @@ export interface RemoteServersManager {
   clearActiveRemote: () => Promise<void>;
 }
 
-interface UseRemoteServersOptions {
-  /** Only run the 1.2 s LAN discovery scan when the remote/LAN tab is active. */
-  discoverWhenActive?: boolean;
+export interface UseRemoteServersOptions {
+  networkSharingBlocked?: boolean;
 }
 
-export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServersManager {
-  const discoverWhenActive = options?.discoverWhenActive ?? false;
+export function useRemoteServers({
+  networkSharingBlocked = false,
+}: UseRemoteServersOptions = {}): RemoteServersManager {
   const [remoteServers, setRemoteServers] = useState<SavedConnection[]>([]);
   const [activeRemoteServer, setActiveRemoteServer] = useState<string | null>(null);
   const [activeRemoteServerLoaded, setActiveRemoteServerLoaded] = useState(false);
@@ -119,6 +119,10 @@ export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServe
 
   const discoverRemoteServers = useCallback(
     async (notifyEmpty = false) => {
+      if (networkSharingBlocked) {
+        setDiscoveredServers([]);
+        return;
+      }
       setIsDiscoveringServers(true);
       try {
         const discovered = await invoke<DiscoveredRemoteServer[]>("discover_remote_servers", {
@@ -138,7 +142,7 @@ export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServe
         setIsDiscoveringServers(false);
       }
     },
-    [refreshRemoteServers],
+    [networkSharingBlocked, refreshRemoteServers],
   );
 
   const fetchActiveRemoteServer = useCallback(async () => {
@@ -168,14 +172,6 @@ export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServe
 
     return () => window.clearTimeout(timeoutId);
   }, [fetchRemoteServers, fetchActiveRemoteServer]);
-
-  useEffect(() => {
-    if (!discoverWhenActive) return;
-    const timeoutId = window.setTimeout(() => {
-      void discoverRemoteServers();
-    }, 0);
-    return () => window.clearTimeout(timeoutId);
-  }, [discoverWhenActive, discoverRemoteServers]);
 
   // Note: Status updates are handled via the refreshRemoteServers function
   // which calls check_remote_server_status for each server in parallel

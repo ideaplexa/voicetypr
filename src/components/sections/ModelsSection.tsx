@@ -64,8 +64,10 @@ export function ModelsSection({
   const modelManagementContext = useOptionalModelManagementContext();
   const modelsByName = useMemo(() => Object.fromEntries(models), [models]);
   const selectedModel = currentModel ? modelsByName[currentModel] : undefined;
-  const remotes = useRemoteServers();
-  const { policy } = useEnterprisePolicy();
+  const { policy, loaded: policyLoaded } = useEnterprisePolicy();
+  const remotes = useRemoteServers({
+    networkSharingBlocked: policy.disable_network_sharing,
+  });
   const activeModel = remotes.sourceChoiceRequired ? undefined : currentModel;
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
@@ -118,10 +120,11 @@ export function ModelsSection({
   }, [shownSource, setSourceFilter]);
   const { discoverRemoteServers } = remotes;
   useEffect(() => {
-    if (sourceFilter === "remote") {
+    // LAN discovery runs only on the remote tab, and only once policy permits it.
+    if (sourceFilter === "remote" && policyLoaded && !policy.disable_network_sharing) {
       void discoverRemoteServers();
     }
-  }, [sourceFilter, discoverRemoteServers]);
+  }, [sourceFilter, discoverRemoteServers, policyLoaded, policy.disable_network_sharing]);
   useTauriEvent<{ model: string; engine: string }>("model-changed", () => {
     void remotes.fetchActiveRemoteServer();
     void remotes.fetchRemoteServers();

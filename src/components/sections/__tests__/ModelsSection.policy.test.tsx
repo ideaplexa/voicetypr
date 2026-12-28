@@ -104,6 +104,7 @@ describe("ModelsSection under a cloud block", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cloud" }));
     expect(screen.queryByText("In use")).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Use Soniox" })).toHaveAttribute("aria-disabled", "true");
+    expect(invoke).not.toHaveBeenCalledWith("discover_remote_servers", expect.anything());
   });
 
   it("does not offer or save a blocked cloud source from the language notice", async () => {
