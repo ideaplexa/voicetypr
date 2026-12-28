@@ -1,6 +1,5 @@
 import { ApiKeyModal } from "@/components/ApiKeyModal";
 import { SonioxStorageCard } from "@/components/SonioxStorageCard";
-import { isMacOS } from "@/lib/platform";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { CloudModelCard } from "./CloudModelCard";
 import type { CloudProvidersApi } from "./useCloudProviders";
@@ -33,8 +32,8 @@ export function CloudProvidersPanel({
       <header>
         <h2 className="text-[15px] font-semibold text-foreground">Cloud providers</h2>
         <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
-          Uses your own account. Audio leaves this {isMacOS ? "Mac" : "PC"}. Dictionary words and
-          corrections may be sent as transcription context; snippets are not sent.
+          Uses your own account. Your audio goes to the provider you pick, and your Dictionary words
+          may go with it to improve accuracy.
         </p>
       </header>
       <RadioGroup
@@ -87,8 +86,8 @@ export function CloudApiKeyModal({ cloud }: { cloud: CloudProvidersApi }) {
       }
       description={
         cloud.cloudModal?.mode === "update"
-          ? `Update your ${cloud.activeProvider.providerName} API key to keep cloud transcription running smoothly.`
-          : `Enter your ${cloud.activeProvider.providerName} API key to enable cloud transcription. Your key is stored securely in the system keychain.`
+          ? "Paste a new key to replace the current one."
+          : `Enter your ${cloud.activeProvider.providerName} API key to enable cloud transcription. Your key is encrypted and stays on this computer.`
       }
       submitLabel={cloud.cloudModal?.mode === "update" ? "Update API Key" : "Save API Key"}
       docsUrl={cloud.activeProvider.docsUrl}

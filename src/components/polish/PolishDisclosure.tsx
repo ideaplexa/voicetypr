@@ -3,18 +3,16 @@ import type { ReactNode } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 
-/** One quiet disclosure row used for Polish's advanced and offline tools. */
+/** One quiet disclosure row used for Polish's advanced tools. */
 export function PolishDisclosure({
   title,
   subtitle,
   children,
-  keepMounted = false,
   className,
 }: {
   title: string;
   subtitle: string;
   children: ReactNode;
-  keepMounted?: boolean;
   className?: string;
 }) {
   return (
@@ -26,7 +24,7 @@ export function PolishDisclosure({
         </span>
         <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" aria-hidden />
       </CollapsibleTrigger>
-      <CollapsibleContent keepMounted={keepMounted} className="border-t border-border/70 px-4 pb-4 sm:px-5">
+      <CollapsibleContent className="border-t border-border/70 px-4 pb-4 sm:px-5">
         {children}
       </CollapsibleContent>
     </Collapsible>

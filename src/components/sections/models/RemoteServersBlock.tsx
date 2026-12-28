@@ -13,6 +13,8 @@ import {
 import { SettingsCard } from "@/components/settings/settings-ui";
 import { Spinner } from "@/components/ui/spinner";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
+import { emit } from "@tauri-apps/api/event";
+import { machineName } from "@/lib/engine-switch";
 import { Plus, Server } from "lucide-react";
 import type { RemoteServersManager } from "./useRemoteServers";
 
@@ -156,6 +158,18 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
             )}
           </div>
         </SettingsCard>
+      )}
+      {visible && (
+        <p className="text-xs text-muted-foreground">
+          Want to share this {machineName()} instead?{" "}
+          <button
+            type="button"
+            className="underline underline-offset-2 hover:text-foreground"
+            onClick={() => void emit("navigate-to-section", "network")}
+          >
+            Open Network sharing
+          </button>
+        </p>
       )}
       <AddServerModal
         open={addServerModalOpen}

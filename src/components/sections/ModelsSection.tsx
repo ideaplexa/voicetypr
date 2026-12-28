@@ -28,6 +28,7 @@ import { localModelSize } from "@/components/sections/models/LocalModelsList";
 import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
 import { ModelOptions } from "./models/ModelOptions";
 import { ModelsSourcesHeader } from "./models/ModelsSourcesHeader";
+import { RealtimeWordsRow } from "./models/RealtimeWordsRow";
 import { RemoteServersBlock } from "./models/RemoteServersBlock";
 import { SourceTabs } from "./models/SourceTabs";
 import { WhisperSpeedCard } from "./models/WhisperSpeedCard";
@@ -390,6 +391,7 @@ export function ModelsSection({
               />
             </div>
           </section>
+          <RealtimeWordsRow engine={language.currentEngine} modelName={language.currentModelName} />
         </div>
         {notice ? <LanguageNoticeCard kind={notice.kind} notice={notice.value} /> : null}
         {problem ? (
@@ -454,7 +456,7 @@ export function ModelsSection({
               <span className="min-w-0 flex-1">
                 <span className="block text-[13.5px] font-medium text-foreground">Advanced</span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Real-time words, paragraphs, and performance for the model in use.
+                  Paragraphs, cleanup and performance for the model in use.
                 </span>
               </span>
               <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" aria-hidden />

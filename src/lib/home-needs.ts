@@ -184,7 +184,7 @@ export function homeNeeds({
       id: "accessibility",
       icon: "accessibility",
       title: "Accessibility access needed",
-      description: "Voicetypr can't paste into other apps until it's allowed.",
+      description: "Lets your shortcut work in any app and pastes your text.",
       button: "Fix",
       action: { kind: "pane", pane: "advanced" },
     });

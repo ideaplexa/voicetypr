@@ -130,7 +130,7 @@ export function HotkeyStep({
           <div className="flex items-center gap-3">
             <Switch id="hold-to-talk" checked={holdToTalk} disabled={saving} onCheckedChange={onHoldToTalkChange} />
             <label htmlFor="hold-to-talk" className="text-sm cursor-pointer select-none">
-              Hold to talk (push-to-talk)
+              Hold to talk
             </label>
           </div>
         </CardContent>

@@ -9,6 +9,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
 }));
 
+const settingsMock = vi.hoisted(() => ({
+  updateSettings: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@/contexts/SettingsContext", () => ({
+  useSettings: () => ({ settings: {}, updateSettings: settingsMock.updateSettings }),
+}));
+
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -38,6 +45,22 @@ describe("AgentCliSection", () => {
     writeTextMock.mockClear();
   });
 
+  it("keeps script and agent access off until their switches are turned on", async () => {
+    mockInvoke.mockResolvedValue(healthyStatus);
+    render(<AgentCliSection />);
+
+    for (const [name, patch] of [
+      ["Let scripts start dictation", { allow_cli_dictation: true }],
+      ["Let agents read my last recording", { allow_agent_audio_access: true }],
+    ] as const) {
+      const toggle = screen.getByRole("switch", { name });
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(toggle);
+      expect(settingsMock.updateSettings).toHaveBeenLastCalledWith(patch);
+    }
+    expect(await screen.findByText("Installed and working")).toBeInTheDocument();
+  });
+
   it("installs a missing managed command", async () => {
     const missingStatus = {
       ...healthyStatus,
@@ -56,8 +79,7 @@ describe("AgentCliSection", () => {
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("install_cli_tool");
     });
-    expect(await screen.findByText("Installed")).toBeInTheDocument();
-    expect(screen.getByText(/Installed at \/usr\/local\/bin\/voicetypr/)).toBeInTheDocument();
+    expect(await screen.findByText("Installed and working")).toBeInTheDocument();
   });
 
   it("repairs an installed command that targets another app version", async () => {
@@ -77,7 +99,7 @@ describe("AgentCliSection", () => {
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("repair_cli_tool");
     });
-    expect(await screen.findByText("Installed")).toBeInTheDocument();
+    expect(await screen.findByText("Installed and working")).toBeInTheDocument();
   });
 
   it("offers repair and removal for a healthy installed command", async () => {

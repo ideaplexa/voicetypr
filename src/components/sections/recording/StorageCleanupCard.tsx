@@ -43,7 +43,7 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
       toast.dismiss(id);
       return true;
     } catch {
-      toast.error(`Couldn’t save your ${field} retention setting. Try again in Settings → Storage.`, {
+      toast.error(`Couldn’t save your ${field} retention setting. Try again in Settings → Privacy & storage.`, {
         id,
         duration: Infinity,
       });

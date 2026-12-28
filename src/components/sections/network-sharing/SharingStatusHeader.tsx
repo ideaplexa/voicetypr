@@ -8,7 +8,7 @@ const HOST_LICENSE_NOTICE: Record<HostLicenseRefusal, string> = {
   host_license_required:
     "Paused: this computer has no active license or trial, so other computers can't transcribe here.",
   host_license_unverified:
-    "Paused: Voicetypr couldn't check this computer's license, so other computers can't transcribe here. Check Settings → License.",
+    "Paused: Voicetypr couldn't check this computer's license, so other computers can't transcribe here. Check Settings → License & account.",
 };
 
 interface SharingStatusHeaderProps {

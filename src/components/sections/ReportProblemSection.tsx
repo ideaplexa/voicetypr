@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CircleCheck, Check, Compass, Copy, Keyboard, Sparkles, Wrench } from "lucide-react";
+import { AlertCircle, CircleCheck, Check, Compass, Copy, Sparkles, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/settings/SettingsButton";
@@ -260,8 +260,8 @@ export function ReportProblemSection({
         id="report-diagnostics-note"
         className="min-h-5 text-[12.5px] leading-[normal] text-muted-foreground"
       >
-        Automatically includes app version, current model, system details, device ID and recent
-        redacted diagnostic logs; no audio or transcripts.
+        We include your app version, model, system details, a device ID and recent logs with private
+        details removed. Never audio or transcripts.
       </p>
       {submitError ? (
         <Alert variant="destructive">
@@ -361,15 +361,6 @@ export function ReportProblemSection({
           disabled={!version}
           onClick={() => setAnnouncementOpen(true)}
         />
-        {onNavigateSettingsPane ? (
-          <ChoiceLink
-            label="Shortcuts"
-            description="Every shortcut in one place."
-            icon={Keyboard}
-            action="Open"
-            onClick={() => onNavigateSettingsPane("shortcuts")}
-          />
-        ) : null}
       </div>
       <SettingsCard
         title="Report a problem"

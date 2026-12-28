@@ -68,7 +68,7 @@ export function PermissionsStep({
         ) : null}
       </div>
       <Row icon={Accessibility} title="Accessibility" action={action("accessibility")}>
-        <p className="text-[14.5px] text-muted-foreground">So your words can be typed into any app.</p>
+        <p className="text-[14.5px] text-muted-foreground">Lets your shortcut work in any app and pastes your text.</p>
       </Row>
     </div>
   );

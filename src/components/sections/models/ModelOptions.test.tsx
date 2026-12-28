@@ -1,14 +1,16 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudCapabilityLabel } from "./cloudCapabilities";
 import { ModelOptions } from "./ModelOptions";
+import { RealtimeWordsRow } from "./RealtimeWordsRow";
 
 const mocks = vi.hoisted(() => ({
   updateSettings: vi.fn(),
   invoke: vi.fn(),
   settings: {} as Record<string, unknown>,
   polishOn: false,
+  listeners: new Map<string, (() => void)[]>(),
 }));
 
 vi.mock("@/contexts/SettingsContext", () => ({
@@ -21,7 +23,10 @@ vi.mock("@/contexts/SettingsContext", () => ({
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => mocks.invoke(...args),
 }));
-vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: vi.fn() }));
+vi.mock("@/hooks/useTauriEvent", () => ({
+  useTauriEvent: (event: string, handler: () => void) =>
+    mocks.listeners.set(event, [...(mocks.listeners.get(event) ?? []), handler]),
+}));
 
 const renderOptions = (engine: "gemini" | "openai", activeLanguage = "en") =>
   render(
@@ -157,7 +162,7 @@ describe("Gemini cleanup option", () => {
 });
 
 describe("Live streaming opt-ins", () => {
-  const name = "Live streaming (gpt-live-transcribe)";
+  const name = "Stream to OpenAI while you talk";
 
   beforeEach(() => {
     mocks.settings = {};
@@ -167,13 +172,14 @@ describe("Live streaming opt-ins", () => {
 
   it("is off by default and states the price difference", () => {
     renderOptions("openai");
-    expect(screen.queryByRole("switch", { name: /gemini-transcribe-live-1/ })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Stream to Gemini while you talk" })).toBeNull();
     expect(screen.getByRole("switch", { name })).not.toBeChecked();
     expect(screen.getByText(/\$0\.017\/min instead of \$0\.0045\/min/)).toBeInTheDocument();
   });
 
-  it("saves the opt-in, then asks again whether Real-time words is offered", async () => {
+  it("saves the opt-in, and Real-time words is offered once the save lands", async () => {
     renderOptions("openai");
+    render(<RealtimeWordsRow engine="openai" modelName="openai" />);
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("get_active_stream_capabilities"),
     );
@@ -184,29 +190,25 @@ describe("Live streaming opt-ins", () => {
     );
     await userEvent.click(screen.getByRole("switch", { name }));
     expect(mocks.updateSettings).toHaveBeenCalledWith({ openai_realtime_streaming: true });
+    // Rust emits this once the opt-in is saved.
+    act(() => mocks.listeners.get("settings-changed")?.forEach((handler) => handler()));
     expect(await screen.findByRole("switch", { name: "Real-time words" })).not.toBeChecked();
   });
 
-  it("keeps Gemini Live off until explicitly selected and refreshes Real-time words", async () => {
+  it("keeps Gemini Live off until explicitly selected", async () => {
     mocks.settings = { openai_realtime_streaming: true };
     renderOptions("gemini");
-    const toggle = screen.getByRole("switch", { name: "Live streaming (gemini-transcribe-live-1)" });
+    const toggle = screen.getByRole("switch", { name: "Stream to Gemini while you talk" });
     expect(toggle).not.toBeChecked();
     expect(screen.getByText(/Gemini cleanup applies only to uploads/)).toBeInTheDocument();
-    mocks.invoke.mockImplementation(async (command: unknown) =>
-      command === "get_active_stream_capabilities"
-        ? { capabilities: { supports_streaming: true } }
-        : null,
-    );
     await userEvent.click(toggle);
     expect(mocks.updateSettings).toHaveBeenCalledWith({ gemini_live_streaming: true });
-    expect(await screen.findByRole("switch", { name: "Real-time words" })).not.toBeChecked();
   });
 
   it("shows a saved Gemini opt-in and can disable it independently", async () => {
     mocks.settings = { gemini_live_streaming: true };
     renderOptions("gemini");
-    const toggle = screen.getByRole("switch", { name: /gemini-transcribe-live-1/ });
+    const toggle = screen.getByRole("switch", { name: "Stream to Gemini while you talk" });
     expect(toggle).toBeChecked();
     await userEvent.click(toggle);
     expect(mocks.updateSettings).toHaveBeenCalledWith({ gemini_live_streaming: false });

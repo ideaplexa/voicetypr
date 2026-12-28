@@ -57,23 +57,12 @@ export function ShortcutsSection({ pane = false }: { pane?: boolean } = {}) {
         </div>
       ) : null}
 
-      {actionLoadError && (
+      {(actionLoadError || settingsLoadError) && (
         <div
           role="alert"
           className="rounded-2xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
         >
-          Shortcut actions could not be loaded: {actionLoadError}. You can still review saved
-          shortcuts once the app reconnects.
-        </div>
-      )}
-
-      {settingsLoadError && (
-        <div
-          role="alert"
-          className="rounded-2xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-        >
-          Shortcut settings could not be loaded: {settingsLoadError}. Reload shortcut settings
-          before editing; controls are read-only to avoid overwriting existing shortcuts.
+          Couldn't load your shortcuts. Nothing was changed. Restart Voicetypr to try again.
         </div>
       )}
 

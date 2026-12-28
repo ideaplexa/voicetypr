@@ -306,8 +306,11 @@ describe("Settings modal navigation", () => {
     expect(resolveScreen(id)).toEqual({ screen: "settings", pane: id });
   });
 
-  it.each(["privacy", "about"] as const)("sends the retired %s id to General", (id) => {
-    expect(resolveScreen(id)).toEqual({ screen: "settings", pane: "general" });
+  it.each([
+    ["privacy", "storage"],
+    ["about", "general"],
+  ] as const)("sends the retired %s id to %s", (id, pane) => {
+    expect(resolveScreen(id)).toEqual({ screen: "settings", pane });
   });
 });
 
@@ -331,6 +334,6 @@ it.each([true, false])(
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(settings).toHaveFocus();
     await userEvent.click(screen.getByRole("button", { name: "Pro. Open License" }));
-    expect(screen.getByRole("dialog", { name: "License" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "License & account" })).toBeInTheDocument();
   },
 );

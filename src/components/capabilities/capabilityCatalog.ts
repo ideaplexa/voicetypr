@@ -62,7 +62,7 @@ export function capabilityGroups(streams: boolean, polish: PolishReadiness | nul
     {
       title: "For developers",
       items: [
-        { id: "cli", art: "terminal", title: "Command line and agent prompt", line: "Transcribe files from your terminal, or hand the voicetypr command to your AI agent.", badge: "Install first", target: { pane: "agent", label: "Open CLI & API" } },
+        { id: "cli", art: "terminal", title: "Command line and agent prompt", line: "Transcribe files from your terminal, or hand the voicetypr command to your AI agent.", badge: "Install first", target: { pane: "agent", label: "Open Command line" } },
       ],
     },
   ];

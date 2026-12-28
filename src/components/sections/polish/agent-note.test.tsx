@@ -10,20 +10,20 @@ function Harness({ onSave }: { onSave: (value: AgentNote) => void }) {
   return <AgentNoteSetting value={value} onChange={({ agent_note }) => { setValue(agent_note); onSave(agent_note); }} />;
 }
 
-it("keeps the AI-app note input hidden until the note is on", async () => {
+it("keeps the AI note input hidden until the note is on", async () => {
   const save = vi.fn();
   render(<Harness onSave={save} />);
-  expect(screen.getByRole("switch", { name: "AI-app note" })).toHaveAttribute("aria-checked", "false");
-  expect(screen.queryByRole("textbox", { name: "AI-app note text" })).toBeNull();
-  await userEvent.setup().click(screen.getByRole("switch", { name: "AI-app note" }));
-  expect(screen.getByRole("textbox", { name: "AI-app note text" })).toHaveValue(DEFAULT_AGENT_NOTE_LINE);
+  expect(screen.getByRole("switch", { name: "Note for AI apps" })).toHaveAttribute("aria-checked", "false");
+  expect(screen.queryByRole("textbox", { name: "Note for AI apps text" })).toBeNull();
+  await userEvent.setup().click(screen.getByRole("switch", { name: "Note for AI apps" }));
+  expect(screen.getByRole("textbox", { name: "Note for AI apps text" })).toHaveValue(DEFAULT_AGENT_NOTE_LINE);
 });
 
 it("normalizes the exact line once the field is left", () => {
   const save = vi.fn();
   render(<Harness onSave={save} />);
-  fireEvent.click(screen.getByRole("switch", { name: "AI-app note" }));
-  const field = screen.getByRole("textbox", { name: "AI-app note text" });
+  fireEvent.click(screen.getByRole("switch", { name: "Note for AI apps" }));
+  const field = screen.getByRole("textbox", { name: "Note for AI apps text" });
   fireEvent.change(field, { target: { value: " Dictated,\n  please   ask " } });
   fireEvent.blur(field);
   expect(field).toHaveValue("Dictated, please ask");
@@ -38,7 +38,7 @@ it("controls frequency, built-in destinations, and specific website targets", as
   const save = vi.fn();
   const user = userEvent.setup();
   render(<Harness onSave={save} />);
-  await user.click(screen.getByRole("switch", { name: "AI-app note" }));
+  await user.click(screen.getByRole("switch", { name: "Note for AI apps" }));
 
   await user.click(screen.getByRole("button", { name: "Every dictation" }));
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ frequency: "every_dictation" }));
@@ -46,7 +46,7 @@ it("controls frequency, built-in destinations, and specific website targets", as
   await user.click(screen.getByRole("switch", { name: "Use built-in AI apps and sites" }));
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ use_default_ai_apps: false }));
 
-  const target = screen.getByRole("combobox", { name: "Add AI-app note target" });
+  const target = screen.getByRole("combobox", { name: "Add app for the AI note" });
   fireEvent.change(target, { target: { value: "https://www.linear.app/team/issue?x=1" } });
   fireEvent.keyDown(target, { key: "Enter" });
   expect(await screen.findByText("linear.app")).toBeTruthy();
@@ -60,8 +60,8 @@ it("offers common websites in the target picker", async () => {
   const save = vi.fn();
   const user = userEvent.setup();
   render(<Harness onSave={save} />);
-  await user.click(screen.getByRole("switch", { name: "AI-app note" }));
-  await user.click(screen.getByRole("button", { name: "Add AI-app note target suggestions" }));
+  await user.click(screen.getByRole("switch", { name: "Note for AI apps" }));
+  await user.click(screen.getByRole("button", { name: "Add app for the AI note suggestions" }));
   await user.click(await screen.findByRole("option", { name: /chatgpt\.com/ }));
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ targets: ["chatgpt.com"] }));
 });

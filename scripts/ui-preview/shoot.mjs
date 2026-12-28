@@ -46,8 +46,8 @@ const macScreens = [
   ["Help & feedback", "help"],
 ];
 const panes = [
-  ["Shortcuts", "settings-shortcuts"], ["Privacy", "settings-privacy"], ["Storage", "settings-storage"], ["Network sharing", "settings-network"],
-  ["CLI & API", "settings-agent"], ["Troubleshooting", "settings-advanced"], ["About & updates", "settings-about"], ["License", "settings-license"],
+  ["App shortcuts", "settings-shortcuts"], ["Privacy & storage", "settings-storage"], ["Network sharing", "settings-network"],
+  ["Command line", "settings-agent"], ["Troubleshooting", "settings-advanced"], ["License & account", "settings-license"],
 ];
 const shouldCapture = (platform, theme, name) => !only || `${platform}-${theme}-${name}.png`.includes(only);
 const errors = [];

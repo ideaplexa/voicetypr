@@ -151,16 +151,7 @@ export function AppRulesCard({
           <Plus className="size-3.5" /> Add app rule
         </Button>
       </div>
-      {rules.length === 0 && !adding ? (
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={startAdding}
-          className="flex w-full items-center gap-3 border-t border-border px-4 py-3 text-left text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 disabled:opacity-50 sm:px-5"
-        >
-          <Plus className="size-3.5" /> Add an app rule
-        </button>
-      ) : (
+      {
         rules.map((rule, index) => {
           const open = expandedIndex === index;
           const appLabel = rule.app_name.trim() || "New app";
@@ -276,7 +267,7 @@ export function AppRulesCard({
             </div>
           );
         })
-      )}
+      }
       {adding ? (
         <div className="flex items-center gap-2 border-t border-border bg-muted/20 px-4 py-3 sm:px-5">
           <RuleTargetPicker index={rules.length} value="" disabled={disabled} autoFocus onCommit={addRule} />

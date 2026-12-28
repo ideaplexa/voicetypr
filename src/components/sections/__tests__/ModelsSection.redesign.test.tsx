@@ -197,7 +197,7 @@ describe("Transcription page redesign", () => {
     for (const single of ["Soniox", "Meta Muse", "OpenAI", "Cohere", "Gemini"]) {
       expect(within(group).queryByRole("combobox", { name: `${single} transcription model` })).not.toBeInTheDocument();
     }
-    expect(screen.getByText(/Uses your own account\. Audio leaves this Mac\./)).toBeInTheDocument();
+    expect(screen.getByText(/Uses your own account\. Your audio goes to the provider you pick/)).toBeInTheDocument();
   });
 
   it("nests Soniox stored files inside the connected Soniox row", async () => {

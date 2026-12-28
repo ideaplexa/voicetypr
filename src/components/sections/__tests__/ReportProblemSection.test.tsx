@@ -106,19 +106,18 @@ describe("ReportProblemSection", () => {
     render(<ReportProblemSection />);
     expect(screen.getByRole("heading", { name: "Help & feedback" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Report a problem" })).toBeInTheDocument();
-    expect(screen.getByText(/Automatically includes app version/)).toBeInTheDocument();
+    expect(screen.getByText(/We include your app version/)).toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.queryByText(/discord/i)).not.toBeInTheDocument();
   });
 
-  it("opens Troubleshooting and Shortcuts in Settings", async () => {
+  it("opens Troubleshooting in Settings", async () => {
     const user = userEvent.setup();
     const navigate = vi.fn();
     render(<ReportProblemSection onNavigateSettingsPane={navigate} />);
     await user.click(screen.getByRole("button", { name: "Troubleshooting" }));
     expect(navigate).toHaveBeenLastCalledWith("advanced");
-    await user.click(screen.getByRole("button", { name: "Shortcuts" }));
-    expect(navigate).toHaveBeenLastCalledWith("shortcuts");
+    expect(screen.queryByRole("button", { name: "Shortcuts" })).not.toBeInTheDocument();
   });
 
   it("shows the installed version and opens the existing update announcement", async () => {

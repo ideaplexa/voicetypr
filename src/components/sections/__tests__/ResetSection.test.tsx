@@ -29,7 +29,7 @@ describe("ResetSection", () => {
 
   describe.each([false, true])("pane=%s", (pane) => {
     const resetButton = () =>
-      screen.getByRole("button", { name: pane ? "Reset…" : "Reset App Data" });
+      screen.getByRole("button", { name: pane ? "Erase…" : "Erase app data" });
 
     it("reports partial failure and allows retry without restarting", async () => {
       vi.useFakeTimers();
@@ -79,7 +79,7 @@ describe("ResetSection", () => {
         expect(toast.error).not.toHaveBeenCalled();
         expect(toast.warning).not.toHaveBeenCalled();
         expect(
-          screen.getByRole("button", { name: pane ? "Resetting…" : "Resetting..." }),
+          screen.getByRole("button", { name: pane ? "Erasing…" : "Erasing..." }),
         ).toBeDisabled();
         expect(relaunch).not.toHaveBeenCalled();
         await act(() => vi.advanceTimersByTime(999));
@@ -118,7 +118,7 @@ describe("ResetSection", () => {
         expect(toast.error).not.toHaveBeenCalled();
         expect(toast.success).not.toHaveBeenCalled();
         expect(
-          screen.getByRole("button", { name: pane ? "Resetting…" : "Resetting..." }),
+          screen.getByRole("button", { name: pane ? "Erasing…" : "Erasing..." }),
         ).toBeDisabled();
         expect(relaunch).not.toHaveBeenCalled();
         await act(() => vi.advanceTimersByTime(60_000));
@@ -157,11 +157,11 @@ describe("ResetSection", () => {
     expect(screen.getByText("Delete all transcription history")).toBeInTheDocument();
     expect(screen.getByText("Remove all downloaded models")).toBeInTheDocument();
 
-    await userEvent.setup().click(screen.getByRole("button", { name: "Reset App Data" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Erase app data" }));
 
     expect(ask).toHaveBeenCalledWith(
       "This can't be undone. It permanently deletes your settings, history, recordings and downloaded models. Your license and API keys are kept.\n\nVoicetypr restarts when the reset is done.\n\nAre you sure?",
-      expect.objectContaining({ title: "Reset App Data", kind: "warning" }),
+      expect.objectContaining({ title: "Erase app data", kind: "warning" }),
     );
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -189,7 +189,7 @@ describe("ResetSection", () => {
     render(<ResetSection pane />);
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Reset…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Erase…" }));
     });
     await act(async () => {
       vi.advanceTimersByTime(1000);

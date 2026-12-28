@@ -93,11 +93,11 @@ describe("ProfileBackupCard", () => {
     expect(within(dialog).getByText(/1 app rule · 2 dictionary packs/)).toBeInTheDocument();
     expect(within(dialog).getByText(/importing with Replace changes the shortcut/)).toBeInTheDocument();
     expect(within(dialog).getByText("Compatibility warnings")).toBeInTheDocument();
-    expect(within(dialog).getByRole("radio", { name: "Replace & re-initialize" })).toHaveAttribute(
+    expect(within(dialog).getByRole("radio", { name: "Replace my settings" })).toHaveAttribute(
       "aria-checked",
       "false",
     );
-    expect(within(dialog).getByRole("radio", { name: "Merge dictionary & rules" })).toHaveAttribute(
+    expect(within(dialog).getByRole("radio", { name: "Only add words and rules" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -115,7 +115,7 @@ describe("ProfileBackupCard", () => {
     render(<ProfileBackupCard />);
     await userEvent.click(screen.getByRole("button", { name: "Import profile" }));
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("radio", { name: "Replace & re-initialize" }));
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Replace my settings" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Import profile" }));
 
     await waitFor(() =>
@@ -128,7 +128,7 @@ describe("ProfileBackupCard", () => {
     expect(mocks.reloadWritingSettings).toHaveBeenCalledOnce();
     expect(toast.success).toHaveBeenCalledWith(
       "Profile imported",
-      expect.objectContaining({ description: expect.stringContaining("re-initialized") }),
+      expect.objectContaining({ description: expect.stringContaining("Your settings were replaced.") }),
     );
   });
 

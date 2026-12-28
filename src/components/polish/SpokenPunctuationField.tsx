@@ -3,19 +3,13 @@ import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldSet,
-  FieldTitle,
-} from "@/components/ui/field";
-import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { SettingRow } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import type {
   SpokenPunctuationCommand,
@@ -117,24 +111,21 @@ export function SpokenPunctuationField({ enabled, disabled, onChange }: SpokenPu
   };
 
   return (
-    <FieldSet className="gap-2 rounded-xl border border-border/60 bg-card p-4">
-      <Field orientation="horizontal">
-        <FieldContent>
-          <FieldTitle>Spoken punctuation</FieldTitle>
-          <FieldDescription>
-            Say “comma”, “question mark” or “new paragraph” while dictating. The command list shows
-            supported languages and how to keep a punctuation word as text.
-          </FieldDescription>
-        </FieldContent>
-        <Switch
-          aria-label="Spoken punctuation"
-          checked={enabled}
-          disabled={disabled}
-          onCheckedChange={onChange}
-        />
-      </Field>
+    <>
+      <SettingRow
+        title="Spoken punctuation"
+        description="Say “comma”, “question mark” or “new paragraph” while dictating. The command list shows supported languages and how to keep a punctuation word as text."
+        control={
+          <Switch
+            aria-label="Spoken punctuation"
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={onChange}
+          />
+        }
+      />
       <Collapsible onOpenChange={loadCommands}>
-        <CollapsibleTrigger className="flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+        <CollapsibleTrigger className="flex items-center gap-1 pb-3 text-xs font-medium text-muted-foreground hover:text-foreground [&[aria-expanded=true]>svg]:rotate-180">
           Show commands
           <ChevronDown className="size-3.5" />
         </CollapsibleTrigger>
@@ -148,6 +139,6 @@ export function SpokenPunctuationField({ enabled, disabled, onChange }: SpokenPu
           )}
         </CollapsibleContent>
       </Collapsible>
-    </FieldSet>
+    </>
   );
 }

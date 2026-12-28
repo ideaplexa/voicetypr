@@ -151,7 +151,7 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
       toast.success(result.mode === "replace" ? "Profile imported" : "Profile merged", {
         description:
           result.mode === "replace"
-            ? `Portable preferences were re-initialized. ${result.hotkey_changed ? "Your dictation shortcut changed." : "Your dictation shortcut is unchanged."}`
+            ? `Your settings were replaced. ${result.hotkey_changed ? "Your dictation shortcut changed." : "Your dictation shortcut is unchanged."}`
             : "Dictionary entries and writing rules were added. App preferences were kept.",
       });
       if (result.warnings.length > 0) {
@@ -240,13 +240,13 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
             >
               <ImportModeOption
                 value="merge"
-                title="Merge dictionary & rules"
+                title="Only add words and rules"
                 description="Keep this computer's app settings and add missing words, spoken forms, replacements, snippets, app rules, and dictionary packs."
                 disabled={importing}
               />
               <ImportModeOption
                 value="replace"
-                title="Replace & re-initialize"
+                title="Replace my settings"
                 description="Re-apply all portable preferences from defaults. Your API keys, microphone, sharing credentials, privacy choices, labs settings, and onboarding stay local to this computer."
                 disabled={importing}
               />
@@ -276,8 +276,8 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
       <>
         <SettingsPaneRow
           className="min-h-[66px]"
-          title="Profile backup"
-          description="Export portable preferences, personal vocabulary, replacements, snippets, and app rules."
+          title="Backup file"
+          description="Save your settings, dictionary and app rules to a file. History and API keys aren't included."
           control={controls}
         />
         {dialog}
@@ -293,9 +293,10 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
             <Archive className="h-4 w-4 text-sage" />
           </div>
           <div className="min-w-0">
-            <h3 className="font-medium">Profile & backup</h3>
+            <h3 className="font-medium">Backup</h3>
             <p className="text-xs text-muted-foreground">
-              Move portable preferences and writing rules between computers. Secrets and history stay out.
+              Save your settings, dictionary and app rules to a file. History and API keys aren't
+              included.
             </p>
           </div>
         </div>

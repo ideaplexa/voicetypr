@@ -12,8 +12,8 @@ import { OwnProviderSetting, type PolishProviderStatus } from "@/components/poli
 import { PolishContextSetting } from "@/components/polish/PolishContextSetting";
 import { PolishDisclosure } from "@/components/polish/PolishDisclosure";
 import { PolishEmptyState } from "@/components/polish/PolishEmptyState";
+import { AppRulesCard } from "@/components/polish/AppRulesCard";
 import { ProviderSetupDialog } from "@/components/polish/ProviderSetupDialog";
-import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
 import {
   AGENT_CLI_DEFAULT_LABEL,
   defaultAgentCliReasoning,
@@ -29,6 +29,7 @@ import { SettingsPage } from "@/components/settings/settings-ui";
 import { useReadinessState } from "@/contexts/ReadinessContext";
 import { useSettings } from "@/contexts/SettingsContext";
 import type { LocalLightStatus } from "@/types";
+import { presetRequiresAiFormatting } from "@/types/ai";
 
 export function EnhancementsSection() {
   const readiness = useReadinessState();
@@ -239,30 +240,7 @@ export function EnhancementsSection() {
     }
   }, [agentCliStatus, providerSetupOpen, probeAgentCli, providerTab, providers]);
 
-  const nearbyTextSetting = (
-    <PolishContextSetting
-      checked={settings?.polish_context_enabled ?? true}
-      onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })}
-    />
-  );
   const localLightControl = <LocalLightSetting onStatusChange={setLocalLightStatus} />;
-  const offlineToolsDisclosure = (
-    <PolishDisclosure
-      title="Offline dictation tools"
-      subtitle="Spoken punctuation, on-device cleanup"
-      keepMounted
-    >
-      <div className="space-y-3 pt-3">
-        <SpokenPunctuationField
-          enabled={writingSettings.spoken_punctuation}
-          disabled={!settingsLoaded}
-          onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
-        />
-        {localLightControl}
-      </div>
-    </PolishDisclosure>
-  );
-
   return (
     <div className="h-full min-h-0 min-w-0 flex flex-col overflow-x-hidden">
       <SettingsPage className="gap-4">
@@ -276,9 +254,12 @@ export function EnhancementsSection() {
         ) : showEmptyState ? (
           <>
             <PolishEmptyState onConnectAI={openProviderSetup} />
-            <section className="overflow-hidden rounded-[14px] border border-border bg-card">
-              {offlineToolsDisclosure}
-            </section>
+            <AppRulesCard
+              rules={writingSettings.app_formatting_rules}
+              onWritingSettingsChange={handleWritingSettingsChange}
+              modeAvailable={(preset) => !presetRequiresAiFormatting(preset)}
+            />
+            {localLightControl}
           </>
         ) : (
           <>
@@ -306,6 +287,18 @@ export function EnhancementsSection() {
               savedStyle={chosenStyle ?? aiSettings.savedStyle}
               finalTextLanguage={effectiveFinalTextLanguage}
               writingSettings={writingSettings}
+              keepWordsRow={
+                <KeepWordsSetting
+                  checked={settings?.polish_keep_words ?? false}
+                  onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })}
+                />
+              }
+              nearbyTextRow={
+                <PolishContextSetting
+                  checked={settings?.polish_context_enabled ?? true}
+                  onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })}
+                />
+              }
               aiFormattingEnabled={polishOn}
               cleanDictationEnabled={localLightCleanReady}
               writingSettingsDisabled={!settingsLoaded}
@@ -315,23 +308,12 @@ export function EnhancementsSection() {
               onFinalTextLanguageChange={handleFinalTextLanguageChange}
               onWritingSettingsChange={handleWritingSettingsChange}
             />
-            {/* What leaves the computer is not an advanced detail while Polish sends it. */}
-            {polishOn ? (
-              <section className="rounded-[14px] border border-border bg-card px-4 sm:px-5">
-                {nearbyTextSetting}
-              </section>
-            ) : null}
             <section className="overflow-hidden rounded-[14px] border border-border bg-card">
               <PolishDisclosure
                 title="More options"
-                subtitle={polishOn ? "Keep my words, learned tone, AI-app note" : "Keep my words, nearby text, learned tone, AI-app note"}
+                subtitle="Learned tone, note for AI apps"
               >
                 <div className="pt-1">
-                  <KeepWordsSetting
-                    checked={settings?.polish_keep_words ?? false}
-                    onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })}
-                  />
-                  {polishOn ? null : nearbyTextSetting}
                   <LearnedToneSetting
                     enabled={settings?.learned_tone_enabled ?? false}
                     keepWords={settings?.polish_keep_words ?? false}
@@ -345,8 +327,8 @@ export function EnhancementsSection() {
                   />
                 </div>
               </PolishDisclosure>
-              {offlineToolsDisclosure}
             </section>
+            {localLightControl}
           </>
         )}
       </SettingsPage>

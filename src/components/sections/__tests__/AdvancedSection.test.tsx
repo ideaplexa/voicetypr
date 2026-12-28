@@ -40,27 +40,34 @@ describe("AdvancedSection", () => {
     expect(
       screen.getByText("Common issues you can check yourself before reporting."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /recording not working/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /shortcut not responding/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /text not inserting/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /model download stuck/i })).toBeInTheDocument();
+    for (const title of [
+      "Recording not working",
+      "Shortcut not responding",
+      "Text not inserting",
+      "Model download stuck",
+    ]) {
+      expect(screen.getByText(title)).toBeInTheDocument();
+    }
     expect(
       screen.queryByRole("heading", { name: "Privacy & diagnostics" }),
     ).not.toBeInTheDocument();
   });
 
-  it("shows Windows-specific quick-fix solutions", async () => {
+  it("sends each Windows quick fix to the screen that fixes it", async () => {
     const user = userEvent.setup();
-    render(<AdvancedSection />);
-
-    await user.click(screen.getByRole("button", { name: /shortcut not responding/i }));
+    const onNavigate = vi.fn();
+    render(<AdvancedSection onNavigate={onNavigate} />);
 
     expect(
-      screen.getByText(
-        "Open Recording, and choose another shortcut if the current one is reserved by another app.",
-      ),
+      screen.getByText("Click into a text field and check that Paste automatically is on."),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/grant Accessibility permission/i)).not.toBeInTheDocument();
+    for (const button of screen.getAllByRole("button", { name: "Open Recording" })) {
+      await user.click(button);
+    }
+    expect(onNavigate.mock.calls).toEqual([["recording"], ["recording"], ["recording"]]);
+    await user.click(screen.getByRole("button", { name: "Open Transcription" }));
+    expect(onNavigate).toHaveBeenLastCalledWith("transcription");
+    expect(screen.queryByText(/Accessibility/)).not.toBeInTheDocument();
   });
 
   it("shows Windows privacy guidance without a permission badge and opens Settings", async () => {
@@ -72,13 +79,16 @@ describe("AdvancedSection", () => {
     expect(invokeMock).toHaveBeenCalledWith("open_microphone_settings");
   });
 
-  it("shows macOS permission guidance only on macOS", async () => {
+  it("opens Accessibility settings from the macOS quick fixes", async () => {
     platformMock.isMacOS = true;
     const user = userEvent.setup();
     render(<AdvancedSection />);
 
-    await user.click(screen.getByRole("button", { name: /shortcut not responding/i }));
+    await user.click(screen.getAllByRole("button", { name: "Open Accessibility settings" })[0]);
 
-    expect(screen.getByText(/grant Accessibility permission/i)).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("open_accessibility_settings");
+    expect(
+      screen.getByText("Lets your shortcut work in any app and pastes your text."),
+    ).toBeInTheDocument();
   });
 });

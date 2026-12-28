@@ -55,7 +55,7 @@ export function EngineStep({
   const line = sourceType === "local"
     ? "Pick the language you speak and the model that writes it down."
     : sourceType === "cloud"
-      ? "Choose the account that transcribes for you. Your key stays in this computer’s keychain."
+      ? "Choose the account that transcribes for you. Your key is encrypted and stays on this computer."
       : "Voicetypr sends the sound over your network and the words come back.";
 
   const languagePart = (

@@ -9,6 +9,7 @@ import { StorageCleanupCard } from "@/components/sections/recording/StorageClean
 import { AdvancedSection } from "@/components/sections/AdvancedSection";
 import { NetworkSharingCard } from "@/components/sections/NetworkSharingCard";
 import { AgentCliSection } from "@/components/sections/AgentCliSection";
+import { TelemetrySection } from "@/components/sections/TelemetrySection";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { toast } from "sonner";
@@ -40,11 +41,11 @@ type SettingsPaneEntry = {
 export const settingsPanes = [
   { id: "general", label: "General", icon: Settings2, group: "main" },
   { id: "shortcuts", label: "App shortcuts", icon: Keyboard, group: "main" },
-  { id: "storage", label: "Storage", icon: HardDrive, group: "main" },
+  { id: "storage", label: "Privacy & storage", icon: HardDrive, group: "main" },
   { id: "network", label: "Network sharing", icon: Share2, group: "Advanced" },
-  { id: "agent", label: "CLI & API", icon: Terminal, group: "Advanced" },
+  { id: "agent", label: "Command line", icon: Terminal, group: "Advanced" },
   { id: "advanced", label: "Troubleshooting", icon: Wrench, group: "Advanced" },
-  { id: "license", label: "License", icon: BadgeCheck, group: "Account" },
+  { id: "license", label: "License & account", icon: BadgeCheck, group: "Account" },
 ] as const satisfies readonly SettingsPaneEntry[];
 
 const settingsPaneGroupOrder: readonly SettingsPaneGroup[] = ["main", "Advanced", "Account"];
@@ -57,9 +58,9 @@ export const groupedSettingsPanes = settingsPaneGroupOrder
   .filter(({ panes }) => panes.length > 0);
 
 const paneDescriptions: Record<SettingsPane, string> = {
-  general: "Appearance, startup, updates and privacy",
-  shortcuts: "Extra shortcuts for app actions. Your dictation shortcut lives in Recording.",
-  storage: "Where your history and recordings live, and how long they stay.",
+  general: "Appearance, startup, updates and backup",
+  shortcuts: "Optional shortcuts for other actions. Your dictation shortcut is in Recording.",
+  storage: "What you share, and where your history and recordings live.",
   network: isMacOS
     ? "Let your other computers use this Mac to turn speech into text."
     : "Let your other computers use this PC to turn speech into text.",
@@ -164,7 +165,7 @@ export function SettingsTab({
         >
           {pane === "general" ? (
             <>
-              <GeneralSettings embedded onOpenShortcuts={() => onPaneChange("shortcuts")} />
+              <GeneralSettings embedded />
             </>
           ) : null}
           {pane === "shortcuts" ? (
@@ -174,10 +175,13 @@ export function SettingsTab({
           ) : null}
           {pane === "storage" ? (
             <>
+              <SettingsSection label="Privacy">
+                <TelemetrySection bare />
+              </SettingsSection>
               <SettingsSection label="History">
                 <StorageCleanupCard pane />
               </SettingsSection>
-              <StorageFilesCard onNavigate={onNavigate} />
+              <StorageFilesCard />
             </>
           ) : null}
           {pane === "network" ? (
@@ -192,7 +196,7 @@ export function SettingsTab({
           ) : null}
           {pane === "advanced" ? (
             <div className="[&>div>header]:hidden">
-              <AdvancedSection embedded />
+              <AdvancedSection embedded onNavigate={onNavigate} />
             </div>
           ) : null}
           {pane === "license" ? <AccountTab embedded /> : null}
@@ -202,7 +206,7 @@ export function SettingsTab({
   );
 }
 
-function StorageFilesCard({ onNavigate }: { onNavigate?: (screen: ScreenId) => void }) {
+function StorageFilesCard() {
   const { settings } = useSettings();
   const [folder, setFolder] = useState<string | null>(null);
   useEffect(() => {
@@ -210,9 +214,9 @@ function StorageFilesCard({ onNavigate }: { onNavigate?: (screen: ScreenId) => v
       .then(setFolder)
       .catch(() => setFolder(null));
   }, []);
+  if (!settings?.save_recordings) return null;
   return (
     <SettingsSection label="Files">
-      {settings?.save_recordings ? (
         <SettingsPaneRow
           title="Recordings folder"
           description={<span className="font-mono">{folder ?? "Recordings"}</span>}
@@ -233,16 +237,6 @@ function StorageFilesCard({ onNavigate }: { onNavigate?: (screen: ScreenId) => v
             </Button>
           }
         />
-      ) : null}
-      <SettingsPaneRow
-        title="Transcription models"
-        description="Downloaded transcription models are managed in Transcription."
-        control={
-          <Button variant="outline" size="sm" onClick={() => onNavigate?.("transcription")}>
-            Manage in Transcription
-          </Button>
-        }
-      />
     </SettingsSection>
   );
 }

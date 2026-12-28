@@ -39,6 +39,8 @@ interface EnhancementSettingsProps {
   speechLanguage?: string;
   ownPolish?: boolean;
   providerRow?: ReactNode;
+  keepWordsRow?: ReactNode;
+  nearbyTextRow?: ReactNode;
   onPresetChange: (preset: EnhancementPreset) => void;
   onFinalTextLanguageChange: (language: string) => void;
   onWritingSettingsChange: (patch: Partial<WritingSettings>) => void;
@@ -56,6 +58,8 @@ export function EnhancementSettings({
   speechLanguage = "auto",
   ownPolish = false,
   providerRow,
+  keepWordsRow,
+  nearbyTextRow,
   onPresetChange,
   onFinalTextLanguageChange,
   onWritingSettingsChange,
@@ -103,6 +107,7 @@ export function EnhancementSettings({
             <span className="truncate font-medium text-foreground">“{after}”</span>
           </div>
         </div>
+        {keepWordsRow ? <div className="border-t border-border px-4 sm:px-5">{keepWordsRow}</div> : null}
         <div className="border-t border-border px-4 py-3 sm:px-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
@@ -124,6 +129,7 @@ export function EnhancementSettings({
             </div>
           ) : null}
         </div>
+        {nearbyTextRow ? <div className="border-t border-border px-4 sm:px-5">{nearbyTextRow}</div> : null}
       </section>
       <AppRulesCard
         rules={writingSettings.app_formatting_rules}

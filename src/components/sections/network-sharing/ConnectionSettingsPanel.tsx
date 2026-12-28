@@ -163,7 +163,7 @@ export function ConnectionSettingsPanel({
         />
         <SettingsPaneRow
           title={<Label htmlFor="allow-model-control">Allow model changes</Label>}
-          description="Trusted devices may switch the model on this computer."
+          description="Connected computers can change the model here."
           control={
             <Switch
               id="allow-model-control"
@@ -180,7 +180,7 @@ export function ConnectionSettingsPanel({
         ) : null}
         <SettingsPaneRow
           title={<Label htmlFor="allow-remote-paste">Allow paste at cursor</Label>}
-          description="Let authenticated devices paste dictated text at this computer's cursor."
+          description="Connected computers can paste text here."
           control={
             <Switch
               id="allow-remote-paste"

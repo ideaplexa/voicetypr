@@ -58,8 +58,8 @@ export const settingsPaneIds: readonly SettingsPane[] = [
   "license",
 ];
 
-/** Panes folded into General in beta.5; old deep links still land somewhere sensible. */
-const retiredSettingsPanes: Record<string, SettingsPane> = { privacy: "general", about: "general" };
+/** Retired panes; old deep links still land where their settings live now. */
+const retiredSettingsPanes: Record<string, SettingsPane> = { privacy: "storage", about: "general" };
 
 export function parseSettingsPane(value: unknown): SettingsPane | undefined {
   if (typeof value !== "string") return undefined;
@@ -153,7 +153,7 @@ export const screenAliases: Record<
   network: { screen: "settings", pane: "network" },
   agent: { screen: "settings", pane: "agent" },
   advanced: { screen: "settings", pane: "advanced" },
-  privacy: { screen: "settings", pane: "general" },
+  privacy: { screen: "settings", pane: "storage" },
   storage: { screen: "settings", pane: "storage" },
   about: { screen: "settings", pane: "general" },
   "report-problem": { screen: "help" },

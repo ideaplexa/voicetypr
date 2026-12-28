@@ -173,10 +173,6 @@ function openSoundsCustomize() {
   fireEvent.click(screen.getByRole("button", { name: "Customize" }));
 }
 
-function openMore() {
-  fireEvent.click(screen.getByRole("button", { name: "More recording settings" }));
-}
-
 describe("Recording screen", () => {
   beforeEach(() => {
     mockSettings = { ...baseSettings };
@@ -192,12 +188,13 @@ describe("Recording screen", () => {
       "Mode",
       "Microphone",
       "Pill",
+      "Things you can say",
       "Voice commands & editing",
+      "Spoken punctuation",
       "After dictation",
       "Paste automatically",
       "Keep in clipboard",
       "Pause media during recording",
-      "More",
     ]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
@@ -280,21 +277,6 @@ describe("Recording screen", () => {
     );
   });
 
-  it("keeps command-line dictation off until the switch in More is turned on", async () => {
-    render(<RecordingSettings />);
-    expect(screen.queryByText("Start from the command line")).not.toBeInTheDocument();
-    openMore();
-    const more = screen.getByRole("heading", { name: "More" }).closest("section")!;
-    expect(within(more).getByText("Start from the command line")).toBeInTheDocument();
-    expect(within(more).getByText("Allow agent access to the last saved recording")).toBeInTheDocument();
-    const toggle = within(more).getByTestId("switch-allow-cli-dictation");
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(mockUpdateSettings).toHaveBeenCalledWith({ allow_cli_dictation: true }),
-    );
-  });
-
   it("shows a compact Sounds summary and reveals the three sound switches inline", () => {
     render(<RecordingSettings />);
     const afterDictation = screen.getByRole("heading", { name: "After dictation" }).closest("section")!;
@@ -305,11 +287,6 @@ describe("Recording screen", () => {
     for (const label of ["Recording started", "Transcript ready", "Paste completed"]) {
       expect(within(afterDictation).getByText(label)).toBeInTheDocument();
       expect(within(afterDictation).getByRole("switch", { name: label })).toBeInTheDocument();
-    }
-    openMore();
-    const more = screen.getByRole("heading", { name: "More" }).closest("section")!;
-    for (const label of ["Recording started", "Transcript ready", "Paste completed"]) {
-      expect(within(more).queryByText(label)).not.toBeInTheDocument();
     }
   });
 
@@ -329,7 +306,6 @@ describe("Recording screen", () => {
   it("gives every Recording switch and select an accessible name", () => {
     render(<RecordingSettings />);
     openSoundsCustomize();
-    openMore();
     openPillSettings();
     for (const control of [...screen.getAllByRole("switch"), ...screen.getAllByTestId("select-trigger")]) {
       expect(control).toHaveAccessibleName();
@@ -416,7 +392,7 @@ describe("Recording pill behavior", () => {
     const group = screen.getByRole("group", { name: "Start details" });
     expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Compact", "Smart", "Expanded"]);
     expect(within(group).getByRole("button", { name: "Smart" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(/Expands briefly only when something changed/)).toBeInTheDocument();
+    expect(screen.getByText(/Opens briefly when your app, mic or engine changes/)).toBeInTheDocument();
   });
 
   it.each([
@@ -606,8 +582,9 @@ describe("RecordingSettings hotkey editor", () => {
     render(<RecordingSettings />);
     edit();
     fireEvent.click(screen.getByTestId("mock-trigger-bare-modifier"));
-    expect(screen.getByTestId("switch-hold-to-talk")).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByText("Hold to talk (push-to-talk)")).toBeInTheDocument();
+    const toggle = screen.getByTestId("switch-hold-to-talk");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle.closest("label")).toHaveTextContent("Hold to talk");
   });
 
   it("replaces a combo with a bare modifier in one command", async () => {

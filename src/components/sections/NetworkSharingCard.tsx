@@ -283,17 +283,19 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           ) : null}
         </SettingsPaneCard>
 
-        <div className="flex gap-3 rounded-[12px] border border-warn/25 bg-warn-bg px-4 py-3 text-[12.5px] leading-[18px] text-foreground">
-          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warn" />
-          <div>
-            <p className="font-medium">Only share on a network you trust</p>
-            <p className="mt-0.5 text-muted-foreground">
-              {sharing.status.password_configured
-                ? "The first time you connect, check that the security code matches on both computers."
-                : "Without a password, anyone who can reach this computer can use it. The first time you connect, check that the security code matches on both computers."}
-            </p>
+        {sharing.status.enabled ? (
+          <div className="flex gap-3 rounded-[12px] border border-warn/25 bg-warn-bg px-4 py-3 text-[12.5px] leading-[18px] text-foreground">
+            <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warn" />
+            <div>
+              <p className="font-medium">Only share on a network you trust</p>
+              <p className="mt-0.5 text-muted-foreground">
+                {sharing.status.password_configured
+                  ? "The first time you connect, check that the security code matches on both computers."
+                  : "Without a password, anyone who can reach this computer can use it. The first time you connect, check that the security code matches on both computers."}
+              </p>
+            </div>
           </div>
-        </div>
+        ) : null}
 
         {sharing.status.enabled ? (() => {
           const externalBindings = sharing.status.binding_results.filter(

@@ -269,7 +269,7 @@ export function CaptureControlsCard() {
               ) : pendingBareModifier ? (
                 <label className="flex items-center gap-2 text-xs">
                   <Switch checked={holdToTalk} onCheckedChange={setHoldToTalk} id="hold-to-talk" />
-                  Hold to talk (push-to-talk)
+                  Hold to talk
                 </label>
               ) : null}
               {pendingRefusal ? (
@@ -349,7 +349,7 @@ export function CaptureControlsCard() {
                 Accessibility permission required
               </p>
               <p className="mt-1 text-muted-foreground">
-                Voicetypr needs accessibility permission for global hotkeys and auto-insert.
+                Lets your shortcut work in any app and pastes your text.
               </p>
               <ol className="mt-2 list-decimal pl-4 text-muted-foreground">
                 <li>Open System Settings</li>

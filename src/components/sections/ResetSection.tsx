@@ -23,10 +23,10 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
       // Forgotten first, so the setup this opens starts at the welcome.
       forgetResumeStep();
       await updateSettings({ onboarding_completed: false });
-      toast.success("Onboarding reset!");
+      toast.success("Setup will run again");
     } catch (error) {
       log.error("Failed to reset onboarding:", error);
-      toast.error("Failed to reset onboarding");
+      toast.error("Couldn't start setup again");
     }
   };
 
@@ -45,8 +45,8 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
     const confirmed = await ask(
       "This can't be undone. It permanently deletes your settings, history, recordings and downloaded models. Your license and API keys are kept.\n\nVoicetypr restarts when the reset is done.\n\nAre you sure?",
       {
-        title: "Reset App Data",
-        okLabel: "Reset Everything",
+        title: "Erase app data",
+        okLabel: "Erase everything",
         cancelLabel: "Cancel",
         kind: "warning",
       },
@@ -94,16 +94,16 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
     return (
       <SettingsPaneCard title="Reset">
         <SettingsPaneRow
-          title="Reset onboarding"
-          description="Re-run the initial setup wizard."
+          title="Run setup again"
+          description="Go through the first-time setup once more."
           control={
             <Button variant="outline" size="sm" onClick={handleResetOnboarding}>
-              Reset
+              Run setup
             </Button>
           }
         />
         <SettingsPaneRow
-          title="Reset app"
+          title="Erase app data"
           description="Deletes settings, history, recordings and downloaded models, then restarts. Keeps your license and API keys."
           control={
             <Button
@@ -112,7 +112,7 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
               disabled={isResetting}
               onClick={handleResetAppData}
             >
-              {isResetting ? "Resetting…" : "Reset…"}
+              {isResetting ? "Erasing…" : "Erase…"}
             </Button>
           }
         />
@@ -125,15 +125,15 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
       title="Reset app / start over"
       description="Re-run setup or clear app data while keeping your license and API keys."
     >
-      <SettingRow title="Reset Onboarding" description="Re-run the initial setup wizard">
+      <SettingRow title="Run setup again" description="Go through the first-time setup once more">
         <Button variant="outline" size="sm" onClick={handleResetOnboarding}>
           <RefreshCw className="h-3 w-3" />
-          Reset
+          Run setup
         </Button>
       </SettingRow>
 
       <div className="mt-4 border-t border-border pt-4">
-        <p className="mb-1 text-[13.5px] font-semibold text-foreground">Reset App Data</p>
+        <p className="mb-1 text-[13.5px] font-semibold text-foreground">Erase app data</p>
         <p className="mb-2 text-[12.5px] text-muted-foreground">
           Clear app data and settings to start over
         </p>
@@ -155,12 +155,12 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
           {isResetting ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              Resetting...
+              Erasing...
             </>
           ) : (
             <>
               <Trash2 className="mr-2 h-4 w-4" />
-              Reset App Data
+              Erase app data
             </>
           )}
         </Button>
