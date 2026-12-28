@@ -19,6 +19,12 @@ const DEPOT_MACOS_FALLBACK_JOBS = new Set([
   'native / macos-rc',
   'native / macos-bundle',
 ]);
+const PR_ONLY_LANES = new Set([
+  'native / rust-speech-cpu-checks',
+  'native / rust-speech-cpu-macos',
+  'native / return-probe-rows',
+  'native / stop-stage-rows',
+]);
 
 export function isRunnerCapacity(job, annotationMessages) {
   return (
@@ -34,6 +40,7 @@ export function failedJobs(jobs) {
 
 export function isDepotMacosFallbackEligible(classified) {
   const capacityJobs = classified.filter((job) => job.capacity);
+  if (capacityJobs.some((job) => PR_ONLY_LANES.has(job.name))) return false;
   const macosHostedCapacity = capacityJobs.filter((job) => (job.labels ?? []).includes(MACOS_HOSTED_LABEL));
   return (
     macosHostedCapacity.length > 0 &&
@@ -206,15 +213,9 @@ export async function executeRetry(request, run, plan, { includeIntel = false } 
         await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});
         return `Could not dispatch Depot fallback (${error.message}); re-ran the failed jobs of run ${run.id} instead.`;
       }
-      // Ambiguous transport/5xx error: check whether GitHub already created the replacement run
-      // before starting an in-place rerun.
-      const query = new URLSearchParams({ branch: run.head_branch, per_page: '1' });
-      const latest = await request('GET', `/actions/workflows/${CI_WORKFLOW}/runs?${query}`).catch(() => null);
-      if (latest?.workflow_runs?.[0] && latest.workflow_runs[0].id !== run.id) {
-        return `Depot fallback dispatch returned an error (${error.message}), but a newer CI run (${latest.workflow_runs[0].id}) already started.`;
-      }
-      await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});
-      return `Could not dispatch Depot fallback (${error.message}); re-ran the failed jobs of run ${run.id} instead.`;
+      // Ambiguous transport/5xx error: GitHub may have accepted the dispatch even if
+      // the response failed, so do not also trigger rerun-failed-jobs.
+      return `Depot fallback dispatch returned an ambiguous error (${error.message}); skipping in-place rerun to avoid duplicate recovery.`;
     }
   }
   await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});

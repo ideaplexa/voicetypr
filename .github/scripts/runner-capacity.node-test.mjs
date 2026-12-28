@@ -86,15 +86,19 @@ describe('runner capacity', () => {
     assert.match(text, /not re-run automatically/);
   });
 
-  it('marks main macos-15 capacity misses eligible for Depot fallback, never rust-speech-cpu PR-only, windows-only, or fallback runs', async () => {
+  it('marks main macos-15 capacity misses eligible for Depot fallback, never PR-only lanes, windows-only, or fallback runs', async () => {
     const macHosted = { name: 'native / macos-checks', labels: ['macos-15'], capacity: true };
     const macScoped = { name: 'native / rust-speech-cpu-macos', labels: ['macos-15'], capacity: true };
     const macDepot = { name: 'native / macos-checks', labels: ['depot-macos-26'], capacity: true };
     const winHosted = { name: 'native / windows-checks', labels: ['windows-2022'], capacity: true };
+    const prReturnProbe = { name: 'native / return-probe-rows', labels: ['depot-windows-2022-16'], capacity: true };
+    const prStopStage = { name: 'native / stop-stage-rows', labels: ['depot-windows-2022-16'], capacity: true };
 
     assert.equal(isDepotMacosFallbackEligible([macHosted]), true);
     assert.equal(isDepotMacosFallbackEligible([macHosted, winHosted]), true);
     assert.equal(isDepotMacosFallbackEligible([macScoped]), false);
+    assert.equal(isDepotMacosFallbackEligible([macHosted, prReturnProbe]), false);
+    assert.equal(isDepotMacosFallbackEligible([macHosted, prStopStage]), false);
     assert.equal(isDepotMacosFallbackEligible([winHosted]), false);
     assert.equal(isDepotMacosFallbackEligible([macDepot]), false);
     assert.equal(isDepotMacosFallbackEligible([macHosted, macDepot]), false);
@@ -256,7 +260,8 @@ describe('runner capacity', () => {
       'POST /actions/runs/102/rerun-failed-jobs',
     ]);
 
-    // Ambiguous 502 where GitHub actually accepted the dispatch: must NOT also rerun-failed-jobs.
+    // Ambiguous 502: never also call rerun-failed-jobs (avoids duplicate recovery even if
+    // GitHub accepted the dispatch or latest-run listing lags).
     const ambiguousCalls = [];
     const ambiguousMsg = await executeRetry(
       async (method, path) => {
@@ -267,17 +272,15 @@ describe('runner capacity', () => {
           err.status = 502;
           throw err;
         }
-        if (path.startsWith('/actions/workflows/ci.yml/runs?')) return { workflow_runs: [{ id: 205 }] };
         return null;
       },
       sameRepoRun,
       macPlan,
     );
-    assert.match(ambiguousMsg, /newer CI run \(205\) already started/);
+    assert.match(ambiguousMsg, /ambiguous error.*skipping in-place rerun/);
     assert.deepEqual(ambiguousCalls, [
       'GET /git/ref/heads/patch-1',
       'POST /actions/workflows/ci.yml/dispatches',
-      'GET /actions/workflows/ci.yml/runs?branch=patch-1&per_page=1',
     ]);
   });
 });
