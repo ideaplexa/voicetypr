@@ -66,6 +66,13 @@ impl OpenAiCompatibleRuntime {
         }
     }
 
+    pub(crate) fn with_client(&self, client: reqwest::Client) -> Self {
+        Self {
+            client,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn base_url(&self) -> &str {
         &self.base_url
     }

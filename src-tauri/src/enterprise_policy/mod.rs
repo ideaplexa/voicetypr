@@ -14,8 +14,9 @@ use crate::license::offline_lic::{self, OfflineLicense};
 use crate::remote::lifecycle::RemoteServerManager;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use tauri::Manager;
+use tokio_util::sync::CancellationToken;
 
 const POLICY_FILE: &str = "policy.json";
 pub(crate) const USER_SETTING_KEY: &str = "local_only_mode";
@@ -39,20 +40,31 @@ struct Machine {
 
 static MACHINE: OnceLock<Machine> = OnceLock::new();
 static USER_LOCAL_ONLY: AtomicBool = AtomicBool::new(false);
+/// Cancelled, then replaced, each time Local-Only Mode is switched on.
+static EGRESS: LazyLock<Mutex<CancellationToken>> = LazyLock::new(Default::default);
 
-/// Reads an administrator policy. No file means unmanaged; a file that can't
-/// be read or parsed means Local-Only Mode.
+fn parse_policy(bytes: &[u8]) -> Option<EnterprisePolicy> {
+    // Windows editors may write a byte order mark.
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    // A struct also deserializes from an array, so ask for an object first.
+    serde_json::from_slice::<serde_json::Value>(json)
+        .ok()
+        .filter(serde_json::Value::is_object)?;
+    serde_json::from_slice(json).ok()
+}
+
+/// Reads an administrator policy. Nothing at the path means unmanaged; anything
+/// else that isn't a readable, valid plain file means Local-Only Mode.
 pub(crate) fn load_policy(path: &Path) -> (EnterprisePolicy, bool) {
-    let parsed = match std::fs::read(path) {
-        Ok(bytes) => {
-            // Windows editors may write a byte order mark.
-            let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-            serde_json::from_slice::<EnterprisePolicy>(json).ok()
-        }
+    // Not following links: a dangling one is still something at the path.
+    let parsed = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return (EnterprisePolicy::default(), false)
         }
-        Err(_) => None,
+        Ok(metadata) if offline_lic::is_plain_file(&metadata) => std::fs::read(path)
+            .ok()
+            .and_then(|bytes| parse_policy(&bytes)),
+        _ => None,
     };
     let invalid = parsed.is_none();
     let mut policy = parsed.unwrap_or_else(|| EnterprisePolicy {
@@ -160,6 +172,29 @@ fn stored_user_setting(path: &Path) -> bool {
 
 pub(crate) fn set_user_local_only(enabled: bool) {
     USER_LOCAL_ONLY.store(enabled, Ordering::SeqCst);
+    // After the store: a stream that takes the new token sees the new switch.
+    if enabled {
+        let mut egress = EGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *egress).cancel();
+    }
+}
+
+/// Cancelled when Local-Only Mode is next switched on. A stream takes one
+/// before it checks the policy.
+pub(crate) fn egress_token() -> CancellationToken {
+    EGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Runs `work` until `revoked`, then drops it. `None` when revoked first.
+pub(crate) async fn unless_revoked<T>(
+    revoked: &CancellationToken,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = revoked.cancelled() => None,
+        done = work => Some(done),
+    }
 }
 
 /// Applies a saved switch at once, closing a server that is already sharing.

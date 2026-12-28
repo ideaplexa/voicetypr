@@ -129,8 +129,63 @@ fn only_a_32_byte_compiled_key_is_trusted() {
     assert_eq!(decode_public_key(None), None);
     assert_eq!(decode_public_key(Some("")), None);
     assert_eq!(decode_public_key(Some("placeholder")), None);
-    let key = STANDARD.encode([7u8; 32]);
-    assert_eq!(decode_public_key(Some(&key)), Some(vec![7u8; 32]));
+    let mut bytes = [7u8; 32];
+    bytes[0] = 8;
+    let key = STANDARD.encode(bytes);
+    assert_eq!(decode_public_key(Some(&key)), Some(bytes.to_vec()));
+}
+
+#[test]
+fn a_key_of_one_repeated_byte_is_rejected() {
+    let file = Signer::new().sign(&payload(None, false));
+    for byte in [0x00u8, 0xff, 7] {
+        let key = [byte; 32];
+        assert_eq!(decode_public_key(Some(&STANDARD.encode(key))), None);
+        assert_eq!(
+            verify_signed(&file, Some(&key)),
+            Err(OfflineLicenseError::NoPublicKey)
+        );
+    }
+}
+
+#[test]
+fn a_relative_or_network_path_is_never_read() {
+    let signer = Signer::new();
+    for path in [
+        "voicetypr.lic",
+        "./voicetypr.lic",
+        "//server/share/voicetypr.lic",
+        r"\\server\share\voicetypr.lic",
+        r"\\?\C:\voicetypr.lic",
+        r"\\.\pipe\voicetypr.lic",
+    ] {
+        assert_eq!(
+            load(Path::new(path), Some(signer.public_key())),
+            Err(OfflineLicenseError::UnsafePath),
+            "{path}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_license_is_refused_and_a_dangling_one_blocks_the_data_folder() {
+    let signer = Signer::new();
+    let admin = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let good = data.path().join(LICENSE_FILE);
+    std::fs::write(&good, signer.sign(&payload(None, false))).unwrap();
+    let link = admin.path().join(LICENSE_FILE);
+    for target in [good.clone(), admin.path().join("missing.lic")] {
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let found = locate(None, Some(admin.path()), Some(data.path())).unwrap();
+        assert_eq!(found, link);
+        assert_eq!(
+            load(&found, Some(signer.public_key())),
+            Err(OfflineLicenseError::UnsafePath)
+        );
+    }
 }
 
 #[test]

@@ -497,3 +497,27 @@ fn a_pre_envelope_cache_holding_the_key_is_scrubbed() {
         "licensed"
     );
 }
+
+#[test]
+fn local_only_keeps_the_saved_paid_grace_without_counting_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = mock_app(dir.path());
+    let cache = tauri::async_runtime::block_on(LicenseCache::open(app.handle())).unwrap();
+    let validated = Utc::now() - Duration::days(10);
+    cache
+        .set(
+            LAST_VALIDATION_KEY,
+            serde_json::to_value(validated).unwrap(),
+            None,
+        )
+        .unwrap();
+
+    let status = saved_paid_status(&cache).expect("grace is still running");
+
+    assert_eq!(status.status, LicenseState::Licensed);
+    assert_eq!(
+        status.verification_expires_at,
+        Some(validated + Duration::days(OFFLINE_GRACE_PERIOD_DAYS))
+    );
+    assert_eq!(consecutive_validation_failures(&cache), 0);
+}

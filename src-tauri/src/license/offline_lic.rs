@@ -18,6 +18,8 @@ const VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OfflineLicenseError {
     Unreadable,
+    /// Not an absolute path to a plain file on this computer.
+    UnsafePath,
     NoPublicKey,
     Malformed,
     BadSignature,
@@ -66,7 +68,12 @@ fn decode_public_key(encoded: Option<&str>) -> Option<Vec<u8>> {
     STANDARD
         .decode(encoded?.trim())
         .ok()
-        .filter(|key| key.len() == 32)
+        .filter(|key| usable_public_key(key))
+}
+
+/// A key of one repeated byte is a placeholder, and some are low-order points.
+fn usable_public_key(key: &[u8]) -> bool {
+    key.len() == 32 && key.iter().any(|byte| *byte != key[0])
 }
 
 /// Checks signature, version and shape, but not expiry.
@@ -75,7 +82,9 @@ pub(crate) fn verify_signed(
     public_key: Option<&[u8]>,
 ) -> Result<OfflineLicense, OfflineLicenseError> {
     use OfflineLicenseError as Error;
-    let key = public_key.ok_or(Error::NoPublicKey)?;
+    let key = public_key
+        .filter(|key| usable_public_key(key))
+        .ok_or(Error::NoPublicKey)?;
     let file = file.strip_prefix(b"\xef\xbb\xbf").unwrap_or(file);
     let envelope: Envelope = serde_json::from_slice(file).map_err(|_| Error::Malformed)?;
     let decode = |text: &str| STANDARD.decode(text.trim()).map_err(|_| Error::Malformed);
@@ -136,7 +145,34 @@ pub(crate) fn locate(
         .into_iter()
         .flatten()
         .map(|dir| dir.join(LICENSE_FILE))
-        .find(|path| !matches!(path.try_exists(), Ok(false)))
+        // Only "nothing there" moves on: a dangling link or a file that can't
+        // be inspected is still the one that counts.
+        .find(|path| {
+            !matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        })
+}
+
+/// An absolute path that names no network share or device namespace.
+fn is_local_path(path: &Path) -> bool {
+    let double_separator = matches!(
+        path.as_os_str().as_encoded_bytes(),
+        [b'/' | b'\\', b'/' | b'\\', ..]
+    );
+    path.is_absolute() && !double_separator
+}
+
+/// A regular file, not a link or other reparse point. Takes metadata that did
+/// not follow links.
+pub(crate) fn is_plain_file(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
 }
 
 /// An unusable file grants nothing. A missing one is not an error.
@@ -144,8 +180,15 @@ pub(crate) fn load(
     path: &Path,
     public_key: Option<&[u8]>,
 ) -> Result<Option<OfflineLicense>, OfflineLicenseError> {
-    match std::fs::read(path) {
-        Ok(file) => verify_signed(&file, public_key).map(Some),
+    if !is_local_path(path) {
+        return Err(OfflineLicenseError::UnsafePath);
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if is_plain_file(&metadata) => {
+            let file = std::fs::read(path).map_err(|_| OfflineLicenseError::Unreadable)?;
+            verify_signed(&file, public_key).map(Some)
+        }
+        Ok(_) => Err(OfflineLicenseError::UnsafePath),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(OfflineLicenseError::Unreadable),
     }

@@ -93,6 +93,13 @@ impl TrialStartError {
     }
 }
 
+const LOCAL_ONLY_NO_CHECK: &str = "Local-Only Mode is on; the license was not checked online.";
+
+/// Local-Only Mode sends no license or trial checks.
+fn checks_blocked() -> bool {
+    crate::enterprise_policy::current().local_only
+}
+
 pub struct LicenseApiClient {
     client: reqwest::Client,
     base_url: String,
@@ -108,6 +115,9 @@ impl LicenseApiClient {
 
     /// Read the device's trial. Never starts one.
     pub async fn trial_status(&self, device_hash: &str) -> Result<TrialCheckResponse, String> {
+        if checks_blocked() {
+            return Err(LOCAL_ONLY_NO_CHECK.to_string());
+        }
         let url = format!("{}/trial/status", self.base_url);
 
         let response = self
@@ -226,6 +236,12 @@ impl LicenseApiClient {
         let mut last_error =
             LicenseValidationError::unavailable("License validation failed".to_string());
         for attempt in 1..=MAX_RETRIES {
+            // Unavailable, never rejected: the saved entitlement stays.
+            if checks_blocked() {
+                return Err(LicenseValidationError::unavailable(
+                    LOCAL_ONLY_NO_CHECK.to_string(),
+                ));
+            }
             let response = match self
                 .client
                 .post(&url)

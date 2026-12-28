@@ -138,7 +138,9 @@ pub(super) fn offline_trial(
     }
 }
 
-pub(super) fn last_successful_validation(cache: &Cache) -> Option<DateTime<Utc>> {
+pub(super) fn last_successful_validation<R: tauri::Runtime>(
+    cache: &crate::simple_cache::LicenseCache<R>,
+) -> Option<DateTime<Utc>> {
     cache
         .get(LAST_VALIDATION_KEY)
         .ok()
@@ -185,7 +187,9 @@ pub(super) fn should_delete_invalid_license(error_msg: &str) -> bool {
         || msg_lower.contains("license revoked")
 }
 
-pub(super) fn consecutive_validation_failures(cache: &Cache) -> u32 {
+pub(super) fn consecutive_validation_failures<R: tauri::Runtime>(
+    cache: &crate::simple_cache::LicenseCache<R>,
+) -> u32 {
     cache
         .get(VALIDATION_FAILURES_KEY)
         .ok()

@@ -20,6 +20,37 @@ fn test_api_client_creation() {
 }
 
 #[tokio::test]
+async fn local_only_sends_no_license_or_trial_check() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let route = warp::any().map(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        "{}"
+    });
+    let (address, server) = warp::serve(route).bind_ephemeral(([127, 0, 0, 1], 0));
+    let server_task = tokio::spawn(server);
+    let client = test_client(format!("http://{}", address));
+    let _policy =
+        crate::enterprise_policy::override_for_test(crate::enterprise_policy::EnterprisePolicy {
+            local_only: true,
+            ..Default::default()
+        });
+
+    let validation = client
+        .validate_license("VT-TEST-LICENSE", "device", None)
+        .await;
+    let trial = client.trial_status("device").await;
+
+    server_task.abort();
+    assert_eq!(
+        validation.unwrap_err().kind,
+        LicenseValidationFailureKind::Unavailable
+    );
+    assert!(trial.is_err());
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn validation_retries_service_failures_then_succeeds() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_for_route = Arc::clone(&attempts);

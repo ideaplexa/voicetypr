@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildCrashReportPayload,
   buildManualReportPayload,
@@ -67,6 +67,7 @@ const baseCrashReport: CrashReportData = {
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(invoke).mockReset();
 });
 
 describe("buildReportBody", () => {
@@ -284,6 +285,22 @@ describe("report submission payloads", () => {
         content: "INFO redacted log line",
       },
     });
+  });
+
+  it("uploads nothing in Local-Only Mode and still builds the report to copy", async () => {
+    vi.mocked(invoke).mockResolvedValue({ local_only: true });
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock;
+
+    for (const result of [
+      await submitManualReport(baseReport),
+      await submitCrashReport(baseCrashReport),
+    ]) {
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("Local-Only Mode");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(buildReportBody(baseReport)).toContain("The app failed after recording.");
   });
 
   it("submits manual reports to the support endpoint", async () => {

@@ -130,10 +130,12 @@ pub(crate) fn factory(
         );
     }
     let sender = Mutex::new(Some(tx));
+    let revoked = crate::enterprise_policy::egress_token();
     let publish = Arc::new(publish);
     Some(Arc::new(move |sample_rate, channels| {
         let mut tx = sender.lock().ok()?.take()?;
         let (audio, rx) = mpsc::channel(128);
+        let revoked = revoked.clone();
         let (app, saved, peer, language, publish) = (
             app.clone(),
             saved.clone(),
@@ -194,7 +196,8 @@ pub(crate) fn factory(
                 biased;
                 _ = cancellation.cancelled() => {},
                 _ = tx.closed() => {},
-                result = run => if let Some(response) = result {
+                // Local-Only Mode switched on: drop the socket and queued audio.
+                result = crate::enterprise_policy::unless_revoked(&revoked, run) => if let Some(response) = result.flatten() {
                     let _ = tx.send(response);
                 }
             }

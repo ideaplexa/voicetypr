@@ -276,7 +276,14 @@ impl AiExecutor {
         } else if crate::ai::catalog::runtime_kind(&request.provider_id)
             == Some("openai_compatible")
         {
-            self.openai_compatible_runtime.polish(request).await
+            if crate::enterprise_policy::current().blocks_cloud_polish() {
+                // Only a loopback server gets this far; keep it that way.
+                let client = on_device_client()?;
+                let runtime = self.openai_compatible_runtime.with_client(client);
+                runtime.polish(request).await
+            } else {
+                self.openai_compatible_runtime.polish(request).await
+            }
         } else if crate::ai::catalog::runtime_kind(&request.provider_id) == Some("agent_cli") {
             self.agent_cli_runtime
                 .polish_with_budget(request, remaining)
@@ -287,6 +294,21 @@ impl AiExecutor {
             ))
         }
     }
+}
+
+/// Follows no redirect and uses no proxy, so text sent to this computer can't
+/// be carried off it.
+fn on_device_client() -> Result<reqwest::Client, MappedAiProviderError> {
+    static CLIENT: std::sync::LazyLock<Option<reqwest::Client>> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .ok()
+    });
+    CLIENT
+        .clone()
+        .ok_or_else(|| MappedAiProviderError::new(AiProviderError::Network))
 }
 
 fn is_loopback(base_url: &str) -> bool {

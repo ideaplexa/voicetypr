@@ -243,7 +243,9 @@ impl AccountApiClient {
     }
 }
 
+/// Every account request leaves through here, sign-out included.
 async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, AccountError> {
+    crate::account::ensure_allowed()?;
     let response = request.send().await.map_err(|_| AccountError::Network)?;
     let status = response.status();
     if !status.is_success() {

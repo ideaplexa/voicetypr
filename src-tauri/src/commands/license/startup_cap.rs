@@ -93,12 +93,23 @@ pub(super) fn provisional_paid_status_from_anchor(
     ))
 }
 
-pub(super) fn provisional_paid_offline_status(cache: &Cache) -> Option<LicenseStatus> {
+pub(super) fn provisional_paid_offline_status<R: tauri::Runtime>(
+    cache: &crate::simple_cache::LicenseCache<R>,
+) -> Option<LicenseStatus> {
     provisional_paid_status_from_anchor(
         last_successful_validation(cache),
         consecutive_validation_failures(cache),
         Utc::now(),
     )
+}
+
+/// The saved paid grace, cached like a check's result, when no check may run.
+pub(super) fn saved_paid_status<R: tauri::Runtime>(
+    cache: &crate::simple_cache::LicenseCache<R>,
+) -> Option<LicenseStatus> {
+    let status = provisional_paid_offline_status(cache)?;
+    super::store::cache_license_status(cache, &status);
+    Some(status)
 }
 
 pub(super) fn provisional_offline_trial_status(
