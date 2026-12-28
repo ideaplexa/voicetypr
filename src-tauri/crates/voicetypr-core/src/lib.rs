@@ -21,6 +21,7 @@ pub mod snippets;
 pub mod spoken_punctuation;
 #[cfg(test)]
 mod spoken_punctuation_controls_tests;
+pub mod sync_profile;
 pub mod terminal_agents;
 pub mod voice_commands;
 pub mod writing_record;
