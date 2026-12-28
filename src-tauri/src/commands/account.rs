@@ -4,7 +4,7 @@ use crate::account::{
     self, AccountError, AccountMeResponse, AccountStatusSnapshot, AccountTrialStatus,
     EmailOtpStartResponse,
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 fn code(error: AccountError) -> String {
     error.code().to_string()
@@ -55,10 +55,15 @@ pub async fn account_start_trial(
     notice_version: Option<String>,
 ) -> Result<AccountTrialStatus, String> {
     let account = account::manager(&app).map_err(code)?;
-    account
+    let trial = account
         .start_trial(name.as_deref(), notice_version.as_deref())
         .await
-        .map_err(code)
+        .map_err(code)?;
+    // The trial has started even if this check fails; the next one catches up.
+    let synced =
+        super::license::sync_started_trial(&app, trial.is_expired, trial.expires_at.as_deref());
+    let _ = app.emit("license-status-changed", synced.await.ok());
+    Ok(trial)
 }
 
 #[tauri::command]

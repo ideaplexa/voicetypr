@@ -5,6 +5,7 @@ mod state;
 mod status;
 mod store;
 
+pub(crate) use lifecycle::sync_started_trial;
 pub use lifecycle::{
     activate_license, deactivate_license, invalidate_license_cache, open_purchase_page,
     restore_license, revalidate_license, start_trial,

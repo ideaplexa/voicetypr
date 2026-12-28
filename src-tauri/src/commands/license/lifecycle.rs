@@ -349,11 +349,40 @@ pub async fn start_trial(
             return Err(error.code().to_string());
         }
     };
+    refresh_after_trial_start(
+        &app,
+        cache,
+        started.is_expired,
+        started.expires_at.as_deref(),
+    )
+    .await
+}
+
+/// The same refresh for a trial started through the signed-in account.
+pub(crate) async fn sync_started_trial(
+    app: &AppHandle,
+    is_expired: bool,
+    expires_at: Option<&str>,
+) -> Result<LicenseStatus, String> {
+    let validation_lock = app.state::<AppState>().license_validation_lock.clone();
+    let _validation_guard = validation_lock.lock().await;
+    let cache = &LicenseCache::open(app).await?;
+    refresh_after_trial_start(app, cache, is_expired, expires_at).await
+}
+
+/// Checks the status again after the server started a trial. A saved licence
+/// is still checked first. The caller holds the validation lock.
+async fn refresh_after_trial_start(
+    app: &AppHandle,
+    cache: &Cache,
+    is_expired: bool,
+    expires_at: Option<&str>,
+) -> Result<LicenseStatus, String> {
     bump_license_generation(&app.state::<AppState>());
-    clear_license_status_cache(&app, cache).await;
+    clear_license_status_cache(app, cache).await;
     // Seed the offline trial cache from the start reply, so a failed follow-up
     // read still reports the running trial instead of "not started".
-    if let (false, Some(expires_at)) = (started.is_expired, &started.expires_at) {
+    if let (false, Some(expires_at)) = (is_expired, expires_at) {
         let _ = cache.set(
             LAST_TRIAL_VALIDATION_KEY,
             serde_json::to_value(Utc::now()).unwrap_or_default(),
@@ -369,7 +398,7 @@ pub async fn start_trial(
             }),
         );
     }
-    perform_license_status_check(&app, cache).await
+    perform_license_status_check(app, cache).await
 }
 
 /// Invalidate cached license status when license state changes

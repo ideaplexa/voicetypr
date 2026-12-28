@@ -14,8 +14,17 @@ const EXPIRY_MARGIN_SECONDS: i64 = 60;
 pub struct AccountSessionManager {
     client: AccountApiClient,
     store: Box<dyn SessionStore>,
-    /// Held for every change to the saved session.
-    writes: Mutex<()>,
+    /// Held for every read and change of the saved session.
+    state: Mutex<SessionState>,
+}
+
+#[derive(Default)]
+struct SessionState {
+    /// A refreshed session the store has not taken yet. It outranks the saved
+    /// one, whose refresh token is spent.
+    unsaved: Option<StoredAccountSession>,
+    /// Advances on every sign-out, so a sign-in started before it is dropped.
+    sign_outs: u64,
 }
 
 impl AccountSessionManager {
@@ -23,7 +32,7 @@ impl AccountSessionManager {
         Self {
             client,
             store,
-            writes: Mutex::new(()),
+            state: Mutex::default(),
         }
     }
 
@@ -40,13 +49,20 @@ impl AccountSessionManager {
         code: &str,
         device: &DeviceInfo,
     ) -> Result<AccountStatusSnapshot, AccountError> {
+        let sign_outs = self.state.lock().await.sign_outs;
         let session: StoredAccountSession = self
             .client
             .verify_email_otp(email.trim(), code.trim(), device)
             .await?
             .into();
-        let _writes = self.writes.lock().await;
+        let mut state = self.state.lock().await;
+        if state.sign_outs != sign_outs {
+            drop(state);
+            self.end_on_server(&session).await;
+            return Err(AccountError::SignedOut);
+        }
         self.store.save(&session)?;
+        state.unsaved = None;
         Ok(AccountStatusSnapshot::from(&session))
     }
 
@@ -70,13 +86,14 @@ impl AccountSessionManager {
             client.revoke_device(&token, device_id).await
         })
         .await?;
-        let _writes = self.writes.lock().await;
+        let mut state = self.state.lock().await;
         if self
-            .store
-            .load()?
+            .current(&mut state)?
             .is_some_and(|session| session.device.id == device_id)
         {
+            state.sign_outs += 1;
             self.store.delete()?;
+            state.unsaved = None;
         }
         Ok(())
     }
@@ -98,22 +115,43 @@ impl AccountSessionManager {
     /// The local session is removed even when the server can't be reached.
     pub async fn logout(&self) -> Result<(), AccountError> {
         let session = {
-            let _writes = self.writes.lock().await;
+            let mut state = self.state.lock().await;
+            state.sign_outs += 1;
             // An unreadable entry is removed too; it just can't be revoked.
-            let session = self.store.load().ok().flatten();
+            let session = self.current(&mut state).ok().flatten();
             self.store.delete()?;
+            state.unsaved = None;
             session
         };
         if let Some(session) = session {
-            let revoked = self
-                .client
-                .logout(&session.refresh_token, &session.access_token)
-                .await;
-            if let Err(error) = revoked {
-                log::warn!("Account sign-out was not confirmed by the server: {error}");
-            }
+            self.end_on_server(&session).await;
         }
         Ok(())
+    }
+
+    /// Best effort: the sign-out stands here whatever the server says.
+    async fn end_on_server(&self, session: &StoredAccountSession) {
+        let ended = self
+            .client
+            .logout(&session.refresh_token, &session.access_token)
+            .await;
+        if let Err(error) = ended {
+            log::warn!("Account sign-out was not confirmed by the server: {error}");
+        }
+    }
+
+    /// The newest session, saving it first if an earlier save failed.
+    fn current(
+        &self,
+        state: &mut SessionState,
+    ) -> Result<Option<StoredAccountSession>, AccountError> {
+        let Some(session) = state.unsaved.clone() else {
+            return self.store.load();
+        };
+        if self.store.save(&session).is_ok() {
+            state.unsaved = None;
+        }
+        Ok(Some(session))
     }
 
     /// Runs `call` with a current access token, refreshing first when it is
@@ -126,7 +164,8 @@ impl AccountSessionManager {
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T, AccountError>>,
     {
-        let mut session = self.store.load()?.ok_or(AccountError::SignedOut)?;
+        let saved = self.current(&mut *self.state.lock().await)?;
+        let mut session = saved.ok_or(AccountError::SignedOut)?;
         if expires_soon(&session.expires_at) {
             session = self.replace(&session).await?;
         }
@@ -145,8 +184,8 @@ impl AccountSessionManager {
         &self,
         stale: &StoredAccountSession,
     ) -> Result<StoredAccountSession, AccountError> {
-        let _writes = self.writes.lock().await;
-        let current = self.store.load()?.ok_or(AccountError::SignedOut)?;
+        let mut state = self.state.lock().await;
+        let current = self.current(&mut state)?.ok_or(AccountError::SignedOut)?;
         // Another account signed in meanwhile: don't run the call as them.
         if current.account.id != stale.account.id {
             return Err(AccountError::SessionExpired);
@@ -157,10 +196,17 @@ impl AccountSessionManager {
         match self.client.refresh_session(&current.refresh_token).await {
             Ok(response) => {
                 let session = StoredAccountSession::from(response);
-                self.store.save(&session)?;
+                // The old token is spent now, so a failed save must not lose this one.
+                if let Err(error) = self.store.save(&session) {
+                    log::warn!("Refreshed account session was not saved yet: {error}");
+                    state.unsaved = Some(session.clone());
+                } else {
+                    state.unsaved = None;
+                }
                 Ok(session)
             }
             Err(AccountError::Unauthorized) => {
+                state.unsaved = None;
                 self.store.delete()?;
                 Err(AccountError::SessionExpired)
             }

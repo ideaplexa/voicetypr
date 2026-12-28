@@ -4,6 +4,7 @@ use super::storage::{decode, SessionStore};
 use super::types::*;
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -49,10 +50,14 @@ async fn answer(mut stream: TcpStream, log: Log, reply: Arc<impl Fn(&Recorded) -
     };
     log.lock().unwrap().push(request.clone());
     let (status, body) = reply(&request);
-    // Long enough for a second caller to arrive while a refresh is in flight.
-    if request.route.ends_with("/auth/refresh") {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    // Long enough for a second caller to arrive while a refresh is in flight,
+    // or for a sign-out to land while a code is being checked.
+    let delay = match request.route.as_str() {
+        REFRESH => 50,
+        VERIFY => 200,
+        _ => 0,
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     let body = body.to_string();
     let response = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -83,13 +88,16 @@ fn parse(bytes: &[u8]) -> Option<Recorded> {
 }
 
 #[derive(Clone, Default)]
-struct MemoryStore(Arc<Mutex<Option<String>>>);
+struct MemoryStore(Arc<Mutex<Option<String>>>, Arc<AtomicBool>);
 
 impl SessionStore for MemoryStore {
     fn load(&self) -> Result<Option<StoredAccountSession>, AccountError> {
         self.0.lock().unwrap().as_deref().map(decode).transpose()
     }
     fn save(&self, session: &StoredAccountSession) -> Result<(), AccountError> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(AccountError::Storage);
+        }
         *self.0.lock().unwrap() = Some(serde_json::to_string(session).unwrap());
         Ok(())
     }
@@ -166,6 +174,17 @@ fn count(log: &Log, route: &str) -> usize {
 
 const REFRESH: &str = "POST /api/v1/auth/refresh";
 const ME: &str = "GET /api/v1/account/me";
+const VERIFY: &str = "POST /api/v1/auth/email/verify";
+
+fn device_info() -> DeviceInfo {
+    DeviceInfo {
+        device_hash: "a".repeat(64),
+        device_name: Some("Desk".into()),
+        os_type: Some("macos".into()),
+        os_version: Some("15.0".into()),
+        app_version: Some("2.1.0".into()),
+    }
+}
 
 #[tokio::test]
 async fn sign_in_sends_the_contract_fields_and_saves_the_session() {
@@ -176,13 +195,7 @@ async fn sign_in_sends_the_contract_fields_and_saves_the_session() {
     .await;
     let store = MemoryStore::default();
     let account = manager(base, &store);
-    let device = DeviceInfo {
-        device_hash: "a".repeat(64),
-        device_name: Some("Desk".into()),
-        os_type: Some("macos".into()),
-        os_version: Some("15.0".into()),
-        app_version: Some("2.1.0".into()),
-    };
+    let device = device_info();
 
     let started = account
         .start_email_otp(" person@example.com ")
@@ -286,6 +299,66 @@ async fn unavailable_refresh_keeps_the_session() {
 
     assert_eq!(error, AccountError::Unavailable);
     assert!(store.load().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_failed_save_after_refresh_never_reuses_the_spent_token() {
+    let (base, log) = serve(|request| match request.route.as_str() {
+        REFRESH if request.body["refreshToken"] == "refresh-old" => {
+            ok(session_json("access-1", "refresh-1", 30))
+        }
+        REFRESH => ok(session_json("access-2", "refresh-2", 900)),
+        _ => ok(me_json()),
+    })
+    .await;
+    let store = signed_in(-10);
+    let account = manager(base, &store);
+    store.1.store(true, Ordering::SeqCst);
+
+    account.me().await.unwrap();
+    account.me().await.unwrap();
+    account.me().await.unwrap();
+    assert_eq!(store.load().unwrap().unwrap().refresh_token, "refresh-old");
+    store.1.store(false, Ordering::SeqCst);
+    account.me().await.unwrap();
+
+    assert_eq!(store.load().unwrap().unwrap().refresh_token, "refresh-2");
+    let sent: Vec<Value> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.route == REFRESH)
+        .map(|r| r.body["refreshToken"].clone())
+        .collect();
+    assert_eq!(sent, ["refresh-old", "refresh-1"]);
+}
+
+#[tokio::test]
+async fn logout_during_verify_keeps_this_device_signed_out() {
+    let (base, log) = serve(|request| match request.route.as_str() {
+        VERIFY => ok(session_json("access-late", "refresh-late", 900)),
+        _ => ok(json!({"loggedOut": true})),
+    })
+    .await;
+    let store = signed_in(900);
+    let account = manager(base, &store);
+    let device = device_info();
+
+    let (verified, ()) = tokio::join!(
+        account.verify_email_otp("person@example.com", "123456", &device),
+        async {
+            while count(&log, VERIFY) == 0 {
+                tokio::task::yield_now().await;
+            }
+            account.logout().await.unwrap();
+        }
+    );
+
+    assert_eq!(verified.unwrap_err(), AccountError::SignedOut);
+    assert!(store.load().unwrap().is_none());
+    let last = log.lock().unwrap().last().unwrap().clone();
+    assert_eq!(last.route, "POST /api/v1/auth/logout");
+    assert_eq!(last.body, json!({"refreshToken": "refresh-late"}));
 }
 
 #[tokio::test]
