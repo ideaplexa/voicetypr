@@ -91,10 +91,13 @@ place.
 Set by the founder on 2026-12-23. Work is picked from the highest priority that
 has something ready.
 
-### Already shipped (through v2.2.0-beta.8)
+### Already shipped (through `main` `301511971`; `v2.2.0-beta.9` draft)
 
 `v2.2.0-beta.8` was published on 2026-12-27 from the `92038a049` main
-snapshot (tag `v2.2.0-beta.8`).
+snapshot (tag `v2.2.0-beta.8`). `v2.2.0-beta.9` is a draft cut from the
+`178418440` main snapshot (PRs `#459`–`#464`), not a published prerelease.
+Post-draft Wave B and Wave C PRs `#465`–`#476` are merged on `main` through
+`301511971`.
 
 - Cohere Transcribe 2 Nano live preview, and transactional model updates (v5).
 - AssemblyAI 3.7 (streaming and REST), OpenAI `keywords[]` vocabulary,
@@ -149,17 +152,56 @@ Since that snapshot, `v2.2.0-beta.8` also shipped:
   (`save_custom_ai_provider_config`) with generation-bound encrypted
   credentials (`secure_store/custom_ai.rs`).
 
-Smoke status for the published RC:
+`v2.2.0-beta.9` draft adds (`#459`–`#464`, cut at `178418440`):
 
-- Local Apple Silicon RC smoke passed on `Parakeet V3` (6/6, 111–119 ms warm,
-  0.0–0.5% WER), `Cohere Transcribe 2 Nano Full` (2/2, 69.6 s chunked in
-  1,305 ms, 0.0–0.5% WER), `Whisper Large v3 Turbo` (6/6 functional), CLI
-  `providers`/`settings --json`, and stdio MCP.
+- `#459` (`57695dca1`): documentation refresh through `v2.2.0-beta.8`.
+- **Wave A/B parity and runtime (`#460`–`#464`):** the 8-model Apple Silicon
+  bake-off hierarchy put `Parakeet Ultra` first in Apple Silicon real speech
+  and in the measured Windows `en`/`pl` Parakeet rows, and promoted
+  `Cohere Nano 8-bit` (`#460`); cancel-preemptible Windows x64 ONNX Parakeet
+  V3/Ultra live preview (`#461`); P1 Polish skip hardening, with the 89-row
+  private review helper ready (`#462`); and the owned `cohere-speech-runtime`
+  persistent Metal cache/portable CMake plus its cross-platform CPU backend,
+  Windows MSVC CI and mobile-ready staticlib (`#463`, `#464`).
+
+Post-draft `main` adds (`#465`–`#476`, through `301511971`):
+
+- **Wave B parity and runtime (`#467`, `#470`, `#472`, `#473`):** hidden
+  Windows x64 Cohere Nano CPU pilot (`#467`), focus-free native Windows
+  `return_to_field::write()` (`#470`), real Windows History app icons and UIA
+  project-title fallback (`#472`), and Windows-host ONNX Parakeet live
+  streaming over TLS (`#473`).
+- **Wave C portable core, dual-device delivery and Phase 5 prep (`#465`,
+  `#466`, `#468`, `#469`, `#471`, `#474`–`#476`):** the Tauri-free
+  `voicetypr-core` crate now covers `skip`, `repair_cues`, `app_category`,
+  `terminal_agents`, `preset`, `context_hint`, `spoken_punctuation`,
+  `voice_commands`, `corrections`, `browser_site`, `indic`, `snippets`,
+  `languages`, `app_rules`, `library_terms`, `library_rules`, `format`,
+  `remote_protocol`, `deterministic` and the zero-secret `sync_profile`
+  HLC/tombstone merge engine, with 229 pure tests (`#465`, `#466`, `#469`,
+  `#471`, `#476`); the standalone `tools/voicetypr-mobile-ffi` C-ABI/JSON
+  bridge for iOS/Android (2.9 MB as the macOS host release dylib) (`#474`);
+  and opt-in dual-device `paste_at_cursor` delivery across the Phase 4.5 TLS
+  host, remote client and CLI (`#468`, `#475`).
+
+Smoke status:
+
+- Local Apple Silicon beta.8 RC smoke passed on `Parakeet V3` (6/6,
+  111–119 ms warm, 0.0–0.5% WER), `Cohere Transcribe 2 Nano Full` (2/2,
+  69.6 s chunked in 1,305 ms, 0.0–0.5% WER), `Whisper Large v3 Turbo`
+  (6/6 functional), CLI `providers`/`settings --json`, and stdio MCP.
 - Intel Mac hardware smoke is explicitly skipped by the founder. Live paid
   cloud-key smokes (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `MUSE_API_KEY`) are
   deferred.
 - **Remaining `NEEDS-SMOKE` before `v2.2.0` stable:** packaged real-mic Mac
   and Windows installer smoke.
+- **Windows hardware `NEEDS-SMOKE` (beta.9 draft and later):** ONNX Parakeet
+  V3/Ultra live preview (`#461`), hidden Cohere Nano CPU pilot (`#467`),
+  focus-free native return-to-field writes (`#470`), real History icons and
+  UIA project-title fallback (`#472`), and Windows-host ONNX Parakeet live
+  streaming over TLS (`#473`).
+- **Dual-device `NEEDS-SMOKE`:** two-machine opt-in `paste_at_cursor`
+  delivery across the TLS host, remote client and CLI (`#468`, `#475`).
 
 ### Priority 1 — Polish Intelligence and Feature Consolidation
 
@@ -211,8 +253,8 @@ excellence.
 
 ### Priority 5 — Accounts, Value-First Trial, Sync and Plus
 
-Phase 5. The click-to-start 7-day trial shipped in 2.1.0; accounts, sync and
-Plus have not.
+Phase 5. The click-to-start 7-day trial with name/email capture shipped in
+2.1.0; accounts, sync and Plus have not.
 
 ### Priority 6 — Mobile and Watch
 
@@ -223,10 +265,12 @@ Phase 7. Priority 2 still keeps the speech core portable to iOS and Android.
 Founder-approved execution shape for the cross-platform line. It sharpens
 Priorities 2, 5 and 6 without changing their order.
 
-- **One Rust Brain (`voicetypr-core`):** finish extracting
-  writing/Polish/remote-client orchestration alongside the existing Tauri-free
-  `transcript-text`, `voicetypr-cloud-stt` and `voicetypr-speech` crates, with
-  UniFFI bindings for Swift (iOS) and Kotlin (Android).
+- **One Rust Brain (`voicetypr-core`):** the deterministic writing stages,
+  remote wire protocol and sync merge contract are now Tauri-free (229 pure
+  tests), with a standalone panic-safe C ABI in `tools/voicetypr-mobile-ffi`.
+  Remaining extraction is Polish/remote-client orchestration alongside the
+  existing `transcript-text`, `voicetypr-cloud-stt` and `voicetypr-speech`
+  crates; Swift/Kotlin bindings can layer over the C ABI or UniFFI.
 - **Curated Hero Model Lineup:** pick 2–3 measured winners across Apple
   Silicon Core ML/Metal (macOS + iOS) and ONNX/ggml (Windows x64 + Android
   ARM64) instead of maintaining 8 divergent local models.
@@ -235,14 +279,19 @@ Priorities 2, 5 and 6 without changing their order.
   (`return_text` + `paste_at_cursor` phone/watch-as-mic), and (3) managed
   cloud / BYOK.
 - **Waves A → D:**
-  - Wave A: 8-model Apple Silicon bake-off including Cohere Nano 8-bit,
-    Parakeet Ultra/Unified/V2/V3 and Nemotron 3.5 → refresh `measurements.rs`
-    and `models.rs`.
-  - Wave B: Mac↔Windows 1:1 parity — Windows ONNX live preview + winning Nano
-    8-bit if justified + P1 Polish skip `11.3% → 32.0%` → `v2.2.0` stable.
-  - Wave C: `voicetypr-core` + `voicetypr-web` Accounts/Sync/Plus + mobile TLS
-    host.
-  - Wave D: Expo iOS/Android + native keyboards + Watch.
+  - Wave A: DONE (`#460`): the English 8-model Apple Silicon bake-off
+    including Cohere Nano 8-bit, Parakeet Ultra/Unified/V2/V3 and Nemotron
+    3.5 refreshed `measurements.rs` and `models.rs`.
+  - Wave B: code mostly landed (`#461`–`#464`, `#467`, `#470`, `#472`,
+    `#473`): Windows ONNX live preview, hidden Nano CPU pilot, Polish skip
+    hardening, return-to-field writes, History icons and TLS streaming.
+    `v2.2.0` stable still waits on packaged installer and Windows hardware
+    smoke.
+  - Wave C: IN PROGRESS — `voicetypr-core`, dual-device `paste_at_cursor`,
+    the mobile C ABI and the zero-secret sync merge contract landed (`#465`,
+    `#466`, `#468`, `#469`, `#471`, `#474`–`#476`); `voicetypr-web`
+    Accounts/Sync/Plus remains gated by the Phase 5 product decisions below.
+  - Wave D: Expo iOS/Android + native keyboards + Watch; not started.
 
 ## Phase map
 
@@ -252,12 +301,12 @@ Priorities 2, 5 and 6 without changing their order.
 | 1 | 1 | A scoreboard on real speech | Founder recordings | Partly built |
 | 1 | 3 | Polish that understands intent, place and tone | 1 | Partly built |
 | 1 (research) | 8 | Our own small Polish model | 1, 3 | Plan only ([084](084-local-polish-model.md)); Labs build published |
-| 2 (enabler) | 2 | Clean core, CLI-first | — | Mostly built (`voicetypr-speech`, `transcript-text`, `voicetypr-cloud-stt` crates; 0 files >1k lines, ratchet at 67) |
+| 2 (enabler) | 2 | Clean core, CLI-first | — | Mostly built (`voicetypr-core` deterministic writing/remote protocol/sync contract plus `voicetypr-speech`, `transcript-text`, `voicetypr-cloud-stt`; 0 production monoliths >1k lines, ratchet at 67) |
 | 2 | 4 | Engines and own local runtime (without 4.3) | 1; wiring needs 2 | Partly built |
 | 3 | 6 | Live voice editing and agents | 2 | Partly built (standalone commands, live inline-edit preview, post-stop inline edits & `SwapBack` undo) |
 | 4 | 4.3 | Indic track | 1 | Not started |
-| 5 | 5 | Accounts, onboarding, trial, sync, Plus | Backend track | Partly built (setup, click-to-start trial) |
-| 6 | 7 | Mobile (Expo, iOS + Android) and watch | 2, 5 | Not started |
+| 5 | 5 | Accounts, onboarding, trial, sync, Plus | Backend track | Partly built (setup, click-to-start trial with name/email capture, zero-secret `sync_profile` merge contract; accounts, sync transport and Plus not shipped) |
+| 6 | 7 | Mobile (Expo, iOS + Android) and watch | 2, 5 | Not started (standalone mobile FFI bridge only; no apps, keyboards or watch) |
 
 ```mermaid
 flowchart LR
@@ -463,11 +512,10 @@ start the trial; we can reach people who try and leave; settings follow the
 user across devices.
 
 Today: onboarding is welcome → source → permissions → readiness → hotkey →
-success. The trial is 3 days, starts on the first app launch, and is tied only
-to a device hash the app sends (`lib.rs` startup check →
-`commands/license.rs`); there is no account and no email. The backend is the
-private `voicetypr-web` repo (`packages/api-core`); it has no sign-in, sends no
-email, has no CI and is deployed by hand.
+success. The shipped trial is 7 days, starts only when the user clicks
+"Start 7-day trial", and captures name and email. There is still no account
+sign-in, managed credit proxy, lifecycle email sequence, sync or Plus. The
+backend is the private `voicetypr-web` repo (`packages/api-core`).
 
 | # | Work | Proof of done |
 |---|---|---|
@@ -483,17 +531,19 @@ email, has no CI and is deployed by hand.
 Offline and enterprise buyers must still be able to activate without the
 sign-in flow; keep a license-key path for them.
 
-Status of 5.4 (2026-11-14, branch `feat/trial-click-start`, not merged): the
-desktop half is built without accounts. The app reads `/trial/status` and
-never starts a trial on its own; a device without one is `none`, which already
-blocks dictation. "Start free trial" is on the last setup step and on the
-License page and calls `/trial/start`; the pill and the tray say the trial has
-not started instead of "Trial ended". This is not 5.3: nothing can be dictated
-before the click, and there is no email. It must not ship before the
-`voicetypr-web` branch `feat/trial-7-days-click-start` is deployed, because the
-app has no fallback to the old `/trial/check`. `NEEDS-SMOKE`: the click in the
-real app window (checked only in the UI preview and, for the two routes,
-through the Rust client against a local copy of the API).
+Status of 5.4 (updated 2026-12-28): the click-to-start 7-day trial with
+name/email capture shipped in 2.1.0. The old `feat/trial-click-start` branch
+note is historical and no longer gates the app. The remaining account-backed
+`voicetypr-web` Slices 2–5 are gated on three founder product decisions:
+
+1. the email OTP provider;
+2. resolving the `"Plus"` tier naming collision between the `$69` lifetime
+   tier and the `$9/mo` subscription; and
+3. the sync confidentiality posture (what the server may read versus what
+   must stay client-encrypted).
+
+Until those are decided, accounts/OTP, managed credits, lifecycle email, sync
+transport and Plus remain unshipped.
 
 ### Licensing: Polar decides, our API stays thin (decided 2026-11-13)
 
