@@ -264,7 +264,7 @@ test('Windows builds, tests and lints the Cohere CPU worker with MSVC', () => {
 test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
   for (const [name, runner, timeout] of [
     ['rust-speech-cpu-checks', 'depot-ubuntu-24.04-8', '15'],
-    ['rust-speech-cpu-macos', MACOS_ARM64_RUNNER, '20'],
+    ['rust-speech-cpu-macos', 'macos-15', '20'],
   ]) {
     const lane = job(name);
     assert.ok(lane.includes('if: ${{ inputs.run_rust_speech_cpu_only }}'), name);
@@ -272,9 +272,6 @@ test('rust-speech-cpu fast lanes cover Ubuntu x64 and macOS ARM64', () => {
     assert.ok(lane.includes(`timeout-minutes: ${timeout}`), name);
     assert.ok(lane.includes('components: clippy'), name);
     assert.ok(lane.includes('workspaces: tools/rust-speech-cpu'), name);
-    if (name === 'rust-speech-cpu-macos') {
-      assert.ok(lane.includes(`key: ${MACOS_ISOLATED_CACHE_KEY}`), name);
-    }
     assert.ok(lane.includes('cargo test --manifest-path tools/rust-speech-cpu/Cargo.toml --locked'), name);
     assert.ok(
       lane.includes('cargo clippy --manifest-path tools/rust-speech-cpu/Cargo.toml --all-targets -- -D warnings'),
@@ -420,7 +417,16 @@ test('ci.yml exposes conservative classifier outputs and keeps frontend full-sui
   assert.ok(job('build-macos-intel', ci).includes('runs-on: macos-15-intel'));
   assert.match(
     ci,
+    /run-name: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.use_depot_macos && 'CI \(Depot macOS fallback\)' \|\| 'CI' \}\}/,
+  );
+  assert.match(
+    ci,
     /use_depot_macos:\n\s+description: 'Use Depot macOS arm64 runners \(depot-macos-26\) instead of GitHub-hosted macos-15'\n\s+required: false\n\s+default: false\n\s+type: boolean/,
+  );
+  assert.ok(
+    job('runner-capacity', ci).includes(
+      "USE_DEPOT_MACOS: ${{ github.event_name == 'workflow_dispatch' && inputs.use_depot_macos || 'false' }}",
+    ),
   );
   assert.ok(!native.includes('use_depot_macos:\n'), 'native-ci.yml must not accept a caller workflow_call runner input');
 });

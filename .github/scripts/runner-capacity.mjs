@@ -7,12 +7,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const NOT_ACQUIRED = 'was not acquired by Runner';
+export const DEPOT_FALLBACK_RUN_NAME = 'CI (Depot macOS fallback)';
 const FAILED = new Set(['failure', 'cancelled', 'timed_out']);
 const RETRY_WORKFLOW = 'ci-runner-retry.yml';
 const CI_WORKFLOW = 'ci.yml';
 const CI_WORKFLOW_PATH = '.github/workflows/ci.yml';
 const MACOS_HOSTED_LABEL = 'macos-15';
 const MACOS_DEPOT_LABEL = 'depot-macos-26';
+const DEPOT_MACOS_FALLBACK_JOBS = new Set([
+  'native / macos-checks',
+  'native / macos-rc',
+  'native / macos-bundle',
+]);
 
 export function isRunnerCapacity(job, annotationMessages) {
   return (
@@ -28,8 +34,10 @@ export function failedJobs(jobs) {
 
 export function isDepotMacosFallbackEligible(classified) {
   const capacityJobs = classified.filter((job) => job.capacity);
+  const macosHostedCapacity = capacityJobs.filter((job) => (job.labels ?? []).includes(MACOS_HOSTED_LABEL));
   return (
-    capacityJobs.some((job) => (job.labels ?? []).includes(MACOS_HOSTED_LABEL)) &&
+    macosHostedCapacity.length > 0 &&
+    macosHostedCapacity.every((job) => DEPOT_MACOS_FALLBACK_JOBS.has(job.name)) &&
     !capacityJobs.some((job) => (job.labels ?? []).includes(MACOS_DEPOT_LABEL))
   );
 }
@@ -44,13 +52,13 @@ export function canDispatchDepotFallback(run) {
 }
 
 // classified: [{ name, conclusion, labels, capacity }] for every failed job of one attempt.
-export function retryPlan(attempt, classified) {
+export function retryPlan(attempt, classified, { alreadyDepotFallback = false } = {}) {
   const capacity = classified.filter((job) => job.capacity).map((job) => job.name);
   const real = classified.filter((job) => !job.capacity);
-  const depotMacosFallback = isDepotMacosFallbackEligible(classified);
+  const depotMacosFallback = !alreadyDepotFallback && isDepotMacosFallbackEligible(classified);
   if (capacity.length === 0) return { action: 'none', capacity, real, depotMacosFallback: false };
   if (real.length > 0) return { action: 'real-failure', capacity, real, depotMacosFallback: false };
-  if (attempt > 1) return { action: 'exhausted', capacity, real, depotMacosFallback: false };
+  if (attempt > 1 || alreadyDepotFallback) return { action: 'exhausted', capacity, real, depotMacosFallback: false };
   return { action: 'retry', capacity, real, depotMacosFallback };
 }
 
@@ -66,7 +74,7 @@ export function summaryLines(plan) {
   lines.push('');
   if (plan.action === 'retry' && plan.depotMacosFallback) {
     lines.push(
-      'Only runner capacity failed (including macos-15), so CI dispatches one fallback run on depot-macos-26 (or re-runs failed jobs for forks) when this run finishes.',
+      'Only runner capacity failed (including macos-15), so CI dispatches one fallback run on depot-macos-26 when this run finishes.',
     );
   } else if (plan.action === 'retry') {
     lines.push('Only runner capacity failed, so CI re-runs the failed jobs once when this run finishes.');
@@ -91,18 +99,27 @@ export function api() {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(`${method} ${path}: HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
     return response.status === 204 ? null : response.json().catch(() => null);
   };
 }
 
-export async function classifyAttempt(request, runId, attempt) {
+async function listAttemptJobs(request, runId, attempt) {
   const jobs = [];
   for (let page = 1; ; page += 1) {
     const result = await request('GET', `/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
     jobs.push(...result.jobs);
     if (result.jobs.length < 100) break;
   }
+  return jobs;
+}
+
+export async function classifyAttempt(request, runId, attempt, preloadedJobs = null) {
+  const jobs = preloadedJobs ?? (await listAttemptJobs(request, runId, attempt));
   const classified = [];
   for (const job of failedJobs(jobs)) {
     const annotations = [];
@@ -131,7 +148,8 @@ async function summarize() {
   const request = api();
   const runId = process.env.GITHUB_RUN_ID;
   const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
-  const plan = retryPlan(attempt, await classifyAttempt(request, runId, attempt));
+  const alreadyDepotFallback = process.env.USE_DEPOT_MACOS === 'true';
+  const plan = retryPlan(attempt, await classifyAttempt(request, runId, attempt), { alreadyDepotFallback });
   const lines = summaryLines(plan);
   if (plan.action === 'retry') {
     try {
@@ -147,7 +165,10 @@ async function summarize() {
 }
 
 // CI's push, dispatch and pull request runs of one branch can replace each other, so any newer run wins.
-async function whyNotRetry(request, run) {
+export async function whyNotRetry(request, run) {
+  if (run.display_title === DEPOT_FALLBACK_RUN_NAME) {
+    return `Run ${run.id} is already a Depot macOS fallback run; nothing to retry.`;
+  }
   if (run.status !== 'completed' || run.run_attempt !== 1 || !['failure', 'cancelled'].includes(run.conclusion)) {
     return `Run ${run.id} is on attempt ${run.run_attempt} (${run.status}, ${run.conclusion}); nothing to retry.`;
   }
@@ -157,23 +178,41 @@ async function whyNotRetry(request, run) {
   return null;
 }
 
-export async function executeRetry(request, run, plan) {
+export async function executeRetry(request, run, plan, { includeIntel = false } = {}) {
   if (plan.depotMacosFallback && canDispatchDepotFallback(run)) {
     const encodedBranch = run.head_branch.split('/').map(encodeURIComponent).join('/');
-    const headRef = await request('GET', `/git/ref/heads/${encodedBranch}`).catch(() => null);
-    if (!headRef?.object?.sha) {
-      return `Branch ${run.head_branch} no longer exists; skipping Depot fallback dispatch.`;
+    let headRef;
+    try {
+      headRef = await request('GET', `/git/ref/heads/${encodedBranch}`);
+    } catch (error) {
+      if (error?.status === 404) {
+        return `Branch ${run.head_branch} no longer exists; skipping Depot fallback dispatch.`;
+      }
+      await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});
+      return `Could not verify ${run.head_branch} (${error.message}); re-ran the failed jobs of run ${run.id} instead.`;
     }
-    if (headRef.object.sha !== run.head_sha) {
+    if (headRef?.object?.sha !== run.head_sha) {
       return `Branch ${run.head_branch} moved past ${run.head_sha.slice(0, 7)}; skipping Depot fallback dispatch.`;
     }
+    const inputs = { use_depot_macos: 'true', ...(includeIntel ? { include_intel: 'true' } : {}) };
     try {
       await request('POST', `/actions/workflows/${CI_WORKFLOW}/dispatches`, {
         ref: run.head_branch,
-        inputs: { use_depot_macos: 'true' },
+        inputs,
       });
       return `Dispatched ${CI_WORKFLOW} on ${run.head_branch} (${run.head_sha.slice(0, 7)}) with use_depot_macos=true.`;
     } catch (error) {
+      if (error?.status === 422) {
+        await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});
+        return `Could not dispatch Depot fallback (${error.message}); re-ran the failed jobs of run ${run.id} instead.`;
+      }
+      // Ambiguous transport/5xx error: check whether GitHub already created the replacement run
+      // before starting an in-place rerun.
+      const query = new URLSearchParams({ branch: run.head_branch, per_page: '1' });
+      const latest = await request('GET', `/actions/workflows/${CI_WORKFLOW}/runs?${query}`).catch(() => null);
+      if (latest?.workflow_runs?.[0] && latest.workflow_runs[0].id !== run.id) {
+        return `Depot fallback dispatch returned an error (${error.message}), but a newer CI run (${latest.workflow_runs[0].id}) already started.`;
+      }
       await request('POST', `/actions/runs/${run.id}/rerun-failed-jobs`, {});
       return `Could not dispatch Depot fallback (${error.message}); re-ran the failed jobs of run ${run.id} instead.`;
     }
@@ -196,7 +235,8 @@ async function rerun(runId) {
     writeSummary([reason]);
     return;
   }
-  const plan = retryPlan(1, await classifyAttempt(request, runId, 1));
+  const jobs = await listAttemptJobs(request, runId, 1);
+  const plan = retryPlan(1, await classifyAttempt(request, runId, 1, jobs));
   if (plan.action !== 'retry') {
     writeSummary(summaryLines(plan));
     return;
@@ -208,7 +248,8 @@ async function rerun(runId) {
     writeSummary([again]);
     return;
   }
-  const outcome = await executeRetry(request, latestRun, plan);
+  const includeIntel = jobs.some((job) => job.name === 'build-macos-intel' && job.conclusion !== 'skipped');
+  const outcome = await executeRetry(request, latestRun, plan, { includeIntel });
   writeSummary([...summaryLines(plan), '', outcome]);
 }
 

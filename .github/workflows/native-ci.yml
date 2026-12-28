@@ -751,7 +751,7 @@ jobs:
 
   rust-speech-cpu-macos:
     if: ${{ inputs.run_rust_speech_cpu_only }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -766,7 +766,6 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
-          key: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.use_depot_macos == 'true' && 'depot-macos-26' || 'macos-15' }}
           workspaces: tools/rust-speech-cpu
 
       - name: Rust tests (ARM64)

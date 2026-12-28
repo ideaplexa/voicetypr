@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  DEPOT_FALLBACK_RUN_NAME,
   NOT_ACQUIRED,
   canDispatchDepotFallback,
   classifyAttempt,
@@ -11,6 +12,7 @@ import {
   isRunnerCapacity,
   retryPlan,
   summaryLines,
+  whyNotRetry,
 } from './runner-capacity.mjs';
 
 const notAcquired = [
@@ -84,13 +86,15 @@ describe('runner capacity', () => {
     assert.match(text, /not re-run automatically/);
   });
 
-  it('marks macos-15 capacity misses eligible for Depot fallback, never windows-only or already-Depot runs', () => {
+  it('marks main macos-15 capacity misses eligible for Depot fallback, never rust-speech-cpu PR-only, windows-only, or fallback runs', async () => {
     const macHosted = { name: 'native / macos-checks', labels: ['macos-15'], capacity: true };
+    const macScoped = { name: 'native / rust-speech-cpu-macos', labels: ['macos-15'], capacity: true };
     const macDepot = { name: 'native / macos-checks', labels: ['depot-macos-26'], capacity: true };
     const winHosted = { name: 'native / windows-checks', labels: ['windows-2022'], capacity: true };
 
     assert.equal(isDepotMacosFallbackEligible([macHosted]), true);
     assert.equal(isDepotMacosFallbackEligible([macHosted, winHosted]), true);
+    assert.equal(isDepotMacosFallbackEligible([macScoped]), false);
     assert.equal(isDepotMacosFallbackEligible([winHosted]), false);
     assert.equal(isDepotMacosFallbackEligible([macDepot]), false);
     assert.equal(isDepotMacosFallbackEligible([macHosted, macDepot]), false);
@@ -99,9 +103,20 @@ describe('runner capacity', () => {
     assert.equal(plan.action, 'retry');
     assert.equal(plan.depotMacosFallback, true);
     assert.match(summaryLines(plan).join('\n'), /dispatches one fallback run on depot-macos-26/);
+
+    // Even if native-ci.yml@main ignored use_depot_macos (still macos-15) or Windows starved on a fallback run,
+    // alreadyDepotFallback suppresses another automatic retry to guarantee a strict single-retry cap.
+    assert.equal(retryPlan(1, [macHosted], { alreadyDepotFallback: true }).action, 'exhausted');
+    assert.equal(retryPlan(1, [winHosted], { alreadyDepotFallback: true }).action, 'exhausted');
+
+    // Belt-and-suspenders: whyNotRetry also rejects a Depot fallback run by display_title.
+    const skipReason = await whyNotRetry(async () => {
+      throw new Error('should not query runs');
+    }, { id: 55, display_title: DEPOT_FALLBACK_RUN_NAME, status: 'completed', run_attempt: 1, conclusion: 'cancelled' });
+    assert.match(skipReason, /already a Depot macOS fallback run/);
   });
 
-  it('dispatches ci.yml with use_depot_macos=true for same-repo branches whose tip matches head_sha', async () => {
+  it('dispatches ci.yml with use_depot_macos=true (preserving include_intel) for same-repo branches whose tip matches head_sha', async () => {
     const calls = [];
     const run = {
       id: 99,
@@ -116,19 +131,19 @@ describe('runner capacity', () => {
       return null;
     };
     const plan = retryPlan(1, [{ name: 'native / macos-checks', labels: ['macos-15'], capacity: true }]);
-    const message = await executeRetry(request, run, plan);
+    const message = await executeRetry(request, run, plan, { includeIntel: true });
     assert.match(message, /Dispatched ci\.yml on fix\/updater-stale-offer .* use_depot_macos=true/);
     assert.deepEqual(calls, [
       { method: 'GET', path: '/git/ref/heads/fix/updater-stale-offer', body: undefined },
       {
         method: 'POST',
         path: '/actions/workflows/ci.yml/dispatches',
-        body: { ref: 'fix/updater-stale-offer', inputs: { use_depot_macos: 'true' } },
+        body: { ref: 'fix/updater-stale-offer', inputs: { use_depot_macos: 'true', include_intel: 'true' } },
       },
     ]);
   });
 
-  it('skips Depot dispatch when the branch moved or was deleted', async () => {
+  it('skips Depot dispatch on moved branch or 404 deleted branch, and falls back to rerun-failed-jobs on transient 500 ref error', async () => {
     const baseRun = {
       id: 100,
       head_branch: 'feat/test',
@@ -154,16 +169,38 @@ describe('runner capacity', () => {
     const deletedMsg = await executeRetry(
       async (method, path) => {
         deletedCalls.push(`${method} ${path}`);
-        throw new Error('HTTP 404');
+        const err = new Error('HTTP 404');
+        err.status = 404;
+        throw err;
       },
       baseRun,
       plan,
     );
     assert.match(deletedMsg, /no longer exists/);
     assert.deepEqual(deletedCalls, ['GET /git/ref/heads/feat/test']);
+
+    const transientCalls = [];
+    const transientMsg = await executeRetry(
+      async (method, path) => {
+        transientCalls.push(`${method} ${path}`);
+        if (path.startsWith('/git/ref/')) {
+          const err = new Error('HTTP 500');
+          err.status = 500;
+          throw err;
+        }
+        return null;
+      },
+      baseRun,
+      plan,
+    );
+    assert.match(transientMsg, /Could not verify feat\/test .* re-ran the failed jobs of run 100/);
+    assert.deepEqual(transientCalls, [
+      'GET /git/ref/heads/feat/test',
+      'POST /actions/runs/100/rerun-failed-jobs',
+    ]);
   });
 
-  it('keeps fork PRs and windows-only capacity misses on rerun-failed-jobs, and falls back if dispatch fails (422)', async () => {
+  it('keeps fork PRs and windows-only capacity misses on rerun-failed-jobs, falls back on 422, and avoids double recovery on ambiguous 502', async () => {
     const forkRun = {
       id: 101,
       head_branch: 'patch-1',
@@ -202,7 +239,11 @@ describe('runner capacity', () => {
       async (method, path) => {
         staleBranchCalls.push(`${method} ${path}`);
         if (path.startsWith('/git/ref/')) return { object: { sha: sameRepoRun.head_sha } };
-        if (path.endsWith('/dispatches')) throw new Error('POST /actions/workflows/ci.yml/dispatches: HTTP 422');
+        if (path.endsWith('/dispatches')) {
+          const err = new Error('POST /actions/workflows/ci.yml/dispatches: HTTP 422');
+          err.status = 422;
+          throw err;
+        }
         return null;
       },
       sameRepoRun,
@@ -213,6 +254,30 @@ describe('runner capacity', () => {
       'GET /git/ref/heads/patch-1',
       'POST /actions/workflows/ci.yml/dispatches',
       'POST /actions/runs/102/rerun-failed-jobs',
+    ]);
+
+    // Ambiguous 502 where GitHub actually accepted the dispatch: must NOT also rerun-failed-jobs.
+    const ambiguousCalls = [];
+    const ambiguousMsg = await executeRetry(
+      async (method, path) => {
+        ambiguousCalls.push(`${method} ${path}`);
+        if (path.startsWith('/git/ref/')) return { object: { sha: sameRepoRun.head_sha } };
+        if (path.endsWith('/dispatches')) {
+          const err = new Error('POST /actions/workflows/ci.yml/dispatches: HTTP 502');
+          err.status = 502;
+          throw err;
+        }
+        if (path.startsWith('/actions/workflows/ci.yml/runs?')) return { workflow_runs: [{ id: 205 }] };
+        return null;
+      },
+      sameRepoRun,
+      macPlan,
+    );
+    assert.match(ambiguousMsg, /newer CI run \(205\) already started/);
+    assert.deepEqual(ambiguousCalls, [
+      'GET /git/ref/heads/patch-1',
+      'POST /actions/workflows/ci.yml/dispatches',
+      'GET /actions/workflows/ci.yml/runs?branch=patch-1&per_page=1',
     ]);
   });
 });
