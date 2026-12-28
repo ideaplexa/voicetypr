@@ -348,6 +348,7 @@ export interface SavedConnection {
 export interface EnterprisePolicySummary {
   managed: boolean;
   local_only: boolean;
+  local_only_enforced: boolean;
   disable_cloud_stt: boolean;
   disable_cloud_polish: boolean;
   disable_sync: boolean;

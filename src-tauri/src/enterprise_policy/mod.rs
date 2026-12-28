@@ -270,5 +270,6 @@ pub(crate) fn offline_license() -> Option<&'static OfflineLicense> {
 #[tauri::command]
 pub fn get_enterprise_policy() -> EnterprisePolicySummary {
     let licensed = offline_license().is_some_and(|license| !license.expired(chrono::Utc::now()));
-    EnterprisePolicySummary::new(&current(), licensed)
+    let enforced = machine_for(None).policy.local_only;
+    EnterprisePolicySummary::new(&current(), enforced, licensed)
 }

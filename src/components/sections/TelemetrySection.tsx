@@ -4,10 +4,14 @@ import { Switch } from "@/components/settings/SettingsSwitch";
 import { toast } from "sonner";
 import { SettingsPaneCard, SettingsPaneRow } from "@/components/settings/settings-ui";
 import { TELEMETRY_COPY, WhatsShared } from "@/components/WhatsShared";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 interface Status { enabled: boolean; available: boolean }
 export function TelemetrySection({ bare = false }: { bare?: boolean } = {}) {
   const [status, setStatus] = useState<Status | null>(null);
   const [pending, setPending] = useState(false);
+  const { policy } = useEnterprisePolicy();
+  const blocked = policy.disable_telemetry;
+  const notice = !blocked ? null : policy.local_only_enforced ? "Set by your organization." : blockedNotice(policy);
   useEffect(() => {
     let cancelled = false;
     void invoke<Status>("get_telemetry_status").then(value => { if (!cancelled) setStatus(value); }).catch(() => toast.error("Could not read privacy settings."));
@@ -28,8 +32,8 @@ export function TelemetrySection({ bare = false }: { bare?: boolean } = {}) {
     }
     finally { setPending(false); }
   };
-  const row = <SettingsPaneRow title="Share anonymous crash reports and usage numbers" description={bare ? <>Never your words, audio or app content. <WhatsShared /></> : TELEMETRY_COPY} control={
-      <Switch checked={status?.enabled ?? true} disabled={pending || status === null} onCheckedChange={update} aria-label="Share anonymous crash reports and usage numbers" />
+  const row = <SettingsPaneRow title="Share anonymous crash reports and usage numbers" description={notice ?? (bare ? <>Never your words, audio or app content. <WhatsShared /></> : TELEMETRY_COPY)} control={
+      <Switch checked={!blocked && (status?.enabled ?? true)} disabled={blocked || pending || status === null} onCheckedChange={update} aria-label="Share anonymous crash reports and usage numbers" />
     } />;
   if (bare) return row;
   return <SettingsPaneCard title="Anonymous sharing">

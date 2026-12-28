@@ -95,22 +95,26 @@ export function AgentProviderRow({
     reasoning,
     reasoningLevels,
     fastModeEnabled,
-    agentCliReady,
+    agentCliReady: cliReady,
     agentProbe,
     polishStats,
     latencyChipCopy,
   } = model;
+  const { blocked } = props;
+  // Coding CLIs send text off this computer.
+  const agentCliReady = cliReady && !blocked;
+  const selectable = hasKey && !blocked;
   const autoDefaultOnSelect = !isSelected && !hasSelectedProviderModel;
 
   return (
     <div
-      role={hasKey ? "button" : undefined}
-      tabIndex={hasKey ? 0 : undefined}
-      aria-pressed={hasKey ? isSelected : undefined}
-      aria-label={hasKey ? `Select ${provider.name}` : undefined}
-      className={providerRowShellClass(isSelected, hasKey)}
+      role={selectable ? "button" : undefined}
+      tabIndex={selectable ? 0 : undefined}
+      aria-pressed={selectable ? isSelected : undefined}
+      aria-label={selectable ? `Select ${provider.name}` : undefined}
+      className={providerRowShellClass(isSelected, selectable)}
       onClick={(event) => {
-        if (!hasKey || needsLatestModel) return;
+        if (!selectable || needsLatestModel) return;
         const interactive =
           event.target instanceof Element
             ? event.target.closest(
@@ -128,7 +132,7 @@ export function AgentProviderRow({
         void onSelectModel(provider.id, selectedModel, { autoDefault: autoDefaultOnSelect });
       }}
       onKeyDown={(event) => {
-        if (!hasKey || needsLatestModel) return;
+        if (!selectable || needsLatestModel) return;
         if (event.key !== "Enter" && event.key !== " ") return;
         if (event.target instanceof Element && event.target !== event.currentTarget) {
           return;
@@ -150,7 +154,8 @@ export function AgentProviderRow({
                 Active
               </Badge>
             )}
-            {statusCopy &&
+            {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
+            {!blocked && statusCopy &&
               (agentProbe?.state === "outdated" ? (
                 <Badge
                   variant="outline"
@@ -233,7 +238,7 @@ export function AgentProviderRow({
             aria-label={`Refresh ${provider.name} status`}
             title={`Refresh ${provider.name} status`}
             onClick={() => void onRefreshAgentCli(provider)}
-            disabled={agentCliProbing[provider.id]}
+            disabled={Boolean(blocked) || agentCliProbing[provider.id]}
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${agentCliProbing[provider.id] ? "animate-spin" : ""}`}

@@ -27,12 +27,15 @@ import { usePolishSectionSettings } from "@/components/polish/usePolishSectionSe
 import { usePolishSettingsLoad } from "@/components/polish/usePolishSettingsLoad";
 import { SettingsPage } from "@/components/settings/settings-ui";
 import { useReadinessState } from "@/contexts/ReadinessContext";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useSettings } from "@/contexts/SettingsContext";
 import type { LocalLightStatus } from "@/types";
 import { presetRequiresAiFormatting } from "@/types/ai";
 
 export function EnhancementsSection() {
   const readiness = useReadinessState();
+  const { policy } = useEnterprisePolicy();
+  const cloudBlocked = policy.disable_cloud_polish ? blockedNotice(policy) : undefined;
   const { settings, updateSettings } = useSettings();
   const [providerSearch, setProviderSearch] = useState("");
   const [providerSetupOpen, setProviderSetupOpen] = useState(false);
@@ -265,6 +268,7 @@ export function EnhancementsSection() {
           <>
             <EnhancementSettings
               providerRow={
+                <>
                 <OwnProviderSetting
                   providerId={hasSelectedModel ? aiSettings.provider : "local-light"}
                   providerName={hasSelectedModel ? activeProviderName : "Local Light"}
@@ -282,6 +286,12 @@ export function EnhancementsSection() {
                   status={providerStatus}
                   onOpenProviderSetup={openProviderSetup}
                 />
+                {cloudBlocked && hasSelectedModel && !isUsingCustomProvider ? (
+                  <p role="status" className="px-4 pb-3 text-xs font-medium text-foreground">
+                    {cloudBlocked}
+                  </p>
+                ) : null}
+                </>
               }
               preset={polishActive ? enhancementOptions.preset : "PersonalDictation"}
               savedStyle={chosenStyle ?? aiSettings.savedStyle}
@@ -351,6 +361,7 @@ export function EnhancementsSection() {
         getDisplayModels={getDisplayModels}
         showGuidedSetup={showGuidedSetup}
         showAiModelReselectionNotice={showAiModelReselectionNotice}
+        blocked={cloudBlocked}
         providerTab={providerTab}
         setProviderTab={setProviderTab}
         providerSearch={providerSearch}

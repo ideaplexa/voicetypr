@@ -24,7 +24,7 @@ use crate::{
 
 pub(super) const CONSENT_KEY: &str = "allow_agent_audio_access";
 const CONSENT_ERROR: &str =
-    "Agent audio access is off. In Voicetypr → Recording → More, enable Allow agent access to the last saved recording.";
+    "Agent audio access is off. In Voicetypr, turn on Settings → Command line → Let agents read my last recording.";
 const NO_TAKE: &str =
     "No eligible saved recording is available. Enable saving recording audio to use last-take.";
 const UNSAFE_TAKE: &str = "The most recent saved recording could not be opened safely.";

@@ -35,6 +35,11 @@ vi.mock("@/utils/crashReport", () => ({
   submitManualReport: vi.fn(),
 }));
 
+const policy = vi.hoisted(() => ({ localOnly: false }));
+vi.mock("@/hooks/useEnterprisePolicy", () => ({
+  useEnterprisePolicy: () => ({ policy: { local_only: policy.localOnly } }),
+}));
+
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn().mockResolvedValue("2.1.0-beta.2") }));
 
 let writeTextMock: MockInstance<(data: string) => Promise<void>>;
@@ -69,6 +74,7 @@ async function fillRequiredReportFields(
 describe("ReportProblemSection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    policy.localOnly = false;
     vi.mocked(gatherManualReportData).mockResolvedValue(reportData);
     vi.mocked(buildReportBody).mockReturnValue("REPORT BODY with The app broke");
     vi.mocked(submitManualReport).mockResolvedValue({ success: true, message: "Report submitted" });
@@ -79,6 +85,22 @@ describe("ReportProblemSection", () => {
       });
     }
     writeTextMock = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  });
+
+  it("never sends in Local-only, and still copies diagnostics", async () => {
+    policy.localOnly = true;
+    const user = userEvent.setup();
+    writeTextMock = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(<ReportProblemSection />);
+    expect(
+      screen.getByText("Sending reports is off in Local-only. You can still copy diagnostics."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send report" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+    await waitFor(() =>
+      expect(writeTextMock).toHaveBeenCalledWith("REPORT BODY with The app broke"),
+    );
+    expect(submitManualReport).not.toHaveBeenCalled();
   });
 
   it("requires a valid email and issue details before submitting", async () => {

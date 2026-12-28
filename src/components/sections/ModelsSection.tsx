@@ -36,6 +36,7 @@ import { TranscriptionPerformanceCard } from "./recording/TranscriptionPerforman
 import type { ModelsSectionProps, SourceFilter } from "./models/types";
 import { useCloudProviders } from "./models/useCloudProviders";
 import { useModelLoading } from "./models/useModelLoading";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useRemoteServers } from "./models/useRemoteServers";
 import { useSpokenLanguage } from "./models/useSpokenLanguage";
 import { languageNotice, useLanguageStatus } from "@/lib/language-status";
@@ -64,6 +65,7 @@ export function ModelsSection({
   const modelsByName = useMemo(() => Object.fromEntries(models), [models]);
   const selectedModel = currentModel ? modelsByName[currentModel] : undefined;
   const remotes = useRemoteServers();
+  const { policy } = useEnterprisePolicy();
   const activeModel = remotes.sourceChoiceRequired ? undefined : currentModel;
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
@@ -447,9 +449,14 @@ export function ModelsSection({
             onSelect={onSelect}
             clearActiveRemote={remotes.clearActiveRemote}
             cloud={cloud}
+            blocked={policy.disable_cloud_stt ? blockedNotice(policy) : undefined}
           />
         ) : null}
-        <RemoteServersBlock remotes={remotes} visible={sourceFilter === "remote"} />
+        <RemoteServersBlock
+          remotes={remotes}
+          visible={sourceFilter === "remote"}
+          blocked={policy.disable_network_sharing ? blockedNotice(policy) : undefined}
+        />
         {showAdvanced ? (
           <Collapsible className="overflow-hidden rounded-[14px] border border-border bg-card">
             <CollapsibleTrigger className="group flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/50">

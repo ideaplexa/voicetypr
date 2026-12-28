@@ -18,6 +18,8 @@ interface CloudProvidersPanelProps extends CloudCardBindings {
   /** RadioGroup value: the active cloud model, or "" while another family is in use. */
   value: string;
   onValueChange: (model: string) => void;
+  /** Why cloud transcription is off, when it is. */
+  blocked?: string;
 }
 
 /** The Cloud tab: every provider with its real brand, model, and honest delivery. */
@@ -25,6 +27,7 @@ export function CloudProvidersPanel({
   providers,
   value,
   onValueChange,
+  blocked,
   ...bindings
 }: CloudProvidersPanelProps) {
   return (
@@ -36,6 +39,11 @@ export function CloudProvidersPanel({
           may go with it to improve accuracy.
         </p>
       </header>
+      {blocked ? (
+        <p role="status" className="text-xs font-medium text-foreground">
+          {blocked}
+        </p>
+      ) : null}
       <RadioGroup
         aria-label="Cloud providers"
         value={value}
@@ -47,6 +55,7 @@ export function CloudProvidersPanel({
             key={name}
             name={name}
             model={model}
+            blocked={Boolean(blocked)}
             currentModel={bindings.currentModel}
             activeRemoteServer={bindings.activeRemoteServer}
             onSelect={bindings.onSelect}
@@ -55,7 +64,7 @@ export function CloudProvidersPanel({
             onDisconnect={bindings.cloud.handleCloudDisconnect}
             onModelChange={bindings.cloud.handleCloudModelChange}
             footer={
-              name === "soniox" && model.downloaded && !model.requires_setup ? (
+              name === "soniox" && !blocked && model.downloaded && !model.requires_setup ? (
                 <SonioxStorageCard />
               ) : undefined
             }

@@ -50,6 +50,8 @@ impl EnterprisePolicy {
 pub struct EnterprisePolicySummary {
     pub managed: bool,
     pub local_only: bool,
+    /// Local-Only Mode comes from the organization, so the user can't turn it off.
+    pub local_only_enforced: bool,
     pub disable_cloud_stt: bool,
     pub disable_cloud_polish: bool,
     pub disable_sync: bool,
@@ -60,10 +62,15 @@ pub struct EnterprisePolicySummary {
 }
 
 impl EnterprisePolicySummary {
-    pub(crate) fn new(policy: &EnterprisePolicy, offline_license: bool) -> Self {
+    pub(crate) fn new(
+        policy: &EnterprisePolicy,
+        local_only_enforced: bool,
+        offline_license: bool,
+    ) -> Self {
         Self {
             managed: policy.managed,
             local_only: policy.local_only,
+            local_only_enforced,
             disable_cloud_stt: policy.blocks_cloud_stt(),
             disable_cloud_polish: policy.blocks_cloud_polish(),
             disable_sync: policy.blocks_sync(),

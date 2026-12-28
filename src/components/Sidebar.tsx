@@ -21,6 +21,8 @@ import {
   Sidebar as SidebarPrimitive,
 } from "@/components/ui/sidebar";
 import { useLicense } from "@/contexts/LicenseContext";
+import { useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
+import { Lock } from "lucide-react";
 import { SidebarStatusBar, licenseState } from "@/components/SidebarStatusBar";
 import { isMacOS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
@@ -40,6 +42,8 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
   const license = licenseState(status, status?.trial_days_left ?? -1);
   const destination = resolveScreen(activeSection);
   const current = destination.screen === "capabilities" ? "help" : destination.screen;
+  const { policy } = useEnterprisePolicy();
+  const localOnlyLabel = policy.local_only_enforced ? "Local-only · Managed" : "Local-only";
 
   return (
     <SidebarPrimitive
@@ -113,6 +117,21 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
             onSectionChange={onSectionChange}
           />
         </nav>
+        {policy.local_only ? (
+          <button
+            type="button"
+            onClick={() => onSectionChange("storage")}
+            aria-label={localOnlyLabel}
+            title={localOnlyLabel}
+            className={cn(
+              "flex items-center gap-[10px] rounded-[8px] py-[7px] text-[12px] font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+              collapsed ? "h-[34px] w-[40px] justify-center" : "w-full px-[10px] text-left",
+            )}
+          >
+            <Lock aria-hidden className="size-3.5 shrink-0 text-sage" />
+            {collapsed ? null : <span className="truncate">{localOnlyLabel}</span>}
+          </button>
+        ) : null}
         <SidebarStatusBar
           license={license}
           collapsed={collapsed}

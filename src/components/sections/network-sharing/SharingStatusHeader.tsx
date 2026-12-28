@@ -21,6 +21,8 @@ interface SharingStatusHeaderProps {
   currentSelectionShareable: boolean;
   modelDisplayName: string | null;
   onToggleSharing: (checked: boolean) => void;
+  /** Why sharing is off, when a restriction turns it off. */
+  blocked?: string;
 }
 
 export function SharingStatusHeader({
@@ -33,12 +35,22 @@ export function SharingStatusHeader({
   currentSelectionShareable,
   modelDisplayName,
   onToggleSharing,
+  blocked,
 }: SharingStatusHeaderProps) {
   const computer = isMacOS ? "Mac" : "PC";
   const shareTitle = `Share this ${computer}`;
   const licenseNotice = hostLicenseRefusal ? HOST_LICENSE_NOTICE[hostLicenseRefusal] : null;
   const cannotStart =
     !!activeRemoteServer || !hasShareableModel || !currentSelectionShareable || !!licenseNotice;
+  if (blocked)
+    return (
+      <SettingsPaneRow
+        className={pane ? undefined : "px-4"}
+        title={shareTitle}
+        description={blocked}
+        control={<Switch id="network-sharing" aria-label={shareTitle} checked={false} disabled />}
+      />
+    );
   if (pane)
     return (
       <>

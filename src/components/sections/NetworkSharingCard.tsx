@@ -2,6 +2,7 @@ import { SharingControls } from "./network-sharing/SharingControls";
 import { SharingStatusHeader } from "./network-sharing/SharingStatusHeader";
 import { useSharingControls } from "./network-sharing/useSharingControls";
 import { useSharingStatus } from "./network-sharing/useSharingStatus";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { ConnectionSettingsPanel } from "./network-sharing/ConnectionSettingsPanel";
 import { StartPasswordRow } from "./network-sharing/StartPasswordRow";
 import { NO_NETWORK_SENTINEL, generateSharingPassword } from "./network-sharing/sharingUtils";
@@ -20,6 +21,10 @@ const log = createLogger("network");
 
 export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
   const sharing = useSharingStatus();
+  const { policy } = useEnterprisePolicy();
+  const blocked = policy.disable_network_sharing ? blockedNotice(policy) : undefined;
+  // A server still listed as running was stopped when the restriction began.
+  const sharingOn = !blocked && sharing.status.enabled;
   const actions = useSharingControls({
     status: sharing.status,
     setStatus: sharing.setStatus,
@@ -48,7 +53,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
   // The password this session started with, so it can still be read on the other computer.
   const [issuedPassword, setIssuedPassword] = useState<string | null>(null);
   const needsStartPassword =
-    !sharing.status.enabled && sharing.statusRead === "ready" && !sharing.status.password_configured;
+    !blocked && !sharing.status.enabled && sharing.statusRead === "ready" && !sharing.status.password_configured;
   const toggleFromPane = async (checked: boolean) => {
     const issued = checked && needsStartPassword && !noPassword ? startPassword.trim() : "";
     const changed = await actions.handleToggleSharing(checked, issued);
@@ -95,7 +100,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     },
   };
 
-  const fingerprint = sharing.status.enabled && sharing.status.tls_fingerprint && (
+  const fingerprint = sharingOn && sharing.status.tls_fingerprint && (
     <div className="space-y-1 px-4 py-3 text-sm">
       <p>Server fingerprint (SHA-256)</p>
       <code className="block select-text break-all text-xs">{sharing.status.tls_fingerprint}</code>
@@ -178,6 +183,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
         <SettingsPaneCard>
           <SharingStatusHeader
             pane
+            blocked={blocked}
             enabled={sharing.status.enabled}
             loading={
               sharing.loading ||
@@ -202,13 +208,13 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
               onNoPasswordChange={setNoPassword}
               onCopy={() => void actions.copyPassword(startPassword.trim())}
             />
-          ) : !sharing.status.enabled && sharing.status.password_configured ? (
+          ) : !blocked && !sharing.status.enabled && sharing.status.password_configured ? (
             <SettingsPaneRow
               title="Password"
               description="Your saved password will be used. You can change it once sharing is on."
             />
           ) : null}
-          {sharing.status.enabled ? (
+          {sharingOn ? (
             <>
               <SettingsPaneRow
                 title={sharing.status.server_name ?? `This ${computer}`}
@@ -283,7 +289,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           ) : null}
         </SettingsPaneCard>
 
-        {sharing.status.enabled ? (
+        {sharingOn ? (
           <div className="flex gap-3 rounded-[12px] border border-warn/25 bg-warn-bg px-4 py-3 text-[12.5px] leading-[18px] text-foreground">
             <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warn" />
             <div>
@@ -297,7 +303,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           </div>
         ) : null}
 
-        {sharing.status.enabled ? (() => {
+        {sharingOn ? (() => {
           const externalBindings = sharing.status.binding_results.filter(
             (result) => result.ip !== "127.0.0.1" && result.ip !== NO_NETWORK_SENTINEL,
           );
@@ -402,6 +408,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
   return (
     <div className="rounded-lg border border-border/50 bg-card">
       <SharingStatusHeader
+        blocked={blocked}
         enabled={sharing.status.enabled}
         loading={sharing.loading}
         hostLicenseRefusal={sharing.status.host_license_refusal}
@@ -415,7 +422,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
       />
 
       {fingerprint}
-      {sharing.status.enabled && (
+      {sharingOn && (
         <SharingControls
           status={sharing.status}
           firewallCheck={sharing.firewallCheck}

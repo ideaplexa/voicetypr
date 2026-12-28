@@ -10,6 +10,7 @@ import { AdvancedSection } from "@/components/sections/AdvancedSection";
 import { NetworkSharingCard } from "@/components/sections/NetworkSharingCard";
 import { AgentCliSection } from "@/components/sections/AgentCliSection";
 import { TelemetrySection } from "@/components/sections/TelemetrySection";
+import { LocalOnlyCard } from "@/components/sections/LocalOnlyCard";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { toast } from "sonner";
@@ -176,6 +177,7 @@ export function SettingsTab({
           {pane === "storage" ? (
             <>
               <SettingsSection label="Privacy">
+                <LocalOnlyCard />
                 <TelemetrySection bare />
               </SettingsSection>
               <SettingsSection label="History">

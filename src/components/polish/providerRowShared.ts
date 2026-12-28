@@ -64,6 +64,8 @@ export interface ProviderRowProps {
   getDisplayModels: (providerId: string) => AIProviderModel[];
   providerQuery: string;
   showGuidedSetup: boolean;
+  /** Why text can't leave this computer for this provider, when it can't. */
+  blocked?: string;
   polishStatsMap?: ReadonlyMap<string, AiPolishModelStats>;
   onSelectModel: (
     providerId: string,

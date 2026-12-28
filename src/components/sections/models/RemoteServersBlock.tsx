@@ -21,9 +21,11 @@ import type { RemoteServersManager } from "./useRemoteServers";
 interface RemoteServersBlockProps {
   remotes: RemoteServersManager;
   visible: boolean;
+  /** Why other computers are off, when they are. */
+  blocked?: string;
 }
 
-export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps) {
+export function RemoteServersBlock({ remotes, visible, blocked }: RemoteServersBlockProps) {
   const {
     remoteServers,
     activeRemoteServer,
@@ -47,6 +49,11 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
   } = remotes;
   return (
     <>
+      {visible && blocked ? (
+        <p role="status" className="text-xs font-medium text-foreground">
+          {blocked}
+        </p>
+      ) : null}
       {visible && (
         <SettingsCard
           icon={Server}
@@ -58,7 +65,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
                 size="sm"
                 variant="outline"
                 onClick={() => void discoverRemoteServers(true)}
-                disabled={isDiscoveringServers}
+                disabled={isDiscoveringServers || Boolean(blocked)}
               >
                 {isDiscoveringServers ? <Spinner className="size-4" /> : null}
                 Find computers
@@ -66,6 +73,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
               <Button
                 size="sm"
                 variant="outline"
+                disabled={Boolean(blocked)}
                 onClick={() => {
                   setSelectedDiscoveredServer(null);
                   setAddServerModalOpen(true);
@@ -77,7 +85,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
             </div>
           }
         >
-          <div className="mt-4">
+          <div className={blocked ? "mt-4 opacity-60" : "mt-4"} inert={Boolean(blocked)}>
             {discoveredServers.length > 0 && (
               <div className="divide-y divide-border">
                 {discoveredServers.map((server) => {
