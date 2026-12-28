@@ -13,6 +13,9 @@ pub async fn toggle_recording(
     if source == StartSource::Hotkey {
         use tauri::Manager;
         let state = app.state::<crate::AppState>();
+        if crate::recording::hotkeys::in_window_hybrid(&app, keytrigger::KeyPhase::Pressed) {
+            return Ok(ToggleRoute::NoChange);
+        }
         match crate::recording::hotkeys::claim_toggle_window(
             &state,
             crate::recording::hotkeys::PressRoute::InWindow,
@@ -53,7 +56,9 @@ pub async fn toggle_recording(
 /// blind while our window has focus: it ends a First try held to talk.
 #[tauri::command]
 pub fn in_app_hotkey_released(app: AppHandle) {
-    crate::recording::onboarding_try::claim_hotkey(&app, keytrigger::KeyPhase::Released);
+    if !crate::recording::hotkeys::in_window_hybrid(&app, keytrigger::KeyPhase::Released) {
+        crate::recording::onboarding_try::claim_hotkey(&app, keytrigger::KeyPhase::Released);
+    }
 }
 
 /// The main window's Esc on Windows, where the low-level hook is blind while

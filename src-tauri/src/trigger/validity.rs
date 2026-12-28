@@ -110,7 +110,8 @@ impl StoredShortcutReport {
             .ptt_hotkey
             .as_deref()
             .filter(|ptt| {
-                keys.recording_mode == "push_to_talk"
+                crate::RecordingMode::from_setting(&keys.recording_mode)
+                    == crate::RecordingMode::PushToTalk
                     && keys.use_different_ptt_key
                     && !ptt.trim().is_empty()
             })

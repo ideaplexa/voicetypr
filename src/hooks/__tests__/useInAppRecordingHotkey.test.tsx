@@ -359,7 +359,17 @@ describe("useInAppRecordingHotkey", () => {
       return vi.waitFor(() => expect(releases()).toHaveLength(1));
     });
 
-    it("reports nothing for a key that was not the shortcut, or on macOS", () => {
+    it("reports Hybrid releases from macOS editable fields", async () => {
+      platform.isMacOS = true;
+      mockInvoke.mockResolvedValue({ binding: null, hotkey: "Control+Space", mode: "hybrid" });
+      renderHook(() => useInAppRecordingHotkey());
+      await flushHoldStart();
+      fireHotkey(editable);
+      release(editable);
+      await vi.waitFor(() => expect(releases()).toHaveLength(1));
+    });
+
+    it("reports nothing for an unrelated key or a macOS toggle", () => {
       renderHook(() => useInAppRecordingHotkey());
       release(editable);
       expect(releases()).toHaveLength(0);

@@ -223,6 +223,8 @@ pub enum TapKey {
 pub enum Trigger {
     /// Fires while the given modifier (optionally side-specific) is held.
     ModifierHold { modifier: Modifier, side: Side },
+    /// Starts immediately when alone. A chord cancels it until the next fresh down.
+    IsolatedHold { modifier: Modifier, side: Side },
     /// One-shot when the key/modifier is tapped twice within `within`.
     DoubleTap { key: TapKey, within: Duration },
     /// One-shot when the key/modifier is tapped *alone* — pressed and released
@@ -248,6 +250,8 @@ pub enum Trigger {
 pub enum KeyPhase {
     Pressed,
     Released,
+    /// An isolated hold became part of a chord.
+    Cancelled,
 }
 
 /// Caller-supplied opaque identifier for a binding (kept stable across events).

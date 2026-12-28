@@ -8,7 +8,7 @@ export interface DictationContext {
   mic: { name: string; tooltip: string; ok: boolean };
   engine: { short_name: string; kind: string };
   language: { code: string; label: string };
-  mode: 'hold' | 'toggle';
+  mode: 'hold' | 'toggle' | 'hybrid';
   changed_since_last: boolean;
   show_start_card: boolean;
 }

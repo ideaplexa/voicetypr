@@ -26,7 +26,7 @@ pub(super) fn handle_toggle_mode_from(
     source: Option<crate::recording::start_source::StartSource>,
 ) {
     match event_state {
-        KeyPhase::Released => {
+        KeyPhase::Released | KeyPhase::Cancelled => {
             app_state.toggle_key_held.store(false, Ordering::SeqCst);
             return;
         }
@@ -103,7 +103,7 @@ pub(super) fn handle_toggle_press(
     }
 }
 
-fn spawn_toggle_start(
+pub(super) fn spawn_toggle_start(
     app: &tauri::AppHandle,
     source: Option<crate::recording::start_source::StartSource>,
     after_mic: bool,
@@ -113,15 +113,25 @@ fn spawn_toggle_start(
     let app_handle = app.clone();
     let permit = super::secure_input::StartPermit::capture(app);
     let route = crate::commands::audio::route::TakeRoute::capture(app);
-    let deferred = super::deferred_start::defer(app);
+    let deferred = match source {
+        Some(super::start_source::StartSource::HybridHotkey(id)) => id,
+        _ => super::deferred_start::defer(app),
+    };
     tauri::async_runtime::spawn(async move {
+        let forget = || {
+            if let Some(super::start_source::StartSource::HybridHotkey(id)) = source {
+                super::hybrid::forget(&app_handle.state::<AppState>(), id);
+            }
+        };
         let freed = async { !after_mic || mic_freed(&app_handle).await };
         let Some((handover, true)) =
             super::deferred_start::wait_for_mic(&app_handle, deferred, freed).await
         else {
+            forget();
             return;
         };
         if !permit.is_current(&app_handle) {
+            forget();
             return;
         }
         let recorder_state = app_handle.state::<RecorderState>();
@@ -132,8 +142,10 @@ fn spawn_toggle_start(
             (permit, route),
         );
         match super::deferred_start::start(Some(&handover), start).await {
-            Ok(_) => log::info!("Toggle: Recording started successfully"),
+            Ok(true) => log::info!("Toggle: Recording started successfully"),
+            Ok(false) => forget(),
             Err(e) => {
+                forget();
                 log::error!("Toggle: Error starting recording: {}", e);
                 start_failed(&app_handle, e);
             }

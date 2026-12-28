@@ -32,6 +32,7 @@ pub enum PrimaryShortcutKind {
 #[serde(rename_all = "snake_case")]
 pub enum PrimaryShortcutMode {
     Hold,
+    Hybrid,
     Toggle,
 }
 
@@ -52,7 +53,9 @@ pub struct EffectivePrimaryShortcut {
 
 /// The lone-modifier row that records when no combo is authoritative, with its
 /// index: the onboarding row first, then any other installable one.
-fn active_native_primary(bindings: &[ShortcutBinding]) -> Option<(usize, &ShortcutBinding)> {
+pub(crate) fn active_native_primary(
+    bindings: &[ShortcutBinding],
+) -> Option<(usize, &ShortcutBinding)> {
     let eligible = |(_, binding): &(usize, &ShortcutBinding)| {
         crate::trigger::mapping::records_as_lone_modifier(binding)
     };
@@ -81,18 +84,16 @@ pub(crate) fn effective_primary(
         return EffectivePrimaryShortcut {
             hotkey: Some(hotkey.to_string()),
             binding: None,
-            mode: if recording_mode == "push_to_talk" {
-                "hold"
-            } else {
-                "toggle"
-            },
+            mode: crate::RecordingMode::from_setting(recording_mode).primary_mode(),
         };
     }
     if let Some((_, binding)) = active_native_primary(bindings) {
         return EffectivePrimaryShortcut {
             hotkey: None,
             binding: Some(binding.clone()),
-            mode: if binding.action == ShortcutAction::HoldToRecord {
+            mode: if recording_mode == "hybrid" {
+                "hybrid"
+            } else if binding.action == ShortcutAction::HoldToRecord {
                 "hold"
             } else {
                 "toggle"
@@ -103,11 +104,7 @@ pub(crate) fn effective_primary(
         hotkey: crate::trigger::mapping::fallback_primary_allowed(hotkey, bindings)
             .then(|| FALLBACK_PRIMARY.to_string()),
         binding: None,
-        mode: if recording_mode == "push_to_talk" {
-            "hold"
-        } else {
-            "toggle"
-        },
+        mode: crate::RecordingMode::from_setting(recording_mode).primary_mode(),
     }
 }
 
@@ -163,6 +160,7 @@ pub(super) fn replace_primary(
     // The mode is always the one requested: what the editor shows is what is saved.
     let mode = match request.mode {
         PrimaryShortcutMode::Hold => "push_to_talk",
+        PrimaryShortcutMode::Hybrid => "hybrid",
         PrimaryShortcutMode::Toggle => "toggle",
     };
     match request.kind {
@@ -219,20 +217,20 @@ pub(super) fn replace_primary(
             });
             let binding = ShortcutBinding {
                 id: id.clone(),
-                action: if matches!(request.mode, PrimaryShortcutMode::Hold) {
+                action: if !matches!(request.mode, PrimaryShortcutMode::Toggle) {
                     ShortcutAction::HoldToRecord
                 } else {
                     ShortcutAction::ToggleRecording
                 },
                 shortcut: String::new(),
-                trigger: if matches!(request.mode, PrimaryShortcutMode::Hold) {
+                trigger: if !matches!(request.mode, PrimaryShortcutMode::Toggle) {
                     ShortcutTrigger::Hold
                 } else {
                     ShortcutTrigger::Pressed
                 },
                 enabled: true,
                 allow_risky_combo: false,
-                trigger_kind: if matches!(request.mode, PrimaryShortcutMode::Hold) {
+                trigger_kind: if !matches!(request.mode, PrimaryShortcutMode::Toggle) {
                     TriggerKind::ModifierHold
                 } else {
                     TriggerKind::IsolatedTap
@@ -250,10 +248,7 @@ pub(super) fn replace_primary(
 
 /// Synchronize the recording guard from the successfully persisted mode.
 pub(crate) fn sync_runtime_recording_mode(state: &AppState, mode: &str) {
-    let recording_mode = match mode {
-        "push_to_talk" => crate::RecordingMode::PushToTalk,
-        _ => crate::RecordingMode::Toggle,
-    };
+    let recording_mode = crate::RecordingMode::from_setting(mode);
     if let Ok(mut mode_guard) = state.recording_mode.lock() {
         *mode_guard = recording_mode;
         log::info!("Recording mode updated to: {:?}", recording_mode);

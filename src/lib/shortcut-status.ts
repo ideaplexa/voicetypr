@@ -16,7 +16,7 @@ export type ShortcutStatus =
       key: "primary" | "push_to_talk" | "shortcut" | "unreadable";
       reason: "malformed" | "unsupported_key" | "reserved_escape" | "never_fires";
       shortcut: string | null;
-      using: { hotkey: string | null; binding: ShortcutBinding | null; mode: "hold" | "toggle" } | null;
+      using: { hotkey: string | null; binding: ShortcutBinding | null; mode: "hold" | "toggle" | "hybrid" } | null;
       /** Rows that can't record, which choosing a shortcut turns off. */
       lost_rows: number;
       /** Rows this version can't read, which choosing a shortcut removes. */
@@ -31,11 +31,12 @@ export interface ShortcutNotice {
 function usingNow(using: Extract<ShortcutStatus, { state: "unusable" }>["using"]): string | null {
   const modifier = using?.binding?.modifier;
   if (using?.binding && modifier) {
-    const gesture = using.binding.trigger_kind === "modifier_hold" ? "Hold" : "Tap";
+    const gesture = using.mode === "hybrid" ? "Tap or hold" : using.binding.trigger_kind === "modifier_hold" ? "Hold" : "Tap";
     return `${gesture} ${formatModifierLabel(modifier)} to record for now.`;
   }
   if (!using?.hotkey) return null;
   const keys = formatSuggestedShortcut(using.hotkey);
+  if (using.mode === "hybrid") return `Tap or hold ${keys} to record for now.`;
   return using.mode === "hold" ? `Hold ${keys} to record for now.` : `Using ${keys} for now.`;
 }
 

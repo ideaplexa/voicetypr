@@ -40,7 +40,7 @@ pub(crate) use model::{
 };
 #[allow(unused_imports)]
 pub(crate) use primary::{
-    effective_primary, next_primary_keys, save_primary_recording_shortcut,
+    active_native_primary, effective_primary, next_primary_keys, save_primary_recording_shortcut,
     sync_runtime_recording_mode, FALLBACK_PRIMARY,
 };
 #[allow(unused_imports)]

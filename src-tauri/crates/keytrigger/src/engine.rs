@@ -977,7 +977,7 @@ fn passes_hold(held: bool, taken: &mut HashSet<TriggerId>, te: &TriggerEvent) ->
             false
         }
         KeyPhase::Pressed => true,
-        KeyPhase::Released => !taken.remove(&te.id),
+        KeyPhase::Released | KeyPhase::Cancelled => !taken.remove(&te.id),
     }
 }
 

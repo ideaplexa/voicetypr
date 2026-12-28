@@ -42,6 +42,13 @@ impl DeferredStart {
         self.slot().take().is_some()
     }
 
+    pub(crate) fn cancel_id(&self, id: u64) {
+        let mut slot = self.slot();
+        if matches!(*slot, Some(Slot::Waiting(n) | Slot::Handing(n)) if n == id) {
+            *slot = None;
+        }
+    }
+
     /// The wait is over: true if this start may go on (no press cancelled it).
     pub(crate) fn claim(&self, id: u64) -> bool {
         let mut slot = self.slot();

@@ -48,7 +48,7 @@ docs/                        research, reports, reviews, this file, RELEASING.md
 | `app_logging.rs` | logging filter, scrubbing formatter, file/stdout/ring targets |
 | `main.rs`, `cli/` | the CLI runs before the GUI boots when argv is a CLI subcommand (`cli/mod.rs` facade + `entry.rs`, `record.rs`, `transcribe.rs`, `status.rs`, `writing.rs`) |
 | `state/`, `state_machine.rs` | `AppState`, `RecordingState` and allowed transitions |
-| `recording/`, `trigger/` | hotkeys (toggle, push-to-talk, hold) via the `keytrigger` crate |
+| `recording/`, `trigger/` | hotkeys (toggle, push-to-talk, tap or hold) via the `keytrigger` crate |
 | `audio/` | CPAL capture (`recorder.rs`), stream tap, speech evidence, pure-Rust decode/resample/normalize (no ffmpeg) |
 | `commands/` | Tauri commands by area; `commands/audio.rs` is the recording command shell, with sibling `audio_*.rs` modules for start/stop preparation, linear stop execution, lifecycle guards, outcomes, history, configuration, upload, routing, preview, LAN, cancellation, and silence handling |
 | `transcription/` | engine-agnostic layer: `executor.rs` (`transcribe_with_app`), `engines.rs`, `stream.rs` (live preview contract), `capabilities.rs` |
@@ -207,6 +207,12 @@ beside `settings_patch.rs` 1037, `settings_save.rs` 492,
 1. **Hotkey** — `recording/hotkeys.rs` (`handle_toggle_mode`, `handle_ptt_mode`,
    hold-to-record) spawns `start_recording` / `stop_recording`
    (`commands/audio.rs`). In-window fallback: `useInAppRecordingHotkey.ts`.
+   Hybrid (`recording/hotkeys/hybrid.rs`) starts on press. A release before
+   350 ms leaves the request running hands-free. Longer presses stop their
+   own take by deferred request ID and recording generation. Bare modifiers
+   use `IsolatedHold` so joining a chord discards the provisional recording.
+   Stored bare shortcuts keep the hold row, with `recording_mode` selecting
+   Hybrid only for the primary.
 2. **Start** — `start_recording -> Result<bool, String>`: validates license/mic/
    model (`validate_recording_requirements`), opens a recording generation
    (`begin_recording_generation`), `Idle → Starting → Recording`, optionally

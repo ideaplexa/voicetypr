@@ -51,9 +51,9 @@ export function useActiveTrigger(settings: { hotkey?: string; recording_mode?: P
 
   const binding = effective?.binding ?? null;
   const hotkey = effective?.hotkey ?? (effective ? undefined : settings?.hotkey || undefined);
-  const label = !effective && !settings?.hotkey ? "Loading shortcut…" : formatPrimaryHotkeyLabel(binding, hotkey);
+  const label = !effective && !settings?.hotkey ? "Loading shortcut…" : formatPrimaryHotkeyLabel(binding, hotkey, effective?.mode);
   return {
-    mode: effective ? (effective.mode === "hold" ? "push_to_talk" : "toggle") : settings?.recording_mode ?? "toggle",
+    mode: effective ? (effective.mode === "hold" ? "push_to_talk" : effective.mode) : settings?.recording_mode ?? "toggle",
     label,
     hotkey,
     kbdLabel: hotkey || (binding?.modifier ? formatModifierLabel(binding.modifier) : label),

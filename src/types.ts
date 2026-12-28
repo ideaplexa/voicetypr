@@ -104,7 +104,7 @@ export interface LocalLightStatus {
   installed_size: number;
 }
 
-export type RecordingMode = "toggle" | "push_to_talk";
+export type RecordingMode = "toggle" | "push_to_talk" | "hybrid";
 export interface RecordingStatePayload {
   state: 'idle' | 'starting' | 'recording' | 'stopping' | 'transcribing' | 'error';
   error: string | null;

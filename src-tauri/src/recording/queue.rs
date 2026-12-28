@@ -53,8 +53,8 @@ pub(crate) use operations::{
 };
 pub(crate) use state::{
     begin, cancel_retry_dispatch, cancellation, claim, claim_retry, command_busy,
-    desktop_dictation, is_alive, is_command, latch_cancel, newest, owns_alive, set_phase,
-    speaks_for, stopped, unfinished_takes, with_record, Ticket,
+    desktop_dictation, hybrid_id, is_alive, is_command, latch_cancel, newest, owns_alive,
+    set_phase, speaks_for, stopped, unfinished_takes, with_record, Ticket,
 };
 
 #[cfg(test)]

@@ -98,7 +98,7 @@ describe("saved Windows lone-modifier recording shortcut", () => {
     await screen.findByText(message);
     act(() => fireEvent.click(screen.getByRole("button", { name: "Dismiss" })));
 
-    fireEvent.click(screen.getByRole("button", { name: "Press to start / stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle" }));
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("set_primary_recording_shortcut", expect.anything());
   });

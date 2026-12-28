@@ -267,6 +267,15 @@ impl Matcher {
         for (id, trig) in &bindings {
             let was = self.active.get(id).copied().unwrap_or(false);
             let now_active = match trig {
+                Trigger::IsolatedHold { modifier, side } => {
+                    self.mods_down.len() == 1
+                        && self.keys_down.is_empty()
+                        && self.mods_down.iter().any(|&(m, s)| {
+                            m == *modifier
+                                && (*side == Side::Either || s == *side)
+                                && (was || fresh_down.and_then(modifier_of) == Some((m, s)))
+                        })
+                }
                 Trigger::ModifierHold { modifier, side } => self.mods_down.iter().any(|&(m, s)| {
                     m == *modifier
                         && (*side == Side::Either || s == *side)
@@ -296,7 +305,11 @@ impl Matcher {
                 self.active.insert(id.clone(), false);
                 emit(TriggerEvent {
                     id: id.clone(),
-                    phase: KeyPhase::Released,
+                    phase: if matches!(trig, Trigger::IsolatedHold { .. }) && fresh_down.is_some() {
+                        KeyPhase::Cancelled
+                    } else {
+                        KeyPhase::Released
+                    },
                 });
             }
         }
@@ -534,6 +547,47 @@ mod tests {
         m.forget_taps();
         let released = drive(&mut m, &[(mup(NamedKey::AltRight, Side::Right), ms(70))]);
         assert_eq!(released, vec![release("hold")]);
+    }
+
+    #[test]
+    fn hybrid_modifier_chord_cancels_without_rearming_on_chord_key_up() {
+        let mut m = with_bindings(vec![(
+            "hybrid".into(),
+            Trigger::IsolatedHold {
+                modifier: Modifier::Alt,
+                side: Side::Right,
+            },
+        )]);
+        let down = mdown(NamedKey::AltRight, Side::Right);
+        let up = mup(NamedKey::AltRight, Side::Right);
+        let t = Instant::now();
+        let out = drive(
+            &mut m,
+            &[
+                (down, t),
+                (kdown(NamedKey::Space), t),
+                (kup(NamedKey::Space), t),
+                (up, t),
+                (kdown(NamedKey::Space), t),
+                (down, t),
+                (up, t),
+                (kup(NamedKey::Space), t),
+                (down, t),
+                (up, t),
+            ],
+        );
+        assert_eq!(
+            out,
+            vec![
+                press("hybrid"),
+                TriggerEvent {
+                    id: "hybrid".into(),
+                    phase: KeyPhase::Cancelled
+                },
+                press("hybrid"),
+                release("hybrid")
+            ]
+        );
     }
 
     #[test]

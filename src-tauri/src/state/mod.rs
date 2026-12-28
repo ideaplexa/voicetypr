@@ -1,5 +1,6 @@
 pub mod app_state;
 pub(crate) mod capture_slot;
+mod recording_mode;
 pub mod unified_state;
 
 pub use app_state::{

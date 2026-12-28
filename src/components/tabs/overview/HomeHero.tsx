@@ -75,7 +75,7 @@ function Waveform({ active }: { active: boolean }) {
   );
 }
 
-export function HomeHero({ caps, holdToTalk, statusLabel = null, onStatusOpen }: { caps: string[]; holdToTalk: boolean; statusLabel?: string | null; onStatusOpen?: () => void }) {
+export function HomeHero({ caps, holdToTalk, hybrid = false, statusLabel = null, onStatusOpen }: { caps: string[]; holdToTalk: boolean; hybrid?: boolean; statusLabel?: string | null; onStatusOpen?: () => void }) {
   const { recording, elapsed } = useRecordingClock();
   return (
     <section
@@ -85,12 +85,12 @@ export function HomeHero({ caps, holdToTalk, statusLabel = null, onStatusOpen }:
       <Waveform active={recording} />
       <div className="relative z-10 flex max-w-[560px] flex-col gap-[13px]">
         <h1 className="flex flex-wrap items-center gap-x-[10px] gap-y-2 text-[26px] font-semibold leading-[normal] tracking-[-0.025em] text-foreground">
-          <span>{holdToTalk ? "Hold" : "Press"}</span>
+          <span>{hybrid ? "Tap or hold" : holdToTalk ? "Hold" : "Press"}</span>
           <KeyCaps caps={caps} size="lg" />
-          <span>{holdToTalk ? "and speak" : "to start and stop"}</span>
+          <span>{hybrid || holdToTalk ? "and speak" : "to start and stop"}</span>
         </h1>
         <p className="text-[13.5px] leading-[normal] text-muted-foreground">
-          {holdToTalk
+          {hybrid ? "Tap once to start and again to stop, or hold while speaking and release to finish." : holdToTalk
             ? "Let go and your words appear where your cursor is."
             : "Press again and your words appear where your cursor is."}
         </p>

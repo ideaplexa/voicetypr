@@ -471,10 +471,7 @@ pub(crate) fn setup_app(
     };
 
     let app_state = app.state::<AppState>();
-    let recording_mode = match recording_mode_str.as_str() {
-        "push_to_talk" => RecordingMode::PushToTalk,
-        _ => RecordingMode::Toggle,
-    };
+    let recording_mode = RecordingMode::from_setting(&recording_mode_str);
 
     if let Ok(mut mode_guard) = app_state.recording_mode.lock() {
         *mode_guard = recording_mode;

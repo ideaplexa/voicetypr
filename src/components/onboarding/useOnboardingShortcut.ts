@@ -31,7 +31,10 @@ export function useOnboardingShortcut({
   const [hotkey, setHotkey] = useState(() => settings?.hotkey || "");
   const [isEditingHotkey, setIsEditingHotkey] = useState(false);
   const [capturedBareModifier, setCapturedBareModifier] = useState<BareModifierSpec | null>(null);
-  const [holdToTalk, setHoldToTalk] = useState(settings?.recording_mode === "push_to_talk");
+  const [selectedMode, setSelectedMode] = useState<EffectivePrimaryShortcut["mode"]>();
+  const mode = selectedMode ?? (settings?.recording_mode === "push_to_talk" ? "hold" : settings?.recording_mode ?? "toggle");
+  const holdToTalk = mode === "hold";
+  const setHoldToTalk = (hold: boolean) => setSelectedMode(hold ? "hold" : "toggle");
   const [hotkeyHydrated, setHotkeyHydrated] = useState(() => Boolean(settings?.hotkey));
   const [previousSettings, setPreviousSettings] = useState(settings);
 
@@ -56,7 +59,7 @@ export function useOnboardingShortcut({
         if (primary?.modifier) {
           setCapturedBareModifier(primary.modifier);
           setHotkey("");
-          setHoldToTalk(primary.action === "hold_to_record");
+          if (settings.recording_mode !== "hybrid") setSelectedMode(primary.action === "hold_to_record" ? "hold" : "toggle");
         } else {
           setHotkey(defaultHotkey());
         }
@@ -81,7 +84,7 @@ export function useOnboardingShortcut({
       capturedBareModifier &&
       savedPrimary?.modifier?.modifier === capturedBareModifier.modifier &&
       savedPrimary.modifier.side === capturedBareModifier.side &&
-      (savedPrimary.action === "hold_to_record") === holdToTalk
+      (savedPrimary.action === "hold_to_record") === (mode !== "toggle")
         ? savedPrimary
         : null;
     const keptCombo = !capturedBareModifier && hotkey === settings?.hotkey;
@@ -89,7 +92,7 @@ export function useOnboardingShortcut({
     if ((capturedBareModifier || hotkey) && !keptPrimary && !keptCombo) {
       const verdict = await invoke<RecordingShortcutVerdict>("check_recording_shortcut", {
         shortcut: capturedBareModifier
-          ? loneModifierShortcut(capturedBareModifier, holdToTalk)
+          ? loneModifierShortcut(capturedBareModifier, mode !== "toggle")
           : { kind: "combo", shortcut: hotkey },
       });
       if (!verdict.ok) throw new ShortcutRefused(verdict.message);
@@ -97,18 +100,17 @@ export function useOnboardingShortcut({
     // A kept shortcut is not written again, so one the rule now refuses keeps
     // working; only a stale saved mode is brought in line with it.
     if ((keptPrimary && !settings?.hotkey) || keptCombo) {
-      const mode = holdToTalk ? "push_to_talk" : "toggle";
-      if (settings?.recording_mode !== mode) await updateSettings({ recording_mode: mode });
+      const savedMode = holdToTalk ? "push_to_talk" : mode === "hybrid" ? "hybrid" : "toggle";
+      if (settings?.recording_mode !== savedMode) await updateSettings({ recording_mode: savedMode });
       return;
     }
     if (capturedBareModifier) {
       await writePrimaryShortcut(
         "bare_modifier",
         `${capturedBareModifier.modifier}:${capturedBareModifier.side}`,
-        holdToTalk,
       );
     } else if (hotkey) {
-      await writePrimaryShortcut("combo", hotkey, holdToTalk);
+      await writePrimaryShortcut("combo", hotkey);
     }
   };
 
@@ -117,15 +119,14 @@ export function useOnboardingShortcut({
   const writePrimaryShortcut = async (
     kind: "combo" | "bare_modifier",
     value: string,
-    hold: boolean,
   ) => {
     const saved = await invoke<EffectivePrimaryShortcut>("set_primary_recording_shortcut", {
-      request: { kind, value, mode: hold ? "hold" : "toggle" },
+      request: { kind, value, mode },
     });
     // The writer's answer is what was saved, so later settings saves carry it.
     adoptSaved?.({
       hotkey: saved.hotkey ?? "",
-      recording_mode: saved.mode === "hold" ? "push_to_talk" : "toggle",
+      recording_mode: saved.mode === "hold" ? "push_to_talk" : saved.mode,
     });
   };
 
@@ -173,7 +174,7 @@ export function useOnboardingShortcut({
     const fallback = defaultHotkey();
     let saved = "";
     try {
-      await writePrimaryShortcut("combo", fallback, holdToTalk);
+      await writePrimaryShortcut("combo", fallback);
       saved = fallback;
     } catch (error) {
       // Still move on: a broken save never traps the user on this step; the next screen says so.
@@ -194,7 +195,7 @@ export function useOnboardingShortcut({
           setCapturedBareModifier(null);
           setHotkey(effective.hotkey || fallback);
         }
-        setHoldToTalk(effective.mode === "hold");
+        setSelectedMode(effective.mode);
       } catch {
         setCapturedBareModifier(null);
         setHotkey(fallback);

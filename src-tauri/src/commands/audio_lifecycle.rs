@@ -469,8 +469,12 @@ pub(super) fn emit_recording_too_short_feedback<R: Runtime>(
             .ok()
             .and_then(|s| s.get("recording_mode"))
             .and_then(|v| v.as_str().map(str::to_owned))
-            .as_deref()
-            == Some("push_to_talk")
+            .is_some_and(|mode| {
+                matches!(
+                    crate::RecordingMode::from_setting(&mode),
+                    crate::RecordingMode::PushToTalk | crate::RecordingMode::Hybrid
+                )
+            })
     } else {
         false
     };

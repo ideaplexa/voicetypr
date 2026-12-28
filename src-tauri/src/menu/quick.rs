@@ -156,7 +156,7 @@ fn project(s: &Snapshot) -> QuickOptions {
             options: language_options,
         },
         shortcut_caps: ShortcutCaps {
-            mode: if s.hold { "hold" } else { "toggle" },
+            mode: s.mode.primary_mode(),
             keys: caps,
         },
         mic_ok,
@@ -372,6 +372,17 @@ mod tests {
         );
     }
     #[test]
+    fn hybrid_hint_matches_tray_and_pill() {
+        let snapshot = Snapshot {
+            mode: crate::RecordingMode::Hybrid,
+            shortcut: "Ctrl+Space".into(),
+            ..Default::default()
+        };
+        assert_eq!(project(&snapshot).shortcut_caps.mode, "hybrid");
+        assert!(super::super::model::build(&snapshot).iter().any(|item| matches!(item, Item::Action{id,label,..} if id=="dictate" && label.contains("Tap or hold Ctrl+Space"))));
+    }
+
+    #[test]
     fn real_shortcut_caps_and_mode_are_platform_specific() {
         for (shortcut, expected) in [
             ("⌥Space", vec!["⌥", "Space"]),
@@ -381,7 +392,7 @@ mod tests {
         ] {
             let quick = project(&Snapshot {
                 shortcut: shortcut.into(),
-                hold: true,
+                mode: crate::RecordingMode::PushToTalk,
                 ..Default::default()
             });
             assert_eq!(quick.shortcut_caps.keys, expected);

@@ -186,7 +186,8 @@ pub(crate) fn withdraw_start_app(
 pub(crate) fn changed(app: &tauri::AppHandle, state: keytrigger::SecureInputState) {
     crate::insertion::swap_back::invalidate();
     let app_state = app.state::<crate::AppState>();
-    let held = clear_holds(&app_state);
+    let hybrid = super::hotkeys::retire_hybrid(&app_state, None);
+    let held = clear_holds(&app_state) || hybrid.is_some();
     if state.enabled {
         withdraw_start_app(&app_state, crate::commands::audio::current_take());
     }

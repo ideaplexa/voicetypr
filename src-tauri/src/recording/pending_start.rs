@@ -142,6 +142,23 @@ impl StartRequests {
         self.cancel_if(|_| true, || ()).is_some()
     }
 
+    /// A Hybrid key-up can race handover, validation or publication. Resolve
+    /// only this press under the same lock as claim and commit.
+    pub(crate) fn end_hybrid(&self, state: &AppState, id: u64) -> Option<(u64, RecordingState)> {
+        let mut requests = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.1.cancel_id(id);
+        let source = StartSource::HybridHotkey(id);
+        if requests.as_ref().is_some_and(|p| p.source == source) {
+            requests.take()?.cancellation.cancel();
+            return None;
+        }
+        let generation = audio::current_recording_generation();
+        let phase = state.get_current_state();
+        (matches!(phase, RecordingState::Starting | RecordingState::Recording)
+            && super::queue::hybrid_id(generation) == Some(id))
+        .then_some((generation, phase))
+    }
+
     pub(crate) fn cancel_released_hold(&self, state: &AppState) -> bool {
         self.cancel_if(
             |pending| {
@@ -396,7 +413,13 @@ impl StartRequest<'_> {
             crate::observability::update(
                 generation,
                 "mode",
-                serde_json::json!(if hold { "hold" } else { "toggle" }),
+                serde_json::json!(if matches!(source, StartSource::HybridHotkey(_)) {
+                    "hybrid"
+                } else if hold {
+                    "hold"
+                } else {
+                    "toggle"
+                }),
             );
             crate::observability::update(
                 generation,

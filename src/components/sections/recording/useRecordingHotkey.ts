@@ -8,9 +8,9 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-const log = createLogger("recording-settings");
+import type { RecordingMode } from "@/types";
 
-type RecordingMode = "toggle" | "push_to_talk";
+const log = createLogger("recording-settings");
 
 /** Puts the primary shortcut as it is now (from the backend, not a screen's copy) in `mode`. */
 async function saveRecordingMode(mode: RecordingMode, current: EffectivePrimaryShortcut) {
@@ -22,7 +22,7 @@ async function saveRecordingMode(mode: RecordingMode, current: EffectivePrimaryS
       : null;
   if (!request) return null;
   return invoke<EffectivePrimaryShortcut>("set_primary_recording_shortcut", {
-    request: { ...request, mode: mode === "push_to_talk" ? "hold" : "toggle" },
+    request: { ...request, mode: mode === "push_to_talk" ? "hold" : mode },
   });
 }
 
@@ -90,7 +90,7 @@ export function useRecordingHotkey() {
     setPendingHotkey("");
     setPendingBareModifier(null);
   };
-  const setPrimary = async (kind: "combo" | "bare_modifier", value: string, mode: "hold" | "toggle") => {
+  const setPrimary = async (kind: "combo" | "bare_modifier", value: string, mode: EffectivePrimaryShortcut["mode"]) => {
     const result = await invoke<EffectivePrimaryShortcut>("set_primary_recording_shortcut", {
       request: { kind, value, mode },
     });
@@ -158,11 +158,15 @@ export function useRecordingHotkey() {
     latestSave.current = handleSaveHotkey;
   });
 
+  const pendingMode: EffectivePrimaryShortcut["mode"] = modeEdited
+    ? (holdToTalk ? "hold" : "toggle")
+    : effective?.mode ?? "toggle";
   return {
     effective,
     nativeBinding: effective?.binding ?? null,
     isEditingHotkey, pendingHotkey, setPendingHotkey,
     pendingBareModifier, setPendingBareModifier,
+    pendingMode,
     holdToTalk, setHoldToTalk: (value: boolean) => { setHoldToTalk(value); setModeEdited(true); }, startEditing,
     handleCancelHotkey, handleSaveHotkey, changeRecordingMode,
   };

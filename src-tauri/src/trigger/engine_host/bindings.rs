@@ -75,6 +75,7 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
             matches!(
                 b.action,
                 ShortcutAction::ToggleRecording
+                    | ShortcutAction::HybridRecording
                     | ShortcutAction::HoldToRecord
                     | ShortcutAction::DictateAndSend
                     | ShortcutAction::CommandMode
@@ -99,7 +100,12 @@ pub fn apply_engine_bindings<R: RecordingRuntime>(
     );
     let mut stop = None;
     for binding in &needs_release {
-        if binding.action == ShortcutAction::HoldToRecord
+        if binding.action == ShortcutAction::HybridRecording {
+            stop = stop.or(crate::recording::hotkeys::retire_hybrid(
+                &app_state,
+                Some(&binding.engine_id),
+            ));
+        } else if binding.action == ShortcutAction::HoldToRecord
             && binding.trigger == ShortcutTrigger::Hold
             && !onboarding_try
         {
@@ -150,7 +156,11 @@ pub(super) fn engine_id(
     key: keytrigger::Trigger,
 ) -> String {
     static HOLD_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if binding.action != ShortcutAction::HoldToRecord || binding.trigger != ShortcutTrigger::Hold {
+    if !matches!(
+        binding.action,
+        ShortcutAction::HoldToRecord | ShortcutAction::HybridRecording
+    ) || binding.trigger != ShortcutTrigger::Hold
+    {
         return binding.id.clone();
     }
     old.iter()
@@ -232,11 +242,7 @@ fn rebuild_bindings<R: RecordingRuntime>(app: &AppHandle<R>, generation: Option<
         &app.state::<AppState>(),
         &keys.recording_mode,
     );
-    let recording_mode = if keys.recording_mode == "push_to_talk" {
-        RecordingMode::PushToTalk
-    } else {
-        RecordingMode::Toggle
-    };
+    let recording_mode = RecordingMode::from_setting(&keys.recording_mode);
     // Takes still finishing keep Esc after the newest one was cancelled.
     let escape_cancel_active = escape_cancel_eligible(crate::get_recording_state(app))
         || crate::recording::queue::older_unfinished(&app.state::<AppState>());

@@ -79,10 +79,12 @@ pub(super) fn plan_engine_bindings(
         } else {
             crate::commands::shortcuts::FALLBACK_PRIMARY.to_string()
         };
-        let hold_to_record = recording_mode == RecordingMode::PushToTalk;
+        let hold_to_record = recording_mode != RecordingMode::Toggle;
         bindings.push(ShortcutBinding {
             id: "primary".to_string(),
-            action: if hold_to_record {
+            action: if recording_mode == RecordingMode::Hybrid {
+                ShortcutAction::HybridRecording
+            } else if hold_to_record {
                 ShortcutAction::HoldToRecord
             } else {
                 ShortcutAction::ToggleRecording
@@ -98,6 +100,16 @@ pub(super) fn plan_engine_bindings(
             trigger_kind: TriggerKind::Combo,
             modifier: None,
         });
+    }
+
+    // Only the effective primary gets Hybrid semantics. Additional holds stay holds.
+    if !combo_owns_primary && recording_mode == RecordingMode::Hybrid {
+        if let Some((index, _)) = crate::commands::shortcuts::active_native_primary(&bindings) {
+            let primary = &mut bindings[index];
+            primary.action = ShortcutAction::HybridRecording;
+            primary.trigger = ShortcutTrigger::Hold;
+            primary.trigger_kind = TriggerKind::ModifierHold;
+        }
     }
 
     if recording_mode == RecordingMode::PushToTalk && use_different_ptt_key {
