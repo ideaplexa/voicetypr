@@ -2,10 +2,12 @@
 
 use crate::recording::file_jobs::TempAudio;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use crate::transcription::engine_priority::{EngineUse, ENGINE};
+use crate::transcription::engine_priority::{EnginePriority, EngineTurn, EngineUse, ENGINE};
 use crate::transcription::upload_windows;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::lan_audio::LanAudio;
 use super::{RealTranscriptionContext, SharedModelState};
@@ -14,6 +16,92 @@ use crate::parakeet::ParakeetManager;
 use crate::transcription::{
     TranscriptionJob, TranscriptionResult, TranscriptionSegment, TranscriptionSource,
 };
+
+/// How often a preview decode watches for cancellation or a waiting dictation.
+const CANCEL_POLL: Duration = Duration::from_millis(5);
+
+/// Makes one preview decode's cancellation flag follow both the stream's stop
+/// flag and a dictation waiting for the engine. Once set, the engine's own
+/// cancel-aware paths (ONNX terminate, sidecar cancel, Whisper abort) end the
+/// preview promptly so it cannot hold the engine against a dictation.
+struct DecodeCancel {
+    flag: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DecodeCancel {
+    fn start(
+        engine: &'static EnginePriority,
+        external: Option<Arc<AtomicBool>>,
+    ) -> Result<Self, String> {
+        let initial = external
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            || engine.dictation_pending();
+        let flag = Arc::new(AtomicBool::new(initial));
+        let stop = Arc::new(AtomicBool::new(false));
+        let watcher_flag = Arc::clone(&flag);
+        let watcher_stop = Arc::clone(&stop);
+        let watcher = std::thread::Builder::new()
+            .name("remote-preview-cancel".into())
+            .spawn(move || {
+                while !watcher_stop.load(Ordering::Relaxed) {
+                    if external
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                        || engine.dictation_pending()
+                    {
+                        watcher_flag.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    std::thread::sleep(CANCEL_POLL);
+                }
+            })
+            .map_err(|_| "Remote preview cancellation unavailable".to_string())?;
+        Ok(Self {
+            flag,
+            stop,
+            watcher: Some(watcher),
+        })
+    }
+
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
+}
+
+impl Drop for DecodeCancel {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+    }
+}
+
+/// Takes the engine turn for a remote decode. A preview only takes a free
+/// engine and never waits; a dictation or upload window keeps its blocking
+/// priority turn.
+fn acquire_turn<'a>(
+    engine: &'a EnginePriority,
+    turn: EngineUse,
+    cancel: &AtomicBool,
+    decode_cancel: &AtomicBool,
+) -> Result<EngineTurn<'a>, String> {
+    if turn != EngineUse::Preview {
+        return Ok(engine.acquire_blocking(turn));
+    }
+    if cancel.load(Ordering::Relaxed)
+        || decode_cancel.load(Ordering::Relaxed)
+        || engine.dictation_pending()
+    {
+        return Err("Remote preview skipped".to_string());
+    }
+    engine
+        .try_acquire_preview()
+        .ok_or_else(|| "Remote preview skipped".to_string())
+}
 
 fn parakeet_segments_to_transcription_segments(
     segments: Vec<ParakeetSegment>,
@@ -37,12 +125,31 @@ impl RealTranscriptionContext {
         transcription_task: Option<&str>,
         context: Option<&str>,
         turn: EngineUse,
-        cancelled: Option<&std::sync::atomic::AtomicBool>,
+        cancelled: Option<Arc<AtomicBool>>,
     ) -> Result<TranscriptionResult, String> {
-        let fallback_cancel = std::sync::atomic::AtomicBool::new(false);
-        let cancel = cancelled.unwrap_or(&fallback_cancel);
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        let preview = turn == EngineUse::Preview;
+        let fallback_cancel = AtomicBool::new(false);
+        let cancel = cancelled.as_deref().unwrap_or(&fallback_cancel);
+        if cancel.load(Ordering::Relaxed) {
             return Err("Remote transcription cancelled".to_string());
+        }
+        // A preview watches the stream's stop flag and any dictation waiting
+        // for the engine; a final decode uses the stream's flag directly.
+        let preview_cancel = if preview {
+            Some(DecodeCancel::start(&ENGINE, cancelled.clone())?)
+        } else {
+            None
+        };
+        let decode_cancel = preview_cancel.as_ref().map_or_else(
+            || {
+                cancelled
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
+            },
+            DecodeCancel::flag,
+        );
+        if preview && decode_cancel.load(Ordering::Relaxed) {
+            return Err("Remote preview skipped".to_string());
         }
         let start = Instant::now();
 
@@ -85,7 +192,8 @@ impl RealTranscriptionContext {
 
         // A LAN client's request takes the engine as a dictation does; a long
         // one (a file the client is transcribing) yields to dictations one
-        // window at a time, as a local upload does.
+        // window at a time, as a local upload does. A preview only takes a free
+        // engine and cancels as soon as its stream stops or a dictation waits.
         let decode = |path: &Path, context: Option<&str>| -> Result<TranscriptionResult, String> {
             Ok(match engine.as_str() {
                 "parakeet" => self.transcribe_with_parakeet(
@@ -100,6 +208,7 @@ impl RealTranscriptionContext {
                         )
                     }),
                     translate_to_english,
+                    Arc::clone(&decode_cancel),
                 )?,
                 _ => {
                     let whisper_language = spoken_language.map(|language| {
@@ -115,6 +224,7 @@ impl RealTranscriptionContext {
                         whisper_language.as_deref(),
                         translate_to_english,
                         context,
+                        Arc::clone(&decode_cancel),
                     )?;
                     TranscriptionResult::new(&job, output.raw_text)
                         .with_transcript_language(output.transcript_language)
@@ -134,29 +244,41 @@ impl RealTranscriptionContext {
             Ok(Some(mut windows)) => {
                 let mut parts = Vec::new();
                 let mut previous = String::new();
-                while let Some(window) = windows.next_window(cancel)? {
+                while let Some(window) = windows.next_window(decode_cancel.as_ref())? {
                     let prompt = upload_windows::window_prompt(context, &previous);
-                    let _turn = ENGINE.acquire_blocking(EngineUse::UploadWindow);
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    let kind = if preview {
+                        EngineUse::Preview
+                    } else {
+                        EngineUse::UploadWindow
+                    };
+                    let _turn = acquire_turn(&ENGINE, kind, cancel, &decode_cancel)?;
+                    if cancel.load(Ordering::Relaxed) || decode_cancel.load(Ordering::Relaxed) {
                         return Err("Remote transcription cancelled".to_string());
                     }
                     let part = decode(window.audio.path(), prompt.as_deref())?;
                     previous.clone_from(&part.raw_text);
                     parts.push((window.start_ms, part));
                 }
+                if cancel.load(Ordering::Relaxed) || decode_cancel.load(Ordering::Relaxed) {
+                    return Err("Remote transcription cancelled".to_string());
+                }
                 upload_windows::join(&job, parts)
             }
             Ok(None) => {
-                let _turn = ENGINE.acquire_blocking(turn);
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                let _turn = acquire_turn(&ENGINE, turn, cancel, &decode_cancel)?;
+                if cancel.load(Ordering::Relaxed) || decode_cancel.load(Ordering::Relaxed) {
                     return Err("Remote transcription cancelled".to_string());
                 }
                 decode(decode_path, context)?
             }
             Err(_) => {
-                let _turn =
-                    ENGINE.acquire_blocking(upload_windows::class_of_unwindowed(decode_path));
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                let kind = if preview {
+                    EngineUse::Preview
+                } else {
+                    upload_windows::class_of_unwindowed(decode_path)
+                };
+                let _turn = acquire_turn(&ENGINE, kind, cancel, &decode_cancel)?;
+                if cancel.load(Ordering::Relaxed) || decode_cancel.load(Ordering::Relaxed) {
                     return Err("Remote transcription cancelled".to_string());
                 }
                 decode(decode_path, context)?
@@ -186,6 +308,7 @@ impl RealTranscriptionContext {
         spoken_language: Option<&str>,
         translate_to_english: bool,
         context: Option<&str>,
+        cancelled: Arc<AtomicBool>,
     ) -> Result<crate::whisper::transcriber::WhisperTranscriptionOutput, String> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let _local_model_gate = crate::parakeet::onnx::LOCAL_MODEL_GATE.blocking_lock();
@@ -221,6 +344,7 @@ impl RealTranscriptionContext {
         log::info!("Whisper model loaded, starting transcription...");
 
         // Perform transcription (this can take a while)
+        let cancel = Arc::clone(&cancelled);
         transcriber
             .transcribe_with_metadata_with_prompt(
                 audio_path,
@@ -228,7 +352,7 @@ impl RealTranscriptionContext {
                 translate_to_english,
                 context,
                 None,
-                || false,
+                move || cancel.load(Ordering::Relaxed),
             )
             .map_err(|e| format!("Whisper transcription failed: {}", e))
     }
@@ -241,7 +365,11 @@ impl RealTranscriptionContext {
         job: &TranscriptionJob,
         spoken_language: Option<String>,
         translate_to_english: bool,
+        cancelled: Arc<AtomicBool>,
     ) -> Result<TranscriptionResult, String> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("Parakeet transcription cancelled".to_string());
+        }
         let app_handle = self.app_handle.as_ref().ok_or_else(|| {
             "Parakeet transcription requires AppHandle but none was provided".to_string()
         })?;
@@ -275,10 +403,19 @@ impl RealTranscriptionContext {
                         parakeet_manager.nano_metal_serves(&app_handle_clone, &model_name_owned)
                     }
                 };
-                let warm_wait_ms = parakeet_manager.wait_for_warm_ms(None).await;
+                let warm_wait_ms = parakeet_manager
+                    .wait_for_warm_ms(Some(cancelled.as_ref()))
+                    .await;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("Parakeet transcription cancelled".to_string());
+                }
                 if !admission_loads_model {
                     parakeet_manager
-                        .load_model(&app_handle_clone, &model_name_owned)
+                        .load_model_with_cancel(
+                            &app_handle_clone,
+                            &model_name_owned,
+                            Some(Arc::clone(&cancelled)),
+                        )
                         .await
                         .map_err(|e| format!("Failed to load Parakeet model: {}", e))?;
                 }
@@ -287,7 +424,7 @@ impl RealTranscriptionContext {
                 let mut options = crate::parakeet::manager::ParakeetTranscriptionOptions::new(
                     spoken_language.clone(),
                     translate_to_english,
-                    None,
+                    Some(Arc::clone(&cancelled)),
                 );
                 options.warm_wait_ms = warm_wait_ms;
                 options.coreml_preloaded = !admission_loads_model;
@@ -326,3 +463,7 @@ impl RealTranscriptionContext {
         result
     }
 }
+
+#[cfg(test)]
+#[path = "engines_tests.rs"]
+mod tests;

@@ -17,10 +17,6 @@ pub(crate) enum EngineUse {
     /// One window of a file upload.
     UploadWindow,
     /// One live-preview pass, which only ever takes a free engine.
-    #[cfg_attr(
-        not(all(target_os = "windows", target_arch = "x86_64")),
-        allow(dead_code)
-    )]
     Preview,
 }
 
@@ -195,10 +191,6 @@ impl EnginePriority {
     /// Takes a free engine for one preview pass; `None` while it is held or a
     /// dictation waits. Never waits and never logs: it runs about once a second.
     /// The holder must stop once [`Self::dictation_pending`] turns true.
-    #[cfg_attr(
-        not(all(target_os = "windows", target_arch = "x86_64")),
-        allow(dead_code)
-    )]
     pub(crate) fn try_acquire_preview(&self) -> Option<EngineTurn<'_>> {
         let mut state = self.state();
         if !state.admits(EngineUse::Preview) {

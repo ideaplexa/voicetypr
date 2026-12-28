@@ -112,7 +112,7 @@ pub trait ServerContext: Send + Sync {
         wav: &[u8],
         language: Option<&str>,
         context: Option<&str>,
-        cancelled: &std::sync::atomic::AtomicBool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<TranscriptionResult, String> {
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("cancelled".into());
@@ -171,7 +171,7 @@ pub trait ServerContext: Send + Sync {
         spoken_language: Option<&str>,
         transcription_task: Option<&str>,
         context: Option<&str>,
-        cancelled: &std::sync::atomic::AtomicBool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<crate::transcription::TranscriptionResult, String> {
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("cancelled".into());

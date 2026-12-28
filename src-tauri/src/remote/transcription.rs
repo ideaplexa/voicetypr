@@ -281,7 +281,7 @@ impl ServerContext for RealTranscriptionContext {
             language,
             Some("transcribe"),
             context,
-            EngineUse::UploadWindow,
+            EngineUse::Preview,
             None,
         )
     }
@@ -290,14 +290,14 @@ impl ServerContext for RealTranscriptionContext {
         wav: &[u8],
         language: Option<&str>,
         context: Option<&str>,
-        cancelled: &std::sync::atomic::AtomicBool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<TranscriptionResult, String> {
         self.transcribe_inner(
             wav,
             language,
             Some("transcribe"),
             context,
-            EngineUse::UploadWindow,
+            EngineUse::Preview,
             Some(cancelled),
         )
     }
@@ -340,7 +340,7 @@ impl ServerContext for RealTranscriptionContext {
         spoken_language: Option<&str>,
         transcription_task: Option<&str>,
         context: Option<&str>,
-        cancelled: &std::sync::atomic::AtomicBool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<TranscriptionResult, String> {
         self.transcribe_inner(
             audio_data,
