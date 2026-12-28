@@ -24,10 +24,14 @@ const LABEL: &str = "Parakeet";
 pub const MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
 pub const ULTRA_ID: &str = "parakeet-ultra";
 
-// MOI-1455: where Voicetypr's own Windows exports are published. While V3's is
-// None, V3 keeps downloading istupakov's export as before; while Ultra's is
-// None, Ultra is not offered on Windows.
-const V3_PUBLISHED: Option<Published> = None;
+// MOI-1455: where Voicetypr's own Windows exports are published. The earlier
+// istupakov V3 export stays accepted, with IdeaPlexa's build offered as the update.
+// Ultra stays unpublished in 2.1.1 (ships in 2.2.0).
+const V3_PUBLISHED: Option<Published> = Some(Published {
+    host: "https://huggingface.co",
+    repository: "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8",
+    revision: "59e1015a7a6154bbde56f6cc132423634b4911cb",
+});
 const ULTRA_PUBLISHED: Option<Published> = None;
 
 /// NVIDIA Parakeet TDT V3, exported to ONNX and quantized by Voicetypr (MOI-1438).
@@ -322,9 +326,11 @@ mod tests {
         );
         assert!(hex(earlier.published.revision, 40));
         assert_eq!(total_size(earlier.files), 670_479_942);
-        assert_eq!(total_size(V3.files), 948_100_165);
+        assert!(V3.ours.is_some());
+        assert_eq!(V3.size(), 948_100_165);
         assert_eq!(total_size(ULTRA.files), 948_100_405);
         assert!(ULTRA.earlier.is_none());
+        assert!(!ULTRA.is_available());
         // The names the ONNX session loads.
         let names = [
             "encoder-model.int8.onnx",
@@ -464,18 +470,11 @@ mod tests {
         }
         assert_eq!(V3.installed(temp.path()), Installed::Missing);
         std::fs::write(directory.join(MARKER), earlier.published.revision).unwrap();
-        // Today the istupakov export is still the download, so the folder is
-        // current; once ours is published it is the earlier one, with ours offered.
-        if V3.ours.is_some() {
-            assert_eq!(V3.installed(temp.path()), Installed::Earlier);
-            assert_eq!(V3.update_size(temp.path()), Some(948_100_165));
-        } else {
-            assert_eq!(V3.installed(temp.path()), Installed::Current);
-            assert_eq!(V3.update_size(temp.path()), None);
-            assert_eq!(V3.size(), 670_479_942);
-        }
+        // The istupakov folder keeps working, with IdeaPlexa's build offered as the update.
+        assert_eq!(V3.installed(temp.path()), Installed::Earlier);
+        assert_eq!(V3.update_size(temp.path()), Some(948_100_165));
         assert_eq!(ULTRA.installed(temp.path()), Installed::Missing);
-        assert_eq!(ULTRA.is_available(), ULTRA.ours.is_some());
+        assert!(!ULTRA.is_available());
     }
 
     #[tokio::test]
