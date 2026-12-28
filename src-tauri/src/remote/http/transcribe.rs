@@ -18,9 +18,10 @@ use super::auth::{
     handle_transcribe_license_preflight, host_license_refused,
 };
 use super::{
-    parse_delivery_mode, prune_stale_clients, with_client_activity, with_context,
-    ClientActivityMap, DeliveryMode, ServerContext, AUTH_HEADER, CONTEXT_HEADER, DELIVERY_HEADER,
-    MAX_CONTEXT_HEADER_BYTES, MAX_CONTEXT_HEADER_ENCODED_BYTES, RECENT_CLIENT_WINDOW,
+    prune_stale_clients, with_client_activity, with_context, ClientActivityMap, DeliveryMode,
+    ServerContext, AUTH_HEADER, CONTEXT_HEADER, DELIVERY_HEADER, MAX_CONTEXT_HEADER_BYTES,
+    MAX_CONTEXT_HEADER_ENCODED_BYTES, RECENT_CLIENT_WINDOW, SPEECH_LANGUAGE_HEADER,
+    TRANSCRIPTION_TASK_HEADER,
 };
 
 /// POST /api/v1/transcribe - Accepts audio and returns transcription
@@ -70,12 +71,8 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
         .and(warp::header::optional::<String>(AUTH_HEADER))
         .and(warp::header::<String>("content-type"))
         .and(warp::header::optional::<String>(DELIVERY_HEADER))
-        .and(warp::header::optional::<String>(
-            "X-Voicetypr-Speech-Language",
-        ))
-        .and(warp::header::optional::<String>(
-            "X-Voicetypr-Transcription-Task",
-        ))
+        .and(warp::header::optional::<String>(SPEECH_LANGUAGE_HEADER))
+        .and(warp::header::optional::<String>(TRANSCRIPTION_TASK_HEADER))
         .and(warp::header::optional::<String>(CONTEXT_HEADER))
         .and(warp::body::content_length_limit(audio_disk_guard))
         .and(warp::header::<u32>("content-length"))
@@ -275,16 +272,16 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
     }
 
     // Check delivery mode (defense-in-depth; the delivery preflight already enforced this).
-    let delivery_mode = match parse_delivery_mode(delivery.as_deref()) {
+    let delivery_mode = match DeliveryMode::parse_header(delivery.as_deref()) {
         Ok(mode) => mode,
-        Err(()) => {
+        Err(error) => {
             warn!(
                 "[Remote Server] Transcription request REJECTED - invalid delivery mode on '{}'",
                 server_name
             );
             return Ok(warp::reply::with_status(
                 warp::reply::json(&ErrorResponse {
-                    error: "invalid_delivery_mode".to_string(),
+                    error: error.to_string(),
                 }),
                 StatusCode::BAD_REQUEST,
             ));

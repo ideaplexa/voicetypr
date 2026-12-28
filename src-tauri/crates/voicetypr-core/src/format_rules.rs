@@ -46,12 +46,15 @@ pub(super) fn tokenize(line: &str) -> Vec<Token> {
     tokens
 }
 
-/// Formats one line. Returns the text and whether the next line starts a sentence.
-pub(super) fn format_line(
+/// Formats one line with independent filler and stutter removal controls.
+/// Returns the text and whether the next line starts a sentence.
+pub(super) fn format_line_with_disfluency(
     line: &str,
     starts_sentence: bool,
     pauses: &[PauseHint],
     opts: &FormatOptions<'_>,
+    remove_fillers: bool,
+    remove_stutters: bool,
 ) -> (String, bool) {
     if line.trim().is_empty() {
         return (line.to_string(), starts_sentence);
@@ -66,8 +69,14 @@ pub(super) fn format_line(
     let english = is_english(opts.language);
     let language = language_base(opts.language);
 
-    if opts.remove_fillers && english {
-        tokens = strip_fillers(tokens, starts_sentence, opts.protected_terms);
+    if (remove_fillers || remove_stutters) && english {
+        tokens = strip_disfluencies(
+            tokens,
+            starts_sentence,
+            opts.protected_terms,
+            remove_fillers,
+            remove_stutters,
+        );
     }
     if !opts.engine_casing_native && english {
         capitalize_tokens(
@@ -382,10 +391,12 @@ fn has_paired_wrapper(lead: &str, trail: &str) -> bool {
     .any(|(open, close)| lead.contains(*open) && trail.contains(*close))
 }
 
-fn strip_fillers(
+fn strip_disfluencies(
     tokens: Vec<Token>,
     starts_sentence: bool,
     protected_terms: &[String],
+    remove_fillers: bool,
+    remove_stutters: bool,
 ) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut state = FillerState {
@@ -397,7 +408,8 @@ fn strip_fillers(
         let next = tokens.get(index + 1);
         let (lead, core, trail) = split_token(&token.text);
 
-        let removable_filler = has_prose_boundaries(lead, trail)
+        let removable_filler = remove_fillers
+            && has_prose_boundaries(lead, trail)
             && !has_paired_wrapper(lead, trail)
             && is_filler(
                 core,
@@ -442,7 +454,7 @@ fn strip_fillers(
             continue;
         }
 
-        if is_cut_off_fragment(&token.text, next, protected_terms) {
+        if remove_stutters && is_cut_off_fragment(&token.text, next, protected_terms) {
             if at_sentence_start(&out, starts_sentence) {
                 state.recapitalize_next = true;
             }
@@ -455,6 +467,7 @@ fn strip_fillers(
             starts_sentence,
             &mut state,
             protected_terms,
+            remove_stutters,
         );
     }
     out
@@ -466,47 +479,50 @@ fn push_with_repeat_check(
     starts_sentence: bool,
     state: &mut FillerState,
     protected_terms: &[String],
+    remove_stutters: bool,
 ) {
-    if let Some(last) = out.last() {
-        let (last_lead, last_core, last_trail) = split_token(&last.text);
-        let (lead, core, trail) = split_token(&token.text);
-        let opens_sentence = at_sentence_start(&out[..out.len() - 1], starts_sentence);
-        let lowercase = |word: &str| !word.chars().any(char::is_uppercase);
-        let lower_after_first = |word: &str| !word.chars().skip(1).any(char::is_uppercase);
-        let titlecase =
-            |word: &str| word.starts_with(char::is_uppercase) && lower_after_first(word);
-        let pronoun_i = |word: &str| {
-            word == "I"
-                || (["I'", "I\u{2019}"].iter().any(|i| word.starts_with(i))
-                    && lower_after_first(word))
-        };
-        // Keep meaningful case changes ("an A a week ago") and names said twice
-        // ("Bora Bora"). A lowercase pair, "I I", "I'm I'm", a titlecase pair of
-        // an article or "we", and a sentence-initial titlecase -> lowercase pair
-        // are stutters.
-        let stutter_case = (last_core == core
-            && (lowercase(core)
-                || pronoun_i(core)
-                || (titlecase(core)
-                    && ["the", "an", "we"].contains(&core.to_lowercase().as_str()))))
-            || (opens_sentence && titlecase(last_core) && lowercase(core));
-        if last_lead.is_empty()
-            && last_trail.is_empty()
-            && lead.is_empty()
-            && has_prose_boundaries("", trail)
-            && !last_core.is_empty()
-            && last_core
-                .chars()
-                .all(|c| c.is_alphabetic() || c == '\'' || c == '\u{2019}')
-            && last_core.eq_ignore_ascii_case(core)
-            && STUTTERS.contains(&last_core.to_lowercase().replace('\u{2019}', "'").as_str())
-            && !is_protected_word(core, protected_terms)
-            && !is_protected_word(last_core, protected_terms)
-            && stutter_case
-        {
-            out.pop();
-            if at_sentence_start(out, starts_sentence) {
-                state.recapitalize_next = true;
+    if remove_stutters {
+        if let Some(last) = out.last() {
+            let (last_lead, last_core, last_trail) = split_token(&last.text);
+            let (lead, core, trail) = split_token(&token.text);
+            let opens_sentence = at_sentence_start(&out[..out.len() - 1], starts_sentence);
+            let lowercase = |word: &str| !word.chars().any(char::is_uppercase);
+            let lower_after_first = |word: &str| !word.chars().skip(1).any(char::is_uppercase);
+            let titlecase =
+                |word: &str| word.starts_with(char::is_uppercase) && lower_after_first(word);
+            let pronoun_i = |word: &str| {
+                word == "I"
+                    || (["I'", "I\u{2019}"].iter().any(|i| word.starts_with(i))
+                        && lower_after_first(word))
+            };
+            // Keep meaningful case changes ("an A a week ago") and names said twice
+            // ("Bora Bora"). A lowercase pair, "I I", "I'm I'm", a titlecase pair of
+            // an article or "we", and a sentence-initial titlecase -> lowercase pair
+            // are stutters.
+            let stutter_case = (last_core == core
+                && (lowercase(core)
+                    || pronoun_i(core)
+                    || (titlecase(core)
+                        && ["the", "an", "we"].contains(&core.to_lowercase().as_str()))))
+                || (opens_sentence && titlecase(last_core) && lowercase(core));
+            if last_lead.is_empty()
+                && last_trail.is_empty()
+                && lead.is_empty()
+                && has_prose_boundaries("", trail)
+                && !last_core.is_empty()
+                && last_core
+                    .chars()
+                    .all(|c| c.is_alphabetic() || c == '\'' || c == '\u{2019}')
+                && last_core.eq_ignore_ascii_case(core)
+                && STUTTERS.contains(&last_core.to_lowercase().replace('\u{2019}', "'").as_str())
+                && !is_protected_word(core, protected_terms)
+                && !is_protected_word(last_core, protected_terms)
+                && stutter_case
+            {
+                out.pop();
+                if at_sentence_start(out, starts_sentence) {
+                    state.recapitalize_next = true;
+                }
             }
         }
     }

@@ -19,9 +19,12 @@
 //! types "send". Line and paragraph phrases come from the spoken punctuation
 //! table of the transcript language; the other four are English.
 
+use serde::{Deserialize, Serialize};
+
 use crate::spoken_punctuation::{apply_spoken_punctuation, break_for_phrase, escape_word};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VoiceCommand {
     NewLine,
     NewParagraph,

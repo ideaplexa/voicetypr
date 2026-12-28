@@ -5,7 +5,7 @@ use warp::{http::StatusCode, Rejection, Reply};
 use crate::license::recording_readiness::wait_for_recording_license;
 use crate::remote::server::{host_license_refusal, ErrorResponse};
 
-use super::{parse_delivery_mode, DeliveryMode, ServerContext};
+use super::{DeliveryMode, ServerContext, ERROR_REMOTE_PASTE_DISABLED};
 
 /// Waits for a pending check like the hotkey does; anything but ready refuses.
 pub(in crate::remote) async fn handle_transcribe_license_preflight<T: ServerContext + 'static>(
@@ -87,7 +87,7 @@ pub(super) fn delivery_refusal(
         {
             None
         }
-        DeliveryMode::PasteAtCursor => Some("remote_paste_disabled"),
+        DeliveryMode::PasteAtCursor => Some(ERROR_REMOTE_PASTE_DISABLED),
     }
 }
 
@@ -99,14 +99,9 @@ pub(in crate::remote) async fn handle_transcribe_delivery_preflight<T: ServerCon
     delivery: Option<String>,
     ctx: Arc<T>,
 ) -> Result<Box<dyn Reply>, Rejection> {
-    let mode = match parse_delivery_mode(delivery.as_deref()) {
+    let mode = match DeliveryMode::parse_header(delivery.as_deref()) {
         Ok(mode) => mode,
-        Err(()) => {
-            return Ok(delivery_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_delivery_mode",
-            ))
-        }
+        Err(error) => return Ok(delivery_error(StatusCode::BAD_REQUEST, error)),
     };
 
     let password = ctx.get_password();
