@@ -18,6 +18,14 @@ pub struct AccountSessionManager {
     state: Mutex<SessionState>,
 }
 
+/// Equal only while one sign-in lasts.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SessionIdentity {
+    pub account_id: String,
+    pub device_id: String,
+    sign_outs: u64,
+}
+
 #[derive(Default)]
 struct SessionState {
     /// A refreshed session the store has not taken yet. It outranks the saved
@@ -112,6 +120,37 @@ impl AccountSessionManager {
         .await
     }
 
+    pub async fn credits(&self) -> Result<AccountCreditsResponse, AccountError> {
+        let client = &self.client;
+        self.with_valid_access_token(
+            |token| async move { client.get_account_credits(&token).await },
+        )
+        .await
+    }
+
+    pub async fn billing_portal(&self) -> Result<BillingPortalResponse, AccountError> {
+        let client = &self.client;
+        self.with_valid_access_token(
+            |token| async move { client.create_billing_portal(&token).await },
+        )
+        .await
+    }
+
+    pub(crate) fn client(&self) -> &AccountApiClient {
+        &self.client
+    }
+
+    /// Who is signed in now. `None` when signed out.
+    pub(crate) async fn identity(&self) -> Result<Option<SessionIdentity>, AccountError> {
+        let mut state = self.state.lock().await;
+        let session = self.current(&mut state)?;
+        Ok(session.map(|session| SessionIdentity {
+            account_id: session.account.id,
+            device_id: session.device.id,
+            sign_outs: state.sign_outs,
+        }))
+    }
+
     /// The local session is removed even when the server can't be reached.
     pub async fn logout(&self) -> Result<(), AccountError> {
         let session = {
@@ -164,8 +203,37 @@ impl AccountSessionManager {
         F: Fn(String) -> Fut,
         Fut: Future<Output = Result<T, AccountError>>,
     {
+        self.authorized(None, call).await
+    }
+
+    /// Like [`Self::with_valid_access_token`], but never as another account:
+    /// for calls that carry one account's data.
+    pub(crate) async fn with_account_token<T, F, Fut>(
+        &self,
+        account_id: &str,
+        call: F,
+    ) -> Result<T, AccountError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, AccountError>>,
+    {
+        self.authorized(Some(account_id), call).await
+    }
+
+    async fn authorized<T, F, Fut>(
+        &self,
+        account_id: Option<&str>,
+        call: F,
+    ) -> Result<T, AccountError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, AccountError>>,
+    {
         let saved = self.current(&mut *self.state.lock().await)?;
         let mut session = saved.ok_or(AccountError::SignedOut)?;
+        if account_id.is_some_and(|id| id != session.account.id) {
+            return Err(AccountError::SessionExpired);
+        }
         if expires_soon(&session.expires_at) {
             session = self.replace(&session).await?;
         }

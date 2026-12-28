@@ -1,8 +1,8 @@
 //! Account commands. None of them returns a token.
 
 use crate::account::{
-    self, AccountError, AccountMeResponse, AccountStatusSnapshot, AccountTrialStatus,
-    EmailOtpStartResponse,
+    self, sync, AccountCreditsResponse, AccountError, AccountMeResponse, AccountStatusSnapshot,
+    AccountTrialStatus, BillingPortalResponse, EmailOtpStartResponse,
 };
 use tauri::{AppHandle, Emitter};
 
@@ -45,7 +45,11 @@ pub async fn account_get_me(app: AppHandle) -> Result<Option<AccountMeResponse>,
 #[tauri::command]
 pub async fn account_revoke_device(app: AppHandle, device_id: String) -> Result<(), String> {
     let account = account::manager(&app).map_err(code)?;
-    account.revoke_device(&device_id).await.map_err(code)
+    account.revoke_device(&device_id).await.map_err(code)?;
+    if account.identity().await.map_err(code)?.is_none() {
+        sync::forget_account(&app).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -69,5 +73,26 @@ pub async fn account_start_trial(
 #[tauri::command]
 pub async fn account_logout(app: AppHandle) -> Result<(), String> {
     let account = account::manager(&app).map_err(code)?;
-    account.logout().await.map_err(code)
+    account.logout().await.map_err(code)?;
+    sync::forget_account(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn account_get_credits(app: AppHandle) -> Result<AccountCreditsResponse, String> {
+    let account = account::manager(&app).map_err(code)?;
+    account.credits().await.map_err(code)
+}
+
+#[tauri::command]
+pub async fn account_create_billing_portal(
+    app: AppHandle,
+) -> Result<BillingPortalResponse, String> {
+    let account = account::manager(&app).map_err(code)?;
+    account.billing_portal().await.map_err(code)
+}
+
+#[tauri::command]
+pub async fn account_sync_now(app: AppHandle) -> Result<sync::SyncNowSummary, String> {
+    sync::sync_now(&app).await.map_err(code)
 }

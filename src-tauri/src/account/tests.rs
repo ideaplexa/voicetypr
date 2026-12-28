@@ -10,17 +10,19 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 #[derive(Clone)]
-struct Recorded {
-    route: String,
-    authorization: Option<String>,
-    body: Value,
+pub(super) struct Recorded {
+    pub(super) route: String,
+    pub(super) authorization: Option<String>,
+    pub(super) body: Value,
 }
 
-type Reply = (u16, Value);
-type Log = Arc<Mutex<Vec<Recorded>>>;
+pub(super) type Reply = (u16, Value);
+pub(super) type Log = Arc<Mutex<Vec<Recorded>>>;
 
 /// Serves `reply` on a local port and records every request.
-async fn serve(reply: impl Fn(&Recorded) -> Reply + Send + Sync + 'static) -> (String, Log) {
+pub(super) async fn serve(
+    reply: impl Fn(&Recorded) -> Reply + Send + Sync + 'static,
+) -> (String, Log) {
     crate::tls::initialize_tls();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
@@ -88,7 +90,7 @@ fn parse(bytes: &[u8]) -> Option<Recorded> {
 }
 
 #[derive(Clone, Default)]
-struct MemoryStore(Arc<Mutex<Option<String>>>, Arc<AtomicBool>);
+pub(super) struct MemoryStore(pub(super) Arc<Mutex<Option<String>>>, Arc<AtomicBool>);
 
 impl SessionStore for MemoryStore {
     fn load(&self) -> Result<Option<StoredAccountSession>, AccountError> {
@@ -107,18 +109,18 @@ impl SessionStore for MemoryStore {
     }
 }
 
-fn account_json() -> Value {
+pub(super) fn account_json() -> Value {
     json!({"id": "acc_1", "email": "person@example.com", "name": null,
            "createdAt": "2026-01-01T00:00:00.000Z"})
 }
 
-fn device_json() -> Value {
+pub(super) fn device_json() -> Value {
     json!({"id": "dev_1", "deviceName": "Desk", "osType": "macos", "osVersion": "15.0",
            "appVersion": "2.1.0", "lastSeenAt": "2026-01-01T00:00:00.000Z",
            "createdAt": "2026-01-01T00:00:00.000Z", "current": true})
 }
 
-fn session_json(access: &str, refresh: &str, expires_in: i64) -> Value {
+pub(super) fn session_json(access: &str, refresh: &str, expires_in: i64) -> Value {
     json!({"accessToken": access, "refreshToken": refresh,
            "expiresAt": (Utc::now() + Duration::seconds(expires_in)).to_rfc3339(),
            "account": account_json(), "device": device_json()})
@@ -131,21 +133,21 @@ fn me_json() -> Value {
                "trialExpiresAt": "2026-02-01T00:00:00.000Z", "source": "trial"}})
 }
 
-fn ok(data: Value) -> Reply {
+pub(super) fn ok(data: Value) -> Reply {
     (
         200,
         json!({"success": true, "data": data, "message": "Success"}),
     )
 }
 
-fn fail(status: u16, code: &str) -> Reply {
+pub(super) fn fail(status: u16, code: &str) -> Reply {
     (
         status,
         json!({"success": false, "error": code, "message": "server text"}),
     )
 }
 
-fn manager(base: String, store: &MemoryStore) -> AccountSessionManager {
+pub(super) fn manager(base: String, store: &MemoryStore) -> AccountSessionManager {
     crate::tls::initialize_tls();
     AccountSessionManager::new(
         AccountApiClient::with_base_url(base).unwrap(),
@@ -153,14 +155,14 @@ fn manager(base: String, store: &MemoryStore) -> AccountSessionManager {
     )
 }
 
-fn signed_in(expires_in: i64) -> MemoryStore {
+pub(super) fn signed_in(expires_in: i64) -> MemoryStore {
     let store = MemoryStore::default();
     let session = session_json("access-old", "refresh-old", expires_in);
     *store.0.lock().unwrap() = Some(session.to_string());
     store
 }
 
-fn routes(log: &Log) -> Vec<String> {
+pub(super) fn routes(log: &Log) -> Vec<String> {
     log.lock()
         .unwrap()
         .iter()
@@ -168,7 +170,7 @@ fn routes(log: &Log) -> Vec<String> {
         .collect()
 }
 
-fn count(log: &Log, route: &str) -> usize {
+pub(super) fn count(log: &Log, route: &str) -> usize {
     routes(log).iter().filter(|r| *r == route).count()
 }
 
@@ -463,5 +465,50 @@ fn debug_output_hides_secrets() {
         for secret in ["secret-access", "secret-refresh", "person@example.com"] {
             assert!(!output.contains(secret), "{output}");
         }
+    }
+}
+
+#[tokio::test]
+async fn credits_and_the_billing_portal_use_the_contract_fields() {
+    let (base, log) = serve(|request| match request.route.as_str() {
+        "GET /api/v1/account/credits" => ok(json!({"source": "polar", "tier": "plus",
+            "status": "active", "billingCycle": "monthly",
+            "currentPeriodEnd": "2027-01-01T00:00:00.000Z",
+            "meter": {"meterId": "m1", "creditedUnits": 100, "consumedUnits": 40.5,
+                      "balance": 59.5}})),
+        _ => ok(json!({"url": "https://polar.sh/portal?token=secret-canary",
+                       "expiresAt": "2027-01-01T00:00:00.000Z"})),
+    })
+    .await;
+    let account = manager(base, &signed_in(900));
+
+    let credits = account.credits().await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&credits).unwrap()["meter"],
+        json!({"meterId": "m1", "creditedUnits": 100.0, "consumedUnits": 40.5,
+               "balance": 59.5})
+    );
+    assert_eq!(credits.billing_cycle.as_deref(), Some("monthly"));
+
+    let portal = account.billing_portal().await.unwrap();
+    assert_eq!(portal.expires_at, "2027-01-01T00:00:00.000Z");
+    assert!(!format!("{portal:?}").contains("secret-canary"));
+    assert_eq!(count(&log, "POST /api/v1/account/billing-portal"), 1);
+}
+
+#[tokio::test]
+async fn a_billing_portal_that_is_not_https_is_refused() {
+    for url in [
+        "http://polar.sh/portal",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "not a url",
+    ] {
+        let (base, _) = serve(move |_| ok(json!({"url": url, "expiresAt": "x"}))).await;
+        let result = manager(base, &signed_in(900)).billing_portal().await;
+        assert!(
+            matches!(result, Err(AccountError::InvalidResponse)),
+            "{url}"
+        );
     }
 }

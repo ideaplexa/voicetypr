@@ -1,6 +1,7 @@
 //! Wire types of the account API. Field names match `@voicetypr/contracts`.
 
 use serde::{Deserialize, Serialize};
+use voicetypr_core::sync_profile::SyncRecord;
 
 /// Types that carry tokens, codes, emails or device identity print only their name.
 macro_rules! redacted_debug {
@@ -173,7 +174,75 @@ impl From<&StoredAccountSession> for AccountStatusSnapshot {
     }
 }
 
+/// Units on one Polar meter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomerMeterSummary {
+    pub meter_id: String,
+    pub credited_units: f64,
+    pub consumed_units: f64,
+    pub balance: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCreditsResponse {
+    pub source: String,
+    pub tier: String,
+    pub status: String,
+    pub billing_cycle: Option<String>,
+    pub current_period_end: Option<String>,
+    pub meter: Option<CustomerMeterSummary>,
+}
+
+/// `url` signs its holder into the billing portal: never log it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingPortalResponse {
+    pub url: String,
+    pub expires_at: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPullResponse {
+    pub records: Vec<SyncRecord>,
+    pub cursor: String,
+    pub has_more: bool,
+}
+
+#[derive(Serialize)]
+pub struct SyncPushRequest<'a> {
+    pub records: &'a [SyncRecord],
+}
+
+/// The app only counts these; the fields are the contract.
+#[allow(dead_code)]
+#[derive(Clone, Deserialize)]
+pub struct SyncRejectedRecord {
+    pub kind: String,
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPushResponse {
+    pub applied: u64,
+    pub ignored: u64,
+    pub rejected: Vec<SyncRejectedRecord>,
+    /// Not a pull cursor: only a pull may move the saved one.
+    #[allow(dead_code)]
+    pub cursor: String,
+    pub server_records: Vec<SyncRecord>,
+}
+
 redacted_debug!(
+    BillingPortalResponse,
+    SyncPullResponse,
+    SyncPushRequest<'_>,
+    SyncRejectedRecord,
+    SyncPushResponse,
     EmailOtpStartRequest<'_>,
     EmailOtpVerifyRequest<'_>,
     DeviceInfo,

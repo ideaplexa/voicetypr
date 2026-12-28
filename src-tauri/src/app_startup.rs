@@ -5,10 +5,10 @@ use tauri_plugin_store::StoreExt;
 
 use crate::recognition::auto_select_model_if_needed;
 use crate::state::{emit_to_window, AppState};
+#[cfg(target_os = "macos")]
+use crate::titlebar;
 use crate::utils::logger::*;
 use crate::{cloud_stt, parakeet, whisper};
-#[cfg(target_os = "macos")]
-use crate::{hide_dock_icon, show_dock_icon, titlebar};
 
 pub(crate) fn should_start_hidden(
     has_model: bool,
@@ -479,6 +479,18 @@ pub(crate) async fn perform_startup_checks(app: tauri::AppHandle) {
         "✅ Startup checks COMPLETED in {}ms",
         checks_start.elapsed().as_millis()
     );
+}
+
+// Helper functions for macOS dock icon visibility
+#[cfg(target_os = "macos")]
+pub fn show_dock_icon(app: &tauri::AppHandle) {
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    log::debug!("Dock icon shown (ActivationPolicy::Regular)");
+}
+#[cfg(target_os = "macos")]
+pub fn hide_dock_icon(app: &tauri::AppHandle) {
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    log::debug!("Dock icon hidden (ActivationPolicy::Accessory)");
 }
 
 #[cfg(test)]

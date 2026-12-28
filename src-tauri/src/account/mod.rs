@@ -3,6 +3,7 @@
 pub mod client;
 pub mod session;
 pub mod storage;
+pub mod sync;
 pub mod types;
 
 #[cfg(test)]

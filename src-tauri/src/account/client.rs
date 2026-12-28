@@ -5,6 +5,7 @@ use reqwest::{redirect, RequestBuilder, StatusCode};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Deserialize;
 use std::time::Duration;
+use voicetypr_core::sync_profile::SyncRecord;
 
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,6 +29,8 @@ pub enum AccountError {
     InvalidResponse,
     RequestFailed,
     Storage,
+    BillingAccountNotFound,
+    SyncLimitExceeded,
 }
 
 impl AccountError {
@@ -48,6 +51,8 @@ impl AccountError {
             Self::InvalidResponse => "account_invalid_response",
             Self::RequestFailed => "account_request_failed",
             Self::Storage => "account_storage",
+            Self::BillingAccountNotFound => "account_billing_not_found",
+            Self::SyncLimitExceeded => "account_sync_limit_exceeded",
         }
     }
 
@@ -62,6 +67,8 @@ impl AccountError {
             (_, Some("trial_email_used")) => Self::TrialEmailUsed,
             (_, Some("parameter_validation_error")) => Self::InvalidRequest,
             (_, Some("account_device_not_found")) => Self::DeviceNotFound,
+            (_, Some("billing_account_not_found")) => Self::BillingAccountNotFound,
+            (_, Some("sync_limit_exceeded")) => Self::SyncLimitExceeded,
             _ => Self::RequestFailed,
         }
     }
@@ -180,6 +187,52 @@ impl AccountApiClient {
             notice_version,
         }))
         .await
+    }
+
+    pub async fn get_account_credits(
+        &self,
+        access_token: &str,
+    ) -> Result<AccountCreditsResponse, AccountError> {
+        let request = self.get("/account/credits");
+        send(request.bearer_auth(access_token)).await
+    }
+
+    /// Only an `https` portal address is handed on: the app opens it.
+    pub async fn create_billing_portal(
+        &self,
+        access_token: &str,
+    ) -> Result<BillingPortalResponse, AccountError> {
+        let request = self.post("/account/billing-portal");
+        let portal: BillingPortalResponse = send(request.bearer_auth(access_token)).await?;
+        match reqwest::Url::parse(&portal.url) {
+            Ok(url) if url.scheme() == "https" && url.has_host() => Ok(portal),
+            _ => Err(AccountError::InvalidResponse),
+        }
+    }
+
+    pub async fn pull_profile_sync(
+        &self,
+        access_token: &str,
+        since: &str,
+        limit: u32,
+    ) -> Result<SyncPullResponse, AccountError> {
+        let request = self
+            .get("/sync/profile")
+            .query(&[("since", since), ("limit", &limit.to_string())]);
+        send(request.bearer_auth(access_token)).await
+    }
+
+    pub async fn push_profile_sync(
+        &self,
+        access_token: &str,
+        records: &[SyncRecord],
+    ) -> Result<SyncPushResponse, AccountError> {
+        let request = self.post("/sync/profile").bearer_auth(access_token);
+        send(request.json(&SyncPushRequest { records })).await
+    }
+
+    fn get(&self, path: &str) -> RequestBuilder {
+        self.client.get(format!("{}{path}", self.base_url))
     }
 
     fn post(&self, path: &str) -> RequestBuilder {
