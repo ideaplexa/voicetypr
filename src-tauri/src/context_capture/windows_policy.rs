@@ -46,6 +46,16 @@ pub(crate) fn decode_utf16_bounded(units: &[u16]) -> Option<String> {
     String::from_utf16(&units[start.min(end)..end]).ok()
 }
 
+/// Reject over-limit window titles instead of truncating them into a different
+/// project match, then decode the bounded UTF-16 units. The title stays in memory.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn decode_window_title(units: &[u16], max_chars: usize) -> Option<String> {
+    if units.len() > max_chars {
+        return None;
+    }
+    decode_utf16_bounded(units)
+}
+
 /// Build a bounded surrounding-text reference for Polish.
 /// Returns `None` when both channels are empty; otherwise returns the bounded
 /// reference and whether either channel was truncated by the character or byte cap.
@@ -211,5 +221,16 @@ mod tests {
 
         // Interior unpaired surrogate must fail instead of manufacturing U+FFFD.
         assert_eq!(decode_utf16_bounded(&[0x0061, 0xd83d, 0x0062]), None);
+    }
+
+    #[test]
+    fn window_titles_are_bounded_before_decoding() {
+        let title: Vec<u16> = "My Project".encode_utf16().collect();
+        assert_eq!(
+            decode_window_title(&title, 10).as_deref(),
+            Some("My Project")
+        );
+        assert_eq!(decode_window_title(&title, 9), None);
+        assert_eq!(decode_window_title(&[0x0061, 0xd83d, 0x0062], 10), None);
     }
 }

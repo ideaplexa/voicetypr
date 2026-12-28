@@ -1,6 +1,6 @@
 //! Async post-publish project matching against configured `TermScope::Project`
-//! names. Uses its own worker lease so a slow AX provider never delays or wedges
-//! `hint::BUSY` or drops `app_name`, and never retains or logs raw titles.
+//! names. Uses its own worker lease so a slow AX/UIA provider never delays or
+//! wedges `hint::BUSY` or drops `app_name`, and never retains or logs raw titles.
 use crate::writing::vocabulary_scope;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager};
@@ -24,7 +24,10 @@ impl Drop for ProjectWorker {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(unused_variables)
+)]
 pub(super) fn spawn(
     app: AppHandle,
     generation: u64,
@@ -64,6 +67,20 @@ pub(super) fn spawn(
             return;
         }
         let matched = if let Some(title) = window_title {
+            #[cfg(target_os = "windows")]
+            if u32::try_from(pid)
+                .ok()
+                .filter(|&p| p > 0)
+                .and_then(|pid| super::windows::process_image_path(pid).ok())
+                .is_some_and(|path| {
+                    matches!(
+                        super::windows_policy::windows_app_policy(&path),
+                        Err(super::Status::Secure)
+                    )
+                })
+            {
+                return;
+            }
             vocabulary_scope::match_projects_in_title(&title, &settings)
         } else {
             #[cfg(target_os = "macos")]
@@ -83,7 +100,21 @@ pub(super) fn spawn(
                     &cancelled,
                 )
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            {
+                let _ = bundle_id;
+                let Some(win_pid) = u32::try_from(pid).ok().filter(|&p| p > 0) else {
+                    return;
+                };
+                let Some(cancelled) = super::session::cancellation_token(generation) else {
+                    return;
+                };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(40);
+                super::windows::matched_projects_in_focused_window(
+                    win_pid, &settings, deadline, &cancelled,
+                )
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
                 Vec::new()
             }

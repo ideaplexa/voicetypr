@@ -6,10 +6,13 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+#[cfg(any(target_os = "macos", test))]
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use once_cell::sync::Lazy;
 
+#[cfg(any(target_os = "macos", test))]
 const ICON_SIZE: u32 = 64;
+#[cfg(any(target_os = "macos", test))]
 const PIXEL_BYTES: usize = ICON_SIZE as usize * ICON_SIZE as usize * 4;
 const CACHE_LIMIT: usize = 128;
 
@@ -35,17 +38,50 @@ impl EncodedIcons {
 
 static CACHE: Lazy<Mutex<EncodedIcons>> = Lazy::new(|| Mutex::new(EncodedIcons::default()));
 
-fn icon_key(process_path: String) -> Option<IconKey> {
-    let path = Path::new(&process_path);
-    if !path.is_absolute()
-        || !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy)]
+enum IconPathKind {
+    AppBundle,
+    Executable,
+}
+
+impl IconPathKind {
+    fn matches(self, path: &Path) -> bool {
+        path.extension().is_some_and(|extension| match self {
+            Self::AppBundle => extension.eq_ignore_ascii_case("app"),
+            Self::Executable => extension.eq_ignore_ascii_case("exe"),
+        })
+    }
+
+    fn accepts(self, metadata: &std::fs::Metadata) -> bool {
+        match self {
+            Self::AppBundle => metadata.is_dir(),
+            Self::Executable => metadata.is_file(),
+        }
+    }
+}
+
+fn icon_key_for(process_path: String, kind: IconPathKind) -> Option<IconKey> {
+    if matches!(kind, IconPathKind::Executable)
+        && !crate::pill::icons::is_local_windows_icon_path(&process_path)
     {
         return None;
     }
-    let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_dir() {
+    let path = Path::new(&process_path);
+    if !path.is_absolute() || !kind.matches(path) {
+        return None;
+    }
+    let metadata = match kind {
+        IconPathKind::AppBundle => std::fs::metadata(path).ok()?,
+        IconPathKind::Executable => {
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            if meta.file_type().is_symlink() {
+                return None;
+            }
+            meta
+        }
+    };
+    if !kind.accepts(&metadata) {
         return None;
     }
     Some(IconKey {
@@ -54,7 +90,18 @@ fn icon_key(process_path: String) -> Option<IconKey> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn icon_key(process_path: String) -> Option<IconKey> {
+    icon_key_for(process_path, IconPathKind::AppBundle)
+}
+
+#[cfg(target_os = "windows")]
+fn icon_key(process_path: String) -> Option<IconKey> {
+    icon_key_for(process_path, IconPathKind::Executable)
+}
+
 /// No AppKit objects cross a thread boundary: only a bounded 16 KiB pixel copy.
+#[cfg(target_os = "macos")]
 fn rasterize(process_path: &str, _main_thread: objc2::MainThreadMarker) -> Option<Vec<u8>> {
     use objc2::AnyThread;
     use objc2_app_kit::{
@@ -98,6 +145,7 @@ fn rasterize(process_path: &str, _main_thread: objc2::MainThreadMarker) -> Optio
     Some(unsafe { std::slice::from_raw_parts(pixels, PIXEL_BYTES) }.to_vec())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn encode(mut pixels: Vec<u8>) -> Option<String> {
     if pixels.len() != PIXEL_BYTES {
         return None;
@@ -120,6 +168,7 @@ fn encode(mut pixels: Vec<u8>) -> Option<String> {
     ))
 }
 
+#[cfg(target_os = "macos")]
 pub(super) async fn load(
     app: tauri::AppHandle,
     process_path: String,
@@ -172,6 +221,46 @@ pub(super) async fn load(
     })
     .await
     .map_err(|_| "Application icon encoding failed".to_string())
+}
+
+#[cfg(target_os = "windows")]
+pub(super) async fn load(
+    _app: tauri::AppHandle,
+    process_path: String,
+) -> Result<Option<String>, String> {
+    let lookup = tauri::async_runtime::spawn_blocking(move || {
+        let key = icon_key(process_path)?;
+        let cached = CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .get(&key)
+            .cloned();
+        Some((key, cached))
+    })
+    .await
+    .map_err(|_| "Application icon lookup failed")?;
+    let Some((key, cached)) = lookup else {
+        return Ok(None);
+    };
+    if cached.is_some() {
+        return Ok(cached);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let image = crate::pill::icons::windows_icon(&key.path)?;
+        log::debug!(
+            "Application icon work: extract_us={}",
+            started.elapsed().as_micros()
+        );
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, image.clone());
+        Some(image)
+    })
+    .await
+    .map_err(|_| "Application icon extraction failed".to_string())
 }
 
 #[cfg(test)]

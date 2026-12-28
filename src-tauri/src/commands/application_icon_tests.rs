@@ -50,18 +50,97 @@ fn cache_uses_path_and_mtime_drops_old_versions_and_is_bounded() {
 
 #[test]
 fn lookup_requires_an_absolute_existing_app_directory_and_reads_mtime() {
-    assert!(icon_key("relative.app".into()).is_none());
+    assert!(icon_key_for("relative.app".into(), IconPathKind::AppBundle).is_none());
     let dir = tempfile::tempdir().unwrap();
-    assert!(icon_key(dir.path().to_string_lossy().into()).is_none());
+    assert!(icon_key_for(dir.path().to_string_lossy().into(), IconPathKind::AppBundle).is_none());
     let app = dir.path().join("Example.app");
     std::fs::create_dir(&app).unwrap();
-    let key = icon_key(app.to_string_lossy().into()).unwrap();
+    let key = icon_key_for(app.to_string_lossy().into(), IconPathKind::AppBundle).unwrap();
     assert_eq!(
         key.modified,
         std::fs::metadata(&app).unwrap().modified().ok()
     );
     std::fs::remove_dir(&app).unwrap();
-    assert!(icon_key(app.to_string_lossy().into()).is_none());
+    assert!(icon_key_for(app.to_string_lossy().into(), IconPathKind::AppBundle).is_none());
+}
+
+#[test]
+fn windows_lookup_requires_an_absolute_existing_exe_file_and_reads_mtime() {
+    assert!(icon_key_for("relative.exe".into(), IconPathKind::Executable).is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_string_lossy().into_owned();
+    assert!(icon_key_for(base.clone(), IconPathKind::Executable).is_none());
+
+    let wrong_extension = dir.path().join("Example.txt");
+    std::fs::write(&wrong_extension, b"not an icon").unwrap();
+    assert!(icon_key_for(
+        wrong_extension.to_string_lossy().into(),
+        IconPathKind::Executable
+    )
+    .is_none());
+
+    let directory = dir.path().join("Folder.exe");
+    std::fs::create_dir(&directory).unwrap();
+    assert!(icon_key_for(directory.to_string_lossy().into(), IconPathKind::Executable).is_none());
+
+    let executable = dir.path().join("Example.EXE");
+    std::fs::write(&executable, b"icon").unwrap();
+    let key = icon_key_for(
+        executable.to_string_lossy().into(),
+        IconPathKind::Executable,
+    )
+    .unwrap();
+    assert_eq!(
+        key.modified,
+        std::fs::metadata(&executable).unwrap().modified().ok()
+    );
+    std::fs::remove_file(&executable).unwrap();
+    assert!(icon_key_for(
+        executable.to_string_lossy().into(),
+        IconPathKind::Executable
+    )
+    .is_none());
+}
+
+#[test]
+fn windows_lookup_rejects_unc_verbatim_device_and_symlink_paths() {
+    for path in [
+        r"\\server\share\app.exe",
+        "//server/share/app.exe",
+        r"\\?\C:\apps\app.exe",
+        r"\\?\UNC\server\share\app.exe",
+        r"\\.\C:\apps\app.exe",
+        r"\\.\PhysicalDrive0",
+    ] {
+        assert!(
+            !crate::pill::icons::is_local_windows_icon_path(path),
+            "{path}"
+        );
+        assert!(icon_key_for(path.into(), IconPathKind::Executable).is_none());
+    }
+    assert!(crate::pill::icons::is_local_windows_icon_path(
+        r"C:\Program Files\App\app.exe"
+    ));
+    assert!(crate::pill::icons::is_local_windows_icon_path(
+        "C:/Program Files/App/app.exe"
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.exe");
+    std::fs::write(&target, b"binary").unwrap();
+    let link = dir.path().join("link.exe");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+        return;
+    }
+    assert!(icon_key_for(link.to_string_lossy().into(), IconPathKind::Executable).is_none());
+    let key = icon_key_for(target.to_string_lossy().into(), IconPathKind::Executable).unwrap();
+    assert_eq!(
+        key.modified,
+        std::fs::symlink_metadata(&target).unwrap().modified().ok()
+    );
 }
 
 #[test]

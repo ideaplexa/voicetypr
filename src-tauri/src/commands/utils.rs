@@ -1,7 +1,7 @@
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "application_icon.rs"]
 mod application_icon;
 
@@ -10,12 +10,12 @@ pub async fn get_application_icon(
     app: AppHandle,
     process_path: String,
 ) -> Result<Option<String>, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         application_icon::load(app, process_path).await
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, process_path);
         Ok(None)
