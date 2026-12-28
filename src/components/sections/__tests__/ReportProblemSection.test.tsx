@@ -41,6 +41,7 @@ let writeTextMock: MockInstance<(data: string) => Promise<void>>;
 
 const reportData = {
   reportId: "VT-ABCDE",
+  email: "user@example.com",
   message: "The app broke",
   appVersion: "1.0.0",
   platform: "windows",
@@ -59,7 +60,9 @@ const reportData = {
 async function fillRequiredReportFields(
   user: ReturnType<typeof userEvent.setup>,
   message: string,
+  email = "user@example.com",
 ): Promise<void> {
+  await user.type(screen.getByLabelText("Email address"), email);
   await user.type(screen.getByLabelText("What were you doing, and what went wrong?"), message);
 }
 
@@ -78,15 +81,23 @@ describe("ReportProblemSection", () => {
     writeTextMock = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
   });
 
-  it("requires issue details without asking for name or email", async () => {
+  it("requires a valid email and issue details before submitting", async () => {
     const user = userEvent.setup();
     render(<ReportProblemSection />);
-    expect(screen.getAllByRole("textbox")).toHaveLength(1);
-    expect(screen.queryByLabelText(/email/i)).not.toBeInTheDocument();
+    expect(screen.getAllByRole("textbox")).toHaveLength(2);
+    expect(screen.getByLabelText("Email address")).toBeRequired();
+    expect(screen.getByLabelText("What were you doing, and what went wrong?")).toBeRequired();
     expect(screen.queryByLabelText(/name/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("textbox")).toBeRequired();
+
     await user.click(screen.getByRole("button", { name: /send report/i }));
+    expect(screen.getByText(/please enter your email address/i)).toBeInTheDocument();
     expect(screen.getByText(/please describe the issue/i)).toBeInTheDocument();
+    expect(gatherManualReportData).not.toHaveBeenCalled();
+    expect(submitManualReport).not.toHaveBeenCalled();
+
+    await fillRequiredReportFields(user, "The app broke", "not-an-email");
+    await user.click(screen.getByRole("button", { name: /send report/i }));
+    expect(screen.getByText(/please enter a valid email address/i)).toBeInTheDocument();
     expect(gatherManualReportData).not.toHaveBeenCalled();
     expect(submitManualReport).not.toHaveBeenCalled();
   });
@@ -121,10 +132,11 @@ describe("ReportProblemSection", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
-  it("submits diagnostics without name or email and clears the form", async () => {
+  it("submits diagnostics with email and clears the form", async () => {
     const user = userEvent.setup();
     render(<ReportProblemSection />);
 
+    const emailInput = screen.getByLabelText("Email address");
     const issue = screen.getByLabelText("What were you doing, and what went wrong?");
     await fillRequiredReportFields(user, "The app broke");
     await user.click(screen.getByRole("button", { name: /send report/i }));
@@ -132,16 +144,18 @@ describe("ReportProblemSection", () => {
     await waitFor(() => expect(submitManualReport).toHaveBeenCalledTimes(1));
     expect(gatherManualReportData).toHaveBeenCalledWith(
       undefined,
-      undefined,
+      "user@example.com",
       "The app broke",
       "Base English",
     );
     expect(submitManualReport).toHaveBeenCalledWith(
       expect.objectContaining({
+        email: "user@example.com",
         message: "The app broke",
         logContent: "INFO log line",
       }),
     );
+    expect(emailInput).toHaveValue("");
     expect(issue).toHaveValue("");
     expect(toast.success).toHaveBeenCalledWith("Report submitted. Thank you.");
     expect(screen.getByRole("status")).toHaveTextContent("Report sent · ID VT-ABCDE");
@@ -151,20 +165,22 @@ describe("ReportProblemSection", () => {
     expect(screen.getByRole("button", { name: "Copy report ID" })).toBeEnabled();
     const submitted = vi.mocked(submitManualReport).mock.calls[0][0];
     expect(submitted).not.toHaveProperty("name");
-    expect(submitted).not.toHaveProperty("email");
+    expect(submitted).toHaveProperty("email", "user@example.com");
   });
 
-  it("preserves the issue when diagnostic collection fails", async () => {
+  it("preserves email and issue when diagnostic collection fails", async () => {
     const user = userEvent.setup();
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.mocked(gatherManualReportData).mockRejectedValueOnce(new Error("invoke failed"));
     render(<ReportProblemSection />);
 
+    const emailInput = screen.getByLabelText("Email address");
     const issue = screen.getByLabelText("What were you doing, and what went wrong?");
     await fillRequiredReportFields(user, "The app broke");
     await user.click(screen.getByRole("button", { name: /send report/i }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Failed to gather report data"));
+    expect(emailInput).toHaveValue("user@example.com");
     expect(issue).toHaveValue("The app broke");
     expect(submitManualReport).not.toHaveBeenCalled();
   });
