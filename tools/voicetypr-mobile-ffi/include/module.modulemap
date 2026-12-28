@@ -1,0 +1,4 @@
+module VoicetyprCore {
+    header "voicetypr_core.h"
+    export *
+}
