@@ -186,6 +186,9 @@ pub(super) fn factory(
         return None;
     }
 
+    if crate::enterprise_policy::current().blocks_cloud_stt() {
+        return None;
+    }
     // The factory is Fn, but only one sink can own this generation's final.
     let final_tx = Mutex::new(Some(CLOUD_WS_FINAL.register(
         generation,

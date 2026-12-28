@@ -303,6 +303,9 @@ impl CloudProvider {
 
     /// Pre-warm the connection so the next transcription reuses a hot pool.
     pub async fn warm_up(self) {
+        if crate::enterprise_policy::current().blocks_cloud_stt() {
+            return;
+        }
         common::warm_origin(self.base_origin()).await;
     }
 
@@ -336,6 +339,9 @@ impl CloudProvider {
 
     /// Validate an API key against the provider (no persistence).
     pub async fn validate_key(self, api_key: &str) -> Result<(), String> {
+        if crate::enterprise_policy::current().blocks_cloud_stt() {
+            return Err(crate::enterprise_policy::CLOUD_STT_BLOCKED.to_string());
+        }
         let key = api_key.trim();
         if key.is_empty() {
             return Err("API key cannot be empty".to_string());
@@ -361,6 +367,7 @@ impl CloudProvider {
         language: Option<&str>,
         vocabulary: &crate::writing::WritingSettings,
     ) -> Result<CloudTranscript, common::SttError> {
+        ensure_cloud_allowed()?;
         match self {
             Self::Soniox => {
                 let model = self.resolve_model_id(Some(model));
@@ -476,6 +483,7 @@ impl CloudProvider {
         audio_path: &Path,
         language: Option<&str>,
     ) -> Result<CloudTranscript, common::SttError> {
+        ensure_cloud_allowed()?;
         match self {
             Self::Deepgram => {
                 let keyterms = crate::writing::compile_deepgram_keyterms(
@@ -509,6 +517,13 @@ impl CloudProvider {
             }
         }
     }
+}
+
+fn ensure_cloud_allowed() -> Result<(), common::SttError> {
+    if crate::enterprise_policy::current().blocks_cloud_stt() {
+        return Err(common::SttError::PolicyBlocked);
+    }
+    Ok(())
 }
 
 pub(crate) fn stored_models_by_provider<R: tauri::Runtime>(

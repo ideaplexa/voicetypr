@@ -145,6 +145,10 @@ pub struct Settings {
     pub openai_realtime_streaming: bool,
     #[serde(default)]
     pub gemini_live_streaming: bool,
+    /// Keeps transcripts and audio on this computer: no cloud engines, cloud
+    /// Polish, sync, analytics, update checks or network sharing.
+    #[serde(default)]
+    pub local_only_mode: bool,
     // Direct-install updater channel: "stable" | "beta"
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
@@ -211,6 +215,7 @@ impl Default for Settings {
             gemini_native_cleanup: false,
             openai_realtime_streaming: false,
             gemini_live_streaming: false,
+            local_only_mode: false,
             update_channel: default_update_channel(),
             first_week: FirstWeekProgress::default(),
         }

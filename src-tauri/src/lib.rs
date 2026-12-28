@@ -18,6 +18,7 @@ mod command_mode;
 mod commands;
 mod context_capture;
 mod dictate_cli;
+mod enterprise_policy;
 mod hands_free;
 mod insertion;
 mod license;
@@ -178,10 +179,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         log::info!("✅ Encryption initialized successfully");
     }
 
-    // Initialize independent diagnostics and product-analytics clients from
-    // their own persisted choices. Only new product analytics is held behind
-    // the one-time acknowledgement gate.
+    // Diagnostics and product analytics follow their own persisted choices;
+    // only new analytics waits for the one-time acknowledgement.
     let app_context = tauri::generate_context!();
+    enterprise_policy::init(&app_context.config().identifier);
     let analytics_consent =
         product_analytics::read_consent(app_context.config().identifier.as_str());
     product_analytics::init(analytics_consent);
@@ -214,10 +215,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init());
 
-    // Windows: while a Voicetypr window has focus, the trigger engine's
-    // WH_KEYBOARD_LL hook is not called, so no shortcut works there (wry#1761).
-    // Turning off tao's Raw Input device events is the reported workaround;
-    // Voicetypr reads no device events.
+    // Windows: a focused Voicetypr window stops the trigger engine's
+    // WH_KEYBOARD_LL hook (wry#1761). Turning off tao's Raw Input device events
+    // is the reported workaround; Voicetypr reads no device events.
     #[cfg(target_os = "windows")]
     {
         builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
@@ -365,6 +365,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             commands::account::account_get_credits,
             commands::account::account_create_billing_portal,
             commands::account::account_sync_now,
+            enterprise_policy::get_enterprise_policy,
             check_license_status,
             revalidate_license,
             start_trial,

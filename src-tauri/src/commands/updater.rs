@@ -130,7 +130,10 @@ fn updater_for_channel(app: &AppHandle, channel: UpdateChannel) -> Result<Update
 
 #[tauri::command]
 pub async fn check_for_app_update(app: AppHandle) -> Result<Option<AppUpdateInfo>, String> {
-    if distribution::is_store_install() || !updates_itself(&app.config().identifier) {
+    if distribution::is_store_install()
+        || !updates_itself(&app.config().identifier)
+        || crate::enterprise_policy::current().blocks_auto_update()
+    {
         return Ok(None);
     }
 
@@ -181,6 +184,9 @@ pub async fn install_app_update(app: AppHandle, expected_version: String) -> Res
     }
     if !updates_itself(&app.config().identifier) {
         return Err("This build does not update itself".to_string());
+    }
+    if crate::enterprise_policy::current().blocks_auto_update() {
+        return Err(crate::enterprise_policy::UPDATES_BLOCKED.to_string());
     }
 
     let _operation = UPDATE_OPERATION.lock().await;

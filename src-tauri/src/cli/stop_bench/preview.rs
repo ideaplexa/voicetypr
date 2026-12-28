@@ -29,6 +29,9 @@ async fn run_cloud_stream(
     log: Arc<Mutex<PreviewLog>>,
     started: Instant,
 ) -> Result<(String, Instant), Box<dyn Error>> {
+    if crate::enterprise_policy::current().blocks_cloud_stt() {
+        return Err(crate::enterprise_policy::CLOUD_STT_BLOCKED.into());
+    }
     let api_key = cloud_key(&args.engine)?;
     let rt = tokio::runtime::Handle::current();
     if args.engine == "soniox" {

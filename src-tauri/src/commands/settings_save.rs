@@ -278,6 +278,9 @@ pub(super) async fn save_settings_with_impl<
     if let Some(guard) = immediate_polish_off.take() {
         guard.commit();
     }
+    if patch.local_only_mode.is_some() {
+        crate::enterprise_policy::apply_user_setting(&app, settings.local_only_mode).await;
+    }
     if let Some(remote) = app.try_state::<AsyncMutex<RemoteSettings>>() {
         let mut remote = remote.lock().await;
         remote.direct_provider = crate::commands::audio::route::stored_provider(&app);

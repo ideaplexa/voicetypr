@@ -156,6 +156,9 @@ pub(crate) async fn prefetch_ai_provider(
     provider_id: String,
     generation: u64,
 ) {
+    if crate::enterprise_policy::current().blocks_cloud_polish() {
+        return;
+    }
     if crate::ai::catalog::runtime_kind(&provider_id) == Some("agent_cli") {
         crate::ai::agent_cli::prefetch_polish_capabilities(&provider_id).await;
         super::ai_lifecycle::prefetch(app, generation).await;

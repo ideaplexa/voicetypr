@@ -29,6 +29,9 @@ use tokio_tungstenite::{
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 pub(super) async fn connect(peer: &Peer) -> Option<Socket> {
+    if crate::enterprise_policy::current().blocks_network_sharing() {
+        return None;
+    }
     let config = crate::tls::sharing::pinned(peer.fingerprint.as_deref()?).ok()?;
     rustls::pki_types::ServerName::try_from(peer.host.as_str()).ok()?;
     let url = peer.transcribe_url();

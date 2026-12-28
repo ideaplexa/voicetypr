@@ -101,6 +101,11 @@ impl AiExecutor {
         cancellation_token: CancellationToken,
         timings: &mut super::polish::PolishTimings,
     ) -> Result<AiPolishResult, AiPolishError> {
+        if crate::enterprise_policy::current().blocks_cloud_polish()
+            && !self.is_on_device(&request.provider_id)
+        {
+            return Err(AiPolishError::new(AiProviderError::PolicyBlocked));
+        }
         let mut request = request;
         request.model_id = catalog::resolve_model(&request.provider_id, &request.model_id)
             .ok_or(AiPolishError::new(AiProviderError::UnsupportedProvider))?;
@@ -239,6 +244,12 @@ impl AiExecutor {
         }
     }
 
+    /// Only an OpenAI-compatible server on this computer keeps text here.
+    fn is_on_device(&self, provider_id: &str) -> bool {
+        crate::ai::catalog::runtime_kind(provider_id) == Some("openai_compatible")
+            && is_loopback(self.openai_compatible_runtime.base_url())
+    }
+
     async fn run_with_budget(
         &self,
         request: &AiPolishRequest,
@@ -276,6 +287,20 @@ impl AiExecutor {
             ))
         }
     }
+}
+
+fn is_loopback(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 async fn wait_for_retry(

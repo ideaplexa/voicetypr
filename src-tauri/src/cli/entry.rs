@@ -120,6 +120,17 @@ pub fn maybe_run_from_env_with_context(
     let Some(command) = cli.command else {
         return Ok(false);
     };
+    crate::enterprise_policy::init(&context.config().identifier);
+    // The two provider probes call their clients directly.
+    if matches!(
+        command,
+        CliCommand::TranscribeMuse(_) | CliCommand::TranscribeGemini(_)
+    ) && crate::enterprise_policy::current().blocks_cloud_stt()
+    {
+        let refusal = crate::enterprise_policy::CLOUD_STT_BLOCKED;
+        eprintln!("{}", format_cli_error(refusal, command.wants_json()));
+        std::process::exit(1);
+    }
     if matches!(
         command,
         CliCommand::RemoveCliPath | CliCommand::RestoreCliPath

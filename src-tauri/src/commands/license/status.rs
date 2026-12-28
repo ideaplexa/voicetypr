@@ -95,7 +95,10 @@ pub(super) async fn perform_license_status_check(
     cache: &Cache,
 ) -> Result<LicenseStatus, String> {
     log::info!("Checking license status");
-    let result = check_license_status_impl(app.clone(), cache).await;
+    let result = match crate::license::access::offline_enterprise_status() {
+        Some(status) => Ok(status),
+        None => check_license_status_impl(app.clone(), cache).await,
+    };
     *app.state::<AppState>().license_cache.write().await = RuntimeLicenseCache::from_check(&result);
     cache.acknowledge();
     crate::menu::runtime::refresh(app);

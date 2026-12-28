@@ -31,6 +31,8 @@ pub enum AccountError {
     Storage,
     BillingAccountNotFound,
     SyncLimitExceeded,
+    /// Local-Only Mode or organization policy; nothing was sent.
+    BlockedByPolicy,
 }
 
 impl AccountError {
@@ -53,6 +55,7 @@ impl AccountError {
             Self::Storage => "account_storage",
             Self::BillingAccountNotFound => "account_billing_not_found",
             Self::SyncLimitExceeded => "account_sync_limit_exceeded",
+            Self::BlockedByPolicy => "account_blocked_by_policy",
         }
     }
 

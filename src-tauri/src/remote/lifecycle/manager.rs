@@ -82,6 +82,9 @@ impl RemoteServerManager {
         engine: String,
         app_handle: Option<AppHandle>,
     ) -> Result<(), String> {
+        if crate::enterprise_policy::current().blocks_network_sharing() {
+            return Err(crate::enterprise_policy::NETWORK_SHARING_BLOCKED.to_string());
+        }
         let start_time = Instant::now();
         log::info!("⏱️ [SERVER TIMING] start() called");
 

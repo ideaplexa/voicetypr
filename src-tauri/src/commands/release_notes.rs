@@ -59,6 +59,9 @@ fn release_notes(version: String, body: Option<String>) -> ReleaseNotes {
     }
 }
 async fn fetch_body(version: &str) -> Option<String> {
+    if crate::enterprise_policy::current().blocks_auto_update() {
+        return None;
+    }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .user_agent("Voicetypr-release-notes")

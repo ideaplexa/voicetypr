@@ -108,6 +108,13 @@ pub(crate) fn from_stt_error(err: &SttError, source: TranscriptionSource) -> Tra
     use SttError as E;
 
     let code = match err {
+        E::PolicyBlocked => {
+            return TranscriptionError::new(
+                TranscriptionErrorCode::EngineUnavailable,
+                source,
+                crate::enterprise_policy::CLOUD_STT_BLOCKED,
+            )
+        }
         E::SourceChanged => {
             return TranscriptionError::new(
                 TranscriptionErrorCode::EngineUnavailable,

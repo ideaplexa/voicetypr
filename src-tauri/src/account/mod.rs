@@ -34,6 +34,14 @@ pub(crate) fn manager(app: &AppHandle) -> Result<State<'_, AccountSessionManager
     Ok(app.state())
 }
 
+/// Sign-in and sync send account data off this computer.
+pub(crate) fn ensure_allowed() -> Result<(), AccountError> {
+    if crate::enterprise_policy::current().blocks_sync() {
+        return Err(AccountError::BlockedByPolicy);
+    }
+    Ok(())
+}
+
 /// This device as sign-in reports it. Blocking: reads the hardware ID.
 pub(crate) fn current_device_info() -> Result<DeviceInfo, AccountError> {
     Ok(DeviceInfo {

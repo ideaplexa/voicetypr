@@ -454,6 +454,7 @@ pub(crate) fn replacement_settings(current: &Settings, portable: &PortableSettin
         gemini_native_cleanup: current.gemini_native_cleanup,
         openai_realtime_streaming: current.openai_realtime_streaming,
         gemini_live_streaming: current.gemini_live_streaming,
+        local_only_mode: current.local_only_mode,
         telemetry_enabled: current.telemetry_enabled,
         builtin_polish_enabled: current.builtin_polish_enabled,
         labs_local_polish_enabled: current.labs_local_polish_enabled,
@@ -490,9 +491,8 @@ fn push_missing<T>(items: &mut Vec<T>, incoming: T, key: impl Fn(&T) -> String) 
     items.push(incoming);
 }
 
-/// Additive writing merge. Existing local rows win conflicts; imported rows
-/// only fill gaps. Browser site rules do not exist as a persisted writing
-/// setting in this version, so there is nothing additional to merge here.
+/// Additive merge: local rows win conflicts, imported rows only fill gaps.
+/// Browser site rules are not a persisted writing setting, so none merge here.
 pub(crate) fn merge_writing_settings(
     existing: &WritingSettings,
     imported: &WritingSettings,

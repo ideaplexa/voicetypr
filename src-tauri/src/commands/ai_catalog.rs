@@ -22,6 +22,10 @@ pub async fn probe_agent_cli(
     provider: String,
     refresh: Option<bool>,
 ) -> Result<AgentCliProbe, String> {
+    // A coding CLI may reach its provider even to report status.
+    if crate::enterprise_policy::current().blocks_cloud_polish() {
+        return Err(crate::enterprise_policy::CLOUD_POLISH_BLOCKED.to_string());
+    }
     let refresh = refresh.unwrap_or(false);
     if !refresh {
         if let Some(probe) = AGENT_CLI_PROBE_CACHE
@@ -148,6 +152,9 @@ pub async fn list_provider_models(
     }
 
     if catalog::runtime_kind(&provider) == Some("agent_cli") {
+        if crate::enterprise_policy::current().blocks_cloud_polish() {
+            return Err(crate::enterprise_policy::CLOUD_POLISH_BLOCKED.to_string());
+        }
         let models = crate::ai::agent_cli::list_models(&provider)
             .await
             .map_err(|error| persisted_message(&error.error).into_owned())?;

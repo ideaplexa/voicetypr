@@ -80,6 +80,8 @@ keyboard-types = "0.7"
 aes-gcm = "0.10"
 rand = "0.8"
 base64 = "0.22"
+# Ed25519 offline license verification; already in the tree through rustls.
+ring = "0.17"
 hex = "0.4"
 image = "0.25"
 pbkdf2 = "0.12"

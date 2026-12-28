@@ -8441,6 +8441,7 @@ dependencies = [
  "rdev",
  "regex",
  "reqwest",
+ "ring",
  "rtrb",
  "rubato",
  "rust-speech-cpu",

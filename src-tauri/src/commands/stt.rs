@@ -22,6 +22,9 @@ pub async fn clear_stt_key_cache(_app: AppHandle, _provider: String) -> Result<(
 pub async fn get_soniox_storage_counts(
     app: AppHandle,
 ) -> Result<crate::cloud_stt::SonioxStorageCounts, String> {
+    if crate::enterprise_policy::current().blocks_cloud_stt() {
+        return Err(crate::enterprise_policy::CLOUD_STT_BLOCKED.to_string());
+    }
     crate::cloud_stt::storage_counts(&app).await
 }
 
@@ -29,5 +32,8 @@ pub async fn get_soniox_storage_counts(
 pub async fn cleanup_soniox_storage(
     app: AppHandle,
 ) -> Result<crate::cloud_stt::SonioxCleanupResult, String> {
+    if crate::enterprise_policy::current().blocks_cloud_stt() {
+        return Err(crate::enterprise_policy::CLOUD_STT_BLOCKED.to_string());
+    }
     crate::cloud_stt::cleanup_stored(&app).await
 }
