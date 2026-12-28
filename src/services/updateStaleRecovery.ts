@@ -3,6 +3,23 @@ import { getErrorMessage } from "@/utils/error";
 const UPDATE_CHANGED_ERROR_PREFIX = "Available update changed from ";
 const UPDATE_NOT_AVAILABLE_ERROR = "No update is currently available";
 
+export function readStorageKey(key: string, onWarn: (error: unknown) => void): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch (error) {
+    onWarn(error);
+    return null;
+  }
+}
+
+export function writeStorageKey(key: string, value: string, onWarn: (error: unknown) => void): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch (error) {
+    onWarn(error);
+  }
+}
+
 export type StaleInstallReason = "changed" | "unavailable";
 
 export function classifyStaleInstallError(error: unknown): StaleInstallReason | null {
@@ -22,7 +39,7 @@ export type StaleRefreshOutcome<TUpdate> =
 
 export type StaleRefreshDecision<TUpdate> =
   | { kind: "reprompt"; update: TUpdate; toast: { level: "info"; message: string } }
-  | { kind: "toast"; toast: { level: "info" | "error"; message: string } }
+  | { kind: "toast"; toast: { level: "info" | "error"; message: string }; clearOffer?: boolean }
   | { kind: "none" };
 
 export function decideStaleRefreshAction<TUpdate extends { version: string }>(
@@ -48,7 +65,14 @@ export function decideStaleRefreshAction<TUpdate extends { version: string }>(
           },
         };
       }
-      return { kind: "toast", toast: { level: "error", message: "Failed to install update" } };
+      return {
+        kind: "toast",
+        clearOffer: true,
+        toast: {
+          level: "error",
+          message: "A newer update is available, but checking for it returned the old version. Try again shortly.",
+        },
+      };
     case "current":
       return { kind: "toast", toast: { level: "info", message: "You're on the latest version!" } };
     case "store":

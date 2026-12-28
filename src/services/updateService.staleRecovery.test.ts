@@ -79,6 +79,9 @@ describe("UpdateService stale-offer recovery", () => {
   beforeEach(() => {
     storage.clear();
     vi.clearAllMocks();
+    vi.mocked(window.localStorage.setItem).mockImplementation((key: string, value: string) => {
+      storage.set(key, value);
+    });
     mockDirectDistribution();
     // @ts-expect-error accessing private static for test isolation
     UpdateService.instance = undefined;
@@ -366,7 +369,7 @@ describe("UpdateService stale-offer recovery", () => {
     });
   });
 
-  it("stops without re-prompting if refresh after version change returns the same version or none", async () => {
+  it("clears the rejected offer without re-prompting if refresh returns the same version, and clears on null", async () => {
     const staleOffer: AppUpdateInfo = { version: "2.2.0-beta.8", body: "", channel: "beta" };
     let nextCheck: AppUpdateInfo | null = staleOffer;
 
@@ -384,10 +387,19 @@ describe("UpdateService stale-offer recovery", () => {
     await service.promptInstall();
 
     expect(message).toHaveBeenCalledTimes(1);
-    expect(service.getStatus()).toMatchObject({ install: "idle", available: staleOffer });
-    expect(toast.error).toHaveBeenCalledWith("Failed to install update");
+    expect(service.getStatus()).toMatchObject({
+      install: "idle",
+      available: null,
+      result: "error",
+    });
+    expect(toast.error).toHaveBeenCalledWith(
+      "A newer update is available, but checking for it returned the old version. Try again shortly.",
+    );
 
+    // Seed the offer again and verify refresh returning null clears to current.
     vi.clearAllMocks();
+    nextCheck = staleOffer;
+    await service.checkNow();
     nextCheck = null;
     vi.mocked(message).mockResolvedValue("Update");
     await service.promptInstall();
@@ -399,6 +411,94 @@ describe("UpdateService stale-offer recovery", () => {
       result: "current",
     });
     expect(toast.info).toHaveBeenCalledWith("You're on the latest version!");
+  });
+
+  it("does not leak checking=true when a check is invalidated before check_for_app_update starts", async () => {
+    const staleOffer: AppUpdateInfo = { version: "2.2.0-beta.8", body: "", channel: "beta" };
+    let resolveDistribution!: (info: typeof direct) => void;
+    let rejectInstall!: (reason?: unknown) => void;
+    let checkCalls = 0;
+
+    // Seed an available offer first on a fresh instance, then reset distribution cache via a fresh instance
+    // where usesStoreUpdates() is still pending when a tray check overlaps an unavailable install.
+    vi.mocked(invoke).mockImplementation((command) => {
+      if (command === "get_distribution_info") {
+        return new Promise<typeof direct>((resolve) => {
+          resolveDistribution = resolve;
+        });
+      }
+      if (command === "check_for_app_update") {
+        checkCalls += 1;
+        return Promise.resolve(staleOffer);
+      }
+      if (command === "install_app_update") {
+        return new Promise<void>((_, reject) => {
+          rejectInstall = reject;
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    // Put the service in the state where an offer exists and an install starts before distribution info resolves.
+    // @ts-expect-error seeding cached offer for pre-check invalidation race
+    service.setStatus({ available: staleOffer });
+    vi.mocked(message).mockResolvedValue("Update");
+
+    const installing = service.promptInstall();
+    await vi.waitFor(() => expect(service.getStatus().install).toBe("installing"));
+
+    // checkNow enters runCheck() and pauses at await this.usesStoreUpdates() before checking=true.
+    const pendingCheck = service.checkNow();
+    await vi.waitFor(() => expect(resolveDistribution).toBeTypeOf("function"));
+
+    rejectInstall("No update is currently available");
+    await installing;
+
+    // Now distribution info resolves for the invalidated check: it must exit cleanly without sticking checking=true.
+    resolveDistribution(direct);
+    await pendingCheck;
+
+    expect(checkCalls).toBe(0);
+    expect(service.getStatus()).toMatchObject({
+      checking: false,
+      available: null,
+      install: "idle",
+      result: "current",
+    });
+  });
+
+  it("still publishes and re-prompts the refreshed offer if localStorage fails during runCheck", async () => {
+    const staleOffer: AppUpdateInfo = { version: "2.2.0-beta.8", body: "", channel: "beta" };
+    const freshOffer: AppUpdateInfo = { version: "2.2.0-beta.10", body: "", channel: "beta" };
+    let currentOffer: AppUpdateInfo = staleOffer;
+
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_distribution_info") return direct;
+      if (command === "check_for_app_update") return currentOffer;
+      if (command === "install_app_update") {
+        throw "Available update changed from 2.2.0-beta.8 to 2.2.0-beta.10; check again before installing";
+      }
+      return undefined;
+    });
+
+    await service.checkNow();
+    currentOffer = freshOffer;
+    vi.mocked(window.localStorage.setItem).mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    vi.mocked(message).mockResolvedValueOnce("Update").mockResolvedValueOnce("Cancel");
+
+    await service.promptInstall();
+
+    expect(message).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(message).mock.calls[1][0]).toContain("2.2.0-beta.10");
+    expect(service.getStatus()).toMatchObject({
+      checking: false,
+      install: "idle",
+      available: freshOffer,
+      result: "current",
+    });
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("does not re-prompt or overwrite status if the channel changes during stale-offer refresh", async () => {

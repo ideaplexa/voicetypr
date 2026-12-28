@@ -13,6 +13,8 @@ import { isStoreDistribution, type DistributionInfo } from "@/types/distribution
 import {
   classifyStaleInstallError,
   decideStaleRefreshAction,
+  readStorageKey,
+  writeStorageKey,
   type StaleInstallReason,
 } from "@/services/updateStaleRecovery";
 
@@ -107,13 +109,16 @@ export class UpdateService {
     const run = async (): Promise<CheckOutcome> => {
       let started = false;
       try {
-        if (await this.usesStoreUpdates()) {
-          if (stale()) return { kind: "stale" };
+        const isStore = await this.usesStoreUpdates();
+        if (stale()) return { kind: "stale" };
+        if (isStore) {
           this.setStatus({ result: "store" });
           return { kind: "store" };
         }
         if (background) {
-          const lastCheck = localStorage.getItem(LAST_UPDATE_CHECK_KEY);
+          const lastCheck = readStorageKey(LAST_UPDATE_CHECK_KEY, (err) =>
+            log.warn("Failed to read last update check timestamp:", err),
+          );
           if (lastCheck && Date.now() - parseInt(lastCheck, 10) < UPDATE_CHECK_INTERVAL) {
             log.debug("Skipping update check - too soon since last check");
             return { kind: "skipped" };
@@ -124,7 +129,9 @@ export class UpdateService {
         const update = await invoke<AppUpdateInfo | null>("check_for_app_update");
         if (stale()) return { kind: "stale" };
         const now = Date.now();
-        localStorage.setItem(LAST_UPDATE_CHECK_KEY, now.toString());
+        writeStorageKey(LAST_UPDATE_CHECK_KEY, now.toString(), (err) =>
+          log.warn("Failed to record last update check timestamp:", err),
+        );
         // Null results are published too, so a stale offer disappears. A restart already pending
         // keeps the install state; the offer stays empty until the app restarts.
         this.setStatus({
@@ -521,11 +528,9 @@ export class UpdateService {
       if (reason === "unavailable") {
         log.info("Cached update is no longer available:", staleUpdate.version);
         const now = Date.now();
-        try {
-          localStorage.setItem(LAST_UPDATE_CHECK_KEY, now.toString());
-        } catch (storageError) {
-          log.warn("Failed to record last update check timestamp:", storageError);
-        }
+        writeStorageKey(LAST_UPDATE_CHECK_KEY, now.toString(), (err) =>
+          log.warn("Failed to record last update check timestamp:", err),
+        );
         this.setStatus({ checking: false, available: null, lastChecked: now, result: "current" });
         toast.info("You're on the latest version!");
         return;
@@ -547,6 +552,9 @@ export class UpdateService {
           alreadyLocked: true,
         });
       } else if (decision.kind === "toast") {
+        if (decision.clearOffer) {
+          this.setStatus({ available: null, result: "error" });
+        }
         if (decision.toast.level === "error") toast.error(decision.toast.message);
         else toast.info(decision.toast.message);
       }
