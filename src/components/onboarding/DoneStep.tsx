@@ -1,4 +1,4 @@
-import trayIcon from "../../../src-tauri/icons/tray-light.png";
+import { Brandmark } from "@/components/Brandmark";
 import { FrameHeading, FrameKeys, PrimaryButton, QuietButton } from "@/components/onboarding/Frame";
 import { WhatsShared } from "@/components/WhatsShared";
 import { isMacOS } from "@/lib/platform";
@@ -44,7 +44,7 @@ export function DoneStep({
         <BatteryFull className="size-[18px]" />
         <Search className="size-[18px]" />
         <span className="rounded-lg bg-sage-bg p-1.5">
-          <img src={trayIcon} alt="" className="size-[22px]" />
+          <Brandmark className="size-[22px] text-foreground" />
         </span>
         <span className="text-[14.5px]">
           {isMacOS ? `${now.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} ${clock}` : clock}

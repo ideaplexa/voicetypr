@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BRANDMARK_PATH } from "@/lib/brandmarkPath";
 import { drawShareCard, toShareCardStats } from "@/components/shareCardRenderer";
 import { createUsageFixture } from "@/ui-preview/usageFixture";
 const context = {
@@ -12,8 +13,6 @@ const context = {
   save: vi.fn(),
   translate: vi.fn(),
   restore: vi.fn(),
-  stroke: vi.fn(),
-  arc: vi.fn(),
 };
 const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
 beforeEach(() => {
@@ -41,16 +40,16 @@ afterEach(() => {
   else Reflect.deleteProperty(document, "fonts");
 });
 describe("share card renderer", () => {
-  it("exports exactly 1200×630, loads bundled fonts and strokes the real brandmark", async () => {
+  it("exports exactly 1200×630, loads bundled fonts and fills the real brandmark", async () => {
     const canvas = document.createElement("canvas");
     const stats = toShareCardStats(createUsageFixture());
     expect(await drawShareCard(canvas, stats, () => false)).toMatch(/^data:image\/png/);
     expect([canvas.width, canvas.height]).toEqual([1200, 630]);
     expect(document.fonts.load).toHaveBeenCalledWith('600 58px "Geist Mono Variable"');
-    expect(context.stroke).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "M143 197 C166 288 201 350 240 393" }),
+    expect(context.fill).toHaveBeenCalledWith(
+      expect.objectContaining({ path: BRANDMARK_PATH }),
+      "evenodd",
     );
-    expect(context.stroke).toHaveBeenCalledTimes(7);
     expect(context.fillText).toHaveBeenCalledWith("words spoken, not typed", 30, 193);
     expect(context.fillText).toHaveBeenCalledWith("voicetypr.com", 570, 285);
   });

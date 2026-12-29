@@ -95,7 +95,7 @@ export function Sidebar({ activeSection, onSectionChange }: SidebarProps) {
               />
             }
           >
-            <Brandmark className="size-[22px] shrink-0 text-sage" />
+            <Brandmark className="size-[22px] shrink-0 text-foreground" />
             <span
               className={collapsed ? "sr-only" : "truncate text-sm leading-[normal] font-semibold"}
             >
