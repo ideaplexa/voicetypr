@@ -27,7 +27,13 @@ fn end(
             return None;
         }
         if let Some((now, route)) = release {
-            if press.route != route || now.duration_since(press.down.take()?) < HOLD {
+            if press.route != route {
+                return None;
+            }
+            if now.duration_since(press.down.take()?) < HOLD {
+                // Quick tap latched hands-free recording; no key is held anymore,
+                // so later key-up loss or Secure Input must not interrupt it.
+                *slot = None;
                 return None;
             }
         }
@@ -78,7 +84,14 @@ pub(super) fn handle(
     if phase == KeyPhase::Pressed && claim_toggle_window(state, route) == PressClaim::OtherRoute {
         return;
     }
-    if super::onboarding_try::step_in_front(app) && phase == KeyPhase::Pressed {
+    let has_active_press = state
+        .hybrid
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if super::onboarding_try::step_in_front(app)
+        && (phase == KeyPhase::Pressed || !has_active_press)
+    {
         super::onboarding_try::claim_hotkey(app, phase);
         return;
     }
@@ -223,6 +236,7 @@ mod tests {
     fn hybrid_deferred_tap_survives_but_hold_and_retirement_revoke_handover() {
         let state = state();
         let now = Instant::now();
+        // A quick tap latches hands-free: key-up loss / Secure Input must NOT cancel it.
         let id = down(&state, now);
         assert_eq!(
             end(
@@ -232,6 +246,7 @@ mod tests {
             ),
             None
         );
+        assert!(state.hybrid.lock().unwrap().is_none());
         assert!(state.pending_start.deferred().claim(id));
         let source = StartSource::HybridHotkey(id);
         let validating = as_deferred(id, || {
@@ -242,8 +257,22 @@ mod tests {
         .unwrap();
         assert!(!state.pending_start.cancel_released_hold(&state));
         assert_eq!(retire_hybrid(&state, Some("primary#1")), None);
+        assert!(!state.pending_start.idle_for_update());
+        drop(validating);
+        // While a key is still held, binding retirement revokes the in-flight handover.
+        let id = down(&state, now);
+        assert!(state.pending_start.deferred().claim(id));
+        let source = StartSource::HybridHotkey(id);
+        let validating = as_deferred(id, || {
+            state
+                .pending_start
+                .claim(&state, source, StartPermit::capture_state(&state))
+        })
+        .unwrap();
+        assert_eq!(retire_hybrid(&state, Some("primary#1")), None);
         assert!(state.pending_start.idle_for_update());
         drop(validating);
+        // Holding at/past the threshold revokes a still-deferred start on release.
         let id = down(&state, now);
         assert_eq!(
             end(&state, None, Some((now + HOLD, PressRoute::Hook))),
@@ -311,6 +340,7 @@ mod tests {
                 state.transition_recording_state(phase).unwrap();
             }
             assert_eq!(release(349), None);
+            assert_eq!(retire_hybrid(&state, None), None);
             assert!(!ptt_key_released(&state, source));
             assert!(state.pending_stop_requested.lock().unwrap().is_none());
             assert_eq!(
