@@ -682,11 +682,11 @@ sessions, the Swift sidecar fd-redirect, UI-responsiveness, and wall-clock timin
 - **ACCEL-S1** (**W**, Windows): Settings ▸ General shows a "Transcription performance" Auto/GPU/CPU picker, and onboarding (readiness step) shows a "Use GPU acceleration" toggle (default on). Select **CPU** → record → runs on CPU; **GPU** → runs on the Vulkan sidecar; **Auto** → GPU when available, falls back to CPU on GPU failure. (Picker/toggle + persistence are gate-covered; the real GPU-vs-CPU effect is the Windows-hardware residue.)
 - **ACCEL-S2** (macOS): no acceleration picker in Settings and no GPU toggle in onboarding (Metal stays automatic); transcription unaffected.
 
-## Tap or hold (NEEDS-SMOKE)
+## Tap or hold (smoked 2026-12-29 on `a8a543dbb`)
 
-- [ ] **HYBRID-S1** On macOS and Windows, choose Tap or hold and restart. Tap the primary combo during cold startup, speak, then press again. Verify one paste and no restart on release. Repeat with the app focused and with another app focused.
-- [ ] **HYBRID-S2** Hold the same combo while speaking. Verify releasing stops once. Try a second take while the first finishes with queuing enabled. Cancel with Esc twice, then tap to verify a fresh take starts.
-- [ ] **HYBRID-S3** On macOS, use Right Option as the primary. Test a tap and a hold, then Option+E. Verify the chord passes through with no latched recording or paste. Switch modes mid-hold and check the next shortcut works.
+- [x] **HYBRID-S1** On macOS and Windows, choose Tap or hold and restart. Tap the primary combo during cold startup, speak, then press again. Verify one paste and no restart on release. Repeat with the app focused and with another app focused. *(Verified 2026-12-29 on macOS 27.2.1 ARM64 dev build and Windows 11 Pro 26H2 `26300.10251` CI build at `a8a543dbb`.)*
+- [x] **HYBRID-S2** Hold the same combo while speaking. Verify releasing stops once. Try a second take while the first finishes with queuing enabled. Cancel with Esc twice, then tap to verify a fresh take starts. *(Verified 2026-12-29 on macOS ARM64 and Windows 11 x64 at `a8a543dbb`.)*
+- [x] **HYBRID-S3** On macOS, use Right Option as the primary. Test a tap and a hold, then Option+E. Verify the chord passes through with no latched recording or paste. Switch modes mid-hold and check the next shortcut works. *(Verified 2026-12-29 on macOS 27.2.1 ARM64 at `a8a543dbb`.)*
 
 ## Single-key PTT + shortcuts clarity (NEEDS-SMOKE)
 
