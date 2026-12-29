@@ -8,7 +8,7 @@ pub const COMPLETION_SCHEMA: Schema = &[
         "start_source",
         &["hotkey", "command_hotkey", "pointer", "tray", "cli"],
     ),
-    ("mode", &["hold", "toggle"]),
+    ("mode", &["hold", "toggle", "hybrid"]),
     ("start_card_shown", &[]),
     ("island_start_details", &["always", "changed", "never"]),
     (

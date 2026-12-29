@@ -73,7 +73,7 @@ pub struct Settings {
     #[serde(default)]
     pub starting_polish_style: Option<String>,
     // Push-to-talk support
-    pub recording_mode: String, // "toggle" or "push_to_talk"
+    pub recording_mode: String, // "toggle", "hybrid" or "push_to_talk"
     pub use_different_ptt_key: bool,
     pub ptt_hotkey: Option<String>,
     pub keep_transcription_in_clipboard: bool,

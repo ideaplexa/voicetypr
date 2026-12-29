@@ -10,6 +10,7 @@ import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
+import type { RecordingMode } from "@/types";
 import { formatPrimaryHotkeyLabel } from "@/lib/shortcut-display";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -152,6 +153,7 @@ export function CaptureControlsCard() {
     setPendingHotkey,
     pendingBareModifier,
     setPendingBareModifier,
+    pendingMode,
     holdToTalk,
     setHoldToTalk,
     startEditing,
@@ -164,7 +166,7 @@ export function CaptureControlsCard() {
     !isEditingHotkey
       ? null
       : pendingBareModifier
-        ? loneModifierShortcut(pendingBareModifier, holdToTalk)
+        ? loneModifierShortcut(pendingBareModifier, pendingMode !== "toggle")
         : pendingHotkey
           ? { kind: "combo", shortcut: pendingHotkey }
           : null,
@@ -186,7 +188,7 @@ export function CaptureControlsCard() {
     localStorage.setItem(SAVED_SHORTCUT_NOTICE_DISMISSED_KEY, "true");
     setNoticeDismissed(true);
   };
-  const saveSuggested = async (suggested: string, mode: "hold" | "toggle") => {
+  const saveSuggested = async (suggested: string, mode: "hold" | "toggle" | "hybrid") => {
     try {
       await invoke("set_primary_recording_shortcut", {
         request: { kind: "combo", value: suggested, mode },
@@ -202,7 +204,7 @@ export function CaptureControlsCard() {
   };
   if (!settings) return null;
   const hotkey = effective?.hotkey ?? (effective ? undefined : settings.hotkey);
-  const label = !effective && !settings.hotkey ? "Loading shortcut…" : formatPrimaryHotkeyLabel(nativeBinding, hotkey ?? undefined);
+  const label = !effective && !settings.hotkey ? "Loading shortcut…" : formatPrimaryHotkeyLabel(nativeBinding, hotkey ?? undefined, effective?.mode);
   const caps = hotkey
     ? shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows")
     : [label];
@@ -245,7 +247,9 @@ export function CaptureControlsCard() {
                 }}
                 placeholder="Press a key..."
               />
-              {pendingBareModifier ? (
+              {pendingBareModifier && pendingMode === "hybrid" ? (
+                <p className="text-xs">Tap or hold</p>
+              ) : pendingBareModifier ? (
                 <label className="flex items-center gap-2 text-xs">
                   <Switch checked={holdToTalk} onCheckedChange={setHoldToTalk} id="hold-to-talk" />
                   Hold to talk (push-to-talk)
@@ -262,7 +266,7 @@ export function CaptureControlsCard() {
                       onClick={() =>
                         void saveSuggested(
                           pendingRefusal.suggested ?? "",
-                          holdToTalk ? "hold" : "toggle",
+                          pendingMode,
                         ).then((saved) => {
                           if (saved) handleCancelHotkey();
                         })
@@ -357,17 +361,18 @@ export function CaptureControlsCard() {
           <h3 className="text-sm font-medium text-foreground">Mode</h3>
           <Segmented
             label="Recording mode"
-            value={effective?.mode === "hold" ? "push_to_talk" : "toggle"}
+            value={effective?.mode === "hold" ? "push_to_talk" : effective?.mode ?? settings.recording_mode ?? "toggle"}
             onValueChange={(value) => {
               if (savedRefused) {
                 setNoticeDismissed(false);
                 return;
               }
-              void changeRecordingMode(value as "toggle" | "push_to_talk");
+              void changeRecordingMode(value as RecordingMode);
             }}
             options={[
               { value: "push_to_talk", label: "Hold to talk" },
-              { value: "toggle", label: "Press to start / stop" },
+              { value: "toggle", label: "Toggle" },
+              { value: "hybrid", label: "Tap or hold" },
             ]}
           />
         </div>

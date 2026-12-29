@@ -180,6 +180,8 @@ describe('P5 quick settings',()=>{
     const h=renderer(mac);await h.peek();expect(h.get('.peek-hint').textContent).toBe(mac ? 'Hold ⌥Space to talk' : 'Hold CtrlAltSpace to talk');
     const options=quickFixture(!mac);options.shortcut_caps={mode:'toggle',keys:mac ? ['⌘','⇧','D'] : ['Ctrl','Shift','D']};h.island.quickOptions(options);
     expect(h.get('.peek-hint').textContent).toBe(mac ? 'Press ⌘⇧D to talk' : 'Press CtrlShiftD to talk');
+    h.island.quickOptions({...options,shortcut_caps:{...options.shortcut_caps,mode:'hybrid'}});
+    expect(h.get('.peek-hint').textContent).toBe(mac ? 'Tap or hold ⌘⇧D to talk' : 'Tap or hold CtrlShiftD to talk');
   });
   it('keeps native anchor authority while settings reload',async()=>{
     const h=pillHarness();cleanup=()=>h.destroy();await h.settle(1);h.emit('pill-geometry',{anchor:'top-right',anchorX:451,anchorY:17});h.emit('settings-changed');await h.settle(0);

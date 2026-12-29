@@ -164,6 +164,9 @@ pub(crate) fn release_all_holds_without_key_up(app_state: &AppState) -> Option<u
 /// takes its release from them, as before.
 pub(crate) fn key_ups_lost(app: &tauri::AppHandle) {
     let app_state = app.state::<AppState>();
+    if let Some(take) = super::retire_hybrid(&app_state, None) {
+        stop_take_without_post_roll(app, take);
+    }
     if first_try_owns_hold(&app_state, super::onboarding_try::step_in_front(app)) {
         return;
     }
@@ -233,7 +236,7 @@ pub(super) fn ptt_route(
     match event_state {
         _ if !try_in_front => PttRoute::Recorder,
         KeyPhase::Released if app_state.ptt_key_held.load(Ordering::SeqCst) => PttRoute::Recorder,
-        KeyPhase::Released => PttRoute::FirstTry,
+        KeyPhase::Released | KeyPhase::Cancelled => PttRoute::FirstTry,
         KeyPhase::Pressed => {
             if claim_toggle_window(app_state, PressRoute::Hook) == PressClaim::Won {
                 PttRoute::FirstTry
@@ -363,7 +366,7 @@ fn handle_ptt_mode(
                 app_state.ptt_key_held.store(false, Ordering::SeqCst);
             }
         }
-        KeyPhase::Released => {
+        KeyPhase::Released | KeyPhase::Cancelled => {
             log::info!("PTT: Key released");
 
             let Some((generation, current_state)) = released_hold_take(app_state) else {

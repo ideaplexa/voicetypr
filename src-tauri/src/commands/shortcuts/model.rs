@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub enum ShortcutAction {
     ToggleRecording,
     HoldToRecord,
+    /// Engine only. Stored modifier rows keep their compatible hold representation.
+    HybridRecording,
     /// Toggle recording; the take ends with Enter after its paste.
     DictateAndSend,
     CommandMode,
@@ -39,7 +41,7 @@ impl ShortcutAction {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::ToggleRecording => "toggle_recording",
-            Self::HoldToRecord => "hold_to_record",
+            Self::HoldToRecord | Self::HybridRecording => "hold_to_record",
             Self::CommandMode => "command_mode",
             Self::DictateAndSend => "dictate_and_send",
             Self::CancelRecording => "cancel_recording",
@@ -156,7 +158,7 @@ pub(crate) fn pressed_shortcut_should_run(
 ) -> bool {
     match event_state {
         KeyPhase::Pressed => active_bindings.insert(binding_id.to_string()),
-        KeyPhase::Released => {
+        KeyPhase::Released | KeyPhase::Cancelled => {
             active_bindings.remove(binding_id);
             false
         }
@@ -176,7 +178,7 @@ pub(crate) fn hold_shortcut_transition(
                 CustomHoldTransition::Noop
             }
         }
-        KeyPhase::Released => {
+        KeyPhase::Released | KeyPhase::Cancelled => {
             if active_bindings.remove(binding_id) && active_bindings.is_empty() {
                 CustomHoldTransition::Stop
             } else {

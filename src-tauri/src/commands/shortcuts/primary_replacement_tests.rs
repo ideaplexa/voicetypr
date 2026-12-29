@@ -297,3 +297,46 @@ fn assert_records_on_dispatch(settings: &ShortcutSettings, row: usize) {
     ));
     assert_eq!(dispatched, &settings.bindings[row]);
 }
+
+#[test]
+fn hybrid_round_trips_combo_and_compatible_bare_hold_row() {
+    let (hotkey, mode, settings) = replace_primary(
+        "Alt+Space",
+        &ShortcutSettings::default(),
+        &request(
+            PrimaryShortcutKind::BareModifier,
+            "alt:right",
+            PrimaryShortcutMode::Hybrid,
+        ),
+    )
+    .unwrap();
+    assert_eq!(mode, "hybrid");
+    let stored: ShortcutSettings =
+        serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+    assert_eq!(stored.bindings[0].action, ShortcutAction::HoldToRecord);
+    assert_eq!(
+        effective_primary(&hotkey, &mode, &stored.bindings).mode,
+        "hybrid"
+    );
+    let (combo, mode, settings) = replace_primary(
+        &hotkey,
+        &stored,
+        &request(
+            PrimaryShortcutKind::Combo,
+            "Control+Space",
+            PrimaryShortcutMode::Hybrid,
+        ),
+    )
+    .unwrap();
+    assert!(!settings.bindings[0].enabled);
+    assert_eq!(
+        effective_primary(&combo, &mode, &settings.bindings).mode,
+        "hybrid"
+    );
+    let state = AppState::new();
+    sync_runtime_recording_mode(&state, &mode);
+    assert_eq!(
+        *state.recording_mode.lock().unwrap(),
+        crate::RecordingMode::Hybrid
+    );
+}

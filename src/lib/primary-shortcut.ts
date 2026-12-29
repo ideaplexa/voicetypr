@@ -1,12 +1,12 @@
 import type { ShortcutBinding } from "@/types/shortcuts";
 import { invoke } from "@tauri-apps/api/core";
 
-export type PrimaryMode = "toggle" | "push_to_talk";
+export type PrimaryMode = import("@/types").RecordingMode;
 
 export interface EffectivePrimaryShortcut {
   binding: ShortcutBinding | null;
   hotkey: string | null;
-  mode: "hold" | "toggle";
+  mode: "hold" | "toggle" | "hybrid";
 }
 
 /** Read the engine's resolved primary, including its synthesized fallback. */

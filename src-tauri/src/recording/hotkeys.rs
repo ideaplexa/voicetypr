@@ -1,5 +1,7 @@
 mod dispatch;
 mod hold;
+mod hybrid;
+pub(crate) use hybrid::{in_window_hybrid, retire_hybrid, settle_hybrid, HybridPress};
 mod shared;
 mod toggle;
 

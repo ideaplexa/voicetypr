@@ -167,11 +167,8 @@ pub fn capture(app: &AppHandle, hint: Option<crate::writing::ContextHint>) -> Op
                 kind: "local",
             },
             language: Language { code, label },
-            mode: if text("recording_mode", "toggle") == "push_to_talk" {
-                "hold"
-            } else {
-                "toggle"
-            },
+            mode: crate::RecordingMode::from_setting(&text("recording_mode", "toggle"))
+                .primary_mode(),
             changed_since_last: false,
             show_start_card: false,
         },

@@ -73,7 +73,7 @@ pub(super) async fn snapshot<R: Runtime>(app: &AppHandle<R>) -> Result<Value, St
     }
     .preset;
     let mode = match s.recording_mode.as_str() {
-        "toggle" | "push_to_talk" => Some(s.recording_mode.as_str()),
+        "toggle" | "push_to_talk" | "hybrid" => Some(s.recording_mode.as_str()),
         _ => None,
     };
     Ok(json!({

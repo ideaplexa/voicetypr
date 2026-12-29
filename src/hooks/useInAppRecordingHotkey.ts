@@ -51,6 +51,7 @@ export function useInAppRecordingHotkey(): void {
   // The combo the engine installs, once it has answered: a malformed stored
   // hotkey resolves to the fallback default. Undefined while a load is pending.
   const resolvedHotkeyRef = useRef<string | null | undefined>(undefined);
+  const hybridRef = useRef(false);
   const primaryLoadTokenRef = useRef(0);
 
   const reloadPrimary = useCallback((): void => {
@@ -58,7 +59,10 @@ export function useInAppRecordingHotkey(): void {
     resolvedHotkeyRef.current = undefined;
     void loadEffectivePrimaryShortcut()
       .then((primary) => {
-        if (token === primaryLoadTokenRef.current) resolvedHotkeyRef.current = primary.hotkey;
+        if (token === primaryLoadTokenRef.current) {
+          resolvedHotkeyRef.current = primary.hotkey;
+          hybridRef.current = primary.mode === "hybrid";
+        }
       })
       .catch(() => undefined);
   }, []);
@@ -108,7 +112,8 @@ export function useInAppRecordingHotkey(): void {
       lastPress = Promise.resolve(latest.current.recording.toggleRecording()).catch(() => undefined);
     };
 
-    // A combo press sent on Windows: the key that completed it, and the press
+    // Windows and the macOS Hybrid fallback both need the matching release.
+    // Track the key that completed it, and the press
     // in flight. Its release is reported after the press, for hold to talk.
     let combo: { code: string; ctrl: boolean; meta: boolean; shift: boolean; alt: boolean } | null = null;
     let lastPress: Promise<unknown> = Promise.resolve();
@@ -154,7 +159,7 @@ export function useInAppRecordingHotkey(): void {
       event.preventDefault();
       event.stopPropagation();
       performToggle("hotkey");
-      if (!isMacOS) {
+      if (!isMacOS || hybridRef.current) {
         combo = { code: event.code, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey, alt: event.altKey };
       }
     };

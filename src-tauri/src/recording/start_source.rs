@@ -7,6 +7,9 @@ pub enum StartSource {
     // Native hold bindings are hold-to-talk even when the primary is a toggle.
     #[serde(skip)]
     HoldHotkey,
+    /// A release is resolved by its own deferred request, never the PTT bit.
+    #[serde(skip)]
+    HybridHotkey(u64),
     /// The "dictate and send" shortcut: a toggle whose take ends with Enter.
     #[serde(skip)]
     SendHotkey,
@@ -23,7 +26,10 @@ pub enum StartSource {
 }
 impl StartSource {
     pub fn blocked_after_release(self, push_to_talk: bool, key_held: bool) -> bool {
-        !self.is_toggle() && (push_to_talk || self == Self::HoldHotkey) && !key_held
+        !matches!(self, Self::HybridHotkey(_))
+            && !self.is_toggle()
+            && (push_to_talk || self == Self::HoldHotkey)
+            && !key_held
     }
     pub fn is_toggle(self) -> bool {
         matches!(
@@ -38,7 +44,7 @@ impl StartSource {
     }
     pub fn telemetry_label(self) -> &'static str {
         match self {
-            Self::Hotkey | Self::HoldHotkey | Self::SendHotkey => "hotkey",
+            Self::Hotkey | Self::HybridHotkey(_) | Self::HoldHotkey | Self::SendHotkey => "hotkey",
             Self::CommandHotkey => "command_hotkey",
             Self::Pointer => "pointer",
             Self::Tray => "tray",

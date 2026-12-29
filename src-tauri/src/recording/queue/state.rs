@@ -72,6 +72,13 @@ pub(crate) fn cancel_retry_dispatch(generation: u64) {
     });
 }
 
+pub(crate) fn hybrid_id(generation: u64) -> Option<u64> {
+    match with_record(generation, |r| r.start_source).flatten()? {
+        super::start_source::StartSource::HybridHotkey(id) => Some(id),
+        _ => None,
+    }
+}
+
 pub(crate) fn is_command(generation: u64) -> bool {
     with_record(generation, |r| {
         r.start_source == Some(super::start_source::StartSource::CommandHotkey)

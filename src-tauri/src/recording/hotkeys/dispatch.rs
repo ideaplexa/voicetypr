@@ -79,6 +79,10 @@ pub(crate) fn dispatch_action(
     trigger: ShortcutTrigger,
     event_state: KeyPhase,
 ) {
+    if action == ShortcutAction::HybridRecording {
+        super::hybrid::handle(app, app_state, id, event_state, super::PressRoute::Hook);
+        return;
+    }
     if trigger == ShortcutTrigger::Pressed {
         let should_dispatch = match app_state.active_custom_pressed_bindings.lock() {
             Ok(mut active_bindings) => should_dispatch_custom_pressed_binding(
@@ -265,6 +269,6 @@ pub(crate) fn dispatch_action(
                 });
             }
         }
-        ShortcutAction::Unknown => {}
+        ShortcutAction::HybridRecording | ShortcutAction::Unknown => {}
     }
 }

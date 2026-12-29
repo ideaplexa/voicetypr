@@ -33,7 +33,7 @@ pub struct Snapshot {
     pub default_mic: Option<String>,
     pub language: String,
     pub languages: Vec<(String, String)>,
-    pub hold: bool,
+    pub mode: crate::RecordingMode,
     /// A copyable dictation exists, so "Copy last dictation" is enabled.
     pub has_history: bool,
     /// Generation of a volatile pre-Polish copy fallback when available (for pill-off recovery).
@@ -139,7 +139,15 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         wording("Start Dictation", "Start dictation")
     };
     // Tauri accelerators register actions; label text avoids a second recording shortcut.
-    items.push(action("dictate", format!("{toggle}   {}", s.shortcut)));
+    let hint = if s.mode == crate::RecordingMode::Hybrid && s.recording.is_none() {
+        "Tap or hold "
+    } else {
+        ""
+    };
+    items.push(action(
+        "dictate",
+        format!("{toggle}   {hint}{}", s.shortcut),
+    ));
     if let Some((id, alternative)) = &s.kept {
         let label = wording("Retry Last Dictation", "Retry last dictation");
         let mut retry = action(

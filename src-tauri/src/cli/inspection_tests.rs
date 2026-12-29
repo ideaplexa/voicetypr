@@ -204,6 +204,11 @@ async fn known_local_selection_survives_and_unknown_provider_ids_are_private() {
     let s = &report["settings"];
     assert_eq!(s["current_model"], "base.en");
     assert_eq!(s["recording_mode"], "push_to_talk");
+    store.set("recording_mode", json!("hybrid"));
+    assert_eq!(
+        settings::snapshot(app.handle()).await.unwrap()["settings"]["recording_mode"],
+        "hybrid"
+    );
     assert!(s["ai_provider"].is_null() && s["ai_model"].is_null());
     store.set("current_model_engine", json!("CANARY-engine"));
     let providers = inventory(app.handle()).await;

@@ -84,7 +84,7 @@ export function OverviewTab({ onNavigate, onNavigateSettingsPane, onSourceFilter
   const openHistory = () => onNavigate?.("history");
 
   return <SettingsPage wide container className="min-h-full gap-[18px]">
-    <HomeHero caps={caps} holdToTalk={holdToTalk} statusLabel={status.pending ? status.label : null} onStatusOpen={() => onNavigate?.("transcription")} />
+    <HomeHero caps={caps} hybrid={trigger.mode === "hybrid"} holdToTalk={holdToTalk} statusLabel={status.pending ? status.label : null} onStatusOpen={() => onNavigate?.("transcription")} />
     <NeedsYou rows={needs} onAct={act} />
     <RecentDictations
       history={recent.history}

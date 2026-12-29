@@ -23,12 +23,7 @@ pub enum RecordingState {
     Error,
 }
 
-/// Recording mode enum to distinguish between toggle and push-to-talk
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordingMode {
-    Toggle,
-    PushToTalk,
-}
+pub use super::recording_mode::RecordingMode;
 
 /// Queued event for the pill window
 #[derive(Debug, Clone)]
@@ -52,6 +47,7 @@ pub struct AppState {
     /// How many takes may be unfinished before a start is refused.
     pub(crate) take_limit: usize,
     pub recording_mode: Arc<Mutex<RecordingMode>>,
+    pub(crate) hybrid: Mutex<Option<crate::recording::hotkeys::HybridPress>>,
     pub pointer_recording: AtomicBool,
     pub ptt_key_held: Arc<AtomicBool>,
     pub toggle_key_held: Arc<AtomicBool>,
@@ -107,6 +103,7 @@ impl AppState {
             take_owner: crate::recording::queue::next_owner(),
             take_limit: crate::recording::queue::configured_limit(),
             recording_mode: Arc::new(Mutex::new(RecordingMode::Toggle)),
+            hybrid: Default::default(),
             pointer_recording: AtomicBool::new(false),
             ptt_key_held: Arc::new(AtomicBool::new(false)),
             toggle_key_held: Arc::new(AtomicBool::new(false)),
@@ -423,6 +420,7 @@ fn apply_recording_state<R: crate::commands::recording_runtime::RecordingRuntime
             }
         };
 
+    crate::recording::hotkeys::settle_hybrid(&app_state, generation, final_state);
     let payload = recording_state_payload(final_state, error, generation);
 
     crate::perf::on_state(final_state);

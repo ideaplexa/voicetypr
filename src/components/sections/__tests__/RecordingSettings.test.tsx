@@ -212,6 +212,14 @@ describe("Recording screen", () => {
     }
   });
 
+  it("saves Tap or hold on the current primary shortcut", async () => {
+    render(<RecordingSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "Tap or hold" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("set_primary_recording_shortcut", {
+      request: { kind: "combo", value: "CommandOrControl+Shift+Space", mode: "hybrid" },
+    }));
+  });
+
   it("switches the recording mode through one backend command", async () => {
     render(<RecordingSettings />);
     fireEvent.click(screen.getByRole("button", { name: "Hold to talk" }));

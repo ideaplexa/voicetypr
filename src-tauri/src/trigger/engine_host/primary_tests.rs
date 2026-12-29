@@ -627,3 +627,34 @@ fn default_fallback_yields_to_a_custom_action_only_for_a_malformed_hotkey() {
         assert!(shown.binding.is_none(), "{hotkey:?}");
     }
 }
+
+#[test]
+fn hybrid_only_changes_the_primary_and_never_arms_a_separate_ptt() {
+    let rows = [extra(), onboarding(ShortcutAction::ToggleRecording, true)];
+    let plan = |key| {
+        plan_engine_bindings(
+            &rows,
+            key,
+            RecordingMode::Hybrid,
+            true,
+            Some("Control+Shift+P"),
+            false,
+        )
+        .0
+    };
+    let bare = plan("");
+    assert_eq!(bare[0].action, ShortcutAction::HoldToRecord);
+    assert_eq!(bare[1].action, ShortcutAction::HybridRecording);
+    assert!(matches!(
+        crate::trigger::mapping::installed_trigger(&bare[1]),
+        Some(keytrigger::Trigger::IsolatedHold { .. })
+    ));
+    let combo = plan(COMBO);
+    assert_eq!(combo.len(), 2);
+    assert_eq!(combo[1].id, "primary");
+    assert_eq!(combo[1].action, ShortcutAction::HybridRecording);
+    assert!(matches!(
+        crate::trigger::mapping::installed_trigger(&combo[1]),
+        Some(keytrigger::Trigger::ComboExact { .. })
+    ));
+}

@@ -19,7 +19,7 @@ import { OutlineClock } from '@/pill/outline-clock';
 import { groupLeft, waveZone, ZONE } from '@/pill/zones';
 import { IslandMachine } from '@/pill/island';
 import { createPerfProbe, type PerfProbe, type PerfSink } from '@/pill/perf';
-import { copiedTitle, elapsed, contextMicName, queueCopy, shortCopy, styleName } from '@/pill/copy';
+import { copiedTitle, elapsed, contextMicName, queueCopy, shortCopy, shortcutVerb, styleName } from '@/pill/copy';
 import { TakeQueue, TakeRowsView, type TakeQueueEvent } from '@/pill/take-rows';
 import type { DictationHeld, QueueFull } from '@/types/island-events';
 import { islandShowsLiveWords, type DictationContext, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
@@ -387,7 +387,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     const hint = dom.get<HTMLElement>('.peek-hint'); hint.replaceChildren();
     if (!micOk) hint.textContent = 'No mic — pick one below';
     else {
-      hint.append((quick?.shortcut_caps.mode ?? c.mode) === 'hold' ? 'Hold ' : 'Press ');
+      hint.append(shortcutVerb(quick?.shortcut_caps.mode ?? c.mode));
       for (const key of quick?.shortcut_caps.keys ?? shortcut.split('+')) { const cap = document.createElement('kbd'); cap.className = 'kc'; cap.textContent = key === 'Space' ? 'Space' : formatKeyForDisplay(key, deps.mac); hint.append(cap); }
       hint.append(' to talk');
     }

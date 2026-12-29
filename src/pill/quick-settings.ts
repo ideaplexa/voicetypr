@@ -7,7 +7,7 @@ export interface QuickOptions {
   engine: { current: string; groups: Array<{ label: string; options: QuickOption[] }> };
   mic: QuickChoices;
   language: QuickChoices;
-  shortcut_caps: { mode: 'hold' | 'toggle'; keys: string[] };
+  shortcut_caps: { mode: 'hold' | 'toggle' | 'hybrid'; keys: string[] };
   mic_ok: boolean;
   polish_context?: { generation: number; app_name: string; style: string | null; will_run: boolean; overridden: boolean } | null;
 }

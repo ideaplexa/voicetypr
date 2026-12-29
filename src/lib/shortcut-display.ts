@@ -45,10 +45,12 @@ export function formatModifierLabel(mod: ModifierSpec): string {
 export function formatPrimaryHotkeyLabel(
   binding: ShortcutBinding | null,
   hotkey: string | undefined,
+  mode?: import("@/lib/primary-shortcut").EffectivePrimaryShortcut["mode"],
 ): string {
   const modSpec = binding?.modifier;
   if (modSpec) {
     const mod = formatModifierLabel(modSpec);
+    if (mode === "hybrid") return `Tap or hold ${mod}`;
     if (binding?.trigger_kind === "modifier_hold") return `Hold ${mod} to talk`;
     if (binding?.trigger_kind === "isolated_tap") return `Tap ${mod} to toggle`;
     return mod;

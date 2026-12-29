@@ -13,7 +13,6 @@ use crate::commands::shortcuts::{
 /// Max single-press duration that still counts as an isolated tap.
 const ISOLATED_TAP_MS: u64 = 500;
 
-/// True if this binding is handled by the native engine (by the native engine).
 pub fn is_engine_kind(binding: &ShortcutBinding) -> bool {
     matches!(
         binding.trigger_kind,
@@ -21,10 +20,7 @@ pub fn is_engine_kind(binding: &ShortcutBinding) -> bool {
     )
 }
 
-/// Convert a binding to its `keytrigger::Trigger`, or `None` if required fields
-/// are missing or a combo string fails to parse.
-/// The trigger the engine installs for a row: the synthesized `escape-cancel`
-/// always sits on Escape, every other row on its own mapping.
+/// Only the synthesized escape-cancel overrides the row's trigger.
 pub(crate) fn installed_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
     if binding.id == "escape-cancel" {
         Some(island_escape_trigger())
@@ -56,9 +52,12 @@ pub fn to_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
         TriggerKind::Combo => parse_combo(&binding.shortcut).ok(),
         TriggerKind::ModifierHold => {
             let spec = binding.modifier?;
-            Some(Trigger::ModifierHold {
-                modifier: modifier(spec.modifier),
-                side: side(spec.side),
+            let modifier = modifier(spec.modifier);
+            let side = side(spec.side);
+            Some(if binding.action == ShortcutAction::HybridRecording {
+                Trigger::IsolatedHold { modifier, side }
+            } else {
+                Trigger::ModifierHold { modifier, side }
             })
         }
         TriggerKind::IsolatedTap => {
@@ -71,11 +70,7 @@ pub fn to_trigger(binding: &ShortcutBinding) -> Option<Trigger> {
     }
 }
 
-/// Returns `true` iff `bindings` contains at least one enabled `HoldToRecord`
-/// engine-kind binding with a resolvable trigger.
-///
-/// Used at startup: an empty primary hotkey is only safe to skip when such a
-/// binding exists and covers recording via the native keytrigger engine.
+/// Whether the engine has a usable hold binding.
 #[cfg(test)]
 pub fn has_recording_engine_binding(bindings: &[ShortcutBinding]) -> bool {
     bindings.iter().any(|b| {
@@ -104,11 +99,12 @@ pub fn validate(binding: &ShortcutBinding) -> Result<(), String> {
                     binding.id
                 ));
             }
-            // The engine emits Pressed on modifier-down / Released on up; only the
-            // Hold trigger + HoldToRecord action consume that (dispatch_action
-            // otherwise silently no-ops).
+            // Both hold actions need physical down and up edges.
             if binding.trigger != ShortcutTrigger::Hold
-                || binding.action != ShortcutAction::HoldToRecord
+                || !matches!(
+                    binding.action,
+                    ShortcutAction::HoldToRecord | ShortcutAction::HybridRecording
+                )
             {
                 return Err(
                     "Hold-a-modifier shortcuts can only be used for Hold-to-record".to_string(),

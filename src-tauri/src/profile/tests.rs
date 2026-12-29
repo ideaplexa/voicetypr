@@ -175,7 +175,8 @@ fn replace_headless_applies_portable_settings_and_preserves_local_security_state
     store.set("openai_realtime_streaming", json!(true));
     store.set("gemini_live_streaming", json!(true));
 
-    let bundle = bundle_fixture();
+    let mut bundle = bundle_fixture();
+    bundle.settings.recording_mode = "hybrid".into();
     // A billing opt-in stays on this machine: never exported, never overwritten.
     assert!(!bundle_json(&bundle).contains("openai_realtime_streaming"));
     assert!(!bundle_json(&bundle).contains("gemini_live_streaming"));
@@ -187,6 +188,7 @@ fn replace_headless_applies_portable_settings_and_preserves_local_security_state
     .unwrap();
 
     assert_eq!(store.get("hotkey"), Some(json!("Control+Shift+Space")));
+    assert_eq!(store.get("recording_mode"), Some(json!("hybrid")));
     assert_eq!(store.get("theme"), Some(json!("dark")));
     assert_eq!(store.get("current_model_engine"), Some(json!("parakeet")));
     assert_eq!(store.get("current_model"), Some(json!("parakeet-v3")));

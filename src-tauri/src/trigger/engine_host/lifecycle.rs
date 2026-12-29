@@ -83,8 +83,12 @@ fn engine_callbacks(
                     &state,
                     crate::recording::onboarding_try::step_in_front(&missed_handle),
                 ) {
-                    if let Some(take) =
-                        crate::recording::hotkeys::release_hold_binding_without_key_up(&state, id)
+                    if let Some(take) = crate::recording::hotkeys::retire_hybrid(&state, Some(id))
+                        .or_else(|| {
+                            crate::recording::hotkeys::release_hold_binding_without_key_up(
+                                &state, id,
+                            )
+                        })
                     {
                         crate::recording::hotkeys::stop_take_without_post_roll(
                             &missed_handle,

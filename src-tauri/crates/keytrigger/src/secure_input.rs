@@ -65,7 +65,7 @@ impl SecureInputGate {
         }
         match event.phase {
             KeyPhase::Pressed => self.active.insert(event.id.clone()),
-            KeyPhase::Released => self.active.remove(&event.id),
+            KeyPhase::Released | KeyPhase::Cancelled => self.active.remove(&event.id),
         }
     }
 
