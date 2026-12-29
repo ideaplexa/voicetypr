@@ -67,4 +67,14 @@ describe("FirstWeekStrip on History", () => {
     await waitFor(() => expect(savedProgress()).toEqual([{ ...mock.progress, dismissed: ["hold"] }]));
     expect(mock.changeRecordingMode).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [3, "Polish: removes ums and fixes punctuation", "Set up Polish"],
+    [4, "Say “scratch that” to undo a sentence", "Turn on"],
+  ])("words the day %i tip", (day, title, action) => {
+    mock.progress = { ...mock.progress, day };
+    renderCard();
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: action })).toBeInTheDocument();
+  });
 });

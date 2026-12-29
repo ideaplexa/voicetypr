@@ -10,6 +10,7 @@ const FINISHED_DAY = FIRST_WEEK_LENGTH + 1;
 export interface FirstWeekState {
   /** Dictation is allowed by the licence or trial. */
   licenseValid: boolean | null;
+  /** True for Hold to talk and for Tap or hold: both already hold to talk. */
   holdToTalk: boolean | null;
   dictionaryEmpty: boolean | null;
   polishOn: boolean | null;

@@ -190,6 +190,11 @@ export function AppContainer() {
           <WhatsNewDialog
             justUpdated
             version={justUpdatedVersion}
+            actions={{
+              onOpenTranscription: () => setActiveSection("transcription"),
+              onOpenCommandLine: () => setActiveSection("agent"),
+              onOpenCapabilities: () => setActiveSection("capabilities"),
+            }}
             onClose={() => setJustUpdatedVersion(null)}
           />
         </Suspense>

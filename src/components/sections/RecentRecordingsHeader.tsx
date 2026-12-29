@@ -12,9 +12,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { MoreHorizontal } from "lucide-react";
 import { isMacOS } from "@/lib/platform";
+import { shortcutVerb } from "@/lib/shortcut-display";
+import type { RecordingMode } from "@/types";
 
 export interface RecentRecordingsHeaderProps {
   historyLength: number;
+  shortcut?: { mode: RecordingMode; keys: string };
   onTranscribeFile?: () => void;
   onExport: () => void;
   onExportText: (format: "txt" | "md") => void;
@@ -23,15 +26,18 @@ export interface RecentRecordingsHeaderProps {
 
 export function RecentRecordingsHeader({
   historyLength,
+  shortcut,
   onTranscribeFile,
   onExport,
   onExportText,
   onClearAll,
 }: RecentRecordingsHeaderProps) {
+  const count = `${historyLength.toLocaleString()} dictation${historyLength === 1 ? "" : "s"}`;
+  const trigger = shortcut ? `${shortcutVerb(shortcut.mode)} ${shortcut.keys} in any app · ` : "";
   return (
     <PageHeader
       title="History"
-      description={`${historyLength.toLocaleString()} dictation${historyLength === 1 ? "" : "s"} · stored only on this ${isMacOS ? "Mac" : "PC"}`}
+      description={`${trigger}${count}, stored only on this ${isMacOS ? "Mac" : "PC"}`}
       action={
         <>
           {onTranscribeFile && (

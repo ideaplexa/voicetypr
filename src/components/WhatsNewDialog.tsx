@@ -12,7 +12,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { TryWhatsNew, type WhatsNewActions } from "@/components/whats-new/TryWhatsNew";
 import { openReleaseLink, releaseHighlights, releasePageUrl } from "@/lib/releaseNotes";
+import { cn } from "@/lib/utils";
 
 interface ReleaseNotes {
   version: string;
@@ -23,10 +25,12 @@ interface WhatsNewDialogProps {
   version: string | null;
   /** Shown right after an update installed, rather than opened from Help. */
   justUpdated?: boolean;
+  /** Shows "Try what's new" when the caller can navigate. */
+  actions?: WhatsNewActions;
   onClose(): void;
 }
 
-export function WhatsNewDialog({ version, justUpdated = false, onClose }: WhatsNewDialogProps) {
+export function WhatsNewDialog({ version, justUpdated = false, actions, onClose }: WhatsNewDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [lastShown, setLastShown] = useState<{ version: string; justUpdated: boolean } | null>(
     version ? { version, justUpdated } : null,
@@ -84,7 +88,10 @@ export function WhatsNewDialog({ version, justUpdated = false, onClose }: WhatsN
           role="region"
           aria-label="Release highlights"
           tabIndex={0}
-          className="max-h-[45vh] min-h-0 min-w-0 overflow-x-hidden overflow-y-auto break-words text-sm leading-relaxed outline-offset-4 focus-visible:outline-2 focus-visible:outline-ring [&_h1]:text-lg [&_h2]:text-base [&_h3]:font-semibold [&_p]:my-3 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_a]:text-sage [&_a]:underline [&_pre]:overflow-x-auto"
+          className={cn(
+            actions ? "max-h-[28vh]" : "max-h-[45vh]",
+            "min-h-0 min-w-0 overflow-x-hidden overflow-y-auto break-words text-sm leading-relaxed outline-offset-4 focus-visible:outline-2 focus-visible:outline-ring [&_h1]:text-lg [&_h2]:text-base [&_h3]:font-semibold [&_p]:my-3 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_a]:text-sage [&_a]:underline [&_pre]:overflow-x-auto",
+          )}
         >
           {!loaded ? (
             <p role="status">Loading highlights…</p>
@@ -113,6 +120,7 @@ export function WhatsNewDialog({ version, justUpdated = false, onClose }: WhatsN
             <p>This update includes fixes and improvements.</p>
           )}
         </div>
+        {actions ? <TryWhatsNew actions={actions} onClose={onClose} /> : null}
         <DialogFooter className="shrink-0 sm:items-center sm:justify-between">
           <a
             href={url}

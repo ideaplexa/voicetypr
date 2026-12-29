@@ -83,8 +83,9 @@ export function HistoryNotices({ onNavigate, onNavigateSettingsPane, onSourceFil
   return (
     <>
       <NeedsStrip rows={needs} onAct={act} />
+      {/* Tap or hold already holds to talk, so it is never nudged to switch. */}
       {firstWeekActive(settings?.first_week) && (
-        <FirstWeekStrip sourceReady={status.ready} polishOn={polishOn} polishReady={polishReady} dictionaryEmpty={dictionaryEmpty} holdToTalk={settings ? trigger.mode === "push_to_talk" : null} onNavigate={onNavigate} onNavigateSettingsPane={onNavigateSettingsPane} />
+        <FirstWeekStrip sourceReady={status.ready} polishOn={polishOn} polishReady={polishReady} dictionaryEmpty={dictionaryEmpty} holdToTalk={settings ? trigger.mode !== "toggle" : null} onNavigate={onNavigate} onNavigateSettingsPane={onNavigateSettingsPane} />
       )}
     </>
   );

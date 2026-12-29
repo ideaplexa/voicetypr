@@ -33,10 +33,12 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function ReportProblemSection({
   onNavigateSettingsPane,
   onOpenCapabilities,
+  onOpenTranscription,
   formOnly = false,
 }: {
   onNavigateSettingsPane?: (pane: SettingsPane) => void;
   onOpenCapabilities?: () => void;
+  onOpenTranscription?: () => void;
   /** Only the report form, for a dialog that supplies its own title. */
   formOnly?: boolean;
 }) {
@@ -393,6 +395,11 @@ export function ReportProblemSection({
       <ModelCreditsDialog open={creditsOpen} onClose={() => setCreditsOpen(false)} />
       <WhatsNewDialog
         version={announcementOpen ? version : null}
+        actions={
+          onOpenTranscription && onOpenCapabilities && onNavigateSettingsPane
+            ? { onOpenTranscription, onOpenCapabilities, onOpenCommandLine: () => onNavigateSettingsPane("agent") }
+            : undefined
+        }
         onClose={() => setAnnouncementOpen(false)}
       />
     </SettingsPage>

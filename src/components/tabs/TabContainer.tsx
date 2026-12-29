@@ -156,7 +156,7 @@ export function TabContainer({
       content = <RecordingTab />;
       break;
     case "help":
-      content = <ReportProblemSection onNavigateSettingsPane={openPane} onOpenCapabilities={() => navigate("capabilities")} />;
+      content = <ReportProblemSection onNavigateSettingsPane={openPane} onOpenCapabilities={() => navigate("capabilities")} onOpenTranscription={() => navigate("transcription")} />;
       break;
   }
   return (

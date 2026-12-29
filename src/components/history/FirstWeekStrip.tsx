@@ -34,10 +34,10 @@ function firstWeekCopy(id: FirstWeekCardId, accessibilityMissing: boolean, polis
     case "dictionary":
       return { title: "Teach it your words", action: "Open Dictionary" };
     case "polish":
-      return { title: "Polish", needs: polishReady === "needs_provider" ? "Needs a provider" : polishReady === "turn_on" ? "Turn on first" : undefined, action: "Set up Polish" };
+      return { title: "Polish: removes ums and fixes punctuation", needs: polishReady === "needs_provider" ? "Needs a provider" : polishReady === "turn_on" ? "Turn on first" : undefined, action: "Set up Polish" };
     case "voice_commands":
       return {
-        title: "Say “new line”",
+        title: "Say “scratch that” to undo a sentence",
         needs: accessibilityMissing ? "Needs Accessibility" : undefined,
         action: "Turn on",
       };

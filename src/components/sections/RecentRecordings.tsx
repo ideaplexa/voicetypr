@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { TranscriptionHistory } from "@/types";
+import type { RecordingMode, TranscriptionHistory } from "@/types";
 import { RecentRecordingsFilters } from "./RecentRecordingsFilters";
 import { RecentRecordingsHeader } from "./RecentRecordingsHeader";
 import { RecentRecordingsList } from "./RecentRecordingsList";
@@ -19,6 +19,8 @@ interface RecentRecordingsProps {
   notices?: ReactNode;
   onTranscribeFile?: () => void;
   hotkey?: string;
+  /** The primary shortcut as the user would read it; unset until it is known. */
+  shortcut?: { mode: RecordingMode; keys: string };
   onHistoryUpdate?: () => void;
   isLoading?: boolean;
   loadError?: string | null;
@@ -29,6 +31,7 @@ export function RecentRecordings({
   notices,
   onTranscribeFile,
   hotkey = "Cmd+Shift+Space",
+  shortcut,
   onHistoryUpdate,
   isLoading = false,
   loadError = null,
@@ -137,6 +140,7 @@ export function RecentRecordings({
     <div data-pencil-name="Main" className="@container flex h-full min-h-0 flex-col gap-4 overflow-hidden px-9 pt-10 [&>header]:items-end">
       <RecentRecordingsHeader
         historyLength={history.length}
+        shortcut={shortcut}
         onTranscribeFile={onTranscribeFile}
         onExport={recordings.handleExport}
         onExportText={recordings.handleExportText}

@@ -107,3 +107,30 @@ describe("RecentRecordingsList rows", () => {
     expect(document.activeElement?.id).toBe("history-item-b");
   });
 });
+
+it.each([
+  ["push_to_talk", "Hold", "while you speak."],
+  ["hybrid", "Tap or hold", "to start."],
+  ["toggle", "Press", "to start."],
+] as const)("words the empty History for %s", (mode, verb, ending) => {
+  render(
+    <RecentRecordingsList
+      historyLength={0}
+      filteredHistory={[]}
+      groupedHistory={{}}
+      appPaths={new Map()}
+      visibleCount={60}
+      onLoadMore={vi.fn()}
+      selectedId={null}
+      onSelect={vi.fn()}
+      isLoading={false}
+      loadError={null}
+      hotkey="Alt+Space"
+      recordingMode={mode}
+      readinessStatus={{ ready: true, label: "Ready" } as never}
+    />,
+  );
+  const line = screen.getByText(/Your dictations will show up here\./);
+  expect(line).toHaveTextContent(new RegExp(`here\\. ${verb} `));
+  expect(line.textContent?.endsWith(ending)).toBe(true);
+});

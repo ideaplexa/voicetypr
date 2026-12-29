@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings, LicenseStatus } from "@/types";
@@ -43,7 +43,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async (command: string) =
     return {
       binding: native ?? null,
       hotkey: mock.settings.hotkey || (native ? null : "CommandOrControl+Shift+Space"),
-      mode: native?.action === "hold_to_record" || (!native && mock.settings.recording_mode === "push_to_talk") ? "hold" : "toggle",
+      mode: native?.action === "hold_to_record" || (!native && mock.settings.recording_mode === "push_to_talk") ? "hold" : mock.settings.recording_mode === "hybrid" ? "hybrid" : "toggle",
     };
   }
   return null;
@@ -222,4 +222,16 @@ describe("History notices", () => {
     expect(mock.restartNow).toHaveBeenCalledOnce();
     expect(mock.promptInstall).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  ["toggle", true],
+  ["push_to_talk", false],
+  ["hybrid", false],
+] as const)("nudges towards Hold to talk in %s mode: %s", async (mode, nudged) => {
+  mock.settings = { ...mock.settings, recording_mode: mode, first_week: { day: 1, last_seen: "9999-01-01", dismissed: [] } };
+  const { container } = render(<HistoryNotices />);
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_effective_primary_shortcut"));
+  await act(async () => {});
+  expect(container.querySelector('[data-first-week-card="hold"]') !== null).toBe(nudged);
 });
