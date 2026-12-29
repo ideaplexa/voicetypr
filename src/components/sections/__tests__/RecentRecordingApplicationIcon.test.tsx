@@ -143,4 +143,27 @@ describe("RecentRecordingApplicationIcon", () => {
       ),
     );
   });
+
+  it("uses the cached app icon for a row without a path, ignoring non-PNG data", async () => {
+    platform.isMacOS = false;
+    platform.isWindows = true;
+    const icon = "data:image/png;base64,ZWRnZQ==";
+    invokeMock.mockImplementation(async (_command: string, args?: { iconKey?: string }) =>
+      args?.iconKey === "edge-key" ? icon : "https://example.invalid/icon.png",
+    );
+
+    const { rerender } = render(
+      <RecentRecordingApplicationIcon appName="Microsoft Edge" iconKey="edge-key" />,
+    );
+    const badge = screen.getByLabelText("Application: Microsoft Edge");
+    await waitFor(() => expect(badge.querySelector("img")).toHaveAttribute("src", icon));
+    expect(invokeMock).toHaveBeenCalledWith("pill_app_icon", { iconKey: "edge-key" });
+
+    rerender(<RecentRecordingApplicationIcon appName="Microsoft Edge" iconKey="bad-key" />);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("pill_app_icon", { iconKey: "bad-key" }),
+    );
+    expect(badge.querySelector("img")).not.toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+  });
 });

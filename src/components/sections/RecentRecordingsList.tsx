@@ -22,6 +22,7 @@ export interface RecentRecordingsListProps {
   filteredHistory: TranscriptionHistory[];
   groupedHistory: Record<string, TranscriptionHistory[]>;
   appPaths: ReadonlyMap<string, string>;
+  appIconKeys?: ReadonlyMap<string, string>;
   visibleCount: number;
   onLoadMore: () => void;
   selectedId: string | null;
@@ -42,6 +43,7 @@ export function RecentRecordingsList({
   filteredHistory,
   groupedHistory,
   appPaths,
+  appIconKeys,
   visibleCount,
   onLoadMore,
   selectedId,
@@ -144,6 +146,9 @@ export function RecentRecordingsList({
               onSelect={handleSelect}
               onKeyDown={handleKeyDown}
               fallbackProcessPath={appPaths.get(
+                appDisplayName(item.writing?.context_hint?.app_name ?? ""),
+              )}
+              iconKey={appIconKeys?.get(
                 appDisplayName(item.writing?.context_hint?.app_name ?? ""),
               )}
             />

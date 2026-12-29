@@ -26,6 +26,8 @@ interface RecentRecordingsListItemProps {
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, id: string) => void;
   /** The app's newest known executable, for rows saved without one. */
   fallbackProcessPath?: string;
+  /** The app's cached icon, for when no path resolves one. */
+  iconKey?: string;
 }
 
 /**
@@ -42,6 +44,7 @@ export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
   onSelect,
   onKeyDown,
   fallbackProcessPath,
+  iconKey,
 }: RecentRecordingsListItemProps) {
   const rawApp = item.writing?.context_hint?.app_name;
   const app = rawApp && rawApp !== "Other" ? appDisplayName(rawApp) : undefined;
@@ -64,6 +67,7 @@ export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
               appName={app}
               processPath={item.writing?.context_hint?.process_path}
               fallbackProcessPath={fallbackProcessPath}
+              iconKey={iconKey}
             />
           ) : null}
           {name}

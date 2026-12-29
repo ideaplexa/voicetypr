@@ -356,7 +356,7 @@ impl Reply {
             Self::Failed => "Voicetypr could not do that. Check Voicetypr on screen.",
             Self::NotReady => "Voicetypr is still starting. Try again in a moment.",
             Self::CliDictationOff => {
-                "Nothing happened: turn on \"Start from the command line\" in Voicetypr, under Recording."
+                "Nothing happened: turn on \"Start from the command line\" in Voicetypr, under Settings → Command line."
             }
             Self::NotRunning => "Voicetypr is not running. Open it, then try again.",
             Self::NoAnswer => {

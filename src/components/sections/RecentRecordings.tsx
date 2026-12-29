@@ -3,6 +3,7 @@ import type { TranscriptionHistory } from "@/types";
 import { RecentRecordingsFilters } from "./RecentRecordingsFilters";
 import { RecentRecordingsHeader } from "./RecentRecordingsHeader";
 import { RecentRecordingsList } from "./RecentRecordingsList";
+import { useAppIconKeys } from "./useAppIconKeys";
 import { RecentRecordingDetail } from "./RecentRecordingDetail";
 import { useRecentRecordings, useRecordingVerification } from "./useRecentRecordings";
 import { useReadiness } from "@/contexts/ReadinessContext";
@@ -51,6 +52,7 @@ export function RecentRecordings({
     hasMicrophonePermission: readiness.hasMicrophonePermission,
   });
   const recordings = useRecentRecordings({ history, onHistoryUpdate });
+  const appIconKeys = useAppIconKeys(history);
   const [selectedId, setSelectedId] = useState<string | null>(() => history[0]?.id ?? null);
   const [previousHistory, setPreviousHistory] = useState(history);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -169,6 +171,7 @@ export function RecentRecordings({
             filteredHistory={recordings.filteredHistory}
             groupedHistory={recordings.groupedHistory}
             appPaths={recordings.appPaths}
+            appIconKeys={appIconKeys}
             visibleCount={recordings.visibleCount}
             onLoadMore={handleLoadMore}
             selectedId={selectedId}
