@@ -23,6 +23,7 @@
 #ifndef VOICETYPR_CORE_H
 #define VOICETYPR_CORE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -135,10 +136,137 @@ char *voicetypr_core_sync_entity_id(const char *input_json);
 char *voicetypr_core_sync_hlc_advance(const char *input_json);
 
 /**
- * Free a string returned by any voicetypr_core_* function.
+ * Free a string returned by any voicetypr_core_* or voicetypr_asr_* function.
  * Passing NULL is a safe no-op. Never pass pointers from any other allocator.
  */
 void voicetypr_core_string_free(char *ptr);
+
+/* --------------------------------------------------------------------------
+ * Local on-device speech recognition (TinyASR + tinylid + Silero VAD)
+ *
+ * Additive to ABI v1. Zero memory is allocated at library load: weights live
+ * strictly inside caller-owned VoicetyprAsrHandle instances opened in the host
+ * app or Android :speech process (never inside the iOS keyboard extension).
+ *
+ * Fixed ASR error codes (never echo paths, transcripts, or panic messages):
+ *   "null_handle", "invalid_config", "model_load_failed", "lid_load_failed",
+ *   "para_load_failed", "lid_not_loaded", "unsupported_language",
+ *   "audio_read_failed", "invalid_audio", "transcription_failed",
+ *   "stream_finished".
+ * -------------------------------------------------------------------------- */
+
+/** Opaque handle to a loaded TinyASR model pack (and optional tinylid). */
+typedef struct VoicetyprAsrHandle VoicetyprAsrHandle;
+
+/** Opaque handle to a live streaming recognition session. */
+typedef struct VoicetyprAsrStreamHandle VoicetyprAsrStreamHandle;
+
+/**
+ * Open a TinyASR engine instance from uncompressed on-disk model files.
+ *
+ * Input JSON:
+ * {
+ *   "model_path": "/abs/path/to/bn.tzf",        // required
+ *   "vad_path": "/abs/path/to/silero_vad.onnx", // required (Silero VAD v5/v6)
+ *   "lid_path": "/abs/path/to/tinylid.bin",     // optional
+ *   "para_path": "/abs/path/to/tinypar.tpar",   // optional
+ *   "threads": 2,                               // optional (default 2, 1..16)
+ *   "beam_size": 2,                             // optional (default 2, 1..8)
+ *   "context_phrases": ["Voicetypr", "GitHub"], // optional default hotwords
+ *   "context_score": 1.0                        // optional (default 1.0, 0..10)
+ * }
+ *
+ * On success: sets *out_handle and returns
+ *   {"ok": true, "data": {languages, chunk_ms, has_lid, has_para, beam_size, threads}}.
+ * On failure: sets *out_handle = NULL and returns {"ok": false, "error": "..."}.
+ * Caller must free the returned JSON with voicetypr_core_string_free() and
+ * release *out_handle with voicetypr_asr_close().
+ */
+char *voicetypr_asr_open(const char *config_json, VoicetyprAsrHandle **out_handle);
+
+/**
+ * Close a VoicetyprAsrHandle and free all model memory and worker threads.
+ * Passing NULL is a safe no-op.
+ */
+void voicetypr_asr_close(VoicetyprAsrHandle *handle);
+
+/**
+ * Transcribe a WAV file (8-192 kHz, 1-8 ch, 8/16/24/32-bit PCM or 32-bit float;
+ * downmixed and resampled to 16 kHz mono in pure Rust).
+ *
+ * Input JSON:
+ * {
+ *   "wav_path": "/abs/path/to/take.wav",        // required
+ *   "language": "bn",                           // optional ("auto" or omitted -> tinylid / primary lang)
+ *   "beam_size": 2,                             // optional override
+ *   "context_phrases": ["..."],                 // optional override ([] clears defaults)
+ *   "context_score": 1.0,                       // optional override
+ *   "lid_candidates": ["en", "bn", "hi"]        // optional candidates when language is "auto"
+ * }
+ *
+ * Output data:
+ *   {text, language, detected_language?, detected_prob?, duration_ms, processing_ms,
+ *    words: [{text, start_ms, end_ms}]}.
+ * Caller must free a non-NULL return value with voicetypr_core_string_free().
+ */
+char *voicetypr_asr_transcribe_wav(VoicetyprAsrHandle *handle, const char *request_json);
+
+/**
+ * Transcribe a raw mono f32 PCM buffer in [-1.0, 1.0] directly from memory.
+ *
+ * request_json may be NULL or "{}" to use the handle's defaults at 16 kHz.
+ * Optional fields: sample_rate (default 16000), language, beam_size,
+ * context_phrases, context_score, lid_candidates.
+ * Output data matches voicetypr_asr_transcribe_wav().
+ */
+char *voicetypr_asr_transcribe_pcm(
+    VoicetyprAsrHandle *handle,
+    const float *samples,
+    size_t sample_count,
+    const char *request_json
+);
+
+/**
+ * Identify spoken language on a WAV file using tinylid (requires lid_path).
+ *
+ * Input JSON: { "wav_path": "...", "candidates": ["en", "bn"], "exact": false }.
+ * Output data: { language, prob, top: [{language, prob}], processing_ms }.
+ */
+char *voicetypr_asr_detect_language_wav(VoicetyprAsrHandle *handle, const char *request_json);
+
+/**
+ * Start a live streaming session (16 kHz mono f32 PCM chunks).
+ *
+ * config_json may be NULL or "{}" (optional: language, beam_size, low_cpu [default true],
+ * context_phrases, context_score). Retains an internal reference to the engine,
+ * so closing handle before closing the stream is memory-safe.
+ */
+char *voicetypr_asr_stream_start(
+    VoicetyprAsrHandle *handle,
+    const char *config_json,
+    VoicetyprAsrStreamHandle **out_stream
+);
+
+/**
+ * Feed 16 kHz mono f32 PCM samples into a live stream.
+ * Output data: { committed, partial, eou }.
+ */
+char *voicetypr_asr_stream_feed(
+    VoicetyprAsrStreamHandle *stream,
+    const float *samples_16k,
+    size_t sample_count
+);
+
+/**
+ * Finish a live stream and flush final full-context text.
+ * Output data: { text, committed, processing_ms }.
+ */
+char *voicetypr_asr_stream_finish(VoicetyprAsrStreamHandle *stream);
+
+/**
+ * Close a VoicetyprAsrStreamHandle. Passing NULL is a safe no-op.
+ */
+void voicetypr_asr_stream_close(VoicetyprAsrStreamHandle *stream);
 
 #ifdef __cplusplus
 }

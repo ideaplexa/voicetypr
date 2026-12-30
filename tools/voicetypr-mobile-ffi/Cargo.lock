@@ -172,7 +172,12 @@ dependencies = [
  "serde",
  "serde_json",
  "voicetypr-core",
+ "voicetypr-tinyasr",
 ]
+
+[[package]]
+name = "voicetypr-tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "zmij"

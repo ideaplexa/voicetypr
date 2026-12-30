@@ -1,0 +1,19 @@
+[package]
+name = "voicetypr-tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Vendored pure-Rust tinyasr runtime (Apache-2.0) with TDT beam-search fix for Voicetypr."
+
+[lib]
+name = "tinyasr"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+[dependencies]
