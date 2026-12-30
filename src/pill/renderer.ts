@@ -1,11 +1,9 @@
 import { recordEvent } from "@/lib/observability";
 import { dotCentre, pickPlacement, PickGuard, quickKinds, quickRows, quickTitles, type QuickKind, type QuickOptions } from '@/pill/quick-settings';
-import { icon } from '@/pill/icons';
 import { StackView } from '@/pill/stack-view';
 import { enabledActionRects } from '@/pill/action-regions';
 import { blockedCard, clipboardOutcomeCard, recoveryCard, noteCard, shortCard, noticeCard, type FeedbackCard } from '@/pill/feedback';
 import type { DictationBlocked, DictationRecovery, DictationNote, RecordingTooShort, IslandNotice } from '@/types/island-events';
-import { formatKeyForDisplay } from '@/lib/keyboard-normalizer';
 import { createIslandDom } from '@/pill/dom';
 import { Crossfade } from '@/pill/crossfade';
 import { Words } from '@/pill/words';
@@ -19,7 +17,8 @@ import { OutlineClock } from '@/pill/outline-clock';
 import { groupLeft, waveZone, ZONE } from '@/pill/zones';
 import { IslandMachine } from '@/pill/island';
 import { createPerfProbe, type PerfProbe, type PerfSink } from '@/pill/perf';
-import { copiedTitle, elapsed, contextMicName, queueCopy, shortCopy, shortcutVerb, styleName } from '@/pill/copy';
+import { copiedTitle, elapsed, queueCopy, shortCopy, styleName } from '@/pill/copy';
+import { formatWordCount, measureInlineWidth, renderContextText, setPillText } from '@/pill/renderer-context';
 import { TakeQueue, TakeRowsView, type TakeQueueEvent } from '@/pill/take-rows';
 import type { DictationHeld, QueueFull } from '@/types/island-events';
 import { islandShowsLiveWords, type DictationContext, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
@@ -93,12 +92,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   const rowLayers = ['row', 'work', 'note'].map(name => layers.entries[name as 'row' | 'work' | 'note'].el);
   const clearOpening = () => { if (openingTimer !== undefined) deps.clearTimeout(openingTimer); openingTimer = undefined; openingLabel = false; };
   const timers = () => { clearOpening(); for (const id of [startTimer, feedbackTimer, hoverTimer, copiedTimer, finishingTimer, pickTimer]) if (id !== undefined) deps.clearTimeout(id); startTimer = feedbackTimer = hoverTimer = copiedTimer = finishingTimer = pickTimer = undefined; finishing = false; };
-  const text = (selector: string, value: string) => { const el = dom.get<HTMLElement>(selector); if (el.textContent !== value) el.textContent = value; if (el.matches('.done-label,.note-text')) el.title = value; };
-  const inlineWidth = (selector: string) => {
-    const range = document.createRange(); range.selectNodeContents(dom.get(selector));
-    const width = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect().width : 0;
-    range.detach(); return width;
-  };
+  const text = (selector: string, value: string) => setPillText(dom, selector, value);
+  const inlineWidth = (selector: string) => measureInlineWidth(dom, selector);
   // Broad click-through regions remain spring-derived. Cursor targets additionally
   // follow actual enabled button layout; both are published atomically on change.
   let sentRects: Rect[] = [], sentActionRects: Rect[] = [], actionRegionsDirty = true;
@@ -309,10 +304,10 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (machine.processing) layers.swapText(dom.get('.work-label'), label);
     else if (!machine.processing) text('.work-label', label);
     dom.get<HTMLButtonElement>('.skip').hidden = machine.context.kind === 'command' || state !== 'polishing' || !deps.actions.skip;
-    text('.done-count', machine.audioClip ? '· voice clip' : `· ${machine.words} ${machine.words === 1 ? 'word' : 'words'}`);
+    text('.done-count', machine.audioClip ? '· voice clip' : `· ${formatWordCount(machine.words)}`);
     text('.notice-title', state === 'error' ? machine.error : state === 'no_permission' ? 'Allow Accessibility to paste automatically' : machine.audioClip ? 'Audio clip copied' : copiedTitle(deps.mac));
     dom.get('.notice-title').title = dom.get('.notice-title').textContent ?? '';
-    text('.notice-count', state === 'error' || machine.audioClip ? '' : `${machine.words} words`);
+    text('.notice-count', state === 'error' || machine.audioClip ? '' : formatWordCount(machine.words));
     text('.notice-sub', state === 'no_permission' ? `${machine.audioClip ? 'Your voice clip' : 'Your words'} ${machine.audioClip ? 'is' : 'are'} copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : state === 'copied' ? `${outcomeApp || machine.context.app.name || 'The app'} didn't accept the paste` : '');
     dom.get<HTMLButtonElement>('.privacy-settings').hidden = state !== 'no_permission' || !deps.actions.openPrivacySettings;
     text('.privacy-settings', deps.mac ? 'Open System Settings' : 'Open Privacy settings');
@@ -381,31 +376,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     }
   };
   const announce = (value: string) => { dom.announcement.textContent = value; };
-  const contextText = () => {
-    const c = machine.context, style = c.polish.style ? `✦ ${styleName(c)}` : '· not polished';
-    layers.swapText(dom.get('.style-name'), c.polish.style ? styleName(c) : '· not polished'); text('.mic-name', contextMicName(c));
-    dom.get<HTMLElement>('.style-icon').hidden = dom.get<HTMLElement>('.style-chevron').hidden = !c.polish.style;
-    dom.get<HTMLElement>('.mic-dot').classList.toggle('bad', !c.mic.ok); text('.engine-chip', c.kind === 'command' ? (c.commandTarget === 'selection' ? 'Command · Edit selection' : 'Command · Generate') : c.engine.short_name);
-    dom.get<HTMLElement>('.style-chip').hidden = c.kind === 'command';
-    dom.get<HTMLElement>('.mic-chip').title = c.mic.tooltip;
-    dom.get<HTMLElement>('.style-chip').classList.toggle('raw', !c.polish.style);
-    if (pick) return; // Defer chip ink until its panel returns, then cross-fade it.
-    const labels = quick ? [quick.polish.current, quick.engine.current, quick.mic_ok ? quick.mic.current : 'No mic', quick.language.current] : [style.replace(/^✦ /, ''), c.engine.short_name, c.mic.ok ? contextMicName(c) : 'No mic', c.language.label];
-    for (const [index, selector] of ['.peek-style', '.peek-engine', '.peek-mic', '.peek-language'].entries()) layers.swapText(dom.get(`${selector} .quick-label`), labels[index]);
-    const micOk = quick?.mic_ok ?? c.mic.ok;
-    dom.get<HTMLElement>('.peek-mic').classList.toggle('bad', !micOk);
-    const hint = dom.get<HTMLElement>('.peek-hint'); hint.replaceChildren();
-    if (!micOk) hint.textContent = 'No mic — pick one below';
-    else {
-      hint.append(shortcutVerb(quick?.shortcut_caps.mode ?? c.mode));
-      for (const key of quick?.shortcut_caps.keys ?? shortcut.split('+')) { const cap = document.createElement('kbd'); cap.className = 'kc'; cap.textContent = key === 'Space' ? 'Space' : formatKeyForDisplay(key, deps.mac); hint.append(cap); }
-      hint.append(' to talk');
-    }
-    const record = dom.get<HTMLButtonElement>('.record');
-    record.classList.toggle('bad', !micOk);
-    record.innerHTML = icon(micOk ? 'mic' : 'mic-off', 16);
-
-  };
+  const contextText = () =>
+    renderContextText({ dom, layers, context: machine.context, quick, pickOpen: !!pick, shortcut, mac: deps.mac });
   const foldStart = () => { if (startTimer !== undefined) deps.clearTimeout(startTimer); startTimer = deps.setTimeout(() => { startTimer = undefined; if (!pick) machine.foldStart(); sync(); }, 800); };
   const rest = () => { endTake(); stack.dropLive(); pick = undefined; timers(); machine.rest(); cancelPending = stopPending = false; sync(); followQueue(performance.now()); };
   const flash = (kind: 'too_short' | 'nospeech' | 'error', message = '') => {
@@ -807,7 +779,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       stack.dropLive(value.generation ?? machine.generation);
       pick = undefined;
       polished = value.polished === true; pastedLeft=2400;pastedSince=performance.now();text('.done-label', value.audio_clip === true ? 'Audio clip pasted' : 'Pasted');
-      timers(); announce(value.audio_clip === true ? (value.outcome === 'pasted' ? 'Audio clip pasted' : 'Audio clip copied') : value.outcome === 'pasted' ? `Pasted · ${value.words} words` : value.outcome === 'no_permission' ? 'Copied — allow Accessibility to paste automatically' : copiedTitle(deps.mac));
+      timers(); announce(value.audio_clip === true ? (value.outcome === 'pasted' ? 'Audio clip pasted' : 'Audio clip copied') : value.outcome === 'pasted' ? `Pasted · ${formatWordCount(value.words)}` : value.outcome === 'no_permission' ? 'Copied — allow Accessibility to paste automatically' : copiedTitle(deps.mac));
       // A new outcome never inherits the previous take's pause: the clock and the dismissal timer both follow the pointer as it is now.
       pastedClock.pause(value.outcome === 'pasted' && hovering);
       if (value.outcome === 'pasted') pastedClock.start(2400);
