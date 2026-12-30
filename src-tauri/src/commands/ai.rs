@@ -40,12 +40,15 @@ mod ai_catalog;
 pub(crate) mod ai_custom;
 #[path = "ai_keys.rs"]
 mod ai_keys;
+#[path = "ai_polish_choices.rs"]
+mod ai_polish_choices;
 #[path = "ai_settings.rs"]
 mod ai_settings;
 
 #[cfg(test)]
 use ai_catalog::*;
 use ai_keys::*;
+use ai_polish_choices::*;
 use ai_settings::*;
 
 pub(crate) use ai_catalog::invalidate_agent_cli_probe_cache;

@@ -985,7 +985,7 @@ describe("AudioUploadSection - Essential User Flows", () => {
       });
 
       await act(async () => {
-        listeners.get("tauri://drag-hover")?.({ payload: null });
+        listeners.get("tauri://drag-over")?.({ payload: null });
         listeners.get("tauri://drag-drop")?.({
           payload: {
             paths: ["/audio/meeting-b.mp3"],

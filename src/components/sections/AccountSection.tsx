@@ -36,10 +36,10 @@ export function AccountSection({ embedded = false }: { embedded?: boolean } = {}
   };
 
   const handleDeactivate = async () => {
-    const confirmed = await ask("Deactivating your license will make the app unusable.", {
+    const confirmed = await ask("Dictation stops on this computer until you activate a license again. Your license stays yours: use the same key here or on another computer any time.", {
       title: "Deactivate License",
       kind: "warning",
-      okLabel: "Confirm",
+      okLabel: "Deactivate",
       cancelLabel: "Cancel",
     });
 

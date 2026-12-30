@@ -5,7 +5,7 @@ import { AppOrSitePicker } from "@/components/polish/AppOrSitePicker";
 import { Segmented, SettingRow } from "@/components/settings/settings-ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/settings/SettingsSwitch";
 import {
   agentNoteLine,
   normalizeAppOrSiteTarget,

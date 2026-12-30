@@ -34,6 +34,8 @@ function renderList(selectedId: string | null, onSelect = vi.fn()) {
     isLoading: false,
     loadError: null,
     hotkey: "Alt+Space",
+    recordingMode: "toggle" as const,
+    drafts: {},
     readinessStatus: { ready: true, label: "Ready" } as never,
     onReadinessAction: vi.fn(),
   };

@@ -6,12 +6,13 @@ import { Input } from "@/components/ui/input";
 import { scopeKey } from "@/lib/dictionary-validation";
 import type { CustomWord, TermScope, VocabularyUsageEntry } from "@/types/writing";
 
-export function useVocabularyUsage(words: CustomWord[]) {
+/** Usage is read only while its list is on screen in a visible window. */
+export function useVocabularyUsage(words: CustomWord[], shown = true) {
   const [usage, setUsage] = useState(new Map<CustomWord, VocabularyUsageEntry>());
   const [revision, refresh] = useState(0);
   useEffect(() => {
     let active = true;
-    if (words.length) {
+    if (words.length && shown && !document.hidden) {
       void invoke<VocabularyUsageEntry[]>("get_vocabulary_usage", { words })
         .then((rows) => {
           if (active && Array.isArray(rows)) setUsage(new Map(words.map((word, i) => [word, rows[i]])));
@@ -19,12 +20,13 @@ export function useVocabularyUsage(words: CustomWord[]) {
         .catch(() => { if (active) setUsage(new Map()); });
     }
     return () => { active = false; };
-  }, [words, revision]);
+  }, [words, shown, revision]);
   useEffect(() => {
+    if (!shown) return;
     const reload = () => refresh((n) => n + 1);
     window.addEventListener("focus", reload);
     return () => window.removeEventListener("focus", reload);
-  }, []);
+  }, [shown]);
   const reset = async () => {
     try {
       await invoke("reset_vocabulary_usage");
@@ -38,10 +40,12 @@ export function useVocabularyUsage(words: CustomWord[]) {
 }
 
 const selectClass = "h-9 max-w-48 rounded-md border border-border bg-background px-2 text-sm";
-export function ScopeFilter({ words, value, onChange, reset }: {
+export function ScopeFilter({ words, value, onChange, used, reset }: {
   words: CustomWord[];
   value: string;
   onChange: (scope: string) => void;
+  /** Whether any word has been used, so there is something to reset. */
+  used: boolean;
   reset: () => Promise<void>;
 }) {
   const apps = new Map<string, string>();
@@ -51,9 +55,9 @@ export function ScopeFilter({ words, value, onChange, reset }: {
     if (scope?.kind === "project") projects.set(scopeKey(scope), scope.project_name);
   }
   return <>
-    <select aria-label="Filter by scope" className={selectClass} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="all">All scopes</option>
-      <option value="global">Global</option>
+    {apps.size + projects.size > 0 && <select aria-label="Filter by scope" className={selectClass} value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="all">All words</option>
+      <option value="global">Works everywhere</option>
       {apps.size > 0 && (
         <optgroup label="Apps">
           {[...apps].map(([key, name]) => <option key={key} value={key}>{name}</option>)}
@@ -64,8 +68,8 @@ export function ScopeFilter({ words, value, onChange, reset }: {
           {[...projects].map(([key, name]) => <option key={key} value={key}>Project: {name}</option>)}
         </optgroup>
       )}
-    </select>
-    <Button variant="ghost" disabled={!words.length} onClick={() => void reset()}>Reset usage</Button>
+    </select>}
+    {used && <Button variant="ghost" onClick={() => void reset()}>Reset usage</Button>}
   </>;
 }
 
@@ -75,7 +79,7 @@ export function WordBadges({ word, count }: { word: CustomWord; count?: number }
       ? word.scope.app_name
       : word.scope?.kind === "project"
         ? `Project: ${word.scope.project_name}`
-        : "Global";
+        : "Works everywhere";
   return <span className="mt-1 flex flex-wrap gap-1 whitespace-normal text-[11px] font-normal text-muted-foreground">
     <span className="rounded bg-muted px-1.5 break-all">{scopeLabel}</span>
     <span className="rounded bg-muted px-1.5 capitalize">{word.source ?? "manual"}</span>
@@ -84,21 +88,30 @@ export function WordBadges({ word, count }: { word: CustomWord; count?: number }
 }
 
 export function ScopeFields({ word, onChange }: { word: CustomWord; onChange: (scope: TermScope) => void }) {
+  const [picking, setPicking] = useState(false);
+  const kind = word.scope?.kind ?? "global";
+  if (kind === "global" && !picking)
+    return <div className="flex items-center gap-1 text-xs text-muted-foreground">
+      <span>Works everywhere</span>
+      <Button type="button" size="sm" variant="ghost" onClick={() => setPicking(true)}>
+        Only in one app or project…
+      </Button>
+    </div>;
   return <>
-    <label className="grid gap-1 text-xs">Scope
-      <select className={selectClass} value={word.scope?.kind ?? "global"} onChange={(e) => {
-        const kind = e.target.value;
+    <label className="grid gap-1 text-xs">Where it works
+      <select className={selectClass} value={kind} onChange={(e) => {
+        const next = e.target.value;
         onChange(
-          kind === "app"
+          next === "app"
             ? { kind: "app", app_name: "" }
-            : kind === "project"
+            : next === "project"
               ? { kind: "project", project_name: "" }
               : { kind: "global" },
         );
       }}>
-        <option value="global">Global</option>
-        <option value="app">Specific app</option>
-        <option value="project">Specific project</option>
+        <option value="global">Works everywhere</option>
+        <option value="app">Only in one app</option>
+        <option value="project">Only in one project</option>
       </select>
     </label>
     {word.scope?.kind === "app" && <label className="grid gap-1 text-xs">App name

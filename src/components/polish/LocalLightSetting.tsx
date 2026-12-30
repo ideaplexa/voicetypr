@@ -37,7 +37,7 @@ function stateLabel(status: LocalLightStatus | null): string {
     case "unavailable":
       return "Unavailable";
     case "unsupported":
-      return "Unsupported";
+      return "Not supported";
     case "cancelled":
       return "Cancelled";
     case "failed":
@@ -139,10 +139,10 @@ export function LocalLightSetting({
   if (!status) {
     if (loadFailed) {
       return (
-        <SettingsCard title="Local Light" description="On-device cleanup could not be checked.">
+        <SettingsCard title="Local Light" description="Couldn’t check whether Local Light is installed.">
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border py-3">
             <p className="text-xs text-muted-foreground">
-              Local Light status could not be loaded.
+              Something went wrong while checking.
             </p>
             <Button size="sm" variant="ghost" onClick={() => void loadStatus()}>
               Try again
@@ -169,7 +169,7 @@ export function LocalLightSetting({
   return (
     <SettingsCard
       title="Local Light"
-      description="On-device punctuation, casing, and safe filler cleanup."
+      description="Fixes punctuation and capital letters and removes filler words, on this device."
       action={
         <Badge variant="secondary" className={cn("font-medium", stateTone(status))}>
           {stateLabel(status)}
@@ -178,7 +178,7 @@ export function LocalLightSetting({
     >
       <SettingRow
         title="Use Local Light"
-        description="Use on-device cleanup for Clean dictation when no cloud or agent provider is ready."
+        description="Cleans up your dictation when the Clean style is on and no other Polish provider is ready."
         htmlFor="local-light-enabled"
         control={
           <Switch
@@ -257,8 +257,7 @@ export function LocalLightSetting({
           ) : null}
         </div>
         <p className="mt-3 rounded-[10px] bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-          Private by design: Local Light runs entirely on this device. Dictated text is never sent
-          to the cloud, and cleanup never rewrites meaning.
+          Your words never leave this device, and Local Light never changes what you meant.
         </p>
       </div>
     </SettingsCard>

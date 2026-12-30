@@ -20,13 +20,15 @@ pub(crate) fn normalize(stored: Option<&str>) -> Option<String> {
         .flatten()
 }
 
-fn enabled_preset(stored: Option<&str>) -> EnhancementPreset {
-    normalize(stored)
+fn enabled_preset(starting: Option<&str>, saved: Option<&str>) -> EnhancementPreset {
+    normalize(starting)
+        .or_else(|| normalize(saved))
         .map(|name| migrate_preset_str(&name, true))
         .unwrap_or(EnhancementPreset::CleanDictation)
 }
 
-/// Global Polish options for turning Polish on: the starting style once, else Clean.
+/// Global Polish options while Polish is on: the starting style once, else the
+/// style already chosen (it outlives turning Polish off), else Clean.
 pub(crate) fn take_enabled_options<R: tauri::Runtime>(store: &Store<R>) -> EnhancementOptions {
     let options = enabled_options(store);
     store.delete(KEY);
@@ -34,9 +36,16 @@ pub(crate) fn take_enabled_options<R: tauri::Runtime>(store: &Store<R>) -> Enhan
 }
 
 pub(crate) fn enabled_options<R: tauri::Runtime>(store: &Store<R>) -> EnhancementOptions {
-    let stored = store.get(KEY);
+    let starting = store.get(KEY);
+    let saved = store.get("enhancement_options");
     EnhancementOptions {
-        preset: enabled_preset(stored.as_ref().and_then(|value| value.as_str())),
+        preset: enabled_preset(
+            starting.as_ref().and_then(|value| value.as_str()),
+            saved
+                .as_ref()
+                .and_then(|value| value.get("preset"))
+                .and_then(|preset| preset.as_str()),
+        ),
     }
 }
 
@@ -100,20 +109,40 @@ mod tests {
 
     #[test]
     fn polish_starts_in_the_style_picked_during_onboarding() {
-        assert_eq!(enabled_preset(Some("Message")), EnhancementPreset::Message);
-        assert_eq!(enabled_preset(Some("Code")), EnhancementPreset::Code);
-        assert_eq!(enabled_preset(Some("Writing")), EnhancementPreset::Writing);
+        for (picked, style) in [
+            ("Message", EnhancementPreset::Message),
+            ("Code", EnhancementPreset::Code),
+            ("Writing", EnhancementPreset::Writing),
+        ] {
+            assert_eq!(enabled_preset(Some(picked), None), style);
+            assert_eq!(enabled_preset(Some(picked), Some("Notes")), style);
+        }
+    }
+
+    #[test]
+    fn polish_turns_back_on_in_the_style_already_chosen() {
+        assert_eq!(
+            enabled_preset(None, Some("Message")),
+            EnhancementPreset::Message
+        );
+        assert_eq!(
+            enabled_preset(Some("nonsense"), Some("Code")),
+            EnhancementPreset::Code
+        );
     }
 
     #[test]
     fn without_a_usable_pick_polish_starts_clean() {
-        assert_eq!(enabled_preset(None), EnhancementPreset::CleanDictation);
         assert_eq!(
-            enabled_preset(Some("PersonalDictation")),
+            enabled_preset(None, None),
             EnhancementPreset::CleanDictation
         );
         assert_eq!(
-            enabled_preset(Some("nonsense")),
+            enabled_preset(Some("PersonalDictation"), Some("PersonalDictation")),
+            EnhancementPreset::CleanDictation
+        );
+        assert_eq!(
+            enabled_preset(Some("nonsense"), Some("nonsense")),
             EnhancementPreset::CleanDictation
         );
     }

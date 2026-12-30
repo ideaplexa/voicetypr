@@ -151,7 +151,7 @@ describe("AccountSection license verification", () => {
     fireEvent.click(screen.getByRole("button", { name: "Deactivate on this Mac" }));
     await waitFor(() => expect(deactivateLicense).toHaveBeenCalledTimes(1));
     expect(ask).toHaveBeenLastCalledWith(
-      "Deactivating your license will make the app unusable.",
+      expect.stringContaining("Your license stays yours"),
       expect.objectContaining({ title: "Deactivate License" }),
     );
   });

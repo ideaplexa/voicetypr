@@ -6,9 +6,15 @@ import { KeyCaps } from "@/components/KeyCaps";
 import { Button } from "@/components/settings/SettingsButton";
 import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import { isMacOS } from "@/lib/platform";
-import type { TranscriptionHistory } from "@/types";
+import type { RecordingMode, TranscriptionHistory } from "@/types";
 import { RecentRecordingsListItem } from "./RecentRecordingsListItem";
 import type { HomeStatus } from "@/lib/home-readiness";
+
+const START_HINT: Record<RecordingMode, { verb: string; rest: string }> = {
+  push_to_talk: { verb: "Hold", rest: "while you speak." },
+  toggle: { verb: "Press", rest: "to start." },
+  hybrid: { verb: "Tap or hold", rest: "to start." },
+};
 
 export interface RecentRecordingsListProps {
   historyLength: number;
@@ -17,12 +23,15 @@ export interface RecentRecordingsListProps {
   visibleCount: number;
   onLoadMore: () => void;
   selectedId: string | null;
+  /** Unsaved edits by entry id. */
+  drafts: Record<string, string>;
   onSelect: (id: string) => void;
   isLoading: boolean;
   loadError: string | null;
   onRetry?: () => void;
   onTranscribeFile?: () => void;
   hotkey: string;
+  recordingMode: RecordingMode;
   readinessStatus: HomeStatus;
   onReadinessAction: () => void;
 }
@@ -34,12 +43,14 @@ export function RecentRecordingsList({
   visibleCount,
   onLoadMore,
   selectedId,
+  drafts,
   onSelect,
   isLoading,
   loadError,
   onRetry,
   onTranscribeFile,
   hotkey,
+  recordingMode,
   readinessStatus,
   onReadinessAction,
 }: RecentRecordingsListProps) {
@@ -93,11 +104,11 @@ export function RecentRecordingsList({
         {historyLength === 0 ? (
           readinessStatus.ready ? (
             <p className="text-sm text-muted-foreground">
-              Your dictations will show up here. Press{" "}
+              Your dictations will show up here. {START_HINT[recordingMode].verb}{" "}
               <span className="[&_kbd]:text-muted-foreground [&>span]:text-muted-foreground">
                 <KeyCaps caps={shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows")} />
               </span>{" "}
-              to start.
+              {START_HINT[recordingMode].rest}
             </p>
           ) : (
             <div className="space-y-2 text-sm">
@@ -135,6 +146,7 @@ export function RecentRecordingsList({
               key={item.id}
               item={item}
               selected={item.id === selectedId}
+              hasDraft={item.id in drafts}
               onSelect={handleSelect}
               onKeyDown={handleKeyDown}
             />

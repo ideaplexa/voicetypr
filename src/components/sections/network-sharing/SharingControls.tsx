@@ -59,10 +59,10 @@ export function SharingControls({
   return (
     <div className="mx-3 mb-3 mt-0 rounded-lg bg-muted/20">
       <div className="p-4 space-y-4">
-        <div className="flex items-center gap-2 p-3 rounded-lg bg-green-500/10 border border-green-500/20">
-          <Server className="h-4 w-4 text-green-500" />
+        <div className="flex items-center gap-2 p-3 rounded-lg bg-sage-bg border border-sage/20">
+          <Server className="h-4 w-4 text-sage" />
           <div className="flex-1">
-            <p className="text-sm font-medium text-green-700 dark:text-green-400">
+            <p className="text-sm font-medium text-sage">
               Ready for remote transcription
             </p>
             <p className="text-xs text-muted-foreground">
@@ -74,7 +74,7 @@ export function SharingControls({
         {firewallCheck.state === "unknown" && (
           <div
             data-firewall-status="unknown"
-            className="flex items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/10 p-3 text-sm text-foreground"
+            className="flex items-center gap-2 rounded-lg border border-warn/25 bg-warn-bg p-3 text-sm text-foreground"
           >
             <span aria-hidden className="size-1.5 rounded-full bg-warn" />
             Couldn't check the firewall —{" "}
@@ -89,18 +89,18 @@ export function SharingControls({
           </p>
         )}
         {firewallCheck.state === "blocked" && (
-          <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
-            <Shield className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-warn-bg border border-warn/25">
+            <Shield className="h-4 w-4 text-warn mt-0.5 flex-shrink-0" />
             <div className="flex-1">
-              <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
+              <p className="text-sm font-medium text-warn">
                 Firewall may block connections
               </p>
               {isMacOS && (
                 <>
-                  <p className="text-xs text-amber-600 dark:text-amber-500 mb-2">
+                  <p className="text-xs text-warn mb-2">
                     Your macOS firewall is enabled. To allow other devices to connect:
                   </p>
-                  <ol className="text-xs text-amber-600 dark:text-amber-500 mb-2 list-decimal list-inside space-y-0.5">
+                  <ol className="text-xs text-warn mb-2 list-decimal list-inside space-y-0.5">
                     <li>
                       Open <strong>System Settings → Network → Firewall</strong>
                     </li>
@@ -122,11 +122,11 @@ export function SharingControls({
               )}
               {isWindows && (
                 <>
-                  <p className="text-xs text-amber-600 dark:text-amber-500 mb-2">
+                  <p className="text-xs text-warn mb-2">
                     Windows Firewall may be blocking incoming connections. To allow other devices to
                     connect:
                   </p>
-                  <ol className="text-xs text-amber-600 dark:text-amber-500 mb-2 list-decimal list-inside space-y-0.5">
+                  <ol className="text-xs text-warn mb-2 list-decimal list-inside space-y-0.5">
                     <li>
                       Open <strong>Windows Firewall</strong> settings
                     </li>
@@ -149,7 +149,7 @@ export function SharingControls({
                 </>
               )}
               {!isMacOS && !isWindows && (
-                <p className="text-xs text-amber-600 dark:text-amber-500 mb-2">
+                <p className="text-xs text-warn mb-2">
                   Your firewall may be blocking incoming connections. Please configure your firewall
                   to allow Voicetypr.
                 </p>
@@ -171,7 +171,7 @@ export function SharingControls({
                       );
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-warn hover:underline"
                 >
                   <ExternalLink className="h-3 w-3" />
                   {isMacOS
@@ -185,7 +185,7 @@ export function SharingControls({
                     toast.info("Checking firewall status...");
                     await onRecheckFirewall();
                   }}
-                  className="text-xs text-amber-600 dark:text-amber-500 hover:underline"
+                  className="text-xs text-warn hover:underline"
                 >
                   Check again
                 </button>

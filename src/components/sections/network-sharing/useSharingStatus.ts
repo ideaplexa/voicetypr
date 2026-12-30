@@ -127,6 +127,8 @@ export function useSharingAutoRestart({
 export function useSharingStatus() {
   const { settings, updateSettings } = useSettings();
   const [status, setStatus] = useState<SharingStatus>(INITIAL_STATUS);
+  // Until this is "ready", whether a password is saved isn't known.
+  const [statusRead, setStatusRead] = useState<"loading" | "ready" | "failed">("loading");
   const [showPassword, setShowPassword] = useState(false);
   const initialPort = settings?.sharing_port ? settings.sharing_port.toString() : "47842";
   const [port, setPort] = useState(initialPort);
@@ -170,6 +172,7 @@ export function useSharingStatus() {
         binding_results: bindingResults,
       };
       setStatus(normalizedResult);
+      setStatusRead("ready");
       // Only update port/password from server status when sharing is enabled
       // When disabled, we rely on persisted settings to preserve values
       if (normalizedResult.enabled) {
@@ -181,6 +184,7 @@ export function useSharingStatus() {
       }
     } catch (error) {
       log.error("Failed to get sharing status:", error);
+      setStatusRead((current) => (current === "ready" ? current : "failed"));
     }
   }, []);
 
@@ -285,6 +289,7 @@ export function useSharingStatus() {
     settings,
     updateSettings,
     status,
+    statusRead,
     setStatus,
     showPassword,
     setShowPassword,

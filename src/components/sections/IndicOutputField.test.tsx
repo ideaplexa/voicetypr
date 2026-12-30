@@ -24,7 +24,7 @@ it("saves rapid edits independently through the shared queue while Polish is off
   click("Hindi");
   click("हिन्दी (०१२३)");
   click("Urdu");
-  click("Romanized (Urdu)");
+  click("English letters (Urdu)");
   fireEvent.click(screen.getByRole("switch"));
   click("Bangla");
   expect(screen.getByRole("button", { name: "Dari (।)" }).getAttribute("aria-pressed")).toBe(

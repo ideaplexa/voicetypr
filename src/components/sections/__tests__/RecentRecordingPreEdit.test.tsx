@@ -56,7 +56,7 @@ describe("History recovery after voice edits", () => {
   it("shows a placeholder and recovers a fully scratched take", async () => {
     const item = take("", { pre_edit_text: "draft to Alex scratch that" });
     const list = render(
-      <RecentRecordingsListItem item={item} selected={false} onSelect={vi.fn()} onKeyDown={vi.fn()} />,
+      <RecentRecordingsListItem item={item} selected={false} hasDraft={false} onSelect={vi.fn()} onKeyDown={vi.fn()} />,
     );
     expect(list.getByText("Cleared by voice edit")).toBeInTheDocument();
     list.unmount();

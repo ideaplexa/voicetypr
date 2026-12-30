@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { IslandPreview } from "@/components/sections/recording/IslandPreview";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -15,12 +16,13 @@ import { useRealtimeWords } from "@/components/sections/models/useRealtimeWords"
 import { islandLiveWordsActive } from "@/components/sections/models/modelOptionRules";
 import { useSettings } from "@/contexts/SettingsContext";
 import { emit } from "@tauri-apps/api/event";
+import { toast } from "sonner";
 import { DEFAULT_PILL_INDICATOR_MODE, type PillIndicatorMode, type PillIndicatorPosition, type PillIndicatorStyle, type AppSettings } from "@/types";
 
 type StartDetails = NonNullable<AppSettings["island_start_details"]>;
-// Stored values stay never / changed / always; the labels say what the island does.
+// Stored values stay never / changed / always; the labels say what the pill does.
 const START_DETAILS: Array<{ value: StartDetails; label: string; description: string }> = [
-  { value: "never", label: "Compact", description: "Always the slim island. Never expands." },
+  { value: "never", label: "Compact", description: "Always the slim pill. Never expands." },
   { value: "changed", label: "Smart", description: "Expands briefly only when something changed (app style, mic or engine)." },
   { value: "always", label: "Expanded", description: "Always shows app, style, mic and engine when you start." },
 ];
@@ -31,7 +33,10 @@ export function RecordingIndicatorCard() {
     settings?.current_model_engine ?? "whisper",
     settings?.current_model ?? "",
   );
+  // Where the slider is while it is dragged; saved once, on release.
+  const [offsetDraft, setOffsetDraft] = useState<number | null>(null);
   if (!settings) return null;
+  const offset = offsetDraft ?? settings.pill_indicator_offset ?? 10;
   const liveWordsAvailable = islandLiveWordsActive(realtime.streams, realtime.realtimeOn);
   const startDetails: StartDetails = settings.island_start_details ?? "changed";
   return (
@@ -184,7 +189,7 @@ export function RecordingIndicatorCard() {
                 title="Show live words while you talk"
                 description={
                   liveWordsAvailable ? (
-                    "The island grows to show words as they come in."
+                    "The pill grows to show words as they come in."
                   ) : (
                     <>
                       <button
@@ -208,23 +213,30 @@ export function RecordingIndicatorCard() {
               />
               <div className="pb-3">
                 <SettingRow
-                  title="Edge offset"
+                  title={<span id="pill-edge-offset">Edge offset</span>}
                   description="Distance from screen edge."
                   control={
                     <div className="flex w-44 items-center gap-2">
                       <Slider
-                        aria-label="Indicator edge offset"
+                        aria-labelledby="pill-edge-offset"
                         min={10}
                         max={50}
                         step={5}
-                        value={[settings.pill_indicator_offset ?? 10]}
-                        onValueChange={(value) => {
-                          const offset = Array.isArray(value) ? value[0] : value;
-                          void updateSettings({ pill_indicator_offset: offset });
+                        value={[offset]}
+                        onValueChange={(value) =>
+                          setOffsetDraft(Array.isArray(value) ? value[0] : value)
+                        }
+                        onValueCommitted={(value) => {
+                          const next = Array.isArray(value) ? value[0] : value;
+                          void updateSettings({ pill_indicator_offset: next })
+                            .catch(() => toast.error("Couldn't save the edge offset. Try again."))
+                            .finally(() =>
+                              setOffsetDraft((draft) => (draft === next ? null : draft)),
+                            );
                         }}
                       />
                       <span className="text-xs tabular-nums text-muted-foreground">
-                        {settings.pill_indicator_offset ?? 10}px
+                        {offset}px
                       </span>
                     </div>
                   }

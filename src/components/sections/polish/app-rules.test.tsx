@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
+import { Toaster, toast } from "sonner";
 import { expect, it, vi } from "vitest";
+import { useWritingSettings } from "@/state/writingSettings";
 import { AppRulesCard } from "@/components/polish/AppRulesCard";
-import { mergeWritingSettings, type AppFormattingRule } from "@/types/writing";
+import { defaultWritingSettings, mergeWritingSettings, type AppFormattingRule } from "@/types/writing";
 
 const rules: AppFormattingRule[] = [
   { app_name: "Slack", preset: "Message", enabled: true, press_enter: false, delivery_mode: "text" },
@@ -42,18 +44,18 @@ it("renders compact one-line branded app rows until one is expanded", async () =
   expect(container.querySelector('[data-brand="app-cursor"]')).toBeTruthy();
   expect(screen.getByRole("button", { name: /Slack · Message/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /Cursor · Code · Paused/ })).toBeTruthy();
-  expect(screen.queryByRole("textbox", { name: "App or website 1" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "App or website 1" })).toBeNull();
 
   await expand("Slack");
-  expect(screen.getByRole("textbox", { name: "App or website 1" })).toHaveValue("Slack");
-  expect(screen.queryByRole("textbox", { name: "App or website 2" })).toBeNull();
+  expect(screen.getByRole("combobox", { name: "App or website 1" })).toHaveValue("Slack");
+  expect(screen.queryByRole("combobox", { name: "App or website 2" })).toBeNull();
 });
 
 it("retains app editing, style selection, enable and delete behavior inside the expanded row", async () => {
   const change = renderRules();
   const user = userEvent.setup();
   await expand("Slack");
-  const target = screen.getByRole("textbox", { name: "App or website 1" });
+  const target = screen.getByRole("combobox", { name: "App or website 1" });
   fireEvent.change(target, { target: { value: "Mail" } });
   expect(change).not.toHaveBeenCalled();
   fireEvent.blur(target);
@@ -67,12 +69,60 @@ it("retains app editing, style selection, enable and delete behavior inside the 
   expect(change).toHaveBeenLastCalledWith({ app_formatting_rules: [rules[1]] });
 });
 
-it("adds a new app expanded with Enter after pasting off", async () => {
+it("saves a new rule only once its app is chosen", async () => {
   const change = renderRules();
-  await userEvent.setup().click(screen.getByRole("button", { name: "Add app rule" }));
-  expect(change).toHaveBeenLastCalledWith({
-    app_formatting_rules: [...rules, { app_name: "", preset: "CleanDictation", style_mode: "automatic", enabled: true, press_enter: false, delivery_mode: "text" }],
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Add app rule" }));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Add app rule" }));
+  expect(change).not.toHaveBeenCalled();
+  expect(screen.getByRole("combobox", { name: "App or website 3" })).toHaveFocus();
+  await user.keyboard("Mail{Enter}");
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    app_formatting_rules: [...rules, { app_name: "Mail", preset: "CleanDictation", style_mode: "automatic", enabled: true, press_enter: false, delivery_mode: "text" }],
   });
+});
+
+it("opens the rule an app already has instead of adding a second one", async () => {
+  const change = renderRules();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Add app rule" }));
+  await user.keyboard("slack{Enter}");
+  expect(change).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: /Slack · Message/ })).toHaveAttribute("aria-expanded", "true");
+});
+
+it("picks a suggestion with the arrow keys", async () => {
+  const change = renderRules();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Add app rule" }));
+  const field = screen.getByRole("combobox", { name: "App or website 3" });
+  await user.keyboard("{ArrowDown}");
+  const options = await screen.findAllByRole("option");
+  expect(field).toHaveFocus();
+  expect(field).toHaveAttribute("aria-activedescendant", options[0].id);
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    app_formatting_rules: [...rules, expect.objectContaining({ app_name: "claude.ai" })],
+  });
+});
+
+it("brings a deleted rule back on Undo", async () => {
+  toast.dismiss();
+  useWritingSettings.setState({ settings: { ...defaultWritingSettings, app_formatting_rules: rules }, loaded: false });
+  function Stored() {
+    const settings = useWritingSettings((state) => state.settings);
+    const update = useWritingSettings((state) => state.update);
+    return <AppRulesCard rules={settings.app_formatting_rules} onWritingSettingsChange={update} modeAvailable={() => true} />;
+  }
+  render(<><Stored /><Toaster /></>);
+  await expand("Slack");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Delete Slack style" }));
+  expect(screen.queryByRole("button", { name: /Slack · Message/ })).toBeNull();
+  const notices = await screen.findAllByRole("button", { name: "Undo" });
+  await user.click(notices[0]);
+  expect(useWritingSettings.getState().settings.app_formatting_rules).toEqual(rules);
 });
 
 it("preserves audio clip delivery and Enter-after-pasting controls", async () => {
@@ -107,7 +157,7 @@ it("normalizes pasted website URLs in an app rule", async () => {
   const change = vi.fn();
   render(<StatefulRules change={change} />);
   await expand("Slack");
-  const field = screen.getByRole("textbox", { name: "App or website 1" });
+  const field = screen.getByRole("combobox", { name: "App or website 1" });
   fireEvent.change(field, { target: { value: "https://www.mail.google.com/mail/u/0/?x=1#inbox" } });
   fireEvent.blur(field);
   expect(change).toHaveBeenLastCalledWith({
@@ -151,7 +201,7 @@ it("never persists a half-typed or rejected URL-shaped target", async () => {
   const change = vi.fn();
   render(<StatefulRules change={change} />);
   await expand("Slack");
-  const field = screen.getByRole("textbox", { name: "App or website 1" });
+  const field = screen.getByRole("combobox", { name: "App or website 1" });
   fireEvent.change(field, { target: { value: "https://localhost/private?token=example" } });
   expect(change).not.toHaveBeenCalled();
   fireEvent.blur(field);
@@ -163,7 +213,7 @@ it("typing a partial query and opening suggestions does not commit the half-type
   const user = userEvent.setup();
   render(<StatefulRules change={change} />);
   await expand("Slack");
-  const field = screen.getByRole("textbox", { name: "App or website 1" });
+  const field = screen.getByRole("combobox", { name: "App or website 1" });
   await user.clear(field);
   await user.type(field, "sla");
   await user.click(screen.getByRole("button", { name: "App or website 1 suggestions" }));

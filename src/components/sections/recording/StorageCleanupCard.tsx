@@ -12,6 +12,7 @@ import { recordingAudioDescription, recordingAudioUpdate, recordingAudioValue } 
 import { createLogger } from "@/lib/logger";
 import type { AppSettings } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -51,6 +52,31 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
       setSaving(false);
     }
   };
+  const changeHistoryPeriod = async (value: string) => {
+    const days = value === "forever" ? null : parseInt(value, 10);
+    const current = settings.transcription_cleanup_days ?? null;
+    if (days === current) return;
+    // A shorter period deletes dictations that are kept today, so it asks first.
+    if (days !== null && (current === null || days < current)) {
+      let confirmed = false;
+      try {
+        confirmed = await ask(
+          `Dictations older than ${days} days will be deleted from History. This can't be undone.`,
+          {
+            title: `Keep history for ${days} days?`,
+            kind: "warning",
+            okLabel: "Delete older dictations",
+            cancelLabel: "Cancel",
+          },
+        );
+      } catch {
+        log.error("Failed to ask before shortening history");
+        toast.error("Couldn't change how long history is kept. Try again.");
+      }
+      if (!confirmed) return;
+    }
+    await saveRetention("history", { transcription_cleanup_days: days });
+  };
   return (
     <>
       <Row
@@ -71,10 +97,7 @@ export function StorageCleanupCard({ pane = false }: { pane?: boolean } = {}) {
                 : String(settings.transcription_cleanup_days)
             }
             onValueChange={(value) => {
-              if (value != null)
-                void saveRetention("history", {
-                  transcription_cleanup_days: value === "forever" ? null : parseInt(value, 10),
-                });
+              if (value != null) void changeHistoryPeriod(value);
             }}
           >
             <SelectTrigger aria-label="Transcript history cleanup" className="w-40">

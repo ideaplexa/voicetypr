@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordingIndicatorCard } from "../recording/RecordingIndicatorCard";
@@ -76,5 +76,26 @@ describe("RecordingIndicatorCard live words", () => {
     const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
     expect(toggle).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("saves the edge offset once, when the slider is let go", async () => {
+    render(<RecordingIndicatorCard />);
+    await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
+    // jsdom has no layout, so Base UI keeps the thumb hidden; check its label directly.
+    const slider = screen.getByRole("slider", { hidden: true });
+    expect(slider).toHaveAttribute("aria-labelledby", screen.getByText("Edge offset").id);
+    const track = slider.closest("[data-slot=slider]") as HTMLElement;
+    const control = track.querySelector("[data-slot=slider-track]")?.parentElement as HTMLElement;
+    control.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);
+    const at = (clientX: number) => ({ clientX, clientY: 5, button: 0, buttons: 1, pointerId: 1 });
+
+    fireEvent.pointerDown(control, at(25));
+    fireEvent.pointerMove(document, at(50));
+    fireEvent.pointerMove(document, at(75));
+    expect(screen.getByText("40px")).toBeInTheDocument();
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+
+    fireEvent.pointerUp(document, at(75));
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({ pill_indicator_offset: 40 });
   });
 });

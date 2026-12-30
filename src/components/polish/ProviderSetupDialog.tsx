@@ -47,7 +47,12 @@ export interface ProviderSetupDialogProps {
   setProviderTab: (tab: ProviderTab) => void;
   providerSearch: string;
   setProviderSearch: (search: string) => void;
-  onSelectModel: (providerId: string, modelId: string) => Promise<void>;
+  onSelectModel: (
+    providerId: string,
+    modelId: string,
+    options?: { autoDefault?: boolean },
+  ) => Promise<void>;
+  onRememberModel: (providerId: string, modelId: string) => Promise<void>;
   onSelectReasoning: (providerId: string, reasoning: string) => Promise<void>;
   onToggleFastMode: (providerId: string, enabled: boolean) => Promise<void>;
   onRefreshAgentCli: (provider: AIProviderConfig) => Promise<void>;
@@ -87,6 +92,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
     providerSearch,
     setProviderSearch,
     onSelectModel,
+    onRememberModel,
     onSelectReasoning,
     onToggleFastMode,
     onRefreshAgentCli,
@@ -150,7 +156,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
         </DialogHeader>
 
         {showAiModelReselectionNotice && (
-          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+          <div className="rounded-md border border-warn/25 bg-warn-bg px-3 py-2 text-xs text-warn">
             Choose one of the latest models to continue.
           </div>
         )}
@@ -220,6 +226,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
                     showGuidedSetup,
                     polishStatsMap,
                     onSelectModel,
+                    onRememberModel,
                     onSelectReasoning,
                     onToggleFastMode,
                     onRefreshAgentCli,

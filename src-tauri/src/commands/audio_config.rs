@@ -76,15 +76,21 @@ impl RecordingConfig {
         let stored_transcription_task = store
             .get("transcription_task")
             .and_then(|v| v.as_str().map(|s| s.to_string()));
-        let transcription_task = normalize_transcription_task(
-            stored_transcription_task.as_deref(),
-            legacy_translate_to_english,
-        );
+        // The chosen output language stays saved while Polish is off, but nothing
+        // translates then, so live words must not be held back for it.
+        let transcription_task = if ai_enabled {
+            normalize_transcription_task(
+                stored_transcription_task.as_deref(),
+                legacy_translate_to_english,
+            )
+        } else {
+            TRANSCRIPTION_TASK_TRANSCRIBE.to_string()
+        };
         let stored_final_text_language = store
             .get("final_text_language")
             .and_then(|v| v.as_str().map(|s| s.to_string()));
         let final_text_language = normalize_final_text_language(
-            stored_final_text_language.as_deref(),
+            stored_final_text_language.as_deref().filter(|_| ai_enabled),
             &transcription_task,
         );
 

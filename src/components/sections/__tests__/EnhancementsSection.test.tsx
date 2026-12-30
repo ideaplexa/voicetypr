@@ -10,6 +10,14 @@ import { useWritingSettings } from "@/state/writingSettings";
 import { SettingsProvider } from "@/contexts/SettingsContext";
 import { hasApiKey, saveApiKey } from "@/utils/keyring";
 import { defaultWritingSettings, mergeWritingSettings } from "@/types/writing";
+import {
+  baseAISettings,
+  baseAppSettings,
+  enabledAISettings,
+  localAgentProviderIds,
+  providerListResponse,
+  readyLocalLight,
+} from "./enhancementsSectionFixtures";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -213,99 +221,8 @@ vi.mock("@/hooks/useProviderModels", () => {
   return { useAllProviderModels: () => stable };
 });
 
-const baseAISettings = {
-  enabled: false,
-  provider: "",
-  model: "",
-  hasApiKey: false,
-  modelsByProvider: {},
-  reasoningByProvider: {},
-  fastModeByProvider: {},
-  aiModelNeedsReselection: false,
-};
 let aiSettingsResponse: typeof baseAISettings = baseAISettings;
 let aiSettingsHandler: (() => Promise<typeof aiSettingsResponse>) | undefined;
-
-const enabledAISettings = {
-  enabled: true,
-  provider: "openai",
-  model: "gpt-6.1-sol",
-  hasApiKey: true,
-  modelsByProvider: {
-    openai: "gpt-6.1-sol",
-  },
-  reasoningByProvider: {},
-  fastModeByProvider: {},
-  aiModelNeedsReselection: false,
-};
-
-const providerListResponse = [
-  {
-    id: "openai",
-    name: "OpenAI",
-    status: "production",
-    supportsReasoning: true,
-  },
-  {
-    id: "gemini",
-    name: "Google Gemini",
-    status: "production",
-    supportsReasoning: true,
-  },
-  {
-    id: "anthropic",
-    name: "Anthropic",
-    status: "production",
-    supportsReasoning: true,
-  },
-  {
-    id: "custom",
-    name: "Custom (OpenAI-compatible)",
-    status: "production",
-    supportsBaseUrl: true,
-  },
-  {
-    id: "groq",
-    name: "Groq",
-    status: "experimental",
-    supportsReasoning: false,
-  },
-  {
-    id: "claude-code",
-    name: "Claude Code",
-    status: "production",
-    supportsReasoning: false,
-  },
-  { id: "pi", name: "pi", status: "production", supportsReasoning: false },
-  {
-    id: "omp",
-    name: "oh-my-pi",
-    status: "production",
-    supportsReasoning: false,
-  },
-  {
-    id: "codex",
-    name: "Codex",
-    status: "production",
-    supportsReasoning: false,
-  },
-  {
-    id: "opencode",
-    name: "OpenCode",
-    status: "production",
-    supportsReasoning: false,
-  },
-  { id: "fx", name: "fx", status: "production", supportsReasoning: false },
-  { id: "agy", name: "Antigravity", status: "production", supportsReasoning: false },
-];
-const localAgentProviderIds = new Set([
-  "claude-code",
-  "pi",
-  "omp",
-  "codex",
-  "opencode",
-  "fx", "agy",
-]);
 
 const isAgentCliProviderForTest = (providerId: string) => localAgentProviderIds.has(providerId);
 
@@ -319,27 +236,6 @@ let agentCliProbeHandler:
   | ((args?: Record<string, unknown>) => Promise<typeof agentCliProbeResponse>)
   | undefined;
 let enhancementOptionsResponse = { preset: "PersonalDictation" };
-
-const readyLocalLight = {
-  supported: true,
-  platform: "macos",
-  enabled: true,
-  published: true,
-  state: { state: "ready" },
-  download_size: 580_000_000,
-  model_size: 562_016_192,
-  installed_size: 580_000_000,
-};
-
-const baseAppSettings = {
-  hotkey: "CommandOrControl+Shift+Space",
-  current_model: "base",
-  current_model_engine: "whisper",
-  speech_language: "en",
-  transcription_task: "transcribe",
-  final_text_language: "same_as_transcript",
-  theme: "system",
-};
 
 function renderWithProviders() {
   return render(
@@ -364,8 +260,8 @@ async function openPolishTab(
 
 async function addCorrection(user: ReturnType<typeof userEvent.setup>, from: string) {
   await user.click(await screen.findByRole("button", { name: /add rule/i }));
-  fireEvent.change(screen.getByLabelText("Match"), { target: { value: from } });
-  fireEvent.change(screen.getByLabelText("Replace"), { target: { value: "replacement" } });
+  fireEvent.change(screen.getByLabelText("From"), { target: { value: from } });
+  fireEvent.change(screen.getByLabelText("To"), { target: { value: "replacement" } });
   await user.click(screen.getByRole("button", { name: "Save" }));
 }
 
@@ -637,6 +533,16 @@ describe("EnhancementsSection", () => {
     );
     await user.click(await screen.findByRole("option", { name: /gpt-6 luna/i }));
 
+    // Choosing a model saves it; only Use makes the provider active.
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("get_ai_settings_for_provider", {
+        provider: "openai",
+        rememberModel: "gpt-6-luna",
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+
+    await user.click(within(providersPanel).getByRole("button", { name: "Use OpenAI" }));
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
         enabled: false,
@@ -658,7 +564,7 @@ describe("EnhancementsSection", () => {
     expect(screen.queryByRole("region", { name: "Modes" })).not.toBeInTheDocument();
 
     expect(await screen.findByRole("group", { name: "Style" })).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Final language" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /^Final language/ })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "App rules" })).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("list_ai_providers");
   });
@@ -1348,7 +1254,7 @@ describe("EnhancementsSection", () => {
     );
     renderWithProviders();
 
-    const language = await screen.findByRole("combobox", { name: "Final language" });
+    const language = await screen.findByRole("combobox", { name: /^Final language/ });
     await waitFor(() => expect(language).toHaveTextContent("Same as I speak"));
     expect(language).toBeDisabled();
     // The saved choice is left untouched for when Polish comes back on.
@@ -1358,85 +1264,124 @@ describe("EnhancementsSection", () => {
     );
   });
 
-  it("uses the non-AI preset when Polish is turned off", async () => {
-    aiSettingsResponse = { ...enabledAISettings, enabled: true };
-    (hasApiKey as ReturnType<typeof vi.fn>).mockImplementation(
-      async (providerId: string) => providerId === "openai",
+  it("keeps the chosen style and final language when Polish is turned off", async () => {
+    configureOpenAI(true);
+    enhancementOptionsResponse = { preset: "Writing" };
+    const original = (invoke as ReturnType<typeof vi.fn>).getMockImplementation() as
+      | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+      | undefined;
+    (invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "get_settings"
+        ? Promise.resolve({ ...baseAppSettings, final_text_language: "fr" })
+        : original?.(cmd, args),
     );
-    (invoke as ReturnType<typeof vi.fn>).mockImplementation(
-      (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === "list_ai_providers") {
-          return Promise.resolve(providerListResponse);
-        }
-        if (cmd === "get_enhancement_options") {
-          return Promise.resolve({ preset: "Writing" });
-        }
-        if (cmd === "get_ai_settings") {
-          return Promise.resolve(aiSettingsResponse);
-        }
-        if (cmd === "update_ai_settings") {
-          aiSettingsResponse = {
-            ...aiSettingsResponse,
-            ...(args as typeof aiSettingsResponse),
-          };
-          return Promise.resolve(undefined);
-        }
-        if (cmd === "update_enhancement_options") {
-          return Promise.resolve(undefined);
-        }
-        if (cmd === "get_settings") {
-          return Promise.resolve({
-            ...baseAppSettings,
-            final_text_language: "fr",
-            transcription_task: "transcribe",
-          });
-        }
-        if (cmd === "get_writing_settings") {
-          return Promise.resolve({
-            replacements: [],
-            custom_words: [],
-            snippets: [],
-            context_policy: "off",
-          });
-        }
-        if (cmd === "get_ai_settings_for_provider") {
-          const provider = (args as { provider?: string })?.provider || "";
-          return Promise.resolve({
-            ...aiSettingsResponse,
-            provider,
-            hasApiKey: provider === "openai",
-          });
-        }
-        if (cmd === "get_openai_config") {
-          return Promise.resolve({ baseUrl: "https://api.openai.com/v1" });
-        }
-        if (cmd === "cache_ai_api_key") {
-          return Promise.resolve(undefined);
-        }
-        return Promise.resolve(undefined);
-      },
-    );
-
     const user = userEvent.setup();
     renderWithProviders();
 
     const aiToggle = await screen.findByRole("switch", { name: "Polish" });
-    await waitFor(() => expect(aiToggle).toBeEnabled());
     await waitFor(() => expect(aiToggle).toBeChecked());
     await user.click(aiToggle);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Polish off"));
 
-    await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith("update_enhancement_options", {
-        options: { preset: "PersonalDictation" },
-      });
-      expect(invoke).toHaveBeenCalledWith("save_settings", {
-        settings: expect.objectContaining({
-          final_text_language: "same_as_transcript",
-        }),
-        changedKeys: expect.arrayContaining(["final_text_language"]),
-      });
-      expect(toast.success).toHaveBeenCalledWith("Polish off");
+    expect(aiToggle).not.toBeChecked();
+    const styles = screen.getByRole("group", { name: "Style" });
+    expect(within(styles).getByRole("button", { name: "Writing" })).toHaveAttribute("aria-pressed", "true");
+    expect(invoke).not.toHaveBeenCalledWith("update_enhancement_options", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("save_settings", expect.anything());
+  });
+
+  it("shows the saved style after a restart with Polish off", async () => {
+    configureOpenAI(false);
+    aiSettingsResponse = { ...aiSettingsResponse, savedStyle: "Message" } as typeof aiSettingsResponse;
+    renderWithProviders();
+    const styles = await screen.findByRole("group", { name: "Style" });
+    expect(within(styles).getByRole("button", { name: "Message" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("saves a second provider's key without touching the one in use, and offers to use it", async () => {
+    configureOpenAI(true);
+    enhancementOptionsResponse = { preset: "CleanDictation" };
+    const user = userEvent.setup();
+    renderWithProviders();
+    const aiToggle = await screen.findByRole("switch", { name: "Polish" });
+    await waitFor(() => expect(aiToggle).toBeChecked());
+
+    const panel = await getProviderSetupPanel();
+    await user.click(within(panel).getByRole("button", { name: "Add Google Gemini API key" }));
+    await user.type(await screen.findByLabelText("API Key"), "gemini-key");
+    await user.click(screen.getByRole("button", { name: "Save API Key" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("API key saved", expect.anything()));
+    await act(async () => {
+      await eventListeners.get("api-key-saved")?.({ payload: { provider: "gemini" } });
     });
+
+    expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
+    expect(screen.getByRole("switch", { name: "Polish", hidden: true })).toBeChecked();
+    expect(screen.getByRole("group", { name: "Provider", hidden: true })).toHaveTextContent("OpenAI");
+
+    const options = vi.mocked(toast.success).mock.calls.find(([message]) => message === "API key saved")?.[1];
+    const action = options?.action as { label: string; onClick: () => void };
+    expect(action.label).toBe("Use this provider");
+    act(() => action.onClick());
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("update_ai_settings", {
+        enabled: true,
+        provider: "gemini",
+        model: "gemini-3.8-flash",
+      }),
+    );
+  });
+
+  it("keeps a rejected key in the field and says why there", async () => {
+    vi.mocked(saveApiKey).mockRejectedValueOnce(new Error("This key was rejected"));
+    const user = userEvent.setup();
+    renderWithProviders();
+    const panel = await getProviderSetupPanel();
+    await user.click(within(panel).getByRole("button", { name: "Add OpenAI API key" }));
+    await user.type(await screen.findByLabelText("API Key"), "bad-key");
+    await user.click(screen.getByRole("button", { name: "Save API Key" }));
+
+    expect(await screen.findByText("This key was rejected")).toBeInTheDocument();
+    expect(screen.getByLabelText("API Key")).toHaveValue("bad-key");
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("loads only the active provider's models until the provider dialog opens", async () => {
+    configureOpenAI(true);
+    modelDiscovery.hiddenProviders = new Set(Object.keys(providerModels));
+    renderWithProviders();
+    await screen.findByRole("group", { name: "Provider" });
+    await waitFor(() => expect(modelDiscovery.fetchModels).toHaveBeenCalled());
+    expect(modelDiscovery.fetchModels.mock.calls.map(([id]) => id)).toEqual(["openai"]);
+
+    await getProviderSetupPanel();
+    await waitFor(() =>
+      expect(new Set(modelDiscovery.fetchModels.mock.calls.map(([id]) => id))).toEqual(
+        new Set(["openai", "gemini", "anthropic", "groq"]),
+      ),
+    );
+  });
+
+  it("does not resubscribe its events when the active provider changes", async () => {
+    configureOpenAI(true);
+    renderWithProviders();
+    await screen.findByRole("group", { name: "Provider" });
+    const events = ["ai-ready", "api-key-saved", "api-key-removed", "ai-enabled-changed"];
+    const before = events.map((event) => eventListeners.get(event));
+    expect(before.every(Boolean)).toBe(true);
+    aiSettingsResponse = { ...enabledAISettings, provider: "gemini", model: "gemini-3.8-flash" };
+    await act(async () => {
+      await eventListeners.get("ai-ready")?.({ payload: undefined });
+    });
+    expect(events.map((event) => eventListeners.get(event))).toEqual(before);
+  });
+
+  it("puts nearby text on the main surface while Polish can send it", async () => {
+    configureOpenAI(true);
+    enhancementOptionsResponse = { preset: "CleanDictation" };
+    renderWithProviders();
+    expect(await screen.findByRole("switch", { name: "Use nearby text" })).toBeVisible();
+    expect(screen.getByRole("button", { name: /more options/i })).toHaveAttribute("aria-expanded", "false");
   });
 
   it.each([
@@ -1503,7 +1448,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    const language = await screen.findByRole("combobox", { name: "Final language" });
+    const language = await screen.findByRole("combobox", { name: /^Final language/ });
     await waitFor(() => expect(language).toBeEnabled());
     await user.click(language);
     await user.click(await screen.findByRole("option", { name: "English" }));
@@ -1695,9 +1640,8 @@ describe("EnhancementsSection", () => {
     resolveWritingSettings(loadedWritingSettings);
     await waitFor(() => expect(addRuleButton).toBeEnabled());
     await user.click(addRuleButton);
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Match"), { target: { value: "new phrase" } });
-    fireEvent.change(screen.getByLabelText("Replace"), { target: { value: "new text" } });
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "new phrase" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "new text" } });
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_writing_settings", {
       settings: expect.objectContaining({ replacements: [
@@ -1716,7 +1660,7 @@ describe("EnhancementsSection", () => {
     await waitFor(() => expect(addRule).toBeEnabled());
     await user.click(addRule);
 
-    const appInput = await screen.findByRole("textbox", { name: "App or website 1" });
+    const appInput = await screen.findByRole("combobox", { name: "App or website 1" });
     await user.type(appInput, "Slack");
     await user.keyboard("{Enter}");
 
@@ -1917,7 +1861,7 @@ describe("EnhancementsSection", () => {
 
     await waitFor(() => {
       expect(saveCount).toBe(2);
-      expect(screen.getByRole("button", { name: "Delete row 2" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Delete second" })).toBeInTheDocument();
     });
     expect(toast.error).not.toHaveBeenCalledWith("stale save failed");
   });
@@ -2344,7 +2288,7 @@ describe("EnhancementsSection", () => {
   });
 
   describe("Polish failure banner", () => {
-    const authCopy = "Polish failed. Your API key was rejected. Update it in provider settings.";
+    const authCopy = "Polish failed. Your API key was rejected.";
 
     beforeEach(() => {
       configureOpenAI();

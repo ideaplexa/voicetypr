@@ -1,4 +1,5 @@
 import { Button } from "@/components/settings/SettingsButton";
+import { Badge } from "@/components/ui/badge";
 import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { Radio } from "@base-ui/react/radio";
 import {
@@ -24,7 +25,7 @@ export interface CloudModelCardProps {
   clearActiveRemote: () => Promise<void>;
   openCloudModal: (providerId: string, mode: "connect" | "update") => void;
   onDisconnect: (modelName: string) => void;
-  onModelChange: (providerId: string, modelId: string, requiresSetup: boolean) => void;
+  onModelChange: (providerId: string, modelId: string) => void;
   footer?: ReactNode;
 }
 
@@ -62,10 +63,17 @@ export function CloudModelCard({
       <div className="flex flex-wrap items-center gap-3 px-4 py-3">
         <ProviderBrandIcon providerId={name} size={7} className="shrink-0" />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13.5px] font-medium leading-[normal] text-foreground">
-            {providerName}
-          </p>
-          <p className="mt-0.5 truncate text-xs leading-[normal] text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-2">
+            <p className="truncate text-[13.5px] font-medium leading-[normal] text-foreground">
+              {providerName}
+            </p>
+            {model.recommended ? (
+              <Badge variant="secondary" className="bg-sage-bg text-sage">
+                Recommended
+              </Badge>
+            ) : null}
+          </div>
+          <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
             {hasChoices ? cloudCapabilityLabel(model.engine) : `${modelDisplayName} · ${cloudCapabilityLabel(model.engine)}`}
             {ready ? "" : " · Needs a key"}
           </p>
@@ -78,7 +86,7 @@ export function CloudModelCard({
             }))}
             value={selectedModelId}
             onValueChange={(modelId) => {
-              if (modelId != null) void onModelChange(name, modelId, model.requires_setup);
+              if (modelId != null) void onModelChange(name, modelId);
             }}
           >
             <SelectTrigger

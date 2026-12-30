@@ -4,6 +4,8 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelsSection } from "../ModelsSection";
 import type { CloudModelInfo, LocalModelInfo } from "@/types";
@@ -12,7 +14,9 @@ const updateSettings = vi.fn();
 const refreshSettings = vi.fn();
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(), emit: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({
     settings: {
@@ -185,11 +189,11 @@ describe("Transcription source cards", () => {
     const user = userEvent.setup();
     const props = renderModels();
     expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Soniox v6 · Live · File")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Another computer" }));
     expect(screen.getByRole("button", { name: "Another computer" })).toHaveAttribute("aria-pressed", "true");
     expect(await screen.findByText("No remote Voicetyprs configured")).toBeInTheDocument();
-    expect(screen.queryByText("Soniox v6 · Live · File")).not.toBeInTheDocument();
+    expect(screen.queryByText("Soniox v6 · Shows words as you speak · Audio files")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "This Mac" }));
     expect(screen.getByRole("button", { name: "This Mac" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Cloud" }));
@@ -279,7 +283,7 @@ describe("Transcription source cards", () => {
     try {
       render(<ControlledSources currentModel="tiny" initialFilter="cloud" />);
       expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByText("Soniox v6 · Live · File")).toBeInTheDocument();
+      expect(screen.getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
       expect(errorSpy.mock.calls.flat().some((arg) => typeof arg === "string" && arg.includes("Cannot update a component"))).toBe(false);
     } finally {
       errorSpy.mockRestore();
@@ -345,8 +349,8 @@ describe("Transcription source cards", () => {
         ["groq", groq],
       ],
     });
-    expect(screen.getByText("GPT Transcribe · After you stop · File")).toBeInTheDocument();
-    expect(screen.getByText("Soniox v6 · Live · File")).toBeInTheDocument();
+    expect(screen.getByText("GPT Transcribe · Shows words after you stop · Audio files")).toBeInTheDocument();
+    expect(screen.getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
     expect(
       screen.getByRole("combobox", { name: "Groq transcription model" }),
     ).toBeInTheDocument();
@@ -392,7 +396,7 @@ describe("Transcription source cards", () => {
     props.rerender(<ModelsSection {...props} downloadProgress={{}} />);
   });
 
-  it("persists and activates a selected curated model", async () => {
+  it("saves a chosen model without switching what transcribes", async () => {
     const user = userEvent.setup();
     const props = renderModels({
       models: [
@@ -408,7 +412,54 @@ describe("Transcription source cards", () => {
         modelId: "whisper-large-v3",
       }),
     );
-    expect(props.refreshModels).toHaveBeenCalled();
-    expect(props.onSelect).toHaveBeenCalledWith("groq");
+    await waitFor(() => expect(props.refreshModels).toHaveBeenCalled());
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("set_active_remote_server", expect.anything());
+
+    await user.click(screen.getByRole("radio", { name: "Use Groq" }));
+    await waitFor(() => expect(props.onSelect).toHaveBeenCalledWith("groq"));
+  });
+
+  it("saves a new provider's key without switching to it, and offers to", async () => {
+    const user = userEvent.setup();
+    const props = renderModels({
+      models: [["openai", openai], ["soniox", { ...soniox, requires_setup: true }]],
+    });
+    await user.click(screen.getByRole("button", { name: "Add key" }));
+    await user.type(screen.getByLabelText("API Key"), "a-key");
+    await user.click(screen.getByRole("button", { name: "Save API Key" }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Soniox key saved", expect.anything()));
+    expect(props.onSelect).not.toHaveBeenCalled();
+    const [[, saved]] = vi.mocked(toast.success).mock.calls;
+    const options = saved as unknown as {
+      action: { label: string; onClick: () => void };
+    };
+    expect(options.action.label).toBe("Use Soniox");
+    options.action.onClick();
+    await waitFor(() => expect(props.onSelect).toHaveBeenCalledWith("soniox"));
+  });
+
+  it("asks before removing the key of the provider in use", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ask).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    renderModels({ models: [["openai", openai]] });
+    const removed = () => vi.mocked(invoke).mock.calls.some(([command]) => command === "keyring_delete");
+
+    await user.click(screen.getByRole("button", { name: "Remove key" }));
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(removed()).toBe(false);
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Remove key" }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith({ current_model: "", current_model_engine: "whisper" }),
+    );
+    expect(removed()).toBe(true);
+  });
+
+  it("marks only the suggested cloud provider as recommended", () => {
+    renderModels();
+    expect(screen.getAllByText("Recommended")).toHaveLength(1);
   });
 });

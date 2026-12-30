@@ -7,6 +7,9 @@ export interface BareModifierSpec {
   side: string;
 }
 
+/** How a captured lone modifier will record, so its label says so. */
+export type HotkeyCaptureMode = "hold" | "toggle" | "hybrid";
+
 export interface HotkeyInputProps {
   value: string;
   onChange: (value: string) => void;
@@ -23,4 +26,8 @@ export interface HotkeyInputProps {
    *  toggle and no Save/Cancel/Edit buttons. Selections report live via onChange /
    *  onBareModifier so the parent owns the controls. */
   inline?: boolean;
+  /** Inline only: Escape was pressed, so the parent closes its editor. */
+  onCancel?: () => void;
+  /** The recording mode a lone modifier would get. */
+  mode?: HotkeyCaptureMode;
 }

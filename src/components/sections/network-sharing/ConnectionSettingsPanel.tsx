@@ -227,7 +227,7 @@ export function ConnectionSettingsPanel({
             <button
               onClick={onSavePort}
               disabled={savingPort}
-              className="p-2 rounded-md bg-green-500/10 text-green-600 hover:bg-green-500/20 disabled:opacity-50 transition-colors"
+              className="p-2 rounded-md bg-sage-bg text-sage hover:bg-sage-bg/70 disabled:opacity-50 transition-colors"
               title="Save and restart server"
             >
               <Check className="h-4 w-4" />
@@ -265,7 +265,6 @@ export function ConnectionSettingsPanel({
               type="button"
               onClick={onTogglePasswordVisibility}
               className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-foreground transition-colors"
-              tabIndex={-1}
               aria-label={showPassword ? "Hide password" : "Show password"}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -275,7 +274,7 @@ export function ConnectionSettingsPanel({
             <button
               onClick={onSavePassword}
               disabled={savingPassword}
-              className="p-2 rounded-md bg-green-500/10 text-green-600 hover:bg-green-500/20 disabled:opacity-50 transition-colors"
+              className="p-2 rounded-md bg-sage-bg text-sage hover:bg-sage-bg/70 disabled:opacity-50 transition-colors"
               title="Save password"
             >
               <Check className="h-4 w-4" />

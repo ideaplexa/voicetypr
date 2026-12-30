@@ -18,6 +18,8 @@ const log = createLogger("app-shell");
 
 import type { SourceFilterProps } from "@/components/sections/models/types";
 
+const TRAY_ICON = isMacOS ? "Menu-bar icon" : "Tray icon";
+
 interface AppShellProps extends SourceFilterProps {
   activeSection: ScreenId;
   onSectionChange: (section: ScreenId) => void;
@@ -53,15 +55,15 @@ export function AppShell({
       const status = await retryTrayCreation();
       setTrayStatus(status);
       if (status.available) {
-        toast.success("Menu-bar icon restored");
+        toast.success(`${TRAY_ICON} restored`);
       } else {
         toast.error(
-          "Menu-bar icon is still unavailable. Keep this window open and report the issue.",
+          `${TRAY_ICON} is still unavailable. Keep this window open and report the issue.`,
         );
       }
     } catch (error) {
       log.error("Failed to retry tray creation:", error);
-      toast.error("Could not retry the menu-bar icon. Keep this window open and report the issue.");
+      toast.error(`Could not retry the ${TRAY_ICON.toLowerCase()}. Keep this window open and report the issue.`);
     } finally {
       setIsRetryingTray(false);
     }
@@ -86,9 +88,9 @@ export function AppShell({
         {trayUnavailable ? (
           <Alert variant="destructive" className="mx-4 mt-4">
             <CircleAlert />
-            <AlertTitle>Menu-bar icon unavailable</AlertTitle>
+            <AlertTitle>{TRAY_ICON} unavailable</AlertTitle>
             <AlertDescription>
-              Voicetypr could not create its menu-bar icon after {trayStatus.attempts} attempts.
+              Voicetypr could not create its {TRAY_ICON.toLowerCase()} after {trayStatus.attempts} attempts.
               Keep this window open, then retry or submit a bug report with the included diagnostic.
             </AlertDescription>
             <AlertAction>

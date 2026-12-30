@@ -35,37 +35,23 @@ pub fn next_ai_enabled(current: bool, can_enable: bool) -> Option<bool> {
     }
 }
 
-fn clean_dictation_options() -> serde_json::Value {
-    serde_json::json!({ "preset": "CleanDictation" })
-}
-
-fn personal_dictation_options() -> serde_json::Value {
-    serde_json::json!({ "preset": "PersonalDictation" })
-}
-
-/// Pure decision: when enabling Polish, should the stored global preset be
-/// normalized to Clean? Clean is the only enabled global preset; reshaping is
-/// selected through per-app rules. Any stored preset that does not already
-/// resolve to Clean is normalized so a tray or shortcut enable cannot resurrect
-/// PersonalDictation or a legacy global reshaping preset.
-pub fn should_normalize_preset_to_clean_on_enable(stored_preset: Option<&str>) -> bool {
-    match stored_preset {
-        Some(preset) => {
-            crate::ai::prompts::migrate_preset_str(preset, true)
-                != crate::ai::prompts::EnhancementPreset::CleanDictation
-        }
-        None => false,
+/// Stages the Polish on/off switch. Turning it on also settles the style (the
+/// onboarding pick once, else the one already chosen, else Clean): a preset that
+/// needs no AI would mean "on but never polishing". Turning it off leaves the
+/// style and language saved for next time.
+pub fn stage_polish_switch<R: tauri::Runtime>(
+    store: &tauri_plugin_store::Store<R>,
+    enabled: bool,
+) -> Result<(), String> {
+    store.set("ai_enabled", serde_json::Value::Bool(enabled));
+    if enabled {
+        let options = crate::ai::starting_style::take_enabled_options(store);
+        store.set(
+            "enhancement_options",
+            serde_json::to_value(options).map_err(|e| e.to_string())?,
+        );
     }
-}
-
-fn stored_global_preset_needs_clean_normalization(app: &AppHandle) -> Result<bool, String> {
-    let store = app.store("settings").map_err(|e| e.to_string())?;
-    let raw = store.get("enhancement_options").and_then(|value| {
-        value
-            .get("preset")
-            .and_then(|p| p.as_str().map(String::from))
-    });
-    Ok(should_normalize_preset_to_clean_on_enable(raw.as_deref()))
+    Ok(())
 }
 
 pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
@@ -86,30 +72,9 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
 
     match next_ai_enabled(current, can_enable) {
         Some(true) => {
-            // Enabling ai_enabled alone is not enough to polish: the resolver
-            // only runs AI when the effective preset requires it. A preset left
-            // at PersonalDictation means "on but never polishing," and a stale
-            // global reshaping preset (Notes/Message/…) would silently reshape.
-            // Move the global preset in lockstep with the switch (mirrors the
-            // Polish screen toggle) — Clean is the only "on" global preset now,
-            // reshaping is per-app — so the tray/shortcut can't persist an
-            // inert or legacy-reshaping state without the screen's migration.
-            let normalize_to_clean = stored_global_preset_needs_clean_normalization(&app)?;
             crate::commands::settings::persist_settings_and_invalidate(
                 &app,
-                move |store| {
-                    store.set("ai_enabled", serde_json::Value::Bool(true));
-                    if store.has(crate::ai::starting_style::KEY) {
-                        let options = crate::ai::starting_style::take_enabled_options(store);
-                        store.set(
-                            "enhancement_options",
-                            serde_json::to_value(options).map_err(|e| e.to_string())?,
-                        );
-                    } else if normalize_to_clean {
-                        store.set("enhancement_options", clean_dictation_options());
-                    }
-                    Ok(())
-                },
+                |store| stage_polish_switch(store, true),
                 std::convert::identity,
             )
             .await?;
@@ -123,11 +88,7 @@ pub async fn toggle_ai_formatting(app: AppHandle) -> Result<(), String> {
         Some(false) => {
             crate::commands::settings::persist_settings_and_invalidate(
                 &app,
-                |store| {
-                    store.set("ai_enabled", serde_json::Value::Bool(false));
-                    store.set("enhancement_options", personal_dictation_options());
-                    Ok(())
-                },
+                |store| stage_polish_switch(store, false),
                 std::convert::identity,
             )
             .await?;

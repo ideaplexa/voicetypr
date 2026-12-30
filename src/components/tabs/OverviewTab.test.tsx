@@ -1,10 +1,12 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettings, TranscriptionHistory } from "@/types";
 import type { KeptRecording } from "@/lib/home-needs";
 import { invoke } from "@tauri-apps/api/core";
 import { takeHistoryInspection } from "@/lib/history-inspection";
+import { DISCARD_UNDO_MS } from "@/lib/kept-discard";
+import { toast, Toaster } from "sonner";
 import { OverviewTab } from "./OverviewTab";
 
 const mock = vi.hoisted(() => ({
@@ -18,7 +20,7 @@ const mock = vi.hoisted(() => ({
   kept: [] as KeptRecording[],
   update: { available: null as null | { version: string }, checking: false, install: "idle" as "idle" | "prompting" | "installing" | "restart_pending", restartVersion: null as string | null },
   words: 3,
-  recent: { history: [] as TranscriptionHistory[], totalCount: 0, isLoading: false },
+  recent: { history: [] as TranscriptionHistory[], totalCount: 0, isLoading: false, loadError: null as string | null, refreshHistory: vi.fn(async () => {}) },
   promptInstall: vi.fn(),
   restartNow: vi.fn(),
   refreshKept: vi.fn(),
@@ -78,7 +80,7 @@ beforeEach(() => {
   mock.kept = [];
   mock.update = { available: null, checking: false, install: "idle", restartVersion: null };
   mock.words = 3;
-  mock.recent = { history: [], totalCount: 0, isLoading: false };
+  mock.recent = { ...mock.recent, history: [], totalCount: 0, isLoading: false, loadError: null, refreshHistory: vi.fn(async () => {}) };
   mock.promptInstall.mockClear();
   mock.refreshKept.mockClear();
   vi.mocked(invoke).mockClear();
@@ -152,7 +154,7 @@ describe("Home hero", () => {
 describe("Recent dictations", () => {
   it("renders rich rows with brand fallback, polish, relative time, facts and copy feedback", async () => {
     const item = dictation({});
-    mock.recent = { history: [item], totalCount: 6, isLoading: false };
+    mock.recent = { ...mock.recent, history: [item], totalCount: 6, isLoading: false };
     const onNavigate = vi.fn();
     const user = userEvent.setup();
     render(<OverviewTab onNavigate={onNavigate} />);
@@ -184,7 +186,7 @@ describe("Recent dictations", () => {
   });
 
   it("shows skeleton rows while history loads", () => {
-    mock.recent = { history: [], totalCount: 0, isLoading: true };
+    mock.recent = { ...mock.recent, history: [], totalCount: 0, isLoading: true };
     render(<OverviewTab />);
     expect(screen.getByLabelText("Loading recent dictations")).toBeInTheDocument();
   });
@@ -266,10 +268,43 @@ describe("Home attention and tips", () => {
     render(<OverviewTab />);
     const section = screen.getByRole("region", { name: "Needs you" });
     expect(within(section).getByRole("button", { name: /Retry/ })).toBeEnabled();
-    await userEvent.setup().click(within(section).getByRole("button", { name: /Discard/ }));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(within(section).getByRole("button", { name: /Discard/ }));
+      expect(screen.queryByRole("region", { name: "Needs you" })).not.toBeInTheDocument();
+      expect(invoke).not.toHaveBeenCalledWith("discard_kept_dictation", expect.anything());
+      await vi.advanceTimersByTimeAsync(DISCARD_UNDO_MS);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(invoke).toHaveBeenCalledWith("discard_kept_dictation", { id: "k1" });
-    await waitFor(() => expect(mock.refreshKept).toHaveBeenCalled());
+    expect(mock.refreshKept).toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalledWith("retry_kept_dictation", expect.anything());
+  });
+
+  it("brings a discarded recording back on Undo without deleting its audio", async () => {
+    mock.kept = [{ id: "undo-me", engine_short: "Parakeet v3", alt_engine_short: null, alt_engine_id: null, remaining_ms: 540_000, busy: false }];
+    toast.dismiss();
+    render(<><OverviewTab /><Toaster /></>);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /Discard/ }));
+      await vi.advanceTimersByTimeAsync(100);
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(screen.getByRole("button", { name: /Discard/ })).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(DISCARD_UNDO_MS * 2);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(invoke).not.toHaveBeenCalledWith("discard_kept_dictation", expect.anything());
+  });
+
+  it("says history failed to load instead of claiming there are no dictations", async () => {
+    mock.recent = { ...mock.recent, loadError: "Couldn't load history" };
+    render(<OverviewTab />);
+    expect(screen.queryByText("No dictations yet")).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    expect(mock.recent.refreshHistory).toHaveBeenCalledOnce();
   });
 
   it("keeps no-speech audio in Home after closing its island card", async () => {

@@ -19,7 +19,7 @@ function elapsedLabel(seconds: number) {
 function useRecordingClock() {
   const [recording, setRecording] = useState(false);
   const [startedAt, setStartedAt] = useState<number | null>(null);
-  const [elapsed, setElapsed] = useState(4);
+  const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,16 +43,27 @@ function useRecordingClock() {
       setElapsed(0);
     } else {
       setStartedAt(null);
-      setElapsed(4);
     }
   });
 
   useEffect(() => {
     if (!recording || startedAt === null) return;
     const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+    // Nobody sees the clock while the window is hidden, so it stops and catches up on return.
+    let timer: number | undefined;
+    const sync = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 1000);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [recording, startedAt]);
 
   return { recording, elapsed };
@@ -75,7 +86,7 @@ function Waveform({ active }: { active: boolean }) {
   );
 }
 
-export function HomeHero({ caps, holdToTalk, hybrid = false, statusLabel = null, onStatusOpen }: { caps: string[]; holdToTalk: boolean; hybrid?: boolean; statusLabel?: string | null; onStatusOpen?: () => void }) {
+export function HomeHero({ caps, holdToTalk, hybrid = false, statusLabel = null, readyLabel = null, onStatusOpen }: { caps: string[]; holdToTalk: boolean; hybrid?: boolean; statusLabel?: string | null; /** What will turn speech into text, once it can. */ readyLabel?: string | null; onStatusOpen?: () => void }) {
   const { recording, elapsed } = useRecordingClock();
   return (
     <section
@@ -105,17 +116,24 @@ export function HomeHero({ caps, holdToTalk, hybrid = false, statusLabel = null,
           </button>
         ) : null}
       </div>
-      <div className="absolute bottom-6 right-7 z-10 hidden items-center gap-2.5 rounded-full bg-[#121316] py-[7px] pl-[11px] pr-[13px] text-white shadow-lg @min-[720px]:flex">
-        <AudioLines aria-hidden className={`size-[15px] ${recording ? "text-sage" : "text-white/85"}`} />
-        <span aria-hidden className="flex h-4 items-end gap-[2px]">
-          {[4, 7, 11, 6, 13, 16, 9, 14, 7, 11, 5, 9, 4].map((height, index) => (
-            <span key={index} className={`w-[2px] rounded-full bg-[#8FD1A8] ${recording && index % 2 === 0 ? "animate-pulse" : ""}`} style={{ height }} />
-          ))}
-        </span>
-        <span className="min-w-[29px] text-right font-mono text-[11px] text-white/70" aria-label={recording ? `Recording for ${elapsedLabel(elapsed)}` : "Dictation preview"}>
-          {elapsedLabel(elapsed)}
-        </span>
-      </div>
+      {recording ? (
+        <div className="absolute bottom-6 right-7 z-10 hidden items-center gap-2.5 rounded-full bg-[#121316] py-[7px] pl-[11px] pr-[13px] text-white shadow-lg @min-[720px]:flex">
+          <AudioLines aria-hidden className="size-[15px] text-sage" />
+          <span aria-hidden className="flex h-4 items-end gap-[2px]">
+            {[4, 7, 11, 6, 13, 16, 9, 14, 7, 11, 5, 9, 4].map((height, index) => (
+              <span key={index} className={`w-[2px] rounded-full bg-[#8FD1A8] ${index % 2 === 0 ? "animate-pulse" : ""}`} style={{ height }} />
+            ))}
+          </span>
+          <span className="min-w-[29px] text-right font-mono text-[11px] text-white/70" aria-label={`Recording for ${elapsedLabel(elapsed)}`}>
+            {elapsedLabel(elapsed)}
+          </span>
+        </div>
+      ) : readyLabel ? (
+        <p className="absolute bottom-6 right-7 z-10 hidden max-w-[45%] items-center gap-2 rounded-full border border-border bg-card/90 px-3 py-[6px] text-[12px] font-medium text-muted-foreground shadow-2xs @min-[720px]:flex">
+          <span aria-hidden className="size-[7px] shrink-0 rounded-full bg-sage" />
+          <span className="truncate">{readyLabel}</span>
+        </p>
+      ) : null}
     </section>
   );
 }

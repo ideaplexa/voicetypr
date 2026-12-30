@@ -1,6 +1,5 @@
 import { recordEvent } from "@/lib/observability";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AISettings } from "@/types/ai";
@@ -12,6 +11,7 @@ import type {
 } from "@/types/providers";
 import { toProviderConfig } from "@/types/providers";
 import { useAllProviderModels } from "@/hooks/useProviderModels";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { getApiKey, hasApiKey, removeApiKey, saveApiKey } from "@/utils/keyring";
 import { getErrorMessage } from "@/utils/error";
 import { createLogger } from "@/lib/logger";
@@ -39,6 +39,8 @@ export type ProviderTab = "cloud" | "local";
 export interface UseAiProviderSettingsOptions {
   readinessAiReady: boolean | undefined;
   settingsLoaded: boolean;
+  /** The provider dialog is open, so every provider's models are needed. */
+  providerSetupOpen?: boolean;
   /** Flip the formatting preset after Polish turns on (preset → CleanDictation). */
   onPolishEnabled: () => Promise<void>;
   /** Keep the provider picker expanded after a model is selected. */
@@ -54,6 +56,7 @@ export interface UseAiProviderSettingsOptions {
 export function useAiProviderSettings({
   readinessAiReady,
   settingsLoaded,
+  providerSetupOpen = false,
   onPolishEnabled,
   onModelSelected,
   onEnabledModelSelected,
@@ -226,9 +229,10 @@ export function useAiProviderSettings({
         }
 
         if (signal?.aborted) return null;
-        for (const provider of listedProviders) {
-          if (provider.isCustom || isAgentCliProvider(provider.id)) continue;
-          void fetchModels(provider.id, signal);
+        // Only the active provider's models are shown before the dialog opens.
+        const active = listedProviders.find(({ id }) => id === loadedAISettings.provider);
+        if (active && !active.isCustom && !isAgentCliProvider(active.id)) {
+          void fetchModels(active.id, signal);
         }
 
         return loadedAISettings;
@@ -271,115 +275,72 @@ export function useAiProviderSettings({
     [probeAgentCli, fetchModels],
   );
 
+  const requestedModelsRef = useRef(new Set<string>());
   useEffect(() => {
-    const unlistenReady = listen("ai-ready", async () => {
-      if (!settingsLoaded) return;
-      const loadedAISettings = normalizeAISettings(
-        await invoke<AISettingsResponse>("get_ai_settings"),
-      );
-      setAISettings(loadedAISettings);
-      if (loadedAISettings.provider && !isAgentCliProvider(loadedAISettings.provider)) {
-        setProviderApiKeys((prev) => ({
-          ...prev,
-          [loadedAISettings.provider]: true,
-        }));
+    if (!providerSetupOpen) {
+      requestedModelsRef.current.clear();
+      return;
+    }
+    for (const provider of providers) {
+      if (provider.isCustom || isAgentCliProvider(provider.id)) continue;
+      if (requestedModelsRef.current.has(provider.id) || getModels(provider.id).length > 0) continue;
+      requestedModelsRef.current.add(provider.id);
+      void fetchModels(provider.id);
+    }
+  }, [providerSetupOpen, providers, getModels, fetchModels]);
+
+  useTauriEvent("ai-ready", async () => {
+    if (!settingsLoaded) return;
+    const loadedAISettings = normalizeAISettings(
+      await invoke<AISettingsResponse>("get_ai_settings"),
+    );
+    setAISettings(loadedAISettings);
+    if (loadedAISettings.provider && !isAgentCliProvider(loadedAISettings.provider)) {
+      setProviderApiKeys((prev) => ({ ...prev, [loadedAISettings.provider]: true }));
+    }
+  });
+
+  // A saved key says nothing about which provider is active or whether Polish
+  // is on, so both come from the backend as they are.
+  useTauriEvent<{ provider?: string }>("api-key-saved", async ({ provider }) => {
+    setAISettings(
+      normalizeAISettings(await invoke<AISettingsResponse>("get_ai_settings")),
+    );
+    if (provider) setProviderApiKeys((prev) => ({ ...prev, [provider]: true }));
+  });
+
+  useTauriEvent<{ provider: string }>("api-key-removed", async ({ provider }) => {
+    let providerStillConfigured = false;
+    if (provider === "custom" || provider === "openai") {
+      try {
+        providerStillConfigured = normalizeAISettings(
+          await invoke<AISettingsResponse>("get_ai_settings_for_provider", { provider }),
+        ).hasApiKey;
+      } catch (error) {
+        log.error(`Failed to refresh ${provider} provider readiness after key removal:`, error);
       }
-    });
+    }
+    setProviderApiKeys((prev) => ({ ...prev, [provider]: providerStillConfigured }));
+    clearModels(provider);
+    requestedModelsRef.current.delete(provider);
 
-    const unlistenApiKey = listen("api-key-saved", async (event) => {
-      const loadedAISettings = normalizeAISettings(
-        await invoke<AISettingsResponse>("get_ai_settings"),
-      );
-      const provider = (event.payload as { provider?: string }).provider;
-      if (!provider || provider === loadedAISettings.provider) {
-        setAISettings(loadedAISettings);
-      } else {
-        const rememberedModel = loadedAISettings.modelsByProvider[provider] || "";
-        setAISettings({
-          ...loadedAISettings,
-          provider,
-          enabled: false,
-          model: rememberedModel,
-          hasApiKey: true,
-        });
-      }
+    if (aiSettings.provider !== provider || providerStillConfigured) return;
+    setAISettings((prev) => ({
+      ...prev,
+      enabled: false,
+      provider: "",
+      model: "",
+      hasApiKey: false,
+      savedStyle: null,
+    }));
+    await invoke("update_ai_settings", { enabled: false, provider: "", model: "" });
+    await onActiveProviderCleared();
+  });
 
-      if (provider) {
-        setProviderApiKeys((prev) => ({ ...prev, [provider]: true }));
-      }
-    });
-
-    const unlistenApiKeyRemoved = listen<{ provider: string }>("api-key-removed", async (event) => {
-      let providerStillConfigured = false;
-
-      if (event.payload.provider === "custom" || event.payload.provider === "openai") {
-        try {
-          const providerSettings = normalizeAISettings(
-            await invoke<AISettingsResponse>("get_ai_settings_for_provider", {
-              provider: event.payload.provider,
-            }),
-          );
-          providerStillConfigured = providerSettings.hasApiKey;
-          setProviderApiKeys((prev) => ({
-            ...prev,
-            [event.payload.provider]: providerStillConfigured,
-          }));
-        } catch (error) {
-          log.error(
-            `Failed to refresh ${event.payload.provider} provider readiness after key removal:`,
-            error,
-          );
-          setProviderApiKeys((prev) => ({
-            ...prev,
-            [event.payload.provider]: false,
-          }));
-        }
-      } else {
-        setProviderApiKeys((prev) => ({
-          ...prev,
-          [event.payload.provider]: false,
-        }));
-      }
-
-      clearModels(event.payload.provider);
-
-      const isCurrentProviderRemoved =
-        aiSettings.provider === event.payload.provider && !providerStillConfigured;
-
-      if (isCurrentProviderRemoved) {
-        setAISettings((prev) => ({
-          ...prev,
-          enabled: false,
-          provider: "",
-          model: "",
-          hasApiKey: false,
-        }));
-
-        await invoke("update_ai_settings", {
-          enabled: false,
-          provider: "",
-          model: "",
-        });
-        await onActiveProviderCleared();
-      }
-    });
-
-    const unlistenAiEnabledChanged = listen<boolean>("ai-enabled-changed", (event) => {
-      setAISettings((prev) => ({ ...prev, enabled: event.payload }));
-      if (event.payload) void syncPersistedNativeReasoning(aiSettings.provider, setAISettings);
-    });
-
-    return () => {
-      Promise.all([
-        unlistenReady,
-        unlistenApiKey,
-        unlistenApiKeyRemoved,
-        unlistenAiEnabledChanged,
-      ]).then((fns) => {
-        fns.forEach((fn) => fn());
-      });
-    };
-  }, [settingsLoaded, aiSettings.provider, clearModels, onActiveProviderCleared]);
+  useTauriEvent<boolean>("ai-enabled-changed", (enabled) => {
+    setAISettings((prev) => ({ ...prev, enabled }));
+    if (enabled) void syncPersistedNativeReasoning(aiSettings.provider, setAISettings);
+  });
 
   useNativeFastModeUnavailable(setAISettings);
 
@@ -430,7 +391,7 @@ export function useAiProviderSettings({
       fetchModels,
     );
     if (!recommendedModel) {
-      toast.error("No recommended model was available. Choose a model below.");
+      toast.info("Key saved. Choose a model, then Use this provider.");
       return false;
     }
     await enablePolishForProviderModel(providerId, recommendedModel.id, modelsByProvider);
@@ -517,41 +478,29 @@ export function useAiProviderSettings({
 
       setProviderApiKeys((prev) => ({ ...prev, [selectedProvider]: true }));
 
+      setAISettings((prev) => ({
+        ...prev,
+        modelsByProvider: { ...prev.modelsByProvider, ...modelsByProvider },
+      }));
+
       if (shouldAutoEnable) {
-        const didEnable = await enableGuidedProvider(selectedProvider, modelsByProvider);
-        if (!didEnable) {
-          setAISettings((prev) => ({
-            ...prev,
-            provider: selectedProvider,
-            enabled: false,
-            model: rememberedModel,
-            hasApiKey: true,
-            modelsByProvider: {
-              ...prev.modelsByProvider,
-              ...modelsByProvider,
-            },
-          }));
-        }
+        await enableGuidedProvider(selectedProvider, modelsByProvider);
+      } else if (selectedProvider === aiSettings.provider) {
+        setAISettings((prev) => ({ ...prev, hasApiKey: true }));
+        toast.success("API key updated");
       } else {
-        setAISettings((prev) => ({
-          ...prev,
-          provider: selectedProvider,
-          enabled: prev.provider === selectedProvider ? prev.enabled : false,
-          model: rememberedModel,
-          hasApiKey: true,
-          modelsByProvider: {
-            ...prev.modelsByProvider,
-            ...modelsByProvider,
+        // Only the key was saved: the active provider keeps polishing.
+        toast.success("API key saved", {
+          action: {
+            label: "Use this provider",
+            onClick: () => void selectModelRef.current(selectedProvider, rememberedModel, { autoDefault: true }),
           },
-        }));
-        toast.success("API key saved securely");
+        });
       }
 
       setShowApiKeyModal(false);
       setGuidedSetupProvider(null);
-    } catch (error) {
-      const message = getErrorMessage(error, "Failed to save API key");
-      toast.error(message);
+      if (getModels(selectedProvider).length === 0) void fetchModels(selectedProvider);
     } finally {
       setIsLoading(false);
     }
@@ -577,11 +526,15 @@ export function useAiProviderSettings({
     try {
       const hasKey = providerApiKeys[providerId];
       const shouldEnable = hasKey ? aiSettings.enabled : false;
-      if (options?.autoDefault && !modelId && isAgentCliProvider(providerId)) {
+      if (options?.autoDefault && !modelId) {
         if (!selectionIsCurrent()) return;
         const recommended = await resolveFastRecommendedModel(providerId, getDisplayModels, fetchModels);
         if (!selectionIsCurrent()) return;
         modelId = recommended?.id ?? "";
+        if (!modelId && !isAgentCliProvider(providerId)) {
+          toast.error("Choose a model for this provider first.");
+          return;
+        }
       }
 
       if (!selectionIsCurrent()) return;
@@ -620,6 +573,29 @@ export function useAiProviderSettings({
     } catch (error) {
       const message = getErrorMessage(error, "Failed to select model");
       toast.error(message);
+    }
+  };
+
+  // The key-saved toast outlives the render it came from.
+  const selectModelRef = useRef(handleSelectModel);
+  useEffect(() => {
+    selectModelRef.current = handleSelectModel;
+  });
+
+  /** Saves a provider's model without making it active; only "Use" does that. */
+  const handleRememberModel = async (providerId: string, modelId: string) => {
+    try {
+      await invoke("get_ai_settings_for_provider", {
+        provider: providerId,
+        rememberModel: modelId,
+      });
+      setAISettings((prev) => ({
+        ...prev,
+        modelsByProvider: { ...prev.modelsByProvider, [providerId]: modelId },
+      }));
+      toast.success("Model saved");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Failed to save the model"));
     }
   };
 
@@ -702,6 +678,7 @@ export function useAiProviderSettings({
     handleApiKeySubmit,
     handleRemoveApiKey,
     handleSelectModel,
+    handleRememberModel,
     handleSelectReasoning,
     handleToggleFastMode,
     getDisplayModels,

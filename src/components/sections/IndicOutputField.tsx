@@ -1,7 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/settings/SettingsSwitch";
 import { useWritingSettings } from "@/state/writingSettings";
 import type { IndicLanguage, IndicOutputRule } from "@/types/writing";
 
@@ -101,16 +101,16 @@ export function IndicOutputField({ speechLanguage, ownPolish, disabled }: Props)
               options={[
                 ["as_recognized", "As recognized"],
                 ["native", language.script + " (" + language.digits + ")"],
-                ["latin", "Latin (0123)"],
+                ["latin", "English digits (0123)"],
               ]}
               onChange={(numerals) => save({ numerals })}
             />
           </div>
           <div className="border-t pt-3 text-xs text-muted-foreground">
-            <p className="font-medium">Requires own Polish provider</p>
+            <p className="font-medium">Needs Polish with your own provider</p>
             {!ownPolish && (
               <p className="mt-1">
-                Script and English term choices stay saved and apply when you turn on Polish with your own provider.
+                These two choices stay saved and apply when you turn on Polish with your own provider.
               </p>
             )}
           </div>
@@ -122,13 +122,13 @@ export function IndicOutputField({ speechLanguage, ownPolish, disabled }: Props)
               options={[
                 ["as_recognized", "As recognized"],
                 ["native", language.script],
-                ["romanized", "Romanized (" + language.latin + ")"],
+                ["romanized", "English letters (" + language.latin + ")"],
               ]}
               onChange={(script) => save({ script })}
             />
           </div>
           <label className="flex items-center justify-between gap-2">
-            Keep English terms in Latin (API)
+            Keep English words in English letters
             <Switch
               checked={rule.english_terms === "keep_latin"}
               disabled={disabled}

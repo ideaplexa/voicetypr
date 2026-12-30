@@ -3,6 +3,8 @@ import type { ModifierSpec, ShortcutBinding } from "@/types/shortcuts";
 import { formatKeyForDisplay } from "@/lib/keyboard-normalizer";
 export { findActivePrimaryBinding } from "@/lib/primary-shortcut";
 
+const WINDOWS_MOD_NAMES: Record<string, string> = { meta: "Win" };
+
 const BARE_MOD_ICONS: Record<string, string> = {
   alt: "⌥",
   meta: "⌘",
@@ -26,7 +28,8 @@ export function formatModifierLabel(mod: ModifierSpec): string {
   const sideLabel = mod.side === "right" ? "Right " : mod.side === "left" ? "Left " : "";
   const modLabel = isMacOS
     ? (BARE_MOD_ICONS[mod.modifier] ?? mod.modifier)
-    : mod.modifier.charAt(0).toUpperCase() + mod.modifier.slice(1);
+    : (WINDOWS_MOD_NAMES[mod.modifier] ??
+      mod.modifier.charAt(0).toUpperCase() + mod.modifier.slice(1));
   return `${sideLabel}${modLabel}`;
 }
 

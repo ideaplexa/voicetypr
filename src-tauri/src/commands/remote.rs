@@ -424,10 +424,18 @@ pub async fn get_sharing_status(
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
     app_state: State<'_, crate::AppState>,
 ) -> Result<SharingStatusView, String> {
-    let status = {
+    let mut status = {
         let manager = server_manager.lock().await;
         manager.get_status()
     };
+    if !status.enabled {
+        // Nothing is running to ask, but a saved password still applies on the next start.
+        status.password_configured = secure_get_optional(&app, SHARING_PASSWORD_KEY)
+            .ok()
+            .flatten()
+            .or_else(|| unmoved_legacy_password(SHARING_PASSWORD_KEY))
+            .is_some_and(|password| !password.is_empty());
+    }
     let (allow_model_control, allow_remote_paste) = {
         let settings = remote_settings.lock().await;
         (

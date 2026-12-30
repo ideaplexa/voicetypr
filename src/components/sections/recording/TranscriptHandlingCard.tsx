@@ -26,15 +26,22 @@ export function AutoPasteRow() {
 export function ClipboardRetainRow() {
   const { settings, updateSettings } = useSettings();
   if (!settings) return null;
+  // Without pasting, the clipboard is the only place the text can go.
+  const alwaysCopied = settings.auto_paste_transcription === false;
   return (
     <SettingRow
       title="Keep in clipboard"
       htmlFor="clipboard-retain"
-      description="Also copy it, so you can paste again."
+      description={
+        alwaysCopied
+          ? "Text is always copied while Paste automatically is off."
+          : "Also copy it, so you can paste again."
+      }
       control={
         <Switch
           id="clipboard-retain"
-          checked={settings.keep_transcription_in_clipboard ?? false}
+          checked={alwaysCopied || (settings.keep_transcription_in_clipboard ?? false)}
+          disabled={alwaysCopied}
           onCheckedChange={(checked) =>
             void updateSettings({ keep_transcription_in_clipboard: checked })
           }

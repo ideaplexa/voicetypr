@@ -161,7 +161,7 @@ it("keeps a capitals-only fix as a sounds-like form so every engine spells it", 
     render(<DictionarySection />);
     await user.click(await screen.findByRole("button", { name: "Add Voicetypr to Dictionary" }));
     await screen.findByRole("cell", { name: "Voicetypr" });
-    await user.click(screen.getByRole("button", { name: "Edit row 1" }));
+    await user.click(screen.getByRole("button", { name: "Edit Voicetypr" }));
     await user.selectOptions(screen.getByLabelText("Language"), "en");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(useWritingSettings.getState().settings.custom_words[0]?.language).toBe("en");

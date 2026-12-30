@@ -33,6 +33,12 @@ const log = createLogger("recording-settings");
 
 const METER_SEGMENTS = 24;
 
+const MODE_DESCRIPTIONS: Record<RecordingMode, string> = {
+  push_to_talk: "Records while you hold the shortcut. Let go to finish.",
+  toggle: "Press once to start, press again to finish.",
+  hybrid: "Tap to start and tap again to finish, or hold and let go.",
+};
+
 /** Set once the user dismisses the notice about a saved shortcut the rule now refuses. */
 export const SAVED_SHORTCUT_NOTICE_DISMISSED_KEY = "recording-shortcut-refused-notice-dismissed";
 
@@ -161,6 +167,13 @@ export function CaptureControlsCard() {
     handleSaveHotkey,
     changeRecordingMode,
   } = useRecordingHotkey();
+  // Closing the editor removes the control that had focus; Change takes it back.
+  const changeRef = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !isEditingHotkey) changeRef.current?.focus();
+    wasEditing.current = isEditingHotkey;
+  }, [isEditingHotkey]);
   const saveProblem = useShortcutSaveProblem();
   const pendingVerdict = useRecordingShortcutVerdict(
     !isEditingHotkey
@@ -205,6 +218,8 @@ export function CaptureControlsCard() {
   if (!settings) return null;
   const hotkey = effective?.hotkey ?? (effective ? undefined : settings.hotkey);
   const label = !effective && !settings.hotkey ? "Loading shortcut…" : formatPrimaryHotkeyLabel(nativeBinding, hotkey ?? undefined, effective?.mode);
+  const recordingMode: RecordingMode =
+    effective?.mode === "hold" ? "push_to_talk" : effective?.mode ?? settings.recording_mode ?? "toggle";
   const caps = hotkey
     ? shortcutKeyCaps(hotkey, isMacOS ? "darwin" : "windows")
     : [label];
@@ -225,7 +240,7 @@ export function CaptureControlsCard() {
                 >
                   <KeyCaps caps={caps} />
                 </div>
-                <Button size="sm" variant="ghost" className="text-sage" onClick={startEditing}>
+                <Button ref={changeRef} size="sm" variant="ghost" className="text-sage" onClick={startEditing}>
                   Change
                 </Button>
               </div>
@@ -235,6 +250,8 @@ export function CaptureControlsCard() {
             <div className="mt-3 space-y-2 rounded-[10px] bg-muted px-[14px] py-3">
               <HotkeyInput
                 inline
+                onCancel={handleCancelHotkey}
+                mode={pendingMode}
                 value={pendingHotkey}
                 onChange={(value) => {
                   setPendingHotkey(value);
@@ -358,10 +375,13 @@ export function CaptureControlsCard() {
           ) : null}
         </div>
         <div className="flex min-h-[58px] flex-wrap items-center justify-between gap-4 py-3">
-          <h3 className="text-sm font-medium text-foreground">Mode</h3>
+          <div className="min-w-0">
+            <h3 className="text-sm font-medium text-foreground">Mode</h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">{MODE_DESCRIPTIONS[recordingMode]}</p>
+          </div>
           <Segmented
             label="Recording mode"
-            value={effective?.mode === "hold" ? "push_to_talk" : effective?.mode ?? settings.recording_mode ?? "toggle"}
+            value={recordingMode}
             onValueChange={(value) => {
               if (savedRefused) {
                 setNoticeDismissed(false);

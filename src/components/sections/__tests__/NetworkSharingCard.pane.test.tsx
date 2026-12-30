@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -83,5 +83,83 @@ describe("NetworkSharingCard settings pane", () => {
     expect(screen.getByText("Firewall")).toBeInTheDocument();
     expect(screen.getByText("Allow model changes")).toBeInTheDocument();
     expect(screen.getByText("Allow paste at cursor")).toBeInTheDocument();
+  });
+
+  describe("before sharing starts", () => {
+    const off = {
+      enabled: false,
+      port: null,
+      model_name: null,
+      server_name: null,
+      active_connections: 0,
+      password_configured: false,
+      binding_results: [],
+      allow_model_control: false,
+      allow_remote_paste: false,
+    };
+
+    function sharingOff(overrides: Partial<typeof off> = {}) {
+      const base = mockInvoke.getMockImplementation() as (command: string) => Promise<unknown>;
+      mockInvoke.mockImplementation((command: string) =>
+        command === "get_sharing_status" ? Promise.resolve({ ...off, ...overrides }) : base(command),
+      );
+    }
+
+    const start = async () => {
+      const toggle = await screen.findByRole("switch", { name: /network sharing|share/i });
+      await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled", "true"));
+      await userEvent.click(toggle);
+    };
+
+    it("shows a password first and starts with exactly that one", async () => {
+      sharingOff();
+      renderWithProviders(<NetworkSharingCard pane />);
+      const password = (await screen.findByLabelText<HTMLInputElement>("Password")).value;
+      expect(password.length).toBeGreaterThanOrEqual(8);
+      await start();
+      await waitFor(() =>
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "start_sharing",
+          expect.objectContaining({ password, preservePassword: false }),
+        ),
+      );
+    });
+
+    it("starts without a password only after No password is turned on", async () => {
+      sharingOff();
+      renderWithProviders(<NetworkSharingCard pane />);
+      const optOut = await screen.findByRole("switch", { name: "No password" });
+      expect(optOut).not.toBeChecked();
+      await userEvent.click(optOut);
+      await start();
+      await waitFor(() =>
+        expect(mockInvoke).toHaveBeenCalledWith("start_sharing", expect.objectContaining({ password: null })),
+      );
+    });
+
+    it("keeps a password saved earlier instead of replacing it", async () => {
+      sharingOff({ password_configured: true });
+      renderWithProviders(<NetworkSharingCard pane />);
+      expect(await screen.findByText(/Your saved password will be used/)).toBeInTheDocument();
+      await start();
+      await waitFor(() =>
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "start_sharing",
+          expect.objectContaining({ password: null, preservePassword: true }),
+        ),
+      );
+    });
+  });
+
+  it("shows the firewall next to the address when it may block connections", async () => {
+    const base = mockInvoke.getMockImplementation() as (command: string) => Promise<unknown>;
+    mockInvoke.mockImplementation((command: string) =>
+      command === "get_firewall_status"
+        ? Promise.resolve({ may_be_blocked: true, firewall_enabled: true, app_allowed: false })
+        : base(command),
+    );
+    renderWithProviders(<NetworkSharingCard pane />);
+    expect(await screen.findByText("Firewall may block connections")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Connection details" })).toHaveAttribute("aria-expanded", "false");
   });
 });

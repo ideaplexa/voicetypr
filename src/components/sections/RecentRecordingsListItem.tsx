@@ -7,9 +7,8 @@ import { RecentRecordingApplicationIcon } from "./RecentRecordingApplicationIcon
 
 // Hoisted: building an Intl formatter per row per render is the expensive part.
 const TIME_FORMAT = new Intl.DateTimeFormat([], {
-  hour: "2-digit",
+  hour: "numeric",
   minute: "2-digit",
-  hour12: false,
 });
 
 function formatTime(timestamp: Date | string): string {
@@ -21,6 +20,7 @@ function formatTime(timestamp: Date | string): string {
 interface RecentRecordingsListItemProps {
   item: TranscriptionHistory;
   selected: boolean;
+  hasDraft: boolean;
   onSelect: (id: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, id: string) => void;
 }
@@ -35,6 +35,7 @@ interface RecentRecordingsListItemProps {
 export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
   item,
   selected,
+  hasDraft,
   onSelect,
   onKeyDown,
 }: RecentRecordingsListItemProps) {
@@ -61,6 +62,7 @@ export const RecentRecordingsListItem = memo(function RecentRecordingsListItem({
           ) : null}
           {name}
         </span>
+        {hasDraft && <span className="ml-auto shrink-0 font-normal text-warn">Unsaved edit</span>}
         <time className="shrink-0 font-mono font-normal text-muted-foreground">
           {formatTime(item.timestamp)}
         </time>

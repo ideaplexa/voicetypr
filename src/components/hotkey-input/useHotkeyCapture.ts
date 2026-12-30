@@ -5,10 +5,15 @@ import {
   ValidationPresets,
 } from "@/lib/keyboard-normalizer";
 import { holdHotkeyCapture } from "@/lib/hotkey-capture";
-import { formatBareModifierDisplay } from "./formatBareModifierDisplay";
+import {
+  formatBareModifierDisplay,
+  spokenModifier,
+  spokenShortcut,
+} from "./formatBareModifierDisplay";
 import {
   handleHotkeyKeyDown,
   handleHotkeyKeyUp,
+  type Captured,
   type HotkeyCaptureHandlerContext,
 } from "./hotkeyCaptureHandlers";
 import type { BareModifierSpec, HotkeyInputProps } from "./types";
@@ -20,6 +25,8 @@ export function useHotkeyCapture({
   allowBareModifier = false,
   onBareModifier,
   inline = false,
+  onCancel,
+  mode: recordingMode,
 }: HotkeyInputProps) {
   const [mode, setMode] = useState<"display" | "edit">("display");
   const [keys, setKeys] = useState<Set<string>>(new Set());
@@ -27,14 +34,20 @@ export function useHotkeyCapture({
   const [pendingBareModifier, setPendingBareModifier] = useState<BareModifierSpec | null>(null);
   const [saveStatus, setSaveStatus] = useState<"idle" | "success" | "error">("idle");
   const [validationError, setValidationError] = useState<string>("");
+  const [conflictWarning, setConflictWarning] = useState<string>("");
   const [currentKeysDisplay, setCurrentKeysDisplay] = useState<string>("");
   const onChangeRef = useRef(onChange);
   const onBareModifierRef = useRef(onBareModifier);
+  const modeRef = useRef(recordingMode);
+  const capturedRef = useRef<Captured>({ hotkey: "", bareModifier: null });
+  const beforeShiftRef = useRef<Captured>({ hotkey: "", bareModifier: null });
   const keysRef = useRef(keys);
   const validationRulesRef = useRef(validationRules);
   useEffect(() => {
     onChangeRef.current = onChange;
     onBareModifierRef.current = onBareModifier;
+    modeRef.current = recordingMode;
+    capturedRef.current = { hotkey: pendingHotkey, bareModifier: pendingBareModifier };
     keysRef.current = keys;
     validationRulesRef.current = validationRules;
   });
@@ -46,9 +59,11 @@ export function useHotkeyCapture({
     setMode("display");
     setSaveStatus("idle");
     setValidationError("");
+    setConflictWarning("");
     setCurrentKeysDisplay("");
     onEditingChange?.(false);
-  }, [onEditingChange]);
+    onCancel?.();
+  }, [onEditingChange, onCancel]);
   const handleCancelRef = useRef(handleCancel);
   useEffect(() => {
     handleCancelRef.current = handleCancel;
@@ -62,10 +77,14 @@ export function useHotkeyCapture({
       handleCancelRef,
       onChangeRef,
       onBareModifierRef,
+      modeRef,
+      capturedRef,
+      beforeShiftRef,
       allowBareModifier,
       inline,
       setKeys,
       setValidationError,
+      setConflictWarning,
       setPendingBareModifier,
       setPendingHotkey,
       setCurrentKeysDisplay,
@@ -138,6 +157,7 @@ export function useHotkeyCapture({
     setMode("edit");
     setSaveStatus("idle");
     setValidationError("");
+    setConflictWarning("");
     setCurrentKeysDisplay("");
     setKeys(new Set());
     onEditingChange?.(true); // Notify parent that editing has started
@@ -153,14 +173,22 @@ export function useHotkeyCapture({
 
   // Edit mode: the bare modifier display takes priority over the combo preview.
   const editLabel: string | null = pendingBareModifier
-    ? formatBareModifierDisplay(pendingBareModifier)
+    ? formatBareModifierDisplay(pendingBareModifier, recordingMode)
     : null;
 
   const canSave =
     (allowBareModifier && !!pendingBareModifier) || (!!pendingHotkey && !validationError);
 
+  const captured = pendingBareModifier
+    ? spokenModifier(pendingBareModifier)
+    : pendingHotkey && !validationError
+      ? spokenShortcut(pendingHotkey)
+      : "";
+
   return {
     mode,
+    conflictWarning,
+    announcement: captured ? `Captured ${captured}` : "",
     pendingHotkey,
     pendingBareModifier,
     saveStatus,

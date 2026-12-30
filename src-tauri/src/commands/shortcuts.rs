@@ -12,8 +12,7 @@ pub use crate::commands::key_normalizer::is_single_key_shortcut;
 
 #[allow(unused_imports)]
 pub use action_effects::{
-    latest_copyable_transcription_text, next_ai_enabled,
-    should_normalize_preset_to_clean_on_enable, toggle_ai_formatting,
+    latest_copyable_transcription_text, next_ai_enabled, stage_polish_switch, toggle_ai_formatting,
 };
 #[allow(unused_imports)]
 pub use definitions::list_shortcut_actions;

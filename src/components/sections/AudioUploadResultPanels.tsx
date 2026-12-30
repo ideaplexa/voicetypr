@@ -98,7 +98,7 @@ export function AudioUploadResultPanels({
             )}
 
             {diarizationError && (
-              <div className="rounded-lg border border-amber-200/50 bg-amber-500/10 p-3 text-xs text-amber-700">
+              <div className="rounded-lg border border-warn/25 bg-warn-bg p-3 text-xs text-warn">
                 Speaker timeline unavailable: {diarizationError}
               </div>
             )}
@@ -108,7 +108,7 @@ export function AudioUploadResultPanels({
                 <Button onClick={onCopy} variant="outline">
                   {copied ? (
                     <>
-                      <Check className="h-4 w-4 mr-2 text-green-500" /> Copied
+                      <Check className="h-4 w-4 mr-2 text-sage" /> Copied
                     </>
                   ) : (
                     <>
@@ -136,10 +136,10 @@ export function AudioUploadResultPanels({
       )}
 
       {status === "error" && storeError && (
-        <div className="rounded-lg bg-amber-500/10 border border-amber-200/50 p-4 flex items-start gap-2">
-          <AlertCircle className="h-4 w-4 text-amber-600 mt-0.5" />
+        <div className="rounded-lg bg-warn-bg border border-warn/25 p-4 flex items-start gap-2">
+          <AlertCircle className="h-4 w-4 text-warn mt-0.5" />
           <div>
-            <p className="text-sm text-amber-700">{storeError}</p>
+            <p className="text-sm text-warn">{storeError}</p>
           </div>
         </div>
       )}

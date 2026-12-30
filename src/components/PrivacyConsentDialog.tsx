@@ -26,7 +26,7 @@ export function PrivacyConsentDialog() {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [diagnosticsEnabled, setDiagnosticsEnabled] = useState(true);
+  const [diagnosticsEnabled, setDiagnosticsEnabled] = useState(false);
   const completedRef = useRef(false);
 
   useEffect(() => {
@@ -34,7 +34,6 @@ export function PrivacyConsentDialog() {
     invoke<AnalyticsStatus>("get_telemetry_status")
       .then((status) => {
         if (cancelled) return;
-        setDiagnosticsEnabled(status.enabled);
         setOpen(status.consent_required);
       })
       .catch((error) => {

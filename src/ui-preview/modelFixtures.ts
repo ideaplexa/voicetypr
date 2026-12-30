@@ -56,7 +56,7 @@ export const demoModels: ModelInfo[] = [
     display_name,
     engine,
     kind: "cloud",
-    recommended: false,
+    recommended: engine === "soniox",
     downloaded: engine === "soniox",
     requires_setup: engine !== "soniox",
     available_models: models.map(([id, modelName]) => ({ id, display_name: modelName })),

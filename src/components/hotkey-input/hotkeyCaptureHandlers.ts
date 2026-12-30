@@ -9,7 +9,12 @@ import { mapCodeToKey } from "@/lib/keyboard-mapper";
 import { checkForSystemConflict, formatConflictMessage } from "@/lib/hotkey-conflicts";
 import { isMacOS } from "@/lib/platform";
 import { formatBareModifierDisplay } from "./formatBareModifierDisplay";
-import type { BareModifierSpec } from "./types";
+import type { BareModifierSpec, HotkeyCaptureMode } from "./types";
+
+export interface Captured {
+  hotkey: string;
+  bareModifier: BareModifierSpec | null;
+}
 
 export interface HotkeyCaptureHandlerContext {
   keysRef: MutableRefObject<Set<string>>;
@@ -17,10 +22,15 @@ export interface HotkeyCaptureHandlerContext {
   handleCancelRef: MutableRefObject<() => void>;
   onChangeRef: MutableRefObject<(value: string) => void>;
   onBareModifierRef: MutableRefObject<((spec: BareModifierSpec) => void) | undefined>;
+  modeRef: MutableRefObject<HotkeyCaptureMode | undefined>;
+  /** What is captured now, and what was when a lone Shift went down (Shift+Tab gives it back). */
+  capturedRef: MutableRefObject<Captured>;
+  beforeShiftRef: MutableRefObject<Captured>;
   allowBareModifier: boolean;
   inline: boolean;
   setKeys: (keys: Set<string>) => void;
   setValidationError: (error: string) => void;
+  setConflictWarning: (warning: string) => void;
   setPendingBareModifier: (spec: BareModifierSpec | null) => void;
   setPendingHotkey: (hotkey: string) => void;
   setCurrentKeysDisplay: (display: string) => void;
@@ -94,7 +104,59 @@ function partitionKeys(keys: Iterable<string>) {
   return { modifiers, regularKeys };
 }
 
+/**
+ * Keys that operate the editor rather than name a shortcut: a lone Tab moves on
+ * to Save and Cancel, and Enter or Space presses the control that has focus.
+ */
+function isEditorNavigation(e: KeyboardEvent): boolean {
+  if (e.ctrlKey || e.altKey || e.metaKey) return false;
+  if (e.key === "Tab") return true;
+  if (e.shiftKey || (e.key !== "Enter" && e.key !== " ")) return false;
+  return (
+    e.target instanceof Element &&
+    e.target.closest("button, a[href], input, select, [role='switch'], [role='radio']") !== null
+  );
+}
+
+/** A shortcut that can be saved, with a warning when the system may want it too. */
+function acceptShortcut(shortcut: string, ctx: HotkeyCaptureHandlerContext): boolean {
+  const conflict = checkForSystemConflict(shortcut);
+  const message = conflict ? formatConflictMessage(conflict) : "";
+  if (conflict?.severity === "error") {
+    ctx.setValidationError(message);
+    ctx.setConflictWarning("");
+    ctx.setPendingHotkey("");
+    if (ctx.inline) ctx.onChangeRef.current("");
+    return false;
+  }
+  ctx.setValidationError("");
+  ctx.setConflictWarning(message);
+  ctx.setPendingHotkey(shortcut);
+  if (ctx.inline) ctx.onChangeRef.current(normalizeShortcutKeys(shortcut));
+  return true;
+}
+
+/** Shift was only held to go back a control, so it replaces nothing. */
+function restoreBeforeShift(ctx: HotkeyCaptureHandlerContext) {
+  const { hotkey, bareModifier } = ctx.beforeShiftRef.current;
+  ctx.setKeys(new Set());
+  ctx.setCurrentKeysDisplay("");
+  ctx.setValidationError("");
+  ctx.setPendingBareModifier(bareModifier);
+  if (bareModifier) {
+    if (ctx.inline) ctx.onBareModifierRef.current?.(bareModifier);
+  } else if (hotkey) {
+    acceptShortcut(hotkey, ctx);
+  } else if (ctx.inline) {
+    ctx.onChangeRef.current("");
+  }
+}
+
 export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerContext) {
+  if (isEditorNavigation(e)) {
+    if (e.shiftKey && ctx.keysRef.current.size > 0) restoreBeforeShift(ctx);
+    return;
+  }
   e.preventDefault();
   e.stopPropagation();
 
@@ -107,6 +169,9 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
     return;
   }
 
+  if (key === "Shift" && ctx.keysRef.current.size === 0) {
+    ctx.beforeShiftRef.current = ctx.capturedRef.current;
+  }
   const newKeys = new Set(ctx.keysRef.current);
 
   // Add modifier keys - handle platform differences correctly
@@ -138,6 +203,7 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
 
   ctx.setKeys(newKeys);
   ctx.setValidationError("");
+  ctx.setConflictWarning("");
 
   // Update pending hotkey preview
   const { modifiers, regularKeys } = partitionKeys(newKeys);
@@ -164,7 +230,7 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
     ctx.setPendingBareModifier(spec);
     ctx.setPendingHotkey("");
     ctx.setValidationError("");
-    ctx.setCurrentKeysDisplay(formatBareModifierDisplay(spec));
+    ctx.setCurrentKeysDisplay(formatBareModifierDisplay(spec, ctx.modeRef.current));
     if (ctx.inline) {
       ctx.onBareModifierRef.current?.(spec);
     }
@@ -200,31 +266,13 @@ export function handleHotkeyKeyDown(e: KeyboardEvent, ctx: HotkeyCaptureHandlerC
         ctx.onChangeRef.current("");
       }
     } else {
-      // Check for system conflicts
-      const conflict = checkForSystemConflict(shortcut);
-      if (conflict) {
-        ctx.setValidationError(formatConflictMessage(conflict));
-        // Still show the hotkey but with warning for 'warning' severity
-        if (ctx.inline) {
-          ctx.onChangeRef.current("");
-        }
-        if (conflict.severity === "warning") {
-          ctx.setPendingHotkey(shortcut);
-        } else {
-          ctx.setPendingHotkey("");
-        }
-      } else {
-        ctx.setPendingHotkey(shortcut);
-        ctx.setValidationError("");
-        if (ctx.inline) {
-          ctx.onChangeRef.current(normalizeShortcutKeys(shortcut));
-        }
-      }
+      acceptShortcut(shortcut, ctx);
     }
   }
 }
 
 export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerContext) {
+  if (ctx.keysRef.current.size === 0 && isEditorNavigation(e)) return;
   e.preventDefault();
   e.stopPropagation();
 
@@ -250,31 +298,12 @@ export function handleHotkeyKeyUp(e: KeyboardEvent, ctx: HotkeyCaptureHandlerCon
 
     const validation = validateKeyCombinationWithRules(shortcut, ctx.validationRulesRef.current);
     if (validation.valid) {
-      // Check for system conflicts
-      const conflict = checkForSystemConflict(shortcut);
-      if (conflict) {
-        ctx.setValidationError(formatConflictMessage(conflict));
-        // Still allow setting it, but with warning
-        if (ctx.inline) {
-          ctx.onChangeRef.current("");
-        }
-        if (conflict.severity === "warning") {
-          ctx.setPendingHotkey(shortcut);
-          ctx.setKeys(new Set());
-          ctx.setCurrentKeysDisplay("");
-        }
-      } else {
-        ctx.setPendingHotkey(shortcut);
-        ctx.setKeys(new Set());
-        ctx.setCurrentKeysDisplay("");
-        ctx.setValidationError("");
-        if (ctx.inline) {
-          ctx.onChangeRef.current(normalizeShortcutKeys(shortcut));
-        }
-      }
+      const accepted = acceptShortcut(shortcut, ctx);
+      // Start the next attempt from scratch so a refused key is not carried into it.
+      ctx.setKeys(new Set());
+      if (accepted) ctx.setCurrentKeysDisplay("");
     } else {
       ctx.setValidationError(validation.error || "Invalid key combination");
-      // Start the next attempt from scratch so a refused key is not carried into it.
       ctx.setKeys(new Set());
       if (ctx.inline) {
         ctx.onChangeRef.current("");

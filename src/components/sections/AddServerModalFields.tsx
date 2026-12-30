@@ -119,7 +119,6 @@ export function AddServerAuthField({
             type="button"
             size="icon-xs"
             onClick={onToggleShowPassword}
-            tabIndex={-1}
             aria-label={showPassword ? "Hide password" : "Show password"}
           >
             {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
@@ -133,13 +132,18 @@ export function AddServerAuthField({
         <div>
           <Button
             type="button"
-            variant={clearSavedPassword ? "destructive" : "outline"}
+            variant="outline"
             size="sm"
             onClick={onToggleClearSavedPassword}
             disabled={saving}
           >
-            {clearSavedPassword ? "Password will be removed" : "Keep saved password"}
+            {clearSavedPassword ? "Keep saved password" : "Remove saved password"}
           </Button>
+          {clearSavedPassword && (
+            <p role="status" className="mt-1.5 text-xs text-muted-foreground">
+              The saved password will be removed when you save.
+            </p>
+          )}
         </div>
       )}
     </Field>
@@ -215,9 +219,9 @@ export function AddServerTestPanel({
       )}
 
       {testStatus === "success" && testResult && (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+        <div className="rounded-lg border border-sage/30 bg-sage-bg px-3 py-2">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
+            <div className="flex items-center gap-1.5 text-sage">
               <CheckCircle2 className="size-3.5" />
               <span className="text-xs font-medium">Connected</span>
             </div>
@@ -232,13 +236,13 @@ export function AddServerTestPanel({
         <div
           className={`rounded-lg border px-3 py-2 ${
             isSelfConnection
-              ? "border-amber-500/30 bg-amber-500/10"
+              ? "border-warn/25 bg-warn-bg"
               : "border-destructive/30 bg-destructive/10"
           }`}
         >
           <div
             className={`flex items-center gap-1.5 ${
-              isSelfConnection ? "text-amber-700 dark:text-amber-400" : "text-destructive"
+              isSelfConnection ? "text-warn" : "text-destructive"
             }`}
           >
             <XCircle className="size-3.5" />

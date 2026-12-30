@@ -70,6 +70,8 @@ export interface ProviderRowProps {
     modelId: string,
     options?: { autoDefault?: boolean },
   ) => Promise<void>;
+  /** Saves the model for a provider that is not active, without activating it. */
+  onRememberModel: (providerId: string, modelId: string) => Promise<void>;
   onSelectReasoning: (providerId: string, reasoning: string) => Promise<void>;
   onToggleFastMode: (providerId: string, enabled: boolean) => Promise<void>;
   onRefreshAgentCli: (provider: AIProviderConfig) => Promise<void>;

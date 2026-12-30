@@ -12,10 +12,14 @@ export function AudioUploadDropzone({
   onSelectFile: () => void;
 }) {
   return (
+    // The whole area takes a mouse click; the button inside is the keyboard's way in.
     <div
+      data-testid="audio-dropzone"
+      onClick={isProcessing ? undefined : onSelectFile}
       className={cn(
         "relative rounded-xl border-2 border-dashed p-10 text-center transition-colors",
         isDragging ? "border-sage bg-sage-bg/40" : "border-border/60 hover:border-border",
+        !isProcessing && "cursor-pointer",
       )}
     >
       {isDragging ? (
@@ -32,7 +36,10 @@ export function AudioUploadDropzone({
             <p className="text-xs text-muted-foreground">or click to browse</p>
           </div>
           <Button
-            onClick={onSelectFile}
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelectFile();
+            }}
             variant="outline"
             className="mx-auto"
             disabled={isProcessing}

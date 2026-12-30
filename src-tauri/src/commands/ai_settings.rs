@@ -147,6 +147,10 @@ pub struct AISettings {
     pub fast_mode_by_provider: HashMap<String, bool>,
     #[serde(rename = "aiModelNeedsReselection")]
     pub ai_model_needs_reselection: bool,
+    /// The chosen global style, kept while Polish is off so turning it back on
+    /// (and the disabled style picker) shows what the user picked.
+    #[serde(rename = "savedStyle", default)]
+    pub saved_style: Option<crate::ai::prompts::EnhancementPreset>,
     /// The same gate dictation uses before it runs Polish.
     #[serde(rename = "polishReady", default)]
     pub polish_ready: bool,
@@ -172,12 +176,27 @@ pub async fn get_ai_settings(app: tauri::AppHandle) -> Result<AISettings, String
     read_ai_settings(&app, None)
 }
 
+/// One provider's own settings. With `remember_model`, that model is saved for
+/// the provider first; the active provider, its model and whether Polish is on
+/// are left alone, so picking a model never activates anything.
 #[tauri::command]
 pub async fn get_ai_settings_for_provider(
     provider: String,
+    remember_model: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<AISettings, String> {
     validate_provider_name(&provider)?;
+    if let Some(model) = remember_model {
+        persist_settings_and_invalidate(
+            &app,
+            |store| {
+                remember_model_only(store, &provider, &model);
+                Ok(())
+            },
+            |error| format!("Failed to save the model: {error}"),
+        )
+        .await?;
+    }
     read_ai_settings(&app, Some(provider))
 }
 
@@ -251,6 +270,7 @@ pub(super) fn read_ai_settings<R: tauri::Runtime>(
         reasoning_by_provider,
         fast_mode_by_provider,
         ai_model_needs_reselection,
+        saved_style: saved_style(&store),
         polish_ready: has_ai_model_and_key(app)?,
     })
 }
@@ -314,25 +334,7 @@ pub async fn update_ai_settings(
             if selection_clears_model_reselection(&provider, &model) {
                 store.set("ai_model_needs_reselection", json!(false));
             }
-            let options = if enabled {
-                crate::ai::starting_style::take_enabled_options(store)
-            } else {
-                EnhancementOptions::default_for_ai_enabled(false)
-            };
-            store.set(
-                "enhancement_options",
-                serde_json::to_value(options)
-                    .map_err(|e| format!("Failed to serialize enhancement options: {}", e))?,
-            );
-            if !enabled {
-                store.set(
-                    "final_text_language",
-                    json!(FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT),
-                );
-                store.set("transcription_task", json!(TRANSCRIPTION_TASK_TRANSCRIBE));
-            }
-
-            Ok(())
+            stage_polish_choices(store, enabled, &provider)
         },
         |e| format!("Failed to save AI settings: {}", e),
     )
@@ -398,19 +400,6 @@ pub async fn disable_ai_enhancement(app: tauri::AppHandle) -> Result<(), String>
         &app,
         |store| {
             store.set("ai_enabled", json!(false));
-            store.set(
-                "enhancement_options",
-                serde_json::to_value(EnhancementOptions {
-                    preset: crate::ai::prompts::EnhancementPreset::PersonalDictation,
-                })
-                .map_err(|e| format!("Failed to serialize enhancement options: {}", e))?,
-            );
-            store.set(
-                "final_text_language",
-                json!(FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT),
-            );
-            store.set("transcription_task", json!(TRANSCRIPTION_TASK_TRANSCRIBE));
-
             Ok(())
         },
         |e| format!("Failed to save AI settings: {}", e),
@@ -473,15 +462,13 @@ pub async fn update_enhancement_options(
     options: EnhancementOptions,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let own_provider_ready = has_ai_model_and_key(&app)?;
     persist_settings_and_invalidate(
         &app,
         |store| {
-            store.set(
-                "enhancement_options",
-                serde_json::to_value(&options)
-                    .map_err(|e| format!("Failed to serialize options: {}", e))?,
-            );
-
+            if !off_is_already_saved(store, &options, own_provider_ready) {
+                store.set("enhancement_options", options_value(&options)?);
+            }
             Ok(())
         },
         |e| format!("Failed to save enhancement options: {}", e),

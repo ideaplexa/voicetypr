@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { OwnProviderSetting } from "@/components/polish/OwnProviderSetting";
 import { useEnhancementsStore } from "@/state/enhancements";
@@ -28,6 +28,8 @@ it("keeps API-key guidance for cloud provider auth failures", () => {
   render(<OwnProviderSetting {...props} />);
 
   expect(screen.getByText(/API key was rejected/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Update key" }));
+  expect(props.onOpenProviderSetup).toHaveBeenCalledOnce();
 });
 
 it("shows the provider brand, model, unified status, and one change action", () => {

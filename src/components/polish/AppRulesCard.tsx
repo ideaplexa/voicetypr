@@ -1,12 +1,14 @@
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { AppBrandIcon } from "@/components/icons/BrandMarks";
 import { AppOrSitePicker } from "@/components/polish/AppOrSitePicker";
 import { Segmented } from "@/components/settings/settings-ui";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/settings/SettingsSwitch";
 import { cn } from "@/lib/utils";
+import { useWritingSettings } from "@/state/writingSettings";
 import type { EnhancementPreset } from "@/types/ai";
 import { normalizeDomainTarget, type AppFormattingRule, type WritingSettings } from "@/types/writing";
 
@@ -22,9 +24,9 @@ export const APP_RULE_PRESET_LABELS: Record<EnhancementPreset, string> = {
 const AUTOMATIC = "automatic";
 const AUTOMATIC_LABEL = "Automatic (match app)";
 
-function emptyRule(): AppFormattingRule {
+function newRule(app_name: string): AppFormattingRule {
   return {
-    app_name: "",
+    app_name,
     preset: "CleanDictation",
     style_mode: AUTOMATIC,
     enabled: true,
@@ -37,11 +39,13 @@ function RuleTargetPicker({
   index,
   value,
   disabled,
+  autoFocus,
   onCommit,
 }: {
   index: number;
   value: string;
   disabled?: boolean;
+  autoFocus?: boolean;
   onCommit: (value: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
@@ -50,6 +54,7 @@ function RuleTargetPicker({
       ariaLabel={`App or website ${index + 1}`}
       value={draft}
       disabled={disabled}
+      autoFocus={autoFocus}
       placeholder="App or website"
       className="min-w-0 flex-1"
       onChange={setDraft}
@@ -74,6 +79,8 @@ export function AppRulesCard({
   modeAvailable: (preset: EnhancementPreset) => boolean;
 }) {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
+  // A new rule exists only here until its app or website is chosen.
+  const [adding, setAdding] = useState(false);
 
   const updateRule = (index: number, patch: Partial<AppFormattingRule>) => {
     onWritingSettingsChange({
@@ -95,9 +102,40 @@ export function AppRulesCard({
     });
   };
 
-  const addRule = () => {
+  const startAdding = () => {
+    setExpandedIndex(null);
+    setAdding(true);
+  };
+
+  const addRule = (app_name: string) => {
+    setAdding(false);
+    const existing = rules.findIndex((rule) => rule.app_name.toLowerCase() === app_name.toLowerCase());
+    if (existing >= 0) {
+      setExpandedIndex(existing);
+      return;
+    }
     setExpandedIndex(rules.length);
-    onWritingSettingsChange({ app_formatting_rules: [...rules, emptyRule()] });
+    onWritingSettingsChange({ app_formatting_rules: [...rules, newRule(app_name)] });
+  };
+
+  const deleteRule = (index: number) => {
+    const rule = rules[index];
+    setExpandedIndex(null);
+    onWritingSettingsChange({
+      app_formatting_rules: rules.filter((_, candidate) => candidate !== index),
+    });
+    toast(`Rule for ${rule.app_name.trim() || "New app"} deleted`, {
+      action: {
+        label: "Undo",
+        // Into the list as it is by then, which may have changed since.
+        onClick: () => {
+          const { settings, update } = useWritingSettings.getState();
+          const restored = [...settings.app_formatting_rules];
+          restored.splice(index, 0, rule);
+          update({ app_formatting_rules: restored });
+        },
+      },
+    });
   };
 
   return (
@@ -109,15 +147,15 @@ export function AppRulesCard({
             Use a different style or send a voice clip in specific apps or websites.
           </p>
         </div>
-        <Button type="button" size="sm" variant="ghost" aria-label="Add app rule" disabled={disabled} onClick={addRule}>
+        <Button type="button" size="sm" variant="ghost" aria-label="Add app rule" disabled={disabled || adding} onClick={startAdding}>
           <Plus className="size-3.5" /> Add app rule
         </Button>
       </div>
-      {rules.length === 0 ? (
+      {rules.length === 0 && !adding ? (
         <button
           type="button"
           disabled={disabled}
-          onClick={addRule}
+          onClick={startAdding}
           className="flex w-full items-center gap-3 border-t border-border px-4 py-3 text-left text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 disabled:opacity-50 sm:px-5"
         >
           <Plus className="size-3.5" /> Add an app rule
@@ -172,12 +210,7 @@ export function AppRulesCard({
                         size="icon-sm"
                         aria-label={`Delete ${appLabel} style`}
                         disabled={disabled}
-                        onClick={() => {
-                          setExpandedIndex(null);
-                          onWritingSettingsChange({
-                            app_formatting_rules: rules.filter((_, candidate) => candidate !== index),
-                          });
-                        }}
+                        onClick={() => deleteRule(index)}
                       >
                         <Trash2 className="size-3.5" />
                       </Button>
@@ -225,7 +258,12 @@ export function AppRulesCard({
                   </div>
                   {isWebsite ? <p className="text-xs text-muted-foreground">Voice clips apply to desktop apps.</p> : null}
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-muted-foreground">Press Enter after pasting</span>
+                    <div className="min-w-0">
+                      <span className="text-xs font-medium text-muted-foreground">Press Enter after pasting</span>
+                      <p className={cn("text-xs", rule.press_enter ? "text-warn" : "text-muted-foreground")}>
+                        This can send your message straight away.
+                      </p>
+                    </div>
                     <Switch
                       aria-label={`Press Enter after pasting in ${appLabel}`}
                       checked={rule.press_enter}
@@ -239,6 +277,14 @@ export function AppRulesCard({
           );
         })
       )}
+      {adding ? (
+        <div className="flex items-center gap-2 border-t border-border bg-muted/20 px-4 py-3 sm:px-5">
+          <RuleTargetPicker index={rules.length} value="" disabled={disabled} autoFocus onCommit={addRule} />
+          <Button type="button" size="sm" variant="ghost" onClick={() => setAdding(false)}>
+            Cancel
+          </Button>
+        </div>
+      ) : null}
     </section>
   );
 }

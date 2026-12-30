@@ -1,6 +1,8 @@
 import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { GeneralSettings } from "../GeneralSettings";
+import { AppBehaviorCard } from "../general/AppBehaviorCard";
 
 const mockUpdateSettings = vi.fn().mockResolvedValue(undefined);
 const mockInvoke = vi.fn().mockResolvedValue(false);
@@ -238,6 +240,44 @@ describe("GeneralSettings autostart via backend commands", () => {
     expect(mockUpdateSettings).toHaveBeenCalledWith({
       launch_at_startup: false,
     });
+  });
+
+  it("puts the switch back and says so when the system refuses", async () => {
+    mockInvoke.mockImplementation((command: string) =>
+      command === "set_autostart" ? Promise.reject(new Error("denied")) : Promise.resolve(false),
+    );
+    render(<GeneralSettings />);
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_autostart_status"));
+
+    fireEvent.click(screen.getByRole("switch", { name: /autostart/i }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't turn on/)),
+    );
+    expect(screen.getByRole("switch", { name: /autostart/i })).toHaveAttribute("aria-checked", "false");
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+  });
+
+  it("asks the backend only for the rows it shows", async () => {
+    const card = (rows: "startup" | "updates") => (
+      <AppBehaviorCard
+        pane
+        rows={rows}
+        updateChannel="stable"
+        checkUpdatesAutomatically
+        onUpdateChannelChange={vi.fn()}
+        onCheckUpdatesAutomaticallyChange={vi.fn()}
+        onLaunchAtStartupResolved={vi.fn()}
+      />
+    );
+    const { unmount } = render(card("startup"));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_autostart_status"));
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_distribution_info");
+    unmount();
+    mockInvoke.mockClear();
+    render(card("updates"));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("get_distribution_info"));
+    expect(mockInvoke).not.toHaveBeenCalledWith("get_autostart_status");
   });
 
   it("does not call autostart plugin directly", async () => {

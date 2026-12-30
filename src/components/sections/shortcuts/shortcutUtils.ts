@@ -1,5 +1,8 @@
 import type { BareModifierSpec } from "@/components/HotkeyInput";
 import { normalizeShortcutKeys, ValidationPresets } from "@/lib/keyboard-normalizer";
+import { isMacOS } from "@/lib/platform";
+import { formatModifierLabel } from "@/lib/shortcut-display";
+import { shortcutKeyCaps } from "@/lib/shortcut-key-caps";
 import type {
   ModifierKind,
   ModifierSide,
@@ -67,13 +70,6 @@ export function shortcutComparisonKey(shortcut: string) {
   return normalizeShortcutKeys(shortcut).toLowerCase();
 }
 
-export const MOD_LABELS: Record<string, string> = {
-  alt: "Option",
-  meta: "Command",
-  control: "Control",
-  shift: "Shift",
-};
-
 // The primary recording trigger (toggle/hold) is configured in General Settings,
 // not here. Exclude these actions from the custom-shortcuts list so the recording
 // hotkey isn't shown/edited in two places and a duplicate recording binding can't
@@ -83,16 +79,16 @@ export const PRIMARY_RECORDING_ACTIONS: ReadonlySet<string> = new Set([
   "hold_to_record",
 ]);
 
-export function formatBindingDisplay(binding: ShortcutBinding): string {
+/** One label per keycap, named as this platform's keyboard names them. */
+export function bindingKeyCaps(binding: ShortcutBinding): string[] {
   const kind = binding.trigger_kind ?? "combo";
   const mod = binding.modifier;
   if (mod && (kind === "modifier_hold" || kind === "isolated_tap")) {
-    const sideLabel = mod.side === "right" ? "Right " : mod.side === "left" ? "Left " : "";
-    const modLabel = MOD_LABELS[mod.modifier] ?? mod.modifier;
     const verbLabel = kind === "modifier_hold" ? "Hold" : "Tap";
-    return `${verbLabel} ${sideLabel}${modLabel}`;
+    return [`${verbLabel} ${formatModifierLabel(mod)}`];
   }
-  return binding.shortcut || "No shortcut configured";
+  const caps = shortcutKeyCaps(binding.shortcut, isMacOS ? "darwin" : "windows");
+  return caps.length > 0 ? caps : ["No shortcut configured"];
 }
 
 export type EditingCapture = {

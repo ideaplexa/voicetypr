@@ -220,7 +220,7 @@ describe("Live streaming opt-ins", () => {
 
 describe("cloud delivery labels", () => {
   it("says Muse delivers turns, not live words", () => {
-    expect(cloudCapabilityLabel("muse")).toBe("Live turns · File");
-    expect(cloudCapabilityLabel("deepgram")).toBe("Live · File");
+    expect(cloudCapabilityLabel("muse")).toBe("Shows words as you speak, a sentence at a time · Audio files");
+    expect(cloudCapabilityLabel("deepgram")).toBe("Shows words as you speak · Audio files");
   });
 });
