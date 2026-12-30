@@ -1,6 +1,10 @@
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
+use once_cell::sync::Lazy;
 use sha2::{Digest, Sha256};
 
 use crate::parakeet::models::{ParakeetModelDefinition, ParakeetModelKind};
@@ -12,6 +16,30 @@ const COHERE_REVISION_MARKER: &str = ".voicetypr-revision";
 // files are still byte-size exact here and SHA-256 verified by the sidecar
 // before Core ML opens them.
 const CATALOG_HASH_MAX_BYTES: u64 = 4 * 1024 * 1024;
+// Never serve a cached digest for a file touched within this window so rapid
+// writes (e.g. downloads or tests) cannot collide on coarse filesystem ticks.
+const HASH_CACHE_SETTLE_TIME: Duration = Duration::from_secs(2);
+const HASH_CACHE_MAX_ENTRIES: usize = 64;
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct VerifiedFileStamp {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+static VERIFIED_FILE_HASHES: Lazy<Mutex<HashMap<VerifiedFileStamp, String>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CoherePinInstall {
@@ -121,10 +149,29 @@ fn needs_large_file_resolution(pin: ParakeetModelPin, legacy: ParakeetModelPin) 
     large_digest_differs
 }
 
+/// Bytes offered when an already-inspected directory holds only an earlier
+/// verified generation.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn cohere_update_size_for_install(
+    install: CoherePinInstall,
+    definition: &ParakeetModelDefinition,
+) -> Option<u64> {
+    if !definition.kind.is_cohere()
+        || definition.legacy_pin.is_none()
+        || install != CoherePinInstall::Earlier
+    {
+        return None;
+    }
+    definition
+        .pin
+        .map(|pin| pin.files.iter().map(|file| file.size).sum())
+}
+
 /// Bytes offered when the directory holds only an earlier verified generation.
 /// Models without a declared legacy pin have nothing to update from and keep
 /// reporting `None`.
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[cfg(all(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
 pub(super) fn cohere_update_size(
     model_dir: &Path,
     definition: &ParakeetModelDefinition,
@@ -132,12 +179,7 @@ pub(super) fn cohere_update_size(
     if !definition.kind.is_cohere() || definition.legacy_pin.is_none() {
         return None;
     }
-    if cohere_pin_install(model_dir, definition) != CoherePinInstall::Earlier {
-        return None;
-    }
-    definition
-        .pin
-        .map(|pin| pin.files.iter().map(|file| file.size).sum())
+    cohere_update_size_for_install(cohere_pin_install(model_dir, definition), definition)
 }
 
 /// A non-hidden top-level entry outside the pinned tree. FluidAudio 0.18.8
@@ -217,6 +259,99 @@ fn pinned_file_shape_matches(
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
 }
 
+#[cfg(all(unix, not(all(target_os = "windows", target_arch = "x86_64"))))]
+fn unix_ctime(metadata: &std::fs::Metadata) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    let secs = u64::try_from(metadata.ctime()).ok()?;
+    let nanos = u32::try_from(metadata.ctime_nsec()).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos))
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn settled_file_stamp(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    now: SystemTime,
+) -> Option<VerifiedFileStamp> {
+    let modified = metadata.modified().ok()?;
+    if now.duration_since(modified).ok()? < HASH_CACHE_SETTLE_TIME {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let ctime = unix_ctime(metadata)?;
+        if now.duration_since(ctime).ok()? < HASH_CACHE_SETTLE_TIME {
+            return None;
+        }
+        Some(VerifiedFileStamp {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+            modified,
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            ctime: metadata.ctime(),
+            ctime_nsec: metadata.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(VerifiedFileStamp {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+            modified,
+        })
+    }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn hash_file_sha256(path: &Path) -> Option<String> {
+    let mut open = std::fs::File::open(path).ok()?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        match open.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => hash.update(&buffer[..read]),
+            Err(_) => return None,
+        }
+    }
+    Some(hex::encode(hash.finalize()))
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn hash_file_sha256_cached_with(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    now: SystemTime,
+    compute: impl FnOnce(&Path) -> Option<String>,
+) -> Option<String> {
+    let stamp = settled_file_stamp(path, metadata, now);
+    if let Some(ref stamp) = stamp {
+        let cache = VERIFIED_FILE_HASHES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(digest) = cache.get(stamp) {
+            return Some(digest.clone());
+        }
+    }
+    let digest = compute(path)?;
+    if let Some(stamp) = stamp {
+        if let Ok(after) = path.metadata() {
+            if settled_file_stamp(path, &after, now).as_ref() == Some(&stamp) {
+                let mut cache = VERIFIED_FILE_HASHES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= HASH_CACHE_MAX_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(stamp, digest.clone());
+            }
+        }
+    }
+    Some(digest)
+}
+
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 fn pinned_file_matches(
     path: &Path,
@@ -232,17 +367,16 @@ fn pinned_file_matches(
     if file.size > CATALOG_HASH_MAX_BYTES && !hash_large_files && !must_hash_file(file) {
         return true;
     }
-    let Ok(mut open) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut hash = Sha256::new();
-    let mut buffer = [0u8; 1024 * 1024];
-    loop {
-        match open.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => hash.update(&buffer[..read]),
-            Err(_) => return false,
-        }
-    }
-    hex::encode(hash.finalize()) == file.sha256
+    hash_file_sha256_cached_with(path, &metadata, SystemTime::now(), hash_file_sha256)
+        .is_some_and(|digest| digest == file.sha256)
+}
+
+#[cfg(all(test, not(all(target_os = "windows", target_arch = "x86_64"))))]
+pub(super) fn hash_file_cached_for_test(
+    path: &Path,
+    now: SystemTime,
+    compute: impl FnOnce(&Path) -> Option<String>,
+) -> Option<String> {
+    let metadata = path.metadata().ok()?;
+    hash_file_sha256_cached_with(path, &metadata, now, compute)
 }

@@ -1,11 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { normalizeAISettings, type AISettingsResponse } from "@/components/polish/agentCli";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
-import type { AppSettings } from "@/types";
+import type { AppSettings, LocalLightDeliveryState, LocalLightStatus } from "@/types";
 import type { EnhancementOptions, EnhancementPreset } from "@/types/ai";
-import type { LocalLightStatus } from "@/types";
 
 export type PolishReadiness = "works" | "turn_on" | "needs_provider";
 
@@ -82,21 +81,54 @@ async function loadPolishSnapshot(): Promise<PolishReadinessSnapshot> {
 export function usePolishCanRun() {
   const { settings } = useSettings();
   const [snapshot, setSnapshot] = useState<PolishReadinessSnapshot | null>(null);
+  const snapshotRef = useRef<PolishReadinessSnapshot | null>(null);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((value) => value + 1), []);
 
   useEffect(() => {
     let active = true;
     loadPolishSnapshot()
-      .then((next) => { if (active) setSnapshot(next); })
-      .catch(() => { if (active) setSnapshot(null); });
+      .then((next) => {
+        if (!active) return;
+        snapshotRef.current = next;
+        setSnapshot(next);
+      })
+      .catch(() => {
+        if (!active) return;
+        snapshotRef.current = null;
+        setSnapshot(null);
+      });
     return () => {
       active = false;
     };
   }, [tick]);
   useTauriEvent("polish-options-changed", reload);
   useTauriEvent("ai-enabled-changed", reload);
-  useTauriEvent("local-light-delivery-changed", reload);
+  // Apply delivery-state updates directly from the event payload instead of
+  // re-invoking get_local_light_status (which refreshes disk state and would
+  // loop on any duplicate event or flood IPC on download progress ticks).
+  useTauriEvent<LocalLightDeliveryState | null | undefined>(
+    "local-light-delivery-changed",
+    (nextState) => {
+      if (!nextState || typeof nextState.state !== "string") {
+        reload();
+        return;
+      }
+      const current = snapshotRef.current;
+      if (!current) return;
+      if (!current.localLight) {
+        if (nextState.state === "ready") reload();
+        return;
+      }
+      if (current.localLight.state.state === nextState.state) return;
+      const next: PolishReadinessSnapshot = {
+        ...current,
+        localLight: { ...current.localLight, state: nextState },
+      };
+      snapshotRef.current = next;
+      setSnapshot(next);
+    },
+  );
 
   return useMemo(() => {
     if (!snapshot) return null;

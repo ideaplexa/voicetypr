@@ -248,7 +248,7 @@ impl Drop for Pending {
             *self.delivery.state.borrow(),
             DeliveryState::Downloading { .. }
         ) {
-            self.delivery.state.send_replace(DeliveryState::Cancelled);
+            self.delivery.set_state(DeliveryState::Cancelled);
         }
     }
 }
@@ -323,12 +323,12 @@ impl LocalPolishDelivery {
         }
         admission.enabled = admitted;
         if admitted {
-            self.state.send_replace(DeliveryState::Unchecked);
+            self.set_state(DeliveryState::Unchecked);
         } else {
             if let Some(flag) = &admission.pending {
                 flag.store(true, Ordering::SeqCst);
             }
-            self.state.send_replace(DeliveryState::Unavailable);
+            self.set_state(DeliveryState::Unavailable);
         }
     }
 
@@ -338,10 +338,21 @@ impl LocalPolishDelivery {
         }
     }
 
+    fn set_state(&self, state: DeliveryState) {
+        self.state.send_if_modified(|current| {
+            if *current == state {
+                false
+            } else {
+                *current = state;
+                true
+            }
+        });
+    }
+
     fn publish_state(&self, state: DeliveryState) {
         let admission = self.admission.lock().unwrap();
         if admission.enabled {
-            self.state.send_replace(state);
+            self.set_state(state);
         }
     }
 
@@ -377,8 +388,7 @@ impl LocalPolishDelivery {
                 return Err(Error::Busy);
             }
             admission.pending = Some(cancel.clone());
-            self.state
-                .send_replace(DeliveryState::Downloading { received: 0, total });
+            self.set_state(DeliveryState::Downloading { received: 0, total });
         }
         let pending = Pending {
             delivery: self.clone(),

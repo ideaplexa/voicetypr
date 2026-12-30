@@ -183,6 +183,31 @@ async fn unpublished_source_is_unavailable_when_nothing_is_installed() {
 }
 
 #[tokio::test]
+async fn repeated_refresh_with_unchanged_state_does_not_wake_subscribers() {
+    let root = TempDir::new().unwrap();
+    let delivery = setup(&root, None, Some("macos"));
+    let mut rx = delivery.subscribe();
+
+    assert_eq!(delivery.refresh().await, DeliveryState::Unavailable);
+    assert_eq!(*rx.borrow_and_update(), DeliveryState::Unavailable);
+    assert!(!rx.has_changed().unwrap());
+
+    // A second refresh that observes the same state must not mark the watch
+    // channel changed (otherwise get_local_light_status -> refresh -> event
+    // loops back into UI listeners).
+    assert_eq!(delivery.refresh().await, DeliveryState::Unavailable);
+    assert!(!rx.has_changed().unwrap());
+
+    write_files(&delivery, "macos").await;
+    assert_eq!(delivery.refresh().await, DeliveryState::Ready);
+    assert!(rx.has_changed().unwrap());
+    assert_eq!(*rx.borrow_and_update(), DeliveryState::Ready);
+
+    assert_eq!(delivery.refresh().await, DeliveryState::Ready);
+    assert!(!rx.has_changed().unwrap());
+}
+
+#[tokio::test]
 async fn unpublished_source_is_ready_after_a_manual_install_verifies() {
     let root = TempDir::new().unwrap();
     let delivery = setup(&root, None, Some("macos"));
