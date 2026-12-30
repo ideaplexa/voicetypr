@@ -307,17 +307,21 @@ pub fn open_accessibility_settings() -> Result<(), String> {
     }
 }
 
-/// Open the system microphone (Privacy & Security) settings
+/// Opens the microphone's privacy page, or with `sound` the page with input devices and their level.
 #[tauri::command]
-pub fn open_microphone_settings() -> Result<(), String> {
+pub fn open_microphone_settings(sound: Option<bool>) -> Result<(), String> {
+    let sound = sound.unwrap_or(false);
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;
 
-        // Open Privacy & Security > Microphone
-        let _ = Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-            .spawn();
+        let page = if sound {
+            "x-apple.systempreferences:com.apple.Sound-Settings.extension?input"
+        } else {
+            // Privacy & Security > Microphone
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        };
+        let _ = Command::new("open").arg(page).spawn();
 
         Ok(())
     }
@@ -325,8 +329,13 @@ pub fn open_microphone_settings() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::process::Command;
+        let page = if sound {
+            "ms-settings:sound"
+        } else {
+            "ms-settings:privacy-microphone"
+        };
         Command::new("cmd")
-            .args(["/C", "start", "", "ms-settings:privacy-microphone"])
+            .args(["/C", "start", "", page])
             .spawn()
             .map_err(|e| format!("Failed to open microphone settings: {}", e))?;
         Ok(())
@@ -334,6 +343,7 @@ pub fn open_microphone_settings() -> Result<(), String> {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = sound;
         Ok(())
     }
 }

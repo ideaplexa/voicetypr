@@ -23,6 +23,7 @@ pub(super) async fn seed_runtime_license_cache(
     let mut perf_cache = app_state.license_cache.write().await;
     *perf_cache = RuntimeLicenseCache::Ready(CachedLicense::new(status.clone()));
     cache.acknowledge();
+    crate::menu::runtime::refresh(app);
 }
 
 pub(super) fn cache_license_status<R: tauri::Runtime>(
@@ -204,6 +205,7 @@ pub(super) async fn revoke_paid_entitlement(app: &AppHandle, cache: &Cache) {
         *runtime_cache =
             RuntimeLicenseCache::Ready(CachedLicense::new(super::outcomes::no_license_status()));
     }
+    crate::menu::runtime::refresh(app);
     if keychain::delete_license(app).is_err() {
         log::warn!("Failed to remove a definitively rejected license from secure storage");
     }
@@ -233,4 +235,5 @@ pub(super) async fn clear_license_status_cache(app: &AppHandle, cache: &Cache) {
     let app_state = app.state::<AppState>();
     let mut runtime_cache = app_state.license_cache.write().await;
     *runtime_cache = RuntimeLicenseCache::Loading;
+    crate::menu::runtime::refresh(app);
 }

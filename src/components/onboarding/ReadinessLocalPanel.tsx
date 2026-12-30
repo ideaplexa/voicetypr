@@ -1,3 +1,4 @@
+import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import { supportsSpokenLanguage } from "@/components/onboarding/useOfflinePreparation";
 import { Radio, Tag, machine } from "@/components/onboarding/Frame";
@@ -6,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { isMacOS } from "@/lib/platform";
 import { isLocalModel, type ModelInfo, type TranscriptionAcceleration } from "@/types";
 import { ChevronDown, Download, Zap } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface ReadinessLocalPanelProps {
   localModelNames: string[];
@@ -26,6 +27,7 @@ export interface ReadinessLocalPanelProps {
   localReady: boolean;
   transcriptionAcceleration: TranscriptionAcceleration | undefined;
   onDownload: (modelName: string) => void;
+  /** Picks a model; one that isn't here yet downloads only from Download or Continue. */
   onSelectLocal: (modelName: string) => void;
   onCancelDownload: (modelName: string) => void;
   isModelReady: (name: string) => boolean;
@@ -72,7 +74,9 @@ export function ReadinessLocalPanel({
   isLoading,
   localReady,
   transcriptionAcceleration,
+  onDownload,
   onSelectLocal,
+  onCancelDownload,
   isModelReady,
   onGpuToggle,
 }: ReadinessLocalPanelProps) {
@@ -80,6 +84,14 @@ export function ReadinessLocalPanel({
   const names = shownLocalModels(localModelNames, recommendedModel, models);
   const primaryName = preparing ?? recommendedModel ?? names[0];
   const alternatives = names.filter((name) => name !== primaryName);
+  // Picking an alternative makes it the first card, so focus follows it there.
+  const panel = useRef<HTMLDivElement>(null);
+  const picked = useRef<string | null>(null);
+  useEffect(() => {
+    if (picked.current !== primaryName) return;
+    picked.current = null;
+    panel.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+  }, [primaryName]);
 
   const row = (name: string, featured = false) => {
     const model = models[name];
@@ -88,7 +100,8 @@ export function ReadinessLocalPanel({
     const error = ready ? undefined : downloadErrors[name];
     const verifying = !error && verifyingModels.has(name);
     const progress = error ? undefined : downloadProgress[name];
-    const on = localReady ? currentModel === name : name === preparing;
+    const on = name === primaryName;
+    const inUse = ready && localReady && currentModel === name;
     const about = ABOUT[model.display_name] ??
       ((model.supported_languages?.length ?? 0) > 1 ? "Many languages" : "English");
     const percent = verifying ? 100 : Math.round(progress ?? 0);
@@ -109,10 +122,14 @@ export function ReadinessLocalPanel({
             role="radio"
             aria-checked={on}
             aria-label={model.display_name}
-            onClick={() => onSelectLocal(name)}
+            tabIndex={on ? 0 : -1}
+            onClick={() => {
+              if (!on) picked.current = name;
+              onSelectLocal(name);
+            }}
             className="flex min-w-0 flex-1 items-start gap-3.5 text-left"
           >
-            <span className="mt-0.5"><Radio on={on} /></span>
+            <span className="mt-0.5 flex shrink-0"><Radio on={on} /></span>
             <span className="flex min-w-0 flex-1 flex-col gap-1">
               <span className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-[16px] font-semibold text-foreground">{model.display_name}</span>
@@ -125,7 +142,7 @@ export function ReadinessLocalPanel({
           </button>
           <span className="flex flex-col items-end gap-1 text-sm text-muted-foreground tabular-nums">
             <span>{size(model.size)}</span>
-            {ready && on ? <span className="font-medium text-sage">In use</span> : null}
+            {inUse ? <span className="font-medium text-sage">In use</span> : null}
           </span>
         </div>
         {!ready && !error && progress !== undefined ? (
@@ -136,18 +153,33 @@ export function ReadinessLocalPanel({
               aria-valuenow={percent}
               aria-valuemin={0}
               aria-valuemax={100}
-              className={cn("relative h-1.5 overflow-hidden rounded-full bg-border", verifying && "animate-pulse")}
+              className={cn("relative h-1.5 overflow-hidden rounded-full bg-border", verifying && "animate-pulse motion-reduce:animate-none")}
             >
               <span className="absolute inset-y-0 left-0 rounded-full bg-sage" style={{ width: `${percent}%` }} />
             </div>
-            <p className="text-sm text-muted-foreground tabular-nums">{status}</p>
+            <div className="flex min-h-[30px] items-center justify-between gap-3">
+              <p className="text-sm text-muted-foreground tabular-nums">{status}</p>
+              {verifying ? null : (
+                <button
+                  type="button"
+                  aria-label={`Cancel downloading ${model.display_name}`}
+                  onClick={() => onCancelDownload(name)}
+                  className="rounded-lg border border-border px-3 py-1 text-[13.5px] font-medium text-foreground hover:bg-accent"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
           </div>
         ) : <p role={error ? "alert" : undefined} className={cn("text-sm", error ? "text-destructive" : "text-muted-foreground")}>{status}</p>}
         {!ready && progress === undefined && !verifying ? (
           <button
             type="button"
             aria-label={`${error ? "Retry" : "Download"} ${model.display_name}`}
-            onClick={() => onSelectLocal(name)}
+            onClick={() => {
+              if (!on) picked.current = name;
+              onDownload(name);
+            }}
             className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-accent"
           >
             <Download aria-hidden="true" className="size-3.5" />
@@ -159,7 +191,7 @@ export function ReadinessLocalPanel({
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-4 self-stretch">
+    <div ref={panel} role="radiogroup" aria-label="Model" onKeyDown={moveWithArrows} className="flex min-w-0 flex-col gap-4 self-stretch">
       <div className="flex flex-col gap-1.5">
         <h3 className="text-[17px] font-semibold text-foreground">Recommended for this {machine}</h3>
         <p className="text-sm text-muted-foreground">One download, then it works offline.</p>
@@ -178,9 +210,9 @@ export function ReadinessLocalPanel({
             className="flex items-center justify-center gap-1.5 text-[14.5px] font-medium text-sage"
           >
             Choose another model
-            <ChevronDown aria-hidden="true" className={cn("size-4 transition-transform", choosing && "rotate-180")} />
+            <ChevronDown aria-hidden="true" className={cn("size-4 transition-transform motion-reduce:transition-none", choosing && "rotate-180")} />
           </button>
-          {choosing ? <div role="radiogroup" aria-label="Model" className="flex flex-col gap-3">{alternatives.map((name) => row(name))}</div> : null}
+          {choosing ? <div className="flex flex-col gap-3">{alternatives.map((name) => row(name))}</div> : null}
         </div>
       ) : null}
       {models[currentModel ?? ""]?.gpu_controls_available === true && (

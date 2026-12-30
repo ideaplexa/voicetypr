@@ -7,7 +7,7 @@ import { useOnboardingPlace } from "@/components/onboarding/useOnboardingPlace";
 import { useOnboardingShortcut } from "@/components/onboarding/useOnboardingShortcut";
 import { useOnboardingSteps } from "@/components/onboarding/useOnboardingSteps";
 import { createLogger } from "@/lib/logger";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 const log = createLogger("onboarding");
@@ -44,40 +44,16 @@ export function useOnboardingDesktop({
   const { models } = modelManagement;
   const placeFlow = place.flow;
 
+  // A model downloads only once the user asks for it: Continue on voice setup, or its Download button.
+  // The route was ended when This Mac was continued; starting a model never ends a route by itself.
   const prepareLocal = async () => {
-    if (!preparation.recommended) return false;
-    // The route was ended when This Mac was continued; starting a model never ends a route by itself.
-    await preparation.prepare(preparation.recommended);
-    return true;
+    const name = preparation.name;
+    if (!name || preparation.ready) return;
+    const preparing = preparation.prepare(name);
+    // A download goes on behind the next steps, and its failure shows where it is waited for.
+    if (models[name]?.downloaded) await preparing;
+    else void preparing.catch(() => log.error("Starting the voice model download failed"));
   };
-
-  // One automatic start per model, so a cancelled download stays cancelled
-  // while a model chosen for another language still starts.
-  const preparingStarted = useRef<string | null>(null);
-  const startPreparing = () => {
-    const target = preparation.recommended;
-    if (
-      !target ||
-      preparingStarted.current === target ||
-      placeFlow.sourceReady ||
-      models[target]?.downloaded
-    )
-      return;
-    preparingStarted.current = target;
-    void prepareLocal().catch(() => {
-      preparingStarted.current = null;
-    });
-  };
-
-  const startPreparingRef = useRef(startPreparing);
-  useEffect(() => {
-    startPreparingRef.current = startPreparing;
-  });
-  // The on-device engine starts downloading on the voice setup step, where its progress shows.
-  useEffect(() => {
-    if (currentStep === "engine" && placeFlow.sourceType === "local" && place.sourceRestored)
-      startPreparingRef.current();
-  }, [currentStep, placeFlow.sourceType, place.sourceRestored, preparation.recommended]);
 
   const handleNext = async () => {
     try {
@@ -90,10 +66,7 @@ export function useOnboardingDesktop({
       if (currentStep === "engine") {
         if (preparation.savingLanguage) return;
         try {
-          if (placeFlow.sourceType === "local" && !placeFlow.sourceReady) {
-            if (models[preparation.recommended ?? ""]?.downloaded) await prepareLocal();
-            else startPreparing();
-          }
+          if (placeFlow.sourceType === "local") await prepareLocal();
           await place.leaveSource();
         } catch (error) {
           log.error(`Leaving the voice setup step failed (${describeSaveError(error).kind})`);

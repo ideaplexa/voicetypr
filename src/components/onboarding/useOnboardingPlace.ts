@@ -274,7 +274,7 @@ export function useOnboardingPlace({
     onSelectLocal: (name: string) => {
       confirmSourceNow("local");
       void preparation
-        .prepare(name)
+        .choose(name)
         .catch(() => toast.error("Could not prepare this model. Try again."));
     },
     onCancelDownload: (name: string) => {

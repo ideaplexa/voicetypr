@@ -56,12 +56,24 @@ fn destination(id: &str) -> Option<MainNavigate> {
         source,
     })
 }
-fn retry_arguments(
-    id: &str,
-    alternative: Option<String>,
-) -> Result<(String, Option<String>), String> {
-    let engine = alternative.ok_or("Local alternative unavailable")?;
-    Ok((id.into(), Some(engine)))
+/// A style that needs Polish while Polish has no provider opens its setup.
+fn needs_polish_setup(style: EnhancementPreset, provider_ready: bool, local_clean: bool) -> bool {
+    style.requires_ai_formatting()
+        && !provider_ready
+        && !(local_clean && style == EnhancementPreset::CleanDictation)
+}
+/// The menu item to run for the one that was chosen.
+fn resolve<'a>(app: &AppHandle, id: &'a str) -> Result<&'a str, String> {
+    let Some(style) = id.strip_prefix("style_").and_then(style_preset) else {
+        return Ok(id);
+    };
+    let provider_ready = crate::commands::ai::has_ai_model_and_key(app)?;
+    let local_clean = crate::local_polish::light::standalone_ready(app, provider_ready);
+    Ok(if needs_polish_setup(style, provider_ready, local_clean) {
+        "nav_polish"
+    } else {
+        id
+    })
 }
 pub fn handle(app: &AppHandle, id: &str) {
     if let Some(action) = id.strip_prefix("held_") {
@@ -99,6 +111,10 @@ async fn run_bound<R: RecordingRuntime>(
     source: &str,
     route: Option<crate::commands::audio::route::TakeRoute>,
 ) -> Result<(), String> {
+    let id = match R::native(&app) {
+        Some(native) => resolve(native, id)?,
+        None => id,
+    };
     let (result, toggle_route) = if let Some(route) = route {
         match Box::pin(crate::recording::toggle::toggle_with_route(
             app,
@@ -181,17 +197,29 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
             .map_err(|_| "Update check failed".into());
     }
     if id == "fix" {
-        if let Some(action) = super::runtime::fix_action() {
-            Box::pin(crate::recording::island::island_action_from(
-                app, action, source,
-            ))
-            .await?;
-        }
-        return Ok(());
+        use super::readiness::{Fix, Microphone, Readiness};
+        // Look again: what the menu said when it was built may be solved by now.
+        let microphone = Microphone::read().await;
+        return match super::readiness::now(&app, microphone).await {
+            Readiness::Blocked(blocker) => match blocker.fix {
+                Fix::Action(action) => {
+                    Box::pin(crate::recording::island::island_action_from(
+                        app, action, source,
+                    ))
+                    .await
+                }
+                Fix::Home => Box::pin(run_inner(app, "nav_home", source)).await,
+            },
+            Readiness::Ready | Readiness::Checking => {
+                super::runtime::refresh(&app);
+                Ok(())
+            }
+        };
     }
     if let Some(id) = id.strip_prefix("retry_") {
-        let (id, engine) = retry_arguments(id, crate::recording::kept::alternative_id(id))?;
-        return crate::recording::kept::retry_kept_dictation(app, id, engine).await;
+        // With no other engine ready, `None` retries on the one that failed.
+        let engine = crate::recording::kept::alternative_id(id);
+        return crate::recording::kept::retry_kept_dictation(app, id.into(), engine).await;
     }
     if let Some(id) = id.strip_prefix("discard_") {
         return crate::recording::kept::discard_kept_dictation(app, id.into()).await;
@@ -206,11 +234,6 @@ async fn run_inner(app: AppHandle, id: &str, source: &str) -> Result<(), String>
         let enabled = style.requires_ai_formatting();
         let ai = crate::commands::ai::get_ai_settings(app.clone()).await?;
         let own_provider_ready = crate::commands::ai::has_ai_model_and_key(&app)?;
-        let local_clean = style == EnhancementPreset::CleanDictation
-            && crate::local_polish::light::standalone_ready(&app, own_provider_ready);
-        if enabled && !own_provider_ready && !local_clean {
-            return Err("Configure Polish first".into());
-        }
         let ai_enabled = enabled && own_provider_ready;
         if ai.enabled != ai_enabled {
             crate::commands::ai::update_ai_settings(ai_enabled, ai.provider, ai.model, app.clone())
@@ -267,17 +290,16 @@ mod tests {
         assert_eq!(toggle_action(ToggleRoute::Start), Some("dictate"));
     }
     #[test]
-    fn tray_recovery_passes_the_kept_alternative_id() {
-        for id in ["failed-soniox", "remote-offline"] {
-            assert_eq!(
-                retry_arguments(id, Some("small.en".into())).unwrap(),
-                (id.into(), Some("small.en".into()))
-            );
-            assert!(
-                retry_arguments(id, None).is_err(),
-                "must never fall back to the failing current engine"
-            );
+    fn a_style_without_a_polish_provider_opens_setup_instead_of_failing() {
+        use EnhancementPreset::*;
+        for style in [CleanDictation, Writing, Notes, Message, Code] {
+            assert!(needs_polish_setup(style, false, false), "{style:?}");
+            assert!(!needs_polish_setup(style, true, false), "{style:?}");
         }
+        // Clean can run on the built-in model alone; Off never needs setup.
+        assert!(!needs_polish_setup(CleanDictation, false, true));
+        assert!(needs_polish_setup(Writing, false, true));
+        assert!(!needs_polish_setup(PersonalDictation, false, false));
     }
     #[tokio::test]
     async fn tray_dictate_cancels_a_pending_license_wait_instead_of_starting_again() {

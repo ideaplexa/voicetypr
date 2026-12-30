@@ -36,15 +36,18 @@ export function EngineStep({
   const activeLocal = local.preparing ?? local.currentModel ?? local.recommendedModel;
   const downloading =
     sourceType === "local" &&
-    !local.localReady &&
     Boolean(
       activeLocal &&
         !local.downloadErrors[activeLocal] &&
         (activeLocal in local.downloadProgress || local.verifyingModels.has(activeLocal)),
     );
   const cloudProvider = cloud.currentModel ? getCloudProviderByModel(cloud.currentModel) : undefined;
+  // Nothing downloads until this button, or the model's own Download, is pressed.
+  const toDownload = sourceType === "local" && !downloading && Boolean(activeLocal && local.models[activeLocal]?.downloaded === false);
   const cta = downloading
     ? "Continue while it downloads"
+    : toDownload
+      ? "Download and continue"
     : sourceType === "cloud" && ready && cloudProvider
       ? `Continue with ${cloudProvider.providerName}`
       : "Continue";

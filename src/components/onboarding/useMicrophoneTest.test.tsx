@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useMicrophoneTest } from "@/components/onboarding/useMicrophoneTest";
+import { QUIET_AFTER_MS, useMicrophoneTest } from "@/components/onboarding/useMicrophoneTest";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -28,7 +28,7 @@ it("shows actual input and releases capture when leaving the mic step", async ()
   expect(mocks.invoke).toHaveBeenCalledWith("start_microphone_test", { deviceName: "Selected input" });
   act(() => mocks.handlers.get("microphone-test-level")?.({ payload: { session_id: "test-1", level: 0.04 } }));
   expect(result.current.status).toBe("heard");
-  expect(result.current.level).toBeCloseTo(0.32);
+  expect(result.current.levels.read()).toBeCloseTo(0.32);
   unmount();
   expect(mocks.invoke).toHaveBeenCalledWith("stop_microphone_test", { sessionId: "test-1" });
 });
@@ -36,7 +36,7 @@ it("shows actual input and releases capture when leaving the mic step", async ()
 it("treats silence as no input yet, not a microphone failure", async () => {
   const { result } = renderHook(() => useMicrophoneTest(undefined));
   await act(async () => {});
-  act(() => vi.advanceTimersByTime(4000));
+  act(() => vi.advanceTimersByTime(QUIET_AFTER_MS));
   expect(result.current.status).toBe("quiet");
   act(() => mocks.handlers.get("microphone-test-level")?.({ payload: { session_id: "old-test", level: 1 } }));
   expect(result.current.status).toBe("quiet");
@@ -53,4 +53,19 @@ it("stops a late capture start after the mic step has unmounted", async () => {
   unmount();
   await act(async () => { resolveStart("late-test"); await pending; });
   expect(mocks.invoke).toHaveBeenCalledWith("stop_microphone_test", { sessionId: "late-test" });
+});
+
+it("does not render again for every level once it has heard the user", async () => {
+  let renders = 0;
+  const { result } = renderHook(() => {
+    renders++;
+    return useMicrophoneTest(undefined);
+  });
+  await act(async () => {});
+  const level = (value: number) => act(() => mocks.handlers.get("microphone-test-level")?.({ payload: { session_id: "test-1", level: value } }));
+  level(0.05);
+  const heard = renders;
+  for (let i = 0; i < 60; i++) level(0.02 + i / 1000);
+  expect(renders).toBe(heard);
+  expect(result.current.levels.read()).toBeCloseTo(0.632);
 });

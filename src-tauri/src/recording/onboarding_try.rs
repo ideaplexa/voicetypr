@@ -327,8 +327,7 @@ fn admit(
     let mut recorder = AudioRecorder::new();
     let interrupt = CaptureInterrupt::default();
     let ready = recorder.start_recording(
-        path.to_str()
-            .ok_or_else(|| "Could not prepare the try".to_string())?,
+        path.to_str().ok_or("Could not prepare the try")?,
         device,
         false,
         id,
@@ -337,6 +336,7 @@ fn admit(
         None,
         Instant::now(),
     )?;
+    super::onboarding_try_level::spawn(app, id, &mut recorder);
     let cancellation = CancellationToken::new();
     *SUBMISSION.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, epoch, cancellation.clone()));
     *slot = Some(Session {

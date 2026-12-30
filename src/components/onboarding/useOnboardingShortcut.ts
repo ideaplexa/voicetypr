@@ -211,6 +211,10 @@ export function useOnboardingShortcut({
   return {
     hotkey,
     holdToTalk,
+    /** Set for a user who already dictates with Tap or hold, so setup shows it and keeps it. */
+    tapOrHold: mode === "hybrid" || settings?.recording_mode === "hybrid"
+      ? { on: mode === "hybrid", onSelect: () => setSelectedMode("hybrid") }
+      : null,
     capturedBareModifier,
     isEditingHotkey,
     onHotkeyChange: (value: string) => {

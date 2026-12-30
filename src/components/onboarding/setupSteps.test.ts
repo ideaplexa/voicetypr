@@ -34,8 +34,8 @@ describe("the setup step model", () => {
       "source",
       "engine",
       "shortcut",
-      "polish",
       "try",
+      "polish",
       "buy",
     ]);
     expect(SETUP_TOTAL).toBe(8);
@@ -50,8 +50,8 @@ describe("the setup step model", () => {
 
   it("walks backward and forward through the eight steps", () => {
     expect(walkSteps("promise", 1, () => false)).toBe("permissions");
-    expect(walkSteps("try", 1, () => false)).toBe("buy");
-    expect(walkSteps("buy", -1, () => false)).toBe("try");
+    expect(walkSteps("try", 1, () => false)).toBe("polish");
+    expect(walkSteps("buy", -1, () => false)).toBe("polish");
     expect(walkSteps("buy", 1, () => false)).toBe("buy");
   });
 });
@@ -98,6 +98,19 @@ describe("where setup reopens", () => {
     localStorage.setItem("onboarding_reached_buy", "true");
     rememberResumeStep("polish");
     expect(savedResumeStep()).toBe("polish");
+  });
+
+  it("gives a first try to whoever stopped on Polish when it still came first", () => {
+    localStorage.setItem("setup_resume_step", "polish");
+    localStorage.setItem("setup_left_for_later", "1");
+    expect(savedResumeStep()).toBe("try");
+    expect(setupLeftForLater()).toBe("try");
+    // Reaching Polish in the new order is remembered as Polish.
+    rememberResumeStep("polish");
+    expect(savedResumeStep()).toBe("polish");
+    localStorage.clear();
+    localStorage.setItem("setup_resume_step", "try");
+    expect(savedResumeStep()).toBe("try");
   });
 
   it("ignores anything it doesn't know as a step", () => {

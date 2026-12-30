@@ -1,6 +1,6 @@
 import type { ScreenId, SettingsPane } from "@/components/navigation";
 import type { SourceFilter } from "@/components/sections/models/types";
-import type { HomeStatus } from "@/lib/home-readiness";
+import type { HomeStatus, LicenseProblem } from "@/lib/home-readiness";
 import { deliveryFeedback } from "@/lib/kept-delivery";
 import type { DeliveryIssue, DictationRecovery, RecoveryKind } from "@/types/island-events";
 import type { LanguageNotice } from "@/lib/language-status";
@@ -46,6 +46,13 @@ export interface NeedRow {
   discardLabel?: "Delete audio";
   alternative?: { kind: "retry"; id: string; engine: string };
 }
+
+const licenseHelp: Record<LicenseProblem, { description: string; button: string }> = {
+  trial_not_started: { description: "7 days free, no card needed.", button: "Start trial" },
+  trial_ended: { description: "Buy a license or enter your key to keep dictating.", button: "Open license" },
+  // Opening the license page rechecks it.
+  check_failed: { description: "Connect to the internet, then recheck. This doesn't mean your trial ended.", button: "Recheck" },
+};
 
 function minutesLeft(ms: number): string {
   if (ms > 24 * 60 * 60 * 1000) {
@@ -190,7 +197,7 @@ export function homeNeeds({
       : { kind: "screen", screen: status.screen ?? "transcription", source: status.source };
     rows.push(
       status.kind === "license"
-        ? { id: "license", icon: "license", title: status.label, description: "Check or activate your license.", button: "Open", action }
+        ? { id: "license", icon: "license", title: status.label, ...licenseHelp[status.license ?? "check_failed"], action }
         : status.kind === "microphone"
           ? { id: "microphone", icon: "microphone", title: status.label, description: "Voicetypr can't hear you until it's allowed.", button: "Fix", action }
           : { id: "source", icon: "source", title: status.label, description: "Pick a transcription source to start dictating.", button: "Set up", action },

@@ -3,6 +3,8 @@ use tauri::menu::{CheckMenuItem, MenuBuilder, MenuItem, PredefinedMenuItem, Subm
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
+use super::model::EngineLocation;
+use super::readiness::{self, Readiness};
 use crate::audio;
 use crate::remote::settings::ConnectionStatus;
 use crate::remote::settings::RemoteSettings;
@@ -123,7 +125,7 @@ pub(super) async fn snapshot(
     // Get remote server info (active connection and saved connections)
     // Use CACHED data - do NOT make HTTP calls here (that would block tray menu for seconds)
     // The frontend/background tasks handle status polling separately
-    let (effective_active_id, _active_remote_display, active_remote_model, remote_connections) = {
+    let (effective_active_id, active_remote_display, active_remote_model, remote_connections) = {
         if let Some(remote_state) = app.try_state::<AsyncMutex<RemoteSettings>>() {
             let settings = remote_state.lock().await;
             // Build connections list using cached data (no HTTP calls!)
@@ -242,6 +244,13 @@ pub(super) async fn snapshot(
     } else {
         text("current_model_engine", "whisper")
     };
+    let location = match active_remote_display {
+        Some(name) => EngineLocation::Remote(name),
+        None if crate::cloud_stt::CloudProvider::from_id(&engine_hint).is_some() => {
+            EngineLocation::Cloud
+        }
+        None => EngineLocation::ThisComputer,
+    };
     let effective_model = active_remote_model.as_deref().unwrap_or(&current_model);
     let engine = if onboarding_done || effective_active_id.is_some() {
         crate::pill::context::engine_short_name(effective_model, &engine_hint)
@@ -304,7 +313,10 @@ pub(super) async fn snapshot(
     } else {
         "Off"
     };
-    let (recording, blocked) = super::runtime::snapshot();
+    // Polish stays switched on while its key or model is missing; say so
+    // instead of naming a style that will not run.
+    let polish_needs_setup =
+        polish_enabled && !own_provider_ready && !builtin_polish && !local_light_ready;
     let shortcut = super::runtime::shortcut_text(app);
     let (kept, kept_busy) =
         if let Some((id, alternative, _, busy)) = crate::recording::kept::tray_recovery() {
@@ -319,11 +331,27 @@ pub(super) async fn snapshot(
         use tauri::Emitter;
         let _ = app.emit("microphone-granted", ());
     }
+    let devices = listed_microphones(mic_access, audio::recorder::AudioRecorder::get_devices);
+    let default_mic = (mic_access == "granted")
+        .then(audio::recorder::AudioRecorder::default_input_device_name)
+        .flatten();
+    // The pill shows its own problems; only the tray's status line needs this.
+    let readiness = if include_history {
+        let has_input = !devices.is_empty() || default_mic.is_some();
+        readiness::now(app, readiness::Microphone::new(mic_access, has_input)).await
+    } else {
+        Readiness::Ready
+    };
     let snapshot = super::model::Snapshot {
         windows: cfg!(target_os = "windows"),
         engine,
-        recording,
-        blocked,
+        location,
+        recording: super::runtime::recording_seconds(),
+        checking: readiness == Readiness::Checking,
+        blocked: match readiness {
+            Readiness::Blocked(blocker) => Some(blocker.label.into()),
+            Readiness::Ready | Readiness::Checking => None,
+        },
         kept,
         kept_busy,
         unsaved: if include_history {
@@ -333,12 +361,11 @@ pub(super) async fn snapshot(
         },
         shortcut,
         polish: polish.into(),
+        polish_needs_setup,
         engines,
         mic: selected_microphone,
-        devices: listed_microphones(mic_access, audio::recorder::AudioRecorder::get_devices),
-        default_mic: (mic_access == "granted")
-            .then(audio::recorder::AudioRecorder::default_input_device_name)
-            .flatten(),
+        devices,
+        default_mic,
         language: text("speech_language", "en"),
         languages,
         mode: crate::RecordingMode::from_setting(&text("recording_mode", "toggle")),

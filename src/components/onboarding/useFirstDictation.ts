@@ -1,3 +1,4 @@
+import { createLevelSource } from "@/components/onboarding/levelSource";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -71,6 +72,8 @@ export function useFirstDictation(
   const [phase, setPhase] = useState<DictationPhase>("idle");
   const localTries = useTryAllowance();
   const { allowance, current: latestAllowance, keepAllowance } = setupTries ?? localTries;
+  /** How loud the user is while the try listens; only the bars follow it. */
+  const [levels] = useState(createLevelSource);
   /** Why the last try gave no text, shown on the step until the next one starts. */
   const [problem, setProblem] = useState<string | null>(null);
   // `epoch` changes on blur and unmount, so a late reply from an ended try is ignored.
@@ -81,8 +84,9 @@ export function useFirstDictation(
   });
   const move = useCallback((next: DictationPhase) => {
     session.current.phase = next;
+    if (next !== "listening") levels.write(0);
     setPhase(next);
-  }, []);
+  }, [levels]);
   const end = useCallback(() => {
     session.current.epoch++;
     session.current.id = null;
@@ -168,6 +172,9 @@ export function useFirstDictation(
       listen<string>("onboarding-try-capped", ({ payload }) => {
         if (!disposed && payload === session.current.id) void stop();
       }),
+      listen<{ id: string; level: number }>("onboarding-try-level", ({ payload }) => {
+        if (!disposed && payload.id === session.current.id) levels.write(payload.level);
+      }),
     ];
     // Held at once, so a press before the listeners are in place is lost, never recorded.
     const { release } = holdShortcut();
@@ -209,12 +216,12 @@ export function useFirstDictation(
       release();
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten()).catch(() => undefined);
     };
-  }, [active, holdToTalk, start, stop, end, keepAllowance, latestAllowance]);
+  }, [active, holdToTalk, start, stop, end, keepAllowance, latestAllowance, levels]);
 
   const listening = phase === "listening" || phase === "starting";
   const working = phase === "transcribing";
 
-  return { listening, working, allowance, problem, dismissProblem: () => setProblem(null), start, stop };
+  return { listening, working, levels, allowance, problem, dismissProblem: () => setProblem(null), start, stop };
 }
 
 let shortcutHolders = 0;

@@ -18,6 +18,30 @@ pub(crate) fn should_start_hidden(
     has_model && onboarding_completed && !remote_active
 }
 
+/// What stops an enabled Polish from running at startup: the event the main
+/// window already listens to, with its message.
+fn startup_polish_problem(
+    agent_cli: bool,
+    has_api_key: bool,
+    model: &str,
+) -> Option<(&'static str, &'static str)> {
+    if agent_cli {
+        None
+    } else if !has_api_key {
+        Some((
+            "ai-enhancement-auth-error",
+            "Polish is on, but its API key is missing",
+        ))
+    } else if model.is_empty() {
+        Some((
+            "ai-enhancement-error",
+            "Polish is on, but no model is selected. Choose one in Polish.",
+        ))
+    } else {
+        None
+    }
+}
+
 /// Show the main window and keep the macOS Dock icon in sync. Single entry point so
 /// no caller forgets to reveal the Dock icon when the window becomes visible.
 /// The single-instance callback and async startup checks can run on workers.
@@ -239,38 +263,19 @@ pub(crate) async fn perform_startup_checks(app: tauri::AppHandle) {
 
             // Local CLI providers need no API key and may use the CLI's default model.
             let agent_cli = crate::ai::catalog::runtime_kind(&provider) == Some("agent_cli");
-            // Check if API key is cached
             use crate::commands::ai::get_ai_settings;
             match get_ai_settings(app.clone()).await {
                 Ok(settings) => {
-                    if agent_cli {
-                        log::info!("AI enhancement ready: {} (local CLI)", provider);
-                    } else if !settings.has_api_key {
-                        log::warn!("AI enabled but no API key found for provider: {}", provider);
-                        // Disable AI to prevent errors during recording
-                        store.set("ai_enabled", serde_json::Value::Bool(false));
-                        let _ = store.save();
-
-                        // Notify frontend
-                        let _ = emit_to_window(
-                            &app,
-                            "main",
-                            "ai-disabled-no-key",
-                            "AI enhancement disabled - no API key found",
-                        );
-                    } else if model.is_empty() {
-                        log::warn!("AI enabled but no model selected");
-                        store.set("ai_enabled", serde_json::Value::Bool(false));
-                        let _ = store.save();
-
-                        let _ = emit_to_window(
-                            &app,
-                            "main",
-                            "ai-disabled-no-model",
-                            "AI enhancement disabled - no model selected",
-                        );
-                    } else {
-                        log::info!("AI enhancement ready: {} with {}", provider, model);
+                    match startup_polish_problem(agent_cli, settings.has_api_key, &model) {
+                        // The key or model may be back in a moment (a locked
+                        // keychain, say), so the user's choice stays saved;
+                        // until then takes go out unpolished and the tray,
+                        // like this message, says what is missing.
+                        Some((event, message)) => {
+                            log::warn!("Polish is on but not ready for provider: {}", provider);
+                            let _ = emit_to_window(&app, "main", event, message);
+                        }
+                        None => log::info!("AI enhancement ready: {}", provider),
                     }
                 }
                 Err(e) => {
@@ -495,7 +500,7 @@ pub fn hide_dock_icon(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod startup_selection_tests {
-    use super::{cloud_selection_is_kept, should_start_hidden};
+    use super::{cloud_selection_is_kept, should_start_hidden, startup_polish_problem};
 
     #[test]
     fn incomplete_onboarding_with_a_model_starts_visible() {
@@ -540,5 +545,27 @@ mod startup_selection_tests {
         for engine in ["whisper", "parakeet", "", "remote"] {
             assert!(!cloud_selection_is_kept(engine), "{engine}");
         }
+    }
+    #[test]
+    fn polish_that_cannot_run_at_startup_says_what_is_missing() {
+        assert_eq!(startup_polish_problem(false, true, "fast-model"), None);
+        assert_eq!(startup_polish_problem(true, false, ""), None);
+        assert_eq!(
+            startup_polish_problem(false, false, "fast-model").map(|(event, _)| event),
+            Some("ai-enhancement-auth-error")
+        );
+        assert_eq!(
+            startup_polish_problem(false, true, "").map(|(event, _)| event),
+            Some("ai-enhancement-error")
+        );
+    }
+
+    /// A missing key or model at startup is often temporary, so nothing here
+    /// may write the user's Polish choice.
+    #[test]
+    fn startup_never_turns_the_users_polish_off() {
+        let source = include_str!("app_startup.rs");
+        let writes = ["set(\"ai_", "enabled\""].concat();
+        assert!(!source.contains(&writes));
     }
 }

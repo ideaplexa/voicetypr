@@ -2,11 +2,8 @@
 //! the tray status line, and dashboard events only while the window is visible.
 use super::*;
 use crate::commands::pill_feedback;
-use crate::insertion::swap_back;
 use crate::recording::island::RecoveryKind;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 pub use crate::commands::island_notice::NoticeKind;
@@ -19,7 +16,7 @@ pub(super) fn show<R: tauri::Runtime>(app: &AppHandle<R>, scope: Scope, outcome:
         log::debug!("Failure already shown by its kept recording");
         return;
     }
-    notify_when_pill_is_off(app, generation, &outcome);
+    notify::when_pill_is_off(app, generation, &outcome);
     let blocked = blocked_kind(&outcome);
     match &outcome {
         Outcome::StartFailed(StartFailure::Microphone(_)) => crate::telemetry::capture_error(
@@ -76,56 +73,6 @@ pub(super) fn finishing_press(outcome: Outcome, pill_off: impl FnOnce() -> bool)
     }
 }
 
-/// With the pill off, a shortcut that did nothing says why in a notification.
-pub(super) fn action_failed_notification(failed: ActionFailed) -> (&'static str, &'static str) {
-    match failed {
-        ActionFailed::SwapBack(reason) => {
-            let body = if reason.offers_copy() && swap_back::copy_fallback_generation().is_some() {
-                "Copy original is available in the Voicetypr menu."
-            } else {
-                "Check your last dictation in the editor."
-            };
-            (reason.message(), body)
-        }
-        ActionFailed::NothingInHistory => (
-            "No transcription yet",
-            "Dictate something first, then the shortcut can copy or paste it.",
-        ),
-        ActionFailed::CopyLast => (
-            "Couldn't copy",
-            "Copy your last transcription from History in Voicetypr.",
-        ),
-        ActionFailed::PasteLast => (
-            "Couldn't paste",
-            "Copy your last transcription from History in Voicetypr.",
-        ),
-        ActionFailed::PasteLastCopied => (
-            "Couldn't paste",
-            "Your last transcription is on the clipboard. Paste it yourself.",
-        ),
-        ActionFailed::Cancel => (
-            "Cancelled, but the mic may still be on",
-            "If its light stays on, restart Voicetypr.",
-        ),
-        ActionFailed::PolishToggle => (
-            "Couldn't switch Polish",
-            "Turn Polish on or off on the Polish screen.",
-        ),
-        ActionFailed::OpenDashboard => (
-            "Couldn't open Voicetypr",
-            "Open it from its icon in the menu bar or system tray.",
-        ),
-    }
-}
-
-/// The take a still-transcribing notification was last sent for: one per
-/// take, however often the shortcut is pressed while it finishes.
-static FINISHING_NOTIFIED: AtomicU64 = AtomicU64::new(0);
-
-pub(super) fn first_for_take(last: &AtomicU64, generation: u64) -> bool {
-    last.swap(generation, Ordering::SeqCst) != generation
-}
-
 /// One failure, one card: when a failed take's recording was kept, its card
 /// names the failure and offers Retry, so no failure notice repeats it.
 pub(super) fn already_shown(
@@ -134,215 +81,6 @@ pub(super) fn already_shown(
     kept: impl Fn(u64) -> bool,
 ) -> bool {
     matches!(outcome, Outcome::TranscribeFailed(_)) && take.is_some_and(kept)
-}
-
-/// The last kept recording a notification was sent for, with whether it was a
-/// failed retry: a kept card is republished when its audio finishes or a
-/// cancel restores it, and that is not a new failure.
-static NOTIFIED: Mutex<Option<(String, u64)>> = Mutex::new(None);
-pub(super) fn cut_short_body(captured_ms: Option<u64>, retry: &str) -> String {
-    match captured_ms {
-        Some(ms) if ms < 1000 => format!("Less than a second of audio survived. {retry}"),
-        Some(ms) => format!(
-            "{}:{:02} of audio survived. {retry}",
-            ms / 60_000,
-            ms / 1000 % 60
-        ),
-        None => format!("Recording cut short. {retry}"),
-    }
-}
-
-/// With the pill turned off nothing on screen would say a take failed, so the
-/// failure becomes a system notification instead, once per failure.
-fn notify_when_pill_is_off<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    generation: u64,
-    outcome: &Outcome,
-) {
-    let cut_short;
-    let (title, body, recovery) = match outcome {
-        Outcome::Kept(recovery) if recovery.source_changed => (
-            "Original source unavailable",
-            "Reconnect it or choose an on-device model in Home.",
-            Some((recovery.id().to_owned(), recovery.generation())),
-        ),
-        Outcome::Kept(recovery) if recovery.delivery_issue().is_some() => {
-            use crate::recording::kept::DeliveryIssue;
-            let (title, body) = match recovery.delivery_issue() {
-                Some(DeliveryIssue::CheckSave | DeliveryIssue::TranscribeForHistory) => (
-                    "Check before pasting again",
-                    "History couldn't be saved. Open Home to save without pasting again.",
-                ),
-                Some(DeliveryIssue::Check) => ("Check before pasting again", "Review the text in History."),
-                Some(DeliveryIssue::Save) => ("Couldn't save to History", "Retry in Home to save without pasting again."),
-                Some(DeliveryIssue::Settings) => ("Couldn't read settings", "Open Home in Voicetypr to try again."),
-                _ => ("Couldn't deliver the text", "Open Home in Voicetypr to try again."),
-            };
-            (title, body, Some((recovery.id().to_owned(), recovery.generation())))
-        }
-        Outcome::Kept(recovery) if recovery.kind() == RecoveryKind::Incomplete => {
-            let disk_full = recovery.partial.is_some_and(|p| p.disk_full);
-            let title = if recovery.retry_failed() {
-                "Retry failed · Recording incomplete"
-            } else if disk_full {
-                "Disk full · Recording incomplete"
-            } else {
-                "Recording incomplete"
-            };
-            let action = if recovery.unsaved {
-                "Only part may be available. It may not survive quitting. Check Home before you quit."
-            } else if disk_full {
-                "Free up space, then retry from Home."
-            } else {
-                "Retry the available audio from Home."
-            };
-            cut_short = cut_short_body(recovery.partial.and_then(|p| p.captured_ms), action);
-            (title, cut_short.as_str(), Some((recovery.id().to_owned(), recovery.generation())))
-        }
-        Outcome::Kept(recovery)
-            if recovery.retry_failed()
-                || !matches!(
-                    recovery.kind(),
-                    RecoveryKind::NoSpeech | RecoveryKind::NoAudio | RecoveryKind::MicDroppedEmpty | RecoveryKind::Incomplete
-                ) =>
-        {
-            ("Transcription failed", "Your recording is kept. Open Voicetypr to retry it.", Some((recovery.id().to_owned(), recovery.generation())))
-        }
-        Outcome::TranscribeFailed(TranscribeFailed {
-            retry_from_history: true,
-        }) => (
-            "Transcription failed",
-            "Open History in Voicetypr to retry it.",
-            None,
-        ),
-        Outcome::TranscribeFailed(_) => ("Transcription failed", "Please try again.", None),
-        Outcome::StartFailed(StartFailure::Other) => (
-            "Recording failed",
-            "Voicetypr could not start recording. Please try again.",
-            None,
-        ),
-        Outcome::Delivered(Delivered::CopyFailed { in_history: true }) => (
-            "Couldn't copy",
-            "Copy your transcription from History in Voicetypr.",
-            None,
-        ),
-        Outcome::Delivered(Delivered::PasteUncertain { in_history }) => (
-            "Check the field before pasting again",
-            if *in_history {
-                "If the text is missing, copy it from History in Voicetypr."
-            } else {
-                "Not saved to History. If the text is missing, dictate again."
-            },
-            None,
-        ),
-        Outcome::Delivered(Delivered::PasteFailed { in_history: true }) => (
-            "Couldn't paste",
-            "Copy your transcription from History in Voicetypr.",
-            None,
-        ),
-        Outcome::Delivered(
-            Delivered::CopyFailed { in_history: false }
-            | Delivered::PasteFailed { in_history: false },
-        ) => (
-            "Your words were not saved",
-            "Voicetypr could not paste, copy or save them. Please dictate again.",
-            None,
-        ),
-        Outcome::Note(Note::DiskFull { captured_ms }) => (
-            "Disk full",
-            match captured_ms {
-                Some(0) => "Nothing was recorded. Free up space to keep dictating.",
-                _ => {
-                    cut_short = cut_short_body(*captured_ms, "Free up space, then retry the audio in Voicetypr.");
-                    cut_short.as_str()
-                }
-            },
-            None,
-        ),
-        Outcome::Note(Note::WriteFailed { captured_ms }) => match captured_ms {
-            Some(0) => (
-                "Recording failed",
-                "Voicetypr couldn't save the audio. Nothing was recorded.",
-                None,
-            ),
-            _ => {
-                cut_short = cut_short_body(*captured_ms, "Retry the audio in Voicetypr.");
-                ("Couldn't save all the audio", cut_short.as_str(), None)
-            }
-        },
-        Outcome::Note(Note::StorageFailed) => (
-            "Couldn't save the recording",
-            "Check Home for a retry before you quit. If it's not there, please dictate again.",
-            None,
-        ),
-        Outcome::Refused(Refusal::DiskFull) => (
-            "Disk is full",
-            "Free up space to dictate.",
-            None,
-        ),
-        Outcome::Refused(Refusal::CloudKeyRejected) => (
-            "Cloud key rejected",
-            "Your cloud key was rejected. Update it on the Transcription screen.",
-            None,
-        ),
-        Outcome::ActionFailed(failed) => {
-            let (title, body) = action_failed_notification(*failed);
-            (title, body, None)
-        }
-        Outcome::Refused(Refusal::AccessibilityOff) => (
-            "Allow Accessibility to paste",
-            "Your words are on the clipboard. Paste them yourself, or allow Voicetypr in Accessibility settings.",
-            None,
-        ),
-        Outcome::Changed(Changed::PolishNeedsSetup) => (
-            "Set up an AI model to use Polish",
-            "Choose an AI model on the Polish screen.",
-            None,
-        ),
-        Outcome::Refused(Refusal::StillFinishing) => (
-            "Still transcribing",
-            "Your last dictation is still being transcribed. Press your shortcut again when it's done.",
-            None,
-        ),
-        _ => return,
-    };
-    let Some(native) = native(app) else {
-        return;
-    };
-    if pill_feedback::pill_mode(native) != "never" {
-        return;
-    }
-    if matches!(outcome, Outcome::Refused(Refusal::StillFinishing))
-        && !first_for_take(&FINISHING_NOTIFIED, generation)
-    {
-        return;
-    }
-    if let Some(failure) = recovery {
-        let mut notified = NOTIFIED.lock().unwrap_or_else(|e| e.into_inner());
-        if notified.as_ref() == Some(&failure) {
-            return;
-        }
-        *notified = Some(failure);
-    }
-    use tauri_plugin_notification::NotificationExt;
-    if let Err(error) = native
-        .notification()
-        .builder()
-        .title(title)
-        .body(body)
-        .show()
-    {
-        log::warn!("Failure notification not shown: {error}");
-        if matches!(outcome, Outcome::Refused(Refusal::StillFinishing)) {
-            // Nothing was shown, so the next press for this take may try again.
-            let _ = FINISHING_NOTIFIED.compare_exchange(
-                generation,
-                0,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
-        }
-    }
 }
 
 fn confirmed_capture_loss(outcome: &Outcome) -> bool {
@@ -528,6 +266,7 @@ fn blocked_kind(outcome: &Outcome) -> Option<(BlockedKind, IslandAction)> {
             ),
             MicFailure::Busy => (BlockedKind::MicBusy, IslandAction::ChooseMic),
             MicFailure::Missing => (BlockedKind::MicMissing, IslandAction::ChooseMic),
+            MicFailure::Unknown => (BlockedKind::MicFailed, IslandAction::ChooseMic),
         },
         _ => return None,
     })
@@ -723,7 +462,7 @@ fn dashboard_event(outcome: &Outcome) -> Option<(&'static str, Value)> {
 }
 
 /// The production handle, when this is one; test runtimes have no tray or window.
-fn native<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<&AppHandle> {
+pub(super) fn native<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<&AppHandle> {
     (app as &dyn std::any::Any).downcast_ref::<AppHandle>()
 }
 

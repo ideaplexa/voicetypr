@@ -48,7 +48,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   const { licenseStatus, licenseCheckFailed, onStartTrial, onActivateLicense, onRecheckLicense, onOpenPricing } = props;
   const flow = useOnboardingDesktop(props);
   const exits = useSetupExits(flow, props);
-  const { currentStep, sourceType, preparation, sourceReady, local, permissions, hotkey, holdToTalk, capturedBareModifier } = flow;
+  const { currentStep, sourceType, preparation, sourceReady, local, permissions, hotkey, holdToTalk, tapOrHold, capturedBareModifier } = flow;
   const { settings } = useSettings();
 
   const [busy, setBusy] = useState(false);
@@ -174,6 +174,7 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
           caps={caps}
           holdToTalk={holdToTalk}
           onHoldToTalkChange={flow.onHoldToTalkChange}
+          tapOrHold={tapOrHold}
           permissions={permissions}
           isRequestingPermission={flow.isRequestingPermission}
           onRequest={flow.requestPermission}
@@ -268,18 +269,20 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
           } : null}
           microphone={permissions.microphone.status}
           clickToTalk={!isMacOS || permissions.accessibility.status !== "granted"}
+          pasteYourself={isMacOS && permissions.accessibility.status !== "granted"}
+          language={preparation.language}
           onAllowMicrophone={flow.ensureMicrophone}
           onResult={setFirstTry}
           result={firstTry}
           onTryAgain={() => setFirstTry(null)}
-          onContinue={() => flow.goTo("buy")}
+          onContinue={next}
+          onChooseEngine={() => flow.goTo("source")}
           onSkip={skipStep}
           paused={flow.isReportOpen}
         />
       );
       break;
     case "buy":
-      frame.back = undefined;
       frame.body = (
         <LicenseStep
           licenseStatus={licenseStatus}
@@ -340,11 +343,12 @@ export const OnboardingDesktop = function OnboardingDesktop(props: OnboardingDes
   return (
     <>
       <Frame
+        step={currentStep}
         progress={{ done: step, total: SETUP_TOTAL }}
         chip={chip}
         note={exits.noteText(shortcutLabel)}
         onBack={frame.back}
-        backDisabled={busy || trialPending || flow.selectingRemote}
+        backDisabled={busy || trialPending || flow.selectingRemote || flow.isSavingCompletion}
         right={right}
         footer={frame.footer}
       >

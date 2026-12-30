@@ -39,12 +39,9 @@ pub fn blocked(app: &AppHandle, kind: BlockedKind, action: IslandAction) {
     STATUS.lock().unwrap_or_else(|e| e.into_inner()).blocked = Some((kind, action));
     refresh(app);
 }
-pub fn fix_action() -> Option<IslandAction> {
-    STATUS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .blocked
-        .map(|(_, a)| a)
+/// The last dictation's blocker, if none has started since.
+pub(super) fn last_blocker() -> Option<(BlockedKind, IslandAction)> {
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).blocked
 }
 pub fn clear_blocked() {
     STATUS.lock().unwrap_or_else(|e| e.into_inner()).blocked = None;
@@ -54,14 +51,12 @@ pub(crate) fn with_blocked_kind<T>(work: impl FnOnce(Option<BlockedKind>) -> T) 
     let status = STATUS.lock().unwrap_or_else(|e| e.into_inner());
     work(status.blocked.map(|(kind, _)| kind))
 }
-pub fn snapshot() -> (Option<u64>, Option<String>) {
+/// Seconds the take on the mic has been recording.
+pub(super) fn recording_seconds() -> Option<u64> {
     let status = STATUS.lock().unwrap_or_else(|e| e.into_inner());
-    (
-        status.started.map(|t| t.elapsed().as_secs()),
-        status.blocked.map(|(kind, _)| problem(kind).into()),
-    )
+    status.started.map(|t| t.elapsed().as_secs())
 }
-fn problem(kind: BlockedKind) -> &'static str {
+pub(super) fn problem(kind: BlockedKind) -> &'static str {
     match kind {
         BlockedKind::LicenseCheckFailed => "License check failed",
         BlockedKind::LicenseVerifyRequired => "License verification required",
@@ -72,9 +67,10 @@ fn problem(kind: BlockedKind) -> &'static str {
         BlockedKind::CloudKeyRejected => "Cloud key rejected",
         BlockedKind::SonioxStorageFull => "Soniox storage full",
         BlockedKind::DiskFull => "Disk full",
-        BlockedKind::MicPermissionDenied => "Microphone permission needed",
+        BlockedKind::MicPermissionDenied => "Microphone access is off",
         BlockedKind::MicMissing => "Microphone missing",
         BlockedKind::MicBusy => "Microphone busy",
+        BlockedKind::MicFailed => "Couldn't start the microphone",
         BlockedKind::AccessibilityOff => "Accessibility permission needed",
         BlockedKind::StartingUp => "Starting up",
     }

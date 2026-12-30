@@ -84,7 +84,7 @@ export function LicenseStep({
   if (enteringKey && !hasAccess) {
     return (
       <KeyStep
-        backLabel={licenseStatus?.status === "expired" ? "Back" : "Start a trial instead"}
+        backLabel={licenseStatus?.status === "expired" ? "Buy a license instead" : "Start a trial instead"}
         onBuy={() => setEnteringKey(false)}
         onActivate={async (key) => {
           const error = await (onActivateLicense?.(key) ?? Promise.resolve("License activation is unavailable"));

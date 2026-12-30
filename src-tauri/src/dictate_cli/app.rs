@@ -286,6 +286,7 @@ fn told_why(outcome: &Outcome) -> Option<Reply> {
             MicFailure::PermissionDenied => Reply::MicrophoneDenied,
             MicFailure::Busy => Reply::MicrophoneBusy,
             MicFailure::Missing => Reply::MicrophoneMissing,
+            MicFailure::Unknown => Reply::Failed,
         },
         Outcome::StartFailed(StartFailure::Other) => Reply::Failed,
         _ => return None,

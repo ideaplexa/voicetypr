@@ -363,13 +363,14 @@ mod tests {
         assert_eq!(quick.language.current, "Language 9");
         assert!(quick.language.options[9].checked);
         let tray = super::super::model::build(&s);
-        assert_eq!(
-            quick.language.options[..8],
-            children(&tray, "languages")
-                .iter()
-                .filter_map(option)
-                .collect::<Vec<_>>()
-        );
+        // The tray's short list leads with the active language; the pill
+        // scrolls the full list in its usual order.
+        let short = children(&tray, "languages")
+            .iter()
+            .filter_map(option)
+            .collect::<Vec<_>>();
+        assert_eq!(short[0], quick.language.options[9]);
+        assert_eq!(short[1..], quick.language.options[..7]);
     }
     #[test]
     fn hybrid_hint_matches_tray_and_pill() {

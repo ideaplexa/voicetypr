@@ -105,8 +105,6 @@ function launch(baseReady = false) {
     await click("Continue");
     await screen.findByRole("heading", { name: "Your shortcut" });
     await click("Continue");
-    await screen.findByRole("heading", { name: "Clean up as you talk" });
-    await click("Skip for now");
     await screen.findByRole("heading", { name: "Say your first words" });
   };
   return { base, large, settings, downloads, unexpected, click, chooseLocal, reachTry, allowance, start, stop, cancel };
@@ -115,10 +113,11 @@ function launch(baseReady = false) {
 it("offers the first try after an interrupted download is retried and verified", async () => {
   const { large, settings, chooseLocal, click, downloads, unexpected } = launch();
   await chooseLocal();
-  await click("Continue while it downloads");
+  expect(downloads).toEqual([]);
+  await click("Download and continue");
+  await screen.findByRole("heading", { name: "Your shortcut" });
   expect(settings.current_model).toBe(large.name);
   await click("Continue");
-  await click("Skip for now");
   await screen.findByRole("heading", { name: "Almost ready" });
   await act(() => emit("download-progress", { model: large.name, progress: 42 }));
   expect(screen.getByRole("progressbar", { name: /Downloading Large/ })).toHaveAttribute("aria-valuenow", "42");
@@ -142,7 +141,7 @@ it("names the model actually ready when its replacement is still downloading", a
   await chooseLocal();
   await click("Choose another model");
   await click("Download Large v3");
-  await click("Continue");
+  await click("Continue while it downloads");
   expect(downloads).toEqual([large.name]);
   expect(settings.current_model).toBe(base.name);
   expect(screen.queryByText("Large v3 is ready")).toBeNull();
@@ -167,7 +166,7 @@ it("keeps the last try stoppable when the initial allowance read returns after c
   await act(() => result.resolve({ heard: "Example", cleaned: null }));
   expect(await screen.findByText("Example")).toBeInTheDocument();
   await click("Continue");
-  expect(await screen.findByRole("button", { name: "Buy Voicetypr" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Clean up as you talk" })).toBeInTheDocument();
   expect(unexpected).toEqual([]);
 });
 
@@ -252,8 +251,9 @@ it.each(["last", "earlier", "failed"])("awaits a blurred start across Skip and B
   expect(screen.queryAllByText(/try again/i)).toHaveLength(0);
   await act(() => emit("onboarding-try-key", true));
   await click("Back");
-  await screen.findByRole("heading", { name: "Clean up as you talk" });
-  await click("Skip for now");
+  await screen.findByRole("heading", { name: "Your shortcut" });
+  await click("Continue");
+  await screen.findByText("Checking…");
   expect(screen.getByRole("button", { name: "Finish later" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "Or click here to talk" })).toBeNull();
   await act(() => emit("onboarding-try-key", true));
@@ -300,6 +300,6 @@ it.each([
   await act(() => emit("onboarding-try-key", true));
   expect(start).toHaveBeenCalledTimes(1);
   await click("Continue");
-  expect(await screen.findByRole("button", { name: "Buy Voicetypr" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Clean up as you talk" })).toBeInTheDocument();
   expect(unexpected).toEqual([]);
 });
