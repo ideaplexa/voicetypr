@@ -355,7 +355,8 @@ else:
 text = sys.stdin.read()
 assert 'SYSTEM_CANARY_082' in text
 assert 'TRANSCRIPT_CANARY_082' in text
-assert text.endswith('</voice-text>\nReturn only the transformed text.')
+import re
+assert re.search(r'</voice-text-[0-9a-f]{{16}}>\nReturn only the transformed text\.$', text)
 print(json.dumps({{'output':'accumulated','final_output':'ok','exit_code':0,'tool_calls':[]}}))
 "#,
             expected = expected_python
@@ -570,7 +571,10 @@ req=read()
 assert req['method']=='session/prompt'
 text=req['params']['prompt'][0]['text']
 assert text.startswith('SYSTEM_CANARY_082')
-data=json.loads(text.split('<voice-text>\n', 1)[1].rsplit('\n</voice-text>', 1)[0])
+import re
+m=re.search(r'<voice-text-([0-9a-f]{16})>\n(.*)\n</voice-text-\1>\nReturn only the transformed text\.$', text, re.S)
+assert m is not None
+data=json.loads(m.group(2))
 assert data['transcript'].startswith('TRANSCRIPT_CANARY_082')
 assert set(data) == {'transcript', 'reference'}
 assert data['reference']['before_cursor'].endswith('REFERENCE_CANARY')
@@ -607,7 +611,10 @@ text = sys.stdin.read()
 assert 'SYSTEM_CANARY_082' in text
 assert 'TRANSCRIPT_CANARY_082' in text
 print('ok')
-data=json.loads(text.split('<voice-text>\n', 1)[1].rsplit('\n</voice-text>', 1)[0])
+import re
+m=re.search(r'<voice-text-([0-9a-f]{16})>\n(.*)\n</voice-text-\1>\nReturn only the transformed text\.$', text, re.S)
+assert m is not None
+data=json.loads(m.group(2))
 assert set(data) == {'transcript', 'reference'}
 assert data['reference']['before_cursor'].endswith('REFERENCE_CANARY')
 assert data['reference']['selection'].endswith('SECRET_FACT')

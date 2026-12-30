@@ -1,5 +1,46 @@
 use super::super::*;
 
+/// Ensure a directory exists with owner-only `0700` permissions on Unix.
+pub(super) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    crate::recording::file_jobs::private_directory(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Copy an audio file to `dest` via a private (`0600`) temporary file in the
+/// same directory, syncing and tightening permissions before atomically
+/// persisting it to `dest`. On any error the temp file is cleaned up and `dest`
+/// is never left behind as an untracked file on disk.
+fn copy_private_file(source: &Path, dest: &Path) -> std::io::Result<u64> {
+    let parent = dest.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut reader = std::fs::File::open(source)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".recording-")
+        .tempfile_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    let written = std::io::copy(&mut reader, staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    staged.persist(dest).map_err(|err| err.error)?;
+    Ok(written)
+}
+
 /// Decide whether the audio for a just-finished transcription should be
 /// persisted to the recordings directory.
 ///
@@ -81,8 +122,8 @@ async fn save_recording_internal(
         }
     };
 
-    // Create recordings directory if it doesn't exist
-    if let Err(e) = std::fs::create_dir_all(&recordings_dir) {
+    // Create recordings directory with private permissions if it doesn't exist
+    if let Err(e) = ensure_private_dir(&recordings_dir) {
         log::error!("Failed to create recordings directory: {}", e);
         return None;
     }
@@ -99,10 +140,10 @@ async fn save_recording_internal(
         Some(generation) => {
             let app_state = app.state::<AppState>();
             persist_if_current(&app_state, generation, || {
-                std::fs::copy(audio_path, &dest_path)
+                copy_private_file(audio_path, &dest_path)
             })
         }
-        None => Some(std::fs::copy(audio_path, &dest_path)),
+        None => Some(copy_private_file(audio_path, &dest_path)),
     };
 
     match copy_result {
@@ -142,7 +183,7 @@ async fn save_recording_without_cleanup(
         }
     };
 
-    if let Err(e) = std::fs::create_dir_all(&recordings_dir) {
+    if let Err(e) = ensure_private_dir(&recordings_dir) {
         log::error!("Failed to create recordings directory: {}", e);
         return None;
     }
@@ -156,10 +197,10 @@ async fn save_recording_without_cleanup(
         Some(generation) => {
             let app_state = app.state::<AppState>();
             persist_if_current(&app_state, generation, || {
-                std::fs::copy(audio_path, &dest_path)
+                copy_private_file(audio_path, &dest_path)
             })
         }
-        None => Some(std::fs::copy(audio_path, &dest_path)),
+        None => Some(copy_private_file(audio_path, &dest_path)),
     };
 
     match copy_result {
@@ -178,5 +219,63 @@ async fn save_recording_without_cleanup(
             log::error!("Failed to save recording: {}", e);
             None
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod permission_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn recordings_dir_and_saved_wav_enforce_owner_only_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        let recordings = root.path().join("recordings");
+        ensure_private_dir(&recordings).unwrap();
+        let dir_mode = std::fs::metadata(&recordings).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+
+        let src = root.path().join("source.wav");
+        std::fs::write(&src, b"RIFFdata").unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let dest = recordings.join("take.wav");
+        copy_private_file(&src, &dest).unwrap();
+        let file_mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"RIFFdata");
+        // No staging temp files remain after atomic persist.
+        let entries: Vec<_> = std::fs::read_dir(&recordings)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["take.wav".to_string()]);
+    }
+
+    #[test]
+    fn failed_copy_cleans_up_staging_file_without_leaving_untracked_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let recordings = root.path().join("recordings");
+        ensure_private_dir(&recordings).unwrap();
+
+        let src = root.path().join("source.wav");
+        std::fs::write(&src, b"RIFFdata").unwrap();
+
+        // Destination is an existing directory, forcing atomic persist to fail.
+        let blocking_dir = recordings.join("occupied.wav");
+        std::fs::create_dir(&blocking_dir).unwrap();
+        assert!(copy_private_file(&src, &blocking_dir).is_err());
+
+        // No stray `.recording-*` temp files remain in recordings/.
+        let entries: Vec<_> = std::fs::read_dir(&recordings)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["occupied.wav".to_string()]);
+
+        // Missing source fails without creating destination or staging files.
+        let missing_dest = recordings.join("missing.wav");
+        assert!(copy_private_file(&root.path().join("nope.wav"), &missing_dest).is_err());
+        assert!(!missing_dest.exists());
     }
 }

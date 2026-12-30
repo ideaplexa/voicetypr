@@ -6,8 +6,10 @@ pub(super) static API_KEY_CACHE: Lazy<Mutex<HashMap<String, String>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 // One pooled reqwest::Client shared across the LLM enhancement path so the connection pool stays hot across calls.
+// Redirects are disabled to prevent SSRF/credential leakage via 3xx responses.
 static SHARED_AI_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 });
@@ -121,44 +123,8 @@ pub(crate) fn has_ai_model_and_key<R: tauri::Runtime>(
     has_provider_config(&provider, &model, app)
 }
 
-/// Validate a custom OpenAI-compatible base URL.
-///
-/// This is a minimal link-local DENYLIST, not an allowlist: localhost,
-/// RFC-1918 private ranges, the 100.64.0.0/10 CGNAT range used by Tailscale,
-/// hostnames, and public https URLs are all permitted. Only link-local IPv4
-/// (169.254.0.0/16, including the cloud-metadata endpoint 169.254.169.254),
-/// link-local IPv6 (fe80::/10, plus IPv4-mapped link-local), and non-http(s)
-/// schemes are rejected.
 pub(super) fn validate_custom_base_url(raw: &str) -> Result<(), String> {
-    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid endpoint URL".to_string())?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Remove credentials, query parameters and fragments from the endpoint".into());
-    }
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("Endpoint must be an http(s) URL".to_string());
-    }
-    if let Some(host) = url.host_str() {
-        // IPv6 literals are bracketed in the URL serialization (e.g. [fe80::1]).
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-            if ip.is_link_local() {
-                return Err("Endpoint host is not allowed".to_string());
-            }
-        } else if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
-            // fe80::/10 unicast link-local, plus any IPv4-mapped/compatible form
-            // of an IPv4 link-local address (e.g. ::ffff:169.254.169.254) that
-            // routes to the same cloud-metadata target.
-            let mapped_link_local = ip.to_ipv4().is_some_and(|v4| v4.is_link_local());
-            if (0xfe80..=0xfebf).contains(&ip.segments()[0]) || mapped_link_local {
-                return Err("Endpoint host is not allowed".to_string());
-            }
-        }
-    }
-    Ok(())
+    crate::ai::openai_compatible::validate_custom_base_url(raw)
 }
 
 // An executor only ever gets the credential for its own runtime provider.
@@ -428,6 +394,9 @@ pub async fn validate_ai_api_key(
                 .or_else(|| custom_base_url_from_settings(&app))
                 .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
             validate_custom_base_url(&base_url)?;
+            crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url)
+                .await
+                .map_err(|err| err.to_string())?;
             OpenAiCompatibleConfig::custom(base_url, no_auth)
         }
         PROVIDER_OPENROUTER => openrouter_config(),
@@ -463,13 +432,19 @@ pub async fn test_openai_endpoint(
     no_auth: Option<bool>,
 ) -> Result<(), String> {
     validate_custom_base_url(&base_url)?;
+    crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url)
+        .await
+        .map_err(|err| err.to_string())?;
     let no_auth = no_auth.unwrap_or(false)
         || api_key
             .as_deref()
             .map(|s| s.trim().is_empty())
             .unwrap_or(true);
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Failed to initialize HTTP client".to_string())?;
     let api_key = if no_auth {
         None
     } else {

@@ -1,4 +1,5 @@
 use log::{info, warn};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use warp::{http::StatusCode, Filter, Rejection, Reply};
 
@@ -8,42 +9,55 @@ use crate::remote::server::{
 };
 
 use super::auth::{
-    auth_matches, check_control_auth, control_auth_error, handle_patch_control_preflight,
-    require_control_auth,
+    auth_matches, check_control_auth_rate_limited, control_auth_error,
+    handle_patch_control_preflight, rate_limited_reply, require_control_auth, AuthRateLimiter,
 };
-use super::{with_context, ServerContext, AUTH_HEADER, MAX_CONTROL_BODY_BYTES};
+use super::{
+    client_addr, with_auth_limiter, with_context, ServerContext, AUTH_HEADER,
+    MAX_CONTROL_BODY_BYTES,
+};
 
 /// GET /api/v1/status - Returns server status and model info
 pub(super) fn status_endpoint<T: ServerContext + 'static>(
     ctx: Arc<T>,
+    auth_limiter: Arc<AuthRateLimiter>,
 ) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
     warp::path!("api" / "v1" / "status")
         .and(warp::get())
         .and(warp::header::optional::<String>(AUTH_HEADER))
+        .and(client_addr())
         .and(with_context(ctx))
+        .and(with_auth_limiter(auth_limiter))
         .and_then(handle_status)
 }
 
 /// GET/PATCH /api/v1/control/models - Password-gated remote model control
 pub(super) fn control_models_endpoint<T: ServerContext + 'static>(
     ctx: Arc<T>,
+    auth_limiter: Arc<AuthRateLimiter>,
 ) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
     let get_route = warp::path!("api" / "v1" / "control" / "models")
         .and(warp::get())
         .and(warp::header::optional::<String>(AUTH_HEADER))
+        .and(client_addr())
         .and(with_context(ctx.clone()))
+        .and(with_auth_limiter(auth_limiter.clone()))
         .and_then(handle_get_model_control);
 
     let patch_auth_error_route = warp::path!("api" / "v1" / "control" / "models")
         .and(warp::patch())
         .and(warp::header::optional::<String>(AUTH_HEADER))
+        .and(client_addr())
         .and(with_context(ctx.clone()))
+        .and(with_auth_limiter(auth_limiter.clone()))
         .and_then(handle_patch_control_preflight);
 
     let patch_route = warp::path!("api" / "v1" / "control" / "models")
         .and(warp::patch())
         .and(warp::header::optional::<String>(AUTH_HEADER))
+        .and(client_addr())
         .and(with_context(ctx))
+        .and(with_auth_limiter(auth_limiter))
         .and_then(require_control_auth)
         .and(warp::body::content_length_limit(MAX_CONTROL_BODY_BYTES))
         .and(warp::body::json())
@@ -55,11 +69,17 @@ pub(super) fn control_models_endpoint<T: ServerContext + 'static>(
 /// Handle GET /api/v1/control/models
 async fn handle_get_model_control<T: ServerContext + 'static>(
     auth_key: Option<String>,
+    addr: Option<SocketAddr>,
     ctx: Arc<T>,
+    auth_limiter: Arc<AuthRateLimiter>,
 ) -> Result<Box<dyn Reply>, Rejection> {
-    if let Err(failure) =
-        check_control_auth(&ctx.get_password(), ctx.allow_model_control(), auth_key)
-    {
+    if let Err(failure) = check_control_auth_rate_limited(
+        &ctx.get_password(),
+        ctx.allow_model_control(),
+        auth_key,
+        addr,
+        &auth_limiter,
+    ) {
         return Ok(control_auth_error(failure));
     }
 
@@ -95,8 +115,10 @@ async fn handle_patch_model_control<T: ServerContext + 'static>(
 /// Handle GET /api/v1/status
 async fn handle_status<T: ServerContext + 'static>(
     auth_key: Option<String>,
+    addr: Option<SocketAddr>,
     ctx: Arc<T>,
-) -> Result<impl Reply, Rejection> {
+    auth_limiter: Arc<AuthRateLimiter>,
+) -> Result<Box<dyn Reply>, Rejection> {
     let server_name = ctx.get_server_name();
 
     info!(
@@ -105,21 +127,27 @@ async fn handle_status<T: ServerContext + 'static>(
     );
 
     if let Some(required_password) = ctx.get_password() {
+        let ip = AuthRateLimiter::peer_ip(addr);
+        if let Some(retry_after) = auth_limiter.check_locked_out(ip) {
+            return Ok(rate_limited_reply(retry_after));
+        }
         match auth_key {
             Some(provided) if auth_matches(&provided, &required_password) => {
+                auth_limiter.record_success(ip);
                 info!("[Remote Server] Status request authenticated successfully");
             }
             _ => {
+                auth_limiter.record_failure(ip);
                 warn!(
                     "[Remote Server] Status request REJECTED - authentication failed on '{}'",
                     server_name
                 );
-                return Ok(warp::reply::with_status(
+                return Ok(Box::new(warp::reply::with_status(
                     warp::reply::json(&ErrorResponse {
                         error: "unauthorized".to_string(),
                     }),
                     StatusCode::UNAUTHORIZED,
-                ));
+                )));
             }
         }
     }
@@ -152,10 +180,10 @@ async fn handle_status<T: ServerContext + 'static>(
         response.model, response.name
     );
 
-    Ok(warp::reply::with_status(
+    Ok(Box::new(warp::reply::with_status(
         warp::reply::json(&response),
         StatusCode::OK,
-    ))
+    )))
 }
 
 pub(super) fn remote_capabilities_for_engine(engine: &str) -> RemoteCapabilities {

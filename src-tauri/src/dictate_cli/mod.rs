@@ -8,7 +8,13 @@
 
 pub(crate) mod app;
 pub(crate) mod client;
+mod peer_auth;
 pub(crate) mod take;
+
+pub(crate) use peer_auth::{
+    app_data_dir_for_identifier, take_and_verify_peer_auth, take_peer_refusal, write_peer_auth,
+    write_peer_refusal,
+};
 
 #[cfg(test)]
 mod tests;

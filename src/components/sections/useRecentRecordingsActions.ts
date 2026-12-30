@@ -1,7 +1,7 @@
 import { TranscriptionHistory } from "@/types";
 import { useSettings } from "@/contexts/SettingsContext";
 import { invoke } from "@tauri-apps/api/core";
-import { ask, save } from "@tauri-apps/plugin-dialog";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { useState, useCallback } from "react";
 import { toast } from "sonner";
 import { createLogger } from "@/lib/logger";
@@ -219,13 +219,13 @@ export function useRecentRecordingsActions({
   const handleExportText = async (format: "txt" | "md") => {
     if (history.length === 0) return;
     try {
-      const path = await save({
-        defaultPath: `voicetypr-history.${format}`,
-        filters: [{ name: format === "md" ? "Markdown" : "Text", extensions: [format] }],
-      });
-      if (!path) return;
       const content = format === "md" ? buildMarkdownHistory(history) : buildPlainHistory(history);
-      await invoke("save_transcript_file", { path, content });
+      const saved = await invoke<boolean>("save_transcript_file", {
+        defaultFileName: `voicetypr-history.${format}`,
+        content,
+        filters: [format],
+      });
+      if (!saved) return;
       toast.success(`Exported ${history.length} transcript${history.length === 1 ? "" : "s"}`, {
         description: format === "md" ? "Saved as Markdown" : "Saved as plain text",
       });

@@ -344,3 +344,81 @@ async fn delivery_refusals_are_typed_errors() {
         Err(RemoteClientError::InvalidDeliveryMode { .. })
     ));
 }
+
+#[tokio::test]
+async fn status_and_model_control_reject_oversized_responses() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let oversized = vec![b'a'; 1024 * 1024 + 64];
+
+    // 1. Oversized /api/v1/status response rejected by test_connection.
+    let status_server = MockServer::start().await;
+    // Unauthenticated transport probe sees 401 (password-protected legacy server),
+    // then the authenticated status request receives an oversized body.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/status"))
+        .and(wiremock::matchers::header("X-Voicetypr-Key", "secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(oversized.clone()))
+        .mount(&status_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/status"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&status_server)
+        .await;
+
+    let mut status_conn = RemoteServerConnection::new(
+        status_server.address().ip().to_string(),
+        status_server.address().port(),
+        Some("secret".to_string()),
+    );
+    status_conn.plaintext_allowed = true;
+    let err = super::requests::test_connection(&status_conn)
+        .await
+        .expect_err("oversized status response must be rejected");
+    assert_eq!(err.status_code(), Some(StatusCode::PAYLOAD_TOO_LARGE));
+
+    // 2. Oversized GET and PATCH /api/v1/control/models responses rejected.
+    let control_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/status"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "protocol_version": 2 })),
+        )
+        .mount(&control_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/control/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(oversized.clone()))
+        .mount(&control_server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/v1/control/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(oversized))
+        .mount(&control_server)
+        .await;
+
+    let mut control_conn = RemoteServerConnection::new(
+        control_server.address().ip().to_string(),
+        control_server.address().port(),
+        Some("secret".to_string()),
+    );
+    control_conn.plaintext_allowed = true;
+
+    let get_err = super::requests::get_model_control(&control_conn)
+        .await
+        .expect_err("oversized get_model_control response must be rejected");
+    assert_eq!(get_err.status_code(), Some(StatusCode::PAYLOAD_TOO_LARGE));
+
+    let patch_err = super::requests::update_model_control(
+        &control_conn,
+        crate::remote::server::RemoteModelControlUpdate {
+            model: "base.en".to_string(),
+            engine: "whisper".to_string(),
+        },
+    )
+    .await
+    .expect_err("oversized update_model_control response must be rejected");
+    assert_eq!(patch_err.status_code(), Some(StatusCode::PAYLOAD_TOO_LARGE));
+}

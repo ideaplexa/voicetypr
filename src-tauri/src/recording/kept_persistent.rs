@@ -294,7 +294,7 @@ impl Store {
 
     fn load_disk(&mut self, dir: &Path, now: u64) {
         // Never follow a substituted storage directory.
-        if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !alias(&m)) {
+        if !durable::verify_private_dir(dir) {
             return;
         }
         let mut entries = Vec::new();
@@ -563,7 +563,7 @@ impl WaitingAudio {
         if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir() || alias(&m)) {
             return None;
         }
-        std::fs::create_dir_all(&dir).ok()?;
+        durable::ensure_private_dir(&dir).ok()?;
         let id = uuid::Uuid::new_v4().to_string();
         let disk = DiskClip::new(&dir, &id);
         let target = disk.index.with_extension("wav");

@@ -1,11 +1,115 @@
 use log::warn;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use warp::{http::StatusCode, Rejection, Reply};
 
 use crate::license::recording_readiness::wait_for_recording_license;
 use crate::remote::server::{host_license_refusal, ErrorResponse};
 
 use super::{DeliveryMode, ServerContext, ERROR_REMOTE_PASTE_DISABLED};
+
+/// Max failed authentication attempts per source IP within [`AUTH_FAILURE_WINDOW`]
+/// before subsequent attempts receive `429 Too Many Requests` with `Retry-After`.
+pub(super) const AUTH_FAILURE_LIMIT: usize = 5;
+pub(super) const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_TRACKED_AUTH_IPS: usize = 1024;
+
+/// Sliding-window per-IP failure rate limiter for LAN remote sharing auth.
+#[derive(Default)]
+pub(in crate::remote) struct AuthRateLimiter {
+    failures: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+}
+
+impl AuthRateLimiter {
+    pub(in crate::remote) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(in crate::remote) fn peer_ip(addr: Option<SocketAddr>) -> IpAddr {
+        addr.map(|socket| socket.ip())
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+    }
+
+    fn prune_entries(entries: &mut VecDeque<Instant>, now: Instant) {
+        while let Some(&oldest) = entries.front() {
+            if now.saturating_duration_since(oldest) >= AUTH_FAILURE_WINDOW {
+                entries.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn check_locked_out(&self, ip: IpAddr) -> Option<u64> {
+        self.check_locked_out_at(ip, Instant::now())
+    }
+
+    pub(super) fn check_locked_out_at(&self, ip: IpAddr, now: Instant) -> Option<u64> {
+        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = map.get_mut(&ip)?;
+        Self::prune_entries(entries, now);
+        if entries.is_empty() {
+            map.remove(&ip);
+            return None;
+        }
+        if entries.len() >= AUTH_FAILURE_LIMIT {
+            let oldest = *entries.front()?;
+            let elapsed = now.saturating_duration_since(oldest);
+            let remaining = AUTH_FAILURE_WINDOW.saturating_sub(elapsed);
+            let retry_after = remaining
+                .as_secs()
+                .saturating_add(u64::from(remaining.subsec_nanos() > 0))
+                .max(1);
+            return Some(retry_after);
+        }
+        None
+    }
+
+    pub(super) fn record_failure(&self, ip: IpAddr) {
+        self.record_failure_at(ip, Instant::now());
+    }
+
+    pub(super) fn record_failure_at(&self, ip: IpAddr, now: Instant) {
+        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_TRACKED_AUTH_IPS && !map.contains_key(&ip) {
+            map.retain(|_, entries| {
+                Self::prune_entries(entries, now);
+                !entries.is_empty()
+            });
+            if map.len() >= MAX_TRACKED_AUTH_IPS {
+                if let Some((&evict_ip, _)) = map
+                    .iter()
+                    .min_by_key(|(_, entries)| entries.back().copied().unwrap_or(now))
+                {
+                    map.remove(&evict_ip);
+                }
+            }
+        }
+        let entries = map.entry(ip).or_default();
+        Self::prune_entries(entries, now);
+        entries.push_back(now);
+    }
+
+    pub(super) fn record_success(&self, ip: IpAddr) {
+        let mut map = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&ip);
+    }
+}
+
+pub(super) fn rate_limited_reply(retry_after_secs: u64) -> Box<dyn Reply> {
+    Box::new(warp::reply::with_header(
+        warp::reply::with_status(
+            warp::reply::json(&ErrorResponse {
+                error: "too_many_requests".to_string(),
+            }),
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        "retry-after",
+        retry_after_secs.to_string(),
+    ))
+}
 
 /// Waits for a pending check like the hotkey does; anything but ready refuses.
 pub(in crate::remote) async fn handle_transcribe_license_preflight<T: ServerContext + 'static>(
@@ -33,15 +137,15 @@ pub(super) fn host_license_refused(
     )
 }
 
-/// Auth preflight for POST /api/v1/transcribe. Runs BEFORE the permit/body filters so an
-/// unauthenticated client can never hold the single transcription permit or stream the body.
-/// On a password-protected server a missing/wrong key returns 401 here; otherwise it rejects
-/// with not_found so the request falls through to the main route. A server without a password
-/// leaves transcription open and always falls through. Mirrors the handler's own auth check,
-/// which stays as defense-in-depth.
+/// Auth preflight for POST /api/v1/transcribe and GET /api/v1/transcribe/stream.
+/// Runs BEFORE the permit/body filters so an unauthenticated client can never
+/// hold the single transcription permit or stream the body. Enforces per-IP
+/// failure rate limiting (429 + Retry-After) on repeated bad keys.
 pub(in crate::remote) async fn handle_transcribe_auth_preflight<T: ServerContext + 'static>(
     auth_key: Option<String>,
+    addr: Option<SocketAddr>,
     ctx: Arc<T>,
+    limiter: Arc<AuthRateLimiter>,
 ) -> Result<Box<dyn Reply>, Rejection> {
     let required_password = ctx.get_password();
     let Some(required_password) = required_password else {
@@ -49,11 +153,16 @@ pub(in crate::remote) async fn handle_transcribe_auth_preflight<T: ServerContext
         // which performs transcription without authentication.
         return Err(warp::reject::not_found());
     };
+    let ip = AuthRateLimiter::peer_ip(addr);
+    if let Some(retry_after) = limiter.check_locked_out(ip) {
+        return Ok(rate_limited_reply(retry_after));
+    }
     // A configured-but-empty password is not a valid credential. Fail closed:
     // reject every request rather than treating the server as open, or letting an
     // empty X-Voicetypr-Key match the empty configured value via `"" == ""`.
     // (`auth_matches` independently rejects empty keys; this is belt-and-braces.)
     if required_password.is_empty() {
+        limiter.record_failure(ip);
         return Ok(Box::new(warp::reply::with_status(
             warp::reply::json(&ErrorResponse {
                 error: "unauthorized".to_string(),
@@ -63,14 +172,18 @@ pub(in crate::remote) async fn handle_transcribe_auth_preflight<T: ServerContext
     }
     match auth_key {
         Some(provided) if auth_matches(&provided, &required_password) => {
+            limiter.record_success(ip);
             Err(warp::reject::not_found())
         }
-        _ => Ok(Box::new(warp::reply::with_status(
-            warp::reply::json(&ErrorResponse {
-                error: "unauthorized".to_string(),
-            }),
-            StatusCode::UNAUTHORIZED,
-        ))),
+        _ => {
+            limiter.record_failure(ip);
+            Ok(Box::new(warp::reply::with_status(
+                warp::reply::json(&ErrorResponse {
+                    error: "unauthorized".to_string(),
+                }),
+                StatusCode::UNAUTHORIZED,
+            )))
+        }
     }
 }
 
@@ -168,11 +281,13 @@ pub(super) fn auth_matches(provided: &str, required: &str) -> bool {
 
 pub(super) async fn require_control_auth<T: ServerContext + 'static>(
     auth_key: Option<String>,
+    addr: Option<SocketAddr>,
     ctx: Arc<T>,
+    limiter: Arc<AuthRateLimiter>,
 ) -> Result<Arc<T>, Rejection> {
     let (password, allow_model_control) = (ctx.get_password(), ctx.allow_model_control());
 
-    check_control_auth(&password, allow_model_control, auth_key)
+    check_control_auth_rate_limited(&password, allow_model_control, auth_key, addr, &limiter)
         .map_err(|_| warp::reject::not_found())?;
 
     Ok(ctx)
@@ -180,11 +295,14 @@ pub(super) async fn require_control_auth<T: ServerContext + 'static>(
 
 pub(super) async fn handle_patch_control_preflight<T: ServerContext + 'static>(
     auth_key: Option<String>,
+    addr: Option<SocketAddr>,
     ctx: Arc<T>,
+    limiter: Arc<AuthRateLimiter>,
 ) -> Result<Box<dyn Reply>, Rejection> {
     let (password, allow_model_control) = (ctx.get_password(), ctx.allow_model_control());
 
-    match check_control_auth(&password, allow_model_control, auth_key) {
+    match check_control_auth_rate_limited(&password, allow_model_control, auth_key, addr, &limiter)
+    {
         Ok(()) => Err(warp::reject::not_found()),
         Err(failure) => Ok(control_auth_error(failure)),
     }
@@ -199,12 +317,15 @@ pub(super) enum ControlAuthFailure {
     RequiresPassword,
     ModelControlDisabled,
     Unauthorized,
+    RateLimited(u64),
 }
 
-pub(super) fn check_control_auth(
+pub(super) fn check_control_auth_rate_limited(
     password: &Option<String>,
     allow_model_control: bool,
     auth_key: Option<String>,
+    addr: Option<SocketAddr>,
+    limiter: &AuthRateLimiter,
 ) -> Result<(), ControlAuthFailure> {
     if !control_requires_password(password) {
         return Err(ControlAuthFailure::RequiresPassword);
@@ -214,27 +335,44 @@ pub(super) fn check_control_auth(
         return Err(ControlAuthFailure::ModelControlDisabled);
     }
 
+    let ip = AuthRateLimiter::peer_ip(addr);
+    if let Some(retry_after) = limiter.check_locked_out(ip) {
+        return Err(ControlAuthFailure::RateLimited(retry_after));
+    }
+
     let required = password.as_ref().expect("password checked above");
     match auth_key {
-        Some(provided) if auth_matches(&provided, required) => Ok(()),
-        _ => Err(ControlAuthFailure::Unauthorized),
+        Some(provided) if auth_matches(&provided, required) => {
+            limiter.record_success(ip);
+            Ok(())
+        }
+        _ => {
+            limiter.record_failure(ip);
+            Err(ControlAuthFailure::Unauthorized)
+        }
     }
 }
 
 pub(super) fn control_auth_error(failure: ControlAuthFailure) -> Box<dyn Reply> {
-    let (status, error) = match failure {
-        ControlAuthFailure::RequiresPassword => {
-            (StatusCode::FORBIDDEN, "control_requires_password")
-        }
-        ControlAuthFailure::ModelControlDisabled => {
-            (StatusCode::FORBIDDEN, "model_control_disabled")
-        }
-        ControlAuthFailure::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
-    };
-    Box::new(warp::reply::with_status(
-        warp::reply::json(&ErrorResponse {
-            error: error.to_string(),
-        }),
-        status,
-    ))
+    match failure {
+        ControlAuthFailure::RateLimited(retry_after) => rate_limited_reply(retry_after),
+        ControlAuthFailure::RequiresPassword => Box::new(warp::reply::with_status(
+            warp::reply::json(&ErrorResponse {
+                error: "control_requires_password".to_string(),
+            }),
+            StatusCode::FORBIDDEN,
+        )),
+        ControlAuthFailure::ModelControlDisabled => Box::new(warp::reply::with_status(
+            warp::reply::json(&ErrorResponse {
+                error: "model_control_disabled".to_string(),
+            }),
+            StatusCode::FORBIDDEN,
+        )),
+        ControlAuthFailure::Unauthorized => Box::new(warp::reply::with_status(
+            warp::reply::json(&ErrorResponse {
+                error: "unauthorized".to_string(),
+            }),
+            StatusCode::UNAUTHORIZED,
+        )),
+    }
 }

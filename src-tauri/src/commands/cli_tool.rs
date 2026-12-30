@@ -147,7 +147,7 @@ mod macos {
     /// Substring embedded in every shim we write. This token alone is NOT sufficient
     /// to claim ownership — `classify` matches the shim's full structural shape — but it
     /// is the human-readable anchor the marker line is built from.
-    const SHIM_MARKER: &str = "managed by Voicetypr";
+    pub(super) const SHIM_MARKER: &str = "managed by Voicetypr";
 
     /// First line of every shim we emit.
     const SHIM_SHEBANG: &str = "#!/bin/sh";
@@ -167,7 +167,7 @@ mod macos {
     /// Whether a path is safe for us to (over)write or remove: absent, already our
     /// managed shim, or something foreign we must leave untouched.
     #[derive(Debug)]
-    enum Ownership {
+    pub(super) enum Ownership {
         Absent,
         Managed,
         Foreign,
@@ -178,7 +178,7 @@ mod macos {
         status_for(Path::new(MACOS_SHIM_PATH), current_exe.as_deref())
     }
 
-    fn status_for(path: &Path, current_exe: Option<&str>) -> CliToolStatus {
+    pub(super) fn status_for(path: &Path, current_exe: Option<&str>) -> CliToolStatus {
         let ownership = classify(path);
         let installed = !matches!(ownership, Ownership::Absent);
         let manageable = !matches!(ownership, Ownership::Foreign);
@@ -270,20 +270,51 @@ mod macos {
     }
 
     fn try_install_direct(tmp: &str) -> Result<(), String> {
-        std::fs::create_dir_all("/usr/local/bin").map_err(|e| e.to_string())?;
-        std::fs::copy(tmp, MACOS_SHIM_PATH).map_err(|e| e.to_string())?;
-        std::fs::set_permissions(MACOS_SHIM_PATH, std::fs::Permissions::from_mode(0o755))
+        install_direct_to(tmp, Path::new(MACOS_SHIM_PATH))
+    }
+
+    pub(super) fn install_direct_to(tmp: &str, target: &Path) -> Result<(), String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| "Invalid shim destination".to_string())?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if let Ok(meta) = std::fs::symlink_metadata(target) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(foreign_error());
+            }
+        }
+        let bytes = std::fs::read(tmp).map_err(|e| e.to_string())?;
+        let mut staged = tempfile::Builder::new()
+            .prefix(".voicetypr.")
+            .tempfile_in(parent)
             .map_err(|e| e.to_string())?;
+        staged.write_all(&bytes).map_err(|e| e.to_string())?;
+        staged.flush().map_err(|e| e.to_string())?;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        staged.persist(target).map_err(|e| e.error.to_string())?;
         Ok(())
     }
 
+    pub(super) fn admin_install_script(tmp: &str, target: &str) -> String {
+        let parent = Path::new(target)
+            .parent()
+            .and_then(Path::to_str)
+            .unwrap_or("/usr/local/bin");
+        let stage_template = format!("{parent}/.voicetypr.XXXXXX");
+        format!(
+            "mkdir -p {parent} && test ! -L {target} && stage=$(mktemp {stage_template}) && {{ install -m 755 {tmp} \"$stage\" && mv -f \"$stage\" {target} || {{ rm -f \"$stage\"; exit 1; }}; }}",
+            parent = sh_single_quote(parent),
+            target = sh_single_quote(target),
+            stage_template = sh_single_quote(&stage_template),
+            tmp = sh_single_quote(tmp),
+        )
+    }
+
     fn install_with_admin(tmp: &str) -> Result<(), String> {
-        run_osascript(&format!(
-            "mkdir -p /usr/local/bin && cp {} {} && chmod 755 {}",
-            sh_single_quote(tmp),
-            sh_single_quote(MACOS_SHIM_PATH),
-            sh_single_quote(MACOS_SHIM_PATH)
-        ))
+        run_osascript(&admin_install_script(tmp, MACOS_SHIM_PATH))
     }
 
     /// Run a /bin/sh command with administrator privileges via osascript (shows the standard
@@ -309,7 +340,7 @@ mod macos {
         }
     }
 
-    fn build_shim(exe: &str) -> String {
+    pub(super) fn build_shim(exe: &str) -> String {
         format!(
             "{shebang}\n{comment}\nexec \"{exe}\" \"$@\"\n",
             shebang = SHIM_SHEBANG,
@@ -328,17 +359,29 @@ mod macos {
 
     /// Classify an arbitrary path by the same rules as the real shim path. Kept
     /// path-parameterized so the ownership logic can be unit-tested on temp files.
-    fn classify(path: &Path) -> Ownership {
-        // `symlink_metadata` (not `Path::exists`) so a dangling symlink is detected as
-        // "present" and treated as foreign, rather than being silently written through.
-        if std::fs::symlink_metadata(path).is_err() {
+    pub(super) fn classify(path: &Path) -> Ownership {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        // `symlink_metadata` (not `Path::exists`) so symlinks are never followed:
+        // a symlink (even pointing at a managed shim) is always classified Foreign
+        // so privileged install/uninstall cannot be redirected to another target.
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
             return Ownership::Absent;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Ownership::Foreign;
         }
-        // `read_to_string` follows symlinks, so a symlink pointing at our shim still
-        // reads as ours. A directory, unreadable file, or dangling symlink fails to read
-        // and is conservatively classified foreign.
-        match std::fs::read_to_string(path) {
-            Ok(content) if is_managed_shim(&content) => Ownership::Managed,
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        else {
+            return Ownership::Foreign;
+        };
+        let mut content = String::new();
+        match file.read_to_string(&mut content) {
+            Ok(_) if is_managed_shim(&content) => Ownership::Managed,
             Ok(_) | Err(_) => Ownership::Foreign,
         }
     }
@@ -412,143 +455,11 @@ mod macos {
     fn sh_single_quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::os::unix::fs::symlink;
-
-        #[test]
-        fn classifies_absent_managed_and_foreign_targets() {
-            let dir = tempfile::tempdir().unwrap();
-
-            // Absent: safe to install.
-            assert!(matches!(
-                classify(&dir.path().join("missing")),
-                Ownership::Absent
-            ));
-
-            // Our own shim is recognized as managed (safe to reinstall/remove).
-            let managed = dir.path().join("voicetypr");
-            std::fs::write(
-                &managed,
-                build_shim("/Applications/Voicetypr.app/Contents/MacOS/voicetypr"),
-            )
-            .unwrap();
-            assert!(matches!(classify(&managed), Ownership::Managed));
-
-            // A foreign command without the marker is left untouched.
-            let foreign = dir.path().join("foreign");
-            std::fs::write(&foreign, "#!/bin/sh\necho hello\n").unwrap();
-            assert!(matches!(classify(&foreign), Ownership::Foreign));
-
-            // A symlink to an unrelated file is foreign.
-            let link = dir.path().join("link-foreign");
-            symlink(&foreign, &link).unwrap();
-            assert!(matches!(classify(&link), Ownership::Foreign));
-
-            // A symlink pointing at our shim reads as managed.
-            let link_ours = dir.path().join("link-ours");
-            symlink(&managed, &link_ours).unwrap();
-            assert!(matches!(classify(&link_ours), Ownership::Managed));
-
-            // A dangling symlink must NOT be silently written through -> foreign.
-            let dangling = dir.path().join("dangling");
-            symlink(dir.path().join("does-not-exist"), &dangling).unwrap();
-            assert!(matches!(classify(&dangling), Ownership::Foreign));
-
-            // A directory is foreign (we must not `cp` a file over it).
-            let subdir = dir.path().join("subdir");
-            std::fs::create_dir(&subdir).unwrap();
-            assert!(matches!(classify(&subdir), Ownership::Foreign));
-        }
-
-        #[test]
-        fn foreign_file_merely_containing_the_marker_phrase_is_foreign() {
-            let dir = tempfile::tempdir().unwrap();
-
-            // Regression for the original bare-`contains` ownership check, which misclassified
-            // any readable file mentioning the phrase as Managed and would thus have let
-            // install/uninstall clobber or delete a command the user placed there themselves.
-            // Only our shim's *exact* shape may classify as Managed.
-            let cases: &[(&str, &str)] = &[
-                // A personal wrapper whose comment incidentally contains the phrase.
-                (
-                    "comment",
-                    "#!/bin/sh\n# not managed by Voicetypr — my wrapper\necho hi\n",
-                ),
-                // A script that merely echoes the phrase at runtime.
-                ("echo", "#!/bin/sh\necho \"managed by Voicetypr\"\n"),
-                // Our exact marker comment, but a foreign (non-exec) body.
-                (
-                    "right-comment-wrong-body",
-                    "#!/bin/sh\n# Voicetypr CLI launcher (managed by Voicetypr; reinstall from Settings). Do not edit.\nrm -rf ~\n",
-                ),
-                // The phrase embedded mid-line rather than on the dedicated marker line.
-                ("mid-line", "#!/bin/sh\n# notmanaged by Voicetyprx\necho hi\n"),
-            ];
-            for &(name, body) in cases {
-                let f = dir.path().join(name);
-                std::fs::write(&f, body).unwrap();
-                assert!(
-                    matches!(classify(&f), Ownership::Foreign),
-                    "case `{name}` must classify as Foreign, not Managed"
-                );
-            }
-        }
-
-        #[test]
-        fn reports_current_stale_and_foreign_command_health() {
-            let dir = tempfile::tempdir().unwrap();
-            let command = dir.path().join("voicetypr");
-            let current_exe = "/Applications/Voicetypr.app/Contents/MacOS/voicetypr";
-
-            std::fs::write(&command, build_shim(current_exe)).unwrap();
-            let current = status_for(&command, Some(current_exe));
-            assert!(current.installed);
-            assert!(current.manageable);
-            assert!(current.compatible);
-            assert_eq!(
-                current.command_version.as_deref(),
-                Some(env!("CARGO_PKG_VERSION"))
-            );
-            assert!(current.detail.is_none());
-
-            let stale = status_for(
-                &command,
-                Some("/Applications/Other Voicetypr.app/Contents/MacOS/voicetypr"),
-            );
-            assert!(stale.installed);
-            assert!(stale.manageable);
-            assert!(!stale.compatible);
-            assert!(stale.command_version.is_none());
-            assert!(stale
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("Repair")));
-
-            std::fs::write(&command, "#!/bin/sh\necho foreign\n").unwrap();
-            let foreign = status_for(&command, Some(current_exe));
-            assert!(foreign.installed);
-            assert!(!foreign.manageable);
-            assert!(!foreign.compatible);
-            assert!(foreign
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail.contains("not overwrite")));
-        }
-
-        #[test]
-        fn build_shim_carries_the_marker() {
-            let shim = build_shim("/some/exe");
-            assert!(shim.starts_with("#!/bin/sh\n"));
-            assert!(
-                shim.contains(SHIM_MARKER),
-                "shim must embed the managed marker so ownership can be verified"
-            );
-        }
-    }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "cli_tool_macos_tests.rs"]
+mod macos_tests;
 
 #[cfg(target_os = "windows")]
 mod windows_path {

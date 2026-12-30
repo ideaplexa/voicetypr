@@ -83,6 +83,7 @@ pub(super) fn route<T: ServerContext + 'static>(
     ctx: Arc<T>,
     guard: Arc<Semaphore>,
     limits: UploadLimits,
+    auth_limiter: Arc<http::AuthRateLimiter>,
 ) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
     // All bound interfaces clone this route and share the same admission slots.
     let slot = Arc::new(Semaphore::new(1));
@@ -90,15 +91,19 @@ pub(super) fn route<T: ServerContext + 'static>(
     warp::path!("api" / "v1" / "transcribe" / "stream")
         .and(warp::get())
         .and(warp::header::optional::<String>("X-Voicetypr-Key"))
+        .and(http::client_addr())
         .and(warp::ws())
-        .and_then(move |key, ws: warp::ws::Ws| {
+        .and_then(move |key, addr, ws: warp::ws::Ws| {
             let ctx = ctx.clone();
             let guard = guard.clone();
             let limits = limits.clone();
             let slot = slot.clone();
             let preview_slot = preview_slot.clone();
+            let auth_limiter = auth_limiter.clone();
             async move {
-                if let Ok(refusal) = http::handle_transcribe_auth_preflight(key, ctx.clone()).await
+                if let Ok(refusal) =
+                    http::handle_transcribe_auth_preflight(key, addr, ctx.clone(), auth_limiter)
+                        .await
                 {
                     return Ok::<_, warp::Rejection>(refusal.into_response());
                 }

@@ -38,6 +38,26 @@ pub(super) async fn serve_request<R: RecordingRuntime>(app: &AppHandle<R>, reque
 }
 
 async fn serve_bound<R: RecordingRuntime>(app: &AppHandle<R>, request: Request, route: TakeRoute) {
+    // Check feature gate and readiness BEFORE connecting to any loopback port.
+    let early_refusal = refusal(app);
+
+    // Require local peer authentication via the private `0600` file in
+    // `app_data_dir` before making any outbound loopback connection or acting.
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        log::warn!("dictate CLI: could not resolve app data directory");
+        return;
+    };
+    let Some(ack_secret) = super::take_and_verify_peer_auth(&data_dir, &request) else {
+        log::warn!("dictate CLI: rejected unauthenticated request");
+        return;
+    };
+
+    if let Some(reply) = early_refusal {
+        log::info!("dictate CLI: refused before connect ({})", reply.code());
+        super::write_peer_refusal(&data_dir, &request.token, &ack_secret, reply);
+        return;
+    }
+
     // Connect before acting: a CLI that already gave up has closed its port,
     // and its request must not start or stop anything now.
     let Some(mut stream) = accept_request(request.port, &request.token).await else {

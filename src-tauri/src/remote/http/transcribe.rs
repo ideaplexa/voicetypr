@@ -15,13 +15,13 @@ use crate::remote::upload::UploadLimits;
 use super::auth::{
     auth_matches, delivery_refusal, handle_transcribe_auth_preflight,
     handle_transcribe_content_type_preflight, handle_transcribe_delivery_preflight,
-    handle_transcribe_license_preflight, host_license_refused,
+    handle_transcribe_license_preflight, host_license_refused, AuthRateLimiter,
 };
 use super::{
-    prune_stale_clients, with_client_activity, with_context, ClientActivityMap, DeliveryMode,
-    ServerContext, AUTH_HEADER, CONTEXT_HEADER, DELIVERY_HEADER, MAX_CONTEXT_HEADER_BYTES,
-    MAX_CONTEXT_HEADER_ENCODED_BYTES, RECENT_CLIENT_WINDOW, SPEECH_LANGUAGE_HEADER,
-    TRANSCRIPTION_TASK_HEADER,
+    client_addr, prune_stale_clients, with_auth_limiter, with_client_activity, with_context,
+    ClientActivityMap, DeliveryMode, ServerContext, AUTH_HEADER, CONTEXT_HEADER, DELIVERY_HEADER,
+    MAX_CONTEXT_HEADER_BYTES, MAX_CONTEXT_HEADER_ENCODED_BYTES, RECENT_CLIENT_WINDOW,
+    SPEECH_LANGUAGE_HEADER, TRANSCRIPTION_TASK_HEADER,
 };
 
 /// POST /api/v1/transcribe - Accepts audio and returns transcription
@@ -32,6 +32,7 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
     transcribe_timeout: Duration,
     audio_disk_guard: u64,
     uploads: UploadLimits,
+    auth_limiter: Arc<AuthRateLimiter>,
 ) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {
     // Auth preflight runs first and carries NO permit/body filters, so an unauthenticated
     // client is rejected before it can take the single transcription permit or stream the
@@ -39,7 +40,9 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
     let auth_error_route = warp::path!("api" / "v1" / "transcribe")
         .and(warp::post())
         .and(warp::header::optional::<String>(AUTH_HEADER))
+        .and(client_addr())
         .and(with_context(ctx.clone()))
+        .and(with_auth_limiter(auth_limiter))
         .and_then(handle_transcribe_auth_preflight);
 
     // Delivery preflight runs after auth and before the permit/body filters so an
@@ -77,11 +80,7 @@ pub(super) fn transcribe_endpoint<T: ServerContext + 'static>(
         .and(warp::body::content_length_limit(audio_disk_guard))
         .and(warp::header::<u32>("content-length"))
         .and(warp::body::stream())
-        .and(
-            warp::ext::optional::<SocketAddr>()
-                .and(warp::addr::remote())
-                .map(|peer: Option<SocketAddr>, remote| peer.or(remote)),
-        )
+        .and(client_addr())
         .and(with_context(ctx))
         .and(with_client_activity(client_activity))
         .and_then(

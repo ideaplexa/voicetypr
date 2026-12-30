@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useSettings } from "@/contexts/SettingsContext";
 import { useModelAvailabilityContext } from "@/contexts/ModelAvailabilityContext";
 import { listen } from "@tauri-apps/api/event";
@@ -214,19 +214,13 @@ export function useAudioUploadSection() {
     if (!resultText) return;
     const base = (selectedFile?.name || "transcript").replace(/\.[^/.]+$/, "");
     try {
-      const path = await save({
-        defaultPath: `${base}.txt`,
-        filters: [
-          { name: "Text", extensions: ["txt"] },
-          { name: "Markdown", extensions: ["md"] },
-        ],
+      const saved = await invoke<boolean>("save_transcript_file", {
+        defaultFileName: `${base}.txt`,
+        content: resultText,
+        markdownContent: `# ${base}\n\n${resultText}`,
+        filters: ["txt", "md"],
       });
-      if (!path) return; // cancelled
-      const content = path.toLowerCase().endsWith(".md")
-        ? `# ${base}\n\n${resultText}`
-        : resultText;
-      await invoke("save_transcript_file", { path, content });
-      toast.success("Transcript saved");
+      if (saved) toast.success("Transcript saved");
     } catch (e) {
       toast.error(`Save failed: ${e}`);
     }

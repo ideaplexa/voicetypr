@@ -1,9 +1,65 @@
+use std::io::Write;
+use std::path::Path;
 use tauri::AppHandle;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_store::StoreExt;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "application_icon.rs"]
 mod application_icon;
+
+/// Write bytes to `path`, enforcing owner-only `0600` permissions on Unix so
+/// exported transcripts and history never become group/world readable.
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("No file path provided".to_string());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("Failed to open file: {}", e))?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("Failed to write file: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Failed to set file permissions: {}", e))?;
+    }
+    Ok(())
+}
+
+fn sanitize_default_filename(name: &str, fallback: &str) -> String {
+    let candidate = Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.contains('\0') && *n != "." && *n != "..");
+    candidate.unwrap_or(fallback).to_string()
+}
+
+fn select_transcript_content<'a>(
+    path: &Path,
+    content: &'a str,
+    markdown_content: Option<&'a str>,
+) -> &'a str {
+    let is_markdown = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    if is_markdown {
+        markdown_content.unwrap_or(content)
+    } else {
+        content
+    }
+}
 
 #[tauri::command]
 pub async fn get_application_icon(
@@ -24,8 +80,6 @@ pub async fn get_application_icon(
 
 #[tauri::command]
 pub async fn export_transcriptions(app: AppHandle) -> Result<String, String> {
-    use std::fs;
-
     log::info!("Exporting transcriptions to JSON");
 
     // Get transcription history from the store
@@ -77,11 +131,11 @@ pub async fn export_transcriptions(app: AppHandle) -> Result<String, String> {
 
     let file_path = download_path.join(&filename);
 
-    // Write to file with pretty formatting
+    // Write to file with pretty formatting and private permissions
     let json_string = serde_json::to_string_pretty(&export_data)
         .map_err(|e| format!("Failed to serialize data: {}", e))?;
 
-    fs::write(&file_path, json_string).map_err(|e| format!("Failed to write file: {}", e))?;
+    write_private_file(&file_path, json_string.as_bytes())?;
 
     log::info!("Exported {} transcriptions", history.len());
 
@@ -89,42 +143,129 @@ pub async fn export_transcriptions(app: AppHandle) -> Result<String, String> {
     Ok(file_path.to_string_lossy().to_string())
 }
 
+/// Shows the native save dialog in Rust and writes only the user-selected path.
+/// The webview cannot supply an arbitrary filesystem destination.
+/// Returns `Ok(false)` if the user cancels the dialog.
 #[tauri::command]
-pub async fn save_transcript_file(path: String, content: String) -> Result<(), String> {
-    if path.trim().is_empty() {
-        return Err("No file path provided".to_string());
-    }
+pub async fn save_transcript_file(
+    app: AppHandle,
+    default_file_name: Option<String>,
+    content: String,
+    markdown_content: Option<String>,
+    filters: Option<Vec<String>>,
+) -> Result<bool, String> {
     if content.is_empty() {
         return Err("Nothing to save".to_string());
     }
-    std::fs::write(&path, content).map_err(|e| format!("Failed to write file: {}", e))?;
-    log::info!("Saved transcript file");
-    Ok(())
+    let file_name = sanitize_default_filename(
+        default_file_name.as_deref().unwrap_or("transcript.txt"),
+        "transcript.txt",
+    );
+    let requested_filters = filters.unwrap_or_else(|| vec!["txt".to_string(), "md".to_string()]);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file().set_file_name(&file_name);
+        let mut added_any = false;
+        for ext in &requested_filters {
+            match ext.to_ascii_lowercase().as_str() {
+                "txt" => {
+                    dialog = dialog.add_filter("Text", &["txt"]);
+                    added_any = true;
+                }
+                "md" => {
+                    dialog = dialog.add_filter("Markdown", &["md"]);
+                    added_any = true;
+                }
+                _ => {}
+            }
+        }
+        if !added_any {
+            dialog = dialog
+                .add_filter("Text", &["txt"])
+                .add_filter("Markdown", &["md"]);
+        }
+
+        let Some(chosen) = dialog.blocking_save_file() else {
+            return Ok(false);
+        };
+        let path = chosen
+            .into_path()
+            .map_err(|_| "The selected transcript could not be saved.".to_string())?;
+        let selected = select_transcript_content(&path, &content, markdown_content.as_deref());
+        write_private_file(&path, selected.as_bytes())?;
+        log::info!("Saved transcript file");
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "The save dialog could not be opened.".to_string())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn save_transcript_file_writes_content() {
-        let mut path = std::env::temp_dir();
-        path.push(format!(
-            "voicetypr_test_{}.txt",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let content = "Hello, transcript!".to_string();
-        let path_str = path.to_string_lossy().to_string();
+    #[test]
+    fn write_private_file_writes_content_with_owner_only_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.txt");
+        let content = "Hello, transcript!";
 
-        let result = save_transcript_file(path_str.clone(), content.clone()).await;
-        assert!(result.is_ok(), "expected Ok, got: {:?}", result);
+        write_private_file(&path, content.as_bytes()).expect("write should succeed");
 
         let written = std::fs::read_to_string(&path).expect("file should exist after write");
         assert_eq!(written, content);
 
-        std::fs::remove_file(&path).ok();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "exported transcript must be mode 0600");
+
+            // Overwriting an existing world-readable file must tighten it to 0600.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            write_private_file(&path, b"updated").expect("overwrite should succeed");
+            let tightened = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(tightened, 0o600);
+        }
+    }
+
+    #[test]
+    fn sanitize_default_filename_strips_paths_and_falls_back() {
+        assert_eq!(
+            sanitize_default_filename("../../etc/passwd", "transcript.txt"),
+            "passwd"
+        );
+        assert_eq!(
+            sanitize_default_filename("meeting.txt", "transcript.txt"),
+            "meeting.txt"
+        );
+        assert_eq!(
+            sanitize_default_filename("   ", "transcript.txt"),
+            "transcript.txt"
+        );
+        assert_eq!(
+            sanitize_default_filename("..", "transcript.txt"),
+            "transcript.txt"
+        );
+    }
+
+    #[test]
+    fn select_transcript_content_picks_markdown_only_for_md_extension() {
+        assert_eq!(
+            select_transcript_content(Path::new("/tmp/a.md"), "plain", Some("# Title\n\nplain")),
+            "# Title\n\nplain"
+        );
+        assert_eq!(
+            select_transcript_content(Path::new("/tmp/a.MD"), "plain", Some("# Title\n\nplain")),
+            "# Title\n\nplain"
+        );
+        assert_eq!(
+            select_transcript_content(Path::new("/tmp/a.txt"), "plain", Some("# Title\n\nplain")),
+            "plain"
+        );
+        assert_eq!(
+            select_transcript_content(Path::new("/tmp/a.md"), "plain", None),
+            "plain"
+        );
     }
 }

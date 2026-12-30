@@ -74,6 +74,9 @@
     }
   },
   "plugins": {
+    "shell": {
+      "open": "(https://|mailto:).+"
+    },
     "updater": {
       "active": true,
       "endpoints": [

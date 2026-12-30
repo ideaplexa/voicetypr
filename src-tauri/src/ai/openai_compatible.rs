@@ -4,6 +4,39 @@ use super::genai_runtime::AiKeyResolver;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
+#[path = "endpoint_policy.rs"]
+mod endpoint_policy;
+pub(crate) use endpoint_policy::{
+    validate_custom_base_url, validate_resolved_endpoint_ips, EndpointResolutionError,
+};
+
+/// Upper bound (in bytes) on OpenAI-compatible HTTP response bodies so a hostile
+/// or misbehaving custom endpoint cannot exhaust client memory.
+pub(crate) const MAX_OPENAI_COMPATIBLE_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+async fn read_capped_response_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, MappedAiProviderError> {
+    if let Some(content_length) = response.content_length() {
+        if content_length > max_bytes as u64 {
+            return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| MappedAiProviderError::new(map_reqwest_error(&error)))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(MappedAiProviderError::new(AiProviderError::BadResponse));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| MappedAiProviderError::new(AiProviderError::BadResponse))
+}
+
 #[derive(Clone)]
 pub struct OpenAiCompatibleRuntime {
     client: reqwest::Client,
@@ -34,6 +67,17 @@ impl OpenAiCompatibleRuntime {
     }
 
     pub async fn polish(&self, request: &AiPolishRequest) -> Result<String, MappedAiProviderError> {
+        validate_resolved_endpoint_ips(&self.base_url)
+            .await
+            .map_err(|err| match err {
+                EndpointResolutionError::Disallowed(_) => {
+                    MappedAiProviderError::new(AiProviderError::BadResponse)
+                }
+                EndpointResolutionError::LookupFailed(_) => {
+                    MappedAiProviderError::new(AiProviderError::Network)
+                }
+            })?;
+
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let mut payload = json!({
             "model": request.model_id,
@@ -79,10 +123,8 @@ impl OpenAiCompatibleRuntime {
             .map_err(|error| MappedAiProviderError::new(map_reqwest_error(&error)))?;
         let status = response.status();
         let headers = response.headers().clone();
-        let body = response
-            .text()
-            .await
-            .map_err(|error| MappedAiProviderError::new(map_reqwest_error(&error)))?;
+        let body =
+            read_capped_response_text(response, MAX_OPENAI_COMPATIBLE_RESPONSE_BYTES).await?;
         if status != StatusCode::OK {
             return Err(map_http_status(status, Some(&body), Some(&headers)));
         }
@@ -112,5 +154,104 @@ impl OpenAiCompatibleRuntime {
             .and_then(Value::as_str)
             .map(ToString::to_string)
             .ok_or_else(|| MappedAiProviderError::new(AiProviderError::BadResponse))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn sample_request() -> AiPolishRequest {
+        AiPolishRequest {
+            kind: Default::default(),
+            max_output_tokens: None,
+            provider_id: "custom".to_string(),
+            model_id: "test-model".to_string(),
+            input_text: "hello".to_string(),
+            reference: None,
+            indic: None,
+            needs_output_language_transform: false,
+            reasoning_level: None,
+            fast_mode: false,
+            prompt: "Polish".to_string(),
+            prompt_cache_prefix_len: None,
+            timeout_ms: 5_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_custom_response_is_rejected_before_unbounded_buffering() {
+        let server = MockServer::start().await;
+        let huge = "a".repeat(MAX_OPENAI_COMPATIBLE_RESPONSE_BYTES + 128);
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(huge))
+            .mount(&server)
+            .await;
+
+        let runtime = OpenAiCompatibleRuntime::new(
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            Arc::new(|_| None),
+            server.uri(),
+            true,
+            "custom".to_string(),
+            Vec::new(),
+        );
+
+        let err = runtime
+            .polish(&sample_request())
+            .await
+            .expect_err("oversized response must fail");
+        assert_eq!(err.error, AiProviderError::BadResponse);
+    }
+
+    #[tokio::test]
+    async fn no_redirect_client_refuses_to_follow_302_on_custom_endpoint() {
+        let target = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "redirected" } }]
+            })))
+            .mount(&target)
+            .await;
+
+        let redirector = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/chat/completions", target.uri())),
+            )
+            .mount(&redirector)
+            .await;
+
+        let runtime = OpenAiCompatibleRuntime::new(
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            Arc::new(|_| None),
+            redirector.uri(),
+            true,
+            "custom".to_string(),
+            Vec::new(),
+        );
+
+        let err = runtime
+            .polish(&sample_request())
+            .await
+            .expect_err("302 redirect must not be followed");
+        assert_ne!(err.error, AiProviderError::MissingApiKey);
+        assert!(
+            target.received_requests().await.unwrap().is_empty(),
+            "redirect target must never receive a request"
+        );
     }
 }
