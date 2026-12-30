@@ -38,6 +38,11 @@ on:
           - depot-macos-26
           - macos-15
           - macos-15-intel
+      notes:
+        description: 'Optional updater highlights (3-5 plain Markdown bullets for latest.json; auto-generated if blank)'
+        required: false
+        default: ''
+        type: string
 
 env:
   CARGO_TERM_COLOR: always
@@ -1186,9 +1191,14 @@ jobs:
       - name: Generate latest.json
         env:
           REPOSITORY: ${{ github.repository }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          RELEASE_NOTES_INPUT: ${{ inputs.notes }}
         run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.tag }}"
+          VERSION="$RELEASE_VERSION"
+          TAG="$RELEASE_TAG"
 
           AARCH64_SIG=$(tr -d '\n' < "release/Voicetypr_${VERSION}_aarch64.app.tar.gz.sig")
           X86_64_SIG=$(tr -d '\n' < "release/Voicetypr_${VERSION}_x86_64.app.tar.gz.sig")
@@ -1199,9 +1209,12 @@ jobs:
             exit 1
           fi
 
+          NOTES=$(node .github/scripts/release-tool.mjs generate-notes \
+            "$RELEASE_CHANNEL" "$VERSION" "$TAG" "$RELEASE_BASE_SHA")
+
           jq -n \
             --arg version "$TAG" \
-            --arg notes "See the release notes for $TAG" \
+            --arg notes "$NOTES" \
             --arg pub_date "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
             --arg aarch64_sig "$AARCH64_SIG" \
             --arg aarch64_url "https://github.com/${REPOSITORY}/releases/download/$TAG/Voicetypr_${VERSION}_aarch64.app.tar.gz" \
@@ -1222,6 +1235,7 @@ jobs:
 
           jq -e '
             (.version | type == "string" and length > 0) and
+            (.notes | type == "string" and length > 0) and
             (.platforms | type == "object") and
             (.platforms | length == 3) and
             all(.platforms[];
@@ -1229,6 +1243,7 @@ jobs:
               (.url | type == "string" and startswith("https://"))
             )
           ' release/latest.json >/dev/null
+          test "$(wc -c < release/latest.json)" -le 65536
 
       # Full release copy is staged separately, never embedded in updater notes.
       - name: Stage release body

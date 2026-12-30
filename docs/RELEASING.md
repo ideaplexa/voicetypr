@@ -69,7 +69,8 @@
 ## Releasing
 
 - `release.yml` (manual dispatch): `channel` stable|beta, `release_type`
-  current|patch|minor|major, `beta_number`, `dry_run`, `macos_intel_runner`.
+  current|patch|minor|major, `beta_number`, `dry_run`, `macos_intel_runner`,
+  `notes` (optional updater highlights).
   - Every dispatch, including `dry_run`, requires one completed successful
     `ci.yml` run with successful jobs `changes`, `workflow`, `frontend`,
     `native / build-macos`, and `native / build-windows`. The gate first looks
@@ -102,11 +103,18 @@
     - Clearer update controls and release highlights.
     - Fixes for microphone recovery.
     ```
-  - The workflow defaults `notes` to `See the release notes for vX`. Before
-    publishing the draft, the release operator should replace this field in
-    its `latest.json` asset with reviewed highlights and re-upload that asset
-    (preserve version, signatures, URLs and publication date). Do this before
-    publishing so the rolling beta channel copies the same summary.
+  - `Generate latest.json` populates `notes` automatically via
+    `.github/scripts/release-tool.mjs generate-notes` in priority order:
+    1. Explicit `notes` workflow_dispatch input (if non-empty).
+    2. For **stable**: up to 5 top-level highlights from that version's section
+       in `CHANGELOG.md`.
+    3. For **beta**: up to 5 cleaned `feat`/`fix`/`perf` commit subjects since
+       the previous release tag (skipping `ci`/`docs`/`chore`/`test`/`refactor`
+       and internal dev/test scopes).
+    4. Fallback placeholder `See the release notes for vX` if none match.
+    If you still want to polish wording on the draft before publishing, replace
+    `.notes` in `latest.json` and re-upload it before publishing so the rolling
+    beta channel copies the same summary.
     A placeholder, missing notes or an offline request gets a friendly generic
     overview in What's new, always with a link to the installed release.
     The tagged manifest download is capped at **64 KiB**, including responses
