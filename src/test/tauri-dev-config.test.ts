@@ -65,4 +65,16 @@ describe("tauri dev config resolution (--config tauri.dev.conf.json)", () => {
       expect(windows[0]?.title).toBe("Voicetypr Dev");
     }
   });
+
+  it("allows Windows WebView2 localhost IPC and asset origins in CSP", () => {
+    for (const config of [base, dev]) {
+      const csp = ((config.app as Json).security as Json).csp as Record<string, string>;
+      expect(csp["connect-src"]).toContain("ipc:");
+      expect(csp["connect-src"]).toContain("http://ipc.localhost");
+      expect(csp["connect-src"]).toContain("http://asset.localhost");
+      expect(csp["default-src"]).toContain("http://asset.localhost");
+      expect(csp["img-src"]).toContain("http://asset.localhost");
+      expect(csp["media-src"]).toContain("http://asset.localhost");
+    }
+  });
 });
