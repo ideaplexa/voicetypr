@@ -404,13 +404,14 @@ export function createFixtures(options: PreviewOptions) {
     message: "CPU transcription is ready.", diagnostic_code: "ready", recommended_action: "none",
   };
   const distribution: DistributionInfo = { channel: "direct", is_store_install: false, package_family_name: null };
+  const sharingEnabled = !options.fresh && !options.sharingOff;
   const sharing: SharingStatus = {
-    enabled: true,
-    port: 4894,
-    model_name: "Parakeet v3",
+    enabled: sharingEnabled,
+    port: 4894, model_name: "Parakeet v3",
     server_name: "Demo Mac",
     active_connections: 1,
     password_configured: true,
+    can_pair: sharingEnabled,
     binding_results: [{ ip: "192.168.1.20", success: true, error: null, interface_name: "Wi-Fi" }],
     allow_model_control: false,
     allow_remote_paste: false,
@@ -420,7 +421,6 @@ export function createFixtures(options: PreviewOptions) {
   const writing = options.empty || options.fresh
     ? { ...demoWriting, custom_words: [], replacements: [], snippets: [], enabled_dictionary_packs: [] }
     : demoWriting;
-  if (options.fresh || options.sharingOff) sharing.enabled = false;
   const responses: Record<string, unknown> = {
     "plugin:app|version": "2.1.0-beta.3",
     "plugin:log|log": null,

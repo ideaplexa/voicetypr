@@ -180,6 +180,7 @@ pub struct SharingStatusView {
     pub server_name: Option<String>,
     pub active_connections: u32,
     pub password_configured: bool,
+    pub can_pair: bool,
     pub binding_results: Vec<BindingResult>,
     pub allow_model_control: bool,
     pub allow_remote_paste: bool,
@@ -190,6 +191,7 @@ pub struct SharingStatusView {
 impl SharingStatusView {
     fn from_parts(
         status: SharingStatus,
+        can_pair: bool,
         allow_model_control: bool,
         allow_remote_paste: bool,
         host_license_refusal: Option<&'static str>,
@@ -202,6 +204,7 @@ impl SharingStatusView {
             server_name: status.server_name,
             active_connections: status.active_connections,
             password_configured: status.password_configured,
+            can_pair,
             binding_results: status.binding_results,
             allow_model_control,
             allow_remote_paste,
@@ -424,9 +427,9 @@ pub async fn get_sharing_status(
     remote_settings: State<'_, AsyncMutex<RemoteSettings>>,
     app_state: State<'_, crate::AppState>,
 ) -> Result<SharingStatusView, String> {
-    let mut status = {
+    let (mut status, can_pair) = {
         let manager = server_manager.lock().await;
-        manager.get_status()
+        (manager.get_status(), manager.can_pair())
     };
     if !status.enabled {
         // Nothing is running to ask, but a saved password still applies on the next start.
@@ -451,6 +454,7 @@ pub async fn get_sharing_status(
             .await;
     Ok(SharingStatusView::from_parts(
         status,
+        can_pair,
         allow_model_control,
         allow_remote_paste,
         crate::remote::server::host_license_refusal(license),

@@ -51,8 +51,17 @@ fn encode(
     Ok(uri)
 }
 
+pub(crate) fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("mobile-pairing")
+        .invoke_handler(tauri::generate_handler![
+            #![plugin(mobile_pairing)]
+            get_remote_pairing_qr_payload,
+        ])
+        .build()
+}
+
 #[tauri::command]
-pub(crate) async fn get_remote_pairing_qr_payload(
+async fn get_remote_pairing_qr_payload(
     window: tauri::WebviewWindow,
     server_manager: State<'_, Mutex<RemoteServerManager>>,
 ) -> Result<String, String> {
@@ -68,30 +77,37 @@ pub(crate) async fn get_remote_pairing_qr_payload(
     })
 }
 
+impl RemoteServerManager {
+    pub(crate) fn can_pair(&self) -> bool {
+        self.pairing_details().is_some()
+    }
+
+    fn pairing_details(&self) -> Option<(&super::ServerHandle, &str, &str)> {
+        let handle = self.handle.as_ref()?;
+        if crate::enterprise_policy::current().blocks_network_sharing()
+            || handle.stream_shutdown.is_cancelled()
+            || !handle.task_handles.iter().any(|task| !task.is_finished())
+        {
+            return None;
+        }
+        let config = self.config.as_ref()?;
+        let password = config
+            .password
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())?;
+        Some((handle, &config.server_name, password))
+    }
+}
+
 fn payload(
     manager: &RemoteServerManager,
     live: impl FnOnce() -> Result<(String, Vec<Ipv4Addr>), String>,
 ) -> Result<String, String> {
-    if crate::enterprise_policy::current().blocks_network_sharing() {
-        return Err(UNAVAILABLE.into());
-    }
-    let handle = manager
-        .handle
-        .as_ref()
-        .filter(|h| {
-            !h.stream_shutdown.is_cancelled() && h.task_handles.iter().any(|t| !t.is_finished())
-        })
-        .ok_or(UNAVAILABLE)?;
-    let config = manager.config.as_ref().ok_or(UNAVAILABLE)?;
-    let password = config
-        .password
-        .as_deref()
-        .filter(|p| !p.trim().is_empty())
-        .ok_or(UNAVAILABLE)?;
+    let (handle, name, password) = manager.pairing_details().ok_or(UNAVAILABLE)?;
     let (id, addresses) = live()?;
     encode(
         &id,
-        &config.server_name,
+        name,
         &addresses,
         handle.port,
         &handle.tls_fingerprint,
@@ -161,7 +177,14 @@ mod tests {
             model_name: "test".into(),
         });
         assert!(payload(&manager, forbidden).is_err());
+        for password in ["", "   "] {
+            manager.config.as_mut().unwrap().password = Some(password.into());
+            assert!(manager.get_status().password_configured);
+            assert!(!manager.can_pair());
+            assert!(payload(&manager, forbidden).is_err());
+        }
         manager.config.as_mut().unwrap().password = Some("fixture".into());
+        assert!(manager.can_pair());
         let reveal = |last| {
             payload(&manager, || {
                 Ok(("id".into(), vec![Ipv4Addr::new(192, 168, 0, last)]))

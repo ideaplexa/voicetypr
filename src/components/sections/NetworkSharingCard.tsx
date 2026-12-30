@@ -101,7 +101,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     },
   };
 
-  const pairing = sharingOn && sharing.status.password_configured &&
+  const pairing = sharingOn && sharing.status.can_pair &&
     !sharing.loading && !sharing.savingPassword && !sharing.savingPort && (
       <PairPhone key={sharing.status.port} syncEnabled={!policy.disable_sync} />
     );

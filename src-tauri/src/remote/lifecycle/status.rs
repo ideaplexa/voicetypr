@@ -46,9 +46,7 @@ impl RemoteServerManager {
                     .map(SharedServerState::get_model_name),
                 server_name: config.map(|c| c.server_name.clone()),
                 active_connections,
-                password_configured: config
-                    .and_then(|c| c.password.as_deref())
-                    .is_some_and(|p| !p.trim().is_empty()),
+                password_configured: config.is_some_and(|c| c.password.is_some()),
                 binding_results: handle.binding_results.clone(),
             }
         } else {
