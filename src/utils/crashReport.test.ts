@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import {
   buildCrashReportPayload,
   buildManualReportPayload,
   buildReportBody,
+  deriveSupportDeviceId,
+  gatherCrashReportData,
+  gatherManualReportData,
   generateReportId,
   formatManualReportMessage,
   submitManualReport,
@@ -10,6 +14,21 @@ import {
   type CrashReportData,
   type ManualReportData,
 } from "./crashReport";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/app", () => ({
+  getVersion: vi.fn().mockResolvedValue("2.1.0"),
+}));
+vi.mock("@tauri-apps/plugin-os", () => ({
+  platform: vi.fn().mockReturnValue("macos"),
+  version: vi.fn().mockReturnValue("15.0"),
+  arch: vi.fn().mockReturnValue("aarch64"),
+}));
+vi.mock("@/lib/tray", () => ({
+  getTrayStatus: vi.fn().mockResolvedValue(undefined),
+}));
 
 const baseReport: ManualReportData = {
   reportId: "VT-ABCDE",
@@ -424,5 +443,94 @@ describe("content-free report Diagnostics", () => {
     const message = formatManualReportMessage("VT-ABCDE", "x".repeat(20_000), diagnostics);
     expect(message.length).toBe(10_000);
     expect(message).toContain("Pill mode: always");
+  });
+});
+
+describe("domain-separated support device ID", () => {
+  const rawDeviceHash = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
+  it("derives a deterministic SHA-256 support ID distinct from the raw device hash", async () => {
+    const first = await deriveSupportDeviceId(rawDeviceHash);
+    const second = await deriveSupportDeviceId(rawDeviceHash);
+
+    expect(first).toBe(second);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).not.toBe(rawDeviceHash);
+    expect(first).not.toContain(rawDeviceHash.slice(0, 16));
+  });
+
+  it("falls back to 'unavailable' without leaking raw device_hash when crypto.subtle is unavailable", async () => {
+    const subtleSpy = vi.spyOn(crypto, "subtle", "get").mockReturnValue(undefined as unknown as SubtleCrypto);
+    try {
+      const derived = await deriveSupportDeviceId(rawDeviceHash);
+      expect(derived).toBe("unavailable");
+      expect(derived).not.toContain(rawDeviceHash);
+    } finally {
+      subtleSpy.mockRestore();
+    }
+  });
+
+  it("never emits the raw device_hash in gathered manual report JSON or Markdown output", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "get_device_id") return rawDeviceHash;
+      if (command === "get_latest_log_for_bug_report") {
+        return {
+          fileName: "voicetypr.log",
+          redactedContent: "INFO ok",
+          truncated: false,
+          statusNote: "",
+          debugRing: "",
+        };
+      }
+      if (command === "get_system_specs") {
+        return {
+          osName: "macOS",
+          osVersion: "15.0",
+          kernelVersion: "24.0.0",
+          arch: "aarch64",
+          cpuBrand: "Apple M4",
+          cpuCores: 10,
+          totalMemoryMb: 16384,
+          gpus: ["Apple M4"],
+        };
+      }
+      return undefined;
+    });
+
+    const report = await gatherManualReportData("Alice", "alice@example.com", "Help");
+    const expectedSupportId = await deriveSupportDeviceId(rawDeviceHash);
+    const markdown = buildReportBody(report);
+    const payloadJson = JSON.stringify(buildManualReportPayload(report));
+
+    expect(report.deviceId).toBe(expectedSupportId);
+    expect(report.deviceId).not.toBe(rawDeviceHash);
+    expect(markdown).toContain(`| Device ID | ${expectedSupportId} |`);
+    expect(markdown).not.toContain(rawDeviceHash);
+    expect(payloadJson).toContain(expectedSupportId);
+    expect(payloadJson).not.toContain(rawDeviceHash);
+  });
+
+  it("never emits the raw device_hash in gathered crash report JSON output", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "get_device_id") return rawDeviceHash;
+      if (command === "get_latest_log_for_bug_report") {
+        return {
+          fileName: null,
+          redactedContent: "",
+          truncated: false,
+          statusNote: "",
+          debugRing: "",
+        };
+      }
+      return undefined;
+    });
+
+    const report = await gatherCrashReportData(new Error("boom"));
+    const expectedSupportId = await deriveSupportDeviceId(rawDeviceHash);
+    const payloadJson = JSON.stringify(buildCrashReportPayload(report));
+
+    expect(report.deviceId).toBe(expectedSupportId);
+    expect(payloadJson).toContain(expectedSupportId);
+    expect(payloadJson).not.toContain(rawDeviceHash);
   });
 });

@@ -5,7 +5,7 @@ use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri_plugin_store::StoreExt;
 use tempfile::TempDir;
 
-fn mock_store_app(dir: &TempDir) -> (tauri::App<MockRuntime>, TauriPlugin<MockRuntime>) {
+pub(super) fn mock_store_app(dir: &TempDir) -> (tauri::App<MockRuntime>, TauriPlugin<MockRuntime>) {
     mock_store_app_at(dir.path())
 }
 
@@ -101,7 +101,7 @@ fn malformed_store_rejects_access_without_registration_or_exit_overwrite() {
 fn unreadable_entry_survives_other_writes_and_allows_explicit_replacement() {
     initialize_encryption_key().unwrap();
     let dir = TempDir::new().unwrap();
-    let unreadable = tamper_ciphertext(&encrypt_value("old-license").unwrap());
+    let unreadable = tamper_ciphertext(&encrypt_value("license", "old-license").unwrap());
     let path = write_store_file(&dir, &serde_json::json!({"license": unreadable}));
     let (app, mut plugin) = mock_store_app(&dir);
 
@@ -123,7 +123,9 @@ fn unreadable_entry_survives_other_writes_and_allows_explicit_replacement() {
     plugin.on_event(app.handle(), &tauri::RunEvent::Exit);
     let disk = read_store_file(&path).unwrap().unwrap();
     assert_eq!(
-        decrypt_raw_entry(disk.get("license")).unwrap().as_deref(),
+        decrypt_raw_entry("license", disk.get("license"))
+            .unwrap()
+            .as_deref(),
         Some("recovered-license")
     );
 
@@ -467,8 +469,9 @@ fn test_encryption_decryption() {
     initialize_encryption_key().unwrap();
 
     let original = "my-secret-api-key";
-    let encrypted = encrypt_value(original).unwrap();
-    let decrypted = decrypt_value(&encrypted).unwrap();
+    let encrypted = encrypt_value("api_key", original).unwrap();
+    assert!(encrypted.starts_with(V2_PREFIX));
+    let decrypted = decrypt_value("api_key", &encrypted).unwrap();
 
     assert_eq!(original, decrypted);
     assert_ne!(original, encrypted);
@@ -479,57 +482,66 @@ fn test_different_encryptions() {
     initialize_encryption_key().unwrap();
 
     let original = "test-value";
-    let encrypted1 = encrypt_value(original).unwrap();
-    let encrypted2 = encrypt_value(original).unwrap();
+    let encrypted1 = encrypt_value("test_key", original).unwrap();
+    let encrypted2 = encrypt_value("test_key", original).unwrap();
 
     // Different nonces should produce different ciphertexts
     assert_ne!(encrypted1, encrypted2);
 
     // But both should decrypt to the same value
-    assert_eq!(decrypt_value(&encrypted1).unwrap(), original);
-    assert_eq!(decrypt_value(&encrypted2).unwrap(), original);
+    assert_eq!(decrypt_value("test_key", &encrypted1).unwrap(), original);
+    assert_eq!(decrypt_value("test_key", &encrypted2).unwrap(), original);
 }
 
 #[test]
 fn test_decrypt_with_corrupted_data() {
     initialize_encryption_key().unwrap();
 
-    // Test with invalid base64
-    let result = decrypt_value("not-valid-base64!");
+    // Test with invalid base64 (legacy and v2)
+    let result = decrypt_value("test_key", "not-valid-base64!");
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("Failed to decode"));
+
+    let result = decrypt_value("test_key", "v2:not-valid-base64!");
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("Failed to decode"));
 
     // Test with valid base64 but corrupted data
-    let result = decrypt_value("dGVzdA=="); // Just "test" in base64
+    let result = decrypt_value("test_key", "dGVzdA=="); // Just "test" in base64
+    assert!(result.is_err());
+    let result = decrypt_value("test_key", "v2:dGVzdA==");
     assert!(result.is_err());
 }
 
 /// Flip one ciphertext byte (after the 12-byte nonce): same payload
 /// length, but AES-GCM authentication now fails — the same signature a
 /// wrong key derivation or on-disk corruption produces.
-fn tamper_ciphertext(encrypted: &str) -> String {
-    let mut combined = general_purpose::STANDARD.decode(encrypted).unwrap();
+pub(super) fn tamper_ciphertext(encrypted: &str) -> String {
+    let (prefix, payload) = encrypted
+        .strip_prefix(V2_PREFIX)
+        .map_or(("", encrypted), |rest| (V2_PREFIX, rest));
+    let mut combined = general_purpose::STANDARD.decode(payload).unwrap();
     let last = combined.len() - 1;
     combined[last] ^= 0xFF;
-    general_purpose::STANDARD.encode(&combined)
+    format!("{prefix}{}", general_purpose::STANDARD.encode(&combined))
 }
 
-fn write_store_file(dir: &TempDir, contents: &serde_json::Value) -> std::path::PathBuf {
+pub(super) fn write_store_file(dir: &TempDir, contents: &serde_json::Value) -> std::path::PathBuf {
     let path = dir.path().join(SECURE_STORE_FILE);
     fs::write(&path, serde_json::to_vec(contents).unwrap()).unwrap();
     path
 }
 
-fn read_back(path: &std::path::Path) -> Vec<u8> {
+pub(super) fn read_back(path: &std::path::Path) -> Vec<u8> {
     fs::read(path).unwrap()
 }
 
 #[test]
 fn tamper_is_a_valid_length_gcm_auth_failure_not_a_decode_error() {
     initialize_encryption_key().unwrap();
-    let tampered = tamper_ciphertext(&encrypt_value("VTLICENSE-ABCD-1234").unwrap());
+    let tampered = tamper_ciphertext(&encrypt_value("license", "VTLICENSE-ABCD-1234").unwrap());
 
-    let err = decrypt_value(&tampered).unwrap_err();
+    let err = decrypt_value("license", &tampered).unwrap_err();
 
     assert_eq!(err, "Decryption failed", "auth failure, not base64/length");
 }
@@ -584,7 +596,7 @@ fn parse_error_never_discloses_file_payload() {
 fn a_damaged_secret_is_reported_without_naming_its_key() {
     initialize_encryption_key().unwrap();
     let key = "stt_api_key_soniox";
-    let tampered = tamper_ciphertext(&encrypt_value("secret").unwrap());
+    let tampered = tamper_ciphertext(&encrypt_value(key, "secret").unwrap());
     for saved in [serde_json::json!(tampered), serde_json::json!(42)] {
         let dir = TempDir::new().unwrap();
         write_store_file(&dir, &serde_json::json!({ key: saved }));
@@ -612,12 +624,12 @@ fn a_damaged_secret_is_reported_without_naming_its_key() {
 fn corrupt_value_read_preserves_saved_record_and_reports_error() {
     initialize_encryption_key().unwrap();
     let dir = TempDir::new().unwrap();
-    let tampered = tamper_ciphertext(&encrypt_value("VTLICENSE-ABCD-1234").unwrap());
+    let tampered = tamper_ciphertext(&encrypt_value("license", "VTLICENSE-ABCD-1234").unwrap());
     let path = write_store_file(&dir, &serde_json::json!({ "license": tampered }));
     let before = read_back(&path);
 
     let disk = read_store_file(&path).unwrap().expect("file parses");
-    let result = decrypt_raw_entry(disk.get("license"));
+    let result = decrypt_raw_entry("license", disk.get("license"));
 
     assert!(result.is_err(), "corrupt value must not read as absent");
     let message = result.unwrap_err();
@@ -633,14 +645,14 @@ fn corrupt_value_read_preserves_saved_record_and_reports_error() {
 fn repeat_read_keeps_preserved_record_and_same_error() {
     initialize_encryption_key().unwrap();
     let dir = TempDir::new().unwrap();
-    let tampered = tamper_ciphertext(&encrypt_value("VTLICENSE-ABCD-1234").unwrap());
+    let tampered = tamper_ciphertext(&encrypt_value("license", "VTLICENSE-ABCD-1234").unwrap());
     let path = write_store_file(&dir, &serde_json::json!({ "license": tampered }));
     let before = read_back(&path);
 
     let first_disk = read_store_file(&path).unwrap().expect("file parses");
-    let first = decrypt_raw_entry(first_disk.get("license")).unwrap_err();
+    let first = decrypt_raw_entry("license", first_disk.get("license")).unwrap_err();
     let second_disk = read_store_file(&path).unwrap().expect("file parses");
-    let second = decrypt_raw_entry(second_disk.get("license")).unwrap_err();
+    let second = decrypt_raw_entry("license", second_disk.get("license")).unwrap_err();
 
     assert_eq!(first, second);
     assert_eq!(read_back(&path), before);
@@ -653,7 +665,7 @@ fn invalid_value_type_preserves_saved_record() {
     let before = read_back(&path);
 
     let disk = read_store_file(&path).unwrap().expect("file parses");
-    let result = decrypt_raw_entry(disk.get("license"));
+    let result = decrypt_raw_entry("license", disk.get("license"));
 
     assert!(result.is_err(), "invalid type must not read as absent");
     assert!(result.unwrap_err().contains("unexpected format"));
@@ -664,15 +676,18 @@ fn invalid_value_type_preserves_saved_record() {
 fn valid_license_roundtrip_reads_back_from_file() {
     initialize_encryption_key().unwrap();
     let dir = TempDir::new().unwrap();
-    let encrypted = encrypt_value("VTLICENSE-ABCD-1234").unwrap();
+    let encrypted = encrypt_value("license", "VTLICENSE-ABCD-1234").unwrap();
     let path = write_store_file(&dir, &serde_json::json!({ "license": encrypted }));
 
     let disk = read_store_file(&path).unwrap().expect("file parses");
 
     assert_eq!(
-        decrypt_raw_entry(disk.get("license")).unwrap(),
+        decrypt_raw_entry("license", disk.get("license")).unwrap(),
         Some("VTLICENSE-ABCD-1234".to_string())
     );
     // A key that is not in the file reads as absent, not as an error.
-    assert_eq!(decrypt_raw_entry(disk.get("other_key")).unwrap(), None);
+    assert_eq!(
+        decrypt_raw_entry("other_key", disk.get("other_key")).unwrap(),
+        None
+    );
 }

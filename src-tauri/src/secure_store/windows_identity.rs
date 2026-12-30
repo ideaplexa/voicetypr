@@ -2,6 +2,8 @@
 //! discovery after bootstrap. The sidecar is user-bound DPAPI data; secure.dat
 //! remains byte-for-byte unchanged by discovery/recovery.
 
+use super::crypto::V2_PREFIX;
+use super::zeroize::{ZeroizingBytes, ZeroizingKey};
 use super::{decrypt_value_with_key, derive_legacy_key, read_store_file, SECURE_STORE_FILE};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -21,7 +23,7 @@ struct Record {
 
 struct Identity {
     record: Record,
-    keys: Vec<[u8; 32]>,
+    keys: Vec<ZeroizingKey>,
     path: PathBuf,
     persisted: Mutex<bool>,
     automatic_pin: bool,
@@ -36,7 +38,7 @@ impl Identity {
         let path = directory.join(IDENTITY_FILE);
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let plaintext = unprotect(&bytes)?;
+                let plaintext = ZeroizingBytes::new(unprotect(&bytes)?);
                 let record: Record = serde_json::from_slice(&plaintext).map_err(|_| {
                     "Saved device identity is malformed; it was preserved".to_string()
                 })?;
@@ -80,14 +82,15 @@ impl Identity {
             .iter()
             .map(|hash| derive_legacy_key(hash))
             .collect::<Result<Vec<_>, _>>()?;
-        let license_match = store
+        let legacy_license_raw = store
             .get("license")
             .and_then(|v| v.as_str())
-            .and_then(|value| {
-                candidates
-                    .iter()
-                    .position(|key| decrypt_value_with_key(value, key).is_ok())
-            });
+            .filter(|value| !value.starts_with(V2_PREFIX));
+        let license_match = legacy_license_raw.and_then(|value| {
+            candidates
+                .iter()
+                .position(|key| decrypt_value_with_key(value, key.as_bytes()).is_ok())
+        });
         let primary = license_match.unwrap_or(0);
         let mut selected = vec![primary];
         for (index, key) in candidates.iter().enumerate() {
@@ -95,12 +98,16 @@ impl Identity {
                 && store
                     .values()
                     .filter_map(|v| v.as_str())
-                    .any(|value| decrypt_value_with_key(value, key).is_ok())
+                    .filter(|value| !value.starts_with(V2_PREFIX))
+                    .any(|value| decrypt_value_with_key(value, key.as_bytes()).is_ok())
             {
                 selected.push(index);
             }
         }
-        let automatic_pin = !store.contains_key("license") || license_match.is_some();
+        let has_legacy_license = store
+            .get("license")
+            .is_some_and(|v| !v.as_str().is_some_and(|s| s.starts_with(V2_PREFIX)));
+        let automatic_pin = !has_legacy_license || license_match.is_some();
         if !automatic_pin {
             log::warn!("Saved license did not authenticate under available identities; explicit activation required before identity persistence");
         } else if license_match.is_some() {
@@ -111,7 +118,7 @@ impl Identity {
                 version: 1,
                 hashes: selected.iter().map(|i| hashes[*i].clone()).collect(),
             },
-            keys: selected.iter().map(|i| candidates[*i]).collect(),
+            keys: selected.iter().map(|i| candidates[*i].clone()).collect(),
             path,
             persisted: Mutex::new(false),
             automatic_pin,
@@ -133,8 +140,9 @@ impl Identity {
         if !self.automatic_pin && !explicit_license_write {
             return Err("Recover the saved license before writing secure credentials".to_string());
         }
-        let plaintext =
-            serde_json::to_vec(&self.record).map_err(|_| "Device identity serialization failed")?;
+        let plaintext = ZeroizingBytes::new(
+            serde_json::to_vec(&self.record).map_err(|_| "Device identity serialization failed")?,
+        );
         let protected = protect(&plaintext)?;
         let directory = self
             .path
@@ -219,7 +227,7 @@ pub(crate) fn device_hash() -> Result<String, String> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn keys() -> Result<&'static [[u8; 32]], String> {
+pub(super) fn keys() -> Result<&'static [ZeroizingKey], String> {
     Ok(&current()?.keys)
 }
 
@@ -229,7 +237,7 @@ pub(crate) fn ensure_persisted(key: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
+pub(super) fn dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{
         CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -288,7 +296,7 @@ mod tests {
         format!("{:x}", Sha256::digest(name.as_bytes()))
     }
     fn encrypt(value: &str, hash: &str) -> String {
-        encrypt_value_with_key(value, &derive_legacy_key(hash).unwrap()).unwrap()
+        encrypt_value_with_key(value, derive_legacy_key(hash).unwrap().as_bytes()).unwrap()
     }
     // Windows runs exercise real user-bound DPAPI. Other hosts exercise the
     // same persistence/selection contract with an authenticated test envelope.
@@ -323,8 +331,11 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                decrypt_value_with_key(store["license"].as_str().unwrap(), &identity.keys[0])
-                    .unwrap(),
+                decrypt_value_with_key(
+                    store["license"].as_str().unwrap(),
+                    identity.keys[0].as_bytes()
+                )
+                .unwrap(),
                 "VT-SYNTHETIC-LICENSE"
             );
             return;
@@ -333,7 +344,10 @@ mod tests {
         let hardware = hash("hardware-uuid");
         let registry = hash("registry-guid");
         let cipher = encrypt("VT-SYNTHETIC-LICENSE", &registry);
-        assert!(decrypt_value_with_key(&cipher, &derive_legacy_key(&hardware).unwrap()).is_err());
+        assert!(
+            decrypt_value_with_key(&cipher, derive_legacy_key(&hardware).unwrap().as_bytes())
+                .is_err()
+        );
         let original = serde_json::to_vec(&serde_json::json!({"license": cipher})).unwrap();
         let store_path = dir.path().join(SECURE_STORE_FILE);
         std::fs::write(&store_path, &original).unwrap();
@@ -354,7 +368,7 @@ mod tests {
         .unwrap();
         assert_eq!(restarted.record.hashes[0], registry);
         assert_eq!(
-            decrypt_value_with_key(&cipher, &restarted.keys[0]).unwrap(),
+            decrypt_value_with_key(&cipher, restarted.keys[0].as_bytes()).unwrap(),
             "VT-SYNTHETIC-LICENSE"
         );
         assert_eq!(std::fs::read(store_path).unwrap(), original);
@@ -398,7 +412,7 @@ mod tests {
         identity.persist(false, protect).unwrap();
         let restarted = Identity::load(dir.path(), || panic!("no discovery"), unprotect).unwrap();
         assert_eq!(
-            decrypt_value_with_key(&api_key, &restarted.keys[1]).unwrap(),
+            decrypt_value_with_key(&api_key, restarted.keys[1].as_bytes()).unwrap(),
             "api-b"
         );
     }

@@ -1,9 +1,17 @@
-use super::crypto::{decrypt_value, encrypt_value};
+use super::crypto::{
+    decrypt_legacy_value, decrypt_value_for_dir, encrypt_v2_with_key, encrypt_value_for_dir,
+    V2_PREFIX,
+};
+use super::master_key;
 use super::store::{
-    change, change_within, read_store, store_path, ReadFailure, LOCK_WAIT, SECURE_STORE_FILE,
+    change, change_within, off_the_runtime, read_store, store_path, tighten_permissions_0600,
+    write_atomic_secure, ReadFailure, LOCK_WAIT, SECURE_STORE_FILE,
 };
 #[cfg(target_os = "windows")]
 use super::windows_identity;
+use super::zeroize::zeroize_slice;
+use std::collections::HashMap;
+use std::path::Path;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::resolve_store_path;
 
@@ -25,11 +33,103 @@ pub fn check_migration_needed<R: Runtime>(app: &AppHandle<R>) -> bool {
     false
 }
 
+/// Initialize the v2 master key for `app` and run the non-destructive legacy
+/// migration pass over `secure.dat` (tightening Unix permissions to `0600`).
+pub fn initialize_secure_store<R: Runtime>(app: &AppHandle<R>) -> Result<usize, String> {
+    let path = store_path(app)?;
+    let _ = master_key::ensure_for_dir(path.parent())?;
+    migrate_legacy_entries_to_v2(app)
+}
+
+/// Non-destructively migrates readable legacy entries in `secure.dat` to the
+/// `v2:` envelope (with key-name AAD) under `store_lock`.
+///
+/// Plan 061 guarantee:
+/// - Already-`v2:` entries are untouched.
+/// - Unreadable/corrupted or non-string entries are preserved byte-for-byte.
+/// - Malformed `secure.dat` files are left untouched and return an error.
+/// - Existing `secure.dat` permissions are tightened to `0600` on Unix.
+pub fn migrate_legacy_entries_to_v2<R: Runtime>(app: &AppHandle<R>) -> Result<usize, String> {
+    let path = store_path(app)?;
+    let Some(v2_key) = master_key::ensure_for_dir(path.parent())? else {
+        log::warn!("Skipping secure store v2 migration: master key is unavailable");
+        tighten_permissions_0600(&path);
+        return Ok(0);
+    };
+
+    if !path.exists() {
+        return Ok(0);
+    }
+
+    off_the_runtime(|| {
+        let _lock = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, super::store::BUSY)?;
+        let Some(mut entries) = read_store(&path).map_err(|(_, error)| error)? else {
+            return Ok(0);
+        };
+
+        let mut migrated = 0usize;
+        for (key_name, value) in entries.iter_mut() {
+            let Some(raw) = value.as_str() else {
+                // Non-string entries are preserved untouched (Plan 061).
+                continue;
+            };
+            if raw.starts_with(V2_PREFIX) {
+                continue;
+            }
+            match decrypt_legacy_value(raw) {
+                Ok(mut plaintext) => {
+                    let re_encrypted = encrypt_v2_with_key(key_name, &plaintext, v2_key.as_bytes());
+                    // SAFETY: `plaintext` is immediately dropped after scrubbing its bytes.
+                    unsafe {
+                        zeroize_slice(plaintext.as_bytes_mut());
+                    }
+                    drop(plaintext);
+                    match re_encrypted {
+                        Ok(v2_cipher) => {
+                            *value = serde_json::Value::String(v2_cipher);
+                            migrated += 1;
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "Skipping v2 re-encryption of a secure store entry: {}; saved entry was preserved",
+                                error
+                            );
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Never delete, modify, or log the key/value of an unreadable entry.
+                    log::warn!(
+                        "Preserving unreadable legacy secure store entry untouched during v2 migration"
+                    );
+                }
+            }
+        }
+
+        if migrated > 0 {
+            let bytes = serde_json::to_vec_pretty(&entries).map_err(|_| {
+                "Failed to save migrated secure store: entries could not be serialized".to_string()
+            })?;
+            write_atomic_secure(&path, &bytes)
+                .map_err(|e| format!("Failed to save migrated secure store: {}", e))?;
+            log::info!(
+                "Migrated {} secure store entries to v2 encryption",
+                migrated
+            );
+        } else {
+            tighten_permissions_0600(&path);
+        }
+
+        Ok(migrated)
+    })
+}
+
 /// Set an encrypted value in the store
 pub fn secure_set<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     windows_identity::ensure_persisted(key)?;
-    let encrypted = encrypt_value(value)?;
+    let path = store_path(app)?;
+    let encrypted = encrypt_value_for_dir(path.parent(), key, value)?;
     change(app, |entries| {
         entries.insert(key.to_string(), serde_json::Value::String(encrypted));
         Ok(())
@@ -91,15 +191,23 @@ fn update_within<R: Runtime>(
 ) -> Result<Option<String>, (Option<ReadFailure>, String)> {
     #[cfg(target_os = "windows")]
     windows_identity::ensure_persisted(key).map_err(|error| (None, error))?;
-    let mut damaged = false;
+    let path = store_path(app).map_err(|error| (None, error))?;
+    let dir = path.parent().map(Path::to_path_buf);
+    let mut decrypt_failure: Option<ReadFailure> = None;
     let updated = change_within(app, wait, |entries| {
-        let current = decrypt_raw_entry(entries.get(key)).inspect_err(|_| damaged = true)?;
+        let current = match decrypt_raw_entry_checked(dir.as_deref(), key, entries.get(key)) {
+            Ok(value) => value,
+            Err((failure, error)) => {
+                decrypt_failure = Some(failure);
+                return Err(error);
+            }
+        };
         let saved = next(current);
         match &saved {
             Some(value) => {
                 entries.insert(
                     key.to_string(),
-                    serde_json::Value::String(encrypt_value(value)?),
+                    serde_json::Value::String(encrypt_value_for_dir(dir.as_deref(), key, value)?),
                 );
             }
             None => {
@@ -108,32 +216,64 @@ fn update_within<R: Runtime>(
         }
         Ok(saved)
     });
-    updated.map_err(|(failure, error)| (failure.or(damaged.then_some(ReadFailure::Damaged)), error))
+    updated.map_err(|(failure, error)| (failure.or(decrypt_failure), error))
 }
 
-/// Decrypt a raw stored entry. Read failures never mutate anything: the saved
-/// record stays exactly as-is for recovery (re-entering the value, activation,
-/// or an explicit reset).
-pub(super) fn decrypt_raw_entry(raw: Option<&serde_json::Value>) -> Result<Option<String>, String> {
+/// Decrypt a raw stored entry for `key_name`, classifying transient master-key
+/// unavailability (`ReadFailure::Unavailable`) separately from damaged entry
+/// data (`ReadFailure::Damaged`). Read failures never mutate anything: the
+/// saved record stays exactly as-is for recovery.
+pub(super) fn decrypt_raw_entry_checked(
+    dir: Option<&Path>,
+    key_name: &str,
+    raw: Option<&serde_json::Value>,
+) -> Result<Option<String>, (ReadFailure, String)> {
     let encrypted = match raw {
         None => return Ok(None),
         Some(value) => value.as_str().ok_or_else(|| {
             log::error!(
                 "A saved secret has an unexpected format (expected encrypted text). The saved entry was preserved."
             );
-            "A saved secret has an unexpected format; the saved entry was preserved".to_string()
+            (
+                ReadFailure::Damaged,
+                "A saved secret has an unexpected format; the saved entry was preserved"
+                    .to_string(),
+            )
         })?,
     };
-    decrypt_value(encrypted).map(Some).map_err(|e| {
-        log::error!(
-            "A saved secret could not be decrypted: {}. The saved entry was preserved.",
-            e
-        );
-        format!(
-            "A saved secret could not be decrypted ({}); the saved entry was preserved",
-            e
-        )
-    })
+    decrypt_value_for_dir(dir, key_name, encrypted)
+        .map(Some)
+        .map_err(|(failure, e)| {
+            log::error!(
+                "A saved secret could not be decrypted: {}. The saved entry was preserved.",
+                e
+            );
+            (
+                failure,
+                format!(
+                    "A saved secret could not be decrypted ({}); the saved entry was preserved",
+                    e
+                ),
+            )
+        })
+}
+
+/// Decrypt a raw stored entry for `key_name`, returning only the error message.
+pub(super) fn decrypt_raw_entry_for_dir(
+    dir: Option<&Path>,
+    key_name: &str,
+    raw: Option<&serde_json::Value>,
+) -> Result<Option<String>, String> {
+    decrypt_raw_entry_checked(dir, key_name, raw).map_err(|(_, error)| error)
+}
+
+/// Convenience wrapper for tests that operate on an already-initialized key.
+#[cfg(test)]
+pub(super) fn decrypt_raw_entry(
+    key_name: &str,
+    raw: Option<&serde_json::Value>,
+) -> Result<Option<String>, String> {
+    decrypt_raw_entry_for_dir(None, key_name, raw)
 }
 
 /// Get and decrypt a value from the store.
@@ -148,6 +288,45 @@ pub(super) fn decrypt_raw_entry(raw: Option<&serde_json::Value>) -> Result<Optio
 /// it before or after a change, never part of one.
 pub fn secure_get<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<Option<String>, String> {
     read_entry(app, key).map_err(|(_, error)| error)
+}
+
+/// Read and decrypt multiple keys from `secure.dat` in a single locked read and
+/// JSON parse, avoiding repeated full-file I/O on startup/cache-warming paths.
+///
+/// Strictly read-only on `secure.dat`: unreadable or corrupted requested entries
+/// return an error (preserving the saved file untouched) rather than silently
+/// collapsing to `None`. Unreadable unrequested entries are ignored and
+/// preserved untouched.
+#[allow(dead_code)]
+pub fn secure_get_many<R: Runtime>(
+    app: &AppHandle<R>,
+    keys: &[&str],
+) -> Result<HashMap<String, Option<String>>, String> {
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let path = store_path(app)?;
+    let dir = path.parent().map(Path::to_path_buf);
+    let disk = off_the_runtime(|| {
+        let _lock = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, super::store::BUSY)?;
+        read_store(&path).map_err(|(_, error)| error)
+    })?;
+
+    let mut results = HashMap::with_capacity(keys.len());
+    match disk {
+        None => {
+            for &key in keys {
+                results.insert(key.to_string(), None);
+            }
+        }
+        Some(entries) => {
+            for &key in keys {
+                let decrypted = decrypt_raw_entry_for_dir(dir.as_deref(), key, entries.get(key))?;
+                results.insert(key.to_string(), decrypted);
+            }
+        }
+    }
+    Ok(results)
 }
 
 /// [`secure_get`] that tells a file that couldn't be read just now from a
@@ -167,9 +346,7 @@ fn read_entry<R: Runtime>(
     match read_store(&path)? {
         // No file yet: fresh installation, nothing stored.
         None => Ok(None),
-        Some(disk) => {
-            decrypt_raw_entry(disk.get(key)).map_err(|error| (ReadFailure::Damaged, error))
-        }
+        Some(disk) => decrypt_raw_entry_checked(path.parent(), key, disk.get(key)),
     }
 }
 

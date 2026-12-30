@@ -7,6 +7,38 @@ import { createLogger } from "@/lib/logger";
 
 const log = createLogger("crash-report");
 
+const SUPPORT_ID_DOMAIN = "voicetypr-support-id-v1:";
+const SUPPORT_ID_UNAVAILABLE = "unavailable";
+
+/**
+ * Derives a domain-separated support identifier from the raw device hash so
+ * bug/crash reports never transmit or copy the raw `device_hash` verbatim.
+ * Returns `"unavailable"` if `crypto.subtle` or the raw ID is unavailable.
+ */
+export async function deriveSupportDeviceId(rawDeviceId: string): Promise<string> {
+  const trimmed = rawDeviceId.trim();
+  if (!trimmed || trimmed === "Unknown" || trimmed === SUPPORT_ID_UNAVAILABLE) {
+    return SUPPORT_ID_UNAVAILABLE;
+  }
+  if (typeof crypto === "undefined" || !crypto.subtle?.digest) {
+    return SUPPORT_ID_UNAVAILABLE;
+  }
+  try {
+    const encoded = new TextEncoder().encode(`${SUPPORT_ID_DOMAIN}${trimmed}`);
+    const digest = await crypto.subtle.digest("SHA-256", encoded);
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  } catch {
+    return SUPPORT_ID_UNAVAILABLE;
+  }
+}
+
+async function getSupportDeviceId(): Promise<string> {
+  const rawDeviceId = await invoke<string>("get_device_id").catch(() => "");
+  return deriveSupportDeviceId(rawDeviceId);
+}
+
 export interface SystemSpecs {
   osName: string;
   osVersion: string;
@@ -70,7 +102,7 @@ export async function gatherCrashReportData(
   // Get async values
   const [appVer, deviceId, logAttachment, systemSpecsResult, trayStatus] = await Promise.all([
     getVersion().catch(() => "Unknown"),
-    invoke<string>("get_device_id").catch(() => "Unknown"),
+    getSupportDeviceId(),
     getLatestLogAttachment(),
     getSystemSpecs(),
     getTrayStatus().catch(() => undefined),
@@ -202,7 +234,7 @@ export async function gatherManualReportData(
   const diagnostics = await invoke<ReportDiagnostics>("get_report_diagnostics").catch(() => undefined);
   const [appVer, deviceId, logAttachment, systemSpecsResult, trayStatus] = await Promise.all([
     getVersion().catch(() => "Unknown"),
-    invoke<string>("get_device_id").catch(() => "Unknown"),
+    getSupportDeviceId(),
     getLatestLogAttachment(),
     getSystemSpecs(),
     getTrayStatus().catch(() => undefined),

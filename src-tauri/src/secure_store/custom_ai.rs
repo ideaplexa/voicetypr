@@ -1,8 +1,8 @@
 //! Settings select one immutable encrypted record. Never overwrite the active
 //! generation until publication succeeds, even when cleanup itself cannot run.
-use super::crypto::encrypt_value;
-use super::operations::decrypt_raw_entry;
-use super::store::{read_store, store_path, StoreMap, LOCK_WAIT};
+use super::crypto::encrypt_value_for_dir;
+use super::operations::decrypt_raw_entry_for_dir;
+use super::store::{read_store, store_path, write_atomic_secure, StoreMap, LOCK_WAIT};
 use super::BUSY;
 use tauri::{AppHandle, Runtime};
 
@@ -17,10 +17,12 @@ pub(crate) fn read<R: Runtime>(
     id: Option<&str>,
 ) -> Result<(Option<String>, Option<String>), ()> {
     let path = store_path(app).map_err(|_| ())?;
+    let dir = path.parent();
     let entries = read_store(&path).map_err(|_| ())?.unwrap_or_default();
     if let Some(id) = id {
+        let record_key = format!("{PREFIX}{id}");
         if let Some(record) =
-            decrypt_raw_entry(entries.get(&format!("{PREFIX}{id}"))).map_err(|_| ())?
+            decrypt_raw_entry_for_dir(dir, &record_key, entries.get(&record_key)).map_err(|_| ())?
         {
             let (key, tag): (Option<String>, String) =
                 serde_json::from_str(&record).map_err(|_| ())?;
@@ -30,14 +32,14 @@ pub(crate) fn read<R: Runtime>(
     // Existing unbound users and the previous single-slot binding format.
     // The caller verifies the exact tag (including generation) before use.
     Ok((
-        decrypt_raw_entry(entries.get(KEY)).map_err(|_| ())?,
-        decrypt_raw_entry(entries.get(BINDING)).map_err(|_| ())?,
+        decrypt_raw_entry_for_dir(dir, KEY, entries.get(KEY)).map_err(|_| ())?,
+        decrypt_raw_entry_for_dir(dir, BINDING, entries.get(BINDING)).map_err(|_| ())?,
     ))
 }
 
 fn write(path: &std::path::Path, entries: &StoreMap) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(entries).map_err(|_| FAILED)?;
-    tauri_plugin_store::write_atomic(path, &bytes).map_err(|_| FAILED.into())
+    write_atomic_secure(path, &bytes).map_err(|_| FAILED.into())
 }
 
 pub(crate) fn commit<R: Runtime>(
@@ -49,6 +51,7 @@ pub(crate) fn commit<R: Runtime>(
     #[cfg(target_os = "windows")]
     super::windows_identity::ensure_persisted(KEY).map_err(|_| FAILED)?;
     let path = store_path(app).map_err(|_| FAILED)?;
+    let dir = path.parent();
     let _lock = crate::store_lock::acquire_blocking(&path, LOCK_WAIT, BUSY).map_err(|_| FAILED)?;
     // Reject a writer whose in-process settings predate another process's save.
     let settings = tauri_plugin_store::resolve_store_path(app, "settings").map_err(|_| FAILED)?;
@@ -68,7 +71,9 @@ pub(crate) fn commit<R: Runtime>(
         let value = serde_json::to_string(&(key, tag)).map_err(|_| FAILED)?;
         entries.insert(
             name.clone(),
-            encrypt_value(&value).map_err(|_| FAILED)?.into(),
+            encrypt_value_for_dir(dir, &name, &value)
+                .map_err(|_| FAILED)?
+                .into(),
         );
         write(&path, &entries)?;
         keep = Some(name);
