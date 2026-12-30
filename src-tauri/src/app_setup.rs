@@ -48,6 +48,9 @@ pub(crate) fn setup_app(
         // Keep the UI available for recovery. Secure/API calls fail
         // closed rather than silently choosing a different identity.
     }
+    if let Err(err) = crate::secure_store::initialize_secure_store(app.handle()) {
+        log::warn!("Secure store migration skipped: {err}");
+    }
     let distribution_info = commands::distribution::get_distribution_info();
     log::info!(
         "Distribution channel: channel={}, store_install={}, package_family_name={:?}",

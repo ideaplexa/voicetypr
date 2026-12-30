@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_store::resolve_store_path;
 
@@ -13,9 +15,120 @@ pub(super) const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs
 pub(super) const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 pub(crate) const BUSY: &str = "Secure storage is in use by another Voicetypr process. Try again.";
 
-pub(super) fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<std::path::PathBuf, String> {
+pub(super) fn store_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     resolve_store_path(app, SECURE_STORE_FILE)
         .map_err(|e| format!("Secure store is unavailable: {}", e))
+}
+
+/// Atomically writes `bytes` to `path` via a sibling temp file created with
+/// owner-only (`0o600`) permissions on Unix, synced and renamed over `path`.
+///
+/// Unlike `tauri_plugin_store::write_atomic`, this NEVER copies looser existing
+/// permissions (such as `0o644`) onto the replacement file and guarantees that
+/// `secure.dat` is never briefly world-readable on Unix.
+pub(super) fn write_atomic_secure(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let path = resolve_links(path)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+
+    let mut attempt = 0;
+    let (temp_path, mut file) = loop {
+        let mut temp_name = std::ffi::OsString::from(".");
+        temp_name.push(path.file_name().unwrap_or_default());
+        temp_name.push(format!(
+            ".{}.{}.tmp",
+            std::process::id(),
+            SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let temp_path = path.with_file_name(temp_name);
+        match options.open(&temp_path) {
+            Ok(file) => break (temp_path, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 10_000 => {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+
+    let written = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = written.and_then(|()| replace_atomic(&temp_path, &path)) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+    }
+    Ok(())
+}
+
+/// Tightens an existing `secure.dat` file to `0o600` on Unix if its permissions
+/// expose group/other bits. No-op on non-Unix platforms or if the file is absent.
+pub(super) fn tighten_permissions_0600(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(path) {
+            if meta.permissions().mode() & 0o777 != 0o600 {
+                if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+                    log::warn!("Could not tighten secure store file permissions: {}", error);
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn resolve_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(parent) => parent.join(target),
+                    None => target,
+                };
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
+}
+
+fn replace_atomic(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    for attempt in 1..=5u64 {
+        match fs::rename(from, to) {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// One change to `secure.dat`, shared by the app and every CLI run: with the
@@ -55,7 +168,7 @@ pub(super) fn change_within<R: Runtime, T>(
                 "Failed to save store: the entries could not be written".to_string(),
             )
         })?;
-        tauri_plugin_store::write_atomic(&path, &bytes)
+        write_atomic_secure(&path, &bytes)
             .map_err(|e| (None, format!("Failed to save store: {}", e)))?;
         Ok(applied)
     })
@@ -91,7 +204,7 @@ pub(crate) enum ReadFailure {
 pub(super) type StoreMap = serde_json::Map<String, serde_json::Value>;
 
 pub(super) fn read_store(path: &Path) -> Result<Option<StoreMap>, (ReadFailure, String)> {
-    let bytes = match std::fs::read(path) {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
