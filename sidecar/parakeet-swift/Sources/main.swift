@@ -371,20 +371,21 @@ enum PinnedModelFiles {
         let repo: Repo
         let revision: String
         let files: [String: String]
-        /// Where the files sit under Voicetypr's own folder. For a whole-repo
+        /// Where the files sit under `baseDirectory`. For a whole-repo
         /// download this is the folder FluidAudio names for the repo.
         let folder: String
-        /// The repo subdirectory to fetch on its own (one precision of a
+        /// The repo subdirectory to fetch on its own ("" for root with
+        /// manifest-scoped `shouldSkip`, or a subpath for one precision of a
         /// repo that ships several); nil fetches the repo's required set.
         let subdirectory: String?
         /// A file the repo download leaves out and that is fetched on its own.
         let looseFile: String?
+        /// Parent models directory (`voicetyprModels` for Voicetypr-isolated
+        /// models, or FluidAudio's standard cache root for existing models).
+        let baseDirectory: URL
 
-        /// Voicetypr's own folder under FluidAudio's models directory, so
-        /// another FluidAudio app's copy at a different revision is never
-        /// read, replaced or deleted.
         var directory: URL {
-            PinnedModelFiles.voicetyprModels.appendingPathComponent(folder, isDirectory: true)
+            baseDirectory.appendingPathComponent(folder, isDirectory: true)
         }
 
         /// The share of FluidAudio's progress that is downloading: a repo
@@ -399,17 +400,20 @@ enum PinnedModelFiles {
 
     static let ultraPin = Pin(
         repo: .parakeetUltra, revision: ultraRevision, files: ultra,
-        folder: Repo.parakeetUltra.folderName, subdirectory: nil, looseFile: ModelNames.ASR.vocabularyFile)
+        folder: Repo.parakeetUltra.folderName, subdirectory: nil, looseFile: ModelNames.ASR.vocabularyFile,
+        baseDirectory: voicetyprModels)
 
     static func pin(for version: SupportedModelVersion) -> Pin? {
         switch version {
+        case .v2: return FluidAudioModelPins.v2Pin
+        case .v3: return FluidAudioModelPins.v3Pin
         case .ultra: return ultraPin
-        case .v2, .v3: return nil
         }
     }
 
     static func pinRevisions() {
         ModelRegistry.revisionOverrides[ultraPin.repo.remotePath] = ultraPin.revision
+        FluidAudioModelPins.pinRevisions()
         for pin in [CohereModelPins.nanoQ8, CohereModelPins.nanoF16, CohereModelPins.fullF16] {
             ModelRegistry.revisionOverrides[pin.repo.remotePath] = pin.revision
         }
@@ -417,9 +421,14 @@ enum PinnedModelFiles {
 
     private static func includesRemotePath(_ remotePath: String, in pin: Pin) -> Bool {
         guard let subdirectory = pin.subdirectory else { return true }
-        let prefix = subdirectory + "/"
-        guard remotePath.hasPrefix(prefix) else { return false }
-        let relativePath = String(remotePath.dropFirst(prefix.count))
+        let relativePath: String
+        if subdirectory.isEmpty {
+            relativePath = remotePath
+        } else {
+            let prefix = subdirectory + "/"
+            guard remotePath.hasPrefix(prefix) else { return false }
+            relativePath = String(remotePath.dropFirst(prefix.count))
+        }
         return pin.files.keys.contains { pinnedPath in
             pinnedPath == relativePath || pinnedPath.hasPrefix(relativePath + "/")
         }
@@ -430,16 +439,19 @@ enum PinnedModelFiles {
     @MainActor
     static func download(_ pin: Pin, progressHandler: ProgressHandler?) async throws {
         if let subdirectory = pin.subdirectory {
+            let targetDirectory = subdirectory.isEmpty
+                ? pin.directory
+                : pin.directory.deletingLastPathComponent()
             try await ModelHub.download(
                 pin.repo,
                 subdirectory: subdirectory,
-                to: pin.directory.deletingLastPathComponent(),
+                to: targetDirectory,
                 progressHandler: progressHandler,
                 shouldSkip: { !includesRemotePath($0, in: pin) }
             )
             return
         }
-        try await ModelHub.download(pin.repo, to: voicetyprModels, progressHandler: progressHandler)
+        try await ModelHub.download(pin.repo, to: pin.baseDirectory, progressHandler: progressHandler)
         guard let looseFile = pin.looseFile else { return }
         let destination = pin.directory.appendingPathComponent(looseFile)
         if !FileManager.default.fileExists(atPath: destination.path) {
@@ -453,7 +465,7 @@ enum PinnedModelFiles {
     static func delete(_ pin: Pin) {
         let fileManager = FileManager.default
         try? fileManager.removeItem(at: pin.directory)
-        let root = voicetyprModels.standardizedFileURL.path
+        let root = pin.baseDirectory.standardizedFileURL.path
         var parent = pin.directory.deletingLastPathComponent().standardizedFileURL
         while parent.path.hasPrefix(root + "/"),
             (try? fileManager.contentsOfDirectory(atPath: parent.path).isEmpty) == true
@@ -476,8 +488,11 @@ enum PinnedModelFiles {
     /// Checks every pinned file and, when all match, removes the download
     /// staging files the manifest does not list: FluidAudio refuses an offline
     /// load of a bundle holding any `*.partial`, even beside verified files.
+    /// When `revision` is provided, also writes `.fluidaudio-revision` after
+    /// SHA-256 verification passes so pre-pinning offline caches are adopted
+    /// cleanly without requiring a re-download.
     /// Returns the first mismatch, as `firstMismatch` does.
-    static func verify(_ directory: URL, manifest: [String: String]) -> String? {
+    static func verify(_ directory: URL, manifest: [String: String], revision: String? = nil) -> String? {
         if let mismatch = firstMismatch(in: directory, manifest: manifest) {
             return mismatch
         }
@@ -485,6 +500,14 @@ enum PinnedModelFiles {
         while let item = enumerator?.nextObject() as? URL {
             if item.pathExtension == "partial" {
                 try? FileManager.default.removeItem(at: item)
+            }
+        }
+        if let revision {
+            let marker = directory.appendingPathComponent(".fluidaudio-revision")
+            let existing = (try? String(contentsOf: marker, encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if existing != revision, let data = "\(revision)\n".data(using: .utf8) {
+                try? data.write(to: marker, options: .atomic)
             }
         }
         return nil
@@ -1933,6 +1956,18 @@ struct ParakeetSidecar {
             let mismatch: String?
             if let pin = SupportedModelVersion(rawValue: modelArgument).flatMap(PinnedModelFiles.pin(for:)) {
                 mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: pin.files)
+            } else if modelArgument == "unified_640" {
+                mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: FluidAudioModelPins.unified640Files)
+            } else if modelArgument == "nemotron_multilingual_1120" {
+                mismatch = FluidAudioModelPins.verifyNemotronMultilingual1120(in: directory)
+            } else if modelArgument == "ctc_110m" {
+                mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: FluidAudioModelPins.ctc110mFiles)
+            } else if modelArgument == "eou_160" {
+                mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: FluidAudioModelPins.eou160Files)
+            } else if modelArgument == "eou_320" {
+                mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: FluidAudioModelPins.eou320Files)
+            } else if modelArgument == "eou_1280" {
+                mismatch = PinnedModelFiles.firstMismatch(in: directory, manifest: FluidAudioModelPins.eou1280Files)
             } else if let cohere = CohereLocalModel(rawValue: modelArgument) {
                 mismatch = CohereModelStore.firstMismatch(in: directory, pin: cohere.pin)
             } else {
@@ -2193,6 +2228,7 @@ struct ParakeetSidecar {
             guard isModelLoaded else { return false }
         case .unified640:
             do {
+                let pin = FluidAudioModelPins.unified640Pin
                 let manager = StreamingUnifiedAsrManager(
                     configuration: nil,
                     config: UnifiedConfig(leftFrames: 70, chunkFrames: 7, rightFrames: 1),
@@ -2201,13 +2237,34 @@ struct ParakeetSidecar {
                 if forceDownload {
                     deleteNativeModelFiles(for: model)
                     try await withLibraryStdoutRedirected {
-                        try await manager.loadModels(
+                        try await PinnedModelFiles.download(
+                            pin,
                             progressHandler: { progress in sendProgress(progress, encoder: encoder) }
                         )
                     }
-                } else {
-                    try await withLibraryStdoutRedirected {
-                        try await manager.loadModels(from: nativeModelDirectory(for: model))
+                    if PinnedModelFiles.verify(pin.directory, manifest: pin.files, revision: pin.revision) != nil {
+                        deleteNativeModelFiles(for: model)
+                        log("❌ Downloaded Parakeet Unified files do not match their pinned checksums")
+                        sendError(
+                            "model_checksum_mismatch",
+                            message: "The downloaded model files did not match their expected checksums, so they were removed. Try the download again.",
+                            encoder: encoder
+                        )
+                        return false
+                    }
+                } else if PinnedModelFiles.verify(pin.directory, manifest: pin.files, revision: pin.revision) != nil {
+                    deleteNativeModelFiles(for: model)
+                    log("❌ Cached Parakeet Unified files are missing or do not match their pinned checksums")
+                    sendError(
+                        "model_not_downloaded",
+                        message: "Parakeet Unified is not fully downloaded. Please download it again.",
+                        encoder: encoder
+                    )
+                    return false
+                }
+                try await withLibraryStdoutRedirected {
+                    try await PinnedModelFiles.withoutNetwork {
+                        try await manager.loadModels(from: pin.directory)
                     }
                 }
                 unifiedManager = manager
@@ -2226,16 +2283,40 @@ struct ParakeetSidecar {
                 let directory: URL
                 if forceDownload {
                     deleteNativeModelFiles(for: model)
-                    directory = try await StreamingNemotronMultilingualAsrManager.downloadVariant(
-                        languageCode: "multilingual",
-                        chunkMs: 1120,
-                        progressHandler: { progress in sendProgress(progress, encoder: encoder) }
-                    )
+                    directory = try await withLibraryStdoutRedirected {
+                        try await StreamingNemotronMultilingualAsrManager.downloadVariant(
+                            languageCode: "multilingual",
+                            chunkMs: 1120,
+                            progressHandler: { progress in sendProgress(progress, encoder: encoder) }
+                        )
+                    }
+                    if FluidAudioModelPins.verifyNemotronMultilingual1120(in: directory, writeRevisionMarker: true) != nil {
+                        deleteNativeModelFiles(for: model)
+                        log("❌ Downloaded Nemotron 3.5 files do not match their pinned checksums")
+                        sendError(
+                            "model_checksum_mismatch",
+                            message: "The downloaded model files did not match their expected checksums, so they were removed. Try the download again.",
+                            encoder: encoder
+                        )
+                        return false
+                    }
                 } else {
                     directory = nativeModelDirectory(for: model)
+                    if FluidAudioModelPins.verifyNemotronMultilingual1120(in: directory, writeRevisionMarker: true) != nil {
+                        deleteNativeModelFiles(for: model)
+                        log("❌ Cached Nemotron 3.5 files are missing or do not match their pinned checksums")
+                        sendError(
+                            "model_not_downloaded",
+                            message: "Nemotron 3.5 is not fully downloaded. Please download it again.",
+                            encoder: encoder
+                        )
+                        return false
+                    }
                 }
                 try await withLibraryStdoutRedirected {
-                    try await manager.loadModels(from: directory)
+                    try await PinnedModelFiles.withoutNetwork {
+                        try await manager.loadModels(from: directory)
+                    }
                 }
                 nemotronMultilingualManager = manager
                 isModelLoaded = true
@@ -2364,12 +2445,7 @@ struct ParakeetSidecar {
     static func deleteNativeModelFiles(for model: SupportedModel) {
         switch model {
         case .unified640:
-            try? FileManager.default.removeItem(
-                at: nativeModelDirectory(for: model)
-                    .appendingPathComponent(
-                        "parakeet_unified_encoder_streaming_70_7_1_int8.mlmodelc"
-                    )
-            )
+            PinnedModelFiles.delete(FluidAudioModelPins.unified640Pin)
         case .nemotronMultilingual1120:
             try? FileManager.default.removeItem(at: nativeModelDirectory(for: model))
         case .cohere(let cohere):
@@ -2428,7 +2504,7 @@ struct ParakeetSidecar {
                     try await withLibraryStdoutRedirected {
                         try await PinnedModelFiles.download(pin, progressHandler: progressHandler)
                     }
-                    if PinnedModelFiles.verify(directory, manifest: pin.files) != nil {
+                    if PinnedModelFiles.verify(directory, manifest: pin.files, revision: pin.revision) != nil {
                         deleteModelFiles(for: version)
                         log("❌ Downloaded \(version.rawValue.uppercased()) files do not match their pinned checksums")
                         sendError(
@@ -2454,7 +2530,7 @@ struct ParakeetSidecar {
                 log("🔍 Attempting to load Parakeet \(version.rawValue.uppercased()) from cache...")
                 let pin = PinnedModelFiles.pin(for: version)
                 if let pin,
-                    PinnedModelFiles.verify(pin.directory, manifest: pin.files) != nil
+                    PinnedModelFiles.verify(pin.directory, manifest: pin.files, revision: pin.revision) != nil
                 {
                     deleteModelFiles(for: version)
                     log("❌ Cached \(version.rawValue.uppercased()) files are missing or do not match their pinned checksums")
@@ -2539,8 +2615,10 @@ struct ParakeetSidecar {
     static func deleteModelFiles(for version: SupportedModelVersion) {
         if let pin = PinnedModelFiles.pin(for: version) {
             PinnedModelFiles.delete(pin)
-            downloadedVersions.remove(version)
-            return
+            if version == .ultra {
+                downloadedVersions.remove(version)
+                return
+            }
         }
         let fileManager = FileManager.default
 
@@ -2699,8 +2777,22 @@ struct ParakeetSidecar {
         log("───────────────────────────────────────────────────────")
 
         do {
+            let pin = FluidAudioModelPins.ctc110mPin
             sendResponse(ProgressResponse(progress: 0.0, phase: "downloading ctc models"), encoder: encoder)
-            try await CtcModels.download(variant: .ctc110m)
+            PinnedModelFiles.delete(pin)
+            try await withLibraryStdoutRedirected {
+                try await PinnedModelFiles.download(pin, progressHandler: nil)
+            }
+            if PinnedModelFiles.verify(pin.directory, manifest: pin.files, revision: pin.revision) != nil {
+                PinnedModelFiles.delete(pin)
+                log("❌ Downloaded CTC model files do not match their pinned checksums")
+                sendError(
+                    "ctc_model_download_failed",
+                    message: "The downloaded CTC model files did not match their expected checksums, so they were removed. Try the download again.",
+                    encoder: encoder
+                )
+                return
+            }
 
             guard ctcVocabularyReady() else {
                 sendError("ctc_model_download_failed", message: "CTC model download completed but required files are missing", encoder: encoder)
@@ -2801,7 +2893,18 @@ struct ParakeetSidecar {
             return models
         }
 
-        let models = try await CtcModels.load(from: directory, variant: .ctc110m)
+        if PinnedModelFiles.verify(directory, manifest: FluidAudioModelPins.ctc110mFiles, revision: FluidAudioModelPins.ctc110mRevision) != nil {
+            throw NSError(
+                domain: "VoicetyprParakeet",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "CTC model files failed pinned checksum verification"]
+            )
+        }
+        let models = try await withLibraryStdoutRedirected {
+            try await PinnedModelFiles.withoutNetwork {
+                try await CtcModels.load(from: directory, variant: .ctc110m)
+            }
+        }
         cachedCtcModels = models
         return models
     }
@@ -2811,6 +2914,13 @@ struct ParakeetSidecar {
             return tokenizer
         }
 
+        if PinnedModelFiles.verify(directory, manifest: FluidAudioModelPins.ctc110mFiles, revision: FluidAudioModelPins.ctc110mRevision) != nil {
+            throw NSError(
+                domain: "VoicetyprParakeet",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "CTC tokenizer files failed pinned checksum verification"]
+            )
+        }
         let tokenizer = try await CtcTokenizer.load(from: directory)
         cachedCtcTokenizer = tokenizer
         return tokenizer
@@ -3074,6 +3184,7 @@ struct ParakeetSidecar {
             return manager
         }
         guard let chunkSize = eouChunkSize(from: chunkMs),
+              let pin = FluidAudioModelPins.eouPin(chunkMs: chunkMs),
               let directory = eouResolvedModelDirectory(chunkMs: chunkMs) else {
             throw NSError(domain: "VoicetyprParakeet", code: 1, userInfo: [NSLocalizedDescriptionKey: "chunk_ms must be 160, 320, or 1280"])
         }
@@ -3081,16 +3192,26 @@ struct ParakeetSidecar {
         guard status.downloaded else {
             throw NSError(domain: "VoicetyprParakeet", code: 2, userInfo: [NSLocalizedDescriptionKey: "Parakeet EOU \(chunkMs)ms model is not downloaded"])
         }
+        if PinnedModelFiles.verify(directory, manifest: pin.files, revision: pin.revision) != nil {
+            throw NSError(
+                domain: "VoicetyprParakeet",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Parakeet EOU \(chunkMs)ms model failed pinned checksum verification"]
+            )
+        }
         let manager = StreamingEouAsrManager(chunkSize: chunkSize)
         try await withLibraryStdoutRedirected {
-            try await manager.loadModels(from: directory)
+            try await PinnedModelFiles.withoutNetwork {
+                try await manager.loadModels(from: directory)
+            }
         }
         cachedEouManagers[chunkMs] = manager
         return manager
     }
 
     static func downloadEouModel(chunkMs: Int, encoder: JSONEncoder) async {
-        guard let chunkSize = eouChunkSize(from: chunkMs) else {
+        guard let chunkSize = eouChunkSize(from: chunkMs),
+              let pin = FluidAudioModelPins.eouPin(chunkMs: chunkMs) else {
             sendError("invalid_chunk_ms", message: "chunk_ms must be 160, 320, or 1280", encoder: encoder)
             return
         }
@@ -3099,12 +3220,24 @@ struct ParakeetSidecar {
             let progressHandler: ProgressHandler = { progress in
                 sendProgress(progress, encoder: encoder)
             }
-            guard let rootDirectory = eouModelsRootDirectory() else {
-                sendError("eou_model_download_failed", message: "Failed to resolve EOU model cache directory", encoder: encoder)
+            PinnedModelFiles.delete(pin)
+            try await withLibraryStdoutRedirected {
+                try await PinnedModelFiles.download(pin, progressHandler: progressHandler)
+            }
+            if PinnedModelFiles.verify(pin.directory, manifest: pin.files, revision: pin.revision) != nil {
+                PinnedModelFiles.delete(pin)
+                log("❌ Downloaded Parakeet EOU \(chunkMs)ms files do not match their pinned checksums")
+                sendError(
+                    "eou_model_download_failed",
+                    message: "The downloaded EOU model files did not match their expected checksums, so they were removed. Try the download again.",
+                    encoder: encoder
+                )
                 return
             }
             try await withLibraryStdoutRedirected {
-                try await manager.loadModels(to: rootDirectory, configuration: nil, progressHandler: progressHandler)
+                try await PinnedModelFiles.withoutNetwork {
+                    try await manager.loadModels(from: pin.directory)
+                }
             }
             cachedEouManagers[chunkMs] = manager
             sendResponse(OkResponse(command: "download_eou_model"), encoder: encoder)
