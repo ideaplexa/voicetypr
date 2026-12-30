@@ -24,18 +24,23 @@ const section = (source: string, start: string, end: string) =>
 describe("recording system ownership contracts", () => {
   it("keeps terminal ONNX shutdown and bounded recovery in exit teardown order", () => {
     const lib = read("lib.rs");
-    const exit = section(
+    const exitDispatch = section(
       lib,
       "tauri::RunEvent::Exit =>",
-      'tauri::RunEvent::Reopen',
+      "tauri::RunEvent::Reopen",
     );
+    expect(exitDispatch).toContain("app_exit::on_exit(app_handle)");
+    const appExit = read("app_exit.rs");
+    const onExitStart = appExit.indexOf("pub(crate) fn on_exit(");
+    expect(onExitStart).toBeGreaterThan(-1);
+    const exit = appExit.slice(onExitStart);
     const steps = [
       "audio::vad_shadow::set_exit_cleanup(",
       "audio::vad_shadow::begin_shutdown()",
       "close_dictation_for_exit()",
       "recording::onboarding_try::forget_on_exit()",
       "cache.lock().await.clear()",
-      "parakeet.shutdown().await",
+      "tokio::time::timeout(Duration::from_secs(2), parakeet.shutdown()).await",
       "vad_quit.drain()",
       "remote.lock().await.stop().await",
       "audio::vad_shadow::restore_media_once()",
