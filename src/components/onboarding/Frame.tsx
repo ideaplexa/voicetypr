@@ -1,7 +1,7 @@
 import { isMacOS } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 /**
  * The round-3c onboarding frame (renders/VOIC-4/round-3): a 160px progress
@@ -9,8 +9,12 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
  * bottom left and an optional quiet action at the bottom right. Both stay pinned
  * to the window, so content taller than a small screen scrolls under them
  * instead of pushing the way on out of sight.
+ *
+ * Moving to another step puts focus on its heading, so a screen reader reads
+ * the new step and Tab starts from its top.
  */
 export function Frame({
+  step,
   progress,
   chip,
   note,
@@ -20,6 +24,8 @@ export function Frame({
   footer,
   children,
 }: {
+  /** Names the step on screen. */
+  step?: string;
   /** Steps done and the total; omitted on screens outside the count. */
   progress?: { done: number; total: number } | null;
   chip?: ReactNode;
@@ -32,8 +38,16 @@ export function Frame({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const frame = useRef<HTMLDivElement>(null);
+  const shown = useRef(step);
+  useEffect(() => {
+    if (shown.current === step) return;
+    shown.current = step;
+    frame.current?.querySelector<HTMLElement>("[data-step-heading]")?.focus();
+  }, [step]);
   return (
     <div
+      ref={frame}
       className={cn(
         "relative flex min-h-screen w-full flex-col items-center justify-center bg-background px-6 text-foreground",
         // A footer pins to the bottom edge, so tall content keeps clear of it and scrolls; the space is even so content stays centred.
@@ -90,8 +104,10 @@ export function FrameHeading({ title, line, size = 34 }: { title: ReactNode; lin
   return (
     <div className="flex flex-col items-center gap-3 self-stretch">
       <h2
+        tabIndex={-1}
+        data-step-heading
         className={cn(
-          "text-center leading-[1.1] font-semibold whitespace-pre text-foreground",
+          "text-center outline-none leading-[1.1] font-semibold whitespace-pre text-foreground",
           size === 36 ? "text-[36px] tracking-[-0.9px]" : "text-[34px] tracking-[-0.8px]",
         )}
       >
@@ -109,7 +125,7 @@ export function PrimaryButton({ className, size = "md", type = "button", ...prop
     <button
       type={type}
       className={cn(
-        "inline-flex items-center justify-center gap-2 bg-sage font-semibold text-sage-foreground transition-opacity hover:opacity-90 disabled:opacity-50",
+        "inline-flex items-center justify-center gap-2 bg-sage font-semibold text-sage-foreground transition-opacity motion-reduce:transition-none hover:opacity-90 disabled:opacity-50",
         size === "lg" ? "h-[54px] rounded-xl text-[17px]" : "h-11 rounded-[10px] px-[22px] text-[15px]",
         className,
       )}

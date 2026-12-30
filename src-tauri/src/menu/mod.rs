@@ -2,6 +2,7 @@ pub(crate) mod actions;
 pub(crate) mod languages;
 mod model;
 pub(crate) mod quick;
+pub(crate) mod readiness;
 pub(crate) mod runtime;
 pub(crate) mod tray;
 

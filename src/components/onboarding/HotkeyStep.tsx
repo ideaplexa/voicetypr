@@ -49,14 +49,14 @@ export function HotkeyStep({
   const refusal = verdict?.ok === false ? verdict : null;
   return (
     <OnboardingPanel
-      title="Pick your hotkey and recording mode"
-      description="This is the system-wide shortcut for triggering Voicetypr. You can change both later in Recording."
+      title="Pick your shortcut and how it works"
+      description="It starts dictation in every app. You can change both later in Recording."
       footer={
         <StepFooter
           onBack={onBack}
           onNext={onNext}
           nextDisabled={nextDisabled || (candidate !== null && verdict?.ok !== true)}
-          nextLabel="Save hotkey"
+          nextLabel="Save shortcut"
         />
       }
     >
@@ -66,9 +66,9 @@ export function HotkeyStep({
             <span className="flex size-8 items-center justify-center rounded-lg bg-sage-bg text-sage">
               <Keyboard className="size-4" />
             </span>
-            Recording hotkey
+            Recording shortcut
           </CardTitle>
-          <CardDescription>Double tap Esc cancels an active recording.</CardDescription>
+          <CardDescription>Press Esc twice to cancel a recording.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <fieldset disabled={saving} className="min-w-0">

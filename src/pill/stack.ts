@@ -1,4 +1,9 @@
+import { nativeCardHover, type CardHover } from '@/pill/card-hover';
 import type { FeedbackCard } from '@/pill/feedback';
+/** How often a held card checks whether the pointer has left it. */
+const HOVER_CHECK = 250;
+/** What a card keeps at least once the pointer leaves it, so it never vanishes at once. */
+const AFTER_HOVER = 1000;
 export interface StackItem extends FeedbackCard { serial: number; count: number; left: number }
 /** Arrival-order retirement, independent of display order. Expiry is a real clip lease. */
 export class FeedbackStack {
@@ -6,11 +11,19 @@ export class FeedbackStack {
   tucked = true;
   private serial = 0;
   private last = 0;
+  private hovered = false;
+  constructor(private hover: CardHover = nativeCardHover()) {
+    // Settle the clock at the moment the pointer arrives or leaves, not at the next timer.
+    hover.watch(() => { if (hover.over() !== this.hovered) this.advance(performance.now()); });
+  }
   advance(now: number) {
-    const dt = Math.max(0,now-this.last); this.last = now;
-    if (!this.tucked) for (const i of this.items) if (i.duration !== null) i.left -= dt;
+    const dt = Math.max(0,now-this.last), held = this.hovered; this.last = now;
+    this.hovered = this.hover.over();
+    if (!this.tucked && !held) for (const i of this.items) if (i.duration !== null) i.left -= dt;
+    if (held && !this.hovered) for (const i of this.items) if (i.duration !== null) i.left = Math.max(i.left,AFTER_HOVER);
     this.items = this.items.filter(i => i.expiresAt === undefined || i.expiresAt > now);
-    if (!this.tucked) for (;;) {
+    // A card being read stays; only a real lease (above) still runs out.
+    if (!this.tucked && !this.hovered) for (;;) {
       const oldest = this.items.filter(i => i.duration !== null).sort((a,b) => a.serial-b.serial)[0];
       if (!oldest || oldest.left > 0) break;
       this.remove(oldest.key);
@@ -35,7 +48,7 @@ export class FeedbackStack {
   get nextDelay() {
     const leases = this.items.flatMap(i => i.expiresAt === undefined ? [] : [Math.max(0,i.expiresAt-this.last)]);
     const timed = this.items.filter(i=>i.duration !== null).sort((a,b)=>a.serial-b.serial)[0];
-    if (!this.tucked && timed) leases.push(Math.max(0,timed.left));
+    if (!this.tucked && timed) leases.push(this.hovered ? HOVER_CHECK : Math.max(0,timed.left));
     return leases.length ? Math.min(...leases) : null;
   }
 }

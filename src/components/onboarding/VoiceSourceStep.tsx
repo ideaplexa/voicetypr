@@ -1,4 +1,5 @@
 import { FrameHeading, PrimaryButton, Radio, Tag, machine } from "@/components/onboarding/Frame";
+import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import type { SourceType } from "@/components/onboarding/onboardingTypes";
 import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { cn } from "@/lib/utils";
@@ -36,10 +37,11 @@ function Choice({
       type="button"
       role="radio"
       aria-checked={on}
+      tabIndex={on ? 0 : -1}
       disabled={busy}
       onClick={onClick}
       className={cn(
-        "flex min-h-[262px] w-[292px] flex-col items-stretch gap-4 rounded-[16px] p-[18px] text-left transition-colors",
+        "flex min-h-[262px] w-[292px] flex-col items-stretch gap-4 rounded-[16px] p-[18px] text-left transition-colors motion-reduce:transition-none",
         on ? "border-[1.5px] border-sage bg-sage-bg" : "border border-border bg-card hover:bg-accent/60",
       )}
     >
@@ -71,21 +73,21 @@ export function VoiceSourceStep({
         title="Choose your voice engine"
         line={`Most people start on this ${machine}. You can change this any time.`}
       />
-      <div role="radiogroup" aria-label="Voice engine" className="flex items-start justify-center gap-4 self-stretch">
+      <div role="radiogroup" aria-label="Voice engine" onKeyDown={moveWithArrows} className="flex items-start justify-center gap-4 self-stretch">
         <Choice on={sourceType === "local"} busy={busy} title={`On this ${machine}`} recommended onClick={() => onConfirmSource("local")}>
           <span className="flex items-center gap-4 rounded-[12px] border border-border bg-card px-4 py-4">
             <span className="flex size-10 items-center justify-center rounded-[10px] bg-sage-bg text-sage">
               <Laptop aria-hidden="true" className="size-5" />
             </span>
             <span className="flex flex-col gap-1">
-              <span className="text-[15.5px] font-semibold text-foreground">Parakeet V3</span>
-              <span className="text-sm text-muted-foreground">Fast · 25 languages</span>
+              <span className="text-[15.5px] font-semibold text-foreground">Private, on-device engine</span>
+              <span className="text-sm text-muted-foreground">Fits your language</span>
             </span>
           </span>
           <ul className="flex flex-col gap-2.5 px-1">
             <Bullet icon={Lock}>Your audio never leaves this {machine}</Bullet>
             <Bullet icon={WifiOff}>Works offline after one download</Bullet>
-            <Bullet icon={KeyRound}>No account or key needed</Bullet>
+            <Bullet icon={KeyRound}>No AI account or API key needed</Bullet>
           </ul>
         </Choice>
         <Choice on={sourceType === "cloud"} busy={busy} title="Cloud" onClick={() => onConfirmSource("cloud")}>
@@ -116,7 +118,7 @@ export function VoiceSourceStep({
         </Choice>
       </div>
       <PrimaryButton disabled={busy} onClick={onNext}>
-        {sourceType === "local" ? "Continue with Parakeet V3" : "Continue"}
+        Continue
         <ArrowRight aria-hidden="true" className="size-[15px]" />
       </PrimaryButton>
     </section>

@@ -50,7 +50,7 @@ describe("HotkeyStep recording shortcut verdict", () => {
     expect(invoke).toHaveBeenCalledWith("check_recording_shortcut", {
       shortcut: { kind: "lone_modifier", modifier: "alt", side: "right", gesture: "tap" },
     });
-    expect(screen.getByRole("button", { name: "Save hotkey" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save shortcut" })).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Use Ctrl + Space" }));
     expect(onHotkeyChange).toHaveBeenCalledWith("Control+Space");
@@ -64,12 +64,12 @@ describe("HotkeyStep recording shortcut verdict", () => {
     expect(invoke).toHaveBeenCalledWith("check_recording_shortcut", {
       shortcut: { kind: "combo", shortcut: "Control+Space" },
     });
-    expect(screen.getByRole("button", { name: "Save hotkey" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save shortcut" })).toBeDisabled();
 
     await act(async () => accept({ ok: true }));
-    expect(screen.getByRole("button", { name: "Save hotkey" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Save shortcut" })).toBeEnabled();
     expect(screen.queryByText(refusal.message)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Save hotkey" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save shortcut" }));
     expect(onNext).toHaveBeenCalled();
   });
 
@@ -80,6 +80,6 @@ describe("HotkeyStep recording shortcut verdict", () => {
     expect(
       await screen.findByText("Voicetypr couldn’t check this shortcut. Try it again or pick another."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save hotkey" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save shortcut" })).toBeDisabled();
   });
 });

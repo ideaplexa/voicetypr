@@ -27,7 +27,7 @@ export function useSetupExits(
 
   const skip = async () => {
     const step = currentStep;
-    const next = SETUP_STEPS[step].skipTo ?? flow.after(step);
+    const next = flow.after(step);
     const say = (kind: SkipNote) => setNote({ kind, on: next });
     switch (SETUP_STEPS[step].skip) {
       case undefined:

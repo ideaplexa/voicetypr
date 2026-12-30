@@ -155,7 +155,7 @@ it("waits for saved settings on resume and retries a failed read without testing
   expect(native.open).not.toHaveBeenCalled();
   expect(native.list).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("Say something.")).toBeVisible();
+  expect(await screen.findByText("Say something, for example “hello”")).toBeVisible();
   expect(native.open.mock.calls).toEqual([["USB_input"]]);
   expect(screen.getByRole("combobox")).toHaveTextContent("USB_input");
 });
@@ -190,7 +190,7 @@ it("keeps a newer Windows denial authoritative when an earlier grant arrives lat
 it("stops on a denial and waits for the current check when focus returns", async () => {
   setup();
   await screen.findByRole("combobox");
-  expect(await screen.findByText("Say something.")).toBeVisible();
+  expect(await screen.findByText("Say something, for example “hello”")).toBeVisible();
   let grant!: (value: string) => void;
   native.permission.mockReturnValueOnce(new Promise<string>((resolve) => { grant = resolve; }));
   await act(async () => { fireEvent.focus(window); });
@@ -276,7 +276,7 @@ it("keeps testing the previous selection after save failure and retries the choi
   expect(native.open).toHaveBeenCalledTimes(1);
   await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(await screen.findByText("Say something.")).toBeVisible();
+  expect(await screen.findByText("Say something, for example “hello”")).toBeVisible();
   expect(screen.getByRole("combobox", { expanded: false })).toHaveTextContent("Desk");
   expect(native.open).toHaveBeenLastCalledWith("Desk");
 });
@@ -330,7 +330,7 @@ it("clears readings on hide and ignores a late device list after reopening", asy
   const user = userEvent.setup();
   const view = setup();
   await screen.findByRole("meter");
-  expect(await screen.findByText("Say something.")).toBeVisible();
+  expect(await screen.findByText("Say something, for example “hello”")).toBeVisible();
   act(() => mocks.handlers.get("microphone-test-level")?.({ payload: { session_id: "1", level: 0.1 } }));
   expect(screen.getByText("We can hear you")).toBeInTheDocument();
   act(() => mocks.handlers.get("main-window-visibility-changed")?.({ payload: false }));
@@ -442,7 +442,7 @@ it("never tests a saved input when the list fails", async () => {
 it("requires a new list for a name reselected while the intervening list is pending", async () => {
   native.selected = "USB_input";
   setup();
-  await screen.findByText("Say something.");
+  await screen.findByText("Say something, for example “hello”");
   expect(native.open).toHaveBeenCalledExactlyOnceWith("USB_input");
   native.list.mockReturnValueOnce(new Promise(() => {}));
   native.list.mockReturnValueOnce(new Promise(() => {}));
@@ -484,7 +484,7 @@ it("keeps a saved input named default separate from the system default and never
   ] } }));
   const user = userEvent.setup();
   setup();
-  await screen.findByText("Say something.");
+  await screen.findByText("Say something, for example “hello”");
   expect(native.open).toHaveBeenCalledExactlyOnceWith("default");
   expect(native.save).not.toHaveBeenCalled();
   await choose(user, "Default (Studio)");

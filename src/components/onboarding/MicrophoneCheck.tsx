@@ -28,7 +28,7 @@ async function readInputs() {
 
 type SaveState = { status: "saving" } | { status: "failed"; deviceName?: string } | null;
 
-/** 05 on Windows: the live level, whether we hear you, and the microphone to use. */
+/** The live level, whether we hear you, and the microphone to use. */
 export function MicrophoneCheck({ allowed = true, embedded = false, onOpenSettings, onStatusChange }: { allowed?: boolean; embedded?: boolean; onOpenSettings?: () => void; onStatusChange?: (status: MicrophoneTestStatus) => void }) {
   const { settings, error, refreshSettings } = useSettings();
   const [retrying, setRetrying] = useState(false);
@@ -61,7 +61,7 @@ function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState
   const { refreshSettings, inSaveQueue, adoptSaved } = useSettings();
   const [inputs, setInputs] = useState<{ attempt: number; selected?: string; choices: Awaited<ReturnType<typeof readInputs>> | null }>();
   const choicesFor = (attempt: number) => inputs && inputs.attempt === attempt && inputs.selected === selected ? inputs.choices : undefined;
-  const { level, status, visible, enabled, attempt, retry } = useMicrophoneTest(selected,
+  const { levels, status, visible, enabled, attempt, retry } = useMicrophoneTest(selected,
     (run) => !isWindows || !selected || choicesFor(run)?.devices.includes(selected) === true,
   );
   const saving = saveState?.status === "saving";
@@ -115,14 +115,14 @@ function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState
     <div className={embedded
       ? "flex flex-col items-center gap-[18px] self-stretch rounded-[12px] bg-secondary px-5 py-4"
       : "flex flex-col items-center gap-[22px] self-stretch rounded-2xl border border-border bg-card p-7"}>
-      {enabled && <LevelBars level={level} size="lg" />}
+      {enabled && <LevelBars source={levels} size="lg" />}
       {enabled ? <p role="status" className="flex items-center gap-2 text-base font-semibold text-foreground">
         {status === "heard" && visible ? <CircleCheck aria-hidden="true" className="size-[18px] text-sage" /> : null}
         {!visible || status === "paused" ? "Microphone test paused." : status === "opening" ? "Opening microphone…"
           : status === "heard" ? "We can hear you"
           : status === "quiet" ? "No sound yet"
           : status === "error" ? "Could not open this microphone"
-          : "Say something."}
+          : "Say something, for example “hello”"}
       </p> : choices === undefined && visible ? <p role="status">Checking…</p> : null}
       <MicrophoneSelection
         value={selected}
@@ -131,18 +131,21 @@ function LiveCheck({ selected, onOpenSettings, embedded, saveState, setSaveState
         className="h-11 w-full rounded-[10px] px-3.5 text-[15px]"
         onValueChange={choose}
       />
-      {visible && isWindows && (
+      {visible && (isWindows || problem) ? (
         <div className="flex flex-wrap items-center justify-center gap-2 text-sm text-muted-foreground">
           {failed ? <span role="alert">Couldn’t save the microphone.</span>
             : choices === null ? <span role="alert">Couldn’t load microphones.</span>
             : disconnected ? <span>The saved microphone isn’t connected.</span>
             : choices?.devices.length === 0 ? <span>Only the system default is listed.</span> : null}
           <QuietButton disabled={saving} onClick={() => failed ? void choose(failed.deviceName) : retry()}>
-            {failed || disconnected || !choices?.devices.length || problem ? "Retry" : "Refresh microphones"}
+            {failed || disconnected || problem || (isWindows && !choices?.devices.length) ? "Retry" : "Refresh microphones"}
           </QuietButton>
+          {enabled && problem ? (
+            <QuietButton onClick={() => void invoke("open_microphone_settings", { sound: true }).catch(() => undefined)}>Sound settings</QuietButton>
+          ) : null}
           {enabled && status === "error" && onOpenSettings ? <QuietButton onClick={onOpenSettings}>Open microphone settings</QuietButton> : null}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

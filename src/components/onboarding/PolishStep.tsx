@@ -1,10 +1,11 @@
 import { FrameHeading, PrimaryButton, QuietButton, machine } from "@/components/onboarding/Frame";
+import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import { EXAMPLE, RawWords, droppedWords } from "@/components/onboarding/Proof";
 import { useOnboardingPolish, type OnboardingPolishProvider } from "@/components/onboarding/useOnboardingPolish";
 import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { cn } from "@/lib/utils";
 import { ArrowRight, Check, ExternalLink, KeyRound, Loader2, Mic, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 type Mode = "app" | "account";
 
@@ -35,7 +36,7 @@ function ProviderRow({
         {active ? <span className="flex items-center gap-1.5 text-sm font-semibold text-sage"><Check aria-hidden="true" className="size-4" />Connected</span> : null}
         {!active && !needsKey ? (
           <button type="button" disabled={!provider.ready || using} onClick={() => onUse()} className="rounded-lg border border-border px-3 py-[7px] text-[13.5px] font-medium text-foreground hover:bg-accent disabled:opacity-50">
-            {using ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : null}
+            {using ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin motion-reduce:animate-none" /> : null}
             Use {provider.name}
           </button>
         ) : null}
@@ -71,12 +72,13 @@ function ProviderRow({
   );
 }
 
-/** Step 6: optional Polish, connected in place or skipped. */
+/** Step 7: optional Polish, connected in place or skipped. */
 export function PolishStep({ busy, onSkip, onNext }: {
   busy: boolean;
   onSkip: () => void;
   onNext: () => void;
 }) {
+  const panel = useId();
   const [mode, setMode] = useState<Mode>("app");
   const [keys, setKeys] = useState<Record<string, string>>({});
   const polish = useOnboardingPolish(true);
@@ -102,16 +104,19 @@ export function PolishStep({ busy, onSkip, onNext }: {
         </div>
       </div>
 
-      <div className="flex rounded-full border border-border bg-secondary p-1" role="tablist" aria-label="Polish provider kind">
+      <div className="flex rounded-full border border-border bg-secondary p-1" role="tablist" aria-label="Polish provider kind" onKeyDown={moveWithArrows}>
         {([
           ["app", `An app on this ${machine}`],
           ["account", "An AI account"],
         ] as const).map(([id, label]) => (
           <button
             key={id}
+            id={`${panel}-${id}`}
             type="button"
             role="tab"
             aria-selected={mode === id}
+            aria-controls={panel}
+            tabIndex={mode === id ? 0 : -1}
             onClick={() => setMode(id)}
             className={cn("rounded-full px-4 py-2 text-sm font-semibold", mode === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground")}
           >
@@ -120,7 +125,12 @@ export function PolishStep({ busy, onSkip, onNext }: {
         ))}
       </div>
 
-      <div className="flex min-h-[220px] flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card">
+      <div
+        id={panel}
+        role="tabpanel"
+        aria-labelledby={`${panel}-${mode}`}
+        className="flex min-h-[220px] flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card"
+      >
         {polish.loading ? <p className="px-[18px] py-5 text-sm text-muted-foreground">Looking for AI on this computer…</p> : null}
         {!polish.loading && rows.map((provider) => (
           <ProviderRow

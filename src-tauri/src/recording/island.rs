@@ -43,7 +43,7 @@ impl RecoveryKind {
         !matches!(self, Self::NoSpeech | Self::NoAudio | Self::MicDroppedEmpty)
     }
 }
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockedKind {
     LicenseCheckFailed,
@@ -58,10 +58,12 @@ pub enum BlockedKind {
     MicPermissionDenied,
     MicMissing,
     MicBusy,
+    /// The microphone would not start, for a reason the recorder did not name.
+    MicFailed,
     AccessibilityOff,
     StartingUp,
 }
-#[derive(Clone, Copy, Debug, serde::Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IslandAction {
     RecheckLicense,
@@ -246,7 +248,9 @@ async fn island_action_inner(
             crate::menu::runtime::refresh(&app);
             Ok(())
         }
-        IslandAction::OpenMicSettings => crate::commands::permissions::open_microphone_settings(),
+        IslandAction::OpenMicSettings => {
+            crate::commands::permissions::open_microphone_settings(None)
+        }
         IslandAction::OpenAccessibility => {
             crate::commands::permissions::open_accessibility_settings()
         }

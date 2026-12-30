@@ -1,4 +1,3 @@
-import { LevelBars } from "@/components/onboarding/LevelBars";
 import { MicrophoneCheck } from "@/components/onboarding/MicrophoneCheck";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import type { MicrophoneTestStatus } from "@/components/onboarding/useMicrophoneTest";
@@ -74,5 +73,3 @@ export function PermissionsStep({
     </div>
   );
 }
-
-export { LevelBars };

@@ -4,6 +4,8 @@
 //! The pill and dashboard emitters are private to this module, so a stage cannot
 //! show anything without naming an [`Outcome`], and every variant must have a
 //! presentation for `present` to compile.
+mod notify;
+mod notify_memory;
 mod wire;
 
 #[cfg(test)]
@@ -103,18 +105,31 @@ pub enum MicFailure {
     PermissionDenied,
     Busy,
     Missing,
+    /// The recorder gave a reason that names none of the above.
+    Unknown,
 }
 
 impl MicFailure {
-    /// Today's classification of the recorder's start error.
+    /// Name the recorder's start error, only as far as its text really does.
     pub fn from_start_error(error: &str) -> Self {
         let error = error.to_ascii_lowercase();
         if error.contains("permission") || error.contains("access") {
             Self::PermissionDenied
         } else if error.contains("busy") || error.contains("in use") {
             Self::Busy
-        } else {
+        } else if [
+            "no input device",
+            "no default input",
+            "not found",
+            "not available",
+            "no longer available",
+        ]
+        .iter()
+        .any(|missing| error.contains(missing))
+        {
             Self::Missing
+        } else {
+            Self::Unknown
         }
     }
 }

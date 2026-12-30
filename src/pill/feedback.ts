@@ -31,6 +31,7 @@ export function blockedCard(e: DictationBlocked, mac: boolean): FeedbackCard {
     mic_permission_denied: ['Microphone access is off',mac ? 'Allow Voicetypr in Privacy & Security' : 'Allow Voicetypr in Privacy settings',settings],
     mic_missing: ['No microphone','Plug one in, or choose another','Choose mic'],
     mic_busy: ['Mic in use by another app','Close the call, or choose another mic','Choose mic'],
+    mic_failed: ["Couldn't start the microphone",'Try again, or choose another mic','Choose mic'],
     accessibility_off: ['Allow Accessibility to paste automatically',`Your words are copied — press ${mac ? '⌘V' : 'Ctrl+V'} for now`,settings],
     starting_up: ['Getting ready…','',''],
   } satisfies Record<DictationBlocked['kind'], [string,string,string]>;
@@ -135,7 +136,7 @@ export function noteCard(e: DictationNote): FeedbackCard {
   const reasons = POLISH_SKIPPED_REASON_COPY;
   switch(e.kind) {
     case 'mic_dropped': return {...card(e.kind,`Mic disconnected · using the ${elapsed(Math.floor(e.captured_ms/1000))} we got`),micStatus:{generation:e.generation,resolves:'new_take'}};
-    case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',5000,'amber');
+    case 'storage_failed': return card(e.kind,"Couldn't keep the recording",'',null,'amber');
     case 'disk_full': return e.captured_ms === null
       ? card(e.kind,'Disk full · recording kept','Free up space, then retry it from Home',null,'amber')
       : e.captured_ms > 0
@@ -185,7 +186,7 @@ export const noticeCopy = {
   swap_busy:'Another insertion is in progress',
   swap_uncertain_write:'Check the field before pasting',
 
-  finishing:'Finishing…', polish_on:'Polish on', polish_off:'· not polished', polish_setup:'Connect a provider for Polish',
+  finishing:'Finishing…', polish_on:'Polish on', polish_off:'Polish off', polish_setup:'Connect a provider for Polish',
   shortcuts_retired:'Formatting-mode shortcuts were retired', long_silence:'Still listening…',
   silence_stopped:'Stopped after 5 min of silence · using the audio we got', silence_discarded:'Stopped after 5 min of silence · no audio captured',
   recording_failed:'Recording failed', copy_failed:"Couldn't copy · copy it from History", paste_failed:"Couldn't paste · copy it from History",
@@ -199,7 +200,10 @@ export const noticeCopy = {
   cancel_failed:'Cancelled · the mic may still be on',
   polish_toggle_failed:"Couldn't switch Polish · use Settings", open_dashboard_failed:"Couldn't open Voicetypr",
 } satisfies Record<IslandNotice['kind'],string>;
+/** The user's words or audio are gone: the card stays until it is dismissed. */
+const lossNotices: ReadonlySet<IslandNotice['kind']> = new Set(['text_lost', 'recording_failed', 'transcription_failed']);
 export function noticeCard(e: IslandNotice) {
+  if (lossNotices.has(e.kind)) return card(`notice:${e.kind}`,noticeCopy[e.kind],'',null,'red');
   if (e.kind.startsWith('swap_')) {
     const actions: CardAction[] = e.generation === undefined ? [] : [
       {label:'Copy original',call:{command:'copy_last_pre_polish',generation:e.generation}},
@@ -212,7 +216,7 @@ export function noticeCard(e: IslandNotice) {
       : 'Not saved to History. If the text is missing, dictate again.';
     return card(`notice:${e.kind}`,noticeCopy[e.kind],recovery,6500,'amber');
   }
-  return card(`notice:${e.kind}`,noticeCopy[e.kind],e.kind === 'secure_input' ? 'If your shortcut is unavailable, start from the tray or mic. Use the island to stop or cancel.' : e.kind === 'open_dashboard_failed' ? 'Open it from its menu bar or tray icon' : e.kind === 'cancel_failed' ? 'If its light stays on, restart Voicetypr' : '',e.kind === 'finishing' ? 600 : e.kind === 'long_silence' ? null : 3500);
+  return card(`notice:${e.kind}`,noticeCopy[e.kind],e.kind === 'secure_input' ? 'If your shortcut is unavailable, start from the tray or mic. Use the pill to stop or cancel.' : e.kind === 'open_dashboard_failed' ? 'Open it from its menu bar or tray icon' : e.kind === 'cancel_failed' ? 'If its light stays on, restart Voicetypr' : '',e.kind === 'finishing' ? 600 : e.kind === 'long_silence' ? null : 3500);
 }
 export function clipboardOutcomeCard(outcome: 'copied' | 'no_permission', appName: string, mac: boolean): FeedbackCard {
   const permission = outcome === 'no_permission';

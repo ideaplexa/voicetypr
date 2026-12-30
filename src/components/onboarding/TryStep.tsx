@@ -1,6 +1,8 @@
 import appIcon from "../../../src-tauri/icons/128x128@2x.png";
 import { PillPreview } from "@/components/discovery/PillPreview";
 import { MicrophoneSelection } from "@/components/MicrophoneSelection";
+import { LevelBars } from "@/components/onboarding/LevelBars";
+import { languages } from "@/components/languages";
 import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, SecondaryButton, Tag } from "@/components/onboarding/Frame";
 import { failureReason } from "@/components/onboarding/OfflinePreparationStatus";
 import type { PermissionStatus } from "@/components/onboarding/onboardingTypes";
@@ -26,32 +28,25 @@ export interface TryDownload {
 
 const mb = (bytes: number) => Math.round(bytes / (1024 * 1024));
 
-function PracticeNote({ children, pasted = false }: { children: React.ReactNode; pasted?: boolean }) {
+/** Where a try's words are shown. A picture of a note, not a field: nothing is typed or saved here. */
+function PracticeNote({ children, tag }: { children: React.ReactNode; tag?: string }) {
   return (
     <div
-      tabIndex={0}
+      role="group"
       aria-label="Practice note"
-      className="group flex min-h-[150px] flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-sage/40"
+      className="flex min-h-[150px] flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card"
     >
       <div className="flex h-[34px] shrink-0 items-center gap-2 bg-secondary px-3.5">
         <PencilLine aria-hidden="true" className="size-[13px] text-muted-foreground" />
-        <span className="flex-1 text-[13px] font-medium text-muted-foreground">Practice note</span>
-        {pasted ? <Tag><Check aria-hidden="true" className="size-3" />Pasted</Tag> : null}
+        <span className="flex-1 text-[13px] font-medium text-muted-foreground">Practice note · your words appear here</span>
+        {tag ? <Tag><Check aria-hidden="true" className="size-3" />{tag}</Tag> : null}
       </div>
       <div className="flex flex-1 flex-col items-start gap-1.5 px-[18px] py-4">{children}</div>
     </div>
   );
 }
 
-function ListeningWave() {
-  return (
-    <span aria-hidden="true" className="flex h-9 items-center gap-[3px] text-sage">
-      {[5, 13, 8, 18, 11, 22, 9, 15, 6, 17, 10, 20, 8, 13, 5].map((height, index) => (
-        <span key={index} className="w-[3px] animate-pulse rounded-full bg-current" style={{ height, animationDelay: `${index * 70}ms` }} />
-      ))}
-    </span>
-  );
-}
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 function useElapsed(active: boolean) {
   const [seconds, setSeconds] = useState(0);
@@ -63,13 +58,20 @@ function useElapsed(active: boolean) {
   useEffect(() => {
     if (!active) return;
     const started = Date.now();
-    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 250);
+    const timer = window.setInterval(() => setSeconds(Math.round((Date.now() - started) / 1000)), 1000);
     return () => window.clearInterval(timer);
   }, [active]);
-  return `0:${String(seconds).padStart(2, "0")}`;
+  return clock(seconds);
 }
 
-/** Step 7: ready, listening, worked, almost-ready and no-sound in one continuous try. */
+/** What to say: a line to read in English, anything at all in a language Voicetypr has no line for. */
+function samplePhrase(language: string) {
+  if (language === "en") return "“Let’s meet Friday at three to plan the launch.”";
+  const label = languages.find((item) => item.value === language)?.label;
+  return label ? `Say anything in ${label}` : "Say anything";
+}
+
+/** Step 6: ready, listening, worked, almost-ready and no-sound in one continuous try. */
 export function TryStep({
   tries,
   caps,
@@ -78,11 +80,14 @@ export function TryStep({
   download,
   microphone,
   clickToTalk,
+  pasteYourself = false,
+  language = "en",
   onAllowMicrophone,
   onResult,
   result = null,
   onTryAgain,
   onContinue,
+  onChooseEngine,
   onSkip,
   paused = false,
 }: {
@@ -95,12 +100,18 @@ export function TryStep({
   microphone: PermissionStatus;
   /** macOS without Accessibility: the shortcut can't reach the app, so the note offers a click. */
   clickToTalk: boolean;
+  /** macOS without Accessibility: Voicetypr can't paste into other apps, so it never says it will. */
+  pasteYourself?: boolean;
+  /** The spoken language, for what to say. */
+  language?: string;
   onAllowMicrophone: () => Promise<boolean>;
   onResult: (result: FirstDictation) => void;
   /** The completed try; when set, this same step is the result screen. */
   result?: FirstDictation | null;
   onTryAgain?: () => void;
   onContinue?: () => void;
+  /** Back to choosing an engine, when none is connected. */
+  onChooseEngine?: () => void;
   /** Moves on without a dictation of their own. */
   onSkip: () => void;
   /** The shortcut is handed back while something covers the step, such as the report dialog. */
@@ -112,7 +123,7 @@ export function TryStep({
     setReadyBefore(engineReady);
     setWaited(!engineReady);
   }
-  const { listening, working, allowance, problem, dismissProblem, start, stop } =
+  const { listening, working, levels, allowance, problem, dismissProblem, start, stop } =
     useFirstDictation(engineReady && !waited && !paused && !result, holdToTalk, onResult, tries);
   const elapsed = useElapsed(listening || working);
   const micOff = microphone === "denied" || microphone === "restricted";
@@ -145,8 +156,10 @@ export function TryStep({
   if (result) {
     return (
       <section className="flex w-[620px] flex-col items-center gap-[30px]">
-        <FrameHeading title="That’s it. You’re dictating." line="The words landed in the note. This is what happens in any app." />
-        <PracticeNote pasted>
+        <FrameHeading title="That’s it. You’re dictating." line={pasteYourself
+          ? "The words landed in the note. In other apps, press ⌘V to paste."
+          : "The words landed in the note. In other apps they land where your cursor is."} />
+        <PracticeNote tag={pasteYourself ? "Written" : "Pasted"}>
           <p className="text-[16px] leading-[1.55] whitespace-pre-wrap text-foreground">{result.typed}</p>
         </PracticeNote>
         <PillPreview appIcon={appIcon} wordCount={result.words} state="pasted" scale={1.2} />
@@ -175,7 +188,7 @@ export function TryStep({
               ? `Checking ${download.model}. This happens once.`
               : download
                 ? "You can dictate the moment it is done. This screen moves on by itself."
-                : "Your engine isn’t connected yet. Go back to choose it again."}
+                : "Your engine isn’t connected yet. Choose one to try it here."}
         />
         {download ? (
           <div className="flex flex-col gap-3 self-stretch rounded-2xl border border-border bg-card p-6">
@@ -207,7 +220,11 @@ export function TryStep({
           </div>
         ) : null}
         <div className="flex items-center gap-3.5">
-          <PrimaryButton disabled={!engineReady} onClick={() => setWaited(false)}>Try it</PrimaryButton>
+          {!download && !engineReady && onChooseEngine ? (
+            <PrimaryButton onClick={onChooseEngine}>Choose an engine</PrimaryButton>
+          ) : (
+            <PrimaryButton disabled={!engineReady} onClick={() => setWaited(false)}>Try it</PrimaryButton>
+          )}
           <QuietButton onClick={onSkip}>Skip the practice</QuietButton>
         </div>
       </section>
@@ -238,7 +255,7 @@ export function TryStep({
       <section className="flex w-[560px] flex-col items-center gap-[30px]">
         <FrameHeading title={working ? "Writing it down…" : "Listening"} line={working ? "Almost there." : holdToTalk ? "Let go when you’re done." : "Press it again when you’re done."} />
         <div className="flex flex-col items-center gap-5 rounded-[16px] border border-border bg-card px-10 py-8">
-          <ListeningWave />
+          <LevelBars source={levels} size="lg" />
           <p role="status" className="text-[28px] leading-none font-semibold text-foreground tabular-nums">{elapsed}</p>
           <p className="text-sm text-muted-foreground">{working ? "Transcribing…" : "Listening…"} · Press Esc twice to cancel</p>
         </div>
@@ -265,7 +282,7 @@ export function TryStep({
     <section className="flex w-[600px] flex-col items-center gap-[30px]">
       <FrameHeading
         title="Say your first words"
-        line={`Click into the note, ${holdToTalk ? "hold" : "press"} your shortcut and read the line. ${done}`}
+        line={`${holdToTalk ? "Hold" : "Press"} your shortcut and ${language === "en" ? "read the line" : "start talking"}. ${done}`}
       />
       <FrameKeys caps={caps} />
       {micOff ? (
@@ -292,10 +309,7 @@ export function TryStep({
         </div>
       ) : null}
       <PracticeNote>
-        <p role="status" aria-live="polite" className="text-[15px] text-muted-foreground">
-          <span aria-hidden="true" className="mr-2 inline-block h-5 w-0.5 translate-y-1 bg-sage" />
-          “Let’s meet Friday at three to plan the launch.”
-        </p>
+        <p className="text-[15px] text-muted-foreground">{samplePhrase(language)}</p>
       </PracticeNote>
       {clickToTalk && !working && !paused ? (
         holdToTalk ? (

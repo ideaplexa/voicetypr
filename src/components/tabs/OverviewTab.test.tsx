@@ -192,7 +192,7 @@ describe("Recent dictations", () => {
 
 describe("Home attention and tips", () => {
   it.each([
-    ["license", { licenseValid: false, licenseStatus: "expired", canRecord: false }, "License needs attention", "license", undefined],
+    ["license", { licenseValid: false, licenseStatus: "expired", canRecord: false }, "Trial ended", "license", undefined],
     ["microphone mac", { hasMicrophonePermission: false, canRecord: false }, "Microphone access needed", undefined, "advanced"],
     ["remote", { remoteSelected: true, remoteAvailable: false, canRecord: false }, "Remote source unavailable", "transcription", undefined],
     ["missing model", { canRecord: false, selectedModelAvailable: false }, "No model yet", "transcription", undefined],
@@ -217,7 +217,7 @@ describe("Home attention and tips", () => {
   it("puts the license problem ahead of an online remote source", () => {
     mock.readiness = { ...mock.readiness, remoteSelected: true, remoteAvailable: true, licenseValid: false, licenseStatus: "expired", canRecord: false };
     render(<OverviewTab />);
-    expect(screen.getByRole("button", { name: /License needs attention/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Trial ended/ })).toBeInTheDocument();
   });
 
   it("opens the Cloud card for a missing API key", async () => {

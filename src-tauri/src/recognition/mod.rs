@@ -10,5 +10,5 @@ pub use model_selection::{
 };
 pub(crate) use model_selection::{
     current_machine, downloaded_local_models, filter_whisper_dictation_candidates, is_downloaded,
-    recommend_for_settings, route_now,
+    recommend_for_settings, route_now, selected_model_error,
 };

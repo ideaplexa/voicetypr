@@ -9,7 +9,7 @@ vi.mock('@/lib/platform',()=>({get isMacOS(){return platform.mac;}}));
 const blocked: Record<BlockedKind,[IslandAction,string,string]> = {
   trial_ended:['open_license','Trial ended','Activate'],trial_not_started:['open_license','Start your free trial','Open'],license_check_failed:['recheck_license',"Couldn't verify your license",'Recheck'],license_verify_required:['recheck_license',"Couldn't verify your license",'Recheck'],
   no_engine:['open_models','No voice engine set up','Set up'],cloud_key_missing:['open_cloud_keys','Cloud key missing','Fix key'],cloud_key_rejected:['open_cloud_keys','Cloud key rejected','Fix key'],soniox_storage_full:['open_storage','Soniox storage is full','Clean up'],disk_full:['open_settings','Disk is full',''],
-  mic_permission_denied:['open_mic_settings','Microphone access is off','Open System Settings'],mic_missing:['choose_mic','No microphone','Choose mic'],mic_busy:['choose_mic','Mic in use by another app','Choose mic'],accessibility_off:['open_accessibility','Allow Accessibility to paste automatically','Open System Settings'],starting_up:['open_models','Getting ready…',''],
+  mic_permission_denied:['open_mic_settings','Microphone access is off','Open System Settings'],mic_missing:['choose_mic','No microphone','Choose mic'],mic_busy:['choose_mic','Mic in use by another app','Choose mic'],mic_failed:['choose_mic',"Couldn't start the microphone",'Choose mic'],accessibility_off:['open_accessibility','Allow Accessibility to paste automatically','Open System Settings'],starting_up:['open_models','Getting ready…',''],
 };
 const recoveries: RecoveryKind[]=['cloud_failed','network_offline','model_missing','remote_offline','integrity','no_speech','no_audio','mic_dropped_empty'];
 const notes: Array<[DictationNote,string]> = [
@@ -55,7 +55,7 @@ describe('complete event copy mapping',()=>{
     const c=recoveryCard({generation:1,id:'clip',kind,engine_short:'Parakeet',alt_engine_short:'Parakeet',alt_engine_id:'v3',expires_in_ms:30000,retry_ready:false},0);
     expect(c.actions).toEqual([]);expect(c.sub).toBe('Audio is still finishing…');expect(c.closeLabel).toBe('Close, recording kept');
   });
-  it.each(notes)('maps note $0.kind',(note,copy)=>{expect(noteCard(note).title).toBe(copy);expect(noteCard(note).duration).not.toBeNull();});
+  it.each(notes)('maps note $0.kind',(note,copy)=>{expect(noteCard(note).title).toBe(copy);if(note.kind==='storage_failed')expect(noteCard(note).duration).toBeNull();else expect(noteCard(note).duration).not.toBeNull();});
   it('keeps a full disk that lost or kept the take on screen until it is seen',()=>{
     const lost=noteCard({generation:1,kind:'disk_full',captured_ms:0});expect(lost.title).toBe('Disk full · nothing was recorded');expect(lost.duration).toBeNull();
     const kept=noteCard({generation:1,kind:'disk_full',captured_ms:null});expect(kept.title).toBe('Disk full · recording kept');expect(kept.duration).toBeNull();
@@ -258,7 +258,7 @@ describe('feedback card layout',()=>{
     expect(h.get('.card-title').textContent).toBe('Secure Input is on');
     expect(card.classList.contains('single-row')).toBe(false);
     expect(instructions.hidden).toBe(false);
-    expect(instructions.textContent).toBe('If your shortcut is unavailable, start from the tray or mic. Use the island to stop or cancel.');
+    expect(instructions.textContent).toBe('If your shortcut is unavailable, start from the tray or mic. Use the pill to stop or cancel.');
     expect(card.style.width).toBe('360px');expect(card.style.height).toBe('108px');
     expect(h.get('.card-dismiss').closest('.card-bottom')).not.toBeNull();
   });

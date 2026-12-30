@@ -17,8 +17,6 @@ export interface StepSpec {
   progress: number;
   /** Skip for now and the default it applies; absent where the step's own buttons are the way on. */
   skip?: SkipDefault;
-  /** Where Skip for now lands when that is not simply the next step. */
-  skipTo?: Step;
   /** Where setup reopens after Finish later or a quit. */
   resume: Step;
   /** What is left, for Home's row: "Pick up where you left off: …". */
@@ -32,8 +30,8 @@ export const STEP_ORDER: readonly Step[] = [
   "source",
   "engine",
   "shortcut",
-  "polish",
   "try",
+  "polish",
   "buy",
 ];
 
@@ -43,8 +41,8 @@ export const SETUP_STEPS: Readonly<Record<Step, StepSpec>> = {
   source: { progress: 3, skip: "in-force", resume: "source", label: "choosing your voice engine" },
   engine: { progress: 4, skip: "in-force", resume: "engine", label: "setting up your voice" },
   shortcut: { progress: 5, skip: "default-shortcut", resume: "shortcut", label: "your shortcut" },
-  polish: { progress: 6, skip: "keep", resume: "polish", label: "Polish" },
-  try: { progress: 7, skip: "pass", skipTo: "buy", resume: "try", label: "your first try" },
+  try: { progress: 6, skip: "pass", resume: "try", label: "your first try" },
+  polish: { progress: 7, skip: "keep", resume: "polish", label: "Polish" },
   buy: { progress: 8, resume: "buy", label: "your trial or license" },
 };
 
@@ -61,6 +59,9 @@ export function walkSteps(from: Step, by: 1 | -1, passedOver: (step: Step) => bo
 const RESUME_KEY = "setup_resume_step";
 /** Set only by Finish later: the user chose to leave, so the app opens and Home offers to continue. */
 const LEFT_KEY = "setup_left_for_later";
+/** Which step order the saved step belongs to; absent for the order that had Polish before the first try. */
+const ORDER_KEY = "setup_step_order";
+const ORDER = "try-first";
 /** Before this, setup remembered only that it reached Buy. */
 const LEGACY_REACHED_BUY = "onboarding_reached_buy";
 
@@ -89,6 +90,8 @@ const stepFor = (value: string | null): Step | null => {
 export function savedResumeStep(): Step | null {
   try {
     const saved = stepFor(localStorage.getItem(RESUME_KEY));
+    // Whoever stopped on Polish while it came first has not had a first try yet, so that is what is next.
+    if (saved === "polish" && localStorage.getItem(ORDER_KEY) !== ORDER) return "try";
     if (saved) return SETUP_STEPS[saved].resume;
     if (localStorage.getItem(LEGACY_REACHED_BUY)) {
       localStorage.removeItem(LEGACY_REACHED_BUY);
@@ -105,6 +108,7 @@ export function savedResumeStep(): Step | null {
 export function rememberResumeStep(step: Step) {
   try {
     localStorage.setItem(RESUME_KEY, SETUP_STEPS[step].resume);
+    localStorage.setItem(ORDER_KEY, ORDER);
   } catch {
     // Storage blocked: setup starts from the welcome next time.
   }
@@ -147,6 +151,7 @@ export function forgetResumeStep() {
   try {
     localStorage.removeItem(RESUME_KEY);
     localStorage.removeItem(LEFT_KEY);
+    localStorage.removeItem(ORDER_KEY);
     localStorage.removeItem(LEGACY_REACHED_BUY);
   } catch {
     // Nothing stored.

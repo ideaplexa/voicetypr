@@ -98,6 +98,7 @@ pub(super) async fn perform_license_status_check(
     let result = check_license_status_impl(app.clone(), cache).await;
     *app.state::<AppState>().license_cache.write().await = RuntimeLicenseCache::from_check(&result);
     cache.acknowledge();
+    crate::menu::runtime::refresh(app);
     result
 }
 
@@ -399,6 +400,7 @@ fn spawn_paid_background_revalidation(
                         RuntimeLicenseCache::from_check(&result);
                     cache.acknowledge();
                     let _ = app.emit("license-status-changed", result.ok());
+                    crate::menu::runtime::refresh(&app);
                     None
                 }
                 PaidValidationOutcome::Revoked => {
@@ -455,6 +457,7 @@ fn spawn_paid_background_revalidation(
             RuntimeLicenseCache::from_check(&result);
         cache.acknowledge();
         let _ = app.emit("license-status-changed", result.ok());
+        crate::menu::runtime::refresh(&app);
     });
 }
 
@@ -508,6 +511,7 @@ fn spawn_trial_background_revalidation(
             RuntimeLicenseCache::from_check(&result);
         cache.acknowledge();
         let _ = app.emit("license-status-changed", result.ok());
+        crate::menu::runtime::refresh(&app);
     });
 }
 

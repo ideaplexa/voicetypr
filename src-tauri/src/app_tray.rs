@@ -184,6 +184,8 @@ pub(crate) fn setup_tray(app: &mut tauri::App) {
             .icon_templated(tray_icon)
             .tooltip("Voicetypr")
             .menu(&menu)
+            // Windows: left-click opens the app, right-click opens this menu.
+            .show_menu_on_left_click(!cfg!(target_os = "windows"))
             .on_menu_event(move |app, event| {
                 crate::menu::actions::handle(app, event.id.as_ref());
             })

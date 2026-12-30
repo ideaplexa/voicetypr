@@ -63,6 +63,7 @@ function Setup({ complete, onOpenAnyway, licenseStatus, licenseCheckFailed, onSt
 
 function launch(options: {
   localReady?: boolean;
+  recordingMode?: string;
   micGranted?: boolean;
   accessibilityGranted?: boolean;
   licenseStatus?: LicenseStatus | null;
@@ -76,7 +77,7 @@ function launch(options: {
   const localReady = options.localReady !== false;
   const settings: Record<string, unknown> = {
     hotkey: "Alt+Space",
-    recording_mode: "toggle",
+    recording_mode: options.recordingMode ?? "toggle",
     onboarding_completed: false,
     speech_language: "en",
     current_model: localReady ? "parakeet-v3" : "",
@@ -279,20 +280,20 @@ async function toShortcut(user: User) {
   await continueOn(user, "Your shortcut", "5");
 }
 
-async function toPolish(user: User) {
+async function toTry(user: User) {
   await toShortcut(user);
-  await continueOn(user, "Clean up as you talk", "6");
+  await continueOn(user, "Say your first words", "6");
 }
 
-async function toTry(user: User) {
-  await toPolish(user);
+async function toPolish(user: User) {
+  await toTry(user);
   await click(user, "Skip for now");
-  await screen.findByRole("heading", { name: "Say your first words" });
+  await screen.findByRole("heading", { name: "Clean up as you talk" });
   expect(progress()).toHaveAttribute("aria-valuenow", "7");
 }
 
 async function toFinal(user: User) {
-  await toTry(user);
+  await toPolish(user);
   await click(user, "Skip for now");
   expect(progress()).toHaveAttribute("aria-valuenow", "8");
 }
@@ -308,7 +309,8 @@ it("opens on the promise and counts the real eight steps", async () => {
   expect(screen.getByText(/press a key, talk, and the words appear/i)).toBeInTheDocument();
   expect(screen.getByText("You say")).toBeInTheDocument();
   expect(screen.getByText("Let’s move the sync to Friday at 3.")).toBeInTheDocument();
-  expect(screen.getByText(/takes about three minutes/i)).toBeInTheDocument();
+  expect(screen.getByText(/takes about three minutes, plus the download/i)).toBeInTheDocument();
+  expect(screen.getByText("Free for 7 days, no card. We ask for your name and email at the end.")).toBeInTheDocument();
   expect(progress()).toHaveAttribute("aria-valuemax", "8");
   expect(progress()).toHaveAttribute("aria-valuenow", "1");
 });
@@ -338,14 +340,20 @@ it("combines language and model download in one voice-setup step and reaches Alm
   expect(screen.getByText("You speak")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Search language" })).toBeInTheDocument();
   expect(screen.getByRole("listbox", { name: "Language" })).toBeInTheDocument();
-  await waitFor(() => expect(harness.downloads).toEqual(["parakeet-v3"]));
+  // Arriving, picking a model and looking around download nothing.
+  await user.click(screen.getByRole("button", { name: "Choose another model" }));
+  await user.click(screen.getByRole("radio", { name: "Large v3" }));
+  expect(screen.getByRole("radio", { name: "Large v3" })).toBeChecked();
+  await user.click(screen.getByRole("radio", { name: "Parakeet V3" }));
+  expect(screen.getByRole("button", { name: "Download and continue" })).toBeEnabled();
+  expect(harness.downloads).toEqual([]);
+  await click(user, "Download Parakeet V3");
+  expect(harness.downloads).toEqual(["parakeet-v3"]);
   await act(async () => emit("download-progress", { model: "parakeet-v3", progress: 42 }));
   expect(screen.getByRole("progressbar", { name: /Downloading Parakeet V3/ })).toHaveAttribute("aria-valuenow", "42");
   await click(user, "Continue while it downloads");
   await screen.findByRole("heading", { name: "Your shortcut" });
   await click(user, /^continue/i);
-  await screen.findByRole("heading", { name: "Clean up as you talk" });
-  await click(user, "Skip for now");
   expect(await screen.findByRole("heading", { name: "Almost ready" })).toBeInTheDocument();
   expect(screen.getByText(/this screen moves on by itself/i)).toBeInTheDocument();
   expect(harness.unexpected).toEqual([]);
@@ -413,7 +421,7 @@ it("connects an AI account in place on Polish", async () => {
   expect(harness.ai).toMatchObject({ enabled: true, provider: "openai", model: "fast-model" });
   expect(harness.keys.has("ai_api_key_openai")).toBe(true);
   await user.click(use);
-  await screen.findByRole("heading", { name: "Say your first words" });
+  await waitFor(() => expect(progress()).toHaveAttribute("aria-valuenow", "8"));
   expect(harness.unexpected).toEqual([]);
 });
 
@@ -467,7 +475,7 @@ it("lets expired-trial users open the license key form, go back, and activate a 
   expect(await screen.findByRole("heading", { name: "Your free week is over" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "I have a license key" }));
   expect(await screen.findByRole("heading", { name: "Enter Your License" })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Back" }));
+  await user.click(screen.getByRole("button", { name: "Buy a license instead" }));
   expect(await screen.findByRole("heading", { name: "Your free week is over" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "I have a license key" }));
   await user.type(await screen.findByLabelText("Licence key"), "VT-EXPIRED-KEY");
@@ -539,4 +547,80 @@ it("persists telemetry consent and offers Open Voicetypr anyway when completion 
   await user.click(openAnyway);
   await waitFor(() => expect(harness.openAnyway).toHaveBeenCalledTimes(1));
   expect(harness.commands.some(([command]) => command === "set_telemetry_consent")).toBe(true);
+});
+
+it("stops a running download on Cancel and starts it again only when asked", async () => {
+  rememberResumeStep("engine");
+  const user = userEvent.setup();
+  const harness = launch({ localReady: false });
+  await click(user, "Download Parakeet V3");
+  await user.click(await screen.findByRole("button", { name: "Cancel downloading Parakeet V3" }));
+  expect(harness.commands).toContainEqual(["cancel_download", { modelName: "parakeet-v3" }]);
+  expect(harness.downloads).toEqual(["parakeet-v3"]);
+});
+
+it("replaces a running download when the new language needs another model", async () => {
+  rememberResumeStep("engine");
+  const user = userEvent.setup();
+  const harness = launch({ localReady: false });
+  harness.voiceModels["large-v3"].supported_languages = ["en", "hi"];
+  await act(async () => emit("model-downloaded", { model: "none" }));
+  await click(user, "Download Parakeet V3");
+  await user.type(screen.getByRole("textbox", { name: "Search language" }), "हिन्दी");
+  await user.click(screen.getByRole("option", { name: /Hindi/ }));
+  await waitFor(() => expect(harness.downloads).toEqual(["parakeet-v3", "large-v3"]));
+  const order = harness.commands.map(([command]) => command).filter((command) => command.endsWith("_download") || command === "download_model");
+  expect(order).toEqual(["download_model", "cancel_download", "download_model"]);
+  expect(harness.settings).toMatchObject({ speech_language: "hi", current_model: "large-v3" });
+  expect(await screen.findByRole("radio", { name: "Large v3" })).toBeChecked();
+});
+
+it("goes back from the last step and puts focus on the heading of the step it opens", async () => {
+  rememberResumeStep("buy");
+  const user = userEvent.setup();
+  launch({ licenseStatus: null });
+  await screen.findByRole("heading", { name: "Start Your Trial" });
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await screen.findByRole("heading", { name: "Clean up as you talk" })).toHaveFocus();
+  // The tabs answer to arrow keys and are one tab stop.
+  const app = screen.getByRole("tab", { name: /an app on this/i });
+  app.focus();
+  await user.keyboard("{ArrowRight}");
+  const account = screen.getByRole("tab", { name: "An AI account" });
+  expect(account).toHaveFocus();
+  expect(account).toHaveAttribute("aria-selected", "true");
+  expect(app).toHaveAttribute("tabindex", "-1");
+  expect(screen.getByRole("tabpanel", { name: "An AI account" })).toBeInTheDocument();
+});
+
+it("moves between voice engines with the arrow keys", async () => {
+  rememberResumeStep("source");
+  const user = userEvent.setup();
+  launch();
+  const local = await screen.findByRole("radio", { name: /on this mac/i });
+  expect(local).not.toHaveTextContent(/parakeet/i);
+  local.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(screen.getByRole("radio", { name: /^cloud/i })).toBeChecked();
+  expect(screen.getByRole("radio", { name: /^cloud/i })).toHaveFocus();
+  await user.keyboard("{Home}");
+  expect(local).toBeChecked();
+});
+
+it("shows Tap or hold as the current mode to a user who has it, and to nobody else", async () => {
+  rememberResumeStep("shortcut");
+  const user = userEvent.setup();
+  const harness = launch({ recordingMode: "hybrid" });
+  expect(await screen.findByRole("radio", { name: /^tap or hold/i })).toBeChecked();
+  expect(screen.getAllByRole("radio", { checked: true })).toHaveLength(1);
+  await click(user, "Continue");
+  await screen.findByRole("heading", { name: "Say your first words" });
+  expect(harness.settings.recording_mode).toBe("hybrid");
+});
+
+it("offers the two plain modes when Tap or hold is not in use", async () => {
+  rememberResumeStep("shortcut");
+  launch();
+  expect(await screen.findByRole("radio", { name: /^press to start/i })).toBeChecked();
+  expect(screen.queryByRole("radio", { name: /^tap or hold/i })).toBeNull();
 });

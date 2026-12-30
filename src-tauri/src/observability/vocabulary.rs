@@ -11,6 +11,7 @@ pub const BLOCKED: &[&str] = &[
     "mic_permission_denied",
     "mic_missing",
     "mic_busy",
+    "mic_failed",
     "accessibility_off",
     "starting_up",
 ];

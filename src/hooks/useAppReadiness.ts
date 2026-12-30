@@ -2,6 +2,7 @@ import { useAccessibilityPermission } from "./useAccessibilityPermission";
 import { useMicrophonePermission } from "./useMicrophonePermission";
 import { useModelAvailabilityContext } from "@/contexts/ModelAvailabilityContext";
 import { useLicenseStatus } from "./useLicenseStatus";
+import { LICENSE_CHECK_FAILED } from "@/lib/home-readiness";
 import { useSettings } from "@/contexts/SettingsContext";
 
 /**
@@ -55,7 +56,8 @@ export function useAppReadiness() {
     hasModels: models.hasModels,
     selectedModelAvailable: models.selectedModelAvailable,
     licenseValid: license.isValid,
-    licenseStatus: license.licenseStatus?.status ?? null,
+    // Null only while nothing is known yet: a failed check has its own answer.
+    licenseStatus: license.licenseStatus?.status ?? (license.checkFailed ? LICENSE_CHECK_FAILED : null),
     remoteSelected: models.remoteSelected,
     remoteAvailable: models.remoteAvailable,
     remoteStatus: models.remoteStatus,

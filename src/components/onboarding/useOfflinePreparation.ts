@@ -1,7 +1,7 @@
 import { languages } from "@/components/languages";
 import { useSettings } from "@/contexts/SettingsContext";
 import type { OnboardingDesktopProps } from "@/components/onboarding/onboardingTypes";
-import { isLocalModel, type ModelInfo } from "@/types";
+import { isLocalModel, type AppSettings, type ModelInfo } from "@/types";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -38,7 +38,11 @@ function bestRecommended(management: OnboardingDesktopProps["modelManagement"], 
     )[0]?.name;
 }
 
-function languageModelPatch(management: OnboardingDesktopProps["modelManagement"], current: string | undefined, language: string) {
+function languageModelPatch(
+  management: OnboardingDesktopProps["modelManagement"],
+  current: string | undefined,
+  language: string,
+): Partial<Pick<AppSettings, "current_model" | "current_model_engine">> {
   const selected = current ? management.models[current] : undefined;
   if (selected && (!isLocalModel(selected) || supportsSpokenLanguage(selected, language))) return {};
   const compatible = management.modelOrder.filter((name) => {
@@ -94,6 +98,9 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     !management.verifyingModels.has(name) && settings?.current_model === name &&
     settings?.current_model_engine === model.engine);
 
+  const downloading = (modelName: string) =>
+    management.downloadProgress[modelName] !== undefined || management.verifyingModels.has(modelName);
+
   const prepare = async (modelName: string) => {
     const info = management.models[modelName];
     if (!info) return;
@@ -107,8 +114,7 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
     const current = selected ? management.models[selected] : undefined;
     const keepCurrent = !info.downloaded && selected !== modelName && Boolean(current && isLocalModel(current) && current.downloaded && !current.requires_setup);
     if (!keepCurrent) await updateSettings({ current_model: modelName, current_model_engine: info.engine });
-    if (!info.downloaded && management.downloadProgress[modelName] === undefined &&
-      !management.verifyingModels.has(modelName)) await management.downloadModel(modelName);
+    if (!info.downloaded && !downloading(modelName)) await management.downloadModel(modelName);
   };
 
   // The chosen model takes over once its download has been checked.
@@ -133,11 +139,24 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
       // Set before the save, so a peer activation landing meanwhile replays this pick, not the last one.
       const previous = picked.current;
       picked.current = value;
+      const patch = languageModelPatch(management, settings?.current_model, value);
+      // A download already running is kept only when it can write the new language down.
+      const stopped = name && downloading(name) && !supportsSpokenLanguage(management.models[name], value) ? name : null;
       try {
-        await updateSettings({ speech_language: value, ...languageModelPatch(management, settings?.current_model, value) });
+        await updateSettings({ speech_language: value, ...patch });
         localStorage.setItem(LANGUAGE_CHOSEN, value);
-        setTarget(null);
+        if (!name || stopped || !downloading(name)) setTarget(null);
         setWarningModel(null);
+        if (stopped) {
+          // Stopped before the next one starts, so two large models never download at once.
+          await management.cancelDownload(stopped);
+          const next = patch.current_model ?? settings?.current_model;
+          const replacement = next ? management.models[next] : undefined;
+          // The user asked for a download for their language, so its replacement needs no second yes.
+          if (next && replacement && isLocalModel(replacement) && !replacement.downloaded && !downloading(next)) {
+            void management.downloadModel(next);
+          }
+        }
         return true;
       } catch {
         if (picked.current === value) picked.current = previous;
@@ -148,6 +167,12 @@ export function useOfflinePreparation(management: OnboardingDesktopProps["modelM
       }
     },
     prepare,
+    /** Picks a model without downloading it: that starts only from Download or Continue. */
+    choose: async (modelName: string) => {
+      const info = management.models[modelName];
+      if (!info || info.downloaded || !supportsSpokenLanguage(info, language)) return prepare(modelName);
+      setTarget(modelName);
+    },
     download: (modelName: string) => {
       const info = management.models[modelName];
       if (info && !supportsSpokenLanguage(info, language)) setWarningModel(modelName);

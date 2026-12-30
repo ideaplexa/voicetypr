@@ -2,19 +2,6 @@ use super::wire::pill_events;
 use super::*;
 use serde_json::{json, Value};
 
-#[test]
-fn pill_off_notification_states_only_the_duration_that_survived() {
-    use super::wire::cut_short_body;
-    assert_eq!(
-        cut_short_body(Some(74_991), "Retry."),
-        "1:14 of audio survived. Retry."
-    );
-    assert_eq!(
-        cut_short_body(None, "Free up space."),
-        "Recording cut short. Free up space."
-    );
-}
-
 fn name(outcome: &Outcome) -> &'static str {
     // No wildcard: a new variant does not compile until it is listed here,
     // and `every_variant_has_an_example` then demands an example for it.
@@ -50,7 +37,7 @@ const VARIANTS: [&str; 13] = [
     "held",
 ];
 
-fn recovery() -> crate::recording::kept::Recovery {
+pub(super) fn recovery() -> crate::recording::kept::Recovery {
     serde_json::from_value(json!({
         "generation": 7, "id": "clip", "kind": "cloud_failed", "engine_short": "Soniox",
         "alt_engine_short": null, "alt_engine_id": null, "expires_in_ms": 600000, "retry_ready": true
@@ -69,7 +56,7 @@ fn blocked(kind: &str, action: &str) -> Vec<(&'static str, Value)> {
 }
 
 /// Today's pill payloads, one row per outcome. PR 1 must not change any row.
-fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
+pub(super) fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
     use crate::commands::text::PasteOutcome;
     vec![
         (
@@ -184,6 +171,10 @@ fn golden() -> Vec<(Outcome, Vec<(&'static str, Value)>)> {
         (
             Outcome::StartFailed(StartFailure::Microphone(MicFailure::Missing)),
             blocked("mic_missing", "choose_mic"),
+        ),
+        (
+            Outcome::StartFailed(StartFailure::Microphone(MicFailure::Unknown)),
+            blocked("mic_failed", "choose_mic"),
         ),
         (
             Outcome::StartFailed(StartFailure::Other),
@@ -538,7 +529,7 @@ fn a_stale_take_keeps_its_dashboard_message_but_not_its_pill_feedback() {
 }
 
 #[test]
-fn mic_start_errors_keep_todays_classification() {
+fn a_mic_start_error_is_named_only_when_its_text_names_it() {
     assert_eq!(
         MicFailure::from_start_error("Permission denied"),
         MicFailure::PermissionDenied
@@ -548,9 +539,26 @@ fn mic_start_errors_keep_todays_classification() {
         MicFailure::Busy
     );
     assert_eq!(
-        MicFailure::from_start_error("Microphone initialization failed"),
+        MicFailure::from_start_error("No input device available"),
         MicFailure::Missing
     );
+    assert_eq!(
+        MicFailure::from_start_error("The requested device is no longer available."),
+        MicFailure::Missing
+    );
+    // A plugged-in microphone that will not start is never called missing.
+    for unnamed in [
+        "Microphone initialization failed",
+        "A backend-specific error has occurred: -10875",
+        "Failed to enumerate input devices: unknown",
+        "",
+    ] {
+        assert_eq!(
+            MicFailure::from_start_error(unnamed),
+            MicFailure::Unknown,
+            "{unnamed}"
+        );
+    }
 }
 
 #[test]
@@ -644,14 +652,6 @@ fn a_press_while_finishing_is_quiet_with_the_pill_on_and_refused_with_it_off() {
         panic!("only a still-finishing press reads the pill mode")
     });
     assert!(matches!(other, Outcome::Ignored(Ignored::Throttled)));
-}
-
-#[test]
-fn a_still_finishing_refusal_notifies_once_per_take() {
-    let last = std::sync::atomic::AtomicU64::new(0);
-    assert!(super::wire::first_for_take(&last, 4));
-    assert!(!super::wire::first_for_take(&last, 4));
-    assert!(super::wire::first_for_take(&last, 5));
 }
 
 #[test]

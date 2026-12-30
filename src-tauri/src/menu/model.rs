@@ -15,17 +15,31 @@ pub enum Item {
     },
     Separator,
 }
+/// Where the selected engine turns speech into text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum EngineLocation {
+    #[default]
+    ThisComputer,
+    Cloud,
+    /// Another Voicetypr on the network, by the name the user knows it by.
+    Remote(String),
+}
 #[derive(Default)]
 pub struct Snapshot {
     pub windows: bool,
     pub engine: String,
+    pub location: EngineLocation,
     pub recording: Option<u64>,
+    /// The licence is still being checked and nothing else stands in the way.
+    pub checking: bool,
     pub blocked: Option<String>,
     pub kept: Option<(String, Option<String>)>,
     pub kept_busy: bool,
     pub unsaved: Vec<(u64, bool)>,
     pub shortcut: String,
     pub polish: String,
+    /// Polish is on, but its provider has no usable key or model right now.
+    pub polish_needs_setup: bool,
     pub engines: Vec<(String, String, String, bool)>,
     pub mic: Option<String>,
     pub devices: Vec<String>,
@@ -99,7 +113,7 @@ fn submenu(id: &str, label: impl Into<String>, items: Vec<Item>) -> Item {
         items,
     }
 }
-/// The tray shows eight common choices; the island scrolls the same complete model.
+/// The tray shows the active language and seven more; the island scrolls the same complete model.
 pub(super) fn language_options(s: &Snapshot) -> Vec<Item> {
     s.languages
         .iter()
@@ -117,15 +131,17 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
             mac.to_owned()
         }
     };
-    let location = if s.windows {
-        "on this PC"
-    } else {
-        "on this Mac"
+    let location = match &s.location {
+        EngineLocation::ThisComputer => wording("on this Mac", "on this PC"),
+        EngineLocation::Cloud => "cloud".into(),
+        EngineLocation::Remote(name) => format!("on {name}"),
     };
     let status = if let Some(seconds) = s.recording {
         recording_label(seconds)
     } else if let Some(problem) = &s.blocked {
         format!("● {problem}")
+    } else if s.checking {
+        "● Checking your license…".into()
     } else {
         format!("● Ready · {} · {location}", s.engine)
     };
@@ -158,7 +174,7 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
                 .unwrap_or(label),
         );
         if let Item::Action { enabled, .. } = &mut retry {
-            *enabled = alternative.is_some() && !s.kept_busy;
+            *enabled = !s.kept_busy;
         }
         items.push(retry);
         items.push(action(
@@ -191,7 +207,12 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         Item::Separator,
         action("nav_polish", wording("Per-app Styles…", "Per-app styles…")),
     ]);
-    items.push(submenu("polish", format!("Polish: {}", s.polish), styles));
+    let polish = if s.polish_needs_setup {
+        wording("Needs Setup", "Needs setup")
+    } else {
+        s.polish.clone()
+    };
+    items.push(submenu("polish", format!("Polish: {polish}"), styles));
     let mut engines = Vec::new();
     for (group, header) in [
         ("local", wording("On this Mac", "On this PC")),
@@ -245,7 +266,11 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
         .find(|(code, _)| code == &s.language)
         .map(|(_, name)| name.as_str())
         .unwrap_or(&s.language);
-    let mut languages = language_options(s).into_iter().take(8).collect::<Vec<_>>();
+    // The active language leads, so the short list always shows it.
+    let (active, others): (Vec<_>, Vec<_>) = language_options(s)
+        .into_iter()
+        .partition(|item| matches!(item, Item::Action { checked, .. } if *checked == Some(true)));
+    let mut languages = active.into_iter().chain(others).take(8).collect::<Vec<_>>();
     if s.languages.len() > 8 {
         languages.push(action("nav_transcription", "More…"));
     }
@@ -293,302 +318,5 @@ pub fn build(s: &Snapshot) -> Vec<Item> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn item<'a>(items: &'a [Item], needle: &str) -> &'a Item {
-        items.iter().find(|item| matches!(item, Item::Action { id, .. } | Item::Submenu { id, .. } if id == needle)).unwrap()
-    }
-    fn label(item: &Item) -> &str {
-        match item {
-            Item::Action { label, .. } | Item::Submenu { label, .. } => label,
-            Item::Separator => "",
-        }
-    }
-    fn children(item: &Item) -> &[Item] {
-        match item {
-            Item::Submenu { items, .. } => items,
-            _ => panic!("Expected submenu"),
-        }
-    }
-    #[test]
-    fn ready_platform_order_and_shortcut() {
-        for windows in [false, true] {
-            let s = Snapshot {
-                windows,
-                engine: "Parakeet TDT".into(),
-                shortcut: if windows {
-                    "Ctrl+Alt+Space"
-                } else {
-                    "⌥Space"
-                }
-                .into(),
-                polish: "Clean".into(),
-                updates: true,
-                ..Default::default()
-            };
-            let items = build(&s);
-            assert_eq!(
-                label(&items[0]),
-                format!(
-                    "● Ready · Parakeet TDT · on this {}",
-                    if windows { "PC" } else { "Mac" }
-                )
-            );
-            assert!(label(item(&items, "dictate")).ends_with(&s.shortcut));
-            let ids = items
-                .iter()
-                .filter_map(|i| match i {
-                    Item::Action { id, .. } | Item::Submenu { id, .. } => Some(id.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(
-                ids,
-                [
-                    "status",
-                    "dictate",
-                    "polish",
-                    "models",
-                    "microphones",
-                    "languages",
-                    "copy_last_transcription",
-                    "nav_home",
-                    "nav_settings",
-                    "check_updates",
-                    "quit"
-                ]
-            );
-        }
-    }
-    #[test]
-    fn lean_menu_has_no_removed_items_and_keeps_order_with_kept_clip() {
-        let items = build(&Snapshot {
-            blocked: Some("Microphone missing".into()),
-            kept: Some(("clip".into(), Some("Whisper Tiny".into()))),
-            has_history: true,
-            updates: true,
-            ..Default::default()
-        });
-        let ids = items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Action { id, .. } | Item::Submenu { id, .. } => Some(id.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            ids,
-            [
-                "status",
-                "fix",
-                "dictate",
-                "retry_clip",
-                "discard_clip",
-                "polish",
-                "models",
-                "microphones",
-                "languages",
-                "copy_last_transcription",
-                "nav_home",
-                "nav_settings",
-                "check_updates",
-                "quit"
-            ]
-        );
-        for removed in [
-            "live_preview",
-            "recording_mode",
-            "nav_file",
-            "recent",
-            "paste_last",
-            "nav_insights",
-            "nav_help",
-        ] {
-            assert!(!ids.contains(&removed));
-        }
-        assert!(matches!(
-            item(&items, "copy_last_transcription"),
-            Item::Action { enabled: true, .. }
-        ));
-        assert!(matches!(
-            item(&build(&Snapshot::default()), "copy_last_transcription"),
-            Item::Action { enabled: false, .. }
-        ));
-    }
-    #[test]
-    fn unsaved_dictation_actions_address_only_the_numbered_take() {
-        for windows in [false, true] {
-            let items = build(&Snapshot {
-                windows,
-                unsaved: vec![(42, false), (17, true)],
-                ..Default::default()
-            });
-            let ready = item(&items, "held_42");
-            assert!(label(ready).ends_with(" #42"));
-            assert_eq!(label(item(children(ready), "held_copy_42")), "Copy");
-            assert_eq!(label(item(children(ready), "held_discard_42")), "Discard");
-            let failed = children(item(&items, "held_17"));
-            let retry = label(item(failed, "held_copy_17"));
-            assert!(retry.to_lowercase().contains("try again"));
-            assert_eq!(label(item(failed, "held_discard_17")), "Discard");
-        }
-    }
-
-    #[test]
-    fn recording_has_stop_and_clock_without_fix() {
-        let s = Snapshot {
-            recording: Some(7),
-            blocked: Some("Mic busy".into()),
-            ..Default::default()
-        };
-        let items = build(&s);
-        assert_eq!(label(&items[0]), "● Recording · 0:07");
-        assert!(label(item(&items, "dictate")).starts_with("Stop Dictation"));
-        assert!(!items
-            .iter()
-            .any(|i| matches!(i, Item::Action { id, .. } if id == "fix")));
-        assert_eq!(recording_label(67), "● Recording · 1:07");
-    }
-    #[test]
-    fn blocked_and_kept_are_keyboard_actions() {
-        let s = Snapshot {
-            blocked: Some("Microphone missing".into()),
-            kept: Some(("opaque".into(), Some("Whisper Tiny".into()))),
-            ..Default::default()
-        };
-        let items = build(&s);
-        assert_eq!(label(&items[0]), "● Microphone missing");
-        assert_eq!(label(&items[1]), "Fix…");
-        assert_eq!(
-            label(item(&items, "retry_opaque")),
-            "Retry Last Dictation with Whisper Tiny"
-        );
-        assert_eq!(
-            label(item(&items, "discard_opaque")),
-            "Discard Last Recording"
-        );
-    }
-    #[test]
-    fn the_microphone_menu_names_the_input_a_dictation_would_use() {
-        let mut s = Snapshot {
-            devices: vec![
-                "Wireless Microphone".into(),
-                "MacBook Pro Microphone".into(),
-            ],
-            default_mic: Some("MacBook Pro Microphone".into()),
-            ..Snapshot::default()
-        };
-        let items = build(&s);
-        let mics = item(&items, "microphones");
-        assert_eq!(label(mics), "Microphone: MacBook Pro Microphone");
-        assert_eq!(
-            label(item(children(mics), "microphone_default")),
-            "System Default (MacBook Pro Microphone)"
-        );
-
-        s.default_mic = Some("Wireless Microphone".into());
-        assert_eq!(
-            label(item(&build(&s), "microphones")),
-            "Microphone: Wireless Microphone"
-        );
-
-        s.mic = Some("AirPods Pro".into());
-        let items = build(&s);
-        let mics = item(&items, "microphones");
-        assert_eq!(label(mics), "Microphone: Wireless Microphone");
-        assert!(matches!(
-            item(children(mics), "microphone_AirPods Pro"),
-            Item::Action { label, enabled: false, checked: Some(true), .. } if label == "AirPods Pro (not connected)"
-        ));
-
-        s.devices.push("AirPods Pro".into());
-        assert_eq!(
-            label(item(&build(&s), "microphones")),
-            "Microphone: AirPods Pro"
-        );
-    }
-    #[test]
-    fn no_models_still_has_download_and_system_mic() {
-        let items = build(&Snapshot::default());
-        assert!(matches!(
-            item(children(item(&items, "models")), "nav_models"),
-            Item::Action { enabled: true, .. }
-        ));
-        assert!(matches!(
-            item(children(item(&items, "microphones")), "microphone_default"),
-            Item::Action {
-                checked: Some(true),
-                ..
-            }
-        ));
-    }
-    #[test]
-    fn groups_remote_and_cloud_in_engine_menu() {
-        let s = Snapshot {
-            engines: vec![
-                ("tiny".into(), "Whisper Tiny".into(), "local".into(), false),
-                ("soniox".into(), "Soniox".into(), "cloud".into(), false),
-                (
-                    "remote_lan".into(),
-                    "Studio · Parakeet TDT".into(),
-                    "network".into(),
-                    true,
-                ),
-            ],
-            ..Default::default()
-        };
-        let items = build(&s);
-        let engines = children(item(&items, "models"));
-        assert!(matches!(
-            item(engines, "header_network"),
-            Item::Action { enabled: false, .. }
-        ));
-        assert!(matches!(
-            item(engines, "model_remote_lan"),
-            Item::Action {
-                checked: Some(true),
-                ..
-            }
-        ));
-    }
-    #[test]
-    fn many_languages_caps_at_eight_and_links_to_transcription() {
-        let s = Snapshot {
-            language: "3".into(),
-            languages: (0..12)
-                .map(|n| (n.to_string(), format!("Language {n}")))
-                .collect(),
-            ..Default::default()
-        };
-        let items = build(&s);
-        let languages = children(item(&items, "languages"));
-        assert_eq!(languages.len(), 9);
-        assert!(matches!(
-            item(languages, "language_3"),
-            Item::Action {
-                checked: Some(true),
-                ..
-            }
-        ));
-        assert_eq!(label(languages.last().unwrap()), "More…");
-    }
-}
-
-#[cfg(test)]
-mod busy_tests {
-    use super::*;
-    #[test]
-    fn busy_kept_clip_keeps_discard_accessible() {
-        let items = build(&Snapshot {
-            kept: Some(("clip".into(), Some("Whisper Tiny".into()))),
-            kept_busy: true,
-            ..Default::default()
-        });
-        assert!(items
-            .iter()
-            .any(|i| matches!(i, Item::Action { id, enabled: false, .. } if id == "retry_clip")));
-        assert!(items
-            .iter()
-            .any(|i| matches!(i, Item::Action { id, enabled: true, .. } if id == "discard_clip")));
-    }
-}
+#[path = "model_tests.rs"]
+mod tests;

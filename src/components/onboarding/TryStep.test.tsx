@@ -1,9 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockInvoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => mockInvoke(...args) }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
+const handlers = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    handlers.set(name, handler);
+    return () => undefined;
+  }),
+}));
 vi.mock("@/components/discovery/PillPreview", () => ({ PillPreview: () => null }));
 vi.mock("@/contexts/SettingsContext", () => ({ useSettings: () => ({ settings: { selected_microphone: "" }, refreshSettings: vi.fn() }) }));
 vi.mock("@/components/MicrophoneSelection", () => ({ MicrophoneSelection: () => <button type="button">Choose mic</button> }));
@@ -13,7 +20,7 @@ import { TryStep } from "./TryStep";
 const starts = () =>
   mockInvoke.mock.calls.filter(([command]) => command === "start_onboarding_try").length;
 
-function tryStep(holdToTalk = false, paused = false) {
+function tryStep(holdToTalk = false, paused = false, props: Partial<ComponentProps<typeof TryStep>> = {}) {
   return (
     <TryStep
       paused={paused}
@@ -26,6 +33,7 @@ function tryStep(holdToTalk = false, paused = false) {
       onAllowMicrophone={async () => true}
       onResult={vi.fn()}
       onSkip={vi.fn()}
+      {...props}
     />
   );
 }
@@ -111,5 +119,58 @@ describe("TryStep when a try gives no text", () => {
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith("stop_onboarding_try", { id: "00000000000000aa" }),
     );
+  });
+
+  it("moves the bars with the user's own voice, never another try's", async () => {
+    renderTry();
+    fireEvent.click(await screen.findByRole("button", { name: "Or click here to talk" }));
+    await screen.findByRole("heading", { name: "Listening" });
+    const meter = screen.getByRole("meter", { name: "Microphone input level" });
+    expect(meter).toHaveAttribute("aria-valuenow", "0");
+    const level = (id: string, value: number) => act(() => handlers.get("onboarding-try-level")?.({ payload: { id, level: value } }));
+    level("00000000000000bb", 0.9);
+    level("00000000000000aa", 0.6);
+    await waitFor(() => expect(meter).toHaveAttribute("aria-valuenow", "60"));
+  });
+
+  it("counts seconds as minutes and seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      renderTry();
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("button", { name: "Or click here to talk" }));
+      await act(async () => {});
+      act(() => vi.advanceTimersByTime(59_000));
+      expect(screen.getByText("0:59")).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(6000));
+      expect(screen.getByText("1:05")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("TryStep says only what is true for this user", () => {
+  const result = { heard: "Hello", typed: "Hello", polished: false, words: 1, via: "click" as const };
+
+  it("tells a user without Accessibility to paste, and never claims it pasted", () => {
+    render(tryStep(false, false, { result, pasteYourself: true }));
+    expect(screen.getByText(/In other apps, press ⌘V to paste/)).toBeInTheDocument();
+    expect(screen.queryByText("Pasted")).toBeNull();
+  });
+
+  it("offers an English line only to someone who speaks English", async () => {
+    const view = render(tryStep(false, false, { language: "hi" }));
+    expect(await screen.findByText("Say anything in Hindi")).toBeInTheDocument();
+    view.rerender(tryStep(false, false, { language: "en" }));
+    expect(screen.getByText(/Let’s meet Friday/)).toBeInTheDocument();
+  });
+
+  it("leads to choosing an engine when none is connected", () => {
+    const onChooseEngine = vi.fn();
+    render(tryStep(false, false, { engineReady: false, onChooseEngine }));
+    expect(screen.queryByRole("button", { name: "Try it" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Choose an engine" }));
+    expect(onChooseEngine).toHaveBeenCalledTimes(1);
   });
 });

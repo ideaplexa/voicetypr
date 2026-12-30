@@ -10,7 +10,7 @@ export type IslandAction =
 export type BlockedKind =
   | "license_check_failed" | "license_verify_required" | "trial_ended" | "trial_not_started" | "no_engine"
   | "cloud_key_missing" | "cloud_key_rejected" | "soniox_storage_full" | "disk_full"
-  | "mic_permission_denied" | "mic_missing" | "mic_busy" | "accessibility_off" | "starting_up";
+  | "mic_permission_denied" | "mic_missing" | "mic_busy" | "mic_failed" | "accessibility_off" | "starting_up";
 export interface DictationRecovery {
   generation: number;
   id: string;

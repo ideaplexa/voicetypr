@@ -1,4 +1,6 @@
 import { languages } from "@/components/languages";
+import { QuietButton } from "@/components/onboarding/Frame";
+import { matchesLanguage, nativeLanguageName } from "@/components/onboarding/languageNames";
 import { cn } from "@/lib/utils";
 import { Check, Search } from "lucide-react";
 import { useState } from "react";
@@ -22,7 +24,7 @@ export function LanguagePicker({
   onLanguageChange: (value: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const shown = ORDERED.filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const shown = ORDERED.filter((item) => matchesLanguage(item, query));
   return (
     <div className="flex min-w-0 flex-col self-stretch overflow-hidden rounded-[14px] border border-border bg-card">
       <label className="flex h-[50px] shrink-0 items-center gap-3.5 border-b border-border px-[18px]">
@@ -39,6 +41,7 @@ export function LanguagePicker({
       <div role="listbox" aria-label="Language" className={cn("overflow-y-auto", compact ? "max-h-[220px]" : "max-h-[288px]")}>
         {shown.map((item) => {
           const on = item.value === language;
+          const native = nativeLanguageName(item.value);
           return (
             <button
               key={item.value}
@@ -52,12 +55,19 @@ export function LanguagePicker({
                 on ? "bg-sage-bg font-semibold" : "hover:bg-accent",
               )}
             >
-              <span className="min-w-0 flex-1">{item.label}</span>
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {native ? <span lang={item.value} className="shrink-0 text-sm font-normal text-muted-foreground">{native}</span> : null}
               {on ? <Check aria-hidden="true" className="size-[17px] text-sage" /> : null}
             </button>
           );
         })}
       </div>
+      {shown.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 px-[18px] py-6 text-center">
+          <p role="status" className="text-sm text-muted-foreground">No language matches “{query.trim()}”.</p>
+          <QuietButton onClick={() => setQuery("")}>Show all languages</QuietButton>
+        </div>
+      ) : null}
     </div>
   );
 }

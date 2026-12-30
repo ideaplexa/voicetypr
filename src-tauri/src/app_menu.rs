@@ -1,19 +1,21 @@
 use tauri::Emitter;
 
 #[cfg(target_os = "macos")]
-const APP_QUIT_TO_TRAY_ID: &str = "app-quit-to-tray";
+const APP_CLOSE_TO_TRAY_ID: &str = "app-close-to-tray";
+#[cfg(target_os = "macos")]
+const APP_QUIT_ID: &str = "app-quit";
 #[cfg(target_os = "macos")]
 const HELP_CHECK_UPDATES_ID: &str = "help-check-updates";
 #[cfg(target_os = "macos")]
-const HELP_REPORT_ISSUE_ID: &str = "help-report-issue";
+const HELP_REPORT_PROBLEM_ID: &str = "help-report-problem";
 #[cfg(target_os = "macos")]
 const HELP_RELEASE_NOTES_ID: &str = "help-release-notes";
 
-/// Custom macOS app menu. Mirrors Tauri's default but: (1) the app-menu Quit (Cmd+Q)
-/// is a normal item that hides to the tray instead of the predefined Quit (which maps
-/// to native `terminate:` and can't be intercepted) — true quit stays on the tray menu
-/// and Dock -> Quit; (2) About/Hide labels are branded "Voicetypr" with Ideaplexa LLC
-/// metadata; (3) a Help submenu links updates, issues, and release notes.
+/// Custom macOS app menu. Mirrors Tauri's default but: (1) Cmd+Q closes the window
+/// and keeps dictation running in the menu bar, and its label says so; the item after
+/// it really quits, as the tray menu and Dock -> Quit do; (2) About/Hide labels are
+/// branded "Voicetypr" with Ideaplexa LLC metadata; (3) a Help submenu offers updates,
+/// the in-app problem report, and release notes.
 #[cfg(target_os = "macos")]
 pub(crate) fn build_app_menu(
     app: &tauri::AppHandle,
@@ -29,12 +31,19 @@ pub(crate) fn build_app_menu(
         .website_label(Some("voicetypr.com"))
         .build();
 
-    let quit_to_tray = MenuItem::with_id(
+    let close_to_tray = MenuItem::with_id(
         app,
-        APP_QUIT_TO_TRAY_ID,
-        "Quit Voicetypr",
+        APP_CLOSE_TO_TRAY_ID,
+        "Close Window, Keep Running in Menu Bar",
         true,
         Some("CmdOrCtrl+Q"),
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        APP_QUIT_ID,
+        "Quit Voicetypr Completely",
+        true,
+        Some("CmdOrCtrl+Alt+Q"),
     )?;
 
     let app_menu = Submenu::with_items(
@@ -49,7 +58,8 @@ pub(crate) fn build_app_menu(
             &PredefinedMenuItem::hide(app, Some("Hide Voicetypr"))?,
             &PredefinedMenuItem::hide_others(app, None)?,
             &PredefinedMenuItem::separator(app)?,
-            &quit_to_tray,
+            &close_to_tray,
+            &quit,
         ],
     )?;
 
@@ -75,10 +85,10 @@ pub(crate) fn build_app_menu(
         true,
         None::<&str>,
     )?;
-    let report_issue = MenuItem::with_id(
+    let report_problem = MenuItem::with_id(
         app,
-        HELP_REPORT_ISSUE_ID,
-        "Report an Issue",
+        HELP_REPORT_PROBLEM_ID,
+        "Report a Problem…",
         true,
         None::<&str>,
     )?;
@@ -97,7 +107,7 @@ pub(crate) fn build_app_menu(
         &[
             &check_updates,
             &PredefinedMenuItem::separator(app)?,
-            &report_issue,
+            &report_problem,
             &release_notes,
         ],
     )?;
@@ -108,15 +118,18 @@ pub(crate) fn build_app_menu(
 pub(crate) fn handle_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     use tauri_plugin_opener::OpenerExt;
     let id = event.id();
-    if id == APP_QUIT_TO_TRAY_ID {
-        // Cmd+Q / app-menu Quit: hide to tray instead of terminating.
+    if id == APP_CLOSE_TO_TRAY_ID {
         crate::app_startup::hide_main_window(app);
+    } else if id == APP_QUIT_ID {
+        app.exit(0);
     } else if id == HELP_CHECK_UPDATES_ID {
         let _ = app.emit("tray-check-updates", ());
-    } else if id == HELP_REPORT_ISSUE_ID {
-        let _ = app.opener().open_url(
-            "https://github.com/ideaplexa/voicetypr/issues",
-            None::<&str>,
+    } else if id == HELP_REPORT_PROBLEM_ID {
+        crate::app_startup::show_main_window(app);
+        let _ = app.emit_to(
+            "main",
+            "main-navigate",
+            serde_json::json!({ "screen": "report-problem", "telemetry_source": "app" }),
         );
     } else if id == HELP_RELEASE_NOTES_ID {
         let _ = app.opener().open_url(
