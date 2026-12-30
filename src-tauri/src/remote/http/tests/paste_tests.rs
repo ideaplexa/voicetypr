@@ -73,9 +73,31 @@ impl ServerContext for PasteContext {
             None,
             false,
         );
-        Ok(crate::transcription::TranscriptionResult::new(
-            &job,
-            self.transcript.clone(),
+        Ok(
+            crate::transcription::TranscriptionResult::new(&job, self.transcript.clone())
+                .with_transcript_language(Some("en".into())),
+        )
+    }
+
+    fn prepare_paste(&self, take: &TranscriptionResult) -> Result<String, String> {
+        use crate::writing::{FormatStageSettings, TextReplacementRule, WritingSettings};
+        let settings = WritingSettings {
+            replacements: vec![TextReplacementRule {
+                from: "voice typer".into(),
+                to: "VoiceTypr".into(),
+                enabled: true,
+                language: None,
+            }],
+            spoken_punctuation: true,
+            ..Default::default()
+        };
+        Ok(crate::remote::paste::prepare(
+            take,
+            &settings,
+            FormatStageSettings {
+                paragraphs: true,
+                remove_fillers: true,
+            },
         ))
     }
 
@@ -252,7 +274,7 @@ async fn paste_at_cursor_pastes_and_reports_delivered_true() {
     let body: TranscribeResponse = serde_json::from_slice(response.body()).unwrap();
     assert_eq!(body.text, "hello from the phone");
     assert_eq!(body.delivered, Some(true));
-    assert_eq!(ctx.calls(), vec!["hello from the phone".to_string()]);
+    assert_eq!(ctx.calls(), vec!["Hello from the phone".to_string()]);
 }
 
 #[tokio::test]
@@ -272,7 +294,7 @@ async fn paste_at_cursor_failure_keeps_text_and_reports_delivered_false() {
     let body: TranscribeResponse = serde_json::from_slice(response.body()).unwrap();
     assert_eq!(body.text, "hello from the phone");
     assert_eq!(body.delivered, Some(false));
-    assert_eq!(ctx.calls(), vec!["hello from the phone".to_string()]);
+    assert_eq!(ctx.calls(), vec!["Hello from the phone".to_string()]);
 }
 
 #[tokio::test]
@@ -484,4 +506,18 @@ async fn disabling_paste_during_transcription_skips_paste_and_keeps_text() {
         ctx.allow_paste.store(false, Ordering::SeqCst);
     })
     .await;
+}
+
+#[tokio::test]
+async fn writing_is_applied_only_to_the_cursor_copy() {
+    let raw = "i um use voice typer period";
+    let ctx = Arc::new(PasteContext::new(Some("secret"), true).with_transcript(raw));
+    let routes = paste_routes(ctx.clone(), test_transcription_guard());
+    let response = request_with_delivery(Some("paste_at_cursor"), Some("secret"))
+        .body(b"audio")
+        .reply(&routes)
+        .await;
+    let body: TranscribeResponse = serde_json::from_slice(response.body()).unwrap();
+    assert_eq!(body.text, raw);
+    assert_eq!(ctx.calls(), ["I use VoiceTypr."]);
 }

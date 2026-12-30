@@ -127,5 +127,11 @@ fn main() {
         }
     }
 
-    tauri_build::build()
+    // A standalone app ACL would also require grants for every existing IPC.
+    // Keep the pairing permission isolated to the main window.
+    tauri_build::try_build(tauri_build::Attributes::new().plugin(
+        "mobile-pairing",
+        tauri_build::InlinedPlugin::new().commands(&["get_remote_pairing_qr_payload"]),
+    ))
+    .expect("failed to build Tauri application")
 }

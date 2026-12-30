@@ -1,3 +1,4 @@
+import { PairPhone } from "./network-sharing/PairPhone";
 import { SharingControls } from "./network-sharing/SharingControls";
 import { SharingStatusHeader } from "./network-sharing/SharingStatusHeader";
 import { useSharingControls } from "./network-sharing/useSharingControls";
@@ -100,6 +101,10 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     },
   };
 
+  const pairing = sharingOn && sharing.status.password_configured &&
+    !sharing.loading && !sharing.savingPassword && !sharing.savingPort && (
+      <PairPhone key={sharing.status.port} syncEnabled={!policy.disable_sync} />
+    );
   const fingerprint = sharingOn && sharing.status.tls_fingerprint && (
     <div className="space-y-1 px-4 py-3 text-sm">
       <p>Server fingerprint (SHA-256)</p>
@@ -251,6 +256,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                   }
                 />
               ) : null}
+              {pairing}
               <ConnectionSettingsPanel pane rows="password" {...connectionSettingsProps} />
               <SettingsPaneRow
                 title="Connected devices"
@@ -422,6 +428,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
       />
 
       {fingerprint}
+      {pairing}
       {sharingOn && (
         <SharingControls
           status={sharing.status}

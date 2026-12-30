@@ -234,6 +234,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let exit_code = builder
+        .plugin(
+            tauri::plugin::Builder::<_>::new("mobile-pairing")
+                .invoke_handler(tauri::generate_handler![
+                    #![plugin(mobile_pairing)]
+                    crate::remote::lifecycle::pairing::get_remote_pairing_qr_payload,
+                ])
+                .build(),
+        )
         .setup(move |app| app_setup::setup_app(app, app_version))
         .invoke_handler(tauri::generate_handler![
             writing::tone::list_tone_profiles,

@@ -4,6 +4,7 @@
 
 mod handle;
 mod manager;
+pub(crate) mod pairing;
 mod status;
 #[cfg(test)]
 mod tests;

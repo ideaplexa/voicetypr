@@ -369,6 +369,31 @@ impl ServerContext for RealTranscriptionContext {
         })
     }
 
+    async fn sync_profile(
+        &self,
+        request: crate::account::sync::lan::Request,
+    ) -> Result<serde_json::Value, crate::account::sync::lan::Failure> {
+        use crate::account::sync::lan;
+        let app = self.app_handle.as_ref().ok_or(lan::Failure::Unavailable)?;
+        lan::exchange(app, request, self.stream_shutdown()).await
+    }
+
+    fn prepare_paste(&self, take: &TranscriptionResult) -> Result<String, String> {
+        use crate::commands::settings::{
+            read_transcript_paragraphs, read_transcript_remove_fillers,
+        };
+        let app = self.app_handle.as_ref().ok_or("Missing app context")?;
+        let settings = crate::writing::vocabulary_scope::load(app, None)?;
+        Ok(super::paste::prepare(
+            take,
+            &settings,
+            crate::writing::FormatStageSettings {
+                paragraphs: read_transcript_paragraphs(app),
+                remove_fillers: take.remove_fillers_locally(read_transcript_remove_fillers(app)),
+            },
+        ))
+    }
+
     fn deliver_to_cursor(&self, text: &str) -> Result<bool, String> {
         let app = self
             .app_handle

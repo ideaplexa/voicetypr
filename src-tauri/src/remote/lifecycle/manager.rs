@@ -155,10 +155,9 @@ impl RemoteServerManager {
             start_time.elapsed().as_millis()
         );
         if let Ok(interfaces) = local_ip_address::list_afinet_netifas() {
-            for (name, ip) in interfaces {
+            for (_, ip) in interfaces {
                 // Skip loopback and IPv6 addresses (IPv6 link-local addresses like fe80:: can't be bound without scope ID)
                 if !ip.is_loopback() && ip.is_ipv4() {
-                    log::info!("[Remote Server] Found interface {}: {}", name, ip);
                     bind_ips.push(ip);
                 }
             }
@@ -170,10 +169,8 @@ impl RemoteServerManager {
         );
 
         log::info!(
-            "[Remote Server] Starting server on {} IPs as '{}': {:?}",
-            bind_ips.len(),
-            server_name,
-            bind_ips
+            "[Remote Server] Starting server on {} interfaces",
+            bind_ips.len()
         );
 
         let mut shutdown_txs = Vec::new();
@@ -193,18 +190,13 @@ impl RemoteServerManager {
             // Create shutdown channel for this instance
             let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
-            let shutdown_ip = ip_str.clone();
-            let server_ip = ip_str.clone();
-
             // Try to bind to this address using try_bind
             log::info!(
-                "⏱️ [SERVER TIMING] Binding to {}... (+{}ms)",
-                addr,
+                "⏱️ [SERVER TIMING] Binding listener... (+{}ms)",
                 start_time.elapsed().as_millis()
             );
             match tokio::net::TcpListener::bind(addr).await {
                 Ok(listener) => {
-                    let bound_addr = addr;
                     let incoming = tls_incoming(listener, acceptor.clone());
                     // Warp's serve_incoming adapter discards the peer address.
                     // Preserve it for authenticated active-device accounting.
@@ -234,7 +226,6 @@ impl RemoteServerManager {
                         .serve(factory)
                         .with_graceful_shutdown(async move {
                             shutdown_rx.await.ok();
-                            log::info!("[Remote Server] Draining {}", shutdown_ip);
                         });
                     shutdown_txs.push(shutdown_tx);
 
@@ -242,7 +233,6 @@ impl RemoteServerManager {
                         if server_future.await.is_err() {
                             log::warn!("[Remote Server] TLS listener stopped unexpectedly");
                         }
-                        log::info!("[Remote Server] Server task completed for {}", server_ip);
                     });
                     task_handles.push(handle);
 
@@ -253,8 +243,7 @@ impl RemoteServerManager {
                         error: None,
                     });
                     log::info!(
-                        "⏱️ [SERVER TIMING] Bound to {} in {}ms (+{}ms total)",
-                        bound_addr,
+                        "⏱️ [SERVER TIMING] Bound listener in {}ms (+{}ms total)",
                         bind_start.elapsed().as_millis(),
                         start_time.elapsed().as_millis()
                     );
@@ -263,10 +252,8 @@ impl RemoteServerManager {
                     // Log the error but continue with other IPs
                     let error_msg = format!("{}", e);
                     log::warn!(
-                        "⏱️ [SERVER TIMING] Failed to bind to {} in {}ms: {}",
-                        addr,
-                        bind_start.elapsed().as_millis(),
-                        error_msg
+                        "⏱️ [SERVER TIMING] Failed to bind listener in {}ms",
+                        bind_start.elapsed().as_millis()
                     );
                     binding_results.push(BindingResult {
                         ip: ip_str,
