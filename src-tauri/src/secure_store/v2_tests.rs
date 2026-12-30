@@ -228,6 +228,38 @@ fn protected_keyfile_roundtrips_preserves_corrupt_and_respects_read_only() {
         let mode = fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = CString::new(key_path.as_os_str().as_bytes()).unwrap();
+        let c_name = CString::new(master_key::MACOS_BACKUP_EXCLUDE_XATTR).unwrap();
+        let mut buf = vec![0u8; 128];
+        // SAFETY: Valid NUL-terminated path/name and writable output buffer.
+        let size = unsafe {
+            libc::getxattr(
+                c_path.as_ptr(),
+                c_name.as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                0,
+            )
+        };
+        if size >= 0 {
+            assert_eq!(
+                &buf[..size as usize],
+                master_key::MACOS_BACKUP_EXCLUDE_BPLIST,
+                "macOS Time Machine exclude xattr must contain the backupd binary plist"
+            );
+        } else {
+            let err = std::io::Error::last_os_error();
+            assert!(
+                matches!(err.raw_os_error(), Some(libc::ENOTSUP | libc::EOPNOTSUPP)),
+                "unexpected getxattr failure on macOS: {err}"
+            );
+        }
+    }
 
     // Subsequent loads return the exact same key.
     let reloaded =
@@ -365,28 +397,42 @@ fn transient_master_key_unavailability_reports_unavailable_not_damaged() {
 }
 
 #[test]
-fn early_load_only_init_loads_existing_key_without_creating_new_item() {
-    let cache = once_cell::sync::OnceCell::new();
+fn split_secret_key_binds_both_pepper_and_hardware_id() {
+    let pepper_a = [0x11u8; 32];
+    let mut pepper_b = pepper_a;
+    pepper_b[31] ^= 0x01; // single-bit pepper flip
 
-    // Absent master key: load-only path leaves cache empty and returns Ok(false)
-    // without creating any persistent key.
-    let loaded = master_key::load_existing_into_cache(&cache, || Ok(None)).unwrap();
-    assert!(!loaded);
-    assert!(cache.get().is_none());
+    let hw_a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hw_b = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdee";
 
-    // Existing master key: load-only path populates the cache and returns Ok(true).
-    let expected = [0x33u8; 32];
-    let loaded = master_key::load_existing_into_cache(&cache, || {
-        Ok(Some(zeroize::ZeroizingKey::new(expected)))
-    })
-    .unwrap();
-    assert!(loaded);
-    assert_eq!(cache.get().unwrap().as_bytes(), &expected);
+    let key_aa = master_key::derive_split_secret_key(&pepper_a, hw_a).unwrap();
+    let key_aa_again = master_key::derive_split_secret_key(&pepper_a, hw_a).unwrap();
+    assert_eq!(key_aa.as_bytes(), key_aa_again.as_bytes());
+    // Matches RFC 2104 HMAC-SHA256(pepper_a, "voicetypr-secure-store-v2:" || hw_a).
+    assert_eq!(
+        hex::encode(key_aa.as_bytes()),
+        "225a5b631a9dea383d018995ba1716abc0f52b7ed228992879957f009b6ce248"
+    );
 
-    // Subsequent calls hit the cache without re-invoking the OS key backend.
-    let loaded = master_key::load_existing_into_cache(&cache, || {
-        panic!("cached key must not query OS keychain again")
-    })
-    .unwrap();
-    assert!(loaded);
+    // Changing the 32-byte random pepper produces a different key even with the
+    // exact same device_hash (protects against device_hash disclosure).
+    let key_ba = master_key::derive_split_secret_key(&pepper_b, hw_a).unwrap();
+    assert_ne!(key_aa.as_bytes(), key_ba.as_bytes());
+
+    // Changing the hardware device_hash produces a different key even with the
+    // exact same pepper file (protects against cross-machine backup/file copy).
+    let key_ab = master_key::derive_split_secret_key(&pepper_a, hw_b).unwrap();
+    assert_ne!(key_aa.as_bytes(), key_ab.as_bytes());
+    assert_ne!(key_ba.as_bytes(), key_ab.as_bytes());
+
+    // Must not match the raw pepper or legacy PBKDF2 derivation.
+    assert_ne!(key_aa.as_bytes(), &pepper_a);
+    assert_ne!(
+        key_aa.as_bytes(),
+        derive_legacy_key(hw_a).unwrap().as_bytes()
+    );
+
+    // Rejects malformed device hashes.
+    assert!(master_key::derive_split_secret_key(&pepper_a, "").is_err());
+    assert!(master_key::derive_split_secret_key(&pepper_a, "not-a-64-char-hex-hash").is_err());
 }

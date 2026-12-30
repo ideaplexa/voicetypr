@@ -1,7 +1,5 @@
 mod crypto;
 pub(crate) mod custom_ai;
-#[cfg(all(target_os = "macos", not(test)))]
-mod macos_keychain;
 mod master_key;
 mod operations;
 mod store;

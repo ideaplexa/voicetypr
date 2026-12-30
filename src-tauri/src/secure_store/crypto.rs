@@ -25,10 +25,9 @@ static LEGACY_KEY: OnceCell<ZeroizingKey> = OnceCell::new();
 
 /// Initialize the encryption key material during early startup.
 ///
-/// On macOS this loads or creates the random 256-bit v2 master key in the
-/// system Keychain (falling back gracefully to legacy key initialization if
-/// Keychain is temporarily unavailable). On Linux/Windows the directory-scoped
-/// v2 master key is initialized once `AppHandle` resolves `app_data_dir`.
+/// Strictly load-only: the directory-scoped v2 master key (`secure-master-key.bin`
+/// on macOS/Linux, `secure-master-key.dpapi` on Windows) is initialized once
+/// `AppHandle` resolves `app_data_dir` without ever prompting the user.
 #[cfg(any(not(target_os = "windows"), test))]
 pub fn initialize_encryption_key() -> Result<(), String> {
     #[cfg(all(target_os = "windows", test))]
