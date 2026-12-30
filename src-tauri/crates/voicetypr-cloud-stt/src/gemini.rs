@@ -159,17 +159,34 @@ struct TranscriptPart {
     text: Option<String>,
 }
 
+static GEMINI_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+fn build_gemini_client(loopback: bool) -> Result<reqwest::Client, GeminiError> {
+    // Never follow HTTP redirects so `x-goog-api-key` cannot leak to another origin.
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10));
+    if loopback {
+        builder = builder.no_proxy();
+    } else {
+        #[cfg(not(test))]
+        {
+            builder = builder.https_only(true);
+        }
+    }
+    builder.build().map_err(|e| transport_error(&e))
+}
+
 fn http_client_for(loopback: bool) -> Result<reqwest::Client, GeminiError> {
     if loopback {
-        // Loopback endpoints (tests or local HTTP) bypass proxies and HTTPS-only enforcement.
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .no_proxy()
-            .build()
-            .map_err(|e| transport_error(&e))
+        // Loopback endpoints (tests or local HTTP) bypass proxies and HTTPS-only
+        // enforcement and use isolated pools so recycled test ports never collide.
+        build_gemini_client(true)
+    } else if let Some(client) = GEMINI_CLIENT.get() {
+        Ok(client.clone())
     } else {
-        Ok(common::http_client())
+        let built = build_gemini_client(false)?;
+        Ok(GEMINI_CLIENT.get_or_init(|| built).clone())
     }
 }
 

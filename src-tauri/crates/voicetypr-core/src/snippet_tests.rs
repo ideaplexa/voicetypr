@@ -51,4 +51,14 @@ fn simple_case_fold_matches_unicode_rules_without_regex() {
     assert!(!eq_simple_case_fold("ＦＯＯ", "foo"));
     assert!(eq_simple_case_fold("Insert Note", "insert note"));
     assert!(!eq_simple_case_fold("Insert Note", "insert notes"));
+    // Cherokee simple case folding maps both small ranges onto U+13A0..=U+13F5.
+    assert!(eq_simple_case_fold(
+        "\u{13A0}\u{13EF}\u{13F0}\u{13F5}",
+        "\u{AB70}\u{ABBF}\u{13F8}\u{13FD}"
+    ));
+    assert!(eq_simple_case_fold(
+        "\u{13A0}\u{ABBF}\u{13F8}\u{13F5}",
+        "\u{AB70}\u{13EF}\u{13F0}\u{13FD}"
+    ));
+    assert!(!eq_simple_case_fold("\u{13A0}", "\u{13A1}"));
 }

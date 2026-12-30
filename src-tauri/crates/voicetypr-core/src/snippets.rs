@@ -73,6 +73,7 @@ fn simple_case_fold(ch: char) -> char {
         '\u{1C86}' => '\u{044A}', // CYRILLIC SMALL LETTER TALL HARD SIGN -> ъ
         '\u{1C87}' => '\u{0463}', // CYRILLIC SMALL LETTER TALL YAT -> ѣ
         '\u{1C88}' => '\u{A64B}', // CYRILLIC SMALL LETTER UNBLENDED UK -> ꙋ
+        '\u{13A0}'..='\u{13F5}' => ch,
         '\u{13F8}'..='\u{13FD}' => char::from_u32(ch as u32 - 8).unwrap_or(ch),
         '\u{AB70}'..='\u{ABBF}' => char::from_u32(ch as u32 - (0xAB70 - 0x13A0)).unwrap_or(ch),
         _ => {

@@ -107,7 +107,7 @@ impl ExitSignal {
 /// Persistent single-threaded Silero VAD worker that reuses one
 /// `WhisperVadContext` and one extracted temp model file across takes.
 pub(crate) struct VadWorker {
-    tx: Option<mpsc::SyncSender<WorkerRequest>>,
+    tx: Mutex<Option<mpsc::SyncSender<WorkerRequest>>>,
     exit: Arc<ExitSignal>,
     handle: Mutex<Option<JoinHandle<()>>>,
     #[cfg(test)]
@@ -174,7 +174,7 @@ impl VadWorker {
             .map_err(|_| "unavailable")?;
 
         Ok(Self {
-            tx: Some(tx),
+            tx: Mutex::new(Some(tx)),
             exit,
             handle: Mutex::new(Some(handle)),
             #[cfg(test)]
@@ -184,6 +184,10 @@ impl VadWorker {
         })
     }
 
+    pub(crate) fn close(&self) {
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
     pub(crate) fn analyze_samples(
         &self,
         samples: Vec<f32>,
@@ -191,14 +195,21 @@ impl VadWorker {
         budget: Duration,
     ) -> Result<Summary, &'static str> {
         expired(start, budget)?;
-        let tx = self.tx.as_ref().ok_or("unavailable")?;
+        let tx = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or("unavailable")?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        match tx.try_send(WorkerRequest::Analyze {
+        let send_result = tx.try_send(WorkerRequest::Analyze {
             samples,
             start,
             budget,
             reply: reply_tx,
-        }) {
+        });
+        drop(tx);
+        match send_result {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) => return Err("busy"),
             Err(mpsc::TrySendError::Disconnected(_)) => return Err("unavailable"),
@@ -220,21 +231,27 @@ impl VadWorker {
     }
 
     pub(crate) fn speech_probabilities(&self, samples: Vec<f32>) -> Result<Vec<f32>, &'static str> {
-        let tx = self.tx.as_ref().ok_or("unavailable")?;
+        let tx = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or("unavailable")?;
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        tx.send(WorkerRequest::Probabilities {
+        let send_result = tx.send(WorkerRequest::Probabilities {
             samples,
             reply: reply_tx,
-        })
-        .map_err(|_| "unavailable")?;
+        });
+        drop(tx);
+        send_result.map_err(|_| "unavailable")?;
         reply_rx.recv().map_err(|_| "unavailable")?
     }
 
     /// Close the worker channel and wait up to `budget` for the thread to drop
     /// its `WhisperVadContext` + temp model file and exit. Never blocks beyond
     /// `budget` so the 250 ms drain & 8 s exit watchdog invariant stays intact.
-    pub(crate) fn shutdown(&mut self, budget: Duration) -> bool {
-        self.tx.take();
+    pub(crate) fn shutdown(&self, budget: Duration) -> bool {
+        self.close();
         if self.exit.wait_timeout(budget) {
             if let Some(handle) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 let _ = handle.join();
@@ -399,12 +416,30 @@ pub(crate) fn shutdown_global_worker(budget: Duration) -> bool {
     let Some(worker) = worker else {
         return true;
     };
+    shutdown_shared_worker(worker, budget)
+}
+
+pub(super) fn shutdown_shared_worker(worker: Arc<VadWorker>, budget: Duration) -> bool {
     match Arc::try_unwrap(worker) {
-        Ok(mut owned) => owned.shutdown(budget),
+        Ok(owned) => owned.shutdown(budget),
         Err(shared) => {
-            // An in-flight caller still holds a clone of the Arc; wait up to
-            // `budget` for the channel/worker to settle without blocking forever.
-            shared.exit.wait_timeout(budget)
+            // An in-flight caller still holds an Arc<VadWorker>; close `tx`
+            // first so the worker exits as soon as any active call completes
+            // instead of parking until the 8 s forced-exit watchdog fires.
+            shared.close();
+            if shared.exit.wait_timeout(budget) {
+                if let Some(handle) = shared
+                    .handle
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
+                    let _ = handle.join();
+                }
+                true
+            } else {
+                false
+            }
         }
     }
 }

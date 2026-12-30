@@ -221,7 +221,7 @@ fn persistent_worker_reuses_context_and_cleans_up_temp_file_on_shutdown() {
     if !cpu_supported() {
         return;
     }
-    let mut worker = worker::VadWorker::new().expect("spawn persistent VAD worker");
+    let worker = worker::VadWorker::new().expect("spawn persistent VAD worker");
     let silence = vec![0.0_f32; 16_000];
     let first = worker
         .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
@@ -256,5 +256,50 @@ fn persistent_worker_reuses_context_and_cleans_up_temp_file_on_shutdown() {
     assert!(
         !temp_path.exists(),
         "temp model file must be cleaned up when worker exits"
+    );
+}
+
+#[test]
+fn shared_worker_closes_channel_and_drains_even_with_extra_arc_held() {
+    initialize_logging();
+    if !cpu_supported() {
+        return;
+    }
+    let worker =
+        std::sync::Arc::new(worker::VadWorker::new().expect("spawn persistent VAD worker"));
+    let extra_holder = std::sync::Arc::clone(&worker);
+    let silence = vec![0.0_f32; 16_000];
+    assert_eq!(
+        extra_holder
+            .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
+            .unwrap()
+            .status,
+        "complete"
+    );
+    let temp_path = extra_holder
+        .model_file_path()
+        .expect("worker should track extracted temp model file");
+    assert!(temp_path.exists());
+
+    // Simulate shutdown_global_worker while another caller still holds an Arc<VadWorker>.
+    let started = Instant::now();
+    assert!(
+        worker::shutdown_shared_worker(worker, Duration::from_secs(2)),
+        "shared worker must close tx and exit promptly instead of waiting out the budget"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "shared shutdown took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !temp_path.exists(),
+        "temp model file must be cleaned up once shared worker exits"
+    );
+    assert_eq!(
+        extra_holder
+            .analyze_samples(silence, Instant::now(), Duration::from_secs(10))
+            .err(),
+        Some("unavailable")
     );
 }
