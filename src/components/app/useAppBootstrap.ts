@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { updateService } from "@/services/updateService";
@@ -10,9 +10,49 @@ const log = createLogger("app");
 
 export function useAppBootstrap(settings: AppSettings | null) {
   const [justUpdatedVersion, setJustUpdatedVersion] = useState<string | null>(null);
+  const bootstrappedRef = useRef(false);
+  const settingsRef = useRef(settings);
+  const updateInitPromiseRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const hasSettings = settings !== null;
+  const checkUpdatesAutomatically = settings?.check_updates_automatically;
+  const updateChannel = settings?.update_channel;
+
+  // Narrow update-service lifecycle: only re-initialize when update settings change,
+  // never when unrelated settings (theme, sliders, toggles, etc.) mutate.
+  useEffect(() => {
+    if (!hasSettings) return;
+    const currentSettings = settingsRef.current;
+    if (!currentSettings) return;
+
+    const initPromise = Promise.resolve(updateService.initialize(currentSettings)).catch(
+      (error) => {
+        log.error("Failed to initialize update service:", error);
+      },
+    );
+    updateInitPromiseRef.current = initPromise;
+
+    return () => {
+      if (updateInitPromiseRef.current === initPromise) {
+        updateInitPromiseRef.current = null;
+      }
+      updateService.dispose();
+    };
+  }, [hasSettings, checkUpdatesAutomatically, updateChannel]);
+
+  // One-shot startup boot effect: runs once after settings hydrate.
+  useEffect(() => {
+    if (!hasSettings || bootstrappedRef.current) return;
+    const currentSettings = settingsRef.current;
+    if (!currentSettings) return;
+
+    bootstrappedRef.current = true;
     let cancelled = false;
+    let completed = false;
 
     const timeoutId = window.setTimeout(() => {
       if (cancelled) return;
@@ -21,28 +61,32 @@ export function useAppBootstrap(settings: AppSettings | null) {
       });
     }, 100);
 
-    const init = async () => {
+    const boot = async () => {
       try {
-        // Run cleanup if enabled
-        if (settings?.transcription_cleanup_days) {
+        // Run cleanup once at startup if enabled
+        if (currentSettings.transcription_cleanup_days) {
           await invoke("cleanup_old_transcriptions", {
-            days: settings.transcription_cleanup_days,
+            days: currentSettings.transcription_cleanup_days,
           });
         }
 
-        // Initialize update service for automatic update checks
-        if (settings) {
-          await updateService.initialize(settings);
+        // Wait for initial update-service bootstrap so distribution info is
+        // populated before reading the one-shot update marker.
+        if (updateInitPromiseRef.current) {
+          await updateInitPromiseRef.current;
         }
 
+        if (cancelled) return;
+
         // Read the running version before consuming the one-shot update marker.
-        // Settings hydration can restart this effect; a cancelled run must leave
-        // the marker available for the replacement run.
+        // A cancelled run (e.g. StrictMode double-mount) must leave the marker
+        // available for the replacement run.
         let currentVersion: string;
         try {
           currentVersion = await getVersion();
         } catch (error) {
           log.error("Failed to read current app version:", error);
+          completed = true;
           return;
         }
 
@@ -65,19 +109,22 @@ export function useAppBootstrap(settings: AppSettings | null) {
             }
           }
         }
+        completed = true;
       } catch (error) {
         log.error("Failed to initialize:", error);
       }
     };
 
-    void init();
+    void boot();
 
     return () => {
       cancelled = true;
       clearTimeout(timeoutId);
-      updateService.dispose();
+      if (!completed) {
+        bootstrappedRef.current = false;
+      }
     };
-  }, [settings]);
+  }, [hasSettings]);
 
   return { justUpdatedVersion, setJustUpdatedVersion };
 }

@@ -119,7 +119,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (sameRects(rects, sentRects, settled ? 0 : .01) && sameRects(actionRects, sentActionRects, settled ? 0 : .01)) return;
     sentRects = rects; sentActionRects = actionRects; deps.hitRegions(rects, actionRects);
   };
-  const wake = () => { actionRegionsDirty = true; if (!deps.staticPreview && !destroyed && frame === undefined) { last = performance.now(); frame = requestAnimationFrame(tick); } };
+  const wake = (dirtyActions = true) => { if (dirtyActions) actionRegionsDirty = true; if (!deps.staticPreview && !destroyed && frame === undefined) { last = performance.now(); frame = requestAnimationFrame(tick); } };
   const syncTime = (now: number) => {
     if (machine.recording && !machine.pending) waveSeconds = Math.max(0, (now - machine.startedAt) / 1000);
     // Capture readiness, not keypress, starts the clock and the audio time base.
@@ -209,6 +209,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     nudge(dom.canvas, nowPose.gx - targetPose.gx, glyphTop(nowPose) - glyphTop(targetPose));
     nudge(ctlEl, 0, iconCentreY(nowPose) - iconCentreY(targetPose));
   };
+  const beyondCapsule: PillGeometry = { anchor: geometry.anchor, anchorX: geometry.anchorX, anchorY: geometry.anchorY };
+  const stackGeometry: PillGeometry = { anchor: geometry.anchor, anchorX: geometry.anchorX, anchorY: geometry.anchorY };
   function tick(now: number) {
     frame = undefined;
     if (destroyed) return;
@@ -231,23 +233,31 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     moving = badge.step(dt, IX.x + size / 2 - 4, top ? badgeY - 6 : H.x - 2 - badgeY - 6, reduced, badgeFromX, badgeFromY) || moving;
     if (shapeMoving) paint();
     if (moving) buttonRects = undefined;
-    glyph.draw(waveSeconds, Math.max(0, GW.x), reduced);
+    if (!dom.canvas.hidden) glyph.draw(waveSeconds, Math.max(0, GW.x), reduced);
     const landed = machine.state === 'rest' && W.x < 12.5 && H.x < 12.5;
     // Cards tuck only while the mic is on (and while the capsule settles to rest, for the handoff); they come back while a take still transcribes.
     stack.tuck(mode === 'never' || machine.recording || !machine.processing && !landed);
     if (!machine.recording && takes.releaseNeeds()) scheduleRows();
-    const beyondCapsule = {...geometry,anchorY:geometry.anchorY+(top ? 1 : -1)*Math.max(0,H.x-12)};
+    beyondCapsule.anchor = geometry.anchor;
+    beyondCapsule.anchorX = geometry.anchorX;
+    beyondCapsule.anchorY = geometry.anchorY + (top ? 1 : -1) * Math.max(0, H.x - 12);
     if (takes.advance(now)) followQueue(now);
     rows.setGeometry(beyondCapsule);
     rows.render(takes.layout(machine.recording ? machine.takeGeneration : undefined), now, mode !== 'never', stack.reach);
     if (queueFace !== undefined) syncTime(now);
     // Cards sit beyond the queue rows, by today's rule; with no rows nothing moves.
-    stack.setGeometry(rows.count ? {...beyondCapsule,anchorY:beyondCapsule.anchorY+(top ? 1 : -1)*rows.extent} : machine.recording || machine.processing ? beyondCapsule : geometry);
+    if (rows.count) {
+      stackGeometry.anchor = beyondCapsule.anchor;
+      stackGeometry.anchorX = beyondCapsule.anchorX;
+      stackGeometry.anchorY = beyondCapsule.anchorY + (top ? 1 : -1) * rows.extent;
+      stack.setGeometry(stackGeometry);
+    } else {
+      stack.setGeometry(machine.recording || machine.processing ? beyondCapsule : geometry);
+    }
     const stackMoving = stack.step(dt,reduced,landed,mode !== "never");
     targetsMoving = stackMoving || targetsMoving; moving = stackMoving || moving;
     hit(!moving, targetsMoving);
     if (!deps.staticPreview && (moving || (!dom.surface.hidden && machine.recording && !reduced))) frame = requestAnimationFrame(tick);
-    else dom.surface.style.willChange = 'auto';
   }
   const sync = () => {
     actionRegionsDirty = true;
@@ -367,7 +377,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     else {
       if (reduced) { for (const spring of springs) spring.snap(); if (farRow(state)) { IY.x = H.x - 2 - ITOP.x; GY.x = H.x - 2 - GTOP.x; } }
       // New targets, same live springs: content is re-expressed against the new box so nothing jumps.
-      layout(); paint(); dom.surface.style.willChange = 'width,height'; wake();
+      layout(); paint(); wake();
     }
   };
   const announce = (value: string) => { dom.announcement.textContent = value; };
@@ -504,8 +514,9 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     const speed = pointerTime && p.x !== undefined && p.y !== undefined ? Math.hypot(p.x - pointerX, p.y - pointerY) / Math.max(4, now - pointerTime) * 1000 : 0;
     if (pick && p.x !== undefined && p.y !== undefined) pickGuard.pointer(p.x, p.y);
     pointerX = p.x ?? pointerX; pointerY = p.y ?? pointerY; pointerTime = now;
+    const hoverChanged = inside !== hovering;
     if (inside && !hovering) entered = now;
-    hovering = inside; if (!inside) slowSince = 0; dom.surface.classList.toggle('hovered', inside);
+    hovering = inside; if (!inside) slowSince = 0; if (hoverChanged) dom.surface.classList.toggle('hovered', inside);
     if (hoverTimer !== undefined) deps.clearTimeout(hoverTimer); hoverTimer = undefined;
     if (machine.state === 'rest' && inside && !pick) {
       if (speed >= 50 || !slowSince) slowSince = now;
@@ -514,13 +525,19 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     }
     else if ((machine.state === 'peek' || pick) && !inside) hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (!hovering) { if (pick) { if (machine.state === 'peek') rest(); else closePick(); } else rest(); } }, 400);
     stack.pointer(p.x,p.y); rows.pointer(p.x,p.y);
-    if (machine.state === 'pasted') {
+    if (machine.state === 'pasted' && hoverChanged) {
       if (feedbackTimer !== undefined) { deps.clearTimeout(feedbackTimer);feedbackTimer=undefined;pastedLeft=Math.max(0,pastedLeft-(now-pastedSince)); }
       if (!inside) { pastedSince=now;feedbackTimer=deps.setTimeout(rest,pastedLeft); }
       pastedClock.pause(inside);
       sync();
     }
-    if (machine.recording) sync();
+    if (machine.recording && hoverChanged) {
+      const cancelEl = dom.get<HTMLButtonElement>('.cancel');
+      cancelEl.style.opacity = hovering ? '' : '0';
+      cancelEl.inert = !hovering;
+      actionRegionsDirty = true;
+      wake();
+    }
     // Button rects are cached and re-measured only after a layout or motion change.
     buttonRects ??= [...dom.surface.querySelectorAll<HTMLButtonElement>('button')].map(button => ({ button, rect: button.getBoundingClientRect() }));
     for (const { button, rect: b } of buttonRects) button.classList.toggle('hov', inside && p.x !== undefined && p.y !== undefined && p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom);
@@ -743,7 +760,17 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       glyph.wave.sample(value.level);
       if (reduced) { glyph.wave.advance((performance.now() - machine.startedAt) / 1000, 1 / 60); syncTime(performance.now()); glyph.draw(waveSeconds, GW.x, true); }
     },
-    stream(value: TranscriptionStreamEvent) { if (enabledStream && machine.stream(value)) sync(); },
+    stream(value: TranscriptionStreamEvent) {
+      if (!enabledStream) return;
+      const prevState = machine.state;
+      if (!machine.stream(value)) return;
+      if (prevState === 'live' && machine.state === prevState) {
+        words.update(machine.displayCommitted, machine.displayTentative, reduced);
+        wake(false);
+      } else {
+        sync();
+      }
+    },
     work(state: 'transcribing' | 'polishing', generation?: number) {
       endTake();
       const hint=stack.stack.items.find(item=>item.key===`escape_hint:${machine.takeGeneration}`);

@@ -58,35 +58,83 @@ export function useAccessibilityPermission(options?: AccessibilityPermissionOpti
     })();
   }, [checkPermission, checkOnMount]);
 
-  // Poll for permission changes when permission is not granted
-  // This catches when user grants permission manually in System Settings
+  // Poll for permission changes when permission is not granted and window is visible.
+  // Pauses completely while hidden and re-checks immediately on focus / visibility return.
   useEffect(() => {
     if (!checkOnMount) return;
     if (hasPermission === true) return; // Stop polling once granted
 
-    const interval = setInterval(() => {
-      void checkPermissionSilently();
-    }, 3000); // Check every 3 seconds
+    let interval: ReturnType<typeof setInterval> | undefined;
 
-    return () => clearInterval(interval);
+    const stopPolling = () => {
+      if (interval !== undefined) {
+        clearInterval(interval);
+        interval = undefined;
+      }
+    };
+
+    const startPolling = () => {
+      if (document.hidden || interval !== undefined) return;
+      interval = setInterval(() => {
+        if (document.hidden) {
+          stopPolling();
+          return;
+        }
+        void checkPermissionSilently();
+      }, 3000);
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        void checkPermissionSilently();
+        startPolling();
+      }
+    };
+
+    startPolling();
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+    };
   }, [checkOnMount, hasPermission, checkPermissionSilently]);
 
   // Listen for permission changes
   useEffect(() => {
-    const unlistenGranted = listen("accessibility-granted", () => {
-      log.info("[useAccessibilityPermission] Permission granted event received");
-      setHasPermission(true);
-    });
+    let disposed = false;
+    let unsubs: Array<() => void> = [];
 
-    const unlistenDenied = listen("accessibility-denied", () => {
-      log.info("[useAccessibilityPermission] Permission denied event received");
-      setHasPermission(false);
+    void Promise.allSettled([
+      listen("accessibility-granted", () => {
+        if (disposed) return;
+        log.info("[useAccessibilityPermission] Permission granted event received");
+        setHasPermission(true);
+      }),
+      listen("accessibility-denied", () => {
+        if (disposed) return;
+        log.info("[useAccessibilityPermission] Permission denied event received");
+        setHasPermission(false);
+      }),
+    ]).then((results) => {
+      const resolved = results.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      if (disposed) {
+        resolved.forEach((unsub) => unsub());
+      } else {
+        unsubs = resolved;
+      }
     });
 
     return () => {
-      Promise.all([unlistenGranted, unlistenDenied]).then((unsubs) => {
-        unsubs.forEach((unsub) => unsub());
-      });
+      disposed = true;
+      unsubs.forEach((unsub) => unsub());
+      unsubs = [];
     };
   }, []);
 

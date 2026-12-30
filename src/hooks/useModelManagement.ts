@@ -194,7 +194,8 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
   // Download model
   const downloadModel = useCallback(
     async (modelName: string) => {
-      const target = models[modelName];
+      const currentModels = modelsRef.current;
+      const target = currentModels[modelName];
       if (target && isCloudModel(target)) {
         if (showToasts) {
           toast.info(`${target.display_name} is a cloud model and does not require downloading.`);
@@ -205,7 +206,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
       // Check if already downloading
       if (activeDownloads.current.has(modelName)) {
         if (showToasts) {
-          toast.info(`${getModelDisplayName(modelName, models)} is already downloading`);
+          toast.info(`${getModelDisplayName(modelName, currentModels)} is already downloading`);
         }
         return;
       }
@@ -257,7 +258,9 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
             [modelName]: errorText,
           }));
           if (showToasts && failureToastAllowed(modelName)) {
-            toast.error(`Failed to download ${getModelDisplayName(modelName, models)}: ${friendlyModelError(errorText)}`);
+            toast.error(
+              `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}: ${friendlyModelError(errorText)}`,
+            );
           }
           if (activeDownloadRequests.current.get(modelName) === requestId) {
             clearDownloadState(modelName);
@@ -270,7 +273,9 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
           downloadErrorClass(errorText),
         );
         if (showToasts && failureToastAllowed(modelName)) {
-          toast.error(`Failed to start ${getModelDisplayName(modelName, models)} download: ${friendlyModelError(errorText)}`);
+          toast.error(
+            `Failed to start ${getModelDisplayName(modelName, modelsRef.current)} download: ${friendlyModelError(errorText)}`,
+          );
         }
         setDownloadErrors((prev) => ({
           ...prev,
@@ -279,7 +284,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         clearDownloadState(modelName);
       }
     },
-    [clearDownloadError, clearDownloadState, loadModels, models, showToasts],
+    [clearDownloadError, clearDownloadState, loadModels, setDownloadProgress, showToasts],
   );
 
   // Cancel download
@@ -321,7 +326,8 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
   // Delete model
   const deleteModel = useCallback(
     async (modelName: string) => {
-      const target = models[modelName];
+      const currentModels = modelsRef.current;
+      const target = currentModels[modelName];
       if (target && isCloudModel(target)) {
         if (showToasts) {
           toast.info(`${target.display_name} is a cloud model and cannot be deleted locally.`);
@@ -331,7 +337,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
 
       try {
         const confirmed = await ask(
-          `Are you sure you want to delete the ${getModelDisplayName(modelName, models)} model?`,
+          `Are you sure you want to delete the ${getModelDisplayName(modelName, currentModels)} model?`,
           {
             title: "Delete Model",
             kind: "warning",
@@ -353,12 +359,14 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
         const errorText = getErrorText(error);
         log.error("Failed to delete model:", error);
         if (showToasts) {
-          toast.error(`Failed to delete ${getModelDisplayName(modelName, models)}: ${errorText}`);
+          toast.error(
+            `Failed to delete ${getModelDisplayName(modelName, modelsRef.current)}: ${errorText}`,
+          );
         }
         throw error;
       }
     },
-    [loadModels, models, showToasts],
+    [loadModels, showToasts],
   );
 
   const repairModel = useCallback(
@@ -409,6 +417,7 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
   useEffect(() => {
     let isMounted = true;
     const unlisteners: Array<() => void> = [];
+    const verifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
     const register = async <T>(
       eventName: string,
@@ -424,225 +433,234 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
     };
 
     const setupListeners = async () => {
-      // Progress updates
-      await register<{
-        model: string;
-        engine?: string;
-        downloaded: number;
-        total: number;
-        progress: number;
-        requestId?: string;
-        phase?: string | null;
-      }>("download-progress", (payload) => {
-        const { model, progress, engine, requestId, phase } = payload;
-        if (requestId && cancelledDownloadRequests.current.has(requestId)) {
-          return;
-        }
-
-        const activeRequestId = activeDownloadRequests.current.get(model);
-        if (requestId && activeRequestId && activeRequestId !== requestId) {
-          return;
-        }
-
-        log.debug(
-          `[useModelManagement] Download progress for ${model} (${engine ?? "whisper"}): ${progress.toFixed(1)}%`,
-        );
-
-        // Keep updating progress until we receive the verifying event
-        const cappedProgress = Math.min(progress, 100); // Ensure progress doesn't exceed 100%
-        setDownloadProgress((prev) =>
-          prev[model] === cappedProgress ? prev : { ...prev, [model]: cappedProgress },
-        );
-        if (phase) {
-          setDownloadPhases((prev) =>
-            prev[model] === phase ? prev : { ...prev, [model]: phase },
-          );
-        }
-      });
-
-      // Model verifying (after download, before verification)
-      await register<{
-        model: string;
-        engine?: string;
-        requestId?: string;
-      }>("model-verifying", (event) => {
-        const modelName = event.model;
-        const requestId = event.requestId;
-        if (requestId && cancelledDownloadRequests.current.has(requestId)) {
-          return;
-        }
-
-        const activeRequestId = activeDownloadRequests.current.get(modelName);
-        if (requestId && activeRequestId && activeRequestId !== requestId) {
-          return;
-        }
-
-        // First ensure the progress shows 100% before transitioning to verification
-        setDownloadProgress((prev) => ({
-          ...prev,
-          [modelName]: 100,
-        }));
-        setDownloadPhases((prev) => {
-          const newPhases = { ...prev };
-          delete newPhases[modelName];
-          return newPhases;
-        });
-
-        // Add to verifying set
-        setVerifyingModels((prev) => new Set(prev).add(modelName));
-
-        // Remove from download progress after a brief delay to ensure UI updates
-        setTimeout(() => {
-          const activeRequestId = activeDownloadRequests.current.get(modelName);
-          if ((requestId && activeRequestId !== requestId) || (!requestId && activeRequestId)) {
+      await Promise.all([
+        // Progress updates
+        register<{
+          model: string;
+          engine?: string;
+          downloaded: number;
+          total: number;
+          progress: number;
+          requestId?: string;
+          phase?: string | null;
+        }>("download-progress", (payload) => {
+          const { model, progress, engine, requestId, phase } = payload;
+          if (requestId && cancelledDownloadRequests.current.has(requestId)) {
             return;
           }
 
-          setDownloadProgress((prev) => {
-            const newProgress = { ...prev };
-            delete newProgress[modelName];
-            return newProgress;
-          });
-        }, 500);
-      });
-
-      // Download complete
-      await register<{
-        model: string;
-        engine?: string;
-        requestId?: string;
-        refreshOnly?: boolean;
-      }>("model-downloaded", async (event) => {
-        if (event.refreshOnly) {
-          await loadModels();
-          return;
-        }
-        const modelName = event.model;
-        const requestId = event.requestId;
-        const isCancelledCompletion = requestId
-          ? cancelledDownloadRequests.current.has(requestId)
-          : cancelledDownloads.current.has(modelName);
-
-        if (isCancelledCompletion) {
-          if (requestId) {
-            cancelledDownloadRequests.current.delete(requestId);
-          }
-          cancelledDownloads.current.delete(modelName);
-          if (!requestId || activeDownloadRequests.current.get(modelName) === requestId) {
-            clearDownloadState(modelName);
-            clearDownloadError(modelName);
-          }
-          // Completion is post-commit even when cancellation was requested.
-          await loadModels();
-          return;
-        }
-
-        const activeRequestId = activeDownloadRequests.current.get(modelName);
-        if (requestId && activeRequestId && activeRequestId !== requestId) {
-          return;
-        }
-
-        // Remove from active downloads
-        clearDownloadState(modelName);
-        setModels((prev) => {
-          const existing = prev[modelName];
-          if (!existing) {
-            return prev;
+          const activeRequestId = activeDownloadRequests.current.get(model);
+          if (requestId && activeRequestId && activeRequestId !== requestId) {
+            return;
           }
 
-          return {
-            ...prev,
-            [modelName]: {
-              ...existing,
-              downloaded: true,
-              requires_setup: false,
-            },
-          };
-        });
-
-        clearDownloadError(modelName);
-        // Refresh model list
-        await loadModels();
-
-        if (showToasts) {
-          toast.success(
-            `${getModelDisplayName(modelName, modelsRef.current)} downloaded successfully`,
+          log.debug(
+            `[useModelManagement] Download progress for ${model} (${engine ?? "whisper"}): ${progress.toFixed(1)}%`,
           );
-        }
-      });
 
-      // Download error
-      await register<{
-        model: string;
-        engine?: string;
-        requestId?: string;
-        error: string;
-      }>("download-error", (payload) => {
-        const { model: modelName, requestId } = payload;
-        const errorText = payload.error || "Download failed";
+          // Keep updating progress until we receive the verifying event
+          const cappedProgress = Math.min(progress, 100); // Ensure progress doesn't exceed 100%
+          setDownloadProgress((prev) =>
+            prev[model] === cappedProgress ? prev : { ...prev, [model]: cappedProgress },
+          );
+          if (phase) {
+            setDownloadPhases((prev) =>
+              prev[model] === phase ? prev : { ...prev, [model]: phase },
+            );
+          }
+        }),
 
-        if (requestId && cancelledDownloadRequests.current.has(requestId)) {
-          if (activeDownloadRequests.current.get(modelName) === requestId) {
+        // Model verifying (after download, before verification)
+        register<{
+          model: string;
+          engine?: string;
+          requestId?: string;
+        }>("model-verifying", (event) => {
+          const modelName = event.model;
+          const requestId = event.requestId;
+          if (requestId && cancelledDownloadRequests.current.has(requestId)) {
+            return;
+          }
+
+          const activeRequestId = activeDownloadRequests.current.get(modelName);
+          if (requestId && activeRequestId && activeRequestId !== requestId) {
+            return;
+          }
+
+          // First ensure the progress shows 100% before transitioning to verification
+          setDownloadProgress((prev) => ({
+            ...prev,
+            [modelName]: 100,
+          }));
+          setDownloadPhases((prev) => {
+            const newPhases = { ...prev };
+            delete newPhases[modelName];
+            return newPhases;
+          });
+
+          // Add to verifying set
+          setVerifyingModels((prev) => new Set(prev).add(modelName));
+
+          // Remove from download progress after a brief delay to ensure UI updates
+          const existingTimer = verifyTimers.get(modelName);
+          if (existingTimer !== undefined) clearTimeout(existingTimer);
+          const timerId = setTimeout(() => {
+            verifyTimers.delete(modelName);
+            if (!isMounted) return;
+            const currentRequestId = activeDownloadRequests.current.get(modelName);
+            if ((requestId && currentRequestId !== requestId) || (!requestId && currentRequestId)) {
+              return;
+            }
+
+            setDownloadProgress((prev) => {
+              const newProgress = { ...prev };
+              delete newProgress[modelName];
+              return newProgress;
+            });
+          }, 500);
+          verifyTimers.set(modelName, timerId);
+        }),
+
+        // Download complete
+        register<{
+          model: string;
+          engine?: string;
+          requestId?: string;
+          refreshOnly?: boolean;
+        }>("model-downloaded", async (event) => {
+          if (event.refreshOnly) {
+            await loadModels();
+            return;
+          }
+          const modelName = event.model;
+          const requestId = event.requestId;
+          const isCancelledCompletion = requestId
+            ? cancelledDownloadRequests.current.has(requestId)
+            : cancelledDownloads.current.has(modelName);
+
+          if (isCancelledCompletion) {
+            if (requestId) {
+              cancelledDownloadRequests.current.delete(requestId);
+            }
+            cancelledDownloads.current.delete(modelName);
+            if (!requestId || activeDownloadRequests.current.get(modelName) === requestId) {
+              clearDownloadState(modelName);
+              clearDownloadError(modelName);
+            }
+            // Completion is post-commit even when cancellation was requested.
+            await loadModels();
+            return;
+          }
+
+          const activeRequestId = activeDownloadRequests.current.get(modelName);
+          if (requestId && activeRequestId && activeRequestId !== requestId) {
+            return;
+          }
+
+          // Remove from active downloads
+          clearDownloadState(modelName);
+          setModels((prev) => {
+            const existing = prev[modelName];
+            if (!existing) {
+              return prev;
+            }
+
+            return {
+              ...prev,
+              [modelName]: {
+                ...existing,
+                downloaded: true,
+                requires_setup: false,
+              },
+            };
+          });
+
+          clearDownloadError(modelName);
+          // Refresh model list
+          await loadModels();
+
+          if (showToasts) {
+            toast.success(
+              `${getModelDisplayName(modelName, modelsRef.current)} downloaded successfully`,
+            );
+          }
+        }),
+
+        // Download error
+        register<{
+          model: string;
+          engine?: string;
+          requestId?: string;
+          error: string;
+        }>("download-error", (payload) => {
+          const { model: modelName, requestId } = payload;
+          const errorText = payload.error || "Download failed";
+
+          if (requestId && cancelledDownloadRequests.current.has(requestId)) {
+            if (activeDownloadRequests.current.get(modelName) === requestId) {
+              clearDownloadState(modelName);
+              clearDownloadError(modelName);
+            }
+            cancelledDownloadRequests.current.delete(requestId);
+            cancelledDownloads.current.delete(modelName);
+            return;
+          }
+
+          // Only handle if this is still the active request. If it was already cleared (e.g. the
+          // download_model invoke rejection handled this same failure) or superseded by a newer
+          // request, skip — otherwise one backend failure produces duplicate error UX.
+          const activeRequestId = activeDownloadRequests.current.get(modelName);
+          if (requestId && activeRequestId !== requestId) {
+            return;
+          }
+
+          setDownloadErrors((prev) => ({
+            ...prev,
+            [modelName]: errorText,
+          }));
+          clearDownloadState(modelName);
+
+          // Setup shows the failure on its own model row, with Retry; the toast would cover it.
+          if (!isDownloadCancellation(errorText) && showToasts && failureToastAllowed(modelName)) {
+            toast.error("Download Failed", {
+              description: `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}. Please try again.`,
+              duration: 5000,
+            });
+          }
+        }),
+
+        // Download cancelled
+        register<{
+          model: string;
+          engine?: string;
+          requestId?: string;
+        }>("download-cancelled", (payload) => {
+          const modelName = typeof payload === "string" ? payload : payload.model;
+          const requestId = typeof payload === "string" ? undefined : payload.requestId;
+          const isCurrentRequest =
+            !requestId || activeDownloadRequests.current.get(modelName) === requestId;
+          // Remove from active downloads
+          if (isCurrentRequest) {
+            activeDownloads.current.delete(modelName);
+            activeDownloadRequests.current.delete(modelName);
+          }
+          cancelledDownloads.current.add(modelName);
+          if (requestId) {
+            cancelledDownloadRequests.current.add(requestId);
+          }
+
+          if (isCurrentRequest) {
             clearDownloadState(modelName);
             clearDownloadError(modelName);
           }
-          cancelledDownloadRequests.current.delete(requestId);
-          cancelledDownloads.current.delete(modelName);
-          return;
-        }
 
-        // Only handle if this is still the active request. If it was already cleared (e.g. the
-        // download_model invoke rejection handled this same failure) or superseded by a newer
-        // request, skip — otherwise one backend failure produces duplicate error UX.
-        const activeRequestId = activeDownloadRequests.current.get(modelName);
-        if (requestId && activeRequestId !== requestId) {
-          return;
-        }
-
-        setDownloadErrors((prev) => ({
-          ...prev,
-          [modelName]: errorText,
-        }));
-        clearDownloadState(modelName);
-
-        // Setup shows the failure on its own model row, with Retry; the toast would cover it.
-        if (!isDownloadCancellation(errorText) && showToasts && failureToastAllowed(modelName)) {
-          toast.error("Download Failed", {
-            description: `Failed to download ${getModelDisplayName(modelName, modelsRef.current)}. Please try again.`,
-            duration: 5000,
-          });
-        }
-      });
-
-      // Download cancelled
-      await register<{
-        model: string;
-        engine?: string;
-        requestId?: string;
-      }>("download-cancelled", (payload) => {
-        const modelName = typeof payload === "string" ? payload : payload.model;
-        const requestId = typeof payload === "string" ? undefined : payload.requestId;
-        const isCurrentRequest =
-          !requestId || activeDownloadRequests.current.get(modelName) === requestId;
-        // Remove from active downloads
-        if (isCurrentRequest) {
-          activeDownloads.current.delete(modelName);
-          activeDownloadRequests.current.delete(modelName);
-        }
-        cancelledDownloads.current.add(modelName);
-        if (requestId) {
-          cancelledDownloadRequests.current.add(requestId);
-        }
-
-        if (isCurrentRequest) {
-          clearDownloadState(modelName);
-          clearDownloadError(modelName);
-        }
-
-        if (showToasts) {
-          toast.info(`Download cancelled for ${getModelDisplayName(modelName, modelsRef.current)}`);
-        }
-      });
+          if (showToasts) {
+            toast.info(
+              `Download cancelled for ${getModelDisplayName(modelName, modelsRef.current)}`,
+            );
+          }
+        }),
+      ]);
     };
 
     void setupListeners();
@@ -650,13 +668,15 @@ export function useModelManagement(options: UseModelManagementOptions = {}) {
     // Cleanup
     return () => {
       isMounted = false;
+      verifyTimers.forEach((timerId) => clearTimeout(timerId));
+      verifyTimers.clear();
       unlisteners.forEach((unlisten) => {
         if (typeof unlisten === "function") {
           unlisten();
         }
       });
     };
-  }, [registerEvent, loadModels, showToasts, clearDownloadState, clearDownloadError]);
+  }, [registerEvent, loadModels, showToasts, clearDownloadState, clearDownloadError, setDownloadProgress]);
 
   // Load models on mount
   useEffect(() => {

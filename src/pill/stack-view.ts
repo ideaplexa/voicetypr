@@ -6,7 +6,19 @@ import { OutlineClock } from '@/pill/outline-clock';
 import { deleteErrorCard, retryErrorCard, type CardCommand, type FeedbackCard } from '@/pill/feedback';
 import type { PillGeometry } from '@/pill-geometry';
 type Rect = {x:number;y:number;width:number;height:number};
-interface View { el: HTMLElement; w: Spring; h: Spring; y: Spring; scale: Spring; alpha: number; targetAlpha: number; key: string; clock?: OutlineClock; pending?: object }
+interface View {
+  el: HTMLElement;
+  w: Spring;
+  h: Spring;
+  y: Spring;
+  scale: Spring;
+  alpha: number;
+  targetAlpha: number;
+  key: string;
+  clock?: OutlineClock;
+  appIcon?: AppIcon;
+  pending?: object;
+}
 export class StackView {
   readonly stack = new FeedbackStack();
   private views = new Map<string,View>();
@@ -18,6 +30,16 @@ export class StackView {
   private handoff: string | undefined;
   private snapshot = '';
   private destroyed = false;
+  private buttonRects: Array<{ button: HTMLButtonElement; rect: DOMRect }> | undefined;
+  private lastContainerLeft = '';
+  private lastContainerTop = '';
+  private lastContainerAnchor = '';
+  private lastContainerOpacity = '';
+  private lastContainerInert: boolean | undefined;
+  private lastMoreText = '';
+  private lastMoreHidden = true;
+  private lastMoreEdge = '';
+  private lastMoreTop: boolean | undefined;
   constructor(root: HTMLElement, private deps: {wake():void; changed():void; call(c:CardCommand):Promise<unknown>; announce(s:string):void; setTimeout:typeof window.setTimeout; clearTimeout(id:number):void; icon?(key:string):Promise<unknown>}) {
     this.container=document.createElement('div'); this.container.className='feedback-stack';
     this.more=document.createElement('span');this.more.className='stack-more';this.more.hidden=true;
@@ -32,7 +54,11 @@ export class StackView {
     return Number(front?.el.dataset.naturalHeight ?? 54)+Math.min(2,shown.length-1)*19;
   }
   get active() { return this.stack.items.length > 0; }
-  setGeometry(g:PillGeometry) { this.geometry=g; }
+  setGeometry(g:PillGeometry) {
+    if (this.geometry.anchor === g.anchor && this.geometry.anchorX === g.anchorX && this.geometry.anchorY === g.anchorY) return;
+    this.geometry = { anchor: g.anchor, anchorX: g.anchorX, anchorY: g.anchorY };
+    this.buttonRects = undefined;
+  }
   push(c:FeedbackCard, origin?:Rect, announce = true) {
     const existing=this.stack.items.find(i=>i.key===c.key);
     this.stack.push(c,performance.now());
@@ -55,12 +81,18 @@ export class StackView {
     const delay=this.stack.nextDelay;
     this.timer=delay===null ? undefined : this.deps.setTimeout(()=>{this.timer=undefined;this.stack.advance(performance.now());this.sync();this.schedule();this.deps.changed();this.deps.wake();},Math.max(1,delay));
   }
-  private fill(el:HTMLElement,item:StackItem): OutlineClock | undefined {
+  private fill(view:View,item:StackItem): OutlineClock | undefined {
+    const el=view.el;
+    view.appIcon?.destroy();
+    view.appIcon=undefined;
     el.className=`feedback-card ${item.tone}`;el.dataset.key=item.key;
     const glyph=document.createElement('span');glyph.className='card-glyph';glyph.innerHTML=icon(item.glyph ?? (item.key==='mic_dropped' || item.key==='mic_silent' ? 'mic-off' : item.key==='gpu_fallback' ? 'cpu' : item.key==='polish_skipped' ? 'star' : item.tone==='neutral' ? 'clock' : 'bang'),14);
     if(item.app) {
       const tile=document.createElement('div');tile.className='appico card-app';tile.setAttribute('aria-hidden','true');tile.innerHTML='<span class="letter"></span><img hidden alt="" />';
-      new AppIcon(tile).set(item.app.name,item.app.iconKey,this.deps.icon ?? (async () => null));glyph.replaceChildren(tile);
+      const appIcon=new AppIcon(tile);
+      appIcon.set(item.app.name,item.app.iconKey,this.deps.icon ?? (async () => null));
+      view.appIcon=appIcon;
+      glyph.replaceChildren(tile);
     }
     const txt=document.createElement('span');txt.className='card-text';
     const title=document.createElement('span');title.className='card-title';title.textContent=item.title;title.title=item.title;
@@ -72,23 +104,23 @@ export class StackView {
       const button=document.createElement('button');button.type='button';button.className='act';button.textContent=a.label;
       button.disabled=Boolean(this.views.get(item.key)?.pending);
       button.onclick=()=>{
-        const view=this.views.get(item.key);
-        if(!view || view.pending)return;
+        const activeView=this.views.get(item.key);
+        if(!activeView || activeView.pending)return;
         const recoveryGeneration=item.recoveryGeneration;
-        const request={};view.pending=request;
-        for(const action of view.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=true;
+        const request={};activeView.pending=request;
+        for(const action of activeView.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=true;
         this.deps.wake(); // Withdraw the native cursor target even with settled geometry.
         void this.deps.call(a.call).then(result=>{
-          if(!this.destroyed && this.views.get(item.key)===view && view.pending===request){
-            view.pending=undefined;
-            if(result==='keep'){for(const action of view.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=false; this.deps.wake();}
+          if(!this.destroyed && this.views.get(item.key)===activeView && activeView.pending===request){
+            activeView.pending=undefined;
+            if(result==='keep'){for(const action of activeView.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=false; this.deps.wake();}
             else this.remove(item.key);
           }
         }).catch(error=>{
           if(this.destroyed)return;
-          if(this.views.get(item.key)===view && view.pending===request) {
-            view.pending=undefined;
-            for(const action of view.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=false;
+          if(this.views.get(item.key)===activeView && activeView.pending===request) {
+            activeView.pending=undefined;
+            for(const action of activeView.el.querySelectorAll<HTMLButtonElement>('.act')) action.disabled=false;
             this.deps.wake();
           }
           const updated=this.stack.items.find(i=>i.key===item.key);
@@ -127,21 +159,32 @@ export class StackView {
   private sync() {
     const signature=JSON.stringify(this.stack.items.map(i=>[i.key,i.count,i.title,i.sub,i.expiresAt,i.actions,i.closeLabel,i.app]));
     if(signature===this.snapshot)return;this.snapshot=signature;
+    this.buttonRects=undefined;
     for(const item of this.stack.items) {
       let v=this.views.get(item.key);
       if(!v) {const el=document.createElement('div');this.container.append(el);v={el,w:new Spring(300),h:new Spring(54),y:new Spring(8),scale:new Spring(.96),alpha:0,targetAlpha:1,key:item.key};this.views.set(item.key,v);}
       const content=JSON.stringify([item.count,item.title,item.sub,item.expiresAt,item.actions,item.closeLabel,item.app]);
-      if(v.el.dataset.content!==content) {v.clock=this.fill(v.el,item);v.el.dataset.content=content;}
+      if(v.el.dataset.content!==content) {v.clock=this.fill(v,item);v.el.dataset.content=content;}
     }
-    this.more.textContent=`+${this.stack.more}`;this.more.hidden=!this.stack.more;
+    const moreText=`+${this.stack.more}`;
+    const moreHidden=!this.stack.more;
+    if(this.lastMoreText!==moreText){this.lastMoreText=moreText;this.more.textContent=moreText;}
+    if(this.lastMoreHidden!==moreHidden){this.lastMoreHidden=moreHidden;this.more.hidden=moreHidden;}
   }
   step(dt:number,reduced:boolean,landed:boolean,enabled=true) {
     if(this.handoff && landed) this.handoff=undefined;
-    const target=enabled && (this.stack.displayed.length || this.handoff) ? 1 : 0;
+    const displayed=this.stack.displayed;
+    const target=enabled && (displayed.length || this.handoff) ? 1 : 0;
+    if(this.views.size===0 && target===0 && this.alpha===0) {
+      if(this.lastContainerInert!==true){this.lastContainerInert=true;this.container.inert=true;}
+      if(this.lastContainerOpacity!=='0'){this.lastContainerOpacity='0';this.container.style.opacity='0';}
+      if(!this.lastMoreHidden){this.lastMoreHidden=true;this.more.hidden=true;}
+      return false;
+    }
     this.alpha += Math.sign(target-this.alpha)*Math.min(Math.abs(target-this.alpha),dt/(target ? .18 : .12));
     let moving=this.alpha!==target;
     const wasPresent=this.present;
-    const front=this.stack.displayed.slice(-1)[0];
+    const front=displayed.length ? displayed[displayed.length-1] : undefined;
     const frontView=front && this.views.get(front.key);
     // Measure once per content change, not on every animation frame.
     if(frontView && frontView.el.dataset.measured!==this.snapshot) {
@@ -160,32 +203,42 @@ export class StackView {
     const width=Number(frontView?.el.dataset.naturalWidth ?? 300),height=Number(frontView?.el.dataset.naturalHeight ?? 54);
     const top=this.geometry.anchor.startsWith('top-'), direction=top ? 1 : -1;
     for(const [key,v] of this.views) {
-      const index=this.stack.displayed.findIndex(i=>i.key===key);
-      const alive=this.stack.items.some(i=>i.key===key), displayed=index>=0, depth=displayed ? this.stack.displayed.length-1-index : 0;
-      v.targetAlpha=(displayed && depth<3 || alive && key===this.handoff) ? 1 : 0;
+      const index=displayed.findIndex(i=>i.key===key);
+      const alive=this.stack.items.some(i=>i.key===key), isDisplayed=index>=0, depth=isDisplayed ? displayed.length-1-index : 0;
+      v.targetAlpha=(isDisplayed && depth<3 || alive && key===this.handoff) ? 1 : 0;
       v.w.to=width;v.h.to=height;v.y.to=direction*Math.min(2,depth)*19;v.scale.to=1-Math.min(2,depth)*.05;
       for(const s of [v.w,v.h,v.y,v.scale]) moving=s.step(dt,reduced)||moving;
       v.alpha+=Math.sign(v.targetAlpha-v.alpha)*Math.min(Math.abs(v.targetAlpha-v.alpha),dt/(alive ? .2 : .08));
       moving=v.alpha!==v.targetAlpha||moving;
-      v.el.hidden=depth>2 || v.alpha===0;v.el.inert=!displayed || depth!==0;
+      v.el.hidden=depth>2 || v.alpha===0;v.el.inert=!isDisplayed || depth!==0;
       v.el.classList.toggle('back',depth>0);v.el.style.zIndex=String(alive ? 3-depth : 4);
       v.el.style.width=`${Math.max(12,v.w.x)}px`;v.el.style.height=`${Math.max(12,v.h.x)}px`;
       v.clock?.size(Math.max(12,v.w.x),Math.max(12,v.h.x),20);
       v.el.style.opacity=String(v.alpha);v.el.style.transform=`translateY(${v.y.x}px) scale(${v.scale.x})`;
       v.el.style.transformOrigin=top ? '50% 0' : '50% 100%';
-      if(!alive && v.alpha===0){v.el.remove();this.views.delete(key);}
+      if(!alive && v.alpha===0){v.appIcon?.destroy();v.el.remove();this.views.delete(key);this.buttonRects=undefined;}
     }
-    this.container.style.left=`${this.geometry.anchorX}px`;this.container.style.top=`${this.geometry.anchorY+direction*24}px`;
-    this.container.dataset.anchor=this.geometry.anchor;
-    this.container.style.opacity=String(clamp(this.alpha));this.container.inert=target===0;
-    this.more.textContent=`+${Math.max(0,this.stack.displayed.length-3)}`;this.more.hidden=this.stack.displayed.length<=3;
-    this.more.style[top?'top':'bottom']=`${height+44}px`;
+    if(moving) this.buttonRects=undefined;
+    const left=`${this.geometry.anchorX}px`, topPx=`${this.geometry.anchorY+direction*24}px`, opacity=String(clamp(this.alpha)), inert=target===0;
+    if(this.lastContainerLeft!==left){this.lastContainerLeft=left;this.container.style.left=left;}
+    if(this.lastContainerTop!==topPx){this.lastContainerTop=topPx;this.container.style.top=topPx;}
+    if(this.lastContainerAnchor!==this.geometry.anchor){this.lastContainerAnchor=this.geometry.anchor;this.container.dataset.anchor=this.geometry.anchor;}
+    if(this.lastContainerOpacity!==opacity){this.lastContainerOpacity=opacity;this.container.style.opacity=opacity;}
+    if(this.lastContainerInert!==inert){this.lastContainerInert=inert;this.container.inert=inert;}
+    const moreText=`+${Math.max(0,displayed.length-3)}`, moreHidden=displayed.length<=3, moreEdge=`${height+44}px`;
+    if(this.lastMoreText!==moreText){this.lastMoreText=moreText;this.more.textContent=moreText;}
+    if(this.lastMoreHidden!==moreHidden){this.lastMoreHidden=moreHidden;this.more.hidden=moreHidden;}
+    if(this.lastMoreTop!==top || this.lastMoreEdge!==moreEdge){
+      if(this.lastMoreTop!==undefined && this.lastMoreTop!==top) this.more.style[this.lastMoreTop?'top':'bottom']='';
+      this.lastMoreTop=top;this.lastMoreEdge=moreEdge;
+      this.more.style[top?'top':'bottom']=moreEdge;
+    }
     if(wasPresent && !this.present) this.deps.changed();
     return moving;
   }
   /** Card rectangles from the spring values and the CSS anchor rules; never measured from the DOM. */
   rects():Rect[] {
-    if(this.container.inert)return [];
+    if(this.container.inert || !this.views.size)return [];
     const top=this.geometry.anchor.startsWith('top-'),centre=this.geometry.anchor.endsWith('-center'),right=this.geometry.anchor.endsWith('-right');
     const cx=this.geometry.anchorX,cy=this.geometry.anchorY+(top ? 24 : -24);
     const out:Rect[]=[];
@@ -198,6 +251,22 @@ export class StackView {
     }
     return out;
   }
-  pointer(x?:number,y?:number) { if(this.container.inert&&!this.views.size)return; for(const b of this.container.querySelectorAll('button')) {const r=b.getBoundingClientRect();b.classList.toggle('hov',x!==undefined&&y!==undefined&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom);} }
-  destroy(){this.destroyed=true;if(this.timer!==undefined)this.deps.clearTimeout(this.timer);this.container.remove();}
+  pointer(x?:number,y?:number) {
+    if(this.container.inert || !this.views.size)return;
+    // Measure all button rects before mutating classes to avoid read-write layout thrashing.
+    if(!this.buttonRects) {
+      this.buttonRects=[...this.container.querySelectorAll<HTMLButtonElement>('button')].map(button=>({button,rect:button.getBoundingClientRect()}));
+    }
+    for(const {button,rect:r} of this.buttonRects) {
+      button.classList.toggle('hov',x!==undefined&&y!==undefined&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom);
+    }
+  }
+  destroy(){
+    this.destroyed=true;
+    if(this.timer!==undefined)this.deps.clearTimeout(this.timer);
+    for(const v of this.views.values()) v.appIcon?.destroy();
+    this.views.clear();
+    this.buttonRects=undefined;
+    this.container.remove();
+  }
 }

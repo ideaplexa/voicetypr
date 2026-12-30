@@ -1,11 +1,14 @@
+import { useMemo } from "react";
 import { AudioLines, CalendarCheck, Flame, Sparkles, Type } from "lucide-react";
 import type { UsageStats } from "@/types/usage";
 import { milestoneProgress } from "@/components/insights/stats";
 import { cn } from "@/lib/utils";
 
+const BADGE_ICONS = [Type, Flame, AudioLines, Sparkles, CalendarCheck] as const;
+
 export function Milestones({ stats }: { stats: UsageStats }) {
-  const { next, progress, earned, badges } = milestoneProgress(stats);
-  const icons = [Type, Flame, AudioLines, Sparkles, CalendarCheck];
+  const { next, progress, earned, badges } = useMemo(() => milestoneProgress(stats), [stats]);
+  const icons = BADGE_ICONS;
   return (
     <section
       data-pencil-name="Milestones"

@@ -37,11 +37,12 @@ export class WaveBuffer {
         g.globalAlpha = alpha * (lv > .03 ? .93 : .34); g.beginPath(); g.roundRect(x0 + i * 8 - 1.2, 12 - h / 2, 2.4, h, 1.2); g.fill();
       }
     } else {
-      if (!this.gradient || this.gradientWidth !== width) {
-        this.gradientWidth = width; this.gradient = g.createLinearGradient(0, 0, Math.max(1, width), 0);
+      const quantizedWidth = Math.max(1, Math.round(width));
+      if (!this.gradient || this.gradientWidth !== quantizedWidth) {
+        this.gradientWidth = quantizedWidth; this.gradient = g.createLinearGradient(0, 0, quantizedWidth, 0);
         // Both ends taper so the strip reads as centred between the icon and the timer; the right (newest) end
         // tapers less so new sound still shows up at once.
-        const fl = Math.min(.25, 18 / Math.max(1, width)), fr = Math.min(.25, 10 / Math.max(1, width));
+        const fl = Math.min(.25, 18 / quantizedWidth), fr = Math.min(.25, 10 / quantizedWidth);
         for (const [at, a] of [[0, 0], [fl, .55], [2 * fl, 1], [1 - 2 * fr, 1], [1 - fr, .6], [1, .15]] as const) this.gradient.addColorStop(at, `rgba(255,255,255,${a})`);
       }
       g.fillStyle = this.gradient;

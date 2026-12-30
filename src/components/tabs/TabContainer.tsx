@@ -2,10 +2,8 @@ import { useTauriEvent } from "@/hooks/useTauriEvent";
 import type { MainNavigate } from "@/components/app/mainNavigation";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { OverviewTab } from "@/components/tabs/OverviewTab";
-import { RecordingsTab } from "@/components/tabs/RecordingsTab";
 import { SettingsModal } from "@/components/SettingsModal";
 import { isMacOS } from "@/lib/platform";
-import { AudioUploadSection } from "@/components/sections/AudioUploadSection";
 import {
   Dialog,
   DialogContent,
@@ -15,6 +13,15 @@ import {
 } from "@/components/ui/dialog";
 import { resolveScreen, type ScreenId, type SettingsPane } from "@/components/navigation";
 import type { SourceFilterProps } from "@/components/sections/models/types";
+
+const RecordingsTab = lazy(() =>
+  import("@/components/tabs/RecordingsTab").then((m) => ({ default: m.RecordingsTab })),
+);
+const AudioUploadSection = lazy(() =>
+  import("@/components/sections/AudioUploadSection").then((m) => ({
+    default: m.AudioUploadSection,
+  })),
+);
 
 const InsightsTab = lazy(() =>
   import("@/components/tabs/InsightsTab").then((m) => ({ default: m.InsightsTab })),
@@ -216,7 +223,11 @@ function HistoryContent({
             </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 overflow-y-auto px-6 pb-6">
-            <AudioUploadSection />
+            {uploadOpen && (
+              <Suspense fallback={null}>
+                <AudioUploadSection />
+              </Suspense>
+            )}
           </div>
         </DialogContent>
       </Dialog>

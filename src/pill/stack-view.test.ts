@@ -191,3 +191,48 @@ it('keeps an absolute expiry lease on schedule when remove mutates the stack', (
   vi.advanceTimersByTime(1);
   expect(view.stack.items.some((item) => item.key === 'a')).toBe(false);
 });
+
+it('returns immediately from pointer() when container is inert even with active cards', () => {
+  view.push(card('tucked-card'));
+  step(); // tucked by default -> container.inert === true, views.size === 1
+  const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+  view.pointer(100, 100);
+  expect(rectSpy).not.toHaveBeenCalled();
+});
+
+it('destroys previous AppIcon instances on re-fill and card removal', async () => {
+  let resolveFirst!: (val: string) => void;
+  const iconLoader = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        resolveFirst = resolve;
+      }),
+  );
+  const iconView = new StackView(root, {
+    wake: () => {},
+    changed: () => {},
+    call,
+    announce: () => {},
+    setTimeout: window.setTimeout,
+    clearTimeout: window.clearTimeout,
+    icon: iconLoader,
+  });
+  try {
+    iconView.tuck(false);
+    iconView.push({ ...card('app-card'), app: { name: 'Slack', iconKey: 'slack-1' } });
+    iconView.step(1, true, true);
+    const firstImg = el('app-card').querySelector<HTMLImageElement>('img')!;
+    // Re-fill the card with a different title/app -> destroys first AppIcon
+    iconView.push({ ...card('app-card'), title: 'Updated', app: { name: 'Notes', iconKey: 'notes-1' } });
+    resolveFirst('data:image/png;base64,AA==');
+    await Promise.resolve();
+    // Stale load from destroyed first AppIcon must not attach onload to old img
+    expect(firstImg.onload).toBeNull();
+    // Removing the card destroys its AppIcon as well
+    iconView.remove('app-card');
+    iconView.step(1, true, true);
+    expect(root.querySelector('[data-key="app-card"]')).toBeNull();
+  } finally {
+    iconView.destroy();
+  }
+});

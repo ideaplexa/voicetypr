@@ -40,7 +40,13 @@ export interface RemoteServersManager {
   clearActiveRemote: () => Promise<void>;
 }
 
-export function useRemoteServers(): RemoteServersManager {
+interface UseRemoteServersOptions {
+  /** Only run the 1.2 s LAN discovery scan when the remote/LAN tab is active. */
+  discoverWhenActive?: boolean;
+}
+
+export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServersManager {
+  const discoverWhenActive = options?.discoverWhenActive ?? false;
   const [remoteServers, setRemoteServers] = useState<SavedConnection[]>([]);
   const [activeRemoteServer, setActiveRemoteServer] = useState<string | null>(null);
   const [activeRemoteServerLoaded, setActiveRemoteServerLoaded] = useState(false);
@@ -154,36 +160,56 @@ export function useRemoteServers(): RemoteServersManager {
   }, []);
 
   useEffect(() => {
-    // On mount: fetch list quickly, then refresh status in background.
+    // On mount: fetch saved list & active selection without running LAN discovery.
     const timeoutId = window.setTimeout(() => {
       void fetchRemoteServers();
       void fetchActiveRemoteServer();
-      void discoverRemoteServers();
     }, 0);
 
     return () => window.clearTimeout(timeoutId);
-  }, [fetchRemoteServers, fetchActiveRemoteServer, discoverRemoteServers]);
+  }, [fetchRemoteServers, fetchActiveRemoteServer]);
+
+  useEffect(() => {
+    if (!discoverWhenActive) return;
+    const timeoutId = window.setTimeout(() => {
+      void discoverRemoteServers();
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [discoverWhenActive, discoverRemoteServers]);
 
   // Note: Status updates are handled via the refreshRemoteServers function
   // which calls check_remote_server_status for each server in parallel
   // and updates the UI immediately as each server responds
 
-  // Refresh active remote server when window gains focus (handles tray menu changes)
+  // Refresh active remote server when window gains focus (handles tray menu changes).
+  // Deduplicate simultaneous DOM `focus` and Tauri `tauri://focus` notifications.
   useEffect(() => {
+    let disposed = false;
+    let lastFocusRefreshAt = -Infinity;
+    let unlistenTauri: (() => void) | undefined;
+
     const handleFocus = () => {
-      fetchActiveRemoteServer();
+      if (disposed) return;
+      const now = performance.now();
+      if (now - lastFocusRefreshAt < 250) return;
+      lastFocusRefreshAt = now;
+      void fetchActiveRemoteServer();
       // Refresh server status when user returns to the app
-      refreshRemoteServers();
+      void refreshRemoteServers();
     };
 
     window.addEventListener("focus", handleFocus);
 
     // Also listen for Tauri window focus events
-    const unlisten = listen("tauri://focus", handleFocus);
+    void listen("tauri://focus", handleFocus).then((fn) => {
+      if (disposed) fn();
+      else unlistenTauri = fn;
+    });
 
     return () => {
+      disposed = true;
       window.removeEventListener("focus", handleFocus);
-      unlisten.then((fn) => fn());
+      unlistenTauri?.();
     };
   }, [fetchActiveRemoteServer, refreshRemoteServers]);
 

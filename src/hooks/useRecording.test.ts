@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useRecording } from "./useRecording";
@@ -240,5 +241,73 @@ describe("useRecording", () => {
       emitMockEvent("recording-state-changed", { state: "idle", error: null });
     });
     expect(result.current.state).toBe("idle");
+  });
+
+  it("cleans up all listeners if unmounted mid-registration (including StrictMode)", async () => {
+    const pending: Array<{ resolve: (unlisten: () => void) => void; unlisten: ReturnType<typeof vi.fn<() => void>> }> = [];
+    const originalImpl = mockListen.getMockImplementation();
+    mockListen.mockImplementation(
+      () =>
+        new Promise<() => void>((resolve) => {
+          const unlisten = vi.fn<() => void>();
+          pending.push({ resolve, unlisten });
+        }),
+    );
+
+    try {
+      const { unmount } = renderHook(() => useRecording(), { wrapper: StrictMode });
+      // StrictMode mounts, unmounts, and remounts -> 5 listeners per mount, all started concurrently
+      expect(pending).toHaveLength(10);
+
+      // First mount's 5 listeners resolve after StrictMode cleaned it up -> must immediately unlisten
+      await act(async () => {
+        for (let i = 0; i < 5; i++) {
+          pending[i].resolve(pending[i].unlisten);
+        }
+      });
+      for (let i = 0; i < 5; i++) {
+        expect(pending[i].unlisten).toHaveBeenCalledTimes(1);
+      }
+
+      // Second mount's 5 listeners resolve while still mounted -> must stay active
+      await act(async () => {
+        for (let i = 5; i < 10; i++) {
+          pending[i].resolve(pending[i].unlisten);
+        }
+      });
+      for (let i = 5; i < 10; i++) {
+        expect(pending[i].unlisten).not.toHaveBeenCalled();
+      }
+
+      unmount();
+      for (let i = 5; i < 10; i++) {
+        expect(pending[i].unlisten).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      if (originalImpl) mockListen.mockImplementation(originalImpl);
+      else mockListen.mockReset();
+    }
+  });
+
+  it("does not re-render non-subscribed consumers across recording transitions while reading fresh state", async () => {
+    let renders = 0;
+    const { result } = renderHook(() => {
+      renders += 1;
+      return useRecording({ subscribe: false });
+    });
+
+    await waitFor(() => {
+      expect(mockListen).toHaveBeenCalledTimes(5);
+    });
+    expect(renders).toBe(1);
+
+    for (const nextState of ["starting", "recording", "stopping", "transcribing", "idle"] as const) {
+      act(() => {
+        emitMockEvent("recording-state-changed", { state: nextState, error: null });
+      });
+      expect(result.current.state).toBe(nextState);
+    }
+
+    expect(renders).toBe(1);
   });
 });

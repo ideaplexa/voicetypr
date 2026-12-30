@@ -1,9 +1,12 @@
 import { AlertCircle, RefreshCw, Bug } from "lucide-react";
-import React, { useState } from "react";
+import React, { lazy, Suspense, useState } from "react";
 import { ErrorBoundary as ReactErrorBoundary, type FallbackProps } from "react-error-boundary";
 import { Button } from "./ui/button";
-import { CrashReportDialog } from "./CrashReportDialog";
 import { createLogger } from "@/lib/logger";
+
+const CrashReportDialog = lazy(() =>
+  import("./CrashReportDialog").then((m) => ({ default: m.CrashReportDialog })),
+);
 
 const log = createLogger("error-boundary");
 
@@ -50,12 +53,14 @@ function ErrorFallback({ error, resetErrorBoundary }: ErrorFallbackProps) {
       </div>
 
       {showReportDialog && (
-        <CrashReportDialog
-          error={asError(error)}
-          isOpen={showReportDialog}
-          onClose={() => setShowReportDialog(false)}
-          onRetry={resetErrorBoundary}
-        />
+        <Suspense fallback={null}>
+          <CrashReportDialog
+            error={asError(error)}
+            isOpen={showReportDialog}
+            onClose={() => setShowReportDialog(false)}
+            onRetry={resetErrorBoundary}
+          />
+        </Suspense>
       )}
     </>
   );

@@ -1,12 +1,10 @@
 import { getOnboardingPreview } from "@/components/onboarding/onboardingPreview";
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { onContinueSetup } from "@/components/onboarding/setupSteps";
 import { AppErrorBoundary } from "@/components/ErrorBoundary";
 import { AppShell } from "@/components/AppShell";
 import { resolveScreen, type ScreenId, type SettingsPane } from "@/components/navigation";
-import { OnboardingDesktop } from "@/components/onboarding/OnboardingDesktop";
 import { LoadingState } from "@/components/onboarding/OnboardingChrome";
-import { UpdateAnnouncementDialog } from "@/components/UpdateAnnouncementDialog";
 import { PrivacyConsentDialog } from "@/components/PrivacyConsentDialog";
 import { useReadiness } from "@/contexts/ReadinessContext";
 import { useLicense } from "@/contexts/LicenseContext";
@@ -21,6 +19,17 @@ import { reportFrontendError } from "@/lib/reportFrontendError";
 import { useOnboardingRecovery } from "@/components/app/useOnboardingRecovery";
 
 import type { SourceFilter } from "@/components/sections/models/types";
+
+const OnboardingDesktop = lazy(() =>
+  import("@/components/onboarding/OnboardingDesktop").then((m) => ({
+    default: m.OnboardingDesktop,
+  })),
+);
+const UpdateAnnouncementDialog = lazy(() =>
+  import("@/components/UpdateAnnouncementDialog").then((m) => ({
+    default: m.UpdateAnnouncementDialog,
+  })),
+);
 
 const progressOf = (progress: Record<string, number>) => progress;
 const NO_PROGRESS: Record<string, number> = {};
@@ -75,6 +84,10 @@ export function AppContainer() {
   const hasCompletedOnboardingRef = useRef(false);
 
   const { justUpdatedVersion, setJustUpdatedVersion } = useAppBootstrap(settings);
+  const [updateDialogMounted, setUpdateDialogMounted] = useState(false);
+  if (justUpdatedVersion && !updateDialogMounted) {
+    setUpdateDialogMounted(true);
+  }
 
   // Finishing onboarding while the engine still downloads opens the app; the
   // download carries on and Home shows what is still needed.
@@ -133,24 +146,26 @@ export function AppContainer() {
   if (showOnboarding) {
     return (
       <AppErrorBoundary onError={reportFrontendError}>
-        <OnboardingDesktop
-          previewStep={getOnboardingPreview()}
-          onCompletionStart={markOnboardingCompletionStarted}
-          onCompletionError={clearOnboardingCompletionMarker}
-          onComplete={() => {
-            setFinishedOnboarding(true);
-            refreshSettings();
-            void modelAvailability.checkModels();
-          }}
-          onOpenAnyway={() => openAnyway("setup")}
-          licenseStatus={licenseStatus}
-          licenseCheckFailed={checkFailed}
-          onStartTrial={(name, email) => startTrial(name, email, { quiet: true })}
-          onActivateLicense={(key) => activateLicense(key, { quiet: true })}
-          onRecheckLicense={checkStatus}
-          onOpenPricing={openPurchasePage}
-          modelManagement={{ ...modelManagement, downloadProgress }}
-        />
+        <Suspense fallback={null}>
+          <OnboardingDesktop
+            previewStep={getOnboardingPreview()}
+            onCompletionStart={markOnboardingCompletionStarted}
+            onCompletionError={clearOnboardingCompletionMarker}
+            onComplete={() => {
+              setFinishedOnboarding(true);
+              refreshSettings();
+              void modelAvailability.checkModels();
+            }}
+            onOpenAnyway={() => openAnyway("setup")}
+            licenseStatus={licenseStatus}
+            licenseCheckFailed={checkFailed}
+            onStartTrial={(name, email) => startTrial(name, email, { quiet: true })}
+            onActivateLicense={(key) => activateLicense(key, { quiet: true })}
+            onRecheckLicense={checkStatus}
+            onOpenPricing={openPurchasePage}
+            modelManagement={{ ...modelManagement, downloadProgress }}
+          />
+        </Suspense>
       </AppErrorBoundary>
     );
   }
@@ -170,10 +185,14 @@ export function AppContainer() {
         onSourceFilterChange={setSourceFilter}
       />
       {(settings?.onboarding_completed === true || openedWithoutFinishing === "setup") && <PrivacyConsentDialog />}
-      <UpdateAnnouncementDialog
-        version={justUpdatedVersion}
-        onClose={() => setJustUpdatedVersion(null)}
-      />
+      {updateDialogMounted && (
+        <Suspense fallback={null}>
+          <UpdateAnnouncementDialog
+            version={justUpdatedVersion}
+            onClose={() => setJustUpdatedVersion(null)}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

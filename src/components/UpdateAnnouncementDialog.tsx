@@ -1,6 +1,9 @@
-import { useState } from "react";
-import { WhatsNewDialog } from "@/components/WhatsNewDialog";
+import { lazy, Suspense, useState } from "react";
 import { Button } from "@/components/ui/button";
+
+const WhatsNewDialog = lazy(() =>
+  import("@/components/WhatsNewDialog").then((m) => ({ default: m.WhatsNewDialog })),
+);
 import {
   Dialog,
   DialogContent,
@@ -53,7 +56,11 @@ export function UpdateAnnouncementDialog({ version, onClose }: UpdateAnnouncemen
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    <WhatsNewDialog version={notesVersion} onClose={() => setNotesVersion(null)} />
+    {notesVersion && (
+      <Suspense fallback={null}>
+        <WhatsNewDialog version={notesVersion} onClose={() => setNotesVersion(null)} />
+      </Suspense>
+    )}
     </>
   );
 }

@@ -131,30 +131,29 @@ export function useTranscriptionHistory({
     };
 
     const setup = async () => {
-      await refreshHistory();
-
-      await register<TranscriptionAddedEvent>("transcription-added", (data) => {
-        const newItem = fromAddedEvent(data);
-        setLoadError(null);
-        const previous = historyRef.current;
-        if (previous.some((item) => item.id === newItem.id)) {
-          return;
-        }
-        const next = [newItem, ...previous].slice(0, limit);
-        historyRef.current = next;
-        setHistory(next);
-        if (includeTotalCount) {
-          setTotalCount((count) => count + 1);
-        }
-      });
-
-      await register("history-updated", () => {
-        void refreshHistory();
-      });
-
-      await register("transcription-updated", () => {
-        void refreshHistory();
-      });
+      await Promise.all([
+        refreshHistory(),
+        register<TranscriptionAddedEvent>("transcription-added", (data) => {
+          const newItem = fromAddedEvent(data);
+          setLoadError(null);
+          const previous = historyRef.current;
+          if (previous.some((item) => item.id === newItem.id)) {
+            return;
+          }
+          const next = [newItem, ...previous].slice(0, limit);
+          historyRef.current = next;
+          setHistory(next);
+          if (includeTotalCount) {
+            setTotalCount((count) => count + 1);
+          }
+        }),
+        register("history-updated", () => {
+          void refreshHistory();
+        }),
+        register("transcription-updated", () => {
+          void refreshHistory();
+        }),
+      ]);
     };
 
     void setup();

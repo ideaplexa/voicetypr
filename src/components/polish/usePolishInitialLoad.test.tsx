@@ -121,7 +121,9 @@ describe("Polish initial loader ownership", () => {
     expect(result.current.provider.openAIDefaultBaseUrl).toBe("https://new.example");
     expect(result.current.section.enhancementOptions.preset).toBe("Code");
     expect(result.current.section.writingSettings.custom_words[0].phrase).toBe(
-      blockedCommand === "get_writing_settings" ? "old" : "new",
+      blockedCommand === "get_writing_settings" || blockedCommand === "get_enhancement_options"
+        ? "old"
+        : "new",
     );
   });
 

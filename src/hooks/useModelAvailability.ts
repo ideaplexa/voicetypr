@@ -163,7 +163,7 @@ function deriveAvailabilityState(
 }
 
 export function useModelAvailability() {
-  const { settings } = useSettings();
+  const { settings, isLoading: settingsLoading } = useSettings();
   const selectedModel = settings?.current_model;
   const [state, setState] = useState<ModelAvailabilityState>(DEFAULT_STATE);
   const refreshGenerationRef = useRef(0);
@@ -263,76 +263,90 @@ export function useModelAvailability() {
     }
   }, [applyCanonicalAvailability]);
 
+  const waitingForSettings = settings === null && settingsLoading !== false;
   useEffect(() => {
+    if (waitingForSettings) return;
     const timeoutId = window.setTimeout(() => {
       void checkModels();
     }, 0);
 
     return () => window.clearTimeout(timeoutId);
-  }, [checkModels, selectedModel]);
+  }, [checkModels, selectedModel, waitingForSettings]);
 
   useEffect(() => {
+    let disposed = false;
+    let lastFocusRefreshAt = -Infinity;
+    let unlistenTauri: (() => void) | undefined;
+
     const handleFocus = () => {
+      if (disposed) return;
       const { remoteSelected, remoteStatus } = remoteStateRef.current;
-      if (remoteSelected && remoteStatus !== "online") {
-        void invoke("refresh_active_remote_server_status");
-      }
+      if (!remoteSelected || remoteStatus === "online") return;
+      const now = performance.now();
+      if (now - lastFocusRefreshAt < 250) return;
+      lastFocusRefreshAt = now;
+      void invoke("refresh_active_remote_server_status");
     };
 
     window.addEventListener("focus", handleFocus);
-    const unlistenTauriFocus = listen("tauri://focus", handleFocus);
+    void listen("tauri://focus", handleFocus).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenTauri = unlisten;
+    });
 
     return () => {
+      disposed = true;
       window.removeEventListener("focus", handleFocus);
-      unlistenTauriFocus.then((unlisten) => unlisten());
+      unlistenTauri?.();
     };
   }, []);
 
   useEffect(() => {
-    const unlistenDownloaded = listen("model-downloaded", () => {
-      checkModels();
-    });
+    let disposed = false;
+    let unsubs: Array<() => void> = [];
 
-    const unlistenDeleted = listen("model-deleted", () => {
-      checkModels();
-    });
-
-    const unlistenModelChanged = listen("model-changed", () => {
-      checkModels();
-    });
-
-    const unlistenCloudSaved = listen("stt-key-saved", () => {
-      checkModels();
-    });
-
-    const unlistenCloudRemoved = listen("stt-key-removed", () => {
-      checkModels();
-    });
-
-    const unlistenSharingChanged = listen("sharing-status-changed", () => {
-      checkModels();
-    });
-
-    const unlistenAvailability = listen("recognition-availability", (event) => {
-      refreshGenerationRef.current += 1;
-      applyCanonicalAvailability(
-        event.payload as RecognitionAvailabilitySnapshot,
-        latestAvailabilityRef.current.selectedModelAvailable,
+    void Promise.allSettled([
+      listen("model-downloaded", () => {
+        if (!disposed) void checkModels();
+      }),
+      listen("model-deleted", () => {
+        if (!disposed) void checkModels();
+      }),
+      listen("model-changed", () => {
+        if (!disposed) void checkModels();
+      }),
+      listen("stt-key-saved", () => {
+        if (!disposed) void checkModels();
+      }),
+      listen("stt-key-removed", () => {
+        if (!disposed) void checkModels();
+      }),
+      listen("sharing-status-changed", () => {
+        if (!disposed) void checkModels();
+      }),
+      listen("recognition-availability", (event) => {
+        if (disposed) return;
+        refreshGenerationRef.current += 1;
+        applyCanonicalAvailability(
+          event.payload as RecognitionAvailabilitySnapshot,
+          latestAvailabilityRef.current.selectedModelAvailable,
+        );
+      }),
+    ]).then((results) => {
+      const resolved = results.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
       );
+      if (disposed) {
+        resolved.forEach((unsub) => unsub());
+      } else {
+        unsubs = resolved;
+      }
     });
 
     return () => {
-      Promise.all([
-        unlistenDownloaded,
-        unlistenDeleted,
-        unlistenModelChanged,
-        unlistenCloudSaved,
-        unlistenCloudRemoved,
-        unlistenSharingChanged,
-        unlistenAvailability,
-      ]).then((unsubs) => {
-        unsubs.forEach((unsub) => unsub());
-      });
+      disposed = true;
+      unsubs.forEach((unsub) => unsub());
+      unsubs = [];
     };
   }, [applyCanonicalAvailability, checkModels]);
 

@@ -25,6 +25,7 @@ export interface QueueLayout { capsule?: TakeRow; rows: TakeRow[]; more: number 
 
 /** The queue as the pill shows it. One take finishing is the capsule alone, exactly as before the queue. */
 export class TakeQueue {
+  private static readonly EMPTY_LAYOUT: QueueLayout = { capsule: undefined, rows: [], more: 0 };
   private rows = new Map<number, TakeRow>();
   /** Every take the queue listed recently, with its app: its last card and notes are still its own. */
   private known = new Map<number, QueuedTake['app']>();
@@ -84,6 +85,7 @@ export class TakeQueue {
   get unfinished() { return [...this.rows.values()].filter(row => row.phase !== 'pasted' && row.phase !== 'need').length; }
   /** Rows in start order, the next to land nearest the capsule. With no take on the mic the capsule shows the oldest unfinished take. */
   layout(recording: number | undefined): QueueLayout {
+    if (this.rows.size === 0) return TakeQueue.EMPTY_LAYOUT;
     const ordered = [...this.rows.values()].sort((a, b) => a.generation - b.generation);
     const capsule = recording === undefined ? ordered.find(row => row.phase !== 'pasted' && row.phase !== 'need') : undefined;
     const rows = ordered.filter(row => row !== capsule && row.generation !== recording);
@@ -92,7 +94,7 @@ export class TakeQueue {
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
-interface RowView { el: HTMLElement; app: AppIcon; key: string; time: HTMLElement; x: HTMLButtonElement }
+interface RowView { el: HTMLElement; app: AppIcon; key: string; time: HTMLElement; x: HTMLButtonElement; lastTime: string; lastTransform: string }
 const arc = (colour: string) => `<svg viewBox="0 0 16 16" class="spin" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="${colour}" stroke-width="2" stroke-linecap="round" stroke-dasharray="13.3 44"/></svg>`;
 const ring = '<svg viewBox="0 0 17 17" aria-hidden="true"><circle cx="8.5" cy="8.5" r="7"/><path d="M5.3 8.7l2.2 2.2 4.2-4.4"/></svg>';
 
@@ -103,33 +105,55 @@ export class TakeRowsView {
   private views = new Map<number, RowView>();
   private shown: TakeRow[] = [];
   private geometry: PillGeometry = { anchor: 'bottom-center', anchorX: 220, anchorY: 414 };
+  private lastAnchor = '';
+  private lastLeft = '';
+  private lastTop = '';
+  private lastMoreText = '';
+  private lastMoreHidden = true;
+  private lastMoreTransform = '';
   constructor(root: HTMLElement, private deps: { cancel(generation: number): Promise<unknown>; icon(key: string): Promise<unknown> }) {
     this.container.className = 'take-rows';
     this.more.className = 'take-more'; this.more.hidden = true;
     this.container.append(this.more); root.prepend(this.container);
   }
-  setGeometry(geometry: PillGeometry) { this.geometry = geometry; }
+  setGeometry(geometry: PillGeometry) {
+    if (this.geometry.anchor === geometry.anchor && this.geometry.anchorX === geometry.anchorX && this.geometry.anchorY === geometry.anchorY) return;
+    this.geometry = { anchor: geometry.anchor, anchorX: geometry.anchorX, anchorY: geometry.anchorY };
+  }
   /** How much further out today's cards sit with rows beside the capsule: a row gap beyond the last row. */
   get extent() { return this.shown.length ? CAPSULE_GAP + this.shown.length * (ROW_HEIGHT + ROW_GAP) - CARD_GAP : 0; }
   get count() { return this.shown.length; }
   /** `beyond` is how far today's cards reach past the rows; "+N more" sits past them, never under a card. */
   render(layout: QueueLayout, now: number, enabled: boolean, beyond = 0) {
-    this.shown = enabled ? layout.rows : [];
+    const nextShown = enabled ? layout.rows : [];
+    const moreHidden = !enabled || layout.more === 0;
+    if (nextShown.length === 0 && this.views.size === 0 && moreHidden && this.lastMoreHidden && this.shown.length === 0) {
+      return;
+    }
+    this.shown = nextShown;
     const top = this.geometry.anchor.startsWith('top-'), direction = top ? 1 : -1;
     for (const [generation, view] of this.views) if (!this.shown.some(row => row.generation === generation)) { view.app.destroy(); view.el.remove(); this.views.delete(generation); }
     this.shown.forEach((row, index) => {
       const view = this.views.get(row.generation) ?? this.create(row);
       const key = `${row.phase}:${row.words}:${row.app.name}:${row.app.icon_key ?? ''}`;
       if (view.key !== key) this.fill(view, row, key);
-      view.time.textContent = row.phase === 'transcribing' ? elapsed(Math.max(0, (now - row.since) / 1000)) : '';
-      view.el.style.transform = `translateY(${direction * index * (ROW_HEIGHT + ROW_GAP)}px)`;
+      const timeText = row.phase === 'transcribing' ? elapsed(Math.max(0, (now - row.since) / 1000)) : '';
+      if (view.lastTime !== timeText) { view.lastTime = timeText; view.time.textContent = timeText; }
+      const transform = `translateY(${direction * index * (ROW_HEIGHT + ROW_GAP)}px)`;
+      if (view.lastTransform !== transform) { view.lastTransform = transform; view.el.style.transform = transform; }
     });
-    this.more.textContent = queueCopy.more(layout.more);
-    this.more.hidden = !enabled || layout.more === 0;
-    this.more.style.transform = `translateY(${direction * (this.shown.length * (ROW_HEIGHT + ROW_GAP) + (beyond > 0 ? beyond + ROW_GAP : 0))}px)`;
-    this.container.dataset.anchor = this.geometry.anchor;
-    this.container.style.left = `${this.geometry.anchorX}px`;
-    this.container.style.top = `${this.geometry.anchorY + direction * (CARD_GAP + CAPSULE_GAP)}px`;
+    const moreText = queueCopy.more(layout.more);
+    if (this.lastMoreText !== moreText) { this.lastMoreText = moreText; this.more.textContent = moreText; }
+    if (this.lastMoreHidden !== moreHidden) { this.lastMoreHidden = moreHidden; this.more.hidden = moreHidden; }
+    if (!moreHidden) {
+      const moreTransform = `translateY(${direction * (this.shown.length * (ROW_HEIGHT + ROW_GAP) + (beyond > 0 ? beyond + ROW_GAP : 0))}px)`;
+      if (this.lastMoreTransform !== moreTransform) { this.lastMoreTransform = moreTransform; this.more.style.transform = moreTransform; }
+    }
+    if (this.lastAnchor !== this.geometry.anchor) { this.lastAnchor = this.geometry.anchor; this.container.dataset.anchor = this.geometry.anchor; }
+    const left = `${this.geometry.anchorX}px`;
+    if (this.lastLeft !== left) { this.lastLeft = left; this.container.style.left = left; }
+    const topPx = `${this.geometry.anchorY + direction * (CARD_GAP + CAPSULE_GAP)}px`;
+    if (this.lastTop !== topPx) { this.lastTop = topPx; this.container.style.top = topPx; }
   }
   private create(row: TakeRow) {
     const el = document.createElement('div'); el.className = 'take-row'; el.dataset.generation = String(row.generation);
@@ -137,7 +161,7 @@ export class TakeRowsView {
     const x = document.createElement('button'); x.type = 'button'; x.className = 'round take-cancel'; x.setAttribute('aria-label', queueCopy.cancel); x.innerHTML = icon('close', 12);
     x.onclick = () => { x.disabled = true; void this.deps.cancel(row.generation).catch(() => { x.disabled = false; }); };
     el.append(x); this.container.append(el);
-    const view = { el, app: new AppIcon(el.querySelector<HTMLElement>('.appico')!), key: '', time: el.querySelector<HTMLElement>('.t')!, x };
+    const view: RowView = { el, app: new AppIcon(el.querySelector<HTMLElement>('.appico')!), key: '', time: el.querySelector<HTMLElement>('.t')!, x, lastTime: '', lastTransform: '' };
     this.views.set(row.generation, view);
     return view;
   }
