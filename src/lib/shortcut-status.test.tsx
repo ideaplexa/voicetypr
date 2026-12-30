@@ -1,7 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { NeedsYou } from "@/components/tabs/overview/NeedsAndTips";
+import { NeedsStrip } from "@/components/history/NeedsStrip";
 import { ShortcutStatusNotice } from "@/components/sections/recording/ShortcutStatusNotice";
 import { homeNeeds } from "@/lib/home-needs";
 import { shortcutNotice, type ShortcutStatus } from "@/lib/shortcut-status";
@@ -63,10 +63,10 @@ describe("shortcutNotice", () => {
   });
 });
 
-it("shows the Home row with Choose a shortcut as its only action", async () => {
+it("shows the Needs-you row with Choose a shortcut as its only action", async () => {
   const rows = homeNeeds({ kept: [], updateVersion: null, status: { label: "Ready", ready: true }, accessibilityMissing: false, shortcut: { reason } });
   const act = vi.fn();
-  render(<NeedsYou rows={rows} onAct={act} />);
+  render(<NeedsStrip rows={rows} onAct={act} />);
   expect(screen.getByText(reason)).toBeInTheDocument();
   expect(screen.getAllByRole("button")).toHaveLength(1);
   await userEvent.setup().click(screen.getByRole("button", { name: /^Choose a shortcut:/ }));

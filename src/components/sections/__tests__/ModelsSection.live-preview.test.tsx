@@ -223,14 +223,13 @@ describe("ModelsSection per-model options", () => {
     expect(screen.queryByRole("switch", { name: "Real-time words" })).not.toBeInTheDocument();
   });
 
-  it("shows Real-time words under the selected model when it streams", async () => {
+  it("shows Real-time words without opening Advanced when the model streams", async () => {
     mockCapabilities = makeCapabilities(true);
     renderSection();
-    await expandAdvanced();
 
     expect(await screen.findByRole("switch", { name: "Real-time words" })).toBeEnabled();
     expect(screen.getByTestId("language-selection")).toHaveTextContent("every language");
-    expect(screen.getByText("Transcribe while you talk — final text arrives faster")).toBeInTheDocument();
+    expect(screen.getByText("Transcribe while you talk, so final text arrives faster.")).toBeInTheDocument();
   });
 
   it("shows paragraph and filler options by engine and language", async () => {

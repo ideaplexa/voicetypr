@@ -1,5 +1,6 @@
 //! Local register profiles. Only validated app keys and numeric aggregates are persisted.
 use crate::commands::dictionary_suggestions::DictionarySuggestion;
+use crate::context_capture::app_display_name;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -69,11 +70,12 @@ pub(crate) fn active_app(app: &AppHandle) -> Option<ActiveApp> {
     if keytrigger::backend::secure_input_enabled() {
         return None;
     }
-    let key = app_key(&window.app_name)?;
-    Some(ActiveApp {
-        key,
-        app_name: window.app_name,
-    })
+    let app_name = crate::context_capture::app_display_name::window_name(
+        window.app_name,
+        &window.process_path,
+    );
+    let key = app_key(&app_name)?;
+    Some(ActiveApp { key, app_name })
 }
 
 pub(crate) fn active_key(app: &AppHandle) -> Option<String> {
@@ -120,6 +122,24 @@ fn mutate(dir: &Path, load_existing: bool, change: impl FnOnce(&mut Profiles)) -
     Ok(())
 }
 
+/// Whether two profile keys name one app, as `visual-studio-code` and
+/// `vs-code` do since apps are recorded under their product names.
+fn same_app_key(left: &str, right: &str) -> bool {
+    let product =
+        |key: &str| app_display_name::product_where(|alias| app_key(alias).as_deref() == Some(key));
+    left == right || product(left).is_some_and(|name| product(right) == Some(name))
+}
+
+/// The key already holding this app's profile, so learned tone survives a
+/// rename. Stored keys are never rewritten: sync IDs are derived from them.
+fn stored_key(profiles: &Profiles, key: &str) -> String {
+    profiles
+        .iter()
+        .filter(|(stored, _)| same_app_key(stored, key))
+        .max_by_key(|(_, profile)| profile.updated_at_ms)
+        .map_or_else(|| key.to_owned(), |(stored, _)| stored.clone())
+}
+
 fn record(
     dir: &Path,
     key: String,
@@ -129,6 +149,7 @@ fn record(
 ) -> io::Result<()> {
     let observation = extract_tone_observation(delivered, edited);
     mutate(dir, true, |profiles| {
+        let key = stored_key(profiles, &key);
         if profiles.len() >= MAX_APPS && !profiles.contains_key(&key) {
             let oldest = profiles
                 .iter()
@@ -158,8 +179,9 @@ fn guidance(dir: &Path, name: &str, enabled: bool, keep_words: bool) -> Option<S
     if !allowed(enabled, keep_words) {
         return None;
     }
-    let key = app_key(name)?;
-    load(dir).ok()?.get(&key)?.prompt_guidance()
+    let profiles = load(dir).ok()?;
+    let key = stored_key(&profiles, &app_key(name)?);
+    profiles.get(&key)?.prompt_guidance()
 }
 
 pub(crate) fn prompt_guidance(
@@ -384,10 +406,10 @@ pub(crate) fn reset_tone_profiles(app: AppHandle, key: Option<String>) -> Result
     let dir = app.path().app_data_dir().map_err(|_| STORE_ERROR)?;
     let mut pending = PENDING.lock().map_err(|_| STORE_ERROR)?;
     reset(&dir, key.as_deref()).map_err(|_| STORE_ERROR)?;
-    if pending
-        .as_ref()
-        .is_some_and(|sample| key.as_ref().is_none_or(|key| *key == sample.app_key))
-    {
+    if pending.as_ref().is_some_and(|sample| {
+        key.as_ref()
+            .is_none_or(|key| same_app_key(key, &sample.app_key))
+    }) {
         pending.take();
     }
     drop(pending);
@@ -464,6 +486,36 @@ mod tests {
 
     fn add(dir: &Path, key: &str, now: u64) {
         record(dir, key.into(), "Hey, I'll send it", None, now).unwrap();
+    }
+
+    #[test]
+    fn a_profile_saved_under_an_old_app_name_stays_reachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        for now in 1..=20 {
+            add(path, "visual-studio-code", now);
+        }
+        let learned = guidance(path, "Visual Studio Code", true, false);
+        assert!(learned.is_some());
+        assert_eq!(guidance(path, "VS Code", true, false), learned);
+
+        add(path, &app_key("VS Code").unwrap(), 21);
+        let profiles = load(path).unwrap();
+        assert_eq!(
+            profiles.keys().collect::<Vec<_>>(),
+            vec!["visual-studio-code"]
+        );
+        assert_eq!(profiles["visual-studio-code"].sample_count, 21);
+
+        for (stored, name) in [
+            ("msedge", "Microsoft Edge"),
+            ("olk", "Outlook"),
+            ("winword", "Microsoft Word"),
+        ] {
+            assert!(same_app_key(stored, &app_key(name).unwrap()), "{stored}");
+        }
+        assert!(!same_app_key("pwsh", "windows-powershell"));
+        assert!(!same_app_key("powershell", "powershell-7"));
     }
 
     #[test]

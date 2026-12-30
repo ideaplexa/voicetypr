@@ -31,6 +31,8 @@ pub enum AccountError {
     Storage,
     BillingAccountNotFound,
     SyncLimitExceeded,
+    /// Local-Only Mode or organization policy; nothing was sent.
+    BlockedByPolicy,
 }
 
 impl AccountError {
@@ -53,6 +55,7 @@ impl AccountError {
             Self::Storage => "account_storage",
             Self::BillingAccountNotFound => "account_billing_not_found",
             Self::SyncLimitExceeded => "account_sync_limit_exceeded",
+            Self::BlockedByPolicy => "account_blocked_by_policy",
         }
     }
 
@@ -240,7 +243,9 @@ impl AccountApiClient {
     }
 }
 
+/// Every account request leaves through here, sign-out included.
 async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, AccountError> {
+    crate::account::ensure_allowed()?;
     let response = request.send().await.map_err(|_| AccountError::Network)?;
     let status = response.status();
     if !status.is_success() {

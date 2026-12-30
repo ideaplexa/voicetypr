@@ -301,6 +301,7 @@ pub(crate) fn error_category(error: &AiProviderError) -> &'static str {
         AiProviderError::Network => "network",
         AiProviderError::BadResponse => "bad_response",
         AiProviderError::Internal => "internal",
+        AiProviderError::PolicyBlocked => "policy_blocked",
         AiProviderError::OutputGuard(reason) => reason.code(),
         AiProviderError::CliAuthRequired(_) => "cli_auth_required",
         AiProviderError::CliOutdated(_) => "cli_outdated",

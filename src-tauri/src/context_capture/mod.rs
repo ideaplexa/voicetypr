@@ -1,4 +1,5 @@
 //! Ephemeral, generation-owned nearby text. Nothing in this module enters History.
+pub(crate) mod app_display_name;
 mod browser_site;
 pub(crate) mod cli;
 

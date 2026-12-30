@@ -35,6 +35,11 @@ vi.mock("@/utils/crashReport", () => ({
   submitManualReport: vi.fn(),
 }));
 
+const policy = vi.hoisted(() => ({ localOnly: false }));
+vi.mock("@/hooks/useEnterprisePolicy", () => ({
+  useEnterprisePolicy: () => ({ policy: { local_only: policy.localOnly } }),
+}));
+
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn().mockResolvedValue("2.1.0-beta.2") }));
 
 let writeTextMock: MockInstance<(data: string) => Promise<void>>;
@@ -69,6 +74,7 @@ async function fillRequiredReportFields(
 describe("ReportProblemSection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    policy.localOnly = false;
     vi.mocked(gatherManualReportData).mockResolvedValue(reportData);
     vi.mocked(buildReportBody).mockReturnValue("REPORT BODY with The app broke");
     vi.mocked(submitManualReport).mockResolvedValue({ success: true, message: "Report submitted" });
@@ -79,6 +85,22 @@ describe("ReportProblemSection", () => {
       });
     }
     writeTextMock = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  });
+
+  it("never sends in Local-only, and still copies diagnostics", async () => {
+    policy.localOnly = true;
+    const user = userEvent.setup();
+    writeTextMock = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(<ReportProblemSection />);
+    expect(
+      screen.getByText("Sending reports is off in Local-only. You can still copy diagnostics."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send report" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+    await waitFor(() =>
+      expect(writeTextMock).toHaveBeenCalledWith("REPORT BODY with The app broke"),
+    );
+    expect(submitManualReport).not.toHaveBeenCalled();
   });
 
   it("requires a valid email and issue details before submitting", async () => {
@@ -106,19 +128,18 @@ describe("ReportProblemSection", () => {
     render(<ReportProblemSection />);
     expect(screen.getByRole("heading", { name: "Help & feedback" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Report a problem" })).toBeInTheDocument();
-    expect(screen.getByText(/Automatically includes app version/)).toBeInTheDocument();
+    expect(screen.getByText(/We include your app version/)).toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.queryByText(/discord/i)).not.toBeInTheDocument();
   });
 
-  it("opens Troubleshooting and Shortcuts in Settings", async () => {
+  it("opens Troubleshooting in Settings", async () => {
     const user = userEvent.setup();
     const navigate = vi.fn();
     render(<ReportProblemSection onNavigateSettingsPane={navigate} />);
     await user.click(screen.getByRole("button", { name: "Troubleshooting" }));
     expect(navigate).toHaveBeenLastCalledWith("advanced");
-    await user.click(screen.getByRole("button", { name: "Shortcuts" }));
-    expect(navigate).toHaveBeenLastCalledWith("shortcuts");
+    expect(screen.queryByRole("button", { name: "Shortcuts" })).not.toBeInTheDocument();
   });
 
   it("shows the installed version and opens the existing update announcement", async () => {
@@ -128,7 +149,11 @@ describe("ReportProblemSection", () => {
     await user.click(screen.getByRole("button", { name: "What's new" }));
     expect(screen.getByRole("dialog", { name: "What's new" })).toBeInTheDocument();
     expect(screen.getByText("Voicetypr 2.1.0-beta.2")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.getByRole("link", { name: "Full changelog" })).toHaveAttribute(
+      "href",
+      "https://voicetypr.com/changelog#v2.1.0-beta.2",
+    );
+    await user.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 

@@ -67,7 +67,7 @@ describe("useAppEvents registration lifecycle", () => {
       }
     });
     expect(setActiveSection).toHaveBeenCalledTimes(1);
-    expect(setActiveSection).toHaveBeenCalledWith("home");
+    expect(setActiveSection).toHaveBeenCalledWith("history");
     mounted.unmount();
     expect(listeners.get("hotkey-registration-failed")?.size).toBe(0);
     expect(listeners.get("navigate-to-overview")?.size).toBe(0);
@@ -293,14 +293,14 @@ describe("useAppEvents registration lifecycle", () => {
       }
     });
 
-    it("opens Home for a missing engine instead of forcing setup back", async () => {
+    it("opens History for a missing engine instead of forcing setup back", async () => {
       localStorage.setItem("setup_resume_step", "source");
       localStorage.setItem("setup_left_for_later", "1");
       const options = mount();
       await act(async () => pendingOverview.forEach((resolve) => resolve()));
       await waitFor(() => expect(listeners.get("no-models-error")?.size).toBe(1));
       fire("no-models-error", { message: "No models" });
-      await waitFor(() => expect(options.setActiveSection).toHaveBeenCalledWith("home"));
+      await waitFor(() => expect(options.setActiveSection).toHaveBeenCalledWith("history"));
     });
   });
 });

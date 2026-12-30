@@ -116,7 +116,7 @@ export function ApiKeyModal({
   const resolvedTitle = title ?? `Add ${displayName} API Key`;
   const resolvedDescription =
     description ??
-    `Enter your API key to enable ${displayName}. Your key is stored securely in the system keychain.`;
+    `Enter your API key to enable ${displayName}. Your key is encrypted and stays on this computer.`;
 
   const form = (
     <form onSubmit={handleSubmit}>

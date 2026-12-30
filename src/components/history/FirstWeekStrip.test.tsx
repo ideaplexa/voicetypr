@@ -24,12 +24,12 @@ vi.mock("@/components/sections/recording/useRecordingHotkey", () => ({ useRecord
 vi.mock("@/lib/primary-shortcut", () => ({ loadEffectivePrimaryShortcut: async () => ({ mode: mock.mode, hotkey: "Alt+Space", binding: null }) }));
 vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: () => undefined }));
 
-import { FirstWeekCard } from "./FirstWeekCard";
+import { FirstWeekStrip } from "./FirstWeekStrip";
 
-const renderCard = (onNavigate = vi.fn()) => render(<FirstWeekCard sourceReady polishOn={false} polishReady="needs_provider" dictionaryEmpty holdToTalk={false} shortcut={["⌥", "Space"]} onNavigate={onNavigate} />);
+const renderCard = (onNavigate = vi.fn()) => render(<FirstWeekStrip sourceReady polishOn={false} polishReady="needs_provider" dictionaryEmpty holdToTalk={false} onNavigate={onNavigate} />);
 const savedProgress = () => mock.invoke.mock.calls.filter(([command]) => command === "set_first_week_progress").map(([, args]) => (args as { progress: FirstWeekProgress }).progress);
 
-describe("FirstWeekCard on Home", () => {
+describe("FirstWeekStrip on History", () => {
   beforeEach(() => {
     mock.progress = { day: 1, last_seen: localDate(new Date()), dismissed: [] };
     mock.mode = "toggle";
@@ -37,13 +37,13 @@ describe("FirstWeekCard on Home", () => {
     mock.invoke.mockImplementation(async (command: string) => command === "get_sharing_status" ? { enabled: false } : undefined);
   });
 
-  it("starts day 1 the first time Home opens, through its own command", async () => {
+  it("starts day 1 the first time History opens, through its own command", async () => {
     mock.progress = { day: 0, last_seen: null, dismissed: [] };
     renderCard();
     await waitFor(() => expect(savedProgress()).toEqual([{ day: 1, last_seen: localDate(new Date()), dismissed: [] }]));
   });
 
-  it("puts the card away when Hold to talk really turned on", async () => {
+  it("puts the line away when Hold to talk really turned on", async () => {
     mock.changeRecordingMode.mockImplementation(async () => { mock.mode = "hold"; });
     const onNavigate = vi.fn();
     renderCard(onNavigate);
@@ -52,7 +52,7 @@ describe("FirstWeekCard on Home", () => {
     expect(onNavigate).toHaveBeenCalledWith("recording");
   });
 
-  it("keeps the card when turning on Hold to talk failed", async () => {
+  it("keeps the line when turning on Hold to talk failed", async () => {
     mock.changeRecordingMode.mockImplementation(async () => undefined);
     const onNavigate = vi.fn();
     renderCard(onNavigate);
@@ -66,5 +66,15 @@ describe("FirstWeekCard on Home", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hide “Hold to talk”" }));
     await waitFor(() => expect(savedProgress()).toEqual([{ ...mock.progress, dismissed: ["hold"] }]));
     expect(mock.changeRecordingMode).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [3, "Polish: removes ums and fixes punctuation", "Set up Polish"],
+    [4, "Say “scratch that” to undo a sentence", "Turn on"],
+  ])("words the day %i tip", (day, title, action) => {
+    mock.progress = { ...mock.progress, day };
+    renderCard();
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: action })).toBeInTheDocument();
   });
 });

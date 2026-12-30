@@ -12,14 +12,15 @@ const statusLabels: Record<CaptureStatus, string> = {
   disabled: "Not captured: Polish or nearby text is off.",
   secure: "Not captured: protected field or app.",
   denied: "Not captured: access is unavailable.",
-  unsupported: "Not captured: this target is not supported.",
+  unsupported: "Can't read nearby text in this app.",
   timeout: "Not captured: capture timed out.",
   target_changed: "Not captured: the target changed.",
 };
 
-export function PolishContextSetting({ checked, onCheckedChange }: {
+export function PolishContextSetting({ checked, onCheckedChange, disabled }: {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
+  disabled?: boolean;
 }) {
   const [latest, setLatest] = useState<CaptureUpdate | null>(null);
   useTauriEvent<CaptureUpdate>("polish-context-status", (update) => {
@@ -27,8 +28,8 @@ export function PolishContextSetting({ checked, onCheckedChange }: {
   });
   return <SettingRow title="Use nearby text" htmlFor="polish-context-enabled"
     description={<>
-      When Polish is on, text before your cursor and your selection are sent to your chosen Polish provider, including cloud providers. Voicetypr does not save this context.
+      Sends the text around your cursor to your Polish provider so names and tone match. Voicetypr doesn't save it.
       {checked && latest && <span className="mt-1 block" role="status">{statusLabels[latest.status]}</span>}
     </>}
-    control={<Switch id="polish-context-enabled" aria-label="Use nearby text" checked={checked} onCheckedChange={onCheckedChange} />} />;
+    control={<Switch id="polish-context-enabled" aria-label="Use nearby text" checked={checked} onCheckedChange={onCheckedChange} disabled={disabled} />} />;
 }

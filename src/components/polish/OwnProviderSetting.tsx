@@ -12,12 +12,13 @@ function authBannerCopy(message: string) {
   return message.startsWith(CLI_AUTH_PREFIX) ? message : API_KEY_AUTH_COPY;
 }
 
-export type PolishProviderStatus = "ready" | "update_required" | "needs_setup" | "problem";
+export type PolishProviderStatus = "ready" | "update_required" | "needs_setup" | "problem" | "blocked";
 
 const STATUS_COPY: Record<PolishProviderStatus, { label: string; className: string }> = {
   ready: { label: "Ready", className: "border-transparent bg-sage-bg text-sage" },
   update_required: { label: "Update required", className: "border-transparent bg-warn-bg text-warn" },
   needs_setup: { label: "Needs setup", className: "border-border bg-muted/60 text-muted-foreground" },
+  blocked: { label: "Blocked", className: "border-transparent bg-warn-bg text-warn" },
   problem: { label: "Problem", className: "border-transparent bg-destructive/10 text-destructive" },
 };
 

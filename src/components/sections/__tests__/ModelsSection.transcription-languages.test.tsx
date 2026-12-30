@@ -71,7 +71,7 @@ function show(progress: Record<string, number> = {}) {
   return <SettingsProvider><Page progress={progress} /></SettingsProvider>;
 }
 
-const spokenTrigger = () => screen.findByRole("combobox", { name: /^Languages you speak/ });
+const spokenTrigger = () => screen.findByRole("combobox", { name: /^Other languages I speak/ });
 const dictationTrigger = () => screen.findByRole("combobox", { name: /^Dictating in/ });
 
 async function chooseLanguage(name: string) {
@@ -203,7 +203,7 @@ describe("Transcription languages", () => {
   it("T2 puts the three spoken languages before All languages in Dictating in", async () => {
     render(show());
     await userEvent.click(await dictationTrigger());
-    const first = await screen.findByRole("group", { name: "Languages you speak" });
+    const first = await screen.findByRole("group", { name: "Your languages" });
     const all = screen.getByRole("group", { name: "All languages" });
     expect(within(first).getAllByRole("option").map((item) => item.textContent)).toEqual(["English", "German", "Polish"]);
     expect(first.compareDocumentPosition(all) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -216,7 +216,7 @@ describe("Transcription languages", () => {
     expect(await screen.findByRole("group", { name: "Ticked" })).toBeInTheDocument();
     await userEvent.type(screen.getByPlaceholderText("Search languages..."), "French");
     await userEvent.click(await screen.findByRole("option", { name: "French" }));
-    expect(await screen.findByRole("combobox", { name: /Languages you speak: .*French/ })).toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: /Other languages I speak: .*French/ })).toBeInTheDocument();
     expect(saved.spoken_languages).toEqual(["en", "de", "pl", "fr"]);
     expect(ipc.invoke).not.toHaveBeenCalledWith("set_speech_language", expect.anything());
     expect(onSelect).not.toHaveBeenCalled();

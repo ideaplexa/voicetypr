@@ -69,3 +69,9 @@ export function formatPrimaryHotkeyLabel(
   }
   return "Not set";
 }
+
+/** The gesture that goes before the primary shortcut's keys. */
+export function shortcutVerb(mode: import("@/lib/primary-shortcut").PrimaryMode): "Hold" | "Press" | "Tap or hold" {
+  if (mode === "hybrid") return "Tap or hold";
+  return mode === "push_to_talk" ? "Hold" : "Press";
+}

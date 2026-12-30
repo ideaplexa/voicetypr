@@ -114,7 +114,7 @@ describe("UpdateService stale-offer recovery", () => {
     expect(service.getStatus().available).toEqual(staleOffer);
 
     currentOffer = freshOffer;
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
 
     await service.promptInstall();
 
@@ -147,7 +147,7 @@ describe("UpdateService stale-offer recovery", () => {
 
     await service.checkNow();
     currentOffer = freshOffer;
-    vi.mocked(message).mockResolvedValueOnce("Update").mockResolvedValueOnce("Cancel");
+    vi.mocked(message).mockResolvedValueOnce("Install and restart").mockResolvedValueOnce("Cancel");
 
     await service.promptInstall();
 
@@ -173,7 +173,7 @@ describe("UpdateService stale-offer recovery", () => {
 
     await service.checkNow();
     failCheck = true;
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
 
     await service.promptInstall();
 
@@ -208,7 +208,7 @@ describe("UpdateService stale-offer recovery", () => {
     });
 
     await service.checkNow();
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
 
     await service.promptInstall();
 
@@ -222,7 +222,7 @@ describe("UpdateService stale-offer recovery", () => {
   it("clears the cached offer when install reports no update is currently available", async () => {
     mockDirectDistribution(beta);
     await service.checkNow();
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "get_distribution_info") return direct;
       if (command === "install_app_update") throw "No update is currently available";
@@ -288,7 +288,7 @@ describe("UpdateService stale-offer recovery", () => {
     const staleCheck = service.checkNow();
     await vi.waitFor(() => expect(checkCount).toBe(2));
 
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
     await service.promptInstall();
     expect(service.getStatus()).toMatchObject({
       install: "idle",
@@ -336,7 +336,7 @@ describe("UpdateService stale-offer recovery", () => {
     const staleCheck = service.checkNow();
     await vi.waitFor(() => expect(checkCount).toBe(2));
 
-    vi.mocked(message).mockResolvedValueOnce("Update").mockResolvedValueOnce("Cancel");
+    vi.mocked(message).mockResolvedValueOnce("Install and restart").mockResolvedValueOnce("Cancel");
     await service.promptInstall();
 
     expect(checkCount).toBe(3);
@@ -350,7 +350,7 @@ describe("UpdateService stale-offer recovery", () => {
   it("releases install lock cleanly if localStorage fails on unavailable recovery", async () => {
     mockDirectDistribution(beta);
     await service.checkNow();
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "get_distribution_info") return direct;
       if (command === "install_app_update") throw "No update is currently available";
@@ -383,7 +383,7 @@ describe("UpdateService stale-offer recovery", () => {
     });
 
     await service.checkNow();
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
     await service.promptInstall();
 
     expect(message).toHaveBeenCalledTimes(1);
@@ -401,7 +401,7 @@ describe("UpdateService stale-offer recovery", () => {
     nextCheck = staleOffer;
     await service.checkNow();
     nextCheck = null;
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
     await service.promptInstall();
 
     expect(message).toHaveBeenCalledTimes(1);
@@ -442,7 +442,7 @@ describe("UpdateService stale-offer recovery", () => {
     // Put the service in the state where an offer exists and an install starts before distribution info resolves.
     // @ts-expect-error seeding cached offer for pre-check invalidation race
     service.setStatus({ available: staleOffer });
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
 
     const installing = service.promptInstall();
     await vi.waitFor(() => expect(service.getStatus().install).toBe("installing"));
@@ -486,7 +486,7 @@ describe("UpdateService stale-offer recovery", () => {
     vi.mocked(window.localStorage.setItem).mockImplementation(() => {
       throw new Error("QuotaExceededError");
     });
-    vi.mocked(message).mockResolvedValueOnce("Update").mockResolvedValueOnce("Cancel");
+    vi.mocked(message).mockResolvedValueOnce("Install and restart").mockResolvedValueOnce("Cancel");
 
     await service.promptInstall();
 
@@ -526,7 +526,7 @@ describe("UpdateService stale-offer recovery", () => {
       testSettings({ update_channel: "beta", check_updates_automatically: false }),
     );
     await service.checkNow();
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
 
     const installing = service.promptInstall();
     await vi.waitFor(() => expect(checkCount).toBe(2));
@@ -560,7 +560,7 @@ describe("UpdateService stale-offer recovery", () => {
     });
 
     await service.checkNow();
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
 
     const installing = service.promptInstall();
     await vi.waitFor(() => expect(checkCount).toBe(2));

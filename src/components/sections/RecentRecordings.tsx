@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { TranscriptionHistory } from "@/types";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { RecordingMode, TranscriptionHistory } from "@/types";
 import { RecentRecordingsFilters } from "./RecentRecordingsFilters";
 import { RecentRecordingsHeader } from "./RecentRecordingsHeader";
 import { RecentRecordingsList } from "./RecentRecordingsList";
+import { useAppIconKeys } from "./useAppIconKeys";
 import { RecentRecordingDetail } from "./RecentRecordingDetail";
 import { useRecentRecordings, useRecordingVerification } from "./useRecentRecordings";
 import { useReadiness } from "@/contexts/ReadinessContext";
@@ -10,34 +11,30 @@ import { useSettings } from "@/contexts/SettingsContext";
 import { useActiveTrigger } from "@/hooks/useActiveTrigger";
 import { useHistoryDrafts } from "@/state/historyDrafts";
 import { homeStatus } from "@/lib/home-readiness";
-import type { ScreenId, SettingsPane } from "@/components/navigation";
-import type { SourceFilter } from "./models/types";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 
 interface RecentRecordingsProps {
   history: TranscriptionHistory[];
-  initialSelectedId?: string | null;
+  /** Shown above the list: what needs attention and today's first-week line. */
+  notices?: ReactNode;
   onTranscribeFile?: () => void;
   hotkey?: string;
+  /** The primary shortcut as the user would read it; unset until it is known. */
+  shortcut?: { mode: RecordingMode; keys: string };
   onHistoryUpdate?: () => void;
   isLoading?: boolean;
   loadError?: string | null;
-  onNavigate?: (screen: ScreenId) => void;
-  onNavigateSettingsPane?: (pane: SettingsPane) => void;
-  onSourceFilterChange?: (source: SourceFilter) => void;
 }
 
 export function RecentRecordings({
   history,
-  initialSelectedId = null,
+  notices,
   onTranscribeFile,
   hotkey = "Cmd+Shift+Space",
+  shortcut,
   onHistoryUpdate,
   isLoading = false,
   loadError = null,
-  onNavigate,
-  onNavigateSettingsPane,
-  onSourceFilterChange,
 }: RecentRecordingsProps) {
   const readiness = useReadiness();
   const { settings } = useSettings();
@@ -58,16 +55,10 @@ export function RecentRecordings({
     hasMicrophonePermission: readiness.hasMicrophonePermission,
   });
   const recordings = useRecentRecordings({ history, onHistoryUpdate });
-  const [selectedId, setSelectedId] = useState<string | null>(() =>
-    initialSelectedId && history.some((item) => item.id === initialSelectedId)
-      ? initialSelectedId
-      : history[0]?.id ?? null,
-  );
+  const appIconKeys = useAppIconKeys(history);
+  const [selectedId, setSelectedId] = useState<string | null>(() => history[0]?.id ?? null);
   const [previousHistory, setPreviousHistory] = useState(history);
-  const [drawerOpen, setDrawerOpen] = useState(() =>
-    Boolean(initialSelectedId && history.some((item) => item.id === initialSelectedId)),
-  );
-  const [pendingInspectionId, setPendingInspectionId] = useState(initialSelectedId);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
 
@@ -85,18 +76,15 @@ export function RecentRecordings({
     };
   }, []);
 
-  // The existing transcription-added flow prepends completed uploads. Select any
-  // newly prepended entry, including one arriving while the upload dialog is open,
-  // unless the open entry is being edited: the edit stays in front of the user.
+  // New dictations are prepended. Follow the newest only for someone already on
+  // the newest and not editing it, so an unsaved edit is never thrown away.
   if (previousHistory !== history) {
     setPreviousHistory(history);
     const newest = history[0];
-    if (pendingInspectionId && history.some((item) => item.id === pendingInspectionId)) {
-      setSelectedId(pendingInspectionId);
-      setDrawerOpen(true);
-      setPendingInspectionId(null);
-    } else if (newest && !previousHistory.some((item) => item.id === newest.id)) {
-      if (!selectedId || !(selectedId in editing)) setSelectedId(newest.id);
+    const onNewest = selectedId === (previousHistory[0]?.id ?? null);
+    const editingSelected = selectedId !== null && selectedId in editing;
+    if (onNewest && !editingSelected && newest && !previousHistory.some((item) => item.id === newest.id)) {
+      setSelectedId(newest.id);
     } else if (selectedId && !history.some((item) => item.id === selectedId)) {
       setSelectedId(null);
     }
@@ -152,11 +140,13 @@ export function RecentRecordings({
     <div data-pencil-name="Main" className="@container flex h-full min-h-0 flex-col gap-4 overflow-hidden px-9 pt-10 [&>header]:items-end">
       <RecentRecordingsHeader
         historyLength={history.length}
+        shortcut={shortcut}
         onTranscribeFile={onTranscribeFile}
         onExport={recordings.handleExport}
         onExportText={recordings.handleExportText}
         onClearAll={recordings.handleClearAll}
       />
+      {notices}
       {history.length > 0 && (
         <RecentRecordingsFilters
           searchQuery={recordings.searchQuery}
@@ -184,6 +174,8 @@ export function RecentRecordings({
             historyLength={history.length}
             filteredHistory={recordings.filteredHistory}
             groupedHistory={recordings.groupedHistory}
+            appPaths={recordings.appPaths}
+            appIconKeys={appIconKeys}
             visibleCount={recordings.visibleCount}
             onLoadMore={handleLoadMore}
             selectedId={selectedId}
@@ -196,13 +188,6 @@ export function RecentRecordings({
             hotkey={hotkey}
             recordingMode={recordingMode}
             readinessStatus={emptyStatus}
-            onReadinessAction={() => {
-              if (emptyStatus.pane) onNavigateSettingsPane?.(emptyStatus.pane);
-              else if (emptyStatus.screen) {
-                if (emptyStatus.source) onSourceFilterChange?.(emptyStatus.source);
-                onNavigate?.(emptyStatus.screen);
-              }
-            }}
           />
         </div>
         {selected && !narrow && (

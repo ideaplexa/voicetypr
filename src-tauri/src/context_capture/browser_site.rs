@@ -238,16 +238,8 @@ pub(super) fn foreground_window_and_pid() -> Option<(isize, u32)> {
 pub(super) fn hint_for_windows_process(pid: u32) -> Option<(crate::writing::ContextHint, bool)> {
     let path = windows::process_image_path(pid)?;
     let is_browser = is_windows_browser_process_path(&path);
-    let app_name = path
-        .rsplit(['/', '\\'])
-        .next()
-        .map(|file| {
-            file.rsplit_once('.')
-                .map(|(base, _)| base)
-                .unwrap_or(file)
-                .to_string()
-        })
-        .filter(|s| !s.is_empty());
+    let app_name = Some(super::app_display_name::for_windows_process("", &path))
+        .filter(|name| !name.is_empty());
     Some((
         crate::writing::ContextHint {
             app_name,

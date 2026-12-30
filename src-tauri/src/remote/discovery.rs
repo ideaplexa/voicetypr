@@ -175,6 +175,9 @@ pub async fn discover_remote_servers(
     local_machine_id: Option<&str>,
     timeout: Duration,
 ) -> Result<Vec<DiscoveredRemoteServer>, String> {
+    if crate::enterprise_policy::current().blocks_network_sharing() {
+        return Err(crate::enterprise_policy::NETWORK_SHARING_BLOCKED.to_string());
+    }
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .await
         .map_err(|error| format!("Failed to bind discovery socket: {}", error))?;

@@ -32,8 +32,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 // Mock RecentRecordings component
 vi.mock("@/components/sections/RecentRecordings", () => ({
-  RecentRecordings: ({ history, onHistoryUpdate, isLoading, loadError }: any) => (
+  RecentRecordings: ({ history, onHistoryUpdate, isLoading, loadError, shortcut }: any) => (
     <div data-testid="recent-recordings">
+      {shortcut ? <div data-testid="shortcut">{`${shortcut.mode}|${shortcut.keys}`}</div> : null}
       <div>History count: {history.length}</div>
       {isLoading ? <div>Loading history</div> : null}
       {loadError ? <div>{loadError}</div> : null}
@@ -179,5 +180,15 @@ describe("RecordingsTab", () => {
     await waitFor(() => {
       expect(screen.getByText("History count: 1")).toBeInTheDocument();
     });
+  });
+
+  it("passes the real primary shortcut and its mode to History", async () => {
+    invokeMock = vi.fn(async (cmd: string) => {
+      if (cmd === "get_transcription_history") return [];
+      if (cmd === "get_effective_primary_shortcut") return { binding: null, hotkey: "Alt+Space", mode: "hybrid" };
+      return null;
+    });
+    render(<RecordingsTab />);
+    await waitFor(() => expect(screen.getByTestId("shortcut").textContent).toMatch(/^hybrid\|.*Space$/));
   });
 });

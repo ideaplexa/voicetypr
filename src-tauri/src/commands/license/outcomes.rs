@@ -115,6 +115,10 @@ async fn repair_device_activation(
     license_key: &str,
     repair_timeout: std::time::Duration,
 ) -> Option<LicenseStatus> {
+    // Local-Only Mode may have been switched on while validation was in flight.
+    if crate::enterprise_policy::current().local_only {
+        return None;
+    }
     let device_hash = match device::get_device_hash() {
         Ok(hash) => hash,
         Err(_) => {

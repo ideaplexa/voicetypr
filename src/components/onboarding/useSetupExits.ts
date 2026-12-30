@@ -61,7 +61,7 @@ export function useSetupExits(
    * Nothing on screen that Continue hasn't applied is applied on the way out,
    * so the engine stays as it was before this step, as Home's Engine shows.
    */
-  const finishLater = async (open: ScreenId = "home") => {
+  const finishLater = async (open: ScreenId = "history") => {
     setLeaving(true);
     flow.leavePlace();
     if (!previewStep) leaveSetupForLater(currentStep);
@@ -89,9 +89,9 @@ export function useSetupExits(
       case "shortcut-unsaved":
         return "Voicetypr couldn’t save or check a shortcut. Set one in Recording.";
       case "no-engine":
-        return "No model yet. Home shows it until you choose one.";
+        return "No model yet. History shows it until you choose one.";
       case "microphone-off":
-        return "The microphone is still off for Voicetypr. Home shows it until you allow it.";
+        return "The microphone is still off for Voicetypr. History shows it until you allow it.";
     }
   };
 

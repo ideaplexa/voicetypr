@@ -462,7 +462,7 @@ it("resumes on a saved new-format step and Finish later leaves through Home", as
   expect(await screen.findByRole("heading", { name: "Your shortcut" })).toBeInTheDocument();
   expect(progress()).toHaveAttribute("aria-valuenow", "5");
   await user.click(screen.getByRole("button", { name: "Finish later" }));
-  await waitFor(() => expect(harness.complete).toHaveBeenCalledWith("home"));
+  await waitFor(() => expect(harness.complete).toHaveBeenCalledWith("history"));
   expect(setupLeftForLater()).toBe("shortcut");
   expect(harness.unexpected).toEqual([]);
 });
@@ -513,7 +513,8 @@ it("keeps Skip Accessibility disabled until macOS microphone permission is grant
   launch({ micGranted: false, accessibilityGranted: false });
   await click(user, "Get started");
   await screen.findByRole("heading", { name: /let voicetypr hear you/i });
-  expect(screen.getByRole("button", { name: /^continue$/i })).toBeDisabled();
+  // Enable Accessibility is the main action, so there is one skip link and no Continue.
+  expect(screen.queryByRole("button", { name: /^continue$/i })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /skip accessibility/i })).toBeDisabled();
 });
 

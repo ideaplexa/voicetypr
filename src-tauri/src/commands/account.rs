@@ -15,6 +15,7 @@ pub async fn account_email_start(
     app: AppHandle,
     email: String,
 ) -> Result<EmailOtpStartResponse, String> {
+    account::ensure_allowed().map_err(code)?;
     let account = account::manager(&app).map_err(code)?;
     account.start_email_otp(&email).await.map_err(code)
 }
@@ -25,6 +26,7 @@ pub async fn account_email_verify(
     email: String,
     code: String,
 ) -> Result<AccountStatusSnapshot, String> {
+    account::ensure_allowed().map_err(self::code)?;
     let device = tauri::async_runtime::spawn_blocking(account::current_device_info)
         .await
         .map_err(|_| self::code(AccountError::RequestFailed))?
@@ -40,12 +42,14 @@ pub async fn account_email_verify(
 
 #[tauri::command]
 pub async fn account_get_me(app: AppHandle) -> Result<Option<AccountMeResponse>, String> {
+    account::ensure_allowed().map_err(code)?;
     let account = account::manager(&app).map_err(code)?;
     account.me().await.map_err(code)
 }
 
 #[tauri::command]
 pub async fn account_revoke_device(app: AppHandle, device_id: String) -> Result<(), String> {
+    account::ensure_allowed().map_err(code)?;
     let account = account::manager(&app).map_err(code)?;
     account.revoke_device(&device_id).await.map_err(code)?;
     if account.identity().await.map_err(code)?.is_none() {
@@ -60,6 +64,7 @@ pub async fn account_start_trial(
     name: Option<String>,
     notice_version: Option<String>,
 ) -> Result<AccountTrialStatus, String> {
+    account::ensure_allowed().map_err(code)?;
     let account = account::manager(&app).map_err(code)?;
     let trial = account
         .start_trial(name.as_deref(), notice_version.as_deref())
@@ -82,6 +87,7 @@ pub async fn account_logout(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn account_get_credits(app: AppHandle) -> Result<AccountCreditsResponse, String> {
+    account::ensure_allowed().map_err(code)?;
     let account = account::manager(&app).map_err(code)?;
     account.credits().await.map_err(code)
 }
@@ -90,11 +96,13 @@ pub async fn account_get_credits(app: AppHandle) -> Result<AccountCreditsRespons
 pub async fn account_create_billing_portal(
     app: AppHandle,
 ) -> Result<BillingPortalResponse, String> {
+    account::ensure_allowed().map_err(code)?;
     let account = account::manager(&app).map_err(code)?;
     account.billing_portal().await.map_err(code)
 }
 
 #[tauri::command]
 pub async fn account_sync_now(app: AppHandle) -> Result<sync::SyncNowSummary, String> {
+    account::ensure_allowed().map_err(code)?;
     sync::sync_now(&app).await.map_err(code)
 }

@@ -156,22 +156,21 @@ impl From<crate::ai::prompts::EnhancementPreset> for PolishPreset {
 
 pub fn is_available() -> bool {
     POSTHOG_PROJECT_TOKEN.is_some_and(|token| !token.trim().is_empty())
+        && !crate::enterprise_policy::current().blocks_telemetry()
 }
 
 pub fn is_enabled() -> bool {
     RUNTIME.read().enabled
 }
 
-/// Initializes the release-only PostHog client. The client exists while opted
-/// out so a later opt-in is immediately effective, but every event still passes
-/// through the generation-aware consent gate and strict allowlist.
+/// Starts the release-only client; consent and the allowlist gate every event.
 pub fn init(consent: StoredAnalyticsConsent) {
     configure_runtime(
         consent.effective_enabled() && is_available(),
         consent.install_id,
     );
 
-    let Some(token) = POSTHOG_PROJECT_TOKEN.filter(|token| !token.trim().is_empty()) else {
+    let Some(token) = POSTHOG_PROJECT_TOKEN.filter(|_| is_available()) else {
         return;
     };
 
@@ -217,8 +216,7 @@ pub fn enable(install_id: String) {
     state.enabled = is_available();
 }
 
-/// Stops new egress, invalidates queued events, and forgets the in-memory id.
-/// The store command deletes the persisted id separately.
+/// Stops egress and forgets the id.
 pub fn disable() {
     revoke_with_flush(posthog_rs::flush);
 }
@@ -263,8 +261,10 @@ const SDK_ENRICHMENT_KEYS: &[&str] = &[
 ];
 
 fn scrub_event(mut event: Event) -> Option<Event> {
-    // Exactly the enrichment applied by pinned posthog-rs 0.22 V0 pipeline.
-    // Never accept an arbitrary dollar-prefixed property.
+    if crate::enterprise_policy::current().blocks_telemetry() {
+        return None;
+    }
+    // Only the pinned posthog-rs 0.22 V0 enrichment; no other `$` property.
     for key in SDK_ENRICHMENT_KEYS {
         event.remove_prop(key);
     }

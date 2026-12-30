@@ -21,6 +21,8 @@ use once_cell::sync::Lazy;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 /// The app's one cloud WS-final handoff. Every [`CloudProvider::realtime`]
 /// provider registers here (at most ONE cloud WS factory registers per recording).
@@ -52,13 +54,19 @@ pub(crate) fn discard_cloud_final(generation: u64) {
 
 struct CloudStreamSink {
     app: AppHandle,
-    handle: ws_session::StreamHandle,
+    handle: Arc<ws_session::StreamHandle>,
+    revoked: CancellationToken,
+    /// Dropping it ends the revocation watcher.
+    _watched: oneshot::Sender<()>,
     gate: Arc<Mutex<StreamSessionGate>>,
     outcome: StreamOutcome,
 }
 
 impl StreamTapSink for CloudStreamSink {
     fn send_frame(&mut self, samples: &[i16]) {
+        if self.revoked.is_cancelled() {
+            return;
+        }
         if let Err(error) = self.handle.send_chunk(samples) {
             if self.outcome.show_preview {
                 crate::commands::dictation_telemetry::preview_stream_failed(
@@ -186,6 +194,10 @@ pub(super) fn factory(
         return None;
     }
 
+    let revoked = crate::enterprise_policy::egress_token();
+    if crate::enterprise_policy::current().blocks_cloud_stt() {
+        return None;
+    }
     // The factory is Fn, but only one sink can own this generation's final.
     let final_tx = Mutex::new(Some(CLOUD_WS_FINAL.register(
         generation,
@@ -231,8 +243,12 @@ pub(super) fn factory(
         let api_key = api_key.clone();
         let language = language.clone();
         // Recheck the captured take and the live route after reading writing settings.
-        let may_open =
-            || route::may_open_cloud(&app, generation) && route::current_cloud(&app, provider);
+        let may_open = || {
+            !revoked.is_cancelled()
+                && !crate::enterprise_policy::current().blocks_cloud_stt()
+                && route::may_open_cloud(&app, generation)
+                && route::current_cloud(&app, provider)
+        };
         let rt = tauri::async_runtime::handle();
         let handle = match provider {
             CloudProvider::Soniox => {
@@ -361,6 +377,18 @@ pub(super) fn factory(
             }
             _ => return None,
         };
+        // Turning Local-Only Mode on aborts the socket and its queued audio.
+        let handle = Arc::new(handle);
+        let (watched, sink_dropped) = oneshot::channel::<()>();
+        let (open, stream) = (revoked.clone(), Arc::downgrade(&handle));
+        rt.inner().spawn(async move {
+            let ended = crate::enterprise_policy::unless_revoked(&open, sink_dropped).await;
+            if ended.is_none() {
+                if let Some(stream) = stream.upgrade() {
+                    stream.cancel();
+                }
+            }
+        });
         crate::commands::dictation_telemetry::stream_opened(generation, provider);
         if preview {
             emit_stream_event(
@@ -376,6 +404,8 @@ pub(super) fn factory(
         Some(Box::new(CloudStreamSink {
             app: app.clone(),
             handle,
+            revoked: revoked.clone(),
+            _watched: watched,
             gate,
             outcome: StreamOutcome {
                 session_id: generation,

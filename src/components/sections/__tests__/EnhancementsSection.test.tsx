@@ -294,13 +294,6 @@ function withReadyLocalLight() {
   );
 }
 
-async function expandDisclosure(user: ReturnType<typeof userEvent.setup>, name: string) {
-  const trigger = await screen.findByRole("button", { name: new RegExp(name, "i") });
-  if (trigger.getAttribute("aria-expanded") !== "true") {
-    await user.click(trigger);
-  }
-}
-
 describe("EnhancementsSection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -613,12 +606,12 @@ describe("EnhancementsSection", () => {
     expect(headings.indexOf("Final language")).toBeLessThan(headings.indexOf("App rules"));
     expect(screen.getAllByRole("button", { name: "Choose provider and model" })).toHaveLength(1);
 
-    // Advanced and offline tools start collapsed: the default viewport stays calm.
+    // Extra tools start collapsed, but the two settings that change what is sent or
+    // rewritten are visible without opening anything.
     const moreOptions = screen.getByRole("button", { name: /More options/i });
-    const offlineTools = screen.getByRole("button", { name: /Offline dictation tools/i });
     expect(moreOptions).toHaveAttribute("aria-expanded", "false");
-    expect(offlineTools).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("switch", { name: "Use nearby text" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Keep my words" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Use nearby text" })).toBeInTheDocument();
   });
 
   it("opens Connect AI without saving anything when the master toggle is flipped on unconfigured", async () => {
@@ -692,33 +685,6 @@ describe("EnhancementsSection", () => {
     expect(within(styles).getByRole("button", { name: "Clean" })).toBeDisabled();
   });
 
-  it("keeps both offline command references collapsed and saves their switches independently", async () => {
-    configureOpenAI();
-    const user = userEvent.setup();
-    renderWithProviders();
-
-    await expandDisclosure(user, "Offline dictation tools");
-    const offline = within(screen.getByRole("button", { name: /Offline dictation tools/i }).closest("div")!.parentElement! as HTMLElement);
-    const punctuation = offline.getByRole("switch", { name: "Spoken punctuation" });
-    expect(offline.queryByRole("table")).not.toBeInTheDocument();
-    expect(invoke).not.toHaveBeenCalledWith("get_spoken_punctuation_commands");
-
-    // Voice commands & editing has one switch, in Recording.
-    expect(offline.queryByRole("switch", { name: /Voice commands/ })).not.toBeInTheDocument();
-
-    const punctuationReference = offline.getByRole("button", { name: "Show commands" });
-    await user.click(punctuationReference);
-    expect(await offline.findByRole("cell", { name: "comma" })).toBeInTheDocument();
-    await user.click(punctuationReference);
-    expect(offline.queryByRole("table")).not.toBeInTheDocument();
-
-    await user.click(punctuation);
-    await waitFor(() => expect(punctuation).toBeChecked());
-    expect(useWritingSettings.getState().settings).toMatchObject({
-      spoken_punctuation: true,
-    });
-  });
-
   it("shows one calm empty state with a single Connect AI entry when Polish is unconfigured", async () => {
     renderWithProviders();
 
@@ -726,7 +692,8 @@ describe("EnhancementsSection", () => {
     expect(await screen.findByRole("button", { name: "Connect AI" })).toBeInTheDocument();
     expect(screen.getByText("Polish turns rough dictation into clean text.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Style" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Offline dictation tools/i })).toHaveAttribute("aria-expanded", "false");
+    // App rules such as "Press Enter after pasting" work without any AI.
+    expect(screen.getByRole("button", { name: "Add app rule" })).toBeEnabled();
 
     const providersPanel = await getProviderSetupPanel();
     expect(
@@ -1471,10 +1438,7 @@ describe("EnhancementsSection", () => {
     const user = userEvent.setup();
     renderWithProviders();
 
-    // Nearby text is at rest inside More options until the user asks for it.
-    expect(screen.queryByRole("switch", { name: "Use nearby text" })).not.toBeInTheDocument();
-    await expandDisclosure(user, "More options");
-    const toggle = screen.getByRole("switch", { name: "Use nearby text" });
+    const toggle = await screen.findByRole("switch", { name: "Use nearby text" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await user.click(toggle);
     await waitFor(() => {
@@ -1674,6 +1638,25 @@ describe("EnhancementsSection", () => {
               enabled: true,
             }),
           ],
+        }),
+      });
+    });
+  });
+
+  it("saves a Press Enter rule without any AI provider", async () => {
+    const user = userEvent.setup();
+    renderWithProviders();
+
+    const addRule = await screen.findByRole("button", { name: "Add app rule" });
+    await waitFor(() => expect(addRule).toBeEnabled());
+    await user.click(addRule);
+    await user.type(await screen.findByRole("combobox", { name: "App or website 1" }), "Slack{Enter}");
+    await user.click(await screen.findByRole("switch", { name: /Press Enter after pasting/ }));
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("update_writing_settings", {
+        settings: expect.objectContaining({
+          app_formatting_rules: [expect.objectContaining({ press_enter: true })],
         }),
       });
     });
@@ -1957,18 +1940,6 @@ describe("EnhancementsSection", () => {
     expect(within(providersPanel).getByRole("combobox", { name: "Model for OpenAI" })).toHaveValue("GPT-6.1 Sol");
     expect(invoke).not.toHaveBeenCalledWith("update_ai_settings", expect.anything());
     expect(document.body.textContent).not.toMatch(/retired|no longer|unavailable|removed|gpt-5-sol/i);
-  });
-
-  it("documents how provider, style and language shape the result in the guide", async () => {
-    const user = userEvent.setup();
-    renderWithProviders();
-
-    await user.click(await screen.findByRole("button", { name: /how polish works/i }));
-
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByRole("heading", { name: "How Polish works" })).toBeInTheDocument();
-    expect(within(dialog).getByText(/chooses the AI account or app on this computer/i)).toBeInTheDocument();
-    expect(within(dialog).getByText(/how much Polish reshapes your words/i)).toBeInTheDocument();
   });
 
   it("uses a searchable model dialog and supported effort levels for Claude CLI", async () => {

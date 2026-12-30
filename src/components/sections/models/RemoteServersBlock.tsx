@@ -13,15 +13,19 @@ import {
 import { SettingsCard } from "@/components/settings/settings-ui";
 import { Spinner } from "@/components/ui/spinner";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
+import { emit } from "@tauri-apps/api/event";
+import { machineName } from "@/lib/engine-switch";
 import { Plus, Server } from "lucide-react";
 import type { RemoteServersManager } from "./useRemoteServers";
 
 interface RemoteServersBlockProps {
   remotes: RemoteServersManager;
   visible: boolean;
+  /** Why other computers are off, when they are. */
+  blocked?: string;
 }
 
-export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps) {
+export function RemoteServersBlock({ remotes, visible, blocked }: RemoteServersBlockProps) {
   const {
     remoteServers,
     activeRemoteServer,
@@ -45,6 +49,11 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
   } = remotes;
   return (
     <>
+      {visible && blocked ? (
+        <p role="status" className="text-xs font-medium text-foreground">
+          {blocked}
+        </p>
+      ) : null}
       {visible && (
         <SettingsCard
           icon={Server}
@@ -56,7 +65,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
                 size="sm"
                 variant="outline"
                 onClick={() => void discoverRemoteServers(true)}
-                disabled={isDiscoveringServers}
+                disabled={isDiscoveringServers || Boolean(blocked)}
               >
                 {isDiscoveringServers ? <Spinner className="size-4" /> : null}
                 Find computers
@@ -64,6 +73,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
               <Button
                 size="sm"
                 variant="outline"
+                disabled={Boolean(blocked)}
                 onClick={() => {
                   setSelectedDiscoveredServer(null);
                   setAddServerModalOpen(true);
@@ -75,7 +85,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
             </div>
           }
         >
-          <div className="mt-4">
+          <div className={blocked ? "mt-4 opacity-60" : "mt-4"} inert={Boolean(blocked)}>
             {discoveredServers.length > 0 && (
               <div className="divide-y divide-border">
                 {discoveredServers.map((server) => {
@@ -131,7 +141,7 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
                     key={server.id}
                     compact
                     server={server}
-                    isActive={activeRemoteServer === server.id}
+                    isActive={!blocked && activeRemoteServer === server.id}
                     onSelect={handleSelectRemoteServer}
                     onDeselect={handleDeselectRemoteServer}
                     onRemove={handleRemoveRemoteServer}
@@ -147,15 +157,27 @@ export function RemoteServersBlock({ remotes, visible }: RemoteServersBlockProps
                   <EmptyMedia variant="icon">
                     <Server className="size-5" />
                   </EmptyMedia>
-                  <EmptyTitle>No remote Voicetyprs configured</EmptyTitle>
+                  <EmptyTitle>No other computers yet</EmptyTitle>
                   <EmptyDescription>
-                    Connect another Voicetypr device to use its local model from this machine.
+                    Connect another Voicetypr device to use its local model from this {machineName()}.
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
             )}
           </div>
         </SettingsCard>
+      )}
+      {visible && (
+        <p className="text-xs text-muted-foreground">
+          Want to share this {machineName()} instead?{" "}
+          <button
+            type="button"
+            className="underline underline-offset-2 hover:text-foreground"
+            onClick={() => void emit("navigate-to-section", "network")}
+          >
+            Open Network sharing
+          </button>
+        </p>
       )}
       <AddServerModal
         open={addServerModalOpen}

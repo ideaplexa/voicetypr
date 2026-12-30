@@ -8,7 +8,7 @@ import { isMacOS } from "@/lib/platform";
 import { isCloudModel, isLocalModel } from "@/types";
 import { friendlyModelError } from "@/lib/friendlyErrors";
 import { getModelDisplayName, humanizeModelId } from "@/lib/model-display";
-import { resolveCloudModelLabel } from "@/lib/cloudProviders";
+import { isCloudEngine, resolveCloudModelLabel } from "@/lib/cloudProviders";
 import { AlertCircle } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/settings/SettingsButton";
@@ -28,6 +28,7 @@ import { localModelSize } from "@/components/sections/models/LocalModelsList";
 import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
 import { ModelOptions } from "./models/ModelOptions";
 import { ModelsSourcesHeader } from "./models/ModelsSourcesHeader";
+import { RealtimeWordsRow } from "./models/RealtimeWordsRow";
 import { RemoteServersBlock } from "./models/RemoteServersBlock";
 import { SourceTabs } from "./models/SourceTabs";
 import { WhisperSpeedCard } from "./models/WhisperSpeedCard";
@@ -35,6 +36,7 @@ import { TranscriptionPerformanceCard } from "./recording/TranscriptionPerforman
 import type { ModelsSectionProps, SourceFilter } from "./models/types";
 import { useCloudProviders } from "./models/useCloudProviders";
 import { useModelLoading } from "./models/useModelLoading";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useRemoteServers } from "./models/useRemoteServers";
 import { useSpokenLanguage } from "./models/useSpokenLanguage";
 import { languageNotice, useLanguageStatus } from "@/lib/language-status";
@@ -62,7 +64,10 @@ export function ModelsSection({
   const modelManagementContext = useOptionalModelManagementContext();
   const modelsByName = useMemo(() => Object.fromEntries(models), [models]);
   const selectedModel = currentModel ? modelsByName[currentModel] : undefined;
-  const remotes = useRemoteServers();
+  const { policy, loaded: policyLoaded } = useEnterprisePolicy();
+  const remotes = useRemoteServers({
+    networkSharingBlocked: policy.disable_network_sharing,
+  });
   const activeModel = remotes.sourceChoiceRequired ? undefined : currentModel;
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
   const languageStatus = useLanguageStatus();
@@ -95,22 +100,31 @@ export function ModelsSection({
   useTauriEvent<{ model: string; reason: string }>("engine-switch-save-failed", ({ model, reason }) => {
     setLanguageProblem({ title: `Couldn't switch to ${modelLabel(model)}`, reason: friendlyModelError(reason, "The change wasn't saved.") });
   });
-  const [localSourceFilter, setLocalSourceFilter] = useState<SourceFilter>(trackedSource);
+  const cloudBlocked = policy.disable_cloud_stt ? blockedNotice(policy) : undefined;
+  // The saved source is one the policy refuses: it is neither ready nor in use.
+  const sourceBlocked =
+    !remotes.sourceChoiceRequired &&
+    (trackedSource === "cloud"
+      ? policy.disable_cloud_stt
+      : trackedSource === "remote" && policy.disable_network_sharing);
+  const shownSource: SourceFilter = sourceBlocked ? "local" : trackedSource;
+  const [localSourceFilter, setLocalSourceFilter] = useState<SourceFilter>(shownSource);
   const sourceFilter = controlledSourceFilter ?? localSourceFilter;
   const setSourceFilter = onSourceFilterChange ?? setLocalSourceFilter;
-  const lastTrackedSource = useRef(trackedSource);
+  const lastShownSource = useRef(shownSource);
   useEffect(() => {
-    if (trackedSource !== lastTrackedSource.current) {
-      lastTrackedSource.current = trackedSource;
-      setSourceFilter(trackedSource);
+    if (shownSource !== lastShownSource.current) {
+      lastShownSource.current = shownSource;
+      setSourceFilter(shownSource);
     }
-  }, [trackedSource, setSourceFilter]);
+  }, [shownSource, setSourceFilter]);
   const { discoverRemoteServers } = remotes;
   useEffect(() => {
-    if (sourceFilter === "remote") {
+    // LAN discovery runs only on the remote tab, and only once policy permits it.
+    if (sourceFilter === "remote" && policyLoaded && !policy.disable_network_sharing) {
       void discoverRemoteServers();
     }
-  }, [sourceFilter, discoverRemoteServers]);
+  }, [sourceFilter, discoverRemoteServers, policyLoaded, policy.disable_network_sharing]);
   useTauriEvent<{ model: string; engine: string }>("model-changed", () => {
     void remotes.fetchActiveRemoteServer();
     void remotes.fetchRemoteServers();
@@ -217,7 +231,12 @@ export function ModelsSection({
       actions: [{ label: "Undo", run: () => { void undo(shownSwitch); } }, dismiss],
     } };
   } else {
-    const existing = languageNotice(languageStatus);
+    const alternative = languageStatus?.alternative;
+    const existing = sourceBlocked ? null : languageNotice(
+      languageStatus && cloudBlocked && alternative && isCloudEngine(alternative.engine)
+        ? { ...languageStatus, alternative: null }
+        : languageStatus,
+    );
     if (existing) {
       const { action, download } = existing;
       notice = { kind: "language", value: { ...existing, actions: action ? [{ label: action.label, run: () => selectModel(action.alternative.model) }]
@@ -276,7 +295,13 @@ export function ModelsSection({
   function isLocal(name: string) {
     return models.some(([key, model]) => key === name && isLocalModel(model));
   }
+  function refuseBlocked(name: string) {
+    if (!cloudBlocked || !providers.some(([key]) => key === name)) return false;
+    setSelectProblem({ model: name, reason: cloudBlocked });
+    return true;
+  }
   async function select(name: string) {
+    if (refuseBlocked(name)) return;
     try {
       await onSelect(name);
       if (remotes.sourceChoiceRequired) await remotes.fetchActiveRemoteServer();
@@ -292,6 +317,7 @@ export function ModelsSection({
     }
   }
   function selectModel(name: string) {
+    if (refuseBlocked(name)) return;
     if (isLocal(name)) setPendingSelect(name);
     void remotes.clearActiveRemote().then(() => select(name));
   }
@@ -300,6 +326,8 @@ export function ModelsSection({
 
   const sourceStatus: ActiveSourceStatus = remotes.sourceChoiceRequired
     ? "choose"
+    : sourceBlocked
+      ? "blocked"
     : currentLoad === "loading"
       ? "loading"
       : currentLoad === "failed"
@@ -307,6 +335,8 @@ export function ModelsSection({
         : "ready";
   const statusLine = remotes.sourceChoiceRequired
     ? "Couldn’t read network settings. Choose a model for this session."
+    : sourceBlocked
+      ? `Local model required. ${activeSourceName} is off.`
     : currentLoad === "loading"
       ? `Loading ${activeSourceName}…`
       : currentLoad === "failed"
@@ -316,6 +346,8 @@ export function ModelsSection({
           : `In use: ${activeSourceName} · ${activeSourceFamily}`;
   const activeFacts = remotes.sourceChoiceRequired
     ? "Pick what transcribes for this session."
+    : sourceBlocked
+      ? `${blockedNotice(policy).replace(/\.$/, "")} · Choose a model on this ${machineName()} to dictate.`
     : remotes.activeRemoteServer
       ? [activeServer?.model ? modelLabel(activeServer.model) : null, "On your local network"]
           .filter(Boolean)
@@ -325,9 +357,9 @@ export function ModelsSection({
         : `${(selectedModel?.speed_score ?? 0) >= 8 ? "Fast · " : ""}Works offline on this ${machineName()}`;
 
   const tabs: readonly { value: SourceFilter; label: string; inUse: boolean }[] = [
-    { value: "local", label: isMacOS ? "This Mac" : "This PC", inUse: !remotes.sourceChoiceRequired && trackedSource === "local" },
-    { value: "cloud", label: "Cloud", inUse: !remotes.sourceChoiceRequired && trackedSource === "cloud" },
-    { value: "remote", label: "Another computer", inUse: !remotes.sourceChoiceRequired && trackedSource === "remote" },
+    { value: "local", label: isMacOS ? "This Mac" : "This PC", inUse: !remotes.sourceChoiceRequired && !sourceBlocked && trackedSource === "local" },
+    { value: "cloud", label: "Cloud", inUse: !remotes.sourceChoiceRequired && !sourceBlocked && trackedSource === "cloud" },
+    { value: "remote", label: "Another computer", inUse: !remotes.sourceChoiceRequired && !sourceBlocked && trackedSource === "remote" },
   ];
 
   const recommendationHeading = recommendation
@@ -350,13 +382,13 @@ export function ModelsSection({
             statusLine={statusLine}
           />
           <section
-            aria-label="Spoken language"
+            aria-label="Your languages"
             className="flex min-w-0 flex-col justify-center gap-2 border-t border-border px-[18px] py-3.5 sm:border-t-0 sm:border-l"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[13px] font-medium leading-[normal] text-foreground">
-                  Spoken language
+                  Dictating in
                 </p>
                 <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
                   The language you're speaking now.
@@ -375,7 +407,7 @@ export function ModelsSection({
             <div className="flex items-center justify-between gap-3 border-t border-border pt-2">
               <div className="min-w-0">
                 <p className="text-[13px] font-medium leading-[normal] text-foreground">
-                  Languages you speak
+                  Other languages I speak
                 </p>
                 <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
                   Voicetypr recommends the models that cover all of them.
@@ -390,6 +422,7 @@ export function ModelsSection({
               />
             </div>
           </section>
+          <RealtimeWordsRow engine={language.currentEngine} modelName={language.currentModelName} />
         </div>
         {notice ? <LanguageNoticeCard kind={notice.kind} notice={notice.value} /> : null}
         {problem ? (
@@ -438,23 +471,28 @@ export function ModelsSection({
         {sourceFilter === "cloud" ? (
           <CloudProvidersPanel
             providers={providers}
-            value={trackedSource === "cloud" ? (activeModel ?? "") : ""}
+            value={trackedSource === "cloud" && !cloudBlocked ? (activeModel ?? "") : ""}
             onValueChange={selectModel}
-            currentModel={activeModel}
+            currentModel={cloudBlocked ? undefined : activeModel}
             activeRemoteServer={remotes.activeRemoteServer}
             onSelect={onSelect}
             clearActiveRemote={remotes.clearActiveRemote}
             cloud={cloud}
+            blocked={cloudBlocked}
           />
         ) : null}
-        <RemoteServersBlock remotes={remotes} visible={sourceFilter === "remote"} />
+        <RemoteServersBlock
+          remotes={remotes}
+          visible={sourceFilter === "remote"}
+          blocked={policy.disable_network_sharing ? blockedNotice(policy) : undefined}
+        />
         {showAdvanced ? (
           <Collapsible className="overflow-hidden rounded-[14px] border border-border bg-card">
             <CollapsibleTrigger className="group flex w-full items-center gap-3 px-4 py-3 text-left outline-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/50">
               <span className="min-w-0 flex-1">
                 <span className="block text-[13.5px] font-medium text-foreground">Advanced</span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Real-time words, paragraphs, and performance for the model in use.
+                  Paragraphs, cleanup and performance for the model in use.
                 </span>
               </span>
               <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" aria-hidden />

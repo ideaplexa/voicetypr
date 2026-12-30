@@ -101,6 +101,11 @@ impl AiExecutor {
         cancellation_token: CancellationToken,
         timings: &mut super::polish::PolishTimings,
     ) -> Result<AiPolishResult, AiPolishError> {
+        if crate::enterprise_policy::current().blocks_cloud_polish()
+            && !self.is_on_device(&request.provider_id)
+        {
+            return Err(AiPolishError::new(AiProviderError::PolicyBlocked));
+        }
         let mut request = request;
         request.model_id = catalog::resolve_model(&request.provider_id, &request.model_id)
             .ok_or(AiPolishError::new(AiProviderError::UnsupportedProvider))?;
@@ -239,6 +244,12 @@ impl AiExecutor {
         }
     }
 
+    /// Only an OpenAI-compatible server on this computer keeps text here.
+    fn is_on_device(&self, provider_id: &str) -> bool {
+        crate::ai::catalog::runtime_kind(provider_id) == Some("openai_compatible")
+            && is_loopback(self.openai_compatible_runtime.base_url())
+    }
+
     async fn run_with_budget(
         &self,
         request: &AiPolishRequest,
@@ -265,7 +276,14 @@ impl AiExecutor {
         } else if crate::ai::catalog::runtime_kind(&request.provider_id)
             == Some("openai_compatible")
         {
-            self.openai_compatible_runtime.polish(request).await
+            if crate::enterprise_policy::current().blocks_cloud_polish() {
+                // Only a loopback server gets this far; keep it that way.
+                let client = on_device_client()?;
+                let runtime = self.openai_compatible_runtime.with_client(client);
+                runtime.polish(request).await
+            } else {
+                self.openai_compatible_runtime.polish(request).await
+            }
         } else if crate::ai::catalog::runtime_kind(&request.provider_id) == Some("agent_cli") {
             self.agent_cli_runtime
                 .polish_with_budget(request, remaining)
@@ -276,6 +294,35 @@ impl AiExecutor {
             ))
         }
     }
+}
+
+/// Follows no redirect and uses no proxy, so text sent to this computer can't
+/// be carried off it.
+fn on_device_client() -> Result<reqwest::Client, MappedAiProviderError> {
+    static CLIENT: std::sync::LazyLock<Option<reqwest::Client>> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .ok()
+    });
+    CLIENT
+        .clone()
+        .ok_or_else(|| MappedAiProviderError::new(AiProviderError::Network))
+}
+
+pub(crate) fn is_loopback(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 async fn wait_for_retry(

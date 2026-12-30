@@ -66,6 +66,17 @@ impl OpenAiCompatibleRuntime {
         }
     }
 
+    pub(crate) fn with_client(&self, client: reqwest::Client) -> Self {
+        Self {
+            client,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub async fn polish(&self, request: &AiPolishRequest) -> Result<String, MappedAiProviderError> {
         validate_resolved_endpoint_ips(&self.base_url)
             .await

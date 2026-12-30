@@ -63,7 +63,7 @@ function minutesLeft(ms: number): string {
   return `${minutes} more ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
-/** Why a kept recording is on Home, decided by its kind alone; how long it stays is a separate clause. */
+/** Why a kept recording is listed, decided by its kind alone; how long it stays is a separate clause. */
 function keptReason(clip: KeptRecording): string {
   if (clip.kind === "incomplete" && clip.partial) {
     const ms = clip.partial.captured_ms;
@@ -108,6 +108,7 @@ export function homeNeeds({
   setupLeftAt = null,
   language = null,
   shortcut = null,
+  trialDaysLeft = null,
 }: {
   /** A stored shortcut that can't record (shortcut-status.ts). */
   shortcut?: ShortcutNotice | null;
@@ -121,6 +122,8 @@ export function homeNeeds({
   accessibilityMissing: boolean;
   /** What setup still has to do when the user left it with Finish later. */
   setupLeftAt?: string | null;
+  /** Days left while on the trial, otherwise null. */
+  trialDaysLeft?: number | null;
 }): NeedRow[] {
   const rows: NeedRow[] = kept.map((clip) => {
     // A timed-out or failed engine retries on the same model first; another model is the alternative.
@@ -163,6 +166,48 @@ export function homeNeeds({
     ...(sameModelFirst && clip.alt_engine_short && clip.alt_engine_id ? { alternative: { kind: "retry" as const, id: clip.id, engine: clip.alt_engine_id } } : {}),
     };
   });
+  if (shortcut) rows.push(shortcutNeed(shortcut));
+  if (!status.ready && !status.pending) {
+    const action: NeedAction = status.pane
+      ? { kind: "pane", pane: status.pane }
+      : { kind: "screen", screen: status.screen ?? "transcription", source: status.source };
+    rows.push(
+      status.kind === "license"
+        ? { id: "license", icon: "license", title: status.label, ...licenseHelp[status.license ?? "check_failed"], action }
+        : status.kind === "microphone"
+          ? { id: "microphone", icon: "microphone", title: status.label, description: "Voicetypr can't hear you until it's allowed.", button: "Fix", action }
+          : { id: "source", icon: "source", title: status.label, description: "Pick a transcription source to start dictating.", button: "Set up", action },
+    );
+  }
+  if (accessibilityMissing)
+    rows.push({
+      id: "accessibility",
+      icon: "accessibility",
+      title: "Accessibility access needed",
+      description: "Lets your shortcut work in any app and pastes your text.",
+      button: "Fix",
+      action: { kind: "pane", pane: "advanced" },
+    });
+  if (trialDaysLeft !== null && trialDaysLeft <= 2) {
+    const when = trialDaysLeft <= 0 ? "today" : trialDaysLeft === 1 ? "tomorrow" : "in 2 days";
+    rows.push({ id: "trial", icon: "license", title: `Your trial ends ${when}`, description: "Buy once, keep it for good.", button: "See pricing", action: { kind: "pane", pane: "license" } });
+  }
+  if (setupLeftAt) {
+    rows.push({ id: "setup", icon: "setup", title: "Finish setting up", description: `Pick up where you left off: ${setupLeftAt}.`, button: "Continue setup", action: { kind: "setup" } });
+  }
+  if (language)
+    rows.push({
+      id: "language",
+      icon: "language",
+      title: language.title,
+      description: language.description,
+      ...(language.action
+        ? {
+            button: language.action.label,
+            action: { kind: "use_source" as const, engine: language.action.alternative.engine, model: language.action.alternative.model },
+          }
+        : { button: "Choose a model", action: { kind: "screen" as const, screen: "transcription" as const } }),
+    });
   if (updateVersion) {
     const busy = updateInstall === "prompting" || updateInstall === "installing";
     rows.push(
@@ -186,61 +231,5 @@ export function homeNeeds({
           },
     );
   }
-  if (shortcut) rows.push(shortcutNeed(shortcut));
-  // Setup left for later comes before what it would have set up.
-  if (setupLeftAt) {
-    rows.push({ id: "setup", icon: "setup", title: "Finish setting up", description: `Pick up where you left off: ${setupLeftAt}.`, button: "Continue setup", action: { kind: "setup" } });
-  }
-  if (!status.ready && !status.pending) {
-    const action: NeedAction = status.pane
-      ? { kind: "pane", pane: status.pane }
-      : { kind: "screen", screen: status.screen ?? "transcription", source: status.source };
-    rows.push(
-      status.kind === "license"
-        ? { id: "license", icon: "license", title: status.label, ...licenseHelp[status.license ?? "check_failed"], action }
-        : status.kind === "microphone"
-          ? { id: "microphone", icon: "microphone", title: status.label, description: "Voicetypr can't hear you until it's allowed.", button: "Fix", action }
-          : { id: "source", icon: "source", title: status.label, description: "Pick a transcription source to start dictating.", button: "Set up", action },
-    );
-  }
-  if (language)
-    rows.push({
-      id: "language",
-      icon: "language",
-      title: language.title,
-      description: language.description,
-      ...(language.action
-        ? {
-            button: language.action.label,
-            action: { kind: "use_source" as const, engine: language.action.alternative.engine, model: language.action.alternative.model },
-          }
-        : { button: "Choose a model", action: { kind: "screen" as const, screen: "transcription" as const } }),
-    });
-  if (accessibilityMissing)
-    rows.push({
-      id: "accessibility",
-      icon: "accessibility",
-      title: "Accessibility access needed",
-      description: "Voicetypr can't paste into other apps until it's allowed.",
-      button: "Fix",
-      action: { kind: "pane", pane: "advanced" },
-    });
   return rows;
-}
-
-export interface TipRow {
-  id: "polish" | "dictionary";
-  title: string;
-  description: string;
-  button: string;
-  screen: ScreenId;
-}
-
-export function homeTips({ polishOn, dictionaryEmpty }: { polishOn: boolean | null; dictionaryEmpty: boolean | null }): TipRow[] {
-  const tips: TipRow[] = [];
-  if (polishOn === false)
-    tips.push({ id: "polish", title: "Turn on Polish", description: "Clean up fillers and punctuation as you paste.", button: "Set up", screen: "polish" });
-  if (dictionaryEmpty === true)
-    tips.push({ id: "dictionary", title: "Teach it your words", description: "Names and terms you use, spelled right every time.", button: "Add words", screen: "dictionary" });
-  return tips;
 }

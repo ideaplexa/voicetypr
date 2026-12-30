@@ -38,4 +38,9 @@ use store::{cache_license_status, licensed_status, read_license_status_cache, st
 use tauri::Manager;
 
 #[cfg(test)]
+use startup_cap::saved_paid_status;
+#[cfg(test)]
+use state::{consecutive_validation_failures, LAST_VALIDATION_KEY};
+
+#[cfg(test)]
 mod license_tests;

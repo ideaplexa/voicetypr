@@ -76,15 +76,15 @@ describe("Settings pane controls", () => {
     updateState.status = { checking: false, available: null, lastChecked: null, result: "idle", install: "idle", restartVersion: null };
   });
 
-  it("renders General's appearance, startup, updates and privacy as flat sections", async () => {
+  it("renders General's appearance, startup, updates and backup as flat sections", async () => {
     render(<SettingsTab pane="general" onPaneChange={vi.fn()} />);
     expect(screen.getByText("Appearance")).toBeInTheDocument();
     expect(screen.getByText("Open at login")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Updates" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Profile & backup" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Backup" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export profile" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Import profile" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Privacy" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Privacy" })).not.toBeInTheDocument();
     expect(screen.queryByText("Menu bar icon")).not.toBeInTheDocument();
     screen.getByRole("button", { name: "Dark" }).focus();
     await userEvent.keyboard("{Enter}");
@@ -102,6 +102,22 @@ describe("Settings pane controls", () => {
     expect(checkNow).not.toHaveBeenCalled();
   });
 
+  it("shows automatic updates off and disabled, with no manual check, under Local-only", async () => {
+    const fixtures = createFixtures({ platform: "macos", theme: "light", empty: false });
+    vi.mocked(invoke).mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "get_enterprise_policy" ? { local_only: true, disable_auto_update: true } : fixtures[command],
+      ),
+    );
+    state.settings = { ...state.settings!, check_updates_automatically: true };
+    render(<SettingsTab pane="general" onPaneChange={vi.fn()} />);
+    const toggle = await screen.findByRole("switch", { name: "Check for updates automatically" });
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Check now" })).toBeDisabled();
+    expect(screen.getAllByText("Off in Local-only").length).toBeGreaterThan(0);
+  });
+
   it("renders app shortcut actions without the dictation shortcut", async () => {
     render(<SettingsTab pane="shortcuts" onPaneChange={vi.fn()} />);
     expect(await screen.findByText("Cancel dictation")).toBeInTheDocument();
@@ -110,8 +126,8 @@ describe("Settings pane controls", () => {
     expect(screen.queryByRole("button", { name: "Manage in Recording" })).not.toBeInTheDocument();
   });
 
-  it("keeps the one privacy switch in General and persists analytics consent", async () => {
-    render(<SettingsTab pane="general" onPaneChange={vi.fn()} />);
+  it("keeps the one privacy switch in Privacy & storage and persists analytics consent", async () => {
+    render(<SettingsTab pane="storage" onPaneChange={vi.fn()} />);
     const analytics = await screen.findByRole("switch", { name: "Share anonymous crash reports and usage numbers" });
     expect(screen.getByText(/Never your words, audio or app content/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "What's shared" })).toBeInTheDocument();
@@ -122,15 +138,13 @@ describe("Settings pane controls", () => {
   });
 
   it("renders Storage's existing retention and folder actions", async () => {
-    const onNavigate = vi.fn();
-    render(<SettingsTab pane="storage" onPaneChange={vi.fn()} onNavigate={onNavigate} />);
+    render(<SettingsTab pane="storage" onPaneChange={vi.fn()} />);
     expect(screen.getByText("Keep history")).toBeInTheDocument();
     expect(screen.getByText("Keep audio recordings")).toBeInTheDocument();
     expect(await screen.findByText("/Users/demo/Recordings")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Open folder" }));
     expect(invoke).toHaveBeenCalledWith("open_recordings_folder");
-    await userEvent.click(screen.getByRole("button", { name: "Manage in Transcription" }));
-    expect(onNavigate).toHaveBeenCalledWith("transcription");
+    expect(screen.queryByText("Transcription models")).not.toBeInTheDocument();
   });
 
   it("renders Network sharing's address, password, firewall and device status", async () => {
@@ -219,7 +233,7 @@ describe("Settings pane controls", () => {
 
   it("renders CLI status and repair from the existing commands", async () => {
     render(<SettingsTab pane="agent" onPaneChange={vi.fn()} />);
-    expect(await screen.findByText("Installed")).toBeInTheDocument();
+    expect(await screen.findByText("Installed and working")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Repair" }));
     expect(invoke).toHaveBeenCalledWith("repair_cli_tool");
     expect(screen.getByRole("button", { name: "Copy agent prompt" })).toBeInTheDocument();
@@ -234,10 +248,10 @@ describe("Settings pane controls", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Accessibility")).not.toBeInTheDocument();
     expect(screen.queryByText("Input monitoring")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Reset…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Erase…" }));
     expect(ask).toHaveBeenCalledWith(
       expect.stringContaining("Your license and API keys are kept"),
-      expect.objectContaining({ title: "Reset App Data" }),
+      expect.objectContaining({ title: "Erase app data" }),
     );
   });
 });

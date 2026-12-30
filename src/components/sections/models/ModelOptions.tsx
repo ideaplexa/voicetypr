@@ -1,6 +1,5 @@
 import { Segmented } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
-import { Spinner } from "@/components/ui/spinner";
 import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import type { SpeechModelEngine } from "@/types";
@@ -9,7 +8,6 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { supportsFillerRemoval, supportsParagraphs } from "./modelOptionRules";
 import { useProviderCapability } from "./useProviderCapability";
-import { useRealtimeWords } from "./useRealtimeWords";
 
 const log = createLogger("models");
 
@@ -82,7 +80,6 @@ export function ModelOptions({
   isEnglishOnlyModel,
 }: ModelOptionsProps) {
   const { settings, updateSettings } = useSettings();
-  const realtime = useRealtimeWords(engine, modelName);
   const polishOn = usePolishOn();
   const baseId = useId();
   const showParagraphs = supportsParagraphs(engine, modelName);
@@ -124,52 +121,29 @@ export function ModelOptions({
       <div className="relative divide-y divide-border">
       {engine === "openai" ? (
         <OptionRow
-          title="Live streaming (gpt-live-transcribe)"
+          title="Stream to OpenAI while you talk"
           description="Words appear while you speak when Real-time words is on. Uses OpenAI's Realtime API at $0.017/min instead of $0.0045/min, and uploads as usual if disconnected."
           control={
             <Switch
               id={`${baseId}-openai-live`}
-              aria-label="Live streaming (gpt-live-transcribe)"
+              aria-label="Stream to OpenAI while you talk"
               checked={settings?.openai_realtime_streaming ?? false}
-              onCheckedChange={(checked) =>
-                // Real-time words is offered only once the opt-in is saved.
-                void save({ openai_realtime_streaming: checked }).then(realtime.refresh)
-              }
+              onCheckedChange={(checked) => void save({ openai_realtime_streaming: checked })}
             />
           }
         />
       ) : null}
       {engine === "gemini" ? (
         <OptionRow
-          title="Live streaming (gemini-transcribe-live-1)"
+          title="Stream to Gemini while you talk"
           description="With Real-time words on, Gemini Live transcribes verbatim and may cost more. If streaming fails, Voicetypr uploads the recording as usual. Gemini cleanup applies only to uploads."
           control={
             <Switch
               id={`${baseId}-gemini-live`}
-              aria-label="Live streaming (gemini-transcribe-live-1)"
+              aria-label="Stream to Gemini while you talk"
               checked={settings?.gemini_live_streaming ?? false}
-              onCheckedChange={(checked) =>
-                void save({ gemini_live_streaming: checked }).then(realtime.refresh)
-              }
+              onCheckedChange={(checked) => void save({ gemini_live_streaming: checked })}
             />
-          }
-        />
-      ) : null}
-      {realtime.streams ? (
-        <OptionRow
-          title="Real-time words"
-          description="Transcribe while you talk — final text arrives faster"
-          control={
-            <span className="flex items-center gap-2">
-              {realtime.isActivating ? <Spinner className="size-3" /> : null}
-              <Switch
-                id={`${baseId}-realtime`}
-                aria-label="Real-time words"
-                checked={realtime.realtimeOn}
-                disabled={realtime.isActivating}
-                onCheckedChange={(checked) => void realtime.setRealtime(checked)}
-              />
-            </span>
           }
         />
       ) : null}

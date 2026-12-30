@@ -40,13 +40,16 @@ export interface RemoteServersManager {
   clearActiveRemote: () => Promise<void>;
 }
 
-interface UseRemoteServersOptions {
+export interface UseRemoteServersOptions {
+  networkSharingBlocked?: boolean;
   /** Only run the 1.2 s LAN discovery scan when the remote/LAN tab is active. */
   discoverWhenActive?: boolean;
 }
 
-export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServersManager {
-  const discoverWhenActive = options?.discoverWhenActive ?? false;
+export function useRemoteServers({
+  networkSharingBlocked = false,
+  discoverWhenActive = false,
+}: UseRemoteServersOptions = {}): RemoteServersManager {
   const [remoteServers, setRemoteServers] = useState<SavedConnection[]>([]);
   const [activeRemoteServer, setActiveRemoteServer] = useState<string | null>(null);
   const [activeRemoteServerLoaded, setActiveRemoteServerLoaded] = useState(false);
@@ -119,6 +122,10 @@ export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServe
 
   const discoverRemoteServers = useCallback(
     async (notifyEmpty = false) => {
+      if (networkSharingBlocked) {
+        setDiscoveredServers([]);
+        return;
+      }
       setIsDiscoveringServers(true);
       try {
         const discovered = await invoke<DiscoveredRemoteServer[]>("discover_remote_servers", {
@@ -138,7 +145,7 @@ export function useRemoteServers(options?: UseRemoteServersOptions): RemoteServe
         setIsDiscoveringServers(false);
       }
     },
-    [refreshRemoteServers],
+    [networkSharingBlocked, refreshRemoteServers],
   );
 
   const fetchActiveRemoteServer = useCallback(async () => {

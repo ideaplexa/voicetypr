@@ -41,15 +41,13 @@ export interface UseAiProviderSettingsOptions {
   settingsLoaded: boolean;
   /** The provider dialog is open, so every provider's models are needed. */
   providerSetupOpen?: boolean;
+  cloudPolishBlocked?: boolean;
+  policyLoaded?: boolean;
   /** Flip the formatting preset after Polish turns on (preset → CleanDictation). */
   onPolishEnabled: () => Promise<void>;
-  /** Keep the provider picker expanded after a model is selected. */
   onModelSelected: () => void;
-  /** Reload formatting options after a model switch while Polish is enabled. */
   onEnabledModelSelected: () => Promise<void>;
-  /** Handle preset + final-language side effects after the enabled toggle settles. */
   onPolishToggled: (enabled: boolean) => Promise<void>;
-  /** Reset presets + language after the active provider's configuration is removed. */
   onActiveProviderCleared: () => Promise<void>;
 }
 
@@ -57,6 +55,8 @@ export function useAiProviderSettings({
   readinessAiReady,
   settingsLoaded,
   providerSetupOpen = false,
+  cloudPolishBlocked = false,
+  policyLoaded = true,
   onPolishEnabled,
   onModelSelected,
   onEnabledModelSelected,
@@ -87,6 +87,8 @@ export function useAiProviderSettings({
   const [agentCliStatus, setAgentCliStatus] = useState<Record<string, AgentCliProbe>>({});
   const [agentCliProbing, setAgentCliProbing] = useState<Record<string, boolean>>({});
   const agentCliProbingRef = useRef<Map<string, object>>(new Map());
+  const policyGateRef = useRef({ policyLoaded, cloudPolishBlocked });
+  useEffect(() => { policyGateRef.current = { policyLoaded, cloudPolishBlocked }; }, [policyLoaded, cloudPolishBlocked]);
   const providerSelectionGenRef = useRef(0);
 
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
@@ -105,6 +107,7 @@ export function useAiProviderSettings({
     ): Promise<AgentCliProbe | null> => {
       if (signal?.aborted) return null;
       if (agentCliProbingRef.current.has(providerId)) return null;
+      if (policyGateRef.current.cloudPolishBlocked) return null;
       const attempt = {};
       agentCliProbingRef.current.set(providerId, attempt);
       setAgentCliProbing((prev) => ({ ...prev, [providerId]: true }));
@@ -158,7 +161,7 @@ export function useAiProviderSettings({
         setAiModelNeedsReselection(Boolean(loadedAISettingsResponse.aiModelNeedsReselection));
         setAISettings(loadedAISettings);
 
-        if (isAgentCliProvider(loadedAISettings.provider)) {
+        if (isAgentCliProvider(loadedAISettings.provider) && policyGateRef.current.policyLoaded && !policyGateRef.current.cloudPolishBlocked) {
           void probeAgentCli(loadedAISettings.provider, false, signal);
         }
 

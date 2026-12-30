@@ -5,7 +5,6 @@ import {
   ChartNoAxesColumnIncreasing,
   BookA,
   History,
-  House,
   LifeBuoy,
   Mic,
   Settings2,
@@ -13,7 +12,6 @@ import {
 } from "lucide-react";
 
 export type MainScreenId =
-  | "home"
   | "capabilities"
   | "history"
   | "insights"
@@ -25,6 +23,7 @@ export type MainScreenId =
   | "help"
   | "license";
 export type LegacyScreenId =
+  | "home"
   | "overview"
   | "recordings"
   | "audio"
@@ -59,8 +58,8 @@ export const settingsPaneIds: readonly SettingsPane[] = [
   "license",
 ];
 
-/** Panes folded into General in beta.5; old deep links still land somewhere sensible. */
-const retiredSettingsPanes: Record<string, SettingsPane> = { privacy: "general", about: "general" };
+/** Retired panes; old deep links still land where their settings live now. */
+const retiredSettingsPanes: Record<string, SettingsPane> = { privacy: "storage", about: "general" };
 
 export function parseSettingsPane(value: unknown): SettingsPane | undefined {
   if (typeof value !== "string") return undefined;
@@ -75,7 +74,6 @@ export interface ScreenDefinition {
 }
 
 export const mainNavScreens: ScreenDefinition[] = [
-  { id: "home", label: "Home", icon: House, description: "Your shortcut, what needs you, and ways to get more out of Voicetypr." },
   {
     id: "history",
     label: "History",
@@ -143,7 +141,9 @@ export const screenAliases: Record<
   LegacyScreenId,
   { screen: MainScreenId; pane?: SettingsPane; openUpload?: boolean }
 > = {
-  overview: { screen: "home" },
+  // The tray's Home item and older links land on History, the landing screen.
+  home: { screen: "history" },
+  overview: { screen: "history" },
   recordings: { screen: "history" },
   audio: { screen: "history", openUpload: true },
   models: { screen: "transcription" },
@@ -153,7 +153,7 @@ export const screenAliases: Record<
   network: { screen: "settings", pane: "network" },
   agent: { screen: "settings", pane: "agent" },
   advanced: { screen: "settings", pane: "advanced" },
-  privacy: { screen: "settings", pane: "general" },
+  privacy: { screen: "settings", pane: "storage" },
   storage: { screen: "settings", pane: "storage" },
   about: { screen: "settings", pane: "general" },
   "report-problem": { screen: "help" },

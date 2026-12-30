@@ -167,27 +167,35 @@ describe("UpdateService update checks", () => {
     service = UpdateService.getInstance();
   });
 
-  it("never includes manifest notes in the short, three-button prompt", async () => {
-    const body = "# Full release\n\n" + "PRIVATE_MANIFEST_BODY ".repeat(1000);
+  it("summarizes manifest highlights in the three-button prompt", async () => {
+    const body = "# Full release\n\n- Better dictation\n- Faster startup";
     mockDirectDistribution({ version: "2.1.0-beta.6", body, channel: "beta" });
     vi.mocked(message).mockResolvedValue("Cancel");
     await service.checkForUpdatesManually();
     expect(message).toHaveBeenCalledWith(
-      "Voicetypr 2.1.0-beta.6 is available.\n\nDownload and install it now? The app will restart when recording ends.",
-      { title: "Update Available", kind: "info", buttons: { yes: "Update", no: "View notes", cancel: "Cancel" } },
+      "Voicetypr 2.1.0-beta.6 is available.\n\n• Better dictation\n• Faster startup\n\nDownload and install it now? The app will restart when recording ends.",
+      { title: "Update Available", kind: "info", buttons: { yes: "Install and restart", no: "Full changelog", cancel: "Cancel" } },
     );
-    expect(vi.mocked(message).mock.calls[0][0]).not.toContain("PRIVATE_MANIFEST_BODY");
     expect(service.getStatus().install).toBe("idle");
   });
 
+  it("omits the summary for placeholder notes", async () => {
+    mockDirectDistribution({ version: "2.1.0-beta.6", body: "See the release notes for v2.1.0-beta.6", channel: "beta" });
+    vi.mocked(message).mockResolvedValue("Cancel");
+    await service.checkForUpdatesManually();
+    expect(vi.mocked(message).mock.calls[0][0]).toBe(
+      "Voicetypr 2.1.0-beta.6 is available.\n\nDownload and install it now? The app will restart when recording ends.",
+    );
+  });
+
   it.each(["2.1.0-beta.6", "v2.1.0-beta.6"])(
-    "View notes opens the release page externally without installing %s",
+    "Full changelog opens the website externally without installing %s",
     async (version) => {
       mockDirectDistribution({ version, body: "- Highlights", channel: "beta" });
-      vi.mocked(message).mockResolvedValue("View notes");
+      vi.mocked(message).mockResolvedValue("Full changelog");
       await service.checkForUpdatesManually();
       expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", {
-        url: "https://github.com/ideaplexa/voicetypr/releases/tag/v2.1.0-beta.6", with: null,
+        url: "https://voicetypr.com/changelog#v2.1.0-beta.6", with: null,
       });
       expect(invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
       expect(service.getStatus()).toMatchObject({ install: "idle", available: { version } });
@@ -197,19 +205,19 @@ describe("UpdateService update checks", () => {
   it("a failed browser launch keeps the update available and reports a friendly error", async () => {
     mockDirectDistribution({ version: "2.1.0-beta.6", body: "", channel: "beta" });
     await service.checkNow();
-    vi.mocked(message).mockResolvedValue("View notes");
+    vi.mocked(message).mockResolvedValue("Full changelog");
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "plugin:opener|open_url") throw new Error("opener unavailable");
       return undefined;
     });
     await service.promptInstall();
-    expect(toast.error).toHaveBeenCalledWith("Couldn't open the release page. Please try again.");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't open the changelog. Please try again.");
     expect(service.getStatus()).toMatchObject({ install: "idle", available: { version: "2.1.0-beta.6" } });
     expect(invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
   });
 
   // Both macOS Escape and Windows TaskDialog IDCANCEL resolve to the cancel caption.
-  it.each(["Cancel", "Later", "No", "Yes"])("does not install on dismissal or an unexpected result: %s", async (choice) => {
+  it.each(["Cancel", "Later", "No", "Yes", "Update"])("does not install on dismissal or an unexpected result: %s", async (choice) => {
     mockDirectDistribution({ version: "2.1.0-beta.6", body: "", channel: "beta" });
     vi.mocked(message).mockResolvedValue(choice);
     await service.checkForUpdatesManually();
@@ -313,7 +321,7 @@ describe("UpdateService update checks", () => {
       body: "Beta notes",
       channel: "beta",
     });
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
 
     await service.checkForUpdatesManually();
 
@@ -328,7 +336,7 @@ describe("UpdateService update checks", () => {
       body: "Beta notes",
       channel: "beta",
     });
-    vi.mocked(message).mockResolvedValue("Update");
+    vi.mocked(message).mockResolvedValue("Install and restart");
     restartAfterUpdate.mockRejectedValueOnce(new Error("relaunch failed"));
 
     await service.checkForUpdatesManually();
@@ -519,7 +527,7 @@ describe("UpdateService update checks", () => {
         if (command === "get_current_recording_state") return { state: "recording" };
         return direct;
       });
-      answer("Update");
+      answer("Install and restart");
       await vi.waitFor(() => expect(service.getStatus().install).toBe("installing"));
       await service.promptInstall();
       expect(message).toHaveBeenCalledTimes(1);
@@ -531,7 +539,7 @@ describe("UpdateService update checks", () => {
     it("after a successful install the offer becomes restart pending, with a restart action", async () => {
       mockDirectDistribution(beta);
       await service.checkNow();
-      vi.mocked(message).mockResolvedValue("Update");
+      vi.mocked(message).mockResolvedValue("Install and restart");
       service.setSessionActive(true);
       vi.mocked(invoke).mockImplementation(async (command) =>
         command === "get_current_recording_state" ? { state: "recording" } : command === "get_distribution_info" ? direct : undefined,
@@ -552,7 +560,7 @@ describe("UpdateService update checks", () => {
     it("keeps the installed update on a failed state read and retries the guarded restart once", async () => {
       mockDirectDistribution(beta);
       await service.checkNow();
-      vi.mocked(message).mockResolvedValue("Update");
+      vi.mocked(message).mockResolvedValue("Install and restart");
       vi.mocked(invoke).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("state unavailable"));
       await service.promptInstall();
       expect(invoke).toHaveBeenLastCalledWith("get_current_recording_state");
@@ -567,7 +575,7 @@ describe("UpdateService update checks", () => {
     it("a failed install returns to idle and keeps the offer", async () => {
       mockDirectDistribution(beta);
       await service.checkNow();
-      vi.mocked(message).mockResolvedValue("Update");
+      vi.mocked(message).mockResolvedValue("Install and restart");
       vi.mocked(invoke).mockImplementation(async (command) => {
         if (command === "install_app_update") throw new Error("boom");
         return command === "get_distribution_info" ? direct : undefined;

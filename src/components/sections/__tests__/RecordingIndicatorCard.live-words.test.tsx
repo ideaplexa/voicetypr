@@ -51,7 +51,7 @@ describe("RecordingIndicatorCard live words", () => {
     streams = true;
     render(<RecordingIndicatorCard />);
     await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
-    const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
+    const toggle = screen.getByRole("switch", { name: "Show words in the pill" });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toBeChecked();
     await userEvent.click(toggle);
@@ -62,9 +62,9 @@ describe("RecordingIndicatorCard live words", () => {
     streams = false;
     render(<RecordingIndicatorCard />);
     await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
-    const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
+    const toggle = screen.getByRole("switch", { name: "Show words in the pill" });
     expect(toggle).toHaveAttribute("aria-disabled", "true");
-    await userEvent.click(screen.getByRole("button", { name: "Turn on Real-time words in Transcription → Advanced" }));
+    await userEvent.click(screen.getByRole("button", { name: "Turn on Real-time words in Transcription" }));
     expect(mocks.emit).toHaveBeenCalledWith("navigate-to-section", "transcription");
   });
 
@@ -73,7 +73,7 @@ describe("RecordingIndicatorCard live words", () => {
     mockSettings = { ...mockSettings, transcription_mode: "regular" };
     render(<RecordingIndicatorCard />);
     await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
-    const toggle = screen.getByRole("switch", { name: "Show live words while you talk" });
+    const toggle = screen.getByRole("switch", { name: "Show words in the pill" });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalled());
     expect(toggle).toHaveAttribute("aria-disabled", "true");
   });
@@ -83,7 +83,7 @@ describe("RecordingIndicatorCard live words", () => {
     await userEvent.click(screen.getByRole("button", { name: "Pill settings" }));
     // jsdom has no layout, so Base UI keeps the thumb hidden; check its label directly.
     const slider = screen.getByRole("slider", { hidden: true });
-    expect(slider).toHaveAttribute("aria-labelledby", screen.getByText("Edge offset").id);
+    expect(slider).toHaveAttribute("aria-labelledby", screen.getByText("Distance from edge").id);
     const track = slider.closest("[data-slot=slider]") as HTMLElement;
     const control = track.querySelector("[data-slot=slider-track]")?.parentElement as HTMLElement;
     control.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);

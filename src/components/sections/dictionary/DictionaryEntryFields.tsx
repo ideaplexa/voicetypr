@@ -22,7 +22,7 @@ function FieldInput({
 }) {
   const id = useId();
   return (
-    <div className="min-w-36 flex-1 text-xs text-muted-foreground">
+    <div className="min-w-52 flex-1 text-xs text-muted-foreground">
       <label htmlFor={id}>{label}</label>
       <Input
         id={id}

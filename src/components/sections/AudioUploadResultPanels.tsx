@@ -146,8 +146,7 @@ export function AudioUploadResultPanels({
 
       <section className="rounded-xl border border-border/70 bg-muted/20 px-4 py-3 text-sm">
         <h2 className="font-medium text-foreground">File and processing details</h2>
-        <ul className="mt-3 grid gap-2 text-sm leading-relaxed text-muted-foreground sm:grid-cols-2">
-          <li>WAV, MP3, M4A, FLAC, OGG, MP4, and WebM are supported.</li>
+        <ul className="mt-3 grid gap-2 text-sm leading-relaxed text-muted-foreground">
           <li>Video audio is extracted before transcription.</li>
           <li>Long media takes more time and memory to process.</li>
         </ul>

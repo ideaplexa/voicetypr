@@ -37,6 +37,7 @@ export interface ReadinessLocalPanelProps {
 /** The frames' words for each shipped model. */
 const ABOUT: Record<string, string> = {
   "Parakeet V3": "Fast · 25 languages",
+  "Parakeet Ultra": "Fast · higher accuracy · 25 languages",
   "Parakeet Unified (English)": "English · live words",
   "Nemotron 3.5": "Many languages · live words",
   "Parakeet V2 (English)": "English",

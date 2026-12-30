@@ -388,7 +388,7 @@ it("includes a pending choice in the Finish later snapshot", async () => {
   await user.click(screen.getByRole("button", { name: "Finish later" }));
   expect(mocks.invoke).not.toHaveBeenCalledWith("save_settings", expect.anything());
   await act(async () => finish());
-  await waitFor(() => expect(complete).toHaveBeenCalledWith("home"));
+  await waitFor(() => expect(complete).toHaveBeenCalledWith("history"));
   expect(mocks.invoke).toHaveBeenCalledWith("save_settings", expect.objectContaining({
     settings: expect.objectContaining({ selected_microphone: "Desk", onboarding_completed: true }),
   }));

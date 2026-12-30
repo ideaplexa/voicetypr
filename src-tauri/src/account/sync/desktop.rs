@@ -81,6 +81,7 @@ fn state_path(app: &AppHandle) -> Result<PathBuf, AccountError> {
 }
 
 pub(crate) async fn sync_now(app: &AppHandle) -> Result<SyncNowSummary, AccountError> {
+    crate::account::ensure_allowed()?;
     let session = super::super::manager(app)?;
     let summary = engine(app)
         .sync_now(&session, &state_path(app)?, &AppProfile(app))

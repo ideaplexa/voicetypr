@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useVocabularyUsage, ScopeFilter } from "@/components/settings/DictionaryScope";
+import { useVocabularyUsage, ScopeFilter, UsageMenu } from "@/components/settings/DictionaryScope";
 import { Button } from "@/components/settings/SettingsButton";
 import { Input } from "@/components/ui/input";
 import { PageHeader, SettingsPage } from "@/components/settings/settings-ui";
@@ -82,8 +82,10 @@ export function DictionarySection() {
   const update = useWritingSettings((state) => state.update);
   const [tab, setTab] = useState<DictionaryTab>("words");
   const [selectedScope, setScope] = useState("all");
-  const scope = (selectedScope.startsWith("app:") || selectedScope.startsWith("project:")) &&
-    !settings.custom_words.some((word) => scopeKey(word.scope) === selectedScope)
+  // Without an app or project word there is no filter to show, so nothing stays filtered.
+  const scoped = settings.custom_words.filter((word) => word.scope && word.scope.kind !== "global");
+  const scope = scoped.length === 0 ||
+    (selectedScope !== "global" && selectedScope !== "all" && !scoped.some((word) => scopeKey(word.scope) === selectedScope))
     ? "all" : selectedScope;
   const { usage, reset } = useVocabularyUsage(settings.custom_words, tab === "words");
   const [search, setSearch] = useState("");
@@ -273,7 +275,8 @@ export function DictionarySection() {
         }}
         toolbar={
           <div className="flex flex-1 flex-wrap items-center justify-end gap-2.5">
-            {tab === "words" && <ScopeFilter words={settings.custom_words} value={scope} onChange={(next) => { setScope(next); setShowAll(false); setEditing(null); }} used={[...usage.values()].some((entry) => (entry?.hit_count ?? 0) > 0)} reset={reset} />}
+            {tab === "words" && <ScopeFilter words={settings.custom_words} value={scope} onChange={(next) => { setScope(next); setShowAll(false); setEditing(null); }} />}
+            {tab === "words" && [...usage.values()].some((entry) => (entry?.hit_count ?? 0) > 0) && <UsageMenu reset={reset} />}
             {tab !== "words" ? (
               <Button
                 variant="outline"
@@ -409,7 +412,7 @@ export function DictionarySection() {
         <div className="mt-3 flex items-start gap-2 rounded-[10px] bg-sage-bg px-[14px] py-[10px] text-[12.5px] text-foreground">
           <Lightbulb className="mt-0.5 size-4 shrink-0 text-sage" aria-hidden="true" />
           {tab === "words"
-            ? "Words correct spelling after transcription. Supported engines can also use them while recognizing speech."
+            ? "Voicetypr fixes these spellings after you speak. Some engines also listen for them."
             : tab === "corrections"
               ? "Corrections apply exact replacements after transcription, with or without Polish."
               : "Say “insert” followed by a snippet trigger to add saved text."}
@@ -464,7 +467,7 @@ function Row({
             <span className="rounded-full bg-muted px-[7px] py-[2px] text-[11px] font-medium text-muted-foreground">Off</span>
           ) : null}
         </span>
-        {hits ? <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">{hits === 1 ? "1 hit" : `${hits} hits`}</span> : null}
+        {hits ? <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">{hits === 1 ? "Used once" : `Used ${hits} times`}</span> : null}
       </td>
       <td className="truncate px-5 py-[10px] text-[13.5px] text-muted-foreground" title={secondary}>
         {secondary || "—"}

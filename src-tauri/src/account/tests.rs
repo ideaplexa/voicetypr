@@ -378,6 +378,22 @@ async fn logout_revokes_on_the_server_and_clears_locally() {
 }
 
 #[tokio::test]
+async fn local_only_logout_clears_the_session_without_a_request() {
+    let (base, log) = serve(|_| ok(json!({"loggedOut": true}))).await;
+    let store = signed_in(900);
+    let _policy =
+        crate::enterprise_policy::override_for_test(crate::enterprise_policy::EnterprisePolicy {
+            local_only: true,
+            ..Default::default()
+        });
+
+    manager(base, &store).logout().await.unwrap();
+
+    assert!(store.load().unwrap().is_none());
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn logout_clears_locally_when_the_server_is_unreachable() {
     let port = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/v1", port.local_addr().unwrap());

@@ -2,6 +2,13 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { Button } from "@/components/settings/SettingsButton";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { MoreHorizontal } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { scopeKey } from "@/lib/dictionary-validation";
 import type { CustomWord, TermScope, VocabularyUsageEntry } from "@/types/writing";
@@ -40,13 +47,10 @@ export function useVocabularyUsage(words: CustomWord[], shown = true) {
 }
 
 const selectClass = "h-9 max-w-48 rounded-md border border-border bg-background px-2 text-sm";
-export function ScopeFilter({ words, value, onChange, used, reset }: {
+export function ScopeFilter({ words, value, onChange }: {
   words: CustomWord[];
   value: string;
   onChange: (scope: string) => void;
-  /** Whether any word has been used, so there is something to reset. */
-  used: boolean;
-  reset: () => Promise<void>;
 }) {
   const apps = new Map<string, string>();
   const projects = new Map<string, string>();
@@ -54,8 +58,9 @@ export function ScopeFilter({ words, value, onChange, used, reset }: {
     if (scope?.kind === "app") apps.set(scopeKey(scope), scope.app_name);
     if (scope?.kind === "project") projects.set(scopeKey(scope), scope.project_name);
   }
-  return <>
-    {apps.size + projects.size > 0 && <select aria-label="Filter by scope" className={selectClass} value={value} onChange={(e) => onChange(e.target.value)}>
+  if (apps.size === 0 && projects.size === 0) return null;
+  return (
+    <select aria-label="Filter by scope" className={selectClass} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="all">All words</option>
       <option value="global">Works everywhere</option>
       {apps.size > 0 && (
@@ -68,9 +73,23 @@ export function ScopeFilter({ words, value, onChange, used, reset }: {
           {[...projects].map(([key, name]) => <option key={key} value={key}>Project: {name}</option>)}
         </optgroup>
       )}
-    </select>}
-    {used && <Button variant="ghost" onClick={() => void reset()}>Reset usage</Button>}
-  </>;
+    </select>
+  );
+}
+
+export function UsageMenu({ reset }: { reset: () => Promise<void> }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<Button variant="ghost" size="icon-sm" aria-label="Word actions" />}
+      >
+        <MoreHorizontal className="size-4" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => void reset()}>Reset usage</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 export function WordBadges({ word, count }: { word: CustomWord; count?: number }) {
@@ -83,7 +102,7 @@ export function WordBadges({ word, count }: { word: CustomWord; count?: number }
   return <span className="mt-1 flex flex-wrap gap-1 whitespace-normal text-[11px] font-normal text-muted-foreground">
     <span className="rounded bg-muted px-1.5 break-all">{scopeLabel}</span>
     <span className="rounded bg-muted px-1.5 capitalize">{word.source ?? "manual"}</span>
-    <span>{count === 1 ? "1 hit" : `${count ?? 0} hits`}</span>
+    <span>{count === 1 ? "Used once" : `Used ${count ?? 0} times`}</span>
   </span>;
 }
 

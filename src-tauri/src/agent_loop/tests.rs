@@ -93,7 +93,7 @@ fn audio_consent_fails_closed_and_reloads_when_revoked() {
     assert!(!crate::commands::settings::Settings::default().allow_agent_audio_access);
     assert!(require_consent(app.handle())
         .unwrap_err()
-        .contains("Recording"));
+        .contains("Settings → Command line"));
     store.set("allow_agent_audio_access", true);
     assert!(
         !consent_allowed(app.handle()),

@@ -10,6 +10,12 @@ vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({ settings: settingsRef.current }),
 }));
 
+const setWindowTheme = vi.fn<(theme: string | null) => Promise<void>>();
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ setTheme: setWindowTheme }),
+}));
+
 type MediaChangeListener = (event: { matches: boolean }) => void;
 
 interface MockMediaQueryList {
@@ -56,6 +62,7 @@ function installMatchMedia(initialMatches: boolean) {
 }
 
 beforeEach(() => {
+  setWindowTheme.mockReset().mockResolvedValue(undefined);
   settingsRef.current = null;
   document.documentElement.classList.remove("dark");
 });
@@ -147,6 +154,27 @@ describe("useTheme", () => {
 
     act(() => emitChange(false));
     expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
+  it("sets the native window theme, handing system mode back to the OS", () => {
+    installMatchMedia(false);
+    settingsRef.current = { theme: "dark" };
+    const { rerender } = renderHook(() => useTheme());
+    expect(setWindowTheme).toHaveBeenLastCalledWith("dark");
+
+    settingsRef.current = { theme: "system" };
+    rerender();
+    expect(setWindowTheme).toHaveBeenLastCalledWith(null);
+  });
+
+  it("still applies the page theme when there is no native window", () => {
+    installMatchMedia(false);
+    setWindowTheme.mockImplementation(() => {
+      throw new Error("no window");
+    });
+    settingsRef.current = { theme: "dark" };
+    renderHook(() => useTheme());
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
 
   it("unsubscribes from matchMedia on unmount", () => {

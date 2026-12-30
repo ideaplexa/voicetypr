@@ -10,7 +10,7 @@ it("names the initial Accessibility registration action and explains the setting
   const request = vi.fn();
   render(<PermissionsStep permissions={{ microphone: { status: "granted" }, accessibility: { status: "not_determined" } }}
     isRequestingPermission={null} onRequest={request} />);
-  expect(screen.getByText("So your words can be typed into any app.")).toBeInTheDocument();
+  expect(screen.getByText("Lets your shortcut work in any app and pastes your text.")).toBeInTheDocument();
   await userEvent.setup().click(screen.getByRole("button", { name: "Enable Accessibility" }));
   expect(request).toHaveBeenCalledWith("accessibility");
 });

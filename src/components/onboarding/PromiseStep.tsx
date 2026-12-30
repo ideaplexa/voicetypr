@@ -12,7 +12,7 @@ export function AppMark({ className = "size-14 rounded-[14px]" }: { className?: 
 export function PromiseStep({ busy, onBegin }: { busy: boolean; onBegin: () => void }) {
   return (
     <section className="flex w-[760px] flex-col items-center gap-8">
-      <AppMark className="size-[72px] rounded-[18px] shadow-[0_12px_28px_rgba(34,94,65,0.18)]" />
+      <AppMark className="size-[72px]" />
       <div className="flex flex-col items-center gap-3.5">
         <h1 tabIndex={-1} data-step-heading className="outline-none text-center text-[52px] leading-[1.04] font-semibold tracking-[-2px] whitespace-pre-line text-foreground">
           {"Say it messy.\nIt lands clean."}

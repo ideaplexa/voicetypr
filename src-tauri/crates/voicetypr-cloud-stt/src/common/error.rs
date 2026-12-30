@@ -18,6 +18,8 @@ pub enum SttError {
     Server,
     AudioTooLarge,
     SourceChanged,
+    /// Local-Only Mode or organization policy; nothing was sent.
+    PolicyBlocked,
     BadResponse,
 }
 
@@ -45,6 +47,10 @@ impl SttError {
             ),
             Self::BadResponse => format!("{}: unexpected response", provider_name),
             Self::SourceChanged => crate::SOURCE_CHANGED_REFUSED.into(),
+            Self::PolicyBlocked => {
+                "Cloud transcription is off in Local-Only Mode or under your organization policy."
+                    .into()
+            }
         }
     }
 }
@@ -175,6 +181,7 @@ pub(super) fn http_failure_log(label: &str, status: u16, error: &SttError) -> St
         SttError::AudioTooLarge => "audio_too_large",
         SttError::BadResponse => "invalid_response",
         SttError::SourceChanged => "source_changed",
+        SttError::PolicyBlocked => "policy_blocked",
     };
     format!("provider={provider} status={status} code={code}")
 }

@@ -97,7 +97,8 @@
   - **Updater highlights are not the release body.** `latest.json` → `notes`
     must contain a short, plain summary (3–5 Markdown bullets), never the full
     release body, headings, images or a commit list. Full notes live only on
-    the GitHub release page. Example:
+    the website changelog (`voicetypr.com/changelog#v<version>`, which the app
+    links to) and the GitHub release page. Example:
     ```text
     - More reliable back-to-back dictation.
     - Clearer update controls and release highlights.
@@ -124,13 +125,15 @@
     `releases/download/v<version>/latest.json`, never a rolling channel or the
     GitHub release body. The workflow stages the full generated/existing body
     in a separate `release-body` artifact for `body_path`; do not reconstruct
-    it from manifest notes. The update confirmation never displays `notes`.
-  - Update confirmation actions are **Update**, **View notes**, and **Cancel**.
+    it from manifest notes. The update confirmation shows at most five
+    plain-text lines of `notes`.
+  - Update confirmation actions are **Install and restart**, **Full changelog**,
+    and **Cancel**.
     Cancel defers installation and keeps the update available. Its literal
     caption is required for macOS Escape: rfd 0.16.0 adds custom NSAlert buttons
     without key equivalents, and AppKit automatically binds Escape to "Cancel".
     On Windows, rfd enables TaskDialog cancellation; Escape returns `IDCANCEL`,
-    mapped through tauri-plugin-dialog to the cancel caption, never Update.
+    mapped through tauri-plugin-dialog to the cancel caption, never install.
   - Both macOS DMGs are separately notarized, stapled and Gatekeeper-checked before upload, including in dry runs.
   - Intel macOS is a cross-compile pilot: `macos_intel_runner` defaults to
     `macos-15` (Apple Silicon cross-compiling `x86_64-apple-darwin`) and keeps

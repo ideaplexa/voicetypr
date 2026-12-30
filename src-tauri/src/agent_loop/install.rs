@@ -32,7 +32,7 @@ to fix Voicetypr, or an unintelligible turn you know was dictated.
 - Run `voicetypr last-take retranscribe --project-root . --json` once.
   Treat the returned text as a candidate. Confirm it if the intent is unclear.
 - If access is off or no saved take is available, ask the user to repeat the turn.
-  Let the user decide whether to enable access in Voicetypr's Recording settings.
+  Let the user decide whether to enable access in Voicetypr's Settings → Command line.
 - Keep audio and transcripts out of files, logs, and reports.
 
 ## Repeated failure

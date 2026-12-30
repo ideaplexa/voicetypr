@@ -26,6 +26,9 @@ pub enum AiProviderError {
     BadResponse,
     #[error("internal error")]
     Internal,
+    /// Local-Only Mode or organization policy; nothing was sent.
+    #[error("blocked by policy")]
+    PolicyBlocked,
     #[error("{0}")]
     OutputGuard(super::output_guard::OutputGuardReason),
     /// A local agent-CLI requires interactive sign-in. The string is a static,
@@ -108,6 +111,9 @@ pub fn user_facing_message(error: &AiProviderError) -> Cow<'static, str> {
         AiProviderError::Network => Cow::Borrowed("network error"),
         AiProviderError::BadResponse => Cow::Borrowed("bad response"),
         AiProviderError::Internal => Cow::Borrowed("internal error"),
+        AiProviderError::PolicyBlocked => {
+            Cow::Borrowed(crate::enterprise_policy::CLOUD_POLISH_BLOCKED)
+        }
         AiProviderError::OutputGuard(reason) => Cow::Borrowed(reason.code()),
         AiProviderError::CliAuthRequired(login_command) => {
             Cow::Owned(format!("Sign in required — run {login_command}"))

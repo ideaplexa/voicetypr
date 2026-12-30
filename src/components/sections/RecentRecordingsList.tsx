@@ -9,6 +9,7 @@ import { isMacOS } from "@/lib/platform";
 import type { RecordingMode, TranscriptionHistory } from "@/types";
 import { RecentRecordingsListItem } from "./RecentRecordingsListItem";
 import type { HomeStatus } from "@/lib/home-readiness";
+import { appDisplayName } from "@/lib/appDisplayName";
 
 const START_HINT: Record<RecordingMode, { verb: string; rest: string }> = {
   push_to_talk: { verb: "Hold", rest: "while you speak." },
@@ -20,6 +21,8 @@ export interface RecentRecordingsListProps {
   historyLength: number;
   filteredHistory: TranscriptionHistory[];
   groupedHistory: Record<string, TranscriptionHistory[]>;
+  appPaths: ReadonlyMap<string, string>;
+  appIconKeys?: ReadonlyMap<string, string>;
   visibleCount: number;
   onLoadMore: () => void;
   selectedId: string | null;
@@ -32,14 +35,15 @@ export interface RecentRecordingsListProps {
   onTranscribeFile?: () => void;
   hotkey: string;
   recordingMode: RecordingMode;
-  readinessStatus: HomeStatus;
-  onReadinessAction: () => void;
+  readinessStatus: Pick<HomeStatus, "ready" | "label" | "pending">;
 }
 
 export function RecentRecordingsList({
   historyLength,
   filteredHistory,
   groupedHistory,
+  appPaths,
+  appIconKeys,
   visibleCount,
   onLoadMore,
   selectedId,
@@ -52,7 +56,6 @@ export function RecentRecordingsList({
   hotkey,
   recordingMode,
   readinessStatus,
-  onReadinessAction,
 }: RecentRecordingsListProps) {
   const visible = filteredHistory.slice(0, visibleCount);
   // Keyboard handler reads the latest list/select through refs so its identity
@@ -111,16 +114,9 @@ export function RecentRecordingsList({
               {START_HINT[recordingMode].rest}
             </p>
           ) : (
-            <div className="space-y-2 text-sm">
-              <p className="text-muted-foreground">Your dictations will show up here.</p>
-              <button
-                type="button"
-                onClick={onReadinessAction}
-                className="font-medium text-foreground underline"
-              >
-                {readinessStatus.label} —{" "}
-                {readinessStatus.label === "No model yet" ? "Choose a model" : "Review settings"}
-              </button>
+            <div className="space-y-2 text-sm text-muted-foreground">
+              <p>Your dictations will show up here.</p>
+              {readinessStatus.pending && <p>{readinessStatus.label}</p>}
             </div>
           )
         ) : (
@@ -149,6 +145,12 @@ export function RecentRecordingsList({
               hasDraft={item.id in drafts}
               onSelect={handleSelect}
               onKeyDown={handleKeyDown}
+              fallbackProcessPath={appPaths.get(
+                appDisplayName(item.writing?.context_hint?.app_name ?? ""),
+              )}
+              iconKey={appIconKeys?.get(
+                appDisplayName(item.writing?.context_hint?.app_name ?? ""),
+              )}
             />
           ))}
         </div>

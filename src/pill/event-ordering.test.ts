@@ -87,7 +87,8 @@ it.each(['copied', 'no_permission'] as const)('shows a queued capsule-owning %s 
   h.emit('paste-outcome', { generation: 1, outcome, words: 5, polished: false });
   await h.settle(100);
   expect(h.get('.pill-root').dataset.state).toBe(outcome);
-  expect(h.get('.notice-count').textContent).toContain('5 words');
+  // The permission card drops the count so its action prompt reads in full.
+  expect(h.get('.notice-count').textContent).toBe(outcome === 'copied' ? '5 words' : '');
   await h.settle(2500);
   expect(h.get(`[data-key="${outcome}"]`)).not.toBeNull();
 });

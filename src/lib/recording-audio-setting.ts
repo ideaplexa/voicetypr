@@ -14,6 +14,6 @@ export function recordingAudioUpdate(value: string): Partial<AppSettings> {
 
 export function recordingAudioDescription(value: string): string {
   if (value === "off") return "Failed takes can be retried for 10 minutes, until you quit. No speech is kept for 30 seconds.";
-  if (value === "failed") return "Only failed takes are saved, up to 20 for 7 days. Retry from Home, even after restarting. A successful retry or Delete audio removes them.";
+  if (value === "failed") return "Only failed takes are saved, up to 20 for 7 days. Retry from History, even after restarting. A successful retry or Delete audio removes them.";
   return "Each dictation's audio is saved for your chosen period, so you can re-transcribe it from History.";
 }

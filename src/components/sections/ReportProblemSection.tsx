@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CircleCheck, Check, Compass, Copy, Keyboard, Sparkles, Wrench } from "lucide-react";
+import { AlertCircle, CircleCheck, Check, Compass, Copy, Sparkles, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/settings/SettingsButton";
@@ -23,6 +23,7 @@ import {
   type ManualReportData,
 } from "@/utils/crashReport";
 import { useSettings } from "@/contexts/SettingsContext";
+import { useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { getModelDisplayName } from "@/lib/model-display";
 import { createLogger } from "@/lib/logger";
@@ -32,10 +33,12 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function ReportProblemSection({
   onNavigateSettingsPane,
   onOpenCapabilities,
+  onOpenTranscription,
   formOnly = false,
 }: {
   onNavigateSettingsPane?: (pane: SettingsPane) => void;
   onOpenCapabilities?: () => void;
+  onOpenTranscription?: () => void;
   /** Only the report form, for a dialog that supplies its own title. */
   formOnly?: boolean;
 }) {
@@ -64,6 +67,8 @@ export function ReportProblemSection({
   const [copied, setCopied] = useState(false);
   const [fallbackReportData, setFallbackReportData] = useState<ManualReportData | null>(null);
   const { settings } = useSettings();
+  const { policy } = useEnterprisePolicy();
+  const localOnly = policy.local_only;
   const { models } = useModelManagementContext();
   const currentModelLabel = getModelDisplayName(settings?.current_model, models);
   const actionIdRef = useRef(0);
@@ -112,7 +117,7 @@ export function ReportProblemSection({
       setMessageError("");
     }
 
-    if (!isValid) return;
+    if (!isValid || localOnly) return;
 
     resetSubmitFallback();
     setSent(false);
@@ -175,11 +180,16 @@ export function ReportProblemSection({
   };
 
   const handleCopyReport = async () => {
-    if (!fallbackReportData) return;
+    if (!fallbackReportData && !localOnly) return;
     const actionId = actionIdRef.current;
 
     try {
-      await navigator.clipboard.writeText(buildReportBody(fallbackReportData));
+      // Local-only never sends, so the report is prepared when it is copied.
+      const data = localOnly
+        ? await gatherManualReportData(undefined, undefined, message.trim(), currentModelLabel)
+        : fallbackReportData;
+      if (!data) return;
+      await navigator.clipboard.writeText(buildReportBody(data));
       if (actionId !== actionIdRef.current) return;
       setCopied(true);
       toast.success("Report copied to clipboard");
@@ -260,9 +270,14 @@ export function ReportProblemSection({
         id="report-diagnostics-note"
         className="min-h-5 text-[12.5px] leading-[normal] text-muted-foreground"
       >
-        Automatically includes app version, current model, system details, device ID and recent
-        redacted diagnostic logs; no audio or transcripts.
+        We include your app version, model, system details, a device ID and recent logs with private
+        details removed. Never audio or transcripts.
       </p>
+      {localOnly ? (
+        <p role="status" className="text-[12.5px] text-foreground">
+          Sending reports is off in Local-only. You can still copy diagnostics.
+        </p>
+      ) : null}
       {submitError ? (
         <Alert variant="destructive">
           <AlertCircle />
@@ -295,7 +310,7 @@ export function ReportProblemSection({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
-          {fallbackReportData ? (
+          {fallbackReportData || localOnly ? (
             <Button
               type="button"
               variant="outline"
@@ -305,12 +320,12 @@ export function ReportProblemSection({
               className="text-muted-foreground"
             >
               {copied ? <Check /> : <Copy />}
-              {copied ? "Copied" : "Copy report"}
+              {copied ? "Copied" : localOnly ? "Copy diagnostics" : "Copy report"}
             </Button>
           ) : null}
           <Button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || localOnly}
             aria-busy={isSubmitting}
             className="h-auto rounded-[10px] bg-primary px-4 py-[9px] text-sm font-medium leading-[normal] text-background"
           >
@@ -361,15 +376,6 @@ export function ReportProblemSection({
           disabled={!version}
           onClick={() => setAnnouncementOpen(true)}
         />
-        {onNavigateSettingsPane ? (
-          <ChoiceLink
-            label="Shortcuts"
-            description="Every shortcut in one place."
-            icon={Keyboard}
-            action="Open"
-            onClick={() => onNavigateSettingsPane("shortcuts")}
-          />
-        ) : null}
       </div>
       <SettingsCard
         title="Report a problem"
@@ -389,6 +395,11 @@ export function ReportProblemSection({
       <ModelCreditsDialog open={creditsOpen} onClose={() => setCreditsOpen(false)} />
       <WhatsNewDialog
         version={announcementOpen ? version : null}
+        actions={
+          onOpenTranscription && onOpenCapabilities && onNavigateSettingsPane
+            ? { onOpenTranscription, onOpenCapabilities, onOpenCommandLine: () => onNavigateSettingsPane("agent") }
+            : undefined
+        }
         onClose={() => setAnnouncementOpen(false)}
       />
     </SettingsPage>

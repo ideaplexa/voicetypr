@@ -217,6 +217,7 @@ export interface AppSettings {
   gemini_native_cleanup?: boolean; // default false: Gemini SMART mode instead of VERBATIM
   openai_realtime_streaming?: boolean; // default false: OpenAI's live model bills above upload
   gemini_live_streaming?: boolean;
+  local_only_mode?: boolean; // default false: nothing you dictate leaves this computer
   // First-week cards on Home: day 0 is not started, 8 is finished (commands/first_week.rs)
   first_week?: FirstWeekProgress;
 }
@@ -341,4 +342,18 @@ export interface SavedConnection {
   tls?: TlsPin | null;
   plaintext_allowed?: boolean;
   capabilities?: Partial<RemoteCapabilities> | null;
+}
+
+/** `get_enterprise_policy`: the restrictions in force, booleans only. */
+export interface EnterprisePolicySummary {
+  managed: boolean;
+  local_only: boolean;
+  local_only_enforced: boolean;
+  disable_cloud_stt: boolean;
+  disable_cloud_polish: boolean;
+  disable_sync: boolean;
+  disable_telemetry: boolean;
+  disable_auto_update: boolean;
+  disable_network_sharing: boolean;
+  offline_license: boolean;
 }

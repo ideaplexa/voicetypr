@@ -93,7 +93,7 @@ function launch(baseReady = false) {
   const click = async (name: string | RegExp) => user.click(await screen.findByRole("button", { name }));
   const chooseLocal = async () => {
     await click("Get started");
-    await click(/^continue/i);
+    await click(/^skip accessibility/i);
     await screen.findByRole("heading", { name: "Choose your voice engine" });
     await click(/^continue/i);
     await screen.findByRole("heading", { name: "Set up your voice" });

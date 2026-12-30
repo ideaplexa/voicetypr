@@ -1,5 +1,6 @@
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/settings/SettingsButton";
+import { Switch } from "@/components/settings/SettingsSwitch";
+import { useSettings } from "@/contexts/SettingsContext";
 import { createLogger } from "@/lib/logger";
 import { isWindows } from "@/lib/platform";
 import { invoke } from "@tauri-apps/api/core";
@@ -37,6 +38,7 @@ Read the JSON response, use the transcript for the task I requested, and report 
  * the backend's `manageable` flag, so this stays platform-agnostic.
  */
 export function AgentCliSection() {
+  const { settings, updateSettings } = useSettings();
   const [status, setStatus] = useState<CliToolStatus | null>(null);
   const [pending, setPending] = useState<"install" | "repair" | "uninstall" | "refresh" | null>(
     null,
@@ -135,34 +137,17 @@ export function AgentCliSection() {
 
   return (
     <div className="space-y-3">
-      <SettingsPaneCard title="Command line">
+      <SettingsPaneCard title="Terminal">
         <SettingsPaneRow
-          title="voicetypr CLI"
+          title="voicetypr command"
           description={
             status === null
-              ? "Checking command status…"
-              : installed
-                ? `Installed at ${status.path ?? "voicetypr"} · ${compatible ? "healthy" : "needs repair"}`
-                : "Not installed"
-          }
-          control={
-            <Badge variant={compatible ? "secondary" : "outline"} className="text-sm">
-              {status === null
-                ? "Checking"
+              ? "Checking…"
+              : !installed
+                ? "Not installed"
                 : compatible
-                  ? "Installed"
-                  : installed
-                    ? "Needs attention"
-                    : "Not installed"}
-            </Badge>
-          }
-        />
-        <SettingsPaneRow
-          title={installed ? "Repair or remove" : "Install command line tool"}
-          description={
-            installed
-              ? "Reinstall if the command stops working."
-              : "Use Voicetypr from your terminal and AI agents."
+                  ? "Installed and working"
+                  : "Needs an update"
           }
           control={
             <div className="flex items-center gap-1">
@@ -195,6 +180,21 @@ export function AgentCliSection() {
             </div>
           }
         />
+        {settings ? (
+          <SettingsPaneRow
+            title="Let scripts start dictation"
+            description="Lets the voicetypr dictate command, Shortcuts and scripts start and stop a dictation."
+            control={
+              <Switch
+                aria-label="Let scripts start dictation"
+                checked={settings.allow_cli_dictation ?? false}
+                onCheckedChange={(checked) =>
+                  void updateSettings({ allow_cli_dictation: checked })
+                }
+              />
+            }
+          />
+        ) : null}
         {status?.manageable === false && !status.detail ? (
           <p className="border-t border-border py-2 text-xs text-muted-foreground">
             CLI management is unavailable on this platform.
@@ -213,6 +213,21 @@ export function AgentCliSection() {
         ) : null}
       </SettingsPaneCard>
       <SettingsPaneCard title="Agents">
+        {settings ? (
+          <SettingsPaneRow
+            title="Let agents read my last recording"
+            description="Local coding agents can transcribe your latest saved dictation again and read the text."
+            control={
+              <Switch
+                aria-label="Let agents read my last recording"
+                checked={settings.allow_agent_audio_access ?? false}
+                onCheckedChange={(checked) =>
+                  void updateSettings({ allow_agent_audio_access: checked })
+                }
+              />
+            }
+          />
+        ) : null}
         <SettingsPaneRow
           title="Give Voicetypr to your agent"
           description="Copy a short prompt that teaches your agent to use the CLI."

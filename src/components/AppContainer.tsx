@@ -25,9 +25,9 @@ const OnboardingDesktop = lazy(() =>
     default: m.OnboardingDesktop,
   })),
 );
-const UpdateAnnouncementDialog = lazy(() =>
-  import("@/components/UpdateAnnouncementDialog").then((m) => ({
-    default: m.UpdateAnnouncementDialog,
+const WhatsNewDialog = lazy(() =>
+  import("@/components/WhatsNewDialog").then((m) => ({
+    default: m.WhatsNewDialog,
   })),
 );
 
@@ -40,7 +40,7 @@ export function AppContainer() {
     activeSection: ScreenId;
     sourceFilter?: SourceFilter;
     settingsPane?: SettingsPane;
-  }>({ activeSection: "home" });
+  }>({ activeSection: "history" });
   const setActiveSection = useCallback((action: SetStateAction<ScreenId>) => {
     setNavigation((current) => {
       const next = typeof action === "function" ? action(current.activeSection) : action;
@@ -90,7 +90,7 @@ export function AppContainer() {
   }
 
   // Finishing onboarding while the engine still downloads opens the app; the
-  // download carries on and Home shows what is still needed.
+  // download carries on and History shows what is still needed.
   const [finishedOnboarding, setFinishedOnboarding] = useState(false);
   const [openedWithoutFinishing, setOpenedWithoutFinishing] = useState<"loader" | "setup" | null>(null);
   if (openedWithoutFinishing && settings?.onboarding_completed === true) {
@@ -98,7 +98,7 @@ export function AppContainer() {
   }
   useEffect(() => onContinueSetup(() => setOpenedWithoutFinishing(null)), []);
   // Finished setup and a ready engine are separate: once setup is finished or
-  // left for later, a missing model never forces it back; Home says what's missing.
+  // left for later, a missing model never forces it back; History says what's missing.
   const showOnboarding = Boolean(
     (settings?.onboarding_completed === false && !openedWithoutFinishing) ||
     (modelAvailability.hasModels === false && !finishedOnboarding && settings?.onboarding_completed !== true),
@@ -123,10 +123,10 @@ export function AppContainer() {
     checkMicrophonePermission,
   });
 
-  // The destination is set before completion is published, so Home never shows first.
+  // The destination is set before completion is published, so History never shows first.
   const markOnboardingCompletionStarted = (open?: ScreenId) => {
     hasCompletedOnboardingRef.current = true;
-    setActiveSection(open ?? "home");
+    setActiveSection(open ?? "history");
   };
 
   const clearOnboardingCompletionMarker = () => {
@@ -187,8 +187,14 @@ export function AppContainer() {
       {(settings?.onboarding_completed === true || openedWithoutFinishing === "setup") && <PrivacyConsentDialog />}
       {updateDialogMounted && (
         <Suspense fallback={null}>
-          <UpdateAnnouncementDialog
+          <WhatsNewDialog
+            justUpdated
             version={justUpdatedVersion}
+            actions={{
+              onOpenTranscription: () => setActiveSection("transcription"),
+              onOpenCommandLine: () => setActiveSection("agent"),
+              onOpenCapabilities: () => setActiveSection("capabilities"),
+            }}
             onClose={() => setJustUpdatedVersion(null)}
           />
         </Suspense>

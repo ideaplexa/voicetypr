@@ -290,7 +290,7 @@ describe("AppContainer", () => {
       expect((window as any).__testEventCallbacks?.["hotkey-registration-failed"]).toBeInstanceOf(Function);
       expect((window as Window & { __testEventCallbacks?: Record<string, unknown> }).__testEventCallbacks?.["no-speech-detected"]).toBeUndefined();
     });
-    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: home");
+    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: history");
 
     act(() => {
       (window as any).__testEventCallbacks["hotkey-registration-failed"]({
@@ -383,7 +383,7 @@ describe("AppContainer", () => {
         });
       });
 
-      expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: home");
+      expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: history");
       expect(screen.getByText("Settings pane: license")).toBeInTheDocument();
       expect(toastErrorMock).toHaveBeenCalledWith("License Required", {
         description: "Restore your license",
@@ -435,7 +435,7 @@ describe("AppContainer", () => {
   it("opens the Troubleshooting pane through the new Settings destination", () => {
     render(<AppContainer />);
     fireEvent.click(screen.getByRole("button", { name: "Open Troubleshooting" }));
-    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: home");
+    expect(screen.getByTestId("tab-container")).toHaveTextContent("Current Tab: history");
     expect(screen.getByText("Settings pane: advanced")).toBeInTheDocument();
   });
 
@@ -659,32 +659,15 @@ describe("AppContainer", () => {
   });
 
   describe("post-update modal", () => {
-    it("shows a generic update dialog for older releases", async () => {
+    it("shows the What's new dialog directly after an update", async () => {
       mockGetJustUpdatedVersion.mockReturnValue("1.13.0");
       mockGetVersion.mockResolvedValue("1.13.0");
       render(<AppContainer />);
 
       await waitFor(() => {
-        expect(screen.getByText("Voicetypr Updated")).toBeInTheDocument();
+        expect(screen.getByRole("dialog", { name: "Updated to Voicetypr 1.13.0" })).toBeInTheDocument();
       });
-      expect(screen.getByText(/Successfully updated to version 1\.13\.0/)).toBeInTheDocument();
-      expect(screen.queryByText("Polish is now simpler")).not.toBeInTheDocument();
-    });
-
-    it("explains the Polish migration after the 2.0.6 update", async () => {
-      mockGetJustUpdatedVersion.mockReturnValue("2.0.6-beta.1");
-      mockGetVersion.mockResolvedValue("2.0.6-beta.1");
-      render(<AppContainer />);
-
-      await waitFor(() => {
-        expect(screen.getByText("Polish is now simpler")).toBeInTheDocument();
-      });
-      expect(
-        screen.getByText(/Writing, Notes, Message, and Code styles now work through App Rules/),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByText(/Your models, AI setup, hotkeys, corrections, Saved Text/),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Release highlights" })).toBeInTheDocument();
     });
 
     it("ignores an update marker retained from an older installed version", async () => {
@@ -695,7 +678,7 @@ describe("AppContainer", () => {
       await waitFor(() => {
         expect(screen.getByTestId("sidebar")).toBeInTheDocument();
       });
-      expect(screen.queryByText("Voicetypr Updated")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Updated to Voicetypr/)).not.toBeInTheDocument();
     });
 
     it("does not consume the update marker before version validation completes", async () => {
@@ -718,7 +701,7 @@ describe("AppContainer", () => {
       });
 
       await waitFor(() => {
-        expect(screen.getByText("Polish is now simpler")).toBeInTheDocument();
+        expect(screen.getByText("Updated to Voicetypr 2.0.6-beta.1")).toBeInTheDocument();
       });
     });
 
@@ -731,7 +714,7 @@ describe("AppContainer", () => {
         expect(mockGetVersion).toHaveBeenCalled();
       });
       expect(mockGetJustUpdatedVersion).not.toHaveBeenCalled();
-      expect(screen.queryByText("Voicetypr Updated")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Updated to Voicetypr/)).not.toBeInTheDocument();
     });
 
     it("does not show update dialog when no update marker exists", async () => {
@@ -741,7 +724,7 @@ describe("AppContainer", () => {
       await waitFor(() => {
         expect(screen.getByTestId("sidebar")).toBeInTheDocument();
       });
-      expect(screen.queryByText("Voicetypr Updated")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Updated to Voicetypr/)).not.toBeInTheDocument();
     });
 
     it("dismisses update dialog when close button is clicked", async () => {
@@ -749,14 +732,14 @@ describe("AppContainer", () => {
       render(<AppContainer />);
 
       await waitFor(() => {
-        expect(screen.getByText("Voicetypr Updated")).toBeInTheDocument();
+        expect(screen.getByText(/Updated to Voicetypr/)).toBeInTheDocument();
       });
 
-      const dismissBtn = screen.getByRole("button", { name: /^dismiss$/i });
+      const dismissBtn = screen.getByRole("button", { name: /^done$/i });
       fireEvent.click(dismissBtn);
 
       await waitFor(() => {
-        expect(screen.queryByText("Voicetypr Updated")).not.toBeInTheDocument();
+        expect(screen.queryByText(/Updated to Voicetypr/)).not.toBeInTheDocument();
       });
     });
   });

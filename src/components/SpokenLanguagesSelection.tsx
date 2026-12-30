@@ -36,7 +36,8 @@ export function SpokenLanguagesSelection({
   saving,
 }: SpokenLanguagesSelectionProps) {
   const [open, setOpen] = useState(false);
-  const summary = value.map(nameOf).join(", ");
+  // The dictation language has its own control, so the summary names only the others.
+  const summary = value.filter((code) => code !== locked).map(nameOf).join(", ") || "None";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -45,7 +46,7 @@ export function SpokenLanguagesSelection({
           <Button
             variant="outline"
             role="combobox"
-            aria-label={`Languages you speak: ${summary}`}
+            aria-label={`Other languages I speak: ${summary}`}
             aria-expanded={open}
             disabled={disabled}
             className={cn("min-w-[100px] max-w-64 justify-between rounded-[10px] bg-muted/40", className)}

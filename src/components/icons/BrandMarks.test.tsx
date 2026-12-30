@@ -36,6 +36,12 @@ it("matches destination apps case-insensitively and falls back to a clean generi
   expect(appBrandId("iTerm2")).toBe("terminal");
   expect(appBrandId("Google Chrome")).toBe("chrome");
   expect(appBrandId("Unknown writing app")).toBe("generic-app");
+  expect(appBrandId("Microsoft Edge")).toBe("browser");
+  expect(appBrandId("Windows Terminal")).toBe("terminal");
+  expect(appBrandId("PowerShell")).toBe("terminal");
+  expect(appBrandId("Notepad")).toBe("notes");
+  expect(appBrandId("Outlook")).toBe("mail");
+  expect(appBrandId("VS Code")).toBe("vscode");
 });
 
 it("renders decorative icons inside consistent rounded tiles", () => {

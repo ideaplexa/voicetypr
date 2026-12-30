@@ -27,6 +27,8 @@ export interface CloudModelCardProps {
   onDisconnect: (modelName: string) => void;
   onModelChange: (providerId: string, modelId: string) => void;
   footer?: ReactNode;
+  /** Cloud transcription is off: only removing a key stays available. */
+  blocked?: boolean;
 }
 
 /** One cloud provider row: brand, real model, honest live/file delivery, and its key controls. */
@@ -39,6 +41,7 @@ export function CloudModelCard({
   onDisconnect,
   onModelChange,
   footer,
+  blocked = false,
 }: CloudModelCardProps) {
   if (!isCloudModel(model)) return null;
   const provider = getCloudProviderByModel(name) ?? getCloudProviderByModel(model.engine);
@@ -85,6 +88,7 @@ export function CloudModelCard({
               label: option.display_name,
             }))}
             value={selectedModelId}
+            disabled={blocked}
             onValueChange={(modelId) => {
               if (modelId != null) void onModelChange(name, modelId);
             }}
@@ -108,9 +112,10 @@ export function CloudModelCard({
         {ready ? (
           <Radio.Root
             value={name}
+            disabled={blocked}
             aria-label={`Use ${providerName}`}
             className={cn(
-              "flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+              "flex h-7 shrink-0 cursor-pointer data-disabled:cursor-default data-disabled:opacity-50 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
               selected
                 ? "border-sage bg-sage-bg text-sage"
                 : "border-border text-muted-foreground hover:border-foreground/30 hover:text-foreground",
@@ -129,6 +134,7 @@ export function CloudModelCard({
         <Button
           size="sm"
           variant="ghost"
+          disabled={blocked}
           onClick={() => openCloudModal(name, ready ? "update" : "connect")}
         >
           {ready ? "Replace key" : "Add key"}

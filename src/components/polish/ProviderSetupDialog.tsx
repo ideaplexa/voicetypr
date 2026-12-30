@@ -43,6 +43,8 @@ export interface ProviderSetupDialogProps {
   getDisplayModels: (providerId: string) => AIProviderModel[];
   showGuidedSetup: boolean;
   showAiModelReselectionNotice: boolean;
+  /** Why cloud Polish is off, when it is. */
+  blocked?: string;
   providerTab: ProviderTab;
   setProviderTab: (tab: ProviderTab) => void;
   providerSearch: string;
@@ -87,6 +89,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
     getDisplayModels,
     showGuidedSetup,
     showAiModelReselectionNotice,
+    blocked,
     providerTab,
     setProviderTab,
     providerSearch,
@@ -154,6 +157,12 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
             {`Connect an AI account or use an app already on this ${isMacOS ? "Mac" : "PC"}.`}
           </DialogDescription>
         </DialogHeader>
+
+        {blocked && (
+          <p role="status" className="text-xs font-medium text-foreground">
+            {blocked} Local Light and servers on this computer still work.
+          </p>
+        )}
 
         {showAiModelReselectionNotice && (
           <div className="rounded-md border border-warn/25 bg-warn-bg px-3 py-2 text-xs text-warn">
@@ -224,6 +233,7 @@ export function ProviderSetupDialog(props: ProviderSetupDialogProps) {
                     getDisplayModels,
                     providerQuery,
                     showGuidedSetup,
+                    blocked,
                     polishStatsMap,
                     onSelectModel,
                     onRememberModel,

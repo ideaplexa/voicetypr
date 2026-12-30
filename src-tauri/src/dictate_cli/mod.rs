@@ -109,7 +109,7 @@ pub enum DictateAction {
     /// print the text and every stage's timing instead of pasting. Nothing is
     /// shown, pasted, copied or saved to History.
     Take,
-    /// List the dictations kept for Retry (Home → Needs you): ids, kinds and
+    /// List the dictations kept for Retry (History → Needs you): ids, kinds and
     /// lengths, never text.
     Kept,
 }
@@ -356,7 +356,7 @@ impl Reply {
             Self::Failed => "Voicetypr could not do that. Check Voicetypr on screen.",
             Self::NotReady => "Voicetypr is still starting. Try again in a moment.",
             Self::CliDictationOff => {
-                "Nothing happened: turn on \"Start from the command line\" in Voicetypr, under Recording."
+                "Nothing happened: turn on \"Start from the command line\" in Voicetypr, under Settings → Command line."
             }
             Self::NotRunning => "Voicetypr is not running. Open it, then try again.",
             Self::NoAnswer => {

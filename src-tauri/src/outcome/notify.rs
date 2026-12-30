@@ -288,7 +288,7 @@ fn kept_notice(recovery: &crate::recording::kept::Recovery) -> Notice {
     if recovery.source_changed {
         return Notice::new(
             "Original source unavailable",
-            "Reconnect it or choose an on-device model in Home.",
+            "Reconnect it or choose an on-device model in History.",
             once,
         );
     }
@@ -296,16 +296,16 @@ fn kept_notice(recovery: &crate::recording::kept::Recovery) -> Notice {
         let (title, body) = match issue {
             DeliveryIssue::CheckSave | DeliveryIssue::TranscribeForHistory => (
                 "Check before pasting again",
-                "History couldn't be saved. Open Home to save without pasting again.",
+                "History couldn't be saved. Open History to save without pasting again.",
             ),
             DeliveryIssue::Check => ("Check before pasting again", "Review the text in History."),
             DeliveryIssue::Save => (
                 "Couldn't save to History",
-                "Retry in Home to save without pasting again.",
+                "Retry in History to save without pasting again.",
             ),
             DeliveryIssue::Settings => (
                 "Couldn't read settings",
-                "Open Home in Voicetypr to try again.",
+                "Open History in Voicetypr to try again.",
             ),
             DeliveryIssue::Busy
             | DeliveryIssue::Target
@@ -314,7 +314,7 @@ fn kept_notice(recovery: &crate::recording::kept::Recovery) -> Notice {
             | DeliveryIssue::Unsaved
             | DeliveryIssue::Storage => (
                 "Couldn't deliver the text",
-                "Open Home in Voicetypr to try again.",
+                "Open History in Voicetypr to try again.",
             ),
         };
         return Notice::new(title, body, once);
@@ -335,11 +335,11 @@ fn kept_notice(recovery: &crate::recording::kept::Recovery) -> Notice {
                 "Recording incomplete"
             };
             let action = if recovery.unsaved {
-                "Only part may be available. It may not survive quitting. Check Home before you quit."
+                "Only part may be available. It may not survive quitting. Check History before you quit."
             } else if disk_full {
-                "Free up space, then retry from Home."
+                "Free up space, then retry from History."
             } else {
-                "Retry the available audio from Home."
+                "Retry the available audio from History."
             };
             Notice::new(
                 title,
@@ -389,7 +389,7 @@ fn note_notice(note: &Note) -> Option<Notice> {
         Note::MicSilent | Note::MicSilentLive => mic_silent(),
         Note::StorageFailed => Notice::new(
             "Couldn't save the recording",
-            "Check Home for a retry before you quit. If it's not there, please dictate again.",
+            "Check History for a retry before you quit. If it's not there, please dictate again.",
             Repeat::Always,
         ),
         Note::DiskFull {

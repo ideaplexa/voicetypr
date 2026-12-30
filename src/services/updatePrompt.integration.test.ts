@@ -5,8 +5,8 @@ import { UpdateService } from "@/services/updateService";
 vi.unmock("@tauri-apps/plugin-dialog");
 
 it.each([
-  ["2.1.0-beta.6", "View notes"],
-  ["v2.1.0-beta.6", "View notes"],
+  ["2.1.0-beta.6", "Full changelog"],
+  ["v2.1.0-beta.6", "Full changelog"],
   ["2.1.0-beta.6", "Cancel"],
   ["v2.1.0-beta.6", "Cancel"],
 ])(
@@ -17,7 +17,7 @@ it.each([
       calls.push({ command, args });
       if (command === "get_distribution_info") return { channel: "direct", is_store_install: false };
       if (command === "check_for_app_update")
-        return { version, body: "# Manifest body must never appear", channel: "beta" };
+        return { version, body: "# Heading\n\n- Better dictation", channel: "beta" };
       if (command === "plugin:dialog|message") return choice;
       return undefined;
     });
@@ -27,15 +27,15 @@ it.each([
     await service.checkForUpdatesManually();
 
     expect(calls.find(({ command }) => command === "plugin:dialog|message")?.args).toEqual({
-      message: `Voicetypr ${version} is available.\n\nDownload and install it now? The app will restart when recording ends.`,
+      message: `Voicetypr ${version} is available.\n\n• Better dictation\n\nDownload and install it now? The app will restart when recording ends.`,
       title: "Update Available",
       kind: "info",
-      buttons: { YesNoCancelCustom: ["Update", "View notes", "Cancel"] },
+      buttons: { YesNoCancelCustom: ["Install and restart", "Full changelog", "Cancel"] },
     });
     const opener = calls.find(({ command }) => command === "plugin:opener|open_url");
-    if (choice === "View notes") {
+    if (choice === "Full changelog") {
       expect(opener?.args).toEqual({
-        url: "https://github.com/ideaplexa/voicetypr/releases/tag/v2.1.0-beta.6",
+        url: "https://voicetypr.com/changelog#v2.1.0-beta.6",
         with: null,
       });
     } else {

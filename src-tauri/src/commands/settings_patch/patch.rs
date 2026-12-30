@@ -108,6 +108,7 @@ settings_patch_fields! {
     gemini_native_cleanup: bool,
     openai_realtime_streaming: bool,
     gemini_live_streaming: bool,
+    local_only_mode: bool,
     update_channel: String,
 }
 

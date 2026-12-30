@@ -52,8 +52,8 @@ const cards: Array<[string,FeedbackCard]> = [
   ...blockedKinds.map((kind):[string,FeedbackCard] => [`blocked:${kind}`, blockedCard({generation:1,kind,action:'open_settings'},true)]),
   ...recoveryKinds.map((kind):[string,FeedbackCard] => [`recovery:${kind}`, recoveryCard({generation:1,id:'x',kind,engine_short:engine,alt_engine_short:alt,alt_engine_id:null,expires_in_ms:60_000},0)]),
 ];
-// Older cards that already end in an ellipsis (model_fallback with the longest engine names): MOI-1308.
-const KNOWN_OVERFLOW = ['note:model_fallback','notice:silence_stopped','notice:silence_discarded'];
+// Older cards that already end in an ellipsis: MOI-1308.
+const KNOWN_OVERFLOW = ['notice:silence_stopped','notice:silence_discarded'];
 
 it('every pill card title fits the capsule without an ellipsis', () => {
   expect(cards.filter(([, c]) => width(c) > CARD_MAX).map(([key]) => key)).toEqual(KNOWN_OVERFLOW);

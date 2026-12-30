@@ -1,7 +1,7 @@
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import type { MainNavigate } from "@/components/app/mainNavigation";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { OverviewTab } from "@/components/tabs/OverviewTab";
+import { RecordingsTab } from "@/components/tabs/RecordingsTab";
 import { SettingsModal } from "@/components/SettingsModal";
 import { isMacOS } from "@/lib/platform";
 import {
@@ -14,9 +14,6 @@ import {
 import { resolveScreen, type ScreenId, type SettingsPane } from "@/components/navigation";
 import type { SourceFilterProps } from "@/components/sections/models/types";
 
-const RecordingsTab = lazy(() =>
-  import("@/components/tabs/RecordingsTab").then((m) => ({ default: m.RecordingsTab })),
-);
 const AudioUploadSection = lazy(() =>
   import("@/components/sections/AudioUploadSection").then((m) => ({
     default: m.AudioUploadSection,
@@ -72,7 +69,7 @@ export function TabContainer({
   const [route, setRoute] = useState({
     id: activeSection,
     paneProp: settingsPane,
-    page: incoming.screen === "settings" ? ("home" as ScreenId) : activeSection,
+    page: incoming.screen === "settings" ? ("history" as ScreenId) : activeSection,
     pane:
       incoming.screen === "settings" ? (incoming.pane ?? settingsPane ?? "general") : settingsPane,
   });
@@ -128,19 +125,11 @@ export function TabContainer({
 
   let content;
   switch (destination.screen) {
-    case "home":
-      content = (
-        <OverviewTab
-          onNavigate={navigate}
-          onNavigateSettingsPane={openPane}
-          onSourceFilterChange={sourceFilterProps.onSourceFilterChange}
-        />
-      );
-      break;
+    // Every alias of History resolves here, so switching between them never remounts it.
     case "history":
+    default:
       content = (
         <HistoryContent
-          key={route.page}
           initialUploadOpen={route.page === "audio"}
           onNavigate={navigate}
           onNavigateSettingsPane={openPane}
@@ -167,16 +156,8 @@ export function TabContainer({
       content = <RecordingTab />;
       break;
     case "help":
-      content = <ReportProblemSection onNavigateSettingsPane={openPane} onOpenCapabilities={() => navigate("capabilities")} />;
+      content = <ReportProblemSection onNavigateSettingsPane={openPane} onOpenCapabilities={() => navigate("capabilities")} onOpenTranscription={() => navigate("transcription")} />;
       break;
-    default:
-      content = (
-        <OverviewTab
-          onNavigate={navigate}
-          onNavigateSettingsPane={openPane}
-          onSourceFilterChange={sourceFilterProps.onSourceFilterChange}
-        />
-      );
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -203,6 +184,11 @@ function HistoryContent({
   onSourceFilterChange?: SourceFilterProps["onSourceFilterChange"];
 }) {
   const [uploadOpen, setUploadOpen] = useState(initialUploadOpen);
+  const [requestedUpload, setRequestedUpload] = useState(initialUploadOpen);
+  if (requestedUpload !== initialUploadOpen) {
+    setRequestedUpload(initialUploadOpen);
+    if (initialUploadOpen) setUploadOpen(true);
+  }
   useTauriEvent<MainNavigate>("main-navigate", ({ screen }) => {
     if (screen === "audio") setUploadOpen(true);
   });

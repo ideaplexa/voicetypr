@@ -12,8 +12,8 @@ import { OwnProviderSetting, type PolishProviderStatus } from "@/components/poli
 import { PolishContextSetting } from "@/components/polish/PolishContextSetting";
 import { PolishDisclosure } from "@/components/polish/PolishDisclosure";
 import { PolishEmptyState } from "@/components/polish/PolishEmptyState";
+import { AppRulesCard } from "@/components/polish/AppRulesCard";
 import { ProviderSetupDialog } from "@/components/polish/ProviderSetupDialog";
-import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
 import {
   AGENT_CLI_DEFAULT_LABEL,
   defaultAgentCliReasoning,
@@ -22,16 +22,21 @@ import {
   shortModelName,
 } from "@/components/polish/agentCli";
 import { getAgentCliProbeState } from "@/components/polish/agentCli";
+import { useOnDeviceProviders } from "@/components/polish/useOnDeviceProviders";
 import { useAiProviderSettings, type ProviderTab } from "@/components/polish/useAiProviderSettings";
 import { usePolishSectionSettings } from "@/components/polish/usePolishSectionSettings";
 import { usePolishSettingsLoad } from "@/components/polish/usePolishSettingsLoad";
 import { SettingsPage } from "@/components/settings/settings-ui";
 import { useReadinessState } from "@/contexts/ReadinessContext";
+import { blockedNotice, useEnterprisePolicy } from "@/hooks/useEnterprisePolicy";
 import { useSettings } from "@/contexts/SettingsContext";
 import type { LocalLightStatus } from "@/types";
+import { presetRequiresAiFormatting } from "@/types/ai";
 
 export function EnhancementsSection() {
   const readiness = useReadinessState();
+  const { policy, loaded: policyLoaded } = useEnterprisePolicy();
+  const cloudBlocked = policy.disable_cloud_polish ? blockedNotice(policy) : undefined;
   const { settings, updateSettings } = useSettings();
   const [providerSearch, setProviderSearch] = useState("");
   const [providerSetupOpen, setProviderSetupOpen] = useState(false);
@@ -97,6 +102,8 @@ export function EnhancementsSection() {
     readinessAiReady: readiness?.ai_ready,
     settingsLoaded,
     providerSetupOpen,
+    cloudPolishBlocked: policy.disable_cloud_polish,
+    policyLoaded,
     onPolishEnabled: handlePolishEnabled,
     onModelSelected: () => setProviderSetupOpen(true),
     onEnabledModelSelected: handleEnabledModelSelected,
@@ -122,7 +129,17 @@ export function EnhancementsSection() {
       providerApiKeys[aiSettings.provider]
     ),
   );
-  const polishOn = aiSettings.enabled && hasSelectedModel;
+  const onDeviceProviders = useOnDeviceProviders(
+    JSON.stringify([aiSettings.provider, aiSettings.model, providerApiKeys, openAIDefaultBaseUrl, showOpenAIConfig]),
+  );
+  // Dictation refuses this provider, so nothing that depends on it can be on.
+  const providerBlocked = Boolean(
+    cloudBlocked &&
+      hasSelectedModel &&
+      onDeviceProviders &&
+      !onDeviceProviders.includes(aiSettings.provider),
+  );
+  const polishOn = aiSettings.enabled && hasSelectedModel && !providerBlocked;
   const normalizedFinalTextLanguage =
     settings?.transcription_task === "translate_to_english"
       ? "en"
@@ -172,7 +189,9 @@ export function EnhancementsSection() {
   const agentProbeState = agentCliStatus[aiSettings.provider]
     ? getAgentCliProbeState(agentCliStatus[aiSettings.provider])
     : null;
-  const providerStatus: PolishProviderStatus = usingLocalLight
+  const providerStatus: PolishProviderStatus = providerBlocked
+    ? "blocked"
+    : usingLocalLight
     ? localLightStatus?.state.state === "ready" && localLightStatus.enabled
       ? "ready"
       : localLightStatus?.state.state === "needs_repair"
@@ -193,6 +212,7 @@ export function EnhancementsSection() {
   }, [aiSettings.provider]);
 
   const handleMasterPolishChange = useCallback(async (enabled: boolean) => {
+    if (providerBlocked) return;
     if (enabled) {
       if (hasSelectedModel) {
         await handleToggleEnabled(true);
@@ -225,50 +245,42 @@ export function EnhancementsSection() {
     localLightStatus,
     openProviderSetup,
     persistEnhancementOptions,
+    providerBlocked,
   ]);
 
   const showGuidedSetup = settingsLoaded && !hasSelectedModel;
   useEffect(() => {
+    if (!policyLoaded || policy.disable_cloud_polish) return;
+    if (isAgentCliProvider(aiSettings.provider) && !agentCliStatus[aiSettings.provider] && !agentCliProbing[aiSettings.provider]) {
+      void probeAgentCli(aiSettings.provider, false);
+    }
     if (!providerSetupOpen || providerTab !== "local") return;
 
     for (const candidate of providers) {
       if (!isAgentCliProvider(candidate.id)) continue;
-      if (!agentCliStatus[candidate.id]) {
+      if (!agentCliStatus[candidate.id] && !agentCliProbing[candidate.id]) {
         void probeAgentCli(candidate.id, false);
       }
     }
-  }, [agentCliStatus, providerSetupOpen, probeAgentCli, providerTab, providers]);
+  }, [
+    aiSettings.provider,
+    agentCliProbing,
+    agentCliStatus,
+    policy.disable_cloud_polish,
+    policyLoaded,
+    providerSetupOpen,
+    probeAgentCli,
+    providerTab,
+    providers,
+  ]);
 
-  const nearbyTextSetting = (
-    <PolishContextSetting
-      checked={settings?.polish_context_enabled ?? true}
-      onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })}
-    />
-  );
   const localLightControl = <LocalLightSetting onStatusChange={setLocalLightStatus} />;
-  const offlineToolsDisclosure = (
-    <PolishDisclosure
-      title="Offline dictation tools"
-      subtitle="Spoken punctuation, on-device cleanup"
-      keepMounted
-    >
-      <div className="space-y-3 pt-3">
-        <SpokenPunctuationField
-          enabled={writingSettings.spoken_punctuation}
-          disabled={!settingsLoaded}
-          onChange={(spoken_punctuation) => handleWritingSettingsChange({ spoken_punctuation })}
-        />
-        {localLightControl}
-      </div>
-    </PolishDisclosure>
-  );
-
   return (
     <div className="h-full min-h-0 min-w-0 flex flex-col overflow-x-hidden">
       <SettingsPage className="gap-4">
         <EnhancementsHeader
           enabled={masterPolishOn}
-          disabled={!settingsLoaded || isLoading}
+          disabled={!settingsLoaded || isLoading || providerBlocked}
           onCheckedChange={(enabled) => void handleMasterPolishChange(enabled)}
         />
         {!settingsLoaded ? (
@@ -276,14 +288,18 @@ export function EnhancementsSection() {
         ) : showEmptyState ? (
           <>
             <PolishEmptyState onConnectAI={openProviderSetup} />
-            <section className="overflow-hidden rounded-[14px] border border-border bg-card">
-              {offlineToolsDisclosure}
-            </section>
+            <AppRulesCard
+              rules={writingSettings.app_formatting_rules}
+              onWritingSettingsChange={handleWritingSettingsChange}
+              modeAvailable={(preset) => !presetRequiresAiFormatting(preset)}
+            />
+            {localLightControl}
           </>
         ) : (
           <>
             <EnhancementSettings
               providerRow={
+                <>
                 <OwnProviderSetting
                   providerId={hasSelectedModel ? aiSettings.provider : "local-light"}
                   providerName={hasSelectedModel ? activeProviderName : "Local Light"}
@@ -301,40 +317,51 @@ export function EnhancementsSection() {
                   status={providerStatus}
                   onOpenProviderSetup={openProviderSetup}
                 />
+                {providerBlocked ? (
+                  <p role="status" className="px-4 pb-3 text-xs font-medium text-foreground">
+                    {cloudBlocked}
+                  </p>
+                ) : null}
+                </>
               }
               preset={polishActive ? enhancementOptions.preset : "PersonalDictation"}
               savedStyle={chosenStyle ?? aiSettings.savedStyle}
               finalTextLanguage={effectiveFinalTextLanguage}
               writingSettings={writingSettings}
+              keepWordsRow={
+                <KeepWordsSetting
+                  checked={settings?.polish_keep_words ?? false}
+                  onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })}
+                  disabled={providerBlocked}
+                />
+              }
+              nearbyTextRow={
+                <PolishContextSetting
+                  checked={settings?.polish_context_enabled ?? true}
+                  onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })}
+                  disabled={providerBlocked}
+                />
+              }
               aiFormattingEnabled={polishOn}
               cleanDictationEnabled={localLightCleanReady}
               writingSettingsDisabled={!settingsLoaded}
+              aiBlocked={providerBlocked}
               speechLanguage={settings?.speech_language}
               ownPolish={polishOn}
               onPresetChange={(preset) => void persistEnhancementOptions({ preset })}
               onFinalTextLanguageChange={handleFinalTextLanguageChange}
               onWritingSettingsChange={handleWritingSettingsChange}
             />
-            {/* What leaves the computer is not an advanced detail while Polish sends it. */}
-            {polishOn ? (
-              <section className="rounded-[14px] border border-border bg-card px-4 sm:px-5">
-                {nearbyTextSetting}
-              </section>
-            ) : null}
             <section className="overflow-hidden rounded-[14px] border border-border bg-card">
               <PolishDisclosure
                 title="More options"
-                subtitle={polishOn ? "Keep my words, learned tone, AI-app note" : "Keep my words, nearby text, learned tone, AI-app note"}
+                subtitle="Learned tone, note for AI apps"
               >
                 <div className="pt-1">
-                  <KeepWordsSetting
-                    checked={settings?.polish_keep_words ?? false}
-                    onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })}
-                  />
-                  {polishOn ? null : nearbyTextSetting}
                   <LearnedToneSetting
                     enabled={settings?.learned_tone_enabled ?? false}
                     keepWords={settings?.polish_keep_words ?? false}
+                    disabled={providerBlocked}
                     onEnabledChange={(checked) => void Promise.resolve(updateSettings({ learned_tone_enabled: checked }, { publishAfterSave: true }))
                       .catch(() => { toast.error("Couldn’t save the learned tone setting."); })}
                   />
@@ -345,8 +372,8 @@ export function EnhancementsSection() {
                   />
                 </div>
               </PolishDisclosure>
-              {offlineToolsDisclosure}
             </section>
+            {localLightControl}
           </>
         )}
       </SettingsPage>
@@ -354,7 +381,7 @@ export function EnhancementsSection() {
       <ProviderSetupDialog
         open={providerSetupOpen}
         onOpenChange={setProviderSetupOpen}
-        aiSettings={aiSettings}
+        aiSettings={{ ...aiSettings, onDeviceProviders }}
         providers={providers}
         providerApiKeys={providerApiKeys}
         agentCliStatus={agentCliStatus}
@@ -369,6 +396,7 @@ export function EnhancementsSection() {
         getDisplayModels={getDisplayModels}
         showGuidedSetup={showGuidedSetup}
         showAiModelReselectionNotice={showAiModelReselectionNotice}
+        blocked={cloudBlocked}
         providerTab={providerTab}
         setProviderTab={setProviderTab}
         providerSearch={providerSearch}

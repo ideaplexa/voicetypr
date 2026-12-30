@@ -17,6 +17,7 @@
     "core:window:allow-maximize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-theme",
     "core:webview:allow-create-webview-window",
     "opener:default",
     "dialog:default",

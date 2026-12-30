@@ -66,9 +66,9 @@ export function RecentRecordingsFilters({
             items={[
               { value: "all", label: "All sources" },
               { value: "desktop_recording", label: "This device" },
-              { value: "audio_file", label: "Upload" },
-              { value: "remote_server", label: "Remote" },
-              { value: "cli", label: "CLI" },
+              { value: "audio_file", label: "Files" },
+              { value: "remote_server", label: "Other computers" },
+              { value: "cli", label: "Command line" },
             ]}
             value={sourceFilter}
             onValueChange={(value) => value != null && onSourceFilterChange(value)}
@@ -82,9 +82,9 @@ export function RecentRecordingsFilters({
             <SelectContent>
               <SelectItem value="all">All sources</SelectItem>
               <SelectItem value="desktop_recording">This device</SelectItem>
-              <SelectItem value="audio_file">Upload</SelectItem>
-              <SelectItem value="remote_server">Remote</SelectItem>
-              <SelectItem value="cli">CLI</SelectItem>
+              <SelectItem value="audio_file">Files</SelectItem>
+              <SelectItem value="remote_server">Other computers</SelectItem>
+              <SelectItem value="cli">Command line</SelectItem>
             </SelectContent>
           </Select>
           <Select

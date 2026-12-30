@@ -62,13 +62,16 @@ describe("native menu and island navigation", () => {
     expect(pane).toHaveBeenLastCalledWith(id);
     expect(navigate).not.toHaveBeenCalled();
   });
-  it.each(["privacy", "about"])("sends the retired %s pane to General", (id) => {
+  it.each([
+    ["privacy", "storage"],
+    ["about", "general"],
+  ])("sends the retired %s pane to %s", (id, target) => {
     const navigate = vi.fn();
     const pane = vi.fn();
     routeMainNavigation({ screen: "settings", pane: id }, navigate, vi.fn(), pane);
-    expect(pane).toHaveBeenLastCalledWith("general");
+    expect(pane).toHaveBeenLastCalledWith(target);
     routeMainNavigation({ screen: id }, navigate, vi.fn(), pane);
-    expect(pane).toHaveBeenLastCalledWith("general");
+    expect(pane).toHaveBeenLastCalledWith(target);
     expect(navigate).not.toHaveBeenCalled();
   });
   it("defaults Settings to General and rejects unknown screens", () => {

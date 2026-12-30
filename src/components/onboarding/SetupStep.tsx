@@ -2,7 +2,7 @@ import { moveWithArrows } from "@/components/onboarding/arrowKeys";
 import type { PermissionState } from "@/components/onboarding/onboardingTypes";
 import { PermissionsStep } from "@/components/onboarding/PermissionsStep";
 import { MicrophoneCheck } from "@/components/onboarding/MicrophoneCheck";
-import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, Radio, SecondaryButton } from "@/components/onboarding/Frame";
+import { FrameHeading, FrameKeys, PrimaryButton, QuietButton, Radio, SecondaryButton, Tag } from "@/components/onboarding/Frame";
 import type { MicrophoneTestStatus } from "@/components/onboarding/useMicrophoneTest";
 import { useShortcutPress } from "@/components/onboarding/useFirstDictation";
 import { isMacOS } from "@/lib/platform";
@@ -65,7 +65,7 @@ export function SetupStep({
               <span className="text-[16.5px] font-semibold text-foreground">Microphone</span>
               <span className="text-[14.5px] text-muted-foreground">So Voicetypr can hear you.</span>
             </span>
-            {status === "granted" ? <span className="text-sm font-semibold text-sage">Allowed</span> : null}
+            {status === "granted" ? <Tag>Allowed</Tag> : null}
           </div>
           <div className="px-5 pb-5">
             <MicrophoneCheck allowed={status === "granted"} embedded onOpenSettings={request} onStatusChange={setMicrophoneStatus} />
@@ -85,7 +85,7 @@ export function SetupStep({
   }
   if (part === "permissions") {
     return (
-      <section className="flex w-[620px] flex-col items-center gap-7">
+      <section className="flex w-[620px] flex-col items-center gap-3.5">
         <FrameHeading
           title={micGranted ? (micTrouble ? "We can't hear this mic" : "Say something") : "Let Voicetypr hear you and type for you"}
           line={micGranted
@@ -100,10 +100,13 @@ export function SetupStep({
           onRequest={onRequest}
           onMicrophoneStatus={setMicrophoneStatus}
         />
-        <div className="flex flex-col items-center gap-2.5">
-          <PrimaryButton disabled={nextDisabled || saving || micTrouble} onClick={onNext}>Continue</PrimaryButton>
-          {micTrouble ? <QuietButton disabled={saving} onClick={onNext}>Continue anyway</QuietButton> : null}
-          {permissions.accessibility.status === "granted" ? null : (
+        <div className="flex flex-col items-center gap-1.5">
+          {permissions.accessibility.status === "granted" ? (
+            <>
+              <PrimaryButton disabled={nextDisabled || saving || micTrouble} onClick={onNext}>Continue</PrimaryButton>
+              {micTrouble ? <QuietButton disabled={saving} onClick={onNext}>Continue anyway</QuietButton> : null}
+            </>
+          ) : (
             <QuietButton disabled={nextDisabled || saving} onClick={onSkipAccessibility}>Skip Accessibility, I’ll paste myself</QuietButton>
           )}
         </div>

@@ -1,7 +1,7 @@
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
-export type ActiveSourceStatus = "ready" | "loading" | "failed" | "choose";
+export type ActiveSourceStatus = "ready" | "loading" | "failed" | "choose" | "blocked";
 
 interface ActiveSourceCardProps {
   status: ActiveSourceStatus;
@@ -18,6 +18,7 @@ const BADGES: Record<ActiveSourceStatus, string> = {
   loading: "Loading",
   failed: "Not loaded",
   choose: "Choose a source",
+  blocked: "Local model required",
 };
 
 /** The calm header card: what transcribes right now, at a glance. */

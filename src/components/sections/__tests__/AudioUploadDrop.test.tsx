@@ -55,8 +55,8 @@ it("says which file it took when several are dropped", async () => {
 it("opens the file picker once from the area or its button", async () => {
   vi.mocked(open).mockResolvedValue(null);
   render(<AudioUploadSection />);
-  fireEvent.click(screen.getByText("or click to browse"));
+  fireEvent.click(screen.getByTestId("audio-dropzone"));
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole("button", { name: "Select File" }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
 });

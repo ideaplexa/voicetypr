@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getModelDisplayName } from "@/lib/model-display";
 import { getTrayStatus, type TrayStatus } from "@/lib/tray";
 import { createLogger } from "@/lib/logger";
+import type { EnterprisePolicySummary } from "@/types";
 
 const log = createLogger("crash-report");
 
@@ -470,7 +471,22 @@ interface ApiResponseBody {
 
 const BUG_REPORT_TIMEOUT_MS = 10_000;
 
+/** Why a report may not be uploaded, or `null`. Copying it stays available. */
+async function uploadBlockedReason(): Promise<string | null> {
+  try {
+    const policy = await invoke<EnterprisePolicySummary | undefined>("get_enterprise_policy");
+    return policy?.local_only
+      ? "Report uploads are off in Local-Only Mode. Copy the report and send it yourself."
+      : null;
+  } catch (error) {
+    log.error("Failed to read the upload policy:", error);
+    return "Couldn't confirm that uploads are allowed. Copy the report and send it yourself.";
+  }
+}
+
 async function submitBugReport(payload: BugReportPayload): Promise<ReportSubmitResult> {
+  const blocked = await uploadBlockedReason();
+  if (blocked) return { success: false, message: blocked };
   try {
     const response = await fetch(BUG_REPORT_ENDPOINT, {
       method: "POST",

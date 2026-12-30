@@ -1,13 +1,13 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { CircleAlert, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { toast } from "sonner";
 import type { ScreenId, SettingsPane } from "@/components/navigation";
-import { Sidebar } from "@/components/Sidebar";
+import { Sidebar, SidebarToggleControl } from "@/components/Sidebar";
 import { TabContainer } from "@/components/tabs/TabContainer";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { SidebarInset, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { createLogger } from "@/lib/logger";
 import { isMacOS } from "@/lib/platform";
@@ -82,7 +82,7 @@ export function AppShell({
         } as CSSProperties
       }
     >
-      <ShellTitleStrip />
+      {isMacOS ? <ShellTitleStrip /> : null}
       <Sidebar activeSection={activeSection} onSectionChange={onSectionChange} />
       <SidebarInset className="m-0 h-svh min-h-0 min-w-0 overflow-hidden rounded-none bg-background">
         {trayUnavailable ? (
@@ -122,22 +122,11 @@ export function AppShell({
   );
 }
 
-/** Kept outside the inset so collapsing cannot move the window control. */
+/** macOS-only overlay title strip; Windows uses its native title bar and puts the toggle in the sidebar header. */
 function ShellTitleStrip() {
-  const { state } = useSidebar();
-  const Icon = state === "expanded" ? PanelLeftClose : PanelLeftOpen;
   return (
     <header data-tauri-drag-region className="fixed inset-x-0 top-0 z-50 h-9">
-      <span className={`absolute top-[5px] size-7 ${isMacOS ? "left-[80px]" : "left-6"}`}>
-        <SidebarTrigger
-          title="Toggle sidebar"
-          className={`size-7 rounded-[7px] text-muted-foreground [&>svg]:hidden ${state === "collapsed" ? "bg-foreground/[0.04]" : ""}`}
-        />
-        <Icon
-          aria-hidden="true"
-          className="pointer-events-none absolute left-[6px] top-[6px] size-4 text-muted-foreground"
-        />
-      </span>
+      <SidebarToggleControl className="absolute left-[80px] top-[5px]" />
     </header>
   );
 }

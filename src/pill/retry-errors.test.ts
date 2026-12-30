@@ -24,10 +24,10 @@ it.each([
   ['Recording expired or discarded', 'That recording is no longer available.'],
   ['Recording is still finalizing', 'Audio is still finishing. Try again shortly.'],
   ['Dictation is busy', 'Finish the current dictation, then retry.'],
-  ['Requested local engine is not ready', 'That engine is no longer ready. Check your engine in Home.'],
-  ['Retry failed; recording remains available until expiry', 'Retry failed. Audio is still kept temporarily in Home → Needs you.'],
+  ['Requested local engine is not ready', 'That engine is no longer ready. Check your engine in History.'],
+  ['Retry failed; recording remains available until expiry', 'Retry failed. Audio is still kept temporarily in History → Needs you.'],
   ['Retry failed; recording is no longer available', 'Retry failed. The temporary recording is no longer available.'],
-  ['/private/provider-response?token=secret', 'Open Home → Needs you to check the recording and retry.'],
+  ['/private/provider-response?token=secret', 'Open History → Needs you to check the recording and retry.'],
 ])('visibly explains a rejected Retry (%s), without rendering private errors', async (error, copy) => {
   h = pillHarness(); await h.settle(0);
   const base = h.invoke.getMockImplementation()!;

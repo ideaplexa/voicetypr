@@ -8,12 +8,7 @@ vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({ settings: {}, updateSettings: vi.fn().mockResolvedValue(undefined) }),
 }));
 vi.mock("@/components/sections/GeneralSettings", () => ({
-  GeneralSettings: ({ onOpenShortcuts }: { onOpenShortcuts?: () => void }) => (
-    <>
-      <p>Appearance and app behavior</p>
-      <button type="button" onClick={onOpenShortcuts}>Open app shortcuts</button>
-    </>
-  ),
+  GeneralSettings: () => <p>Appearance and app behavior</p>,
 }));
 vi.mock("@/components/sections/ShortcutsSection", () => ({
   ShortcutsSection: () => <p>Shortcut controls</p>,
@@ -36,15 +31,15 @@ it("lists seven panes in three groups, with About and Privacy folded away", () =
   expect(panes.getAllByRole("button").map((button) => button.textContent)).toEqual([
     "General",
     "App shortcuts",
-    "Storage",
+    "Privacy & storage",
     "Network sharing",
-    "CLI & API",
+    "Command line",
     "Troubleshooting",
-    "License",
+    "License & account",
   ]);
   expect(panes.getByText("Advanced")).toBeInTheDocument();
   expect(panes.getByText("Account")).toBeInTheDocument();
-  expect(panes.queryByRole("button", { name: /About|Privacy/ })).not.toBeInTheDocument();
+  expect(panes.queryByRole("button", { name: /About|^Privacy$/ })).not.toBeInTheDocument();
 });
 
 it("defines pane groups in data instead of positional navigation indexes", () => {
@@ -57,13 +52,6 @@ it("defines pane groups in data instead of positional navigation indexes", () =>
     ["advanced", "Advanced"],
     ["license", "Account"],
   ]);
-});
-
-it("jumps from General's shortcut summary to the App shortcuts pane", async () => {
-  const onPaneChange = vi.fn();
-  render(<SettingsTab pane="general" onPaneChange={onPaneChange} />);
-  await userEvent.click(screen.getByRole("button", { name: "Open app shortcuts" }));
-  expect(onPaneChange).toHaveBeenCalledWith("shortcuts");
 });
 
 it("keeps every advanced pane reachable", async () => {
@@ -79,7 +67,7 @@ it("keeps every advanced pane reachable", async () => {
   expect(screen.getByText("Advanced")).toHaveClass("text-muted-foreground");
   for (const [label, content] of [
     ["Network sharing", "Network sharing controls"],
-    ["CLI & API", "CLI and API controls"],
+    ["Command line", "CLI and API controls"],
     ["Troubleshooting", "Quick fixes and reset"],
   ] as const) {
     await user.click(screen.getByRole("button", { name: label }));

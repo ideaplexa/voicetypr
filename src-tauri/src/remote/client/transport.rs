@@ -55,6 +55,9 @@ impl RemoteServerConnection {
             endpoint,
             detail: detail.into(),
         };
+        if crate::enterprise_policy::current().blocks_network_sharing() {
+            return Err(refused(crate::enterprise_policy::NETWORK_SHARING_BLOCKED));
+        }
         if let Some(pin) = &self.fingerprint {
             return crate::tls::sharing::pinned(pin)
                 .map(Some)
@@ -128,6 +131,9 @@ pub async fn probe_transport(
     port: u16,
     tls_only: bool,
 ) -> Result<Option<String>, String> {
+    if crate::enterprise_policy::current().blocks_network_sharing() {
+        return Err(crate::enterprise_policy::NETWORK_SHARING_BLOCKED.into());
+    }
     if rustls::pki_types::ServerName::try_from(host).is_err() {
         return Err("Invalid server address".into());
     }

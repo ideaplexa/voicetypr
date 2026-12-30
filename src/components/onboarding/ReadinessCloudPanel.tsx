@@ -90,7 +90,7 @@ export function ReadinessCloudPanel({
           isLoading={isSavingCloudKey}
           title={`Paste your ${activeCloudProvider.providerName} key`}
           submitLabel="Save and continue"
-          description={`Voicetypr keeps it in this computer’s keychain. Nothing is sent until you dictate.`}
+          description={`Your key is encrypted and stays on this computer. Nothing is sent until you dictate.`}
           docsUrl={activeCloudProvider.docsUrl}
         />
       ) : null}

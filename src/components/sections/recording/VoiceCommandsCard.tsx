@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { ChevronDown } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { SettingsCard } from "@/components/settings/settings-ui";
+import { SpokenPunctuationField } from "@/components/polish/SpokenPunctuationField";
+import { SettingRow, SettingsCard } from "@/components/settings/settings-ui";
 import { Switch } from "@/components/settings/SettingsSwitch";
 import { isMacOS } from "@/lib/platform";
 import { useWritingSettings } from "@/state/writingSettings";
@@ -55,22 +56,21 @@ export function VoiceCommandsCard() {
   }, [loaded, load]);
 
   return (
-    <SettingsCard
-      compact
-      title="Voice commands & editing"
-      description="Say a command on its own, or fix a sentence as you go with “scratch that”. Works with or without Polish."
-      className="px-5 py-2"
-      action={
-        <Switch
-          aria-label="Voice commands & editing"
-          checked={settings.editing_commands}
-          disabled={!loaded}
-          onCheckedChange={(editing_commands) => update({ editing_commands })}
-        />
-      }
-    >
+    <SettingsCard compact title="Things you can say" className="px-5 py-2">
+      <SettingRow
+        title="Voice commands & editing"
+        description="Say a command on its own, or fix a sentence as you go with “scratch that”. Works with or without Polish."
+        control={
+          <Switch
+            aria-label="Voice commands & editing"
+            checked={settings.editing_commands}
+            disabled={!loaded}
+            onCheckedChange={(editing_commands) => update({ editing_commands })}
+          />
+        }
+      />
       <Collapsible>
-        <CollapsibleTrigger className="flex items-center gap-1 py-2 text-xs font-medium text-muted-foreground hover:text-foreground [&[aria-expanded=true]>svg]:rotate-180">
+        <CollapsibleTrigger className="flex items-center gap-1 pb-3 text-xs font-medium text-muted-foreground hover:text-foreground [&[aria-expanded=true]>svg]:rotate-180">
           Show voice commands
           <ChevronDown className="size-3.5" aria-hidden />
         </CollapsibleTrigger>
@@ -82,6 +82,13 @@ export function VoiceCommandsCard() {
           </p>
         </CollapsibleContent>
       </Collapsible>
+      <div className="border-t border-border">
+        <SpokenPunctuationField
+          enabled={settings.spoken_punctuation}
+          disabled={!loaded}
+          onChange={(spoken_punctuation) => update({ spoken_punctuation })}
+        />
+      </div>
     </SettingsCard>
   );
 }

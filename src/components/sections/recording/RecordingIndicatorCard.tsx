@@ -22,8 +22,8 @@ import { DEFAULT_PILL_INDICATOR_MODE, type PillIndicatorMode, type PillIndicator
 type StartDetails = NonNullable<AppSettings["island_start_details"]>;
 // Stored values stay never / changed / always; the labels say what the pill does.
 const START_DETAILS: Array<{ value: StartDetails; label: string; description: string }> = [
-  { value: "never", label: "Compact", description: "Always the slim pill. Never expands." },
-  { value: "changed", label: "Smart", description: "Expands briefly only when something changed (app style, mic or engine)." },
+  { value: "never", label: "Compact", description: "Stays small." },
+  { value: "changed", label: "Smart", description: "Opens briefly when your app, mic or engine changes." },
   { value: "always", label: "Expanded", description: "Always shows app, style, mic and engine when you start." },
 ];
 
@@ -186,7 +186,7 @@ export function RecordingIndicatorCard() {
                 }
               />
               <SettingRow
-                title="Show live words while you talk"
+                title="Show words in the pill"
                 description={
                   liveWordsAvailable ? (
                     "The pill grows to show words as they come in."
@@ -197,14 +197,14 @@ export function RecordingIndicatorCard() {
                         className="underline underline-offset-2"
                         onClick={() => void emit("navigate-to-section", "transcription")}
                       >
-                        Turn on Real-time words in Transcription → Advanced
+                        Turn on Real-time words in Transcription
                       </button>
                     </>
                   )
                 }
                 control={
                   <Switch
-                    aria-label="Show live words while you talk"
+                    aria-label="Show words in the pill"
                     checked={liveWordsAvailable && settings.island_live_words !== false}
                     disabled={!liveWordsAvailable}
                     onCheckedChange={(checked) => void updateSettings({ island_live_words: checked })}
@@ -213,8 +213,8 @@ export function RecordingIndicatorCard() {
               />
               <div className="pb-3">
                 <SettingRow
-                  title={<span id="pill-edge-offset">Edge offset</span>}
-                  description="Distance from screen edge."
+                  title={<span id="pill-edge-offset">Distance from edge</span>}
+                  description="How far the pill sits from the screen edge."
                   control={
                     <div className="flex w-44 items-center gap-2">
                       <Slider

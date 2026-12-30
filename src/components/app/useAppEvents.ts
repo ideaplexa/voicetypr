@@ -101,7 +101,7 @@ export function useAppEvents({
 
         await Promise.all([
           register("navigate-to-overview", () => {
-            setActiveSection("home");
+            setActiveSection("history");
           }),
           register<MainNavigate>("main-navigate", navigate),
           register<IslandNavigate>("island-navigate", (action) => {
@@ -212,13 +212,13 @@ export function useAppEvents({
           ),
           register<ErrorEventPayload>("no-models-error", async (data) => {
             log.error("No models available:", data);
-            // Finished setup and a ready engine are separate: a missing engine opens Home,
+            // Finished setup and a ready engine are separate: a missing engine opens History,
             // whose rows stay until it is fixed, never setup again.
-            setActiveSection("home");
+            setActiveSection("history");
             toast.error(data.title || "No Models Available", {
               description:
                 setupLeftForLater() !== null
-                  ? "Choose a model to start dictating. Continue setup on Home, or pick one in Transcription."
+                  ? "Choose a model to start dictating. Continue setup on History, or pick one in Transcription."
                   : data.suggestion ??
                     data.message ??
                     "Connect a cloud provider or download a local model in Transcription before recording.",

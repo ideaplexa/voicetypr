@@ -2,7 +2,7 @@ import { Button } from "@/components/settings/SettingsButton";
 import { Input } from "@/components/ui/input";
 import { SettingsCard } from "@/components/settings/settings-ui";
 import { Crown } from "lucide-react";
-import { openExternalLink } from "./accountLicenseUtils";
+import { MANAGE_LICENSE_URL, openExternalLink } from "./accountLicenseUtils";
 
 interface ActivateLicenseCardProps {
   licenseKey: string;
@@ -36,12 +36,12 @@ export function ActivateLicenseCard({
             Buy now
           </Button>
           <Button
-            onClick={() => openExternalLink("https://polar.sh/ideaplexa/portal")}
+            onClick={() => openExternalLink(MANAGE_LICENSE_URL)}
             variant="outline"
             size="sm"
             className="flex-1"
           >
-            Manage License
+            Find my key
           </Button>
         </div>
 
@@ -64,9 +64,6 @@ export function ActivateLicenseCard({
               {isActivating ? "Activating..." : "Activate"}
             </Button>
           </div>
-          <p className="text-xs text-muted-foreground">
-            You may be prompted for your password to securely store the license
-          </p>
         </div>
       </div>
     </SettingsCard>

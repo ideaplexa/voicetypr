@@ -1,3 +1,4 @@
+import { appDisplayName } from "@/lib/appDisplayName";
 import { FileAudio, Globe, Mic, Terminal } from "lucide-react";
 import { getModelDisplayName } from "@/lib/model-display";
 import { parseHistoryDate } from "@/lib/history-date";
@@ -47,11 +48,11 @@ export function sourceLabel(source: string | undefined): string {
   switch (source) {
     case "audio_file":
     case "audio_bytes":
-      return "Upload";
+      return "Files";
     case "remote_server":
-      return "Remote";
+      return "Other computers";
     case "cli":
-      return "CLI";
+      return "Command line";
     case "desktop_recording":
     default:
       return "This device";
@@ -96,7 +97,10 @@ export function applyHistoryFilters(
     }
 
     // App filter
-    if (appFilter !== "all" && item.writing?.context_hint?.app_name !== appFilter) return false;
+    if (appFilter !== "all") {
+      const app = item.writing?.context_hint?.app_name;
+      if (!app || appDisplayName(app) !== appFilter) return false;
+    }
 
     // Date filter
     if (dateFilter !== "all") {

@@ -1,3 +1,4 @@
+import { BRANDMARK_PATH } from "@/lib/brandmarkPath";
 import {
   computeUsageOverview,
   calendarWeeks,
@@ -70,35 +71,15 @@ export async function drawShareCard(
     ctx.font = `${weight} ${size}px ${family}`;
     ctx.fillText(value, x, y);
   };
-  ctx.fillStyle = "#8FD1A8";
+  ctx.fillStyle = "#F7F7F5";
   ctx.beginPath();
   ctx.roundRect(30, 26, 22, 22, 6);
   ctx.fill();
-  // The real Brandmark.tsx voice V, in its original SVG coordinate system.
+  // The same Voice loop as Brandmark.tsx: its 18-unit artboard, centred in the tile.
   ctx.save();
-  ctx.translate(33, 29);
-  ctx.scale(16 / 312, 16 / 320);
-  ctx.translate(-100, -96);
-  ctx.strokeStyle = "#121316";
+  ctx.translate(32, 28);
   ctx.fillStyle = "#121316";
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  const paths: [string, number][] = [
-    ["M143 197 C166 288 201 350 240 393", 36],
-    ["M369 197 C346 288 311 350 272 393", 36],
-    ["M256 163 L256 338", 23],
-    ["M202 226 L202 257", 15],
-    ["M226 207 L226 276", 15],
-    ["M286 207 L286 276", 15],
-    ["M310 226 L310 257", 15],
-  ];
-  for (const [path, width] of paths) {
-    ctx.lineWidth = width;
-    ctx.stroke(new Path2D(path));
-  }
-  ctx.beginPath();
-  ctx.arc(256, 124, 18, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.fill(new Path2D(BRANDMARK_PATH), "evenodd");
   ctx.restore();
   text("Voicetypr", 60, 42, 14, "#FFFFFFEB", sans, 600);
   ctx.textAlign = "right";

@@ -34,13 +34,17 @@ vi.mock("sonner", () => ({
   toast: { info: vi.fn(), success: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("@/components/Sidebar", () => ({
-  Sidebar: ({ onSectionChange }: { onSectionChange: (section: string) => void }) => (
-    <aside>
-      <button onClick={() => onSectionChange("history")}>History</button>
-    </aside>
-  ),
-}));
+vi.mock("@/components/Sidebar", async () => {
+  const actual = await vi.importActual<typeof import("@/components/Sidebar")>("@/components/Sidebar");
+  return {
+    SidebarToggleControl: actual.SidebarToggleControl,
+    Sidebar: ({ onSectionChange }: { onSectionChange: (section: string) => void }) => (
+      <aside>
+        <button onClick={() => onSectionChange("history")}>History</button>
+      </aside>
+    ),
+  };
+});
 
 vi.mock("@/components/tabs/TabContainer", () => ({
   TabContainer: ({ activeSection }: { activeSection: string }) => <div>{activeSection}</div>,
@@ -55,27 +59,28 @@ describe("AppShell tray recovery", () => {
     fastModeListener = undefined;
   });
 
-  it.each(["macos", "windows"])(
-    "restores the saved rail and keeps the %s toggle in place while switching icons",
-    async (os) => {
-      platform.current = os;
-      getTrayStatusMock.mockResolvedValue({ available: true, attempts: 0, lastError: null });
-      document.cookie = "sidebar_state=false; path=/";
-      render(<AppShell activeSection="home" onSectionChange={vi.fn()} />);
-      const titleBar = screen.getByRole("banner");
-      const toggle = screen.getByRole("button", { name: "Toggle Sidebar" });
-      const position = toggle.parentElement?.className;
-      expect(toggle.parentElement).toHaveClass(
-        os === "macos" ? "left-[80px]" : "left-6",
-        "top-[5px]",
-      );
-      expect(titleBar.querySelector(".lucide-panel-left-open")).toBeInTheDocument();
-      await userEvent.click(toggle);
-      expect(titleBar.querySelector(".lucide-panel-left-close")).toBeInTheDocument();
-      expect(toggle.parentElement?.className).toBe(position);
-      expect(document.cookie).toContain("sidebar_state=true");
-    },
-  );
+  it("restores the saved rail and keeps the macOS overlay toggle in place while switching icons", async () => {
+    platform.current = "macos";
+    getTrayStatusMock.mockResolvedValue({ available: true, attempts: 0, lastError: null });
+    document.cookie = "sidebar_state=false; path=/";
+    render(<AppShell activeSection="home" onSectionChange={vi.fn()} />);
+    const titleBar = screen.getByRole("banner");
+    const toggle = screen.getByRole("button", { name: "Toggle Sidebar" });
+    const position = toggle.parentElement?.className;
+    expect(toggle.parentElement).toHaveClass("left-[80px]", "top-[5px]");
+    expect(titleBar.querySelector(".lucide-panel-left-open")).toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(titleBar.querySelector(".lucide-panel-left-close")).toBeInTheDocument();
+    expect(toggle.parentElement?.className).toBe(position);
+    expect(document.cookie).toContain("sidebar_state=true");
+  });
+
+  it("omits the floating overlay title strip on Windows so the toggle lives inside the sidebar header", () => {
+    platform.current = "windows";
+    getTrayStatusMock.mockResolvedValue({ available: true, attempts: 0, lastError: null });
+    render(<AppShell activeSection="home" onSectionChange={vi.fn()} />);
+    expect(screen.queryByRole("banner")).not.toBeInTheDocument();
+  });
 
   it("keeps recovery help visible until a manual retry restores the tray", async () => {
     const user = userEvent.setup();

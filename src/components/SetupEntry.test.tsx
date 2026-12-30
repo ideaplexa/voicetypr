@@ -15,7 +15,7 @@ const { home, notify, read, license } = vi.hoisted(() => ({
 }));
 vi.mock("@/components/AppShell", () => ({ AppShell: home }));
 vi.mock("@/components/PrivacyConsentDialog", () => ({ PrivacyConsentDialog: () => null }));
-vi.mock("@/components/UpdateAnnouncementDialog", () => ({ UpdateAnnouncementDialog: () => null }));
+vi.mock("@/components/WhatsNewDialog", () => ({ WhatsNewDialog: () => null }));
 vi.mock("@/components/app/useAppBootstrap", () => ({ useAppBootstrap: () => ({}) }));
 vi.mock("@/components/app/useAppEvents", () => ({ useAppEvents: () => {} }));
 vi.mock("@/hooks/useInAppRecordingHotkey", () => ({ useInAppRecordingHotkey: () => {} }));

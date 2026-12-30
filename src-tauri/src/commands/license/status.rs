@@ -5,8 +5,8 @@ use super::outcomes::{
 use super::startup_cap::{
     bump_license_generation, cache_provisional_license_status, current_license_generation,
     decide_background_settlement, provisional_offline_trial_status,
-    provisional_paid_offline_status, race_online_check, BackgroundSettlementAction,
-    BoundedOnlineCheck, STARTUP_ONLINE_CAP,
+    provisional_paid_offline_status, race_online_check, saved_paid_status,
+    BackgroundSettlementAction, BoundedOnlineCheck, STARTUP_ONLINE_CAP,
 };
 use super::state::{
     format_duration, hours_to_days, Cache, CachedLicense, CachedLicenseStatus, RuntimeLicenseCache,
@@ -95,7 +95,10 @@ pub(super) async fn perform_license_status_check(
     cache: &Cache,
 ) -> Result<LicenseStatus, String> {
     log::info!("Checking license status");
-    let result = check_license_status_impl(app.clone(), cache).await;
+    let result = match crate::license::access::offline_enterprise_status() {
+        Some(status) => Ok(status),
+        None => check_license_status_impl(app.clone(), cache).await,
+    };
     *app.state::<AppState>().license_cache.write().await = RuntimeLicenseCache::from_check(&result);
     cache.acknowledge();
     crate::menu::runtime::refresh(app);
@@ -104,7 +107,9 @@ pub(super) async fn perform_license_status_check(
 
 /// Internal implementation of license status check
 async fn check_license_status_impl(app: AppHandle, cache: &Cache) -> Result<LicenseStatus, String> {
-    let startup_online_first = CHECK_ONLINE_FIRST.swap(false, std::sync::atomic::Ordering::SeqCst);
+    // Local-Only Mode can't ask the server, so it keeps the cached status.
+    let startup_online_first = CHECK_ONLINE_FIRST.swap(false, std::sync::atomic::Ordering::SeqCst)
+        && !crate::enterprise_policy::current().local_only;
     if startup_online_first {
         let _ = cache.remove(LICENSE_CACHE_KEY);
     }
@@ -208,6 +213,13 @@ async fn check_license_status_impl(app: AppHandle, cache: &Cache) -> Result<Lice
 
     // First, check if we have a stored license
     if let Some(license_key) = saved_license {
+        // No check is made, so none is counted as failed.
+        if crate::enterprise_policy::current().local_only {
+            return match saved_paid_status(cache) {
+                Some(status) => Ok(status),
+                None => preserve_paid_entitlement(cache),
+            };
+        }
         log::info!("Found stored license, validating...");
 
         // Try to validate the stored license

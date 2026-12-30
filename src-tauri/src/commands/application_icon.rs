@@ -52,38 +52,19 @@ impl IconPathKind {
             Self::Executable => extension.eq_ignore_ascii_case("exe"),
         })
     }
-
-    fn accepts(self, metadata: &std::fs::Metadata) -> bool {
-        match self {
-            Self::AppBundle => metadata.is_dir(),
-            Self::Executable => metadata.is_file(),
-        }
-    }
 }
 
 fn icon_key_for(process_path: String, kind: IconPathKind) -> Option<IconKey> {
-    if matches!(kind, IconPathKind::Executable)
-        && !crate::pill::icons::is_local_windows_icon_path(&process_path)
-    {
-        return None;
-    }
     let path = Path::new(&process_path);
     if !path.is_absolute() || !kind.matches(path) {
         return None;
     }
     let metadata = match kind {
-        IconPathKind::AppBundle => std::fs::metadata(path).ok()?,
-        IconPathKind::Executable => {
-            let meta = std::fs::symlink_metadata(path).ok()?;
-            if meta.file_type().is_symlink() {
-                return None;
-            }
-            meta
-        }
+        IconPathKind::AppBundle => std::fs::metadata(path)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)?,
+        IconPathKind::Executable => crate::pill::icons::local_icon_file(&process_path)?,
     };
-    if !kind.accepts(&metadata) {
-        return None;
-    }
     Some(IconKey {
         path: process_path,
         modified: metadata.modified().ok(),

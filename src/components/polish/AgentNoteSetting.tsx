@@ -39,11 +39,11 @@ export function AgentNoteSetting({
   return (
     <div className="border-t border-border py-3 first:border-t-0">
       <SettingRow
-        title="AI-app note"
+        title="Note for AI apps"
         description="Add one honest line when dictating into an AI app or website."
         control={
           <Switch
-            aria-label="AI-app note"
+            aria-label="Note for AI apps"
             checked={value.enabled}
             disabled={disabled}
             onCheckedChange={(enabled) => update({ enabled })}
@@ -53,7 +53,7 @@ export function AgentNoteSetting({
       {value.enabled ? (
         <div className="mt-3 space-y-3">
           <Input
-            aria-label="AI-app note text"
+            aria-label="Note for AI apps text"
             value={value.line}
             disabled={disabled}
             className="max-w-[440px]"
@@ -66,7 +66,7 @@ export function AgentNoteSetting({
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <span className="text-xs font-medium text-muted-foreground">Frequency</span>
             <Segmented
-              label="AI-app note frequency"
+              label="Note for AI apps frequency"
               value={value.frequency}
               onValueChange={(frequency) => update({ frequency: frequency as AgentNoteFrequency })}
               options={[
@@ -93,7 +93,7 @@ export function AgentNoteSetting({
               <p className="text-[11px] text-muted-foreground">Pick an app or site, or paste a URL such as https://linear.app/team.</p>
             </div>
             {targets.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5" aria-label="AI-app note targets">
+              <div className="flex flex-wrap gap-1.5" aria-label="Note for AI apps targets">
                 {targets.map((target) => (
                   <span
                     key={target}
@@ -116,7 +116,7 @@ export function AgentNoteSetting({
             ) : null}
             <div className="flex items-center gap-1.5">
               <AppOrSitePicker
-                ariaLabel="Add AI-app note target"
+                ariaLabel="Add app for the AI note"
                 value={draftTarget}
                 disabled={disabled}
                 placeholder="App or website"
@@ -128,7 +128,7 @@ export function AgentNoteSetting({
                 type="button"
                 variant="outline"
                 size="icon-sm"
-                aria-label="Add AI-app note target"
+                aria-label="Add app for the AI note"
                 disabled={disabled || !normalizeAppOrSiteTarget(draftTarget)}
                 onClick={() => addTarget(draftTarget)}
               >

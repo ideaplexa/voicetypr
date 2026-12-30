@@ -17,6 +17,33 @@ fn status_allows(status: LicenseStatus) -> bool {
         == RecordingLicenseState::Ready
 }
 
+/// The access a verified offline enterprise license grants, with no network
+/// call. `None` leaves the usual trial and license check in charge.
+pub(crate) fn offline_enterprise_status() -> Option<crate::license::LicenseStatus> {
+    status_for_offline(
+        crate::enterprise_policy::offline_license()?,
+        chrono::Utc::now(),
+    )
+}
+
+pub(crate) fn status_for_offline(
+    license: &crate::license::offline_lic::OfflineLicense,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<crate::license::LicenseStatus> {
+    if license.expired(now) {
+        return None;
+    }
+    Some(crate::license::LicenseStatus {
+        status: crate::license::LicenseState::Licensed,
+        trial_days_left: None,
+        license_type: Some("enterprise".to_string()),
+        expires_at: license.expires_at.map(|end| end.to_rfc3339()),
+        verification_state: None,
+        // Recording stops at the end even if the app stays open.
+        verification_expires_at: license.expires_at,
+    })
+}
+
 /// Onboarding's First try is the one way to hear the engine before a trial or
 /// license: `recording/onboarding_try.rs` records it and shows the text only
 /// in the setup window. Ten tries per device, counted in secure storage, which

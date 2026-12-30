@@ -29,6 +29,7 @@ const PURE_NODE_TESTS = [
   'src/components/sections/models/modelOptionRules.test.ts',
   'src/components/sections/polish/indic-disclosure.test.ts',
   'src/lib/__tests__/dictionary-validation.test.ts',
+  'src/lib/appDisplayName.test.ts',
   'src/lib/__tests__/primary-shortcut.test.ts',
   'src/lib/__tests__/shortcut-display.test.ts',
   'src/lib/__tests__/shortcut-key-caps.test.ts',

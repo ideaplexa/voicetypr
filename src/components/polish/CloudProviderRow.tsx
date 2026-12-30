@@ -83,6 +83,12 @@ export function CloudProviderRow({
     supportsFastMode,
     latencyChipCopy,
   } = model;
+  // The backend says which endpoints are on this computer. A custom server
+  // stays configurable so a remote address can be moved there.
+  const onDevice = props.aiSettings.onDeviceProviders;
+  const refused = onDevice?.includes(provider.id) ? undefined : props.blocked;
+  const blocked = provider.isCustom ? undefined : refused;
+  const notice = provider.isCustom ? (hasKey && onDevice ? refused : undefined) : refused;
 
   return (
     <div className={providerRowShellClass(isSelected, false)}>
@@ -94,12 +100,14 @@ export function CloudProviderRow({
             <h3 className="pointer-events-none text-sm font-semibold text-foreground">
               {provider.name}
             </h3>
-            {isSelected && (
+            {isSelected && !notice && (
               <Badge variant="secondary" className="text-sage">
                 Active
               </Badge>
             )}
-            {statusCopy && <span className="text-xs text-muted-foreground">{statusCopy}</span>}
+            {(notice ?? statusCopy) && (
+              <span className="text-xs text-muted-foreground">{notice ?? statusCopy}</span>
+            )}
           </div>
           {!provider.isCustom && hasKey && (
             <p className="mt-1 text-xs text-muted-foreground">{latencyChipCopy}</p>
@@ -127,11 +135,13 @@ export function CloudProviderRow({
                 return searchable.includes(query.trim().toLowerCase());
               }}
               autoHighlight
+              disabled={Boolean(blocked)}
             >
               <ComboboxInput
                 className="w-full sm:w-64"
                 placeholder="Search models"
                 aria-label={`Model for ${provider.name}`}
+                disabled={Boolean(blocked)}
               />
               <ComboboxContent className="min-w-80">
                 <ComboboxEmpty>No models found.</ComboboxEmpty>
@@ -194,6 +204,7 @@ export function CloudProviderRow({
               {reasoningLevels.length > 0 && (
                 <Select
                   value={reasoning}
+                  disabled={Boolean(blocked)}
                   onValueChange={(value) =>
                     value != null && void onSelectReasoning(provider.id, value)
                   }
@@ -229,6 +240,7 @@ export function CloudProviderRow({
                   <Switch
                     aria-label={`Fast mode for ${provider.name}`}
                     checked={fastModeEnabled}
+                    disabled={Boolean(blocked)}
                     onCheckedChange={(enabled) => void onToggleFastMode(provider.id, enabled)}
                   />
                 </label>
@@ -259,7 +271,7 @@ export function CloudProviderRow({
                     ? void onSetupApiKey(provider.id)
                     : void fetchModels(provider.id)
                 }
-                disabled={!provider.isCustom && isModelsLoading(provider.id)}
+                disabled={Boolean(blocked) || (!provider.isCustom && isModelsLoading(provider.id))}
               >
                 {provider.isCustom ? (
                   <Settings2 className="h-3.5 w-3.5" />
@@ -307,6 +319,7 @@ export function CloudProviderRow({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={Boolean(blocked)}
                 aria-label={
                   provider.isCustom ? `Configure ${provider.name}` : `Add ${provider.name} API key`
                 }

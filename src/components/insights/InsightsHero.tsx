@@ -17,7 +17,7 @@ export function InsightsHero({ overview }: { overview: ReturnType<typeof compute
             icon: Gauge,
             value: Math.round(overview.pace).toLocaleString(),
             unit: "wpm",
-            note: `${(overview.pace / 40).toFixed(1)}× your typing`,
+            note: `${(overview.pace / 40).toFixed(1)}× average typing`,
           },
         ]
       : []),
