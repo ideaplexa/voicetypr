@@ -58,7 +58,10 @@ impl AuthRateLimiter {
             let oldest = *entries.front()?;
             let elapsed = now.saturating_duration_since(oldest);
             let remaining = AUTH_FAILURE_WINDOW.saturating_sub(elapsed);
-            let retry_after = remaining.as_secs().max(1);
+            let retry_after = remaining
+                .as_secs()
+                .saturating_add(u64::from(remaining.subsec_nanos() > 0))
+                .max(1);
             return Some(retry_after);
         }
         None

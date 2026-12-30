@@ -115,7 +115,9 @@ impl CustomConfig {
     ) -> Result<Self, String> {
         let endpoint = base_url.trim().trim_end_matches('/').to_owned();
         validate_custom_base_url(&endpoint)?;
-        crate::ai::openai_compatible::validate_resolved_endpoint_ips(&endpoint).await?;
+        crate::ai::openai_compatible::validate_resolved_endpoint_ips(&endpoint)
+            .await
+            .map_err(|err| err.to_string())?;
         let model = resolve_custom_validation_model(Some(model), None)?;
         let key = (!api_key.trim().is_empty()).then(|| api_key.trim().to_owned());
         run_openai_chat_probe(

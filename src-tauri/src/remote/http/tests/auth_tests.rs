@@ -171,3 +171,39 @@ async fn repeated_bad_keys_trigger_429_with_retry_after_and_valid_key_resets() {
         .await;
     assert_eq!(peer_resp.status(), 200);
 }
+
+#[test]
+fn retry_after_rounds_fractional_seconds_upward() {
+    use crate::remote::http::AuthRateLimiter;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::{Duration, Instant};
+
+    let limiter = AuthRateLimiter::new();
+    let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42));
+    let t0 = Instant::now();
+
+    for _ in 0..5 {
+        limiter.record_failure_at(ip, t0);
+    }
+
+    // 59.8s remaining must report 60, not 59.
+    assert_eq!(
+        limiter.check_locked_out_at(ip, t0 + Duration::from_millis(200)),
+        Some(60)
+    );
+    // Exact whole second (59.0s remaining) reports 59.
+    assert_eq!(
+        limiter.check_locked_out_at(ip, t0 + Duration::from_secs(1)),
+        Some(59)
+    );
+    // Sub-second remainder (1ms left) rounds up to 1.
+    assert_eq!(
+        limiter.check_locked_out_at(ip, t0 + Duration::from_millis(59_999)),
+        Some(1)
+    );
+    // Once the 60s window expires, the IP is unlocked.
+    assert_eq!(
+        limiter.check_locked_out_at(ip, t0 + Duration::from_secs(60)),
+        None
+    );
+}

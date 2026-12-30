@@ -1,7 +1,48 @@
 //! Blocking recovery commits only, never used by the real-time audio writer.
 use std::{io, path::Path};
 
+/// Create a kept-recordings directory with owner-only `0700` permissions on Unix.
+pub(super) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    crate::recording::file_jobs::private_directory(dir)?;
+    tighten_private_dir(dir);
+    Ok(())
+}
+
+/// Tighten an existing directory to owner-only `0700` permissions on Unix.
+pub(super) fn tighten_private_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Tighten an existing regular file to owner-only `0600` permissions on Unix.
+pub(super) fn enforce_private_file_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.is_symlink()) {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Verify `dir` is an existing non-alias directory and tighten its Unix mode to `0700`.
+pub(super) fn verify_private_dir(dir: &Path) -> bool {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !super::persistent::alias(&m)) {
+        return false;
+    }
+    tighten_private_dir(dir);
+    true
+}
+
 pub(super) fn sync_file(path: &Path) -> io::Result<()> {
+    enforce_private_file_permissions(path);
     std::fs::OpenOptions::new()
         .read(true)
         .write(cfg!(windows))
@@ -201,12 +242,12 @@ pub(super) fn unlink_without_intent(path: &Path) -> bool {
 
 pub(super) fn move_audio(source: &Path, target: &Path) -> bool {
     // Flush sample data and the finalized header before publishing ownership.
-    super::persistent::enforce_private_file_permissions(source);
+    enforce_private_file_permissions(source);
     if sync_file(source).is_err() {
         return false;
     }
     if rename(source, target).is_ok() {
-        super::persistent::enforce_private_file_permissions(target);
+        enforce_private_file_permissions(target);
         // Even if the directory flush fails, ownership has already moved.
         // Index publication retries the flush and reports a storage failure.
         let _ = sync_parent(target);
@@ -222,7 +263,7 @@ fn copy_audio(source: &Path, target: &Path) -> bool {
         let _ = std::fs::remove_file(target);
         return false;
     }
-    super::persistent::enforce_private_file_permissions(target);
+    enforce_private_file_permissions(target);
     if sync_file(target).is_err() || sync_parent(target).is_err() {
         let _ = std::fs::remove_file(target);
         return false;
@@ -262,5 +303,49 @@ mod tests {
         assert!(copy_audio(&source, &target));
         assert_eq!(std::fs::read(&target).unwrap(), b"finalized samples");
         assert!(!source.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kept_directory_and_waiting_audio_enforce_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let captures = data.path().join("captures").join("take-1");
+        std::fs::create_dir_all(&captures).unwrap();
+        let source = captures.join("audio.wav");
+        std::fs::write(&source, b"RIFFkept").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let waiting = super::super::persistent::WaitingAudio::index(
+            data.path(),
+            &source,
+            crate::recording::origin::Origin::Local,
+        )
+        .expect("waiting audio should be indexed");
+
+        let dir = data.path().join(super::super::persistent::DIRECTORY);
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "failed-recordings dir must be 0700");
+
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        let wav = entries
+            .iter()
+            .find(|p| p.extension().is_some_and(|e| e == "wav"))
+            .expect("waiting wav should exist");
+        let json = entries
+            .iter()
+            .find(|p| p.extension().is_some_and(|e| e == "json"))
+            .expect("waiting index json should exist");
+
+        let audio_mode = std::fs::metadata(wav).unwrap().permissions().mode() & 0o777;
+        assert_eq!(audio_mode, 0o600, "kept wav must be 0600");
+        let index_mode = std::fs::metadata(json).unwrap().permissions().mode() & 0o777;
+        assert_eq!(index_mode, 0o600, "kept index json must be 0600");
+
+        drop(waiting);
     }
 }

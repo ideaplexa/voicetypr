@@ -11,24 +11,33 @@ pub(super) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Copy an audio file to `dest` with owner-only `0600` permissions on Unix.
+/// Copy an audio file to `dest` via a private (`0600`) temporary file in the
+/// same directory, syncing and tightening permissions before atomically
+/// persisting it to `dest`. On any error the temp file is cleaned up and `dest`
+/// is never left behind as an untracked file on disk.
 fn copy_private_file(source: &Path, dest: &Path) -> std::io::Result<u64> {
+    let parent = dest.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let mut reader = std::fs::File::open(source)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut writer = options.open(dest)?;
-    let written = std::io::copy(&mut reader, &mut writer)?;
-    writer.sync_all()?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".recording-")
+        .tempfile_in(parent)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600))?;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
+    let written = std::io::copy(&mut reader, staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    staged.persist(dest).map_err(|err| err.error)?;
     Ok(written)
 }
 
@@ -235,5 +244,38 @@ mod permission_tests {
         let file_mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
         assert_eq!(file_mode, 0o600);
         assert_eq!(std::fs::read(&dest).unwrap(), b"RIFFdata");
+        // No staging temp files remain after atomic persist.
+        let entries: Vec<_> = std::fs::read_dir(&recordings)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["take.wav".to_string()]);
+    }
+
+    #[test]
+    fn failed_copy_cleans_up_staging_file_without_leaving_untracked_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let recordings = root.path().join("recordings");
+        ensure_private_dir(&recordings).unwrap();
+
+        let src = root.path().join("source.wav");
+        std::fs::write(&src, b"RIFFdata").unwrap();
+
+        // Destination is an existing directory, forcing atomic persist to fail.
+        let blocking_dir = recordings.join("occupied.wav");
+        std::fs::create_dir(&blocking_dir).unwrap();
+        assert!(copy_private_file(&src, &blocking_dir).is_err());
+
+        // No stray `.recording-*` temp files remain in recordings/.
+        let entries: Vec<_> = std::fs::read_dir(&recordings)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["occupied.wav".to_string()]);
+
+        // Missing source fails without creating destination or staging files.
+        let missing_dest = recordings.join("missing.wav");
+        assert!(copy_private_file(&root.path().join("nope.wav"), &missing_dest).is_err());
+        assert!(!missing_dest.exists());
     }
 }

@@ -82,7 +82,7 @@ impl Store {
         } else {
             kind.ttl_ms()
         };
-        if persistent::ensure_private_dir(dir).is_err() && kind != RecoveryKind::Incomplete {
+        if durable::ensure_private_dir(dir).is_err() && kind != RecoveryKind::Incomplete {
             return Err("Recovery storage unavailable".into());
         }
         let target = dir.join(format!("{id}.wav"));

@@ -123,75 +123,8 @@ pub(crate) fn has_ai_model_and_key<R: tauri::Runtime>(
     has_provider_config(&provider, &model, app)
 }
 
-fn is_private_or_loopback_ipv4(ip: std::net::Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    let is_cgnat = octets[0] == 100 && (octets[1] & 0xc0) == 64;
-    ip.is_loopback() || ip.is_private() || is_cgnat
-}
-
-fn is_cleartext_http_host_allowed(bare_host: &str) -> bool {
-    let lower = bare_host.to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") {
-        return true;
-    }
-    if let Ok(ip) = bare_host.parse::<std::net::Ipv4Addr>() {
-        return is_private_or_loopback_ipv4(ip);
-    }
-    if let Ok(ip) = bare_host.parse::<std::net::Ipv6Addr>() {
-        let is_ula = (ip.segments()[0] & 0xfe00) == 0xfc00;
-        let mapped_allowed = ip
-            .to_ipv4_mapped()
-            .or_else(|| ip.to_ipv4())
-            .is_some_and(is_private_or_loopback_ipv4);
-        return ip.is_loopback() || is_ula || mapped_allowed;
-    }
-    false
-}
-
-/// Validate a custom OpenAI-compatible base URL.
-///
-/// Rejects non-http(s) schemes, embedded credentials/query/fragment, link-local
-/// targets (`169.254.0.0/16`, `fe80::/10`, IPv4-mapped link-local), unspecified
-/// addresses (`0.0.0.0`, `::`), and plaintext `http://` to public/non-private
-/// hosts. Localhost, RFC-1918 private LANs, and Tailscale `100.64.0.0/10` may
-/// use `http://`; all other endpoints must use `https://`.
 pub(super) fn validate_custom_base_url(raw: &str) -> Result<(), String> {
-    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid endpoint URL".to_string())?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Remove credentials, query parameters and fragments from the endpoint".into());
-    }
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("Endpoint must be an http(s) URL".to_string());
-    }
-    let Some(host) = url.host_str() else {
-        return Err("Invalid endpoint URL".to_string());
-    };
-    // IPv6 literals are bracketed in the URL serialization (e.g. [fe80::1]).
-    let bare_host = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare_host.parse::<std::net::Ipv4Addr>() {
-        if crate::ai::openai_compatible::is_link_local_ip(std::net::IpAddr::V4(ip))
-            || ip.is_unspecified()
-        {
-            return Err("Endpoint host is not allowed".to_string());
-        }
-    } else if let Ok(ip) = bare_host.parse::<std::net::Ipv6Addr>() {
-        if crate::ai::openai_compatible::is_link_local_ip(std::net::IpAddr::V6(ip))
-            || ip.is_unspecified()
-        {
-            return Err("Endpoint host is not allowed".to_string());
-        }
-    }
-    if url.scheme() == "http" && !is_cleartext_http_host_allowed(bare_host) {
-        return Err(
-            "Use https:// for remote endpoints (http:// is only allowed for local or private network addresses)"
-                .to_string(),
-        );
-    }
-    Ok(())
+    crate::ai::openai_compatible::validate_custom_base_url(raw)
 }
 
 // An executor only ever gets the credential for its own runtime provider.
@@ -461,7 +394,9 @@ pub async fn validate_ai_api_key(
                 .or_else(|| custom_base_url_from_settings(&app))
                 .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
             validate_custom_base_url(&base_url)?;
-            crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url).await?;
+            crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url)
+                .await
+                .map_err(|err| err.to_string())?;
             OpenAiCompatibleConfig::custom(base_url, no_auth)
         }
         PROVIDER_OPENROUTER => openrouter_config(),
@@ -497,7 +432,9 @@ pub async fn test_openai_endpoint(
     no_auth: Option<bool>,
 ) -> Result<(), String> {
     validate_custom_base_url(&base_url)?;
-    crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url).await?;
+    crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url)
+        .await
+        .map_err(|err| err.to_string())?;
     let no_auth = no_auth.unwrap_or(false)
         || api_key
             .as_deref()

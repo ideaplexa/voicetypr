@@ -270,7 +270,7 @@ impl Store {
         }
         if clip.disk.is_some() {
             if let Some(dir) = clip.target.parent() {
-                if persistent::ensure_private_dir(dir).is_err()
+                if durable::ensure_private_dir(dir).is_err()
                     || !std::fs::symlink_metadata(dir)
                         .is_ok_and(|m| m.is_dir() && !persistent::alias(&m))
                 {

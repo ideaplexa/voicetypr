@@ -520,6 +520,7 @@ fn validate_custom_base_url_rejects_cleartext_http_for_public_hosts() {
     assert!(validate_custom_base_url("http://[::1]:11434/v1").is_ok());
     assert!(validate_custom_base_url("http://10.0.0.5:11434/v1").is_ok());
     assert!(validate_custom_base_url("http://172.16.0.10:11434/v1").is_ok());
+    assert!(validate_custom_base_url("http://studio.local:11434/v1").is_ok());
     assert!(validate_custom_base_url("https://api.example.com/v1").is_ok());
 }
 
