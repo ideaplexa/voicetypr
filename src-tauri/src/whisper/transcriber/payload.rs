@@ -202,8 +202,8 @@ impl Transcriber {
         params.set_length_penalty(-1.0); // Default penalty
 
         // Run transcription
-        log::info!("[TRANSCRIPTION_DEBUG] Creating Whisper state...");
-        let mut state = self.context.create_state().map_err(|e| {
+        log::info!("[TRANSCRIPTION_DEBUG] Acquiring Whisper state...");
+        let mut state = self.take_or_create_state().map_err(|e| {
             let error = format!("Failed to create Whisper state: {}", e);
             log::error!("[TRANSCRIPTION_DEBUG] {}", error);
 
@@ -294,15 +294,19 @@ impl Transcriber {
                 end_cs: segment.end_timestamp(),
             })
             .collect();
-        drop(state);
+        let mut reusable_state = Some(state);
         if let Some(gap_params) = gap_params {
             fill_speech_gaps(
                 &self.context,
+                &mut reusable_state,
                 &gap_params,
                 &resampled_audio,
                 &mut decoded,
                 &should_cancel,
             )?;
+        }
+        if let Some(state) = reusable_state {
+            self.return_reusable_state(state);
         }
 
         let mut text = String::new();

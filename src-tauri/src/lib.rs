@@ -1,11 +1,10 @@
-use std::sync::Arc;
 use std::time::Instant;
-use tauri::{async_runtime::Mutex as AsyncMutex, Manager};
 
 use crate::utils::logger::*;
 mod account;
 mod agent_loop;
 mod ai;
+mod app_exit;
 mod app_logging;
 #[cfg(target_os = "macos")]
 mod app_menu;
@@ -127,7 +126,6 @@ use commands::{
     window::*,
     writing::{list_dictionary_packs, list_target_apps},
 };
-use whisper::cache::TranscriberCache;
 
 pub use recognition::{
     auto_select_model_if_needed, get_recognition_availability_snapshot,
@@ -523,78 +521,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (SIGABRT) on quit — after transcription already succeeded. Two owners must be
             // emptied: the local dictation cache (managed `TranscriberCache`), and the
             // strong-host remote server's cache, dropped by stopping/joining its tasks.
-            tauri::RunEvent::Exit => {
-                insertion::swap_back::invalidate();
-                let env = app_handle.env();
-                audio::vad_shadow::set_exit_cleanup(audio::vad_shadow::ExitCleanup {
-                    #[cfg(target_os = "macos")]
-                    restore_media: Box::new(crate::commands::audio::cleanup_media_pause_on_exit),
-                    #[cfg(not(target_os = "macos"))]
-                    restore_media: Box::new(|| {}),
-                    relaunch: Box::new(move || audio::vad_shadow::launch_replacement(&env)),
-                });
-                let mut vad_quit = audio::vad_shadow::begin_shutdown();
-                app_handle.state::<AppState>().close_dictation_for_exit();
-                #[cfg(target_os = "windows")]
-                let clipboard_exit_started = Instant::now();
-                recording::onboarding_try::forget_on_exit();
-                let local_polish = app_handle.try_state::<local_polish::labs::Labs>();
-                if let Some(local_polish) = &local_polish {
-                    local_polish.close();
-                }
-                // No hook restart during teardown. Lock-free; the engine itself
-                // is not stopped here (it never was): process exit ends its threads.
-                app_handle
-                    .state::<AppState>()
-                    .trigger_engine
-                    .close_for_exit();
-                tauri::async_runtime::block_on(async {
-                    if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
-                        cache.lock().await.clear();
-                    }
-                    if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
-                        parakeet.shutdown_nano_metal().await;
-                    }
-                    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-                    if let Some(parakeet) = app_handle.try_state::<parakeet::ParakeetManager>() {
-                        parakeet.shutdown().await;
-                    }
-                    if let Some(delivery) = app_handle
-                        .try_state::<Arc<local_polish::light::delivery::LocalLightDelivery>>()
-                    {
-                        delivery.shutdown().await;
-                    }
-                    if let Some(light) = app_handle.try_state::<local_polish::light::Light>() {
-                        light.shutdown().await;
-                    }
-                    vad_quit.drain();
-                    if let Some(remote) = app_handle
-                        .try_state::<AsyncMutex<crate::remote::lifecycle::RemoteServerManager>>()
-                    {
-                        remote.lock().await.stop().await;
-                    }
-                    if let Some(local_polish) = local_polish {
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(2),
-                            local_polish.reap_on_exit(),
-                        )
-                        .await;
-                    }
-                });
-                audio::vad_shadow::restore_media_once();
-                if let Ok(data) = app_handle.path().app_data_dir() {
-                    recording::kept::with_protected_paths(|protected| {
-                        recording::file_jobs::clear_audio_clips(&data, protected);
-                    });
-                }
-                recording::kept::cleanup();
-                crate::commands::ai_lifecycle::cancel_recording();
-                product_analytics::shutdown();
-                #[cfg(target_os = "windows")]
-                commands::text::drain_clipboard_for_exit(clipboard_exit_started);
-                vad_quit.finish_restart(app_handle);
-                vad_quit.finish();
-            }
+            tauri::RunEvent::Exit => app_exit::on_exit(app_handle),
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen {
                 has_visible_windows,

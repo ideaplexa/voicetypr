@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use regex::{Regex, RegexBuilder};
@@ -37,8 +37,11 @@ struct CompiledReplacementRule {
     language_scope: Option<String>,
 }
 
-static REPLACEMENT_RULE_CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<CompiledReplacementRule>>>>> =
-    OnceLock::new();
+const MAX_REPLACEMENT_RULE_CACHE_ENTRIES: usize = 4;
+
+type ReplacementCacheEntry = (String, Arc<Vec<CompiledReplacementRule>>);
+
+static REPLACEMENT_RULE_CACHE: OnceLock<Mutex<VecDeque<ReplacementCacheEntry>>> = OnceLock::new();
 
 fn push_fingerprint_field(fingerprint: &mut String, value: &str) {
     fingerprint.push_str(&value.len().to_string());
@@ -85,13 +88,16 @@ fn compiled_replacement_rules(
     custom_words: &[CustomWord],
 ) -> Arc<Vec<CompiledReplacementRule>> {
     let fingerprint = replacement_rules_fingerprint(replacements, custom_words);
-    let cache = REPLACEMENT_RULE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(compiled) = cache
-        .lock()
-        .expect("replacement rule cache poisoned")
-        .get(&fingerprint)
+    let cache = REPLACEMENT_RULE_CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
     {
-        return Arc::clone(compiled);
+        let mut guard = cache.lock().expect("replacement rule cache poisoned");
+        if let Some(position) = guard.iter().position(|(key, _)| key == &fingerprint) {
+            if let Some(entry) = guard.remove(position) {
+                let compiled = Arc::clone(&entry.1);
+                guard.push_back(entry);
+                return compiled;
+            }
+        }
     }
 
     let mut compiled = Vec::new();
@@ -134,10 +140,13 @@ fn compiled_replacement_rules(
     }
 
     let compiled = Arc::new(compiled);
-    cache
-        .lock()
-        .expect("replacement rule cache poisoned")
-        .insert(fingerprint, Arc::clone(&compiled));
+    let mut guard = cache.lock().expect("replacement rule cache poisoned");
+    if let Some(position) = guard.iter().position(|(key, _)| key == &fingerprint) {
+        guard.remove(position);
+    } else if guard.len() >= MAX_REPLACEMENT_RULE_CACHE_ENTRIES {
+        guard.pop_front();
+    }
+    guard.push_back((fingerprint, Arc::clone(&compiled)));
     compiled
 }
 
@@ -283,4 +292,36 @@ pub(super) fn apply_text_replacements(
         transcript_language,
     );
     (result.text, result.operations)
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn replacement_rule_cache_stays_bounded_when_rules_change() {
+        for idx in 0..(MAX_REPLACEMENT_RULE_CACHE_ENTRIES * 3) {
+            let from = format!("term_{idx}");
+            let to = format!("Term_{idx}");
+            let rules = [TextReplacementRule {
+                from: from.clone(),
+                to: to.clone(),
+                language: Some("en".into()),
+                enabled: true,
+            }];
+            let (out, ops) = apply_text_replacements(&from, &rules, &[], Some("en"));
+            assert_eq!(out, to);
+            assert_eq!(ops.len(), 1);
+        }
+        let len = REPLACEMENT_RULE_CACHE
+            .get()
+            .expect("cache initialized")
+            .lock()
+            .unwrap()
+            .len();
+        assert!(
+            len <= MAX_REPLACEMENT_RULE_CACHE_ENTRIES,
+            "cache grew to {len} entries"
+        );
+    }
 }

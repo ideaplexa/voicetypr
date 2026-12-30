@@ -2,6 +2,7 @@
 //! tools/cohere-speech-runtime/README.md). Stderr is discarded; protocol
 //! lines are never logged.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -22,7 +23,7 @@ const CANCEL_DRAIN: Duration = Duration::from_millis(500);
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 /// A killed worker is waited for this long; past it the drop reaps it.
 const KILL_WAIT: Duration = Duration::from_secs(1);
-const CANCEL_POLL: Duration = Duration::from_millis(5);
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 const MAX_LINE: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -73,6 +74,28 @@ pub(super) struct Worker {
     take_timeout: Duration,
     /// Killed by us: never reused, even if the kernel has not let it go yet.
     killed: bool,
+}
+
+/// View `f32` PCM samples as IEEE-754 little-endian bytes with zero allocation
+/// and zero copy on little-endian targets (x86_64, aarch64).
+fn pcm_f32_le_bytes(pcm: &[f32]) -> Cow<'_, [u8]> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `f32` has no padding, `u8` has alignment 1 and accepts all bit
+        // patterns, and on little-endian targets `f32` is already in LE byte order.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(pcm.as_ptr().cast::<u8>(), std::mem::size_of_val(pcm))
+        };
+        Cow::Borrowed(bytes)
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut bytes = Vec::with_capacity(std::mem::size_of_val(pcm));
+        for &sample in pcm {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        Cow::Owned(bytes)
+    }
 }
 
 impl Worker {
@@ -200,7 +223,7 @@ impl Worker {
         language: &str,
         stop: impl Fn() -> bool,
     ) -> Result<Output, Failure> {
-        let frame: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let frame = pcm_f32_le_bytes(pcm);
         let request = json!({"type": "transcribe", "language": language, "samples": pcm.len()});
         let lost = |first_token| Failure::Lost { first_token };
         let deadline = Instant::now() + self.take_timeout;
@@ -210,12 +233,21 @@ impl Worker {
         let sent = {
             let send = self.send(request, &frame, deadline);
             tokio::pin!(send);
+            let mut poll = tokio::time::interval(CANCEL_POLL);
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            poll.tick().await;
             loop {
-                match tokio::time::timeout(CANCEL_POLL, &mut send).await {
-                    Ok(sent) => break sent.ok(),
-                    Err(_) if Instant::now() >= give_up => break None,
-                    Err(_) if stop() => give_up = give_up.min(Instant::now() + CANCEL_DRAIN),
-                    Err(_) => {}
+                tokio::select! {
+                    sent = &mut send => break sent.ok(),
+                    _ = poll.tick() => {
+                        let now = Instant::now();
+                        if now >= give_up {
+                            break None;
+                        }
+                        if stop() {
+                            give_up = give_up.min(now + CANCEL_DRAIN);
+                        }
+                    }
                 }
             }
         };
@@ -229,14 +261,23 @@ impl Worker {
             });
         };
         let mut first_token = false;
+        let mut poll = tokio::time::interval(CANCEL_POLL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        poll.tick().await;
+        let deadline_sleep = tokio::time::sleep_until(deadline);
+        tokio::pin!(deadline_sleep);
         loop {
             if stop() {
                 return Err(self.cancel(&id).await);
             }
-            let line = match tokio::time::timeout(CANCEL_POLL, self.lines.recv()).await {
-                Err(_) if Instant::now() < deadline => continue,
-                Err(_) | Ok(None) => return Err(lost(first_token)),
-                Ok(Some(line)) => line,
+            let line = tokio::select! {
+                biased;
+                line = self.lines.recv() => match line {
+                    Some(line) => line,
+                    None => return Err(lost(first_token)),
+                },
+                () = &mut deadline_sleep => return Err(lost(first_token)),
+                _ = poll.tick() => continue,
             };
             if line["type"] == "fatal" {
                 return Err(lost(first_token));
@@ -334,5 +375,20 @@ impl Worker {
             return;
         }
         self.kill().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pcm_f32_le_bytes;
+
+    #[test]
+    fn pcm_f32_le_bytes_matches_explicit_le_encoding() {
+        let samples = [-1.0_f32, -0.25, 0.0, 0.125, 0.5, 1.0];
+        let expected: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let actual = pcm_f32_le_bytes(&samples);
+        assert_eq!(actual.as_ref(), expected.as_slice());
+        #[cfg(target_endian = "little")]
+        assert!(matches!(actual, std::borrow::Cow::Borrowed(_)));
     }
 }

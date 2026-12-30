@@ -1,18 +1,88 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, EventId, Listener, Manager};
 
 use crate::commands::audio::{current_take, stop_recording_with_mode, RecorderState};
 use crate::{get_recording_state, RecordingState};
 
+const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+struct WakeState {
+    stop: bool,
+    state_changed: bool,
+}
+
+/// Condition-variable wake controller for `RecorderWatchdog`.
+/// Parks with 0 Hz wakeups when idle, wakes immediately on recording state
+/// changes or `Drop`, and polls at `ACTIVE_POLL_INTERVAL` only while recording.
+struct WatchdogWake {
+    state: Mutex<WakeState>,
+    condvar: Condvar,
+}
+
+impl WatchdogWake {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(WakeState {
+                stop: false,
+                state_changed: false,
+            }),
+            condvar: Condvar::new(),
+        }
+    }
+
+    /// Clear any pending state-change signal before reading recording state.
+    /// Returns `false` if stop has been requested.
+    fn begin_iteration(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stop {
+            return false;
+        }
+        state.state_changed = false;
+        true
+    }
+
+    fn notify_state_changed(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.state_changed = true;
+        self.condvar.notify_all();
+    }
+
+    fn notify_stop(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stop = true;
+        self.condvar.notify_all();
+    }
+
+    /// Wait until the next watchdog check. While `is_recording` is true, wakes
+    /// after `poll_interval` (or earlier on stop/state-change). While idle,
+    /// parks indefinitely (0 Hz wakeups) until stop or a state change arrives.
+    /// Returns `false` if stop has been requested.
+    fn wait_next(&self, is_recording: bool, poll_interval: Duration) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = if is_recording {
+            self.condvar
+                .wait_timeout_while(guard, poll_interval, |s| !s.stop && !s.state_changed)
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+        } else {
+            self.condvar
+                .wait_while(guard, |s| !s.stop && !s.state_changed)
+                .unwrap_or_else(|e| e.into_inner())
+        };
+        !guard.stop
+    }
+}
+
 /// Background watcher that recovers recorder workers that have exited while
 /// app state is still `Recording`.
 pub struct RecorderWatchdog {
-    stop: Arc<AtomicBool>,
+    wake: Arc<WatchdogWake>,
     started: Arc<AtomicBool>,
+    listener_id: Mutex<Option<EventId>>,
     handle: Mutex<Option<thread::JoinHandle<()>>>,
     app: AppHandle,
 }
@@ -20,8 +90,9 @@ pub struct RecorderWatchdog {
 impl RecorderWatchdog {
     pub fn new(app: AppHandle) -> Self {
         Self {
-            stop: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new(WatchdogWake::new()),
             started: Arc::new(AtomicBool::new(false)),
+            listener_id: Mutex::new(None),
             handle: Mutex::new(None),
             app,
         }
@@ -37,14 +108,22 @@ impl RecorderWatchdog {
 
         log::info!("Starting RecorderWatchdog");
 
-        let stop_flag = self.stop.clone();
+        let wake_for_event = self.wake.clone();
+        let listener_id = self.app.listen("recording-state-changed", move |_| {
+            wake_for_event.notify_state_changed();
+        });
+        if let Ok(mut guard) = self.listener_id.lock() {
+            *guard = Some(listener_id);
+        }
+
+        let wake = self.wake.clone();
         let app = self.app.clone();
 
         let handle = thread::spawn(move || {
             let mut auto_stop_dispatched = false;
             let mut dispatched_take = None;
 
-            while !stop_flag.load(Ordering::Relaxed) {
+            while wake.begin_iteration() {
                 // Read the take before the phase: a stop keyed to an older take yields.
                 let take = current_take();
                 // The once-per-session latch belongs to the take it stopped.
@@ -96,7 +175,9 @@ impl RecorderWatchdog {
                     });
                 }
 
-                thread::sleep(Duration::from_millis(250));
+                if !wake.wait_next(state == RecordingState::Recording, ACTIVE_POLL_INTERVAL) {
+                    break;
+                }
             }
         });
 
@@ -129,7 +210,12 @@ fn watchdog_tick(state: RecordingState, worker_finished: bool, dispatched: bool)
 
 impl Drop for RecorderWatchdog {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut guard) = self.listener_id.lock() {
+            if let Some(id) = guard.take() {
+                self.app.unlisten(id);
+            }
+        }
+        self.wake.notify_stop();
 
         if let Ok(mut guard) = self.handle.lock() {
             if let Some(handle) = guard.take() {
@@ -143,8 +229,10 @@ impl Drop for RecorderWatchdog {
 
 #[cfg(test)]
 mod tests {
-    use super::watchdog_tick;
+    use super::{watchdog_tick, WatchdogWake};
     use crate::RecordingState;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn never_dispatches_outside_recording_and_clears_latch() {
@@ -199,5 +287,31 @@ mod tests {
         // Session 2: worker finishes -> dispatch again (recovery re-arms).
         let (d4, latch) = watchdog_tick(RecordingState::Recording, true, latch);
         assert!(d4 && latch);
+    }
+
+    #[test]
+    fn idle_wake_parks_until_state_change_or_immediate_stop() {
+        let wake = Arc::new(WatchdogWake::new());
+        let wake_thread = Arc::clone(&wake);
+        let handle = std::thread::spawn(move || {
+            assert!(wake_thread.begin_iteration());
+            // Idle wait wakes immediately on state change.
+            assert!(wake_thread.wait_next(false, Duration::from_secs(60)));
+            assert!(wake_thread.begin_iteration());
+            // Active wait wakes immediately on stop rather than sleeping 60 s.
+            assert!(!wake_thread.wait_next(true, Duration::from_secs(60)));
+        });
+
+        std::thread::sleep(Duration::from_millis(15));
+        let started = Instant::now();
+        wake.notify_state_changed();
+        std::thread::sleep(Duration::from_millis(15));
+        wake.notify_stop();
+        handle.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "watchdog wake/stop stalled for {:?}",
+            started.elapsed()
+        );
     }
 }

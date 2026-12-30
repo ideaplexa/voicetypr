@@ -137,6 +137,7 @@ impl Transcriber {
 
                     let backend = if cpu_profile { "cpu" } else { "metal" };
                     return Ok(Self {
+                        reusable_state: std::sync::Mutex::new(None),
                         context: ctx,
                         cpu_profile,
                         backend,
@@ -235,6 +236,7 @@ impl Transcriber {
         );
 
         Ok(Self {
+            reusable_state: std::sync::Mutex::new(None),
             context: ctx,
             cpu_profile: true,
             backend: "cpu",
@@ -250,6 +252,7 @@ impl Transcriber {
         let mut params = WhisperContextParameters::default();
         params.use_gpu(false);
         Self {
+            reusable_state: std::sync::Mutex::new(None),
             context: WhisperContext::new_with_params(model_path, params)
                 .expect("CPU Whisper model"),
             cpu_profile: true,

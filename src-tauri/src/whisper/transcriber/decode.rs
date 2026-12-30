@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use voicetypr_speech::AudioPayload;
-use whisper_rs::{FullParams, SamplingStrategy};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperState};
 
 use super::support::full_with_cancel;
 use super::{Transcriber, WhisperTranscriptionOutput};
@@ -12,11 +12,12 @@ impl Transcriber {
     /// Uses fast greedy sampling (preview prioritizes latency over the batch path's
     /// beam-search accuracy) and no cross-window context. Returns each segment's text
     /// plus its END timestamp in centiseconds (window-relative) — exactly what
-    /// `decode_ahead::DecodeAheadBuffer::ingest` consumes. This runs on the preview
-    /// decode thread against a state created fresh each call, so it never disturbs the
-    /// authoritative batch decode at stop.
-    pub(crate) fn decode_window(
+    /// `decode_ahead::DecodeAheadBuffer::ingest` consumes. Reuses a caller-owned
+    /// session-scoped `WhisperState` so repeated 1 s preview windows do not reallocate
+    /// a 50–250 MB state buffer, while staying isolated from the batch decode's state.
+    pub(crate) fn decode_window_with_state(
         &self,
+        state_slot: &mut Option<WhisperState>,
         samples_16k: &[f32],
         language: Option<&str>,
         should_cancel: impl Fn() -> bool + 'static,
@@ -40,10 +41,15 @@ impl Transcriber {
         };
         params.set_language(Some(final_lang));
 
-        let mut state = self
-            .context
-            .create_state()
-            .map_err(|e| format!("preview state create failed: {e}"))?;
+        let mut state = match state_slot.take() {
+            Some(state) => state,
+            None => self
+                .context
+                .create_state()
+                .map_err(|e| format!("preview state create failed: {e}"))?,
+        };
+        // On error or cancellation, `state` is dropped without being put back so
+        // an aborted or corrupted state is never reused on the next window.
         full_with_cancel(&mut state, params, samples_16k, should_cancel)
             .map_err(|e| format!("preview decode failed: {e}"))?;
 
@@ -54,7 +60,20 @@ impl Transcriber {
                 end_cs: segment.end_timestamp(),
             });
         }
+        *state_slot = Some(state);
         Ok(segments)
+    }
+
+    /// Convenience wrapper for single-shot preview window decodes (tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn decode_window(
+        &self,
+        samples_16k: &[f32],
+        language: Option<&str>,
+        should_cancel: impl Fn() -> bool + 'static,
+    ) -> Result<Vec<crate::whisper::decode_ahead::DecodedSegment>, String> {
+        let mut state = None;
+        self.decode_window_with_state(&mut state, samples_16k, language, should_cancel)
     }
 
     #[allow(dead_code)]

@@ -177,31 +177,30 @@ fn open_writer(path: &Path) -> Result<WavFileWriter, String> {
     WavWriter::create(path, spec).map_err(|e| format!("WAV create failed: {e}"))
 }
 
-/// Quantize normalized f32 to s16 and append to the writer.
+/// Quantize normalized f32 to s16 and block-append to the writer.
 fn write_s16_samples(writer: &mut WavFileWriter, samples: &[f32]) -> Result<(), String> {
-    for &s in samples {
-        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        writer
-            .write_sample(v)
-            .map_err(|e| format!("WAV write failed: {e}"))?;
+    if samples.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let len =
+        u32::try_from(samples.len()).map_err(|_| "WAV sample count exceeds u32".to_string())?;
+    let mut w = writer.get_i16_writer(len);
+    for &s in samples {
+        w.write_sample((s.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+    }
+    w.flush().map_err(|e| format!("WAV write failed: {e}"))
 }
 
-/// Per-packet decode sink: resample if a resampler is attached, else the mono
-/// audio is already at the target rate and is written directly.
+/// Per-packet decode sink: resample if a resampler is attached, else write directly.
 fn feed_and_write(
     writer: &mut WavFileWriter,
     resampler: &mut Option<StreamingResampler>,
     mono: &[f32],
 ) -> Result<(), String> {
-    if let Some(r) = resampler.as_mut() {
-        let out = r.push(mono)?;
-        write_s16_samples(writer, &out)?;
-    } else {
-        write_s16_samples(writer, mono)?;
+    match resampler.as_mut() {
+        Some(r) => write_s16_samples(writer, &r.push(mono)?),
+        None => write_s16_samples(writer, mono),
     }
-    Ok(())
 }
 
 /// Symphonia streaming path (Phase 3): decode each packet to a small per-channel

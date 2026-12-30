@@ -287,7 +287,7 @@ impl Server {
                 json!({
                     "prompt": prompt.tokens, "stream": false, "return_tokens": true,
                     "response_fields": ["content", "tokens", "stop_type", "truncated"],
-                    "n_predict": cap, "cache_prompt": false, "seed": 34, "temperature": 0.2,
+                    "n_predict": cap, "cache_prompt": true, "seed": 34, "temperature": 0.2,
                     "top_k": 0, "top_p": 1, "min_p": 0, "repeat_penalty": 1,
                     "presence_penalty": 0, "frequency_penalty": 0,
                     "logit_bias": {"2": false}, "ignore_eos": false, "stop": []

@@ -314,8 +314,12 @@ pub(crate) fn native_stopping() -> bool {
 /// through a shared native lock. Drain is still performed in the required order.
 pub fn begin_shutdown() -> QuitDrain {
     // This is admission closure, not resource teardown. With no admitted work
-    // there is no native VAD hazard, so normal app teardown needs no watchdog.
-    if !WORKERS.close_admission() {
+    // and no active persistent VAD worker there is no native VAD hazard, so
+    // normal app teardown needs no watchdog.
+    let had_workers = WORKERS.close_admission();
+    observation::close_worker();
+    let had_vad_worker = super::silero_vad::has_active_worker();
+    if !had_workers && !had_vad_worker {
         return QuitDrain { watchdog: None };
     }
     QuitDrain {
@@ -337,7 +341,12 @@ pub struct QuitDrain {
 }
 impl QuitDrain {
     pub fn drain(&mut self) {
-        if WORKERS.shutdown(DRAIN_TIMEOUT) && self.watchdog.is_some() {
+        let started = Instant::now();
+        observation::close_worker();
+        let workers_drained = WORKERS.shutdown(DRAIN_TIMEOUT);
+        let remaining = DRAIN_TIMEOUT.saturating_sub(started.elapsed());
+        let vad_drained = super::silero_vad::shutdown_worker(remaining);
+        if workers_drained && vad_drained && self.watchdog.is_some() {
             // Once forcing has begun, the deadline still ends the process
             // and the exit barrier below must stay.
             if settle_deadline(DEADLINE_CANCELLED) {

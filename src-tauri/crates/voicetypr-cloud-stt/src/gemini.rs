@@ -159,6 +159,20 @@ struct TranscriptPart {
     text: Option<String>,
 }
 
+fn http_client_for(loopback: bool) -> Result<reqwest::Client, GeminiError> {
+    if loopback {
+        // Loopback endpoints (tests or local HTTP) bypass proxies and HTTPS-only enforcement.
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .no_proxy()
+            .build()
+            .map_err(|e| transport_error(&e))
+    } else {
+        Ok(common::http_client())
+    }
+}
+
 pub async fn transcribe(
     path: &Path,
     api_key: &str,
@@ -170,14 +184,7 @@ pub async fn transcribe(
         return Err(GeminiError::Auth);
     }
     key.set_sensitive(true);
-    let mut client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(config.timeout);
-    if loopback {
-        client = client.no_proxy();
-    }
-    let client = client.build().map_err(|e| transport_error(&e))?;
+    let client = http_client_for(loopback)?;
 
     let audio = read_audio(path).await?;
     let vocabulary = sanitize_vocabulary(config.vocabulary);
@@ -205,6 +212,7 @@ pub async fn transcribe(
 
     let mut response = client
         .post(endpoint)
+        .timeout(config.timeout)
         .header("x-goog-api-key", key)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body)
@@ -289,16 +297,10 @@ async fn validate_key_at(base_url: &str, api_key: &str) -> Result<(), GeminiErro
         return Err(GeminiError::Auth);
     }
     key.set_sensitive(true);
-    let mut client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(15));
-    if loopback {
-        client = client.no_proxy();
-    }
-    let client = client.build().map_err(|e| transport_error(&e))?;
+    let client = http_client_for(loopback)?;
     let response = client
         .get(endpoint)
+        .timeout(Duration::from_secs(15))
         .header("x-goog-api-key", key)
         .send()
         .await

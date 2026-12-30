@@ -68,6 +68,21 @@ impl TapState {
     }
 }
 
+const SECURE_INPUT_ACTIVE_POLL: Duration = Duration::from_millis(100);
+const SECURE_INPUT_IDLE_POLL: Duration = Duration::from_millis(750);
+
+/// Run-loop poll cadence for detecting Secure Input transitions while idle.
+/// Event delivery is always immediate (event-driven CFRunLoop); when Secure
+/// Input is active we poll faster so exiting a password field re-enables the
+/// tap promptly, while idle polling drops to ~1.3 Hz.
+fn secure_input_poll_interval(secure_input_active: bool) -> Duration {
+    if secure_input_active {
+        SECURE_INPUT_ACTIVE_POLL
+    } else {
+        SECURE_INPUT_IDLE_POLL
+    }
+}
+
 fn sample_secure_input(state: &TapState, tx: &Sender<Msg>) -> bool {
     state.observe_secure_input(secure_input_enabled(), tx)
 }
@@ -269,6 +284,8 @@ impl KeyEventSource for MacEventTap {
 
         // Secure Input can silence the tap without a disabled callback. Poll
         // even while idle, without adding another thread or retaining key data.
+        // Key events still wake the run loop immediately; `request_stop` wakes
+        // it immediately via `CFRunLoopStop`.
         while !self.stopped.load(Ordering::SeqCst) {
             let was_secure = secure.secure.get();
             let enabled = sample_secure_input(&secure, &tx);
@@ -278,7 +295,7 @@ impl KeyEventSource for MacEventTap {
             }
             CFRunLoop::run_in_mode(
                 unsafe { kCFRunLoopDefaultMode },
-                Duration::from_millis(100),
+                secure_input_poll_interval(enabled),
                 false,
             );
         }
@@ -536,6 +553,16 @@ mod tests {
         // matcher's keys_down forever and permanently block IsolatedTap.
         assert_eq!(map_keycode(KeyCode::CAPS_LOCK).1, None);
         assert_eq!(map_keycode(KeyCode::FUNCTION).1, None);
+    }
+
+    #[test]
+    fn idle_secure_input_poll_is_relaxed_while_active_stays_responsive() {
+        use super::{secure_input_poll_interval, SECURE_INPUT_ACTIVE_POLL, SECURE_INPUT_IDLE_POLL};
+        use std::time::Duration;
+        assert_eq!(secure_input_poll_interval(true), SECURE_INPUT_ACTIVE_POLL);
+        assert_eq!(secure_input_poll_interval(false), SECURE_INPUT_IDLE_POLL);
+        assert!(secure_input_poll_interval(false) >= Duration::from_millis(500));
+        assert!(secure_input_poll_interval(true) <= Duration::from_millis(100));
     }
 
     #[test]
