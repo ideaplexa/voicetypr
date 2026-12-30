@@ -33,7 +33,15 @@ const ERROR_INVALID_JSON: &str = "invalid_json";
 const ERROR_INTERNAL_ERROR: &str = "internal_error";
 const ERROR_INTERNAL_PANIC: &str = "internal_panic";
 
+mod asr;
 mod sync;
+mod wav;
+pub use asr::{
+    voicetypr_asr_close, voicetypr_asr_detect_language_wav, voicetypr_asr_open,
+    voicetypr_asr_stream_close, voicetypr_asr_stream_feed, voicetypr_asr_stream_finish,
+    voicetypr_asr_stream_start, voicetypr_asr_transcribe_pcm, voicetypr_asr_transcribe_wav,
+    VoicetyprAsrHandle, VoicetyprAsrStreamHandle,
+};
 pub use sync::{
     voicetypr_core_sync_entity_id, voicetypr_core_sync_hlc_advance,
     voicetypr_core_sync_merge_batch, voicetypr_core_sync_validate_record,
@@ -254,5 +262,7 @@ pub unsafe extern "C" fn voicetypr_core_string_free(ptr: *mut c_char) {
     }));
 }
 
+#[cfg(test)]
+mod asr_tests;
 #[cfg(test)]
 mod tests;

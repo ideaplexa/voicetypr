@@ -8,7 +8,8 @@ the `sync_profile` cross-device contract)
 without Tauri, audio code or any desktop dependency.
 
 The crate lives outside the desktop workspace and depends only on
-`voicetypr-core`, `serde` and `serde_json`, so building it never touches
+`voicetypr-core`, `voicetypr-tinyasr` (vendored zero-dep Apache-2.0 Rust
+runtime), `serde` and `serde_json`, so building it never touches
 `src-tauri/Cargo.lock`. It builds as `rlib`, `staticlib` and `cdylib`.
 
 ## ABI
@@ -53,6 +54,15 @@ The crate lives outside the desktop workspace and depends only on
 | `voicetypr_core_sync_merge_batch(input_json)` | `{"local": [...], "incoming": [...]}` | `{records, applied, unchanged, rejected, local_rejected}` |
 | `voicetypr_core_sync_entity_id(input_json)` | tagged by `kind` (below) | `{"id": "..."}` |
 | `voicetypr_core_sync_hlc_advance(input_json)` | `{local, remote?, now_ms, device_id}` | `Hlc` `{wall_ms, counter, device_id}` |
+| `voicetypr_asr_open(config_json, out_handle)` | `{model_path, vad_path, lid_path?, para_path?, threads?, beam_size?, context_phrases?, context_score?}` | `{languages, chunk_ms, has_lid, has_para, beam_size, threads}` + opaque handle |
+| `voicetypr_asr_close(handle)` | opaque handle or NULL | — |
+| `voicetypr_asr_transcribe_wav(handle, request_json)` | `{wav_path, language?, beam_size?, context_phrases?, context_score?, lid_candidates?}` | `{text, language, detected_language?, detected_prob?, duration_ms, processing_ms, words}` |
+| `voicetypr_asr_transcribe_pcm(handle, samples, count, request_json)` | mono f32 PCM + optional JSON | same as `transcribe_wav` |
+| `voicetypr_asr_detect_language_wav(handle, request_json)` | `{wav_path, candidates?, exact?}` | `{language, prob, top, processing_ms}` |
+| `voicetypr_asr_stream_start(handle, config_json, out_stream)` | optional `{language?, beam_size?, low_cpu?, context_phrases?, context_score?}` | `{language, beam_size, low_cpu}` + opaque stream handle |
+| `voicetypr_asr_stream_feed(stream, samples_16k, count)` | 16 kHz mono f32 PCM | `{committed, partial, eou}` |
+| `voicetypr_asr_stream_finish(stream)` | opaque stream handle | `{text, committed, processing_ms}` |
+| `voicetypr_asr_stream_close(stream)` | opaque stream handle or NULL | — |
 | `voicetypr_core_string_free(ptr)` | owned pointer or NULL | — |
 
 `DeterministicInput` / `DeterministicOutcome` JSON is the serde shape defined in
@@ -153,7 +163,11 @@ The shared library is
 
 ## Memory footprint
 
-The library has no global caches, models, background threads or logging, and
-allocates only per-call JSON buffers that the caller frees. Its linked code
-size is a few megabytes after dead-code stripping, with near-zero idle memory,
-so it fits comfortably inside the iOS Keyboard Extension's ~48 MB RAM cap.
+The library has no global caches, models, background threads or logging.
+TinyASR weights are allocated strictly inside caller-owned `VoicetyprAsrHandle`
+instances and released completely on `voicetypr_asr_close`. When the iOS
+Keyboard Extension links `VoicetyprCore.xcframework` and never calls
+`voicetypr_asr_open`, idle memory remains near zero, fitting comfortably inside
+the ~48 MB keyboard extension cap. Open `VoicetyprAsrHandle` only in the host
+app or Android `:speech` process (~57 MiB idle RSS for a loaded ~38 MiB `.tzf`
+pack).
