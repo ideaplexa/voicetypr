@@ -2,7 +2,6 @@ import { recordEvent } from "@/lib/observability";
 import { isMacOS } from "@/lib/platform";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -83,11 +82,10 @@ export function ShareStatsModal({ open, onOpenChange, stats }: ShareStatsModalPr
     if (!imageDataUrl) return;
     const fileName = `voicetypr-stats-${Date.now()}.png`;
     try {
-      const filePath = await save({
-        defaultPath: fileName,
-        filters: [{ name: "Image", extensions: ["png"] }],
+      await invoke<boolean>("save_image_to_file", {
+        imageDataUrl,
+        defaultFileName: fileName,
       });
-      if (filePath) await invoke("save_image_to_file", { imageDataUrl, filePath });
     } catch {
       const link = document.createElement("a");
       link.download = fileName;

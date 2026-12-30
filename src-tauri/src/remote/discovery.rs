@@ -157,6 +157,20 @@ pub async fn start_discovery_responder(
     })
 }
 
+fn record_discovered_server(
+    discovered: &mut HashMap<(IpAddr, u16), DiscoveredRemoteServer>,
+    peer_ip: IpAddr,
+    mut server: DiscoveredRemoteServer,
+    local_machine_id: Option<&str>,
+) {
+    if local_machine_id == Some(server.machine_id.as_str()) {
+        return;
+    }
+
+    server.host = peer_ip.to_string();
+    discovered.insert((peer_ip, server.port), server);
+}
+
 pub async fn discover_remote_servers(
     local_machine_id: Option<&str>,
     timeout: Duration,
@@ -181,7 +195,7 @@ pub async fn discover_remote_servers(
 
     let deadline = Instant::now() + timeout;
     let mut buffer = [0u8; MAX_PACKET_BYTES];
-    let mut discovered: HashMap<(String, u16), DiscoveredRemoteServer> = HashMap::new();
+    let mut discovered: HashMap<(IpAddr, u16), DiscoveredRemoteServer> = HashMap::new();
 
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -192,17 +206,11 @@ pub async fn discover_remote_servers(
             continue;
         };
 
-        let Ok(mut server) = serde_json::from_slice::<DiscoveredRemoteServer>(&buffer[..len])
-        else {
+        let Ok(server) = serde_json::from_slice::<DiscoveredRemoteServer>(&buffer[..len]) else {
             continue;
         };
 
-        if local_machine_id == Some(server.machine_id.as_str()) {
-            continue;
-        }
-
-        server.host = peer.ip().to_string();
-        discovered.insert((server.machine_id.clone(), server.port), server);
+        record_discovered_server(&mut discovered, peer.ip(), server, local_machine_id);
     }
 
     let mut servers: Vec<_> = discovered.into_values().collect();
@@ -231,5 +239,51 @@ mod tests {
 
         let decoded: DiscoveredRemoteServer = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, response);
+    }
+
+    #[test]
+    fn spoofed_udp_reply_with_same_machine_id_cannot_overwrite_legit_host() {
+        let mut discovered: HashMap<(IpAddr, u16), DiscoveredRemoteServer> = HashMap::new();
+        let legit_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+        let attacker_ip = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 99));
+
+        record_discovered_server(
+            &mut discovered,
+            legit_ip,
+            DiscoveredRemoteServer {
+                name: "Studio Mac".to_string(),
+                host: String::new(),
+                port: 47842,
+                model: "Parakeet V3".to_string(),
+                auth_required: true,
+                tls_fingerprint: Some("fp-legit".to_string()),
+                machine_id: "machine-a".to_string(),
+            },
+            Some("local-client"),
+        );
+
+        record_discovered_server(
+            &mut discovered,
+            attacker_ip,
+            DiscoveredRemoteServer {
+                name: "Studio Mac".to_string(),
+                host: String::new(),
+                port: 47842,
+                model: "Parakeet V3".to_string(),
+                auth_required: true,
+                tls_fingerprint: Some("fp-attacker".to_string()),
+                machine_id: "machine-a".to_string(),
+            },
+            Some("local-client"),
+        );
+
+        assert_eq!(discovered.len(), 2);
+        let legit = discovered.get(&(legit_ip, 47842)).unwrap();
+        assert_eq!(legit.host, "192.168.1.10");
+        assert_eq!(legit.tls_fingerprint.as_deref(), Some("fp-legit"));
+
+        let attacker = discovered.get(&(attacker_ip, 47842)).unwrap();
+        assert_eq!(attacker.host, "192.168.1.99");
+        assert_eq!(attacker.tls_fingerprint.as_deref(), Some("fp-attacker"));
     }
 }

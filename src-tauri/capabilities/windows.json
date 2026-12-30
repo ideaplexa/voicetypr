@@ -4,8 +4,7 @@
   "description": "Windows-specific permissions",
   "platforms": ["windows"],
   "windows": [
-    "main",
-    "pill"
+    "main"
   ],
   "permissions": [
     "core:default",
@@ -24,9 +23,6 @@
     "dialog:default",
     "fs:scope-appdata",
     "shell:allow-open",
-    { "identifier": "shell:allow-spawn", "allow": [
-      { "name": "whisper-vulkan-sidecar", "sidecar": true }
-    ] },
     "autostart:allow-enable",
     "autostart:allow-disable",
     "autostart:allow-is-enabled",

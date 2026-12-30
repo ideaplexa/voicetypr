@@ -529,13 +529,15 @@ async fn start_leaves_a_validating_start_alone_and_stop_cancels_it() {
 fn a_forwarded_request_reaches_the_app_and_its_answer_reaches_the_cli() {
     let (_dir, app) = mock_app();
     let handle = app.handle().clone();
+    let data_dir = handle.path().app_data_dir().unwrap();
     walk_to(&app.state::<AppState>(), RecordingState::Transcribing);
     assert!(!handle_second_instance(&handle, &args(&["voicetypr"])));
     assert!(handle_second_instance(
         &handle,
         &args(&["voicetypr", "dictate", "toggle"])
     ));
-    let reply = request(
+    let reply = super::client::request_in(
+        Some(&data_dir),
         DictateAction::Toggle,
         Duration::from_secs(10),
         |forwarded| {
@@ -550,6 +552,7 @@ fn a_forwarded_request_reaches_the_app_and_its_answer_reaches_the_cli() {
 async fn a_request_the_cli_gave_up_on_does_nothing() {
     let (_dir, app) = mock_app();
     let handle = app.handle().clone();
+    let data_dir = handle.path().app_data_dir().unwrap();
     let state = app.state::<AppState>();
     let pending = state
         .pending_start
@@ -563,6 +566,7 @@ async fn a_request_the_cli_gave_up_on_does_nothing() {
     let gone = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = gone.local_addr().unwrap().port();
     drop(gone);
+    let _auth = write_peer_auth(&data_dir, DictateAction::Stop, port, TOKEN).unwrap();
     let Forwarded::Dictate(request) =
         parse_forwarded(&forwarded_args(DictateAction::Stop, port, TOKEN))
     else {
@@ -627,7 +631,9 @@ fn the_switch_off_answers_the_cli_with_its_name() {
     let (_dir, app) = mock_app();
     allow_cli_dictation(&app, false);
     let handle = app.handle().clone();
-    let reply = request(
+    let data_dir = handle.path().app_data_dir().unwrap();
+    let reply = super::client::request_in(
+        Some(&data_dir),
         DictateAction::Toggle,
         Duration::from_secs(10),
         |forwarded| {
@@ -643,16 +649,128 @@ fn a_refused_take_answers_with_its_reason_before_any_samples_are_sent() {
     let (_dir, app) = mock_app();
     allow_cli_dictation(&app, false);
     let handle = app.handle().clone();
+    let data_dir = handle.path().app_data_dir().unwrap();
     // Ten seconds of samples: far more than a socket buffer holds.
     let body = vec![0u8; 48_000 * 4 * 10];
-    let outcome = super::client::take_request(&body, Duration::from_secs(10), |forwarded| {
-        assert!(handle_second_instance(&handle, forwarded));
-        Ok(())
-    });
+    let outcome = super::client::take_request_in(
+        Some(&data_dir),
+        &body,
+        Duration::from_secs(10),
+        |forwarded| {
+            assert!(handle_second_instance(&handle, forwarded));
+            Ok(())
+        },
+    );
     assert!(matches!(
         outcome,
         super::client::TakeOutcome::Reply(Reply::CliDictationOff)
     ));
+}
+
+#[tokio::test]
+async fn disabled_cli_never_makes_outbound_loopback_connection() {
+    let (_dir, app) = mock_app();
+    allow_cli_dictation(&app, false);
+    let handle = app.handle().clone();
+    let data_dir = handle.path().app_data_dir().unwrap();
+
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (ack_secret, _guard) =
+        write_peer_auth(&data_dir, DictateAction::Toggle, port, TOKEN).unwrap();
+    let Forwarded::Dictate(req) =
+        parse_forwarded(&forwarded_args(DictateAction::Toggle, port, TOKEN))
+    else {
+        panic!("expected valid forwarded request");
+    };
+
+    super::app::serve_request(&handle, req).await;
+
+    // App must NOT have connected to the loopback reply port.
+    assert!(
+        matches!(
+            listener.accept(),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+        ),
+        "disabled CLI must never open an outbound loopback TCP connection"
+    );
+    assert_eq!(
+        take_peer_refusal(&data_dir, TOKEN, &ack_secret),
+        Some(Reply::CliDictationOff)
+    );
+}
+
+#[tokio::test]
+async fn unauthenticated_or_tampered_request_never_connects_or_acts() {
+    let (_dir, app) = mock_app();
+    allow_cli_dictation(&app, true);
+    let handle = app.handle().clone();
+    let data_dir = handle.path().app_data_dir().unwrap();
+    let state = app.state::<AppState>();
+    let pending = state
+        .pending_start
+        .claim(
+            &state,
+            crate::recording::start_source::StartSource::Cli,
+            crate::recording::secure_input::StartPermit::capture_state(&state),
+        )
+        .unwrap();
+
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    // 1. Missing peer auth file -> rejected without connecting or acting.
+    let Forwarded::Dictate(unauth_req) =
+        parse_forwarded(&forwarded_args(DictateAction::Stop, port, TOKEN))
+    else {
+        panic!("expected valid forwarded request");
+    };
+    super::app::serve_request(&handle, unauth_req).await;
+    assert!(matches!(
+        listener.accept(),
+        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
+
+    // 2. Auth file created for Start, but attacker forwards Stop -> rejected.
+    let (_ack, _guard) = write_peer_auth(&data_dir, DictateAction::Start, port, TOKEN).unwrap();
+    let Forwarded::Dictate(tampered_req) =
+        parse_forwarded(&forwarded_args(DictateAction::Stop, port, TOKEN))
+    else {
+        panic!("expected valid forwarded request");
+    };
+    super::app::serve_request(&handle, tampered_req).await;
+    assert!(matches!(
+        listener.accept(),
+        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
+
+    // Pending start must remain untouched.
+    assert!(
+        state.pending_start.cancel(),
+        "unauthenticated or tampered request must never act"
+    );
+    drop(pending);
+}
+
+#[cfg(unix)]
+#[test]
+fn peer_auth_file_enforces_owner_only_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (_ack, guard) = write_peer_auth(dir.path(), DictateAction::Toggle, 41234, TOKEN).unwrap();
+    let auth_dir = dir.path().join(PEER_AUTH_DIR);
+    let dir_mode = std::fs::metadata(&auth_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700);
+
+    let file_mode = std::fs::metadata(&guard.request_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(file_mode, 0o600);
 }
 
 #[tokio::test]

@@ -1,45 +1,47 @@
 use crate::secure_store;
 use tauri::AppHandle;
 
+/// Strict allow-list for frontend-accessible secure store keys.
+///
+/// Internal secrets (TLS identity, remote sharing passwords, remote connection
+/// passwords, license, account session, trial counters, custom AI bindings) are
+/// exclusively backend-owned and must never be accessible through webview IPC.
+fn is_allowed_frontend_key(key: &str) -> bool {
+    if let Some(provider) = key.strip_prefix("stt_api_key_") {
+        return crate::cloud_stt::CloudProvider::from_id(provider).is_some();
+    }
+    if let Some(provider) = key.strip_prefix("ai_api_key_") {
+        return crate::ai::providers::launch_providers()
+            .iter()
+            .any(|candidate| candidate.id == provider);
+    }
+    false
+}
+
 /// Validate key names to prevent edge cases and security issues
 fn validate_key(key: &str) -> Result<(), String> {
-    // Values only the app itself may read or change: the try count, the trial
-    // clock, the paid licence key and the account session.
-    if key.starts_with(secure_store::custom_ai::PREFIX)
-        || [
-            secure_store::custom_ai::BINDING,
-            crate::license::access::TRY_KEY,
-            crate::license::trial_clock::KEY,
-            crate::license::keychain::LICENSE_KEY_NAME,
-            crate::account::storage::ACCOUNT_SESSION_KEY,
-        ]
-        .contains(&key)
-    {
-        return Err("This key is managed by Voicetypr".to_string());
-    }
-    // Check if key is empty
     if key.is_empty() {
         return Err("Key cannot be empty".to_string());
     }
 
-    // Check key length (reasonable limit)
     if key.len() > 256 {
         return Err("Key name too long (max 256 characters)".to_string());
     }
 
-    // Check for path traversal attempts
-    if key.contains("..") || key.contains("/") || key.contains("\\") {
+    if key.contains("..") || key.contains('/') || key.contains('\\') {
         return Err("Key cannot contain path separators or '..'".to_string());
     }
 
-    // Check for null bytes
     if key.contains('\0') {
         return Err("Key cannot contain null bytes".to_string());
     }
 
-    // Check for control characters
     if key.chars().any(|c| c.is_control() && c != '\t') {
         return Err("Key cannot contain control characters".to_string());
+    }
+
+    if !is_allowed_frontend_key(key) {
+        return Err("This key is managed by Voicetypr".to_string());
     }
 
     Ok(())
@@ -147,5 +149,47 @@ mod tests {
     #[test]
     fn the_app_window_cannot_touch_the_account_session() {
         assert!(validate_key("account_session").is_err());
+    }
+
+    #[test]
+    fn strict_allowlist_permits_known_api_keys_and_rejects_internal_secrets() {
+        for allowed in [
+            "ai_api_key_openai",
+            "ai_api_key_anthropic",
+            "ai_api_key_gemini",
+            "ai_api_key_openrouter",
+            "ai_api_key_custom",
+            "stt_api_key_deepgram",
+            "stt_api_key_soniox",
+            "stt_api_key_openai",
+            "stt_api_key_groq",
+            "stt_api_key_cohere",
+        ] {
+            assert!(
+                validate_key(allowed).is_ok(),
+                "expected allowed key '{allowed}'"
+            );
+        }
+
+        for denied in [
+            "remote_sharing_tls_identity_v1",
+            "remote_sharing_password",
+            "remote_connection_password_server_123",
+            "license",
+            "account_session",
+            "onboarding_tries_used",
+            "trial_clock_latest",
+            "custom_ai_binding",
+            "custom_ai_record_abc123",
+            "ai_api_key_unknown_provider",
+            "stt_api_key_unknown_provider",
+            "arbitrary_secret",
+            "",
+        ] {
+            assert!(
+                validate_key(denied).is_err(),
+                "expected denied key '{denied}'"
+            );
+        }
     }
 }

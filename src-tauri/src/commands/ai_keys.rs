@@ -6,8 +6,10 @@ pub(super) static API_KEY_CACHE: Lazy<Mutex<HashMap<String, String>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 // One pooled reqwest::Client shared across the LLM enhancement path so the connection pool stays hot across calls.
+// Redirects are disabled to prevent SSRF/credential leakage via 3xx responses.
 static SHARED_AI_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 });
@@ -121,14 +123,38 @@ pub(crate) fn has_ai_model_and_key<R: tauri::Runtime>(
     has_provider_config(&provider, &model, app)
 }
 
+fn is_private_or_loopback_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0xc0) == 64;
+    ip.is_loopback() || ip.is_private() || is_cgnat
+}
+
+fn is_cleartext_http_host_allowed(bare_host: &str) -> bool {
+    let lower = bare_host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = bare_host.parse::<std::net::Ipv4Addr>() {
+        return is_private_or_loopback_ipv4(ip);
+    }
+    if let Ok(ip) = bare_host.parse::<std::net::Ipv6Addr>() {
+        let is_ula = (ip.segments()[0] & 0xfe00) == 0xfc00;
+        let mapped_allowed = ip
+            .to_ipv4_mapped()
+            .or_else(|| ip.to_ipv4())
+            .is_some_and(is_private_or_loopback_ipv4);
+        return ip.is_loopback() || is_ula || mapped_allowed;
+    }
+    false
+}
+
 /// Validate a custom OpenAI-compatible base URL.
 ///
-/// This is a minimal link-local DENYLIST, not an allowlist: localhost,
-/// RFC-1918 private ranges, the 100.64.0.0/10 CGNAT range used by Tailscale,
-/// hostnames, and public https URLs are all permitted. Only link-local IPv4
-/// (169.254.0.0/16, including the cloud-metadata endpoint 169.254.169.254),
-/// link-local IPv6 (fe80::/10, plus IPv4-mapped link-local), and non-http(s)
-/// schemes are rejected.
+/// Rejects non-http(s) schemes, embedded credentials/query/fragment, link-local
+/// targets (`169.254.0.0/16`, `fe80::/10`, IPv4-mapped link-local), unspecified
+/// addresses (`0.0.0.0`, `::`), and plaintext `http://` to public/non-private
+/// hosts. Localhost, RFC-1918 private LANs, and Tailscale `100.64.0.0/10` may
+/// use `http://`; all other endpoints must use `https://`.
 pub(super) fn validate_custom_base_url(raw: &str) -> Result<(), String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "Invalid endpoint URL".to_string())?;
     if !url.username().is_empty()
@@ -141,22 +167,29 @@ pub(super) fn validate_custom_base_url(raw: &str) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Endpoint must be an http(s) URL".to_string());
     }
-    if let Some(host) = url.host_str() {
-        // IPv6 literals are bracketed in the URL serialization (e.g. [fe80::1]).
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-            if ip.is_link_local() {
-                return Err("Endpoint host is not allowed".to_string());
-            }
-        } else if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
-            // fe80::/10 unicast link-local, plus any IPv4-mapped/compatible form
-            // of an IPv4 link-local address (e.g. ::ffff:169.254.169.254) that
-            // routes to the same cloud-metadata target.
-            let mapped_link_local = ip.to_ipv4().is_some_and(|v4| v4.is_link_local());
-            if (0xfe80..=0xfebf).contains(&ip.segments()[0]) || mapped_link_local {
-                return Err("Endpoint host is not allowed".to_string());
-            }
+    let Some(host) = url.host_str() else {
+        return Err("Invalid endpoint URL".to_string());
+    };
+    // IPv6 literals are bracketed in the URL serialization (e.g. [fe80::1]).
+    let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare_host.parse::<std::net::Ipv4Addr>() {
+        if crate::ai::openai_compatible::is_link_local_ip(std::net::IpAddr::V4(ip))
+            || ip.is_unspecified()
+        {
+            return Err("Endpoint host is not allowed".to_string());
         }
+    } else if let Ok(ip) = bare_host.parse::<std::net::Ipv6Addr>() {
+        if crate::ai::openai_compatible::is_link_local_ip(std::net::IpAddr::V6(ip))
+            || ip.is_unspecified()
+        {
+            return Err("Endpoint host is not allowed".to_string());
+        }
+    }
+    if url.scheme() == "http" && !is_cleartext_http_host_allowed(bare_host) {
+        return Err(
+            "Use https:// for remote endpoints (http:// is only allowed for local or private network addresses)"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -428,6 +461,7 @@ pub async fn validate_ai_api_key(
                 .or_else(|| custom_base_url_from_settings(&app))
                 .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
             validate_custom_base_url(&base_url)?;
+            crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url).await?;
             OpenAiCompatibleConfig::custom(base_url, no_auth)
         }
         PROVIDER_OPENROUTER => openrouter_config(),
@@ -463,13 +497,17 @@ pub async fn test_openai_endpoint(
     no_auth: Option<bool>,
 ) -> Result<(), String> {
     validate_custom_base_url(&base_url)?;
+    crate::ai::openai_compatible::validate_resolved_endpoint_ips(&base_url).await?;
     let no_auth = no_auth.unwrap_or(false)
         || api_key
             .as_deref()
             .map(|s| s.trim().is_empty())
             .unwrap_or(true);
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Failed to initialize HTTP client".to_string())?;
     let api_key = if no_auth {
         None
     } else {

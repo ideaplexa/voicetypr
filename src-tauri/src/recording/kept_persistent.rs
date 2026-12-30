@@ -6,6 +6,30 @@ pub(super) const DIRECTORY: &str = "failed-recordings";
 pub(super) const TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub(super) const CAP: usize = 20;
 
+/// Create a kept-recordings directory with owner-only `0700` permissions on Unix.
+pub(super) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    crate::recording::file_jobs::private_directory(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Tighten an existing regular file to owner-only `0600` permissions on Unix.
+pub(super) fn enforce_private_file_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.is_symlink()) {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 pub(super) fn alias(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -158,6 +182,7 @@ impl DiskClip {
     fn write(&self, clip: &Clip) -> std::io::Result<()> {
         // Audio bytes/header, then WAV name, then synced JSON replacement.
         // No committed index may point at audio not yet flushed to storage.
+        enforce_private_file_permissions(&clip.path);
         durable::sync_file(&clip.path)?;
         durable::sync_parent(&clip.path)?;
         let dir = self.index.parent().unwrap();
@@ -296,6 +321,11 @@ impl Store {
         // Never follow a substituted storage directory.
         if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !alias(&m)) {
             return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -563,13 +593,14 @@ impl WaitingAudio {
         if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir() || alias(&m)) {
             return None;
         }
-        std::fs::create_dir_all(&dir).ok()?;
+        ensure_private_dir(&dir).ok()?;
         let id = uuid::Uuid::new_v4().to_string();
         let disk = DiskClip::new(&dir, &id);
         let target = disk.index.with_extension("wav");
         std::fs::hard_link(audio, &target)
             .or_else(|_| std::fs::copy(audio, &target).map(|_| ()))
             .ok()?;
+        enforce_private_file_permissions(&target);
         let waiting = Self {
             index: disk.index.clone(),
             audio: target,

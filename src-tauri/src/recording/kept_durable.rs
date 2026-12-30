@@ -49,6 +49,13 @@ fn rename(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 pub(super) fn replace_index(file: tempfile::NamedTempFile, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     file.as_file().sync_all()?;
     let source = file.into_temp_path();
     rename(&source, target)?;
@@ -194,10 +201,12 @@ pub(super) fn unlink_without_intent(path: &Path) -> bool {
 
 pub(super) fn move_audio(source: &Path, target: &Path) -> bool {
     // Flush sample data and the finalized header before publishing ownership.
+    super::persistent::enforce_private_file_permissions(source);
     if sync_file(source).is_err() {
         return false;
     }
     if rename(source, target).is_ok() {
+        super::persistent::enforce_private_file_permissions(target);
         // Even if the directory flush fails, ownership has already moved.
         // Index publication retries the flush and reports a storage failure.
         let _ = sync_parent(target);
@@ -209,10 +218,12 @@ pub(super) fn move_audio(source: &Path, target: &Path) -> bool {
 
 fn copy_audio(source: &Path, target: &Path) -> bool {
     // A cross-volume copy must be durable before the only original is unlinked.
-    if std::fs::copy(source, target).is_err()
-        || sync_file(target).is_err()
-        || sync_parent(target).is_err()
-    {
+    if std::fs::copy(source, target).is_err() {
+        let _ = std::fs::remove_file(target);
+        return false;
+    }
+    super::persistent::enforce_private_file_permissions(target);
+    if sync_file(target).is_err() || sync_parent(target).is_err() {
         let _ = std::fs::remove_file(target);
         return false;
     }

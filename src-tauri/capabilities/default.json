@@ -3,8 +3,7 @@
   "identifier": "default",
   "description": "Cross-platform default permissions",
   "windows": [
-    "main",
-    "pill"
+    "main"
   ],
   "permissions": [
     "core:default",

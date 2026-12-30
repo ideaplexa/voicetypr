@@ -3,7 +3,7 @@
 //! Uses warp to create REST API endpoints for status and transcription.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{RwLock, Semaphore};
@@ -21,7 +21,9 @@ mod transcribe;
 use control::{control_models_endpoint, status_endpoint};
 use transcribe::transcribe_endpoint;
 
-pub(super) use auth::{handle_transcribe_auth_preflight, handle_transcribe_license_preflight};
+pub(super) use auth::{
+    handle_transcribe_auth_preflight, handle_transcribe_license_preflight, AuthRateLimiter,
+};
 
 pub(crate) use voicetypr_core::remote_protocol::{
     RemoteDeliveryMode as DeliveryMode, AUTH_HEADER, CONTEXT_HEADER, DELIVERY_HEADER,
@@ -222,9 +224,14 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
     audio_disk_guard: u64,
     uploads: UploadLimits,
 ) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
-    let stream_route =
-        super::stream::route(ctx.clone(), transcription_guard.clone(), uploads.clone());
-    let status_route = status_endpoint(ctx.clone());
+    let auth_limiter = Arc::new(AuthRateLimiter::new());
+    let stream_route = super::stream::route(
+        ctx.clone(),
+        transcription_guard.clone(),
+        uploads.clone(),
+        auth_limiter.clone(),
+    );
+    let status_route = status_endpoint(ctx.clone(), auth_limiter.clone());
     let transcribe_route = transcribe_endpoint(
         ctx.clone(),
         transcription_guard,
@@ -232,8 +239,9 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
         transcribe_timeout,
         audio_disk_guard,
         uploads,
+        auth_limiter.clone(),
     );
-    let control_models_route = control_models_endpoint(ctx);
+    let control_models_route = control_models_endpoint(ctx, auth_limiter);
 
     status_route
         .or(transcribe_route)
@@ -241,6 +249,22 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
         .or(stream_route)
         .map(Reply::into_response)
         .boxed()
+}
+
+/// Extract the peer socket address from either a TLS extension (set by the TLS
+/// acceptor) or warp's direct remote address (TCP / `warp::test`).
+pub(super) fn client_addr(
+) -> impl Filter<Extract = (Option<SocketAddr>,), Error = std::convert::Infallible> + Clone {
+    warp::ext::optional::<SocketAddr>()
+        .and(warp::addr::remote())
+        .map(|peer: Option<SocketAddr>, remote| peer.or(remote))
+}
+
+/// Helper to inject the auth rate limiter into handlers
+pub(super) fn with_auth_limiter(
+    limiter: Arc<AuthRateLimiter>,
+) -> impl Filter<Extract = (Arc<AuthRateLimiter>,), Error = std::convert::Infallible> + Clone {
+    warp::any().map(move || limiter.clone())
 }
 
 /// Helper to inject context into handlers

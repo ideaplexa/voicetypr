@@ -9,8 +9,8 @@ pub async fn get_recordings_directory(app: AppHandle) -> Result<String, String> 
         .map_err(|e| e.to_string())?
         .join("recordings");
 
-    // Create if it doesn't exist
-    std::fs::create_dir_all(&recordings_dir)
+    // Create with private permissions if it doesn't exist
+    super::audio::ensure_private_dir(&recordings_dir)
         .map_err(|e| format!("Failed to create recordings directory: {}", e))?;
 
     Ok(recordings_dir.to_string_lossy().to_string())
@@ -25,11 +25,9 @@ pub async fn open_recordings_folder(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Failed to get app data directory: {}", e))?
         .join("recordings");
 
-    // Create directory if it doesn't exist
-    if !recordings_dir.exists() {
-        std::fs::create_dir_all(&recordings_dir)
-            .map_err(|e| format!("Failed to create recordings directory: {}", e))?;
-    }
+    // Create directory with private permissions if it doesn't exist
+    super::audio::ensure_private_dir(&recordings_dir)
+        .map_err(|e| format!("Failed to create recordings directory: {}", e))?;
 
     // Open the directory using the system's file manager
     #[cfg(target_os = "macos")]
@@ -111,20 +109,46 @@ pub async fn get_recording_path(app: AppHandle, filename: String) -> Result<Stri
     Ok(file_path.to_string_lossy().to_string())
 }
 
-/// Open the file explorer with the specified file selected
-#[tauri::command]
-pub async fn show_in_folder(path: String) -> Result<(), String> {
-    let path = std::path::Path::new(&path);
-
-    if !path.exists() {
-        return Err(format!("File not found: {}", path.display()));
+fn validate_allowed_reveal_path(
+    path: &std::path::Path,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let canonical = std::fs::canonicalize(path).map_err(|_| "File not found".to_string())?;
+    let permitted = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .is_ok_and(|canonical_root| canonical.starts_with(&canonical_root))
+    });
+    if !permitted {
+        return Err("Path is outside allowed directories".to_string());
     }
+    Ok(canonical)
+}
+
+/// Open the file explorer with the specified file selected.
+/// Confined to `app_data_dir` and the user's Downloads folder so the webview
+/// cannot probe or reveal arbitrary filesystem paths.
+#[tauri::command]
+pub async fn show_in_folder(app: AppHandle, path: String) -> Result<(), String> {
+    let mut allowed_roots = Vec::new();
+    if let Ok(app_data) = app.path().app_data_dir() {
+        allowed_roots.push(app_data);
+    }
+    let downloads = if cfg!(target_os = "macos") {
+        dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+    } else {
+        dirs::download_dir()
+    };
+    if let Some(download_dir) = downloads {
+        allowed_roots.push(download_dir);
+    }
+
+    let canonical = validate_allowed_reveal_path(std::path::Path::new(&path), &allowed_roots)?;
 
     #[cfg(target_os = "windows")]
     {
         // Use explorer.exe /select to open folder with file selected
         std::process::Command::new("explorer.exe")
-            .args(["/select,", &path.to_string_lossy()])
+            .args(["/select,", &canonical.to_string_lossy()])
             .spawn()
             .map_err(|e| format!("Failed to open explorer: {}", e))?;
     }
@@ -133,7 +157,7 @@ pub async fn show_in_folder(path: String) -> Result<(), String> {
     {
         // Use open -R to reveal file in Finder
         std::process::Command::new("open")
-            .args(["-R", &path.to_string_lossy()])
+            .args(["-R", &canonical.to_string_lossy()])
             .spawn()
             .map_err(|e| format!("Failed to open Finder: {}", e))?;
     }
@@ -141,7 +165,7 @@ pub async fn show_in_folder(path: String) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         // Try xdg-open on the parent directory
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = canonical.parent() {
             std::process::Command::new("xdg-open")
                 .arg(parent)
                 .spawn()
@@ -150,4 +174,45 @@ pub async fn show_in_folder(path: String) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_in_folder_confines_paths_to_allowed_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let app_data = root.path().join("app-data");
+        let recordings = app_data.join("recordings");
+        let downloads = root.path().join("downloads");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&recordings).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let rec_file = recordings.join("take.wav");
+        let export_file = downloads.join("export.json");
+        let secret_file = outside.join("secret.txt");
+        std::fs::write(&rec_file, b"wav").unwrap();
+        std::fs::write(&export_file, b"{}").unwrap();
+        std::fs::write(&secret_file, b"secret").unwrap();
+
+        let allowed = vec![app_data.clone(), downloads.clone()];
+        assert!(validate_allowed_reveal_path(&rec_file, &allowed).is_ok());
+        assert!(validate_allowed_reveal_path(&export_file, &allowed).is_ok());
+        assert!(validate_allowed_reveal_path(&secret_file, &allowed).is_err());
+
+        // Traversal out of app_data must be rejected after canonicalization.
+        let traversal = recordings.join("../../outside/secret.txt");
+        assert!(validate_allowed_reveal_path(&traversal, &allowed).is_err());
+
+        // Symlink inside app_data pointing outside must also be rejected.
+        #[cfg(unix)]
+        {
+            let link = recordings.join("escape.wav");
+            std::os::unix::fs::symlink(&secret_file, &link).unwrap();
+            assert!(validate_allowed_reveal_path(&link, &allowed).is_err());
+        }
+    }
 }

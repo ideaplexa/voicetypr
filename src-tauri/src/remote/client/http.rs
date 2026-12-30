@@ -92,6 +92,57 @@ pub(super) async fn read_capped_bytes(
     Ok(buf)
 }
 
+/// Blocking counterpart to [`read_capped_bytes`] for the Intel-Mac-safe status probe.
+pub(super) fn read_capped_bytes_blocking(
+    response: reqwest::blocking::Response,
+    endpoint: RemoteEndpoint,
+    max_bytes: u64,
+    timeout_ms: u64,
+) -> Result<Vec<u8>, RemoteClientError> {
+    use std::io::Read;
+
+    if let Some(content_length) = response.content_length() {
+        if content_length > max_bytes {
+            return Err(RemoteClientError::HttpStatus {
+                endpoint,
+                status: StatusCode::PAYLOAD_TOO_LARGE,
+                body: Some(format!(
+                    "remote response exceeds {max_bytes} bytes (Content-Length: {content_length})"
+                )),
+            });
+        }
+    }
+
+    let mut buf = Vec::new();
+    response
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                RemoteClientError::Timeout {
+                    endpoint,
+                    timeout_ms,
+                    detail: error.to_string(),
+                }
+            } else {
+                RemoteClientError::ConnectFailed {
+                    endpoint,
+                    detail: error.to_string(),
+                }
+            }
+        })?;
+    if buf.len() as u64 > max_bytes {
+        return Err(RemoteClientError::HttpStatus {
+            endpoint,
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            body: Some(format!(
+                "remote response exceeded {max_bytes} bytes while streaming"
+            )),
+        });
+    }
+    Ok(buf)
+}
+
 pub(super) fn parse_json_value<T>(
     endpoint: RemoteEndpoint,
     body: &[u8],

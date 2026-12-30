@@ -37,7 +37,7 @@ vi.mock("@/contexts/ModelAvailabilityContext", async () => {
 });
 
 import { invoke } from "@tauri-apps/api/core";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 
@@ -172,11 +172,11 @@ describe("AudioUploadSection - Essential User Flows", () => {
       const user = userEvent.setup();
       const text = "Sample\nresult";
       vi.mocked(open).mockResolvedValue("/audio/sample.wav");
-      vi.mocked(save).mockResolvedValue("/exports/sample.md");
       vi.mocked(invoke).mockImplementation(async (cmd) => {
         if (cmd === "get_model_status") return { models: [readyLocalModel] };
         if (cmd === "transcribe_audio_file") return { text, words: null };
         if (cmd === "save_transcription") throw new Error("private storage detail");
+        if (cmd === "save_transcript_file") return true;
         return null;
       });
 
@@ -193,8 +193,10 @@ describe("AudioUploadSection - Essential User Flows", () => {
       expect(await navigator.clipboard.readText()).toBe(text);
       await user.click(screen.getByRole("button", { name: "Save" }));
       expect(invoke).toHaveBeenCalledWith("save_transcript_file", {
-        path: "/exports/sample.md",
-        content: `# sample\n\n${text}`,
+        defaultFileName: "sample.txt",
+        content: text,
+        markdownContent: `# sample\n\n${text}`,
+        filters: ["txt", "md"],
       });
       const calls = vi.mocked(invoke).mock.calls;
       expect(calls.filter(([cmd]) => cmd === "transcribe_audio_file")).toHaveLength(1);
@@ -963,7 +965,6 @@ describe("AudioUploadSection - Essential User Flows", () => {
         return () => {};
       });
       vi.mocked(open).mockResolvedValue("/audio/meeting-a.mp3");
-      vi.mocked(save).mockResolvedValue("/exports/meeting-a.txt");
       vi.mocked(invoke).mockImplementation(async (cmd) => {
         if (cmd === "get_model_status") return { models: [readyLocalModel] };
         if (cmd === "get_active_remote_server") return null;
@@ -1013,13 +1014,12 @@ describe("AudioUploadSection - Essential User Flows", () => {
 
       await user.click(screen.getByRole("button", { name: /save/i }));
       await waitFor(() => {
-        expect(save).toHaveBeenCalledWith(
-          expect.objectContaining({ defaultPath: "meeting-a.txt" }),
-        );
-      });
-      expect(invoke).toHaveBeenCalledWith("save_transcript_file", {
-        path: "/exports/meeting-a.txt",
-        content: "Transcript for A",
+        expect(invoke).toHaveBeenCalledWith("save_transcript_file", {
+          defaultFileName: "meeting-a.txt",
+          content: "Transcript for A",
+          markdownContent: "# meeting-a\n\nTranscript for A",
+          filters: ["txt", "md"],
+        });
       });
     });
 

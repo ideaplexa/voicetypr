@@ -9,7 +9,7 @@ use voicetypr_core::remote_protocol::{
 };
 
 use super::error::{classify_reqwest_error, RemoteClientError, RemoteEndpoint};
-use super::http::{lossy_body, parse_json_value, read_capped_bytes};
+use super::http::{lossy_body, parse_json_value, read_capped_bytes, read_capped_bytes_blocking};
 use super::types::{RemoteServerConnection, TranscriptionRequest};
 
 /// Upper bound (in bytes) on how much of a `/api/v1/transcribe` response the
@@ -17,6 +17,8 @@ use super::types::{RemoteServerConnection, TranscriptionRequest};
 /// orders of magnitude smaller; this is purely a guard against a hostile or
 /// buggy LAN server memory-bombing the client.
 const MAX_TRANSCRIBE_RESPONSE_BYTES: u64 = 50 * 1024 * 1024;
+/// Upper bound (in bytes) for `/api/v1/status` and `/api/v1/control/models` replies.
+const MAX_METADATA_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 /// Test connection to a remote server using the Intel-Mac-safe blocking probe path.
 pub async fn test_connection(
@@ -54,9 +56,12 @@ pub async fn test_connection(
             .send()
             .map_err(|e| classify_reqwest_error(endpoint, e, STATUS_TIMEOUT_MS))?;
         let status = response.status();
-        let body = response
-            .bytes()
-            .map_err(|e| classify_reqwest_error(endpoint, e, STATUS_TIMEOUT_MS))?;
+        let body = read_capped_bytes_blocking(
+            response,
+            endpoint,
+            MAX_METADATA_RESPONSE_BYTES,
+            STATUS_TIMEOUT_MS,
+        )?;
 
         if status == StatusCode::UNAUTHORIZED {
             return Err(RemoteClientError::AuthFailed {
@@ -117,10 +122,13 @@ pub async fn get_model_control(
         .await
         .map_err(|e| classify_reqwest_error(endpoint, e, CONTROL_TIMEOUT_MS))?;
     let status = response.status();
-    let body = response
-        .bytes()
-        .await
-        .map_err(|e| classify_reqwest_error(endpoint, e, CONTROL_TIMEOUT_MS))?;
+    let body = read_capped_bytes(
+        response,
+        endpoint,
+        MAX_METADATA_RESPONSE_BYTES,
+        CONTROL_TIMEOUT_MS,
+    )
+    .await?;
 
     if status == StatusCode::UNAUTHORIZED {
         return Err(RemoteClientError::AuthFailed {
@@ -165,10 +173,13 @@ pub async fn update_model_control(
         .await
         .map_err(|e| classify_reqwest_error(endpoint, e, CONTROL_TIMEOUT_MS))?;
     let status = response.status();
-    let body = response
-        .bytes()
-        .await
-        .map_err(|e| classify_reqwest_error(endpoint, e, CONTROL_TIMEOUT_MS))?;
+    let body = read_capped_bytes(
+        response,
+        endpoint,
+        MAX_METADATA_RESPONSE_BYTES,
+        CONTROL_TIMEOUT_MS,
+    )
+    .await?;
 
     if status == StatusCode::UNAUTHORIZED {
         return Err(RemoteClientError::AuthFailed {

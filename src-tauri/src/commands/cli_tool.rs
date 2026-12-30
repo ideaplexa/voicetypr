@@ -270,20 +270,51 @@ mod macos {
     }
 
     fn try_install_direct(tmp: &str) -> Result<(), String> {
-        std::fs::create_dir_all("/usr/local/bin").map_err(|e| e.to_string())?;
-        std::fs::copy(tmp, MACOS_SHIM_PATH).map_err(|e| e.to_string())?;
-        std::fs::set_permissions(MACOS_SHIM_PATH, std::fs::Permissions::from_mode(0o755))
+        install_direct_to(tmp, Path::new(MACOS_SHIM_PATH))
+    }
+
+    fn install_direct_to(tmp: &str, target: &Path) -> Result<(), String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| "Invalid shim destination".to_string())?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if let Ok(meta) = std::fs::symlink_metadata(target) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(foreign_error());
+            }
+        }
+        let bytes = std::fs::read(tmp).map_err(|e| e.to_string())?;
+        let mut staged = tempfile::Builder::new()
+            .prefix(".voicetypr.")
+            .tempfile_in(parent)
             .map_err(|e| e.to_string())?;
+        staged.write_all(&bytes).map_err(|e| e.to_string())?;
+        staged.flush().map_err(|e| e.to_string())?;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        staged.persist(target).map_err(|e| e.error.to_string())?;
         Ok(())
     }
 
+    fn admin_install_script(tmp: &str, target: &str) -> String {
+        let parent = Path::new(target)
+            .parent()
+            .and_then(Path::to_str)
+            .unwrap_or("/usr/local/bin");
+        let stage_template = format!("{parent}/.voicetypr.XXXXXX");
+        format!(
+            "mkdir -p {parent} && test ! -L {target} && stage=$(mktemp {stage_template}) && {{ install -m 755 {tmp} \"$stage\" && mv -f \"$stage\" {target} || {{ rm -f \"$stage\"; exit 1; }}; }}",
+            parent = sh_single_quote(parent),
+            target = sh_single_quote(target),
+            stage_template = sh_single_quote(&stage_template),
+            tmp = sh_single_quote(tmp),
+        )
+    }
+
     fn install_with_admin(tmp: &str) -> Result<(), String> {
-        run_osascript(&format!(
-            "mkdir -p /usr/local/bin && cp {} {} && chmod 755 {}",
-            sh_single_quote(tmp),
-            sh_single_quote(MACOS_SHIM_PATH),
-            sh_single_quote(MACOS_SHIM_PATH)
-        ))
+        run_osascript(&admin_install_script(tmp, MACOS_SHIM_PATH))
     }
 
     /// Run a /bin/sh command with administrator privileges via osascript (shows the standard
@@ -329,16 +360,28 @@ mod macos {
     /// Classify an arbitrary path by the same rules as the real shim path. Kept
     /// path-parameterized so the ownership logic can be unit-tested on temp files.
     fn classify(path: &Path) -> Ownership {
-        // `symlink_metadata` (not `Path::exists`) so a dangling symlink is detected as
-        // "present" and treated as foreign, rather than being silently written through.
-        if std::fs::symlink_metadata(path).is_err() {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        // `symlink_metadata` (not `Path::exists`) so symlinks are never followed:
+        // a symlink (even pointing at a managed shim) is always classified Foreign
+        // so privileged install/uninstall cannot be redirected to another target.
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
             return Ownership::Absent;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Ownership::Foreign;
         }
-        // `read_to_string` follows symlinks, so a symlink pointing at our shim still
-        // reads as ours. A directory, unreadable file, or dangling symlink fails to read
-        // and is conservatively classified foreign.
-        match std::fs::read_to_string(path) {
-            Ok(content) if is_managed_shim(&content) => Ownership::Managed,
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        else {
+            return Ownership::Foreign;
+        };
+        let mut content = String::new();
+        match file.read_to_string(&mut content) {
+            Ok(_) if is_managed_shim(&content) => Ownership::Managed,
             Ok(_) | Err(_) => Ownership::Foreign,
         }
     }
@@ -447,10 +490,11 @@ mod macos {
             symlink(&foreign, &link).unwrap();
             assert!(matches!(classify(&link), Ownership::Foreign));
 
-            // A symlink pointing at our shim reads as managed.
+            // Any symlink — even one pointing at our own shim — is classified Foreign
+            // so install/uninstall never follows symlinks.
             let link_ours = dir.path().join("link-ours");
             symlink(&managed, &link_ours).unwrap();
-            assert!(matches!(classify(&link_ours), Ownership::Managed));
+            assert!(matches!(classify(&link_ours), Ownership::Foreign));
 
             // A dangling symlink must NOT be silently written through -> foreign.
             let dangling = dir.path().join("dangling");
@@ -546,6 +590,47 @@ mod macos {
                 shim.contains(SHIM_MARKER),
                 "shim must embed the managed marker so ownership can be verified"
             );
+        }
+
+        #[test]
+        fn admin_install_script_replaces_atomically_and_rejects_symlinks() {
+            let script = admin_install_script("/tmp/voicetypr-cli-shim-abc", MACOS_SHIM_PATH);
+            assert!(script.contains("test ! -L '/usr/local/bin/voicetypr'"));
+            assert!(script.contains("mktemp '/usr/local/bin/.voicetypr.XXXXXX'"));
+            assert!(script.contains("install -m 755 '/tmp/voicetypr-cli-shim-abc' \"$stage\""));
+            assert!(script.contains("mv -f \"$stage\" '/usr/local/bin/voicetypr'"));
+            assert!(!script.contains(" cp "), "must not use non-atomic cp");
+            assert!(
+                !script.contains("chmod "),
+                "must not chmod existing path in place"
+            );
+        }
+
+        #[test]
+        fn direct_install_is_atomic_and_refuses_symlinks() {
+            let dir = tempfile::tempdir().unwrap();
+            let staged = dir.path().join("staged");
+            let shim = build_shim("/Applications/Voicetypr.app/Contents/MacOS/voicetypr");
+            std::fs::write(&staged, &shim).unwrap();
+
+            // Installing to an absent target writes an executable regular file.
+            let target = dir.path().join("voicetypr");
+            install_direct_to(staged.to_str().unwrap(), &target).unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), shim);
+            let mode = std::fs::symlink_metadata(&target)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o755);
+
+            // Installing over a symlink must fail closed without touching the link target.
+            let victim = dir.path().join("victim");
+            std::fs::write(&victim, "original").unwrap();
+            let link_target = dir.path().join("link-voicetypr");
+            symlink(&victim, &link_target).unwrap();
+            assert!(install_direct_to(staged.to_str().unwrap(), &link_target).is_err());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "original");
         }
     }
 }

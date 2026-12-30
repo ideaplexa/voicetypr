@@ -80,3 +80,94 @@ async fn transcribe_rejects_empty_provided_key_for_nonempty_password() {
 
     assert_eq!(response.status(), 401);
 }
+
+#[tokio::test]
+async fn repeated_bad_keys_trigger_429_with_retry_after_and_valid_key_resets() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let ctx = Arc::new(PasswordedControlContext {
+        password: "secret".to_string(),
+        model_name: "base.en".to_string(),
+        allow_model_control: true,
+    });
+    let routes = create_routes(ctx, test_transcription_guard(), test_client_activity());
+
+    let attacker = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 50000);
+    let other_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6)), 50001);
+
+    // 4 bad attempts, then 1 valid attempt: counter resets.
+    for _ in 0..4 {
+        let resp = warp::test::request()
+            .method("GET")
+            .path("/api/v1/status")
+            .remote_addr(attacker)
+            .header(AUTH_HEADER, "wrong")
+            .reply(&routes)
+            .await;
+        assert_eq!(resp.status(), 401);
+    }
+
+    let ok_resp = warp::test::request()
+        .method("GET")
+        .path("/api/v1/status")
+        .remote_addr(attacker)
+        .header(AUTH_HEADER, "secret")
+        .reply(&routes)
+        .await;
+    assert_eq!(ok_resp.status(), 200);
+
+    // Now 5 consecutive bad attempts across status/transcribe/control all get 401...
+    for attempt in 0..5 {
+        let resp = if attempt % 2 == 0 {
+            warp::test::request()
+                .method("GET")
+                .path("/api/v1/status")
+                .remote_addr(attacker)
+                .header(AUTH_HEADER, "wrong")
+                .reply(&routes)
+                .await
+        } else {
+            warp::test::request()
+                .method("POST")
+                .path("/api/v1/transcribe")
+                .remote_addr(attacker)
+                .header("content-type", "audio/wav")
+                .header(AUTH_HEADER, "wrong")
+                .body(vec![0u8; 32])
+                .reply(&routes)
+                .await
+        };
+        assert_eq!(resp.status(), 401, "attempt {attempt} should be 401");
+    }
+
+    // ...and the 6th attempt from the same IP is locked out with 429 + Retry-After.
+    let locked = warp::test::request()
+        .method("POST")
+        .path("/api/v1/transcribe")
+        .remote_addr(attacker)
+        .header("content-type", "audio/wav")
+        .header(AUTH_HEADER, "secret")
+        .body(vec![0u8; 32])
+        .reply(&routes)
+        .await;
+    assert_eq!(locked.status(), 429);
+    let retry_after: u64 = locked
+        .headers()
+        .get("retry-after")
+        .expect("429 response must include Retry-After header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&retry_after));
+
+    // A different IP is unaffected by the attacker's lockout.
+    let peer_resp = warp::test::request()
+        .method("GET")
+        .path("/api/v1/status")
+        .remote_addr(other_peer)
+        .header(AUTH_HEADER, "secret")
+        .reply(&routes)
+        .await;
+    assert_eq!(peer_resp.status(), 200);
+}

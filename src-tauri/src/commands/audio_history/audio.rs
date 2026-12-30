@@ -1,5 +1,37 @@
 use super::super::*;
 
+/// Ensure a directory exists with owner-only `0700` permissions on Unix.
+pub(super) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    crate::recording::file_jobs::private_directory(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Copy an audio file to `dest` with owner-only `0600` permissions on Unix.
+fn copy_private_file(source: &Path, dest: &Path) -> std::io::Result<u64> {
+    let mut reader = std::fs::File::open(source)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut writer = options.open(dest)?;
+    let written = std::io::copy(&mut reader, &mut writer)?;
+    writer.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(written)
+}
+
 /// Decide whether the audio for a just-finished transcription should be
 /// persisted to the recordings directory.
 ///
@@ -81,8 +113,8 @@ async fn save_recording_internal(
         }
     };
 
-    // Create recordings directory if it doesn't exist
-    if let Err(e) = std::fs::create_dir_all(&recordings_dir) {
+    // Create recordings directory with private permissions if it doesn't exist
+    if let Err(e) = ensure_private_dir(&recordings_dir) {
         log::error!("Failed to create recordings directory: {}", e);
         return None;
     }
@@ -99,10 +131,10 @@ async fn save_recording_internal(
         Some(generation) => {
             let app_state = app.state::<AppState>();
             persist_if_current(&app_state, generation, || {
-                std::fs::copy(audio_path, &dest_path)
+                copy_private_file(audio_path, &dest_path)
             })
         }
-        None => Some(std::fs::copy(audio_path, &dest_path)),
+        None => Some(copy_private_file(audio_path, &dest_path)),
     };
 
     match copy_result {
@@ -142,7 +174,7 @@ async fn save_recording_without_cleanup(
         }
     };
 
-    if let Err(e) = std::fs::create_dir_all(&recordings_dir) {
+    if let Err(e) = ensure_private_dir(&recordings_dir) {
         log::error!("Failed to create recordings directory: {}", e);
         return None;
     }
@@ -156,10 +188,10 @@ async fn save_recording_without_cleanup(
         Some(generation) => {
             let app_state = app.state::<AppState>();
             persist_if_current(&app_state, generation, || {
-                std::fs::copy(audio_path, &dest_path)
+                copy_private_file(audio_path, &dest_path)
             })
         }
-        None => Some(std::fs::copy(audio_path, &dest_path)),
+        None => Some(copy_private_file(audio_path, &dest_path)),
     };
 
     match copy_result {
@@ -178,5 +210,30 @@ async fn save_recording_without_cleanup(
             log::error!("Failed to save recording: {}", e);
             None
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod permission_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn recordings_dir_and_saved_wav_enforce_owner_only_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        let recordings = root.path().join("recordings");
+        ensure_private_dir(&recordings).unwrap();
+        let dir_mode = std::fs::metadata(&recordings).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+
+        let src = root.path().join("source.wav");
+        std::fs::write(&src, b"RIFFdata").unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let dest = recordings.join("take.wav");
+        copy_private_file(&src, &dest).unwrap();
+        let file_mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"RIFFdata");
     }
 }

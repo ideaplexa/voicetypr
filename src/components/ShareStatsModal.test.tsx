@@ -2,12 +2,10 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
 import { ShareStatsModal } from "@/components/ShareStatsModal";
 import { drawShareCard, toShareCardStats } from "@/components/shareCardRenderer";
 import { createUsageFixture } from "@/ui-preview/usageFixture";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("@/components/shareCardRenderer", async (original) => ({
   ...(await original<typeof import("@/components/shareCardRenderer")>()),
   drawShareCard: vi.fn(),
@@ -16,8 +14,7 @@ const imageDataUrl = "data:image/png;base64,c3RhdHM=";
 const stats = toShareCardStats(createUsageFixture());
 beforeEach(() => {
   vi.mocked(drawShareCard).mockResolvedValue(imageDataUrl);
-  vi.mocked(invoke).mockResolvedValue(null);
-  vi.mocked(save).mockResolvedValue("/tmp/stats.png");
+  vi.mocked(invoke).mockResolvedValue(true);
 });
 async function openModal() {
   render(<ShareStatsModal open onOpenChange={vi.fn()} stats={stats} />);
@@ -32,26 +29,30 @@ describe("ShareStatsModal", () => {
     );
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
   });
-  it("saves the PNG through the dialog and existing command", async () => {
+  it("saves the PNG through the Rust-owned save dialog command", async () => {
     await openModal();
     await userEvent.click(screen.getByRole("button", { name: "Save image…" }));
     await waitFor(() =>
-      expect(save).toHaveBeenCalledWith({
-        defaultPath: expect.stringMatching(/^voicetypr-stats-\d+\.png$/),
-        filters: [{ name: "Image", extensions: ["png"] }],
+      expect(invoke).toHaveBeenCalledWith("save_image_to_file", {
+        imageDataUrl,
+        defaultFileName: expect.stringMatching(/^voicetypr-stats-\d+\.png$/),
       }),
     );
-    expect(invoke).toHaveBeenCalledWith("save_image_to_file", {
-      imageDataUrl,
-      filePath: "/tmp/stats.png",
-    });
   });
-  it("does not save when the native dialog is cancelled", async () => {
-    vi.mocked(save).mockResolvedValue(null);
+  it("handles native save cancellation without falling back to browser download", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "save_image_to_file" ? false : null,
+    );
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
     await openModal();
     await userEvent.click(screen.getByRole("button", { name: "Save image…" }));
-    await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(invoke).not.toHaveBeenCalledWith("save_image_to_file", expect.anything());
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("save_image_to_file", expect.anything()),
+    );
+    expect(click).not.toHaveBeenCalled();
+    click.mockRestore();
   });
   it("opens the X intent with numbers only through the opener plugin", async () => {
     await openModal();
@@ -78,8 +79,11 @@ describe("ShareStatsModal", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("img", { name: /Share card showing/ })).toBeInTheDocument();
   });
-  it("falls back to a download if the save dialog fails", async () => {
-    vi.mocked(save).mockRejectedValueOnce(new Error("no dialog"));
+  it("falls back to a download if the save command fails", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "save_image_to_file") throw new Error("no dialog");
+      return null;
+    });
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, "click")
       .mockImplementation(() => undefined);

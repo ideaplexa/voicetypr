@@ -28,11 +28,16 @@ pub(crate) enum ForwardError {
 
 /// Run the command and return the process exit code.
 pub(crate) fn run(identifier: &str, args: &DictateArgs) -> i32 {
+    let data_dir = super::app_data_dir_for_identifier(identifier);
     if args.action == super::DictateAction::Take {
-        return run_take(args, |forwarded| forward(identifier, forwarded));
+        return run_take_in(data_dir.as_deref(), args, |forwarded| {
+            forward(identifier, forwarded)
+        });
     }
     if args.action == super::DictateAction::Kept {
-        return match kept_request(REPLY_TIMEOUT, |forwarded| forward(identifier, forwarded)) {
+        return match kept_request_in(data_dir.as_deref(), REPLY_TIMEOUT, |forwarded| {
+            forward(identifier, forwarded)
+        }) {
             Ok(kept) => {
                 println!("{kept}");
                 0
@@ -49,9 +54,12 @@ pub(crate) fn run(identifier: &str, args: &DictateArgs) -> i32 {
             }
         };
     }
-    let reply = request(args.action, REPLY_TIMEOUT, |forwarded| {
-        forward(identifier, forwarded)
-    });
+    let reply = request_in(
+        data_dir.as_deref(),
+        args.action,
+        REPLY_TIMEOUT,
+        |forwarded| forward(identifier, forwarded),
+    );
     if args.json {
         println!(
             "{}",
@@ -67,7 +75,17 @@ pub(crate) fn run(identifier: &str, args: &DictateArgs) -> i32 {
     reply.exit_code()
 }
 
+#[cfg(test)]
 pub(crate) fn request(
+    action: super::DictateAction,
+    timeout: Duration,
+    forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
+) -> Reply {
+    request_in(None, action, timeout, forward)
+}
+
+pub(crate) fn request_in(
+    auth_dir: Option<&std::path::Path>,
     action: super::DictateAction,
     timeout: Duration,
     forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
@@ -79,26 +97,69 @@ pub(crate) fn request(
         return Reply::Failed;
     };
     let token = new_token();
+    let peer_auth = match auth_dir {
+        Some(dir) => match super::write_peer_auth(dir, action, port, &token) {
+            Ok((ack_secret, guard)) => Some((dir, ack_secret, guard)),
+            Err(_) => return Reply::Failed,
+        },
+        None => None,
+    };
     match forward(&forwarded_args(action, port, &token)) {
         Ok(()) => {}
         Err(ForwardError::NotRunning) => return Reply::NotRunning,
         Err(ForwardError::NoAnswer) => return Reply::NoAnswer,
         Err(ForwardError::Failed) => return Reply::Failed,
     }
-    await_reply(&listener, &token, Instant::now() + timeout)
+    await_reply(
+        &listener,
+        &token,
+        Instant::now() + timeout,
+        peer_auth.as_ref().map(|(dir, ack, _)| (*dir, ack.as_str())),
+    )
 }
 
 /// `dictate kept`: the app's kept list as JSON, or why there is none.
-pub(crate) fn kept_request(
+pub(crate) fn kept_request_in(
+    auth_dir: Option<&std::path::Path>,
     timeout: Duration,
     forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
 ) -> Result<serde_json::Value, Reply> {
-    json_request(
-        timeout,
-        super::KEPT,
-        |port, token| forwarded_args(super::DictateAction::Kept, port, token),
-        forward,
-    )
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| Reply::Failed)?;
+    let port = listener.local_addr().map_err(|_| Reply::Failed)?.port();
+    let token = new_token();
+    let peer_auth = match auth_dir {
+        Some(dir) => {
+            let (ack_secret, guard) =
+                super::write_peer_auth(dir, super::DictateAction::Kept, port, &token)
+                    .map_err(|_| Reply::Failed)?;
+            Some((dir, ack_secret, guard))
+        }
+        None => None,
+    };
+    match forward(&forwarded_args(super::DictateAction::Kept, port, &token)) {
+        Ok(()) => {}
+        Err(ForwardError::NotRunning) => return Err(Reply::NotRunning),
+        Err(ForwardError::NoAnswer) => return Err(Reply::NoAnswer),
+        Err(ForwardError::Failed) => return Err(Reply::Failed),
+    }
+    let deadline = Instant::now() + timeout;
+    let mut lines = match accept_app(
+        &listener,
+        &token,
+        deadline,
+        peer_auth.as_ref().map(|(dir, ack, _)| (*dir, ack.as_str())),
+    ) {
+        AcceptOutcome::Connected(lines) => lines,
+        AcceptOutcome::Refused(reply) => return Err(reply),
+        AcceptOutcome::TimedOut => return Err(Reply::NoAnswer),
+    };
+    lines.max = MAX_TAKE_LINE_BYTES;
+    let line = lines.next(deadline).ok_or(Reply::NoAnswer)?;
+    let prefix = format!("{token} {} ", super::KEPT);
+    match line.trim_end().strip_prefix(&prefix) {
+        Some(kept) => serde_json::from_str(kept).map_err(|_| Reply::Failed),
+        None => Err(parse_reply_line(&line, &token).unwrap_or(Reply::NoAnswer)),
+    }
 }
 
 pub(crate) fn json_request(
@@ -117,7 +178,11 @@ pub(crate) fn json_request(
         Err(ForwardError::Failed) => return Err(Reply::Failed),
     }
     let deadline = Instant::now() + timeout;
-    let mut lines = accept_app(&listener, &token, deadline).ok_or(Reply::NoAnswer)?;
+    let mut lines = match accept_app(&listener, &token, deadline, None) {
+        AcceptOutcome::Connected(lines) => lines,
+        AcceptOutcome::Refused(reply) => return Err(reply),
+        AcceptOutcome::TimedOut => return Err(Reply::NoAnswer),
+    };
     lines.max = MAX_TAKE_LINE_BYTES;
     let line = lines.next(deadline).ok_or(Reply::NoAnswer)?;
     let prefix = format!("{token} {label} ");
@@ -129,7 +194,8 @@ pub(crate) fn json_request(
 
 /// `dictate take`: decode the files here, hand the samples to the app, and
 /// print its one result line (or the reason nothing happened).
-pub(crate) fn run_take(
+pub(crate) fn run_take_in(
+    auth_dir: Option<&std::path::Path>,
     args: &DictateArgs,
     forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
 ) -> i32 {
@@ -193,7 +259,7 @@ pub(crate) fn run_take(
         + std::time::Duration::from_millis(args.tail_ms)
         + super::take::SETTLE_TIMEOUT
         + std::time::Duration::from_secs(20);
-    let outcome = take_request(&body, timeout, forward);
+    let outcome = take_request_in(auth_dir, &body, timeout, forward);
     match outcome {
         TakeOutcome::Result(result) => {
             let expected = if args.cancel_after_ms.is_some() {
@@ -239,7 +305,8 @@ pub(crate) enum TakeOutcome {
     Reply(Reply),
 }
 
-pub(crate) fn take_request(
+pub(crate) fn take_request_in(
+    auth_dir: Option<&std::path::Path>,
     body: &[u8],
     timeout: Duration,
     forward: impl FnOnce(&[String]) -> Result<(), ForwardError>,
@@ -252,6 +319,13 @@ pub(crate) fn take_request(
         return TakeOutcome::Reply(Reply::Failed);
     };
     let token = new_token();
+    let peer_auth = match auth_dir {
+        Some(dir) => match super::write_peer_auth(dir, super::DictateAction::Take, port, &token) {
+            Ok((ack_secret, guard)) => Some((dir, ack_secret, guard)),
+            Err(_) => return TakeOutcome::Reply(Reply::Failed),
+        },
+        None => None,
+    };
     match forward(&forwarded_args(super::DictateAction::Take, port, &token)) {
         Ok(()) => {}
         Err(ForwardError::NotRunning) => return TakeOutcome::Reply(Reply::NotRunning),
@@ -259,12 +333,15 @@ pub(crate) fn take_request(
         Err(ForwardError::Failed) => return TakeOutcome::Reply(Reply::Failed),
     }
     let deadline = Instant::now() + timeout;
-    let Some(mut lines) = accept_app(
+    let mut lines = match accept_app(
         &listener,
         &token,
         (Instant::now() + REPLY_TIMEOUT).min(deadline),
-    ) else {
-        return TakeOutcome::Reply(Reply::NoAnswer);
+        peer_auth.as_ref().map(|(dir, ack, _)| (*dir, ack.as_str())),
+    ) {
+        AcceptOutcome::Connected(lines) => lines,
+        AcceptOutcome::Refused(reply) => return TakeOutcome::Reply(reply),
+        AcceptOutcome::TimedOut => return TakeOutcome::Reply(Reply::NoAnswer),
     };
     // The app refuses before it reads any samples, or asks for them.
     let Some(go) = lines.next(deadline) else {
@@ -294,12 +371,25 @@ pub(crate) fn take_request(
     TakeOutcome::Reply(parse_reply_line(&line, &token).unwrap_or(Reply::NoAnswer))
 }
 
+enum AcceptOutcome {
+    Connected(Lines),
+    Refused(Reply),
+    TimedOut,
+}
+
 /// The app first says it took the request, then sends the outcome on the same
 /// connection. Only a connection that opens with our token is the app's; any
 /// other local connection gets at most LINE_TIMEOUT before we stop reading it.
-fn await_reply(listener: &TcpListener, token: &str, deadline: Instant) -> Reply {
-    let Some(mut lines) = accept_app(listener, token, deadline) else {
-        return Reply::NoAnswer;
+fn await_reply(
+    listener: &TcpListener,
+    token: &str,
+    deadline: Instant,
+    peer_auth: Option<(&std::path::Path, &str)>,
+) -> Reply {
+    let mut lines = match accept_app(listener, token, deadline, peer_auth) {
+        AcceptOutcome::Connected(lines) => lines,
+        AcceptOutcome::Refused(reply) => return reply,
+        AcceptOutcome::TimedOut => return Reply::NoAnswer,
     };
     // The app has the request; whatever it says next is the outcome.
     lines
@@ -308,13 +398,26 @@ fn await_reply(listener: &TcpListener, token: &str, deadline: Instant) -> Reply 
         .unwrap_or(Reply::NoAnswer)
 }
 
-/// The connection that opens with the app's acceptance of our token.
-fn accept_app(listener: &TcpListener, token: &str, deadline: Instant) -> Option<Lines> {
-    listener.set_nonblocking(true).ok()?;
+/// The connection that opens with the app's acceptance of our token, or an
+/// early file-based refusal when CLI dictation is disabled.
+fn accept_app(
+    listener: &TcpListener,
+    token: &str,
+    deadline: Instant,
+    peer_auth: Option<(&std::path::Path, &str)>,
+) -> AcceptOutcome {
+    if listener.set_nonblocking(true).is_err() {
+        return AcceptOutcome::TimedOut;
+    }
     loop {
+        if let Some((dir, ack_secret)) = peer_auth {
+            if let Some(reply) = super::take_peer_refusal(dir, token, ack_secret) {
+                return AcceptOutcome::Refused(reply);
+            }
+        }
         let now = Instant::now();
         if now >= deadline {
-            return None;
+            return AcceptOutcome::TimedOut;
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -324,7 +427,7 @@ fn accept_app(listener: &TcpListener, token: &str, deadline: Instant) -> Option<
                 let mut lines = Lines::new(stream);
                 let opening = lines.next((now + LINE_TIMEOUT).min(deadline));
                 if opening.is_some_and(|line| is_accepted_line(&line, token)) {
-                    return Some(lines);
+                    return AcceptOutcome::Connected(lines);
                 }
             }
             Err(_) => std::thread::sleep(ACCEPT_POLL.min(deadline - now)),

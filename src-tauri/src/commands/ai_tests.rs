@@ -504,11 +504,62 @@ fn validate_custom_base_url_accepts_local_private_tailscale_and_public() {
 #[test]
 fn validate_custom_base_url_rejects_link_local_and_non_http_schemes() {
     assert!(validate_custom_base_url("http://169.254.169.254/latest/meta-data/").is_err());
+    assert!(validate_custom_base_url("https://169.254.169.254/latest/meta-data/").is_err());
     assert!(validate_custom_base_url("http://[fe80::1]/").is_err());
     assert!(validate_custom_base_url("ftp://x").is_err());
     assert!(validate_custom_base_url("not a url").is_err());
     // IPv4-mapped link-local must not bypass the IPv6 branch.
     assert!(validate_custom_base_url("http://[::ffff:169.254.169.254]/").is_err());
+}
+
+#[test]
+fn validate_custom_base_url_rejects_cleartext_http_for_public_hosts() {
+    assert!(validate_custom_base_url("http://api.example.com/v1").is_err());
+    assert!(validate_custom_base_url("http://8.8.8.8:8080/v1").is_err());
+    assert!(validate_custom_base_url("http://127.0.0.1:11434/v1").is_ok());
+    assert!(validate_custom_base_url("http://[::1]:11434/v1").is_ok());
+    assert!(validate_custom_base_url("http://10.0.0.5:11434/v1").is_ok());
+    assert!(validate_custom_base_url("http://172.16.0.10:11434/v1").is_ok());
+    assert!(validate_custom_base_url("https://api.example.com/v1").is_ok());
+}
+
+#[tokio::test]
+async fn shared_ai_client_does_not_follow_redirects() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let target = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{"message": {"content": "OK"}}]
+        })))
+        .mount(&target)
+        .await;
+
+    let redirector = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/chat/completions", target.uri())),
+        )
+        .mount(&redirector)
+        .await;
+
+    let result = run_openai_chat_probe(
+        &shared_ai_client(),
+        &redirector.uri(),
+        "test-model",
+        None,
+        true,
+    )
+    .await;
+    assert!(result.is_err(), "redirect must not be followed");
+    assert!(
+        target.received_requests().await.unwrap().is_empty(),
+        "redirect target must never be contacted"
+    );
 }
 
 #[test]
