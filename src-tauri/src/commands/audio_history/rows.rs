@@ -197,62 +197,48 @@ async fn save_transcription_with_recording_internal(
         writing_metadata,
     );
 
-    // Move `UnrecordedCopy` ownership into `spawn_blocking` so `store.save()`
-    // never blocks Tokio workers while `copy.recorded()` still executes in the
-    // exact same synchronous step as a successful save (abort-safe).
-    let mut owned_copy = std::mem::replace(copy, UnrecordedCopy::none());
-    let app_for_commit = app.clone();
-    let timestamp_for_commit = timestamp.clone();
-    let row_for_commit = transcription_data.clone();
-    let commit_outcome = tokio::task::spawn_blocking(move || {
-        let commit_result = take
-            .is_none_or(|(generation, delivery)| {
-                delivery.history_eligible(&app_for_commit.state::<AppState>(), generation)
-            })
-            .then(|| {
-                commit_history_row(&store, &timestamp_for_commit, row_for_commit, || {
-                    owned_copy.recorded()
-                })
-                .map_err(|e| format!("Failed to save transcription: {}", e))
-            });
-        (commit_result, owned_copy)
-    })
-    .await;
-
-    let commit_result = match commit_outcome {
-        Ok((result, returned_copy)) => {
-            *copy = returned_copy;
-            result
-        }
-        Err(e) => Some(Err(format!("History save task failed: {e}"))),
-    };
-
-    match commit_result {
-        None => {
-            log::info!(
-                "Skipped transcription history save for stale/cancelled generation {}",
-                take.map_or(0, |(generation, _)| generation)
-            );
-            None
-        }
-        Some(Err(e)) => Some(Err(e)),
-        Some(Ok(())) => {
-            crate::commands::history_index::note_added(&app, &timestamp);
-            // Emit the new transcription data to frontend for append-only update
-            let _ = emit_to_window(&app, "main", "transcription-added", transcription_data);
-
-            // Delivery takes (`take.is_some()`) emit `history-updated` immediately
-            // after this returns, which already calls `menu::runtime::refresh`.
-            // Only standalone callers refresh the tray menu here to avoid
-            // duplicating the tray rebuild on every dictation.
-            if take.is_none() {
-                crate::menu::runtime::refresh(&app);
-            }
-
-            log::info!("Saved transcription with {} characters", text.len());
-            Some(Ok(()))
-        }
+    // Commit the in-memory store entry, index revision bump, and `UnrecordedCopy`
+    // disarm TOGETHER synchronously (zero disk I/O), then offload ONLY the
+    // slow JSON disk serialization/flush (`store.save()`) to `spawn_blocking`.
+    // That way a quit/cancellation while disk save is queued can never delete a
+    // recording already owned by History or lose the in-memory row.
+    let eligible = take.is_none_or(|(generation, delivery)| {
+        delivery.history_eligible(&app.state::<AppState>(), generation)
+    });
+    if !eligible {
+        log::info!(
+            "Skipped transcription history save for stale/cancelled generation {}",
+            take.map_or(0, |(generation, _)| generation)
+        );
+        return None;
     }
+    store.set(&timestamp, transcription_data.clone());
+    crate::commands::history_index::note_added(&app, &timestamp);
+    let saved_filename = copy.filename.clone();
+    copy.recorded();
+
+    if let Err(e) = save_store_blocking(store.clone()).await {
+        store.delete(&timestamp);
+        crate::commands::history_index::note_removed(&app, &timestamp);
+        if let Some(filename) = saved_filename {
+            copy.restore_unrecorded(filename);
+        }
+        return Some(Err(format!("Failed to save transcription: {}", e)));
+    }
+
+    // Emit the new transcription data to frontend for append-only update
+    let _ = emit_to_window(&app, "main", "transcription-added", transcription_data);
+
+    // Delivery takes (`take.is_some()`) emit `history-updated` immediately
+    // after this returns, which already calls `menu::runtime::refresh`.
+    // Only standalone callers refresh the tray menu here to avoid
+    // duplicating the tray rebuild on every dictation.
+    if take.is_none() {
+        crate::menu::runtime::refresh(&app);
+    }
+
+    log::info!("Saved transcription with {} characters", text.len());
+    Some(Ok(()))
 }
 
 pub(in crate::commands::audio) async fn save_failed_transcription_if_current(
@@ -315,61 +301,50 @@ async fn save_failed_transcription_internal(
         }
     };
 
-    let mut owned_copy = std::mem::replace(copy, UnrecordedCopy::none());
-    let app_for_commit = app.clone();
-    let timestamp_for_commit = timestamp.clone();
-    let row_for_commit = transcription_data.clone();
-    let commit_outcome = tokio::task::spawn_blocking(move || {
-        let commit_result = match generation {
-            Some(generation) => {
-                let app_state = app_for_commit.state::<AppState>();
-                persist_if_current(&app_state, generation, || {
-                    commit_history_row(&store, &timestamp_for_commit, row_for_commit, || {
-                        owned_copy.recorded()
-                    })
-                    .map_err(|e| format!("Failed to save failed transcription: {}", e))
-                })
-            }
-            None => Some(
-                commit_history_row(&store, &timestamp_for_commit, row_for_commit, || {
-                    owned_copy.recorded()
-                })
-                .map_err(|e| format!("Failed to save failed transcription: {}", e)),
-            ),
-        };
-        (commit_result, owned_copy)
-    })
-    .await;
-
-    let commit_result = match commit_outcome {
-        Ok((result, returned_copy)) => {
-            *copy = returned_copy;
-            result
+    let saved_filename = match generation {
+        Some(generation) => {
+            let app_state = app.state::<AppState>();
+            let Some(saved_filename) = persist_if_current(&app_state, generation, || {
+                store.set(&timestamp, transcription_data.clone());
+                crate::commands::history_index::note_added(app, &timestamp);
+                let filename = copy.filename.clone();
+                copy.recorded();
+                filename
+            }) else {
+                log::info!(
+                    "Skipped failed-transcription history save for stale/cancelled generation {}",
+                    generation
+                );
+                return None;
+            };
+            saved_filename
         }
-        Err(e) => Some(Err(format!("History save task failed: {e}"))),
+        None => {
+            store.set(&timestamp, transcription_data.clone());
+            crate::commands::history_index::note_added(app, &timestamp);
+            let filename = copy.filename.clone();
+            copy.recorded();
+            filename
+        }
     };
 
-    match commit_result {
-        None => {
-            log::info!(
-                "Skipped failed-transcription history save for stale/cancelled generation {}",
-                generation.unwrap_or_default()
-            );
-            None
+    if let Err(e) = save_store_blocking(store.clone()).await {
+        store.delete(&timestamp);
+        crate::commands::history_index::note_removed(app, &timestamp);
+        if let Some(filename) = saved_filename {
+            copy.restore_unrecorded(filename);
         }
-        Some(Err(e)) => Some(Err(e)),
-        Some(Ok(())) => {
-            crate::commands::history_index::note_added(app, &timestamp);
-            // Emit the new transcription data to frontend
-            let _ = emit_to_window(app, "main", "transcription-added", transcription_data);
-
-            // Refresh tray menu
-            crate::menu::runtime::refresh(app);
-
-            log::info!("Saved failed transcription with recording file");
-            Some(Ok(()))
-        }
+        return Some(Err(format!("Failed to save failed transcription: {}", e)));
     }
+
+    // Emit the new transcription data to frontend
+    let _ = emit_to_window(app, "main", "transcription-added", transcription_data);
+
+    // Refresh tray menu
+    crate::menu::runtime::refresh(app);
+
+    log::info!("Saved failed transcription with recording file");
+    Some(Ok(()))
 }
 
 /// Newest history key via the managed index (falls back to a full sort when the

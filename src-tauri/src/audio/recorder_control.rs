@@ -159,9 +159,11 @@ impl super::AudioRecorder {
             Err(reporter.wav_open_failed(error))
         });
         *self.recording_handle.lock().unwrap() = Some(super::RecordingHandle {
+            generation: 0,
             stop_tx,
             thread_handle,
             capture_metrics: self.last_capture_metrics.clone(),
+            interrupt: None,
         });
         rx
     }
@@ -329,7 +331,7 @@ impl super::AudioRecorder {
     pub fn new() -> Self {
         Self {
             recording_handle: Arc::new(Mutex::new(None)),
-            active_stops: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            in_flight_stop: Arc::new(Mutex::new(None)),
             audio_level_receiver: Arc::new(Mutex::new(None)),
             silence_event_receiver: Arc::new(Mutex::new(None)),
             last_capture_metrics: Arc::new(Mutex::new(None)),
@@ -377,29 +379,28 @@ impl super::AudioRecorder {
     }
 
     pub(crate) fn idle_for_update(&self) -> bool {
-        if self.active_stops.load(Ordering::Acquire) > 0 {
-            return false;
-        }
-        self.recording_handle.try_lock().is_ok_and(|guard| {
-            guard
-                .as_ref()
-                .is_none_or(|handle| handle.thread_handle.is_finished())
-        })
-    }
-
-    /// Whether the capture thread has returned (or never started).
-    pub fn capture_thread_finished(&self) -> bool {
-        if self.active_stops.load(Ordering::Acquire) > 0 {
-            return false;
-        }
-        self.recording_handle
-            .lock()
-            .map(|guard| {
+        self.in_flight_stop
+            .try_lock()
+            .is_ok_and(|guard| guard.is_none())
+            && self.recording_handle.try_lock().is_ok_and(|guard| {
                 guard
                     .as_ref()
                     .is_none_or(|handle| handle.thread_handle.is_finished())
             })
-            .unwrap_or(true)
+    }
+
+    /// Whether the capture thread has returned (or never started).
+    pub fn capture_thread_finished(&self) -> bool {
+        !self.has_in_flight_stop()
+            && self
+                .recording_handle
+                .lock()
+                .map(|guard| {
+                    guard
+                        .as_ref()
+                        .is_none_or(|handle| handle.thread_handle.is_finished())
+                })
+                .unwrap_or(true)
     }
 
     pub fn take_silence_event_receiver(&mut self) -> Option<mpsc::Receiver<SilenceDetectorEvent>> {

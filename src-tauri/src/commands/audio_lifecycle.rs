@@ -228,6 +228,12 @@ impl UnrecordedCopy {
         self.history = None;
     }
 
+    /// Re-arm deletion when an in-memory History commit is rolled back because
+    /// disk persistence failed.
+    pub(crate) fn restore_unrecorded(&mut self, filename: String) {
+        self.filename = Some(filename);
+    }
+
     pub(super) fn revoke_unlinked_post(&mut self) -> bool {
         if self
             .history

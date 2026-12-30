@@ -1,4 +1,5 @@
-use std::sync::atomic::{compiler_fence, Ordering};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -7,55 +8,19 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{ns_string, NSArray, NSData, NSString};
 
+#[path = "macos_snapshot.rs"]
+mod snapshot_io;
+use snapshot_io::{
+    snapshot, snapshot_general_bounded, Snapshot, SnapshotAbort, SNAPSHOT_MAX_BYTES,
+    SNAPSHOT_TIME_BUDGET,
+};
+#[cfg(test)]
+use snapshot_io::{snapshot_with_limits, snapshot_with_runner, zeroize_bytes};
+
 // Explicit fallback policy: a provider read cannot identify the destination,
 // and a lazy promise loses its data if Voicetypr crashes before the first read.
 // Keep eager data and today's timer; do not describe this as a read receipt.
 const RESTORE_DELAY: Duration = Duration::from_millis(500);
-/// Hard aggregate byte cap for clipboard snapshot reads so screenshots, Office
-/// documents, or Figma payloads cannot stall dictation delivery.
-const SNAPSHOT_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// Hard wall-clock budget for snapshotting all clipboard items/representations.
-const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_millis(50);
-
-/// Overwrite sensitive clipboard bytes using volatile writes so the compiler
-/// cannot elide zeroization when a snapshot is dropped.
-fn zeroize_bytes(bytes: &mut [u8]) {
-    for byte in bytes {
-        // SAFETY: `byte` is a valid, aligned, mutable reference to an
-        // initialized `u8` owned by the slice.
-        unsafe {
-            std::ptr::write_volatile(byte, 0);
-        }
-    }
-    compiler_fence(Ordering::SeqCst);
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ZeroizingBytes(Vec<u8>);
-
-impl ZeroizingBytes {
-    fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes)
-    }
-
-    fn as_slice(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl From<Vec<u8>> for ZeroizingBytes {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self::new(bytes)
-    }
-}
-
-impl Drop for ZeroizingBytes {
-    fn drop(&mut self) {
-        zeroize_bytes(&mut self.0);
-    }
-}
-
-type Snapshot = Vec<Vec<(String, ZeroizingBytes)>>;
 
 struct Pending {
     generation: u64,
@@ -75,61 +40,6 @@ static TRANSACTIONS: Mutex<Transactions> = Mutex::new(Transactions {
     generation: 0,
     pending: None,
 });
-
-// Materialize every representation of every item before overwriting the board.
-// A failed/lazy/unreadable representation or exceeding the byte/time budget
-// disqualifies the whole snapshot; RTF, images and file URLs must never be
-// silently downgraded to plain text.
-fn snapshot(board: &NSPasteboard) -> Option<Snapshot> {
-    snapshot_with_limits(board, SNAPSHOT_MAX_BYTES, SNAPSHOT_TIME_BUDGET)
-}
-
-fn snapshot_with_limits(
-    board: &NSPasteboard,
-    max_bytes: usize,
-    time_budget: Duration,
-) -> Option<Snapshot> {
-    let started = Instant::now();
-    let count = board.changeCount();
-    let mut total_bytes: usize = 0;
-    let mut result = Vec::new();
-    let items = board.pasteboardItems()?;
-    for item in items.iter() {
-        if started.elapsed() > time_budget {
-            log::debug!(
-                "Clipboard snapshot exceeded {}ms budget; skipping restore",
-                time_budget.as_millis()
-            );
-            return None;
-        }
-        let mut formats = Vec::new();
-        for kind in item.types().iter() {
-            if started.elapsed() > time_budget {
-                log::debug!(
-                    "Clipboard snapshot exceeded {}ms budget; skipping restore",
-                    time_budget.as_millis()
-                );
-                return None;
-            }
-            let data = item.dataForType(&kind)?;
-            let next_total = total_bytes.saturating_add(data.len());
-            if next_total > max_bytes {
-                log::debug!(
-                    "Clipboard snapshot exceeded {} byte cap; skipping restore",
-                    max_bytes
-                );
-                return None;
-            }
-            total_bytes = next_total;
-            formats.push((kind.to_string(), ZeroizingBytes::new(data.to_vec())));
-        }
-        if formats.is_empty() {
-            return None;
-        }
-        result.push(formats);
-    }
-    (board.changeCount() == count).then_some(result)
-}
 
 fn restore(board: &NSPasteboard, original: &Snapshot, owned: isize) -> bool {
     restore_owned(board, original, owned, 1)
@@ -179,22 +89,33 @@ fn restore_owned(
 
 /// Capture a read-only pasteboard snapshot outside `TRANSACTIONS` unless `keep`
 /// is true or we already own `before` from a rapid back-to-back take.
-fn prepare_snapshot_unlocked(board: &NSPasteboard, keep: bool) -> (isize, Option<Arc<Snapshot>>) {
+/// When `keep == false` and the snapshot exceeds the byte cap or 50 ms budget,
+/// returns `Err` so the caller preserves the user's clipboard untouched.
+fn prepare_snapshot_unlocked(
+    board: &NSPasteboard,
+    keep: bool,
+) -> Result<(isize, Option<Arc<Snapshot>>), String> {
     let before = board.changeCount();
     if keep {
-        return (before, None);
+        return Ok((before, None));
     }
     if let Some(carried) = TRANSACTIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .carried_original(before)
     {
-        return (before, Some(carried));
+        return Ok((before, Some(carried)));
     }
-    // Read-only snapshot runs OUTSIDE `TRANSACTIONS` so slow clipboard
-    // providers cannot block `owns`, `finish`, `abandon`, or `try_copy_held`.
-    let original = snapshot(board).map(Arc::new);
-    (before, original)
+    // Read-only snapshot runs OUTSIDE `TRANSACTIONS` on a deadline-bounded
+    // worker so slow providers cannot block `owns`/`finish`/`abandon` or stall
+    // dictation past 50 ms.
+    let (snap_before, captured) =
+        snapshot_general_bounded(SNAPSHOT_MAX_BYTES, SNAPSHOT_TIME_BUDGET)
+            .map_err(|abort| abort.error_message().to_string())?;
+    if snap_before != before {
+        return Err("Clipboard changed before delivery; try again".into());
+    }
+    Ok((before, Some(Arc::new(captured))))
 }
 
 impl Transactions {
@@ -260,12 +181,14 @@ impl Transactions {
             let _ = item.setData_forType(&empty, ns_string!("org.nspasteboard.AutoGeneratedType"));
         }
         // Snapshotting may invoke another app's slow provider. Never overwrite
-        // a new copy that arrived during that operation.
+        // a new copy that arrived during that operation, and never overwrite
+        // the user's clipboard when `keep == false` without a restorable
+        // snapshot (budget exhaustion, timeout, or unreadable provider).
         if let Some(current) = retry {
             current()?;
-            if original.is_none() {
-                return Err("Clipboard snapshot unavailable".into());
-            }
+        }
+        if !keep && original.is_none() {
+            return Err(SnapshotAbort::Unavailable.error_message().into());
         }
         if board.changeCount() != before {
             return Err("Clipboard changed before delivery; try again".into());
@@ -366,7 +289,7 @@ impl Transactions {
 pub(crate) fn begin(text: &str, keep: bool) -> Result<u64, String> {
     objc2::rc::autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
-        let (before, original) = prepare_snapshot_unlocked(&board, keep);
+        let (before, original) = prepare_snapshot_unlocked(&board, keep)?;
         TRANSACTIONS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -380,7 +303,7 @@ pub(crate) fn begin_retry(
 ) -> Result<u64, String> {
     objc2::rc::autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
-        let (before, original) = prepare_snapshot_unlocked(&board, false);
+        let (before, original) = prepare_snapshot_unlocked(&board, false)?;
         TRANSACTIONS
             .lock()
             .unwrap_or_else(|e| e.into_inner())

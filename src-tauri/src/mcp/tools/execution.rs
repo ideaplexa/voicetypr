@@ -20,11 +20,11 @@ use crate::commands::settings::get_settings;
 
 const DICTATE_SILENCE_AFTER: Duration = Duration::from_secs(2);
 
-pub(super) fn reload_settings_store<R: Runtime>(app: &AppHandle<R>) -> bool {
+pub(crate) fn reload_settings_store<R: Runtime>(app: &AppHandle<R>) -> bool {
     let Ok(store) = app.store_builder("settings").disable_auto_save().build() else {
         return false;
     };
-    match store.reload_ignore_defaults() {
+    let reloaded = match store.reload_ignore_defaults() {
         Ok(()) => true,
         Err(tauri_plugin_store::Error::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound =>
@@ -38,7 +38,13 @@ pub(super) fn reload_settings_store<R: Runtime>(app: &AppHandle<R>) -> bool {
                 .is_ok()
         }
         Err(_) => false,
+    };
+    if reloaded {
+        if let Some(app_state) = app.try_state::<crate::AppState>() {
+            app_state.writing_settings_cache.invalidate();
+        }
     }
+    reloaded
 }
 
 pub(crate) fn validate_audio_file_path(path: &str) -> Result<PathBuf, String> {

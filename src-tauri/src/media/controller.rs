@@ -109,6 +109,13 @@ impl MediaPauseController {
         }
     }
 
+    /// Decide whether a back-to-back dictation on Windows should carry forward
+    /// an already-owned paused session rather than re-probing and wiping it.
+    #[cfg(any(target_os = "windows", test))]
+    pub(super) fn should_carry_forward_owned_pause(was_playing: bool, has_session: bool) -> bool {
+        was_playing && has_session
+    }
+
     /// Pause media if currently playing. Call when recording starts.
     /// Returns true if media was paused.
     pub fn pause_if_playing(&self) -> bool {
@@ -124,6 +131,15 @@ impl MediaPauseController {
         #[cfg(target_os = "windows")]
         {
             let _guard = self.lifecycle_lock.lock();
+            if Self::should_carry_forward_owned_pause(
+                self.was_playing_before_recording.load(Ordering::SeqCst),
+                self.paused_session_source_app_user_model_id
+                    .lock()
+                    .is_some(),
+            ) {
+                log::debug!("Media already paused by previous recording; keeping it paused");
+                return true;
+            }
             self.pause_if_playing_windows()
         }
 

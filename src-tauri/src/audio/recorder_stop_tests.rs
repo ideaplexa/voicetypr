@@ -8,9 +8,11 @@ fn test_wait_for_recording_end_returns_thread_result() {
     let thread_handle =
         spawn_worker(|_| Ok::<String, String>("Recording stopped by user".to_string()));
     let handle = RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
         capture_metrics: Arc::new(Mutex::new(None)),
+        interrupt: None,
     };
 
     let mut recorder = AudioRecorder::new();
@@ -31,9 +33,11 @@ fn stop_recording_surfaces_worker_error_and_clears_handle() {
     let mut recorder = AudioRecorder::new();
 
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
         capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     let err = recorder.stop_recording().unwrap_err();
@@ -59,9 +63,11 @@ fn stop_recording_requests_immediate_drain() {
     });
     let mut recorder = AudioRecorder::new();
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
         capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     assert_eq!(recorder.stop_recording().unwrap(), "stopped");
@@ -199,9 +205,11 @@ fn recording_thread_finished_is_true_after_worker_self_exits() {
     }
 
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
         capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     assert!(recorder.recording_thread_finished());
@@ -217,9 +225,11 @@ fn recording_thread_finished_is_false_while_worker_runs() {
     });
 
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
         capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     assert!(!recorder.recording_thread_finished());
@@ -601,91 +611,4 @@ fn drain_final_callback_counts_full_writer_queue_as_dropped_and_recycles() {
         recycle_rx.try_recv().is_ok(),
         "Full(Chunk) returns its chunk to the pool"
     );
-}
-
-#[tokio::test]
-async fn take_pending_stop_releases_recorder_mutex_and_tracks_active_stop_until_joined() {
-    let recorder_state = Arc::new(Mutex::new(AudioRecorder::new()));
-    let (stop_tx, stop_rx) = mpsc::channel::<RecorderCommand>();
-    let (entered_post_roll_tx, entered_post_roll_rx) = oneshot::channel::<()>();
-    let interrupt = CaptureInterrupt::default();
-    interrupt.attach(stop_tx.clone());
-
-    let expected_metrics = CaptureAudioMetrics {
-        sample_count: 4800,
-        start_to_first_audio_ms: Some(12),
-        duration_ms: 300,
-        rms: 0.05,
-        peak: 0.2,
-        max_window_rms: 0.08,
-        windows_above_rms_floor: 4,
-        ms_above_rms_floor: 80,
-        sample_rate: 16_000,
-        channels: 1,
-        speech_detected: true,
-        post_roll_ms: 5000,
-        post_roll_interrupted: true,
-        post_roll_speech_detected: false,
-        samples_at_post_roll_start: Some(4800),
-    };
-    let take_metrics = Arc::new(Mutex::new(None));
-    let worker_metrics = take_metrics.clone();
-
-    let thread_handle = spawn_worker(move |_| {
-        let cmd = stop_rx.recv().unwrap();
-        let acc = CaptureMetricsAccumulator::new(16_000, 1);
-        let stop_requested = AtomicBool::new(false);
-        let _ = entered_post_roll_tx.send(());
-        stop_after_post_roll(Some(&cmd), &stop_rx, &acc, &stop_requested);
-        *worker_metrics.lock().unwrap() = Some(expected_metrics);
-        Ok::<String, String>("Recording stopped by user".to_string())
-    });
-
-    {
-        let recorder = recorder_state.lock().unwrap();
-        *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
-            stop_tx,
-            thread_handle,
-            capture_metrics: take_metrics,
-        });
-    }
-
-    // Take the pending stop under a short lock and immediately drop the mutex.
-    let pending = {
-        let mut recorder = recorder_state.lock().unwrap();
-        assert!(recorder.is_recording());
-        recorder.take_pending_stop().unwrap().unwrap()
-    };
-
-    // Start the blocking stop wait on spawn_blocking with a long post-roll.
-    let stop_task = tokio::spawn(pending.stop_recording_with_post_roll(Duration::from_secs(5)));
-    tokio::time::timeout(Duration::from_secs(2), entered_post_roll_rx)
-        .await
-        .expect("worker must enter post-roll promptly")
-        .unwrap();
-
-    // While stop is waiting in post-roll, RecorderState's mutex is NOT held!
-    {
-        let recorder = recorder_state
-            .try_lock()
-            .expect("RecorderState mutex must not be held during stop wait");
-        assert!(!recorder.is_recording());
-        assert!(!recorder.recording_thread_finished());
-        assert!(!recorder.idle_for_update());
-        assert!(!recorder.capture_thread_finished());
-    }
-
-    // CaptureInterrupt still cuts post-roll immediately without needing the mutex.
-    interrupt.interrupt();
-    let (result, metrics) = tokio::time::timeout(Duration::from_secs(2), stop_task)
-        .await
-        .expect("stop_recording_with_post_roll must finish promptly after interrupt")
-        .unwrap();
-    assert_eq!(result, Ok("Recording stopped by user".to_string()));
-    assert_eq!(metrics, Some(expected_metrics));
-
-    // Once the stop finishes and drops PendingRecordingStop, recorder is idle.
-    let recorder = recorder_state.lock().unwrap();
-    assert!(recorder.idle_for_update());
-    assert!(recorder.capture_thread_finished());
 }

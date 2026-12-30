@@ -1,9 +1,12 @@
+mod cache;
 mod indic;
 mod result;
 mod store;
 #[cfg(test)]
 mod tests;
 mod types;
+
+pub(crate) use cache::WritingSettingsCache;
 
 #[allow(unused_imports)]
 pub use indic::{

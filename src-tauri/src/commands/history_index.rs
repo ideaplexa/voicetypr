@@ -332,12 +332,13 @@ mod tests {
     }
 
     #[test]
-    fn revision_bump_triggers_rebuild_even_when_store_length_is_unchanged() {
+    fn add_and_delete_before_notifications_still_rebuilds() {
         let mut keys = sample_keys();
         let index = HistoryIndex::default();
         index.page(keys.len(), || keys.clone(), 10);
 
-        // Store: add B, delete A (length unchanged) and bump mutation revision.
+        // Store: add B, delete A (length unchanged) with mutation revision bumped
+        // synchronously at the store write before incremental notifications arrive.
         let a = "2026-10-03T08:15:30.123456789+00:00".to_string();
         let b = "2026-10-04T09:30:00+00:00".to_string();
         keys.retain(|k| k != &a);
@@ -348,7 +349,9 @@ mod tests {
         assert_eq!(page[0], b);
         assert!(!page.contains(&a));
 
-        // Subsequent page hit stays warm without rebuilding.
+        // Late notifications are idempotent and keep the rebuilt index warm.
+        index.insert(&b);
+        index.remove(&a);
         assert_eq!(
             index.page(keys.len(), || panic!("must not rebuild"), 500),
             page_history_keys(keys.clone(), 500)

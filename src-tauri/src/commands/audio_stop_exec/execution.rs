@@ -111,7 +111,7 @@ pub(in crate::commands::audio) async fn stop_take_with_action(
             // Check if actually recording first and detach the handle under a
             // short lock so the blocking post-roll + drain + finalize wait runs
             // off the recorder mutex and off Tokio worker threads.
-            let Some(pending) = guard.take_pending_stop()? else {
+            let Some(pending) = guard.take_pending_stop(effective_post_roll)? else {
                 log::warn!("stop_recording called but not currently recording");
                 // Don't error - just return empty result; only reset if this stop owns the flow.
                 drop(guard); // Drop the lock before updating state

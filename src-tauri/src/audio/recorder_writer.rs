@@ -24,24 +24,27 @@ impl RecordingSize {
         Ok(())
     }
 }
-pub(super) const WRITER_QUEUE_CAPACITY: usize = 128; // Bounded memory; multi-second disk-stall slack.
+pub(super) const WRITER_QUEUE_CAPACITY: usize = 768; // Bounded memory; >= 2s headroom even at 128-frame 48kHz callbacks.
 
-// Hard cap on preallocated WAV-writer chunk pool memory per recording start.
-// Keeps per-start pool memory bounded to ~2–3 MiB even on hosts that advertise
-// large max buffer sizes (e.g. 65536 stereo frames = 256 KiB/chunk), while
-// preserving multi-second disk-stall headroom.
-pub(super) const WRITER_POOL_MAX_BYTES: usize = 2 * 1024 * 1024;
-pub(super) const WRITER_POOL_MIN_QUEUE: usize = 8;
+// Compact, frame-aligned per-chunk sample capacity used for the WAV writer and
+// stream-tap pools, decoupled from any host's advertised max callback size so
+// huge advertised ranges (e.g. 65536 stereo frames) never starve queue depth or
+// cause tens/hundreds of MiB of per-start allocation.
+pub(super) const POOL_CHUNK_TARGET_SAMPLES: usize = 2048;
+pub(super) const MIN_BUFFER_DURATION_MS: u64 = 2000;
+pub(super) const SMALL_CALLBACK_FRAMES: usize = 128;
 
 // Minimum capacity (in i16 samples) of each recycled chunk and each scratch
 // conversion buffer. Real audio devices never deliver per-callback buffers this
 // large, so this floor guarantees a reused buffer can swallow any realistic
 // callback payload without growing — growing would allocate on the real-time
 // audio thread and glitch the capture.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const CHUNK_CAPACITY_MIN: usize = 8192;
 // Fallback per-callback frame bound used when a host reports no buffer-size
 // range for its default input config (some ALSA/OSS setups). 8192 frames
 // comfortably exceeds the largest buffer real input devices expose.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const CHUNK_FALLBACK_FRAMES: usize = 8192;
 // Buffers preallocated beyond the writer-queue depth so one is always free while
 // another is being written and a third is being assembled in the callback. By
@@ -55,22 +58,33 @@ pub(super) const CHUNK_POOL_SLACK: usize = 4;
 // alloc-free. By conservation the channel can never contain more than
 // `WRITER_QUEUE_CAPACITY + CHUNK_POOL_SLACK` buffers at once, so this exact bound
 // makes `try_send` on the real-time thread always succeed without blocking.
+#[cfg(test)]
 pub(super) const RECYCLE_CHANNEL_CAPACITY: usize = WRITER_QUEUE_CAPACITY + CHUNK_POOL_SLACK;
 
-/// Derive bounded `(writer_queue_capacity, recycle_pool_capacity)` for a given
-/// per-chunk sample capacity so total preallocated memory stays within
-/// [`WRITER_POOL_MAX_BYTES`] (with a floor of [`WRITER_POOL_MIN_QUEUE`] queue
-/// slots) while maintaining exact conservation (`recycle == queue + slack`).
-pub(super) fn writer_pool_capacities(chunk_capacity: usize) -> (usize, usize) {
-    let bytes_per_chunk = chunk_capacity
-        .max(1)
-        .saturating_mul(std::mem::size_of::<i16>());
-    let total_chunks = (WRITER_POOL_MAX_BYTES / bytes_per_chunk).clamp(
-        WRITER_POOL_MIN_QUEUE + CHUNK_POOL_SLACK,
-        RECYCLE_CHANNEL_CAPACITY,
-    );
-    let queue_capacity = total_chunks.saturating_sub(CHUNK_POOL_SLACK).max(1);
-    (queue_capacity, queue_capacity + CHUNK_POOL_SLACK)
+/// Frame-aligned compact block capacity (in i16 samples) for preallocated RT
+/// audio pools. Always a positive multiple of `channels`.
+pub(super) fn pool_chunk_capacity(channels: usize) -> usize {
+    let ch = channels.max(1);
+    let frames = (POOL_CHUNK_TARGET_SAMPLES / ch).max(1);
+    frames * ch
+}
+
+/// Derive `(chunk_samples, writer_queue_capacity, recycle_pool_capacity)` sized
+/// to buffer at least [`MIN_BUFFER_DURATION_MS`] of [`SMALL_CALLBACK_FRAMES`]
+/// callbacks at `sample_rate` while keeping total preallocated memory compact
+/// (~1–3 MiB regardless of advertised host max buffer size) and preserving
+/// exact conservation (`recycle == queue + slack`).
+pub(super) fn writer_pool_layout(sample_rate: u32, channels: usize) -> (usize, usize, usize) {
+    let chunk_samples = pool_chunk_capacity(channels);
+    let frames_for_budget = (sample_rate.max(8_000) as u64 * MIN_BUFFER_DURATION_MS).div_ceil(1000);
+    let queue_capacity = (frames_for_budget as usize)
+        .div_ceil(SMALL_CALLBACK_FRAMES)
+        .clamp(128, WRITER_QUEUE_CAPACITY);
+    (
+        chunk_samples,
+        queue_capacity,
+        queue_capacity + CHUNK_POOL_SLACK,
+    )
 }
 
 /// Hard deadline the recording thread gives the WAV writer worker to drain its
@@ -280,12 +294,14 @@ pub(super) fn u16_to_i16(sample: u16) -> i16 {
 /// terabytes of RAM and ABORT the process on Windows (silent crash, no panic).
 /// Real input callbacks deliver at most a few thousand frames, so any reported
 /// max above this ceiling is treated as "unknown" and falls back to a safe default.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const MAX_REASONABLE_CALLBACK_FRAMES: usize = 1 << 16; // 65536 frames (~1.3s @ 48kHz)
 
 /// Sanitizes a device-reported max buffer size (in frames) into a trustworthy
 /// bound, rejecting bogus/unbounded values (0, or above
 /// [`MAX_REASONABLE_CALLBACK_FRAMES`]) so the chunk pool never preallocates from a
 /// garbage size. Returns `None` (→ caller falls back) for rejected values.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn sane_max_frames(reported_max: u32) -> Option<usize> {
     let frames = reported_max as usize;
     (1..=MAX_REASONABLE_CALLBACK_FRAMES)
@@ -322,39 +338,11 @@ pub(crate) fn find_input_device(
     }
 }
 
-/// Largest callback payload (in i16 samples) a CPAL input stream built from
-/// `config` could ever deliver on the real-time thread.
-///
-/// CPAL always delivers exactly one buffer per callback, and the host can only
-/// pick a frame count inside the device's supported buffer-size range, so the
-/// range maximum (times the channel count) bounds every callback's sample count.
-/// Sizing every preallocated chunk — and the scratch conversion buffers — to this
-/// bound means `extend_from_slice` on the real-time thread never reallocates.
-pub(super) fn max_callback_samples(
-    device: &cpal::Device,
-    config: &cpal::SupportedStreamConfig,
-) -> usize {
-    let channels = config.channels() as usize;
-    let format = config.sample_format();
-    let max_frames = device
-        .supported_input_configs()
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter(|c| c.channels() == config.channels() && c.sample_format() == format)
-        .filter_map(|c| match c.buffer_size() {
-            cpal::SupportedBufferSize::Range { max, .. } => sane_max_frames(*max),
-            cpal::SupportedBufferSize::Unknown => None,
-        })
-        .max()
-        .unwrap_or(CHUNK_FALLBACK_FRAMES);
-    chunk_capacity_for(max_frames, channels)
-}
-
 /// Pure core of [`max_callback_samples`]: the capacity (in i16 samples) needed so
 /// a reused buffer never grows for a callback delivering `max_frames` frames
 /// across `channels`. Floored at [`CHUNK_CAPACITY_MIN`] so a device that
 /// under-reports its range still leaves headroom.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn chunk_capacity_for(max_frames: usize, channels: usize) -> usize {
     max_frames.saturating_mul(channels).max(CHUNK_CAPACITY_MIN)
 }

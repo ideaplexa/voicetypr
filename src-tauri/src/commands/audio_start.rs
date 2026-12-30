@@ -174,7 +174,7 @@ pub(super) fn construct(
                 .0
                 .lock()
                 .map_err(|e| format!("Failed to acquire recorder lock: {e}"))?;
-            if recorder.is_recording() {
+            if recorder.is_recording() || recorder.has_in_flight_stop() {
                 return Err("Already recording".into());
             }
             let path = setup.path.to_str().ok_or("Invalid path encoding")?;
@@ -343,16 +343,34 @@ fn stop_owned<R: Runtime>(
     crate::recording::queue::with_record(generation, crate::command_mode::discard);
     crate::context_capture::discard(generation);
     state.capture_interrupts.interrupt(generation);
+    enum OwnedStop {
+        Pending(crate::audio::recorder::PendingRecordingStop),
+        InFlight(crate::audio::recorder::InFlightStop),
+        None,
+    }
     let recorder_state = app.state::<RecorderState>();
-    let pending_stop = recorder_state
+    let owned_stop = recorder_state
         .inner()
         .0
         .lock()
         .map_err(|e| format!("Failed to acquire recorder lock: {e}"))
-        .and_then(|mut recorder| recorder.take_pending_stop());
-    let result = pending_stop.and_then(|pending| match pending {
-        Some(pending) => pending.stop_blocking(Duration::ZERO).0,
-        None => Ok(String::new()),
+        .and_then(|mut recorder| {
+            if let Some(pending) = recorder.take_pending_stop_for(generation, Duration::ZERO)? {
+                Ok(OwnedStop::Pending(pending))
+            } else if let Some(in_flight) = recorder.in_flight_stop_for(generation) {
+                Ok(OwnedStop::InFlight(in_flight))
+            } else {
+                Ok(OwnedStop::None)
+            }
+        });
+    let result = owned_stop.and_then(|stop| match stop {
+        OwnedStop::Pending(pending) => pending.wait_blocking().0,
+        OwnedStop::InFlight(in_flight) => {
+            in_flight.interrupt_now();
+            in_flight.wait_blocking();
+            Ok(String::new())
+        }
+        OwnedStop::None => Ok(String::new()),
     });
     if let Some(files) = files {
         files.writer_stopped(

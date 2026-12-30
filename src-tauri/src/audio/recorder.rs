@@ -1,12 +1,12 @@
 use crate::utils::stop_stages::{self, Mark};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
-use super::file_feed::{FileFeed, FRAME_SAMPLES};
+use super::file_feed::FileFeed;
 use super::level_meter::AudioLevelMeter;
 use super::silence_detector::{EndOfSpeech, SilenceDetector, SilenceDetectorEvent};
 use super::stream_tap::{self, StreamTapRt, StreamTapSinkFactory};
@@ -14,6 +14,8 @@ use super::worker::{spawn_worker, Worker};
 
 #[path = "recorder_metrics.rs"]
 mod metrics;
+#[path = "recorder_stop.rs"]
+mod stop;
 #[path = "recorder_stream.rs"]
 mod stream;
 #[path = "recorder_writer.rs"]
@@ -21,13 +23,15 @@ mod writer;
 
 pub use metrics::CaptureAudioMetrics;
 use metrics::{finish_capture, CaptureMetricsAccumulator};
+use stop::RecordingHandle;
+pub use stop::{InFlightStop, PendingRecordingStop};
+use stream::{CallbackDrainState, CallbackPhase, CallbackSlice};
 pub(super) use writer::f32_to_i16;
 pub use writer::RecordingSize;
 use writer::{
-    chunk_capacity_for, drain_final_callback, enqueue_writer_chunk, finish_writer,
-    join_stream_tap_bounded, join_writer_bounded, max_callback_samples, next_writer_action,
-    write_block_or_stop, writer_pool_capacities, WriterAction, WriterMsg, STREAM_TAP_JOIN_TIMEOUT,
-    WRITER_JOIN_TIMEOUT,
+    drain_final_callback, enqueue_writer_chunk, finish_writer, join_stream_tap_bounded,
+    join_writer_bounded, next_writer_action, write_block_or_stop, writer_pool_layout, WriterAction,
+    WriterMsg, STREAM_TAP_JOIN_TIMEOUT, WRITER_JOIN_TIMEOUT,
 };
 pub(crate) use writer::{
     find_input_device, stop_error_is_disk_full, stop_error_is_incomplete,
@@ -50,9 +54,9 @@ pub const STOP_POST_ROLL: Duration = Duration::from_millis(250);
 
 pub struct AudioRecorder {
     recording_handle: Arc<Mutex<Option<RecordingHandle>>>,
-    /// Number of stops taken out of `recording_handle` whose worker join is
-    /// still in flight outside the recorder mutex.
-    active_stops: Arc<AtomicUsize>,
+    /// Detached stop currently joining off-lock so cancellation and replacement
+    /// starts coordinate cleanly without holding `RecorderState`'s mutex.
+    in_flight_stop: Arc<Mutex<Option<InFlightStop>>>,
     audio_level_receiver: Arc<Mutex<Option<mpsc::Receiver<f64>>>>,
     silence_event_receiver: Arc<Mutex<Option<mpsc::Receiver<SilenceDetectorEvent>>>>,
     last_capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
@@ -106,82 +110,6 @@ impl Drop for AudioRecorder {
     }
 }
 
-struct RecordingHandle {
-    stop_tx: mpsc::Sender<RecorderCommand>,
-    thread_handle: Worker<Result<String, String>>,
-    capture_metrics: Arc<Mutex<Option<CaptureAudioMetrics>>>,
-}
-
-/// Active recording handle detached from `AudioRecorder` so callers can release
-/// `RecorderState`'s mutex before waiting on post-roll, drain, and WAV finalize.
-pub struct PendingRecordingStop {
-    handle: Option<RecordingHandle>,
-    active_stops: Arc<AtomicUsize>,
-}
-
-impl Drop for PendingRecordingStop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.stop_tx.send(RecorderCommand::Stop {
-                post_roll: Duration::ZERO,
-            });
-        }
-        self.active_stops.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-impl PendingRecordingStop {
-    /// Send the stop command and block until the capture thread finishes or
-    /// `STOP_JOIN_TIMEOUT` elapses, returning both the stop result and this
-    /// take's capture metrics.
-    pub fn stop_blocking(
-        mut self,
-        post_roll: Duration,
-    ) -> (Result<String, String>, Option<CaptureAudioMetrics>) {
-        let Some(handle) = self.handle.take() else {
-            return (Err("Not recording".to_string()), None);
-        };
-        let result = Self::join_handle(handle.stop_tx, handle.thread_handle, post_roll);
-        let metrics = handle
-            .capture_metrics
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
-        (result, metrics)
-    }
-
-    fn stop_blocking_preserving_metrics(mut self, post_roll: Duration) -> Result<String, String> {
-        let Some(handle) = self.handle.take() else {
-            return Err("Not recording".to_string());
-        };
-        Self::join_handle(handle.stop_tx, handle.thread_handle, post_roll)
-    }
-
-    fn join_handle(
-        stop_tx: mpsc::Sender<RecorderCommand>,
-        thread_handle: Worker<Result<String, String>>,
-        post_roll: Duration,
-    ) -> Result<String, String> {
-        stop_tx.send(RecorderCommand::Stop { post_roll }).ok();
-        match thread_handle.join_within(STOP_JOIN_TIMEOUT) {
-            Some(Ok(result)) => result,
-            Some(Err(_)) => Err("Recording thread panicked".to_string()),
-            None => Err("Recording thread failed to stop within timeout".to_string()),
-        }
-    }
-
-    /// Run the blocking stop-and-join off the Tokio worker pool.
-    pub async fn stop_recording_with_post_roll(
-        self,
-        post_roll: Duration,
-    ) -> (Result<String, String>, Option<CaptureAudioMetrics>) {
-        match tokio::task::spawn_blocking(move || self.stop_blocking(post_roll)).await {
-            Ok(outcome) => outcome,
-            Err(err) => (Err(format!("Recording stop task failed: {err}")), None),
-        }
-    }
-}
-
 impl AudioRecorder {
     #[allow(clippy::too_many_arguments)]
     pub fn start_recording(
@@ -204,8 +132,9 @@ impl AudioRecorder {
             .lock()
             .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-        // Check if already recording
-        if handle_guard.is_some() {
+        // Reject starts while either a live recording or an in-flight stop is
+        // still tearing down the previous stream/writer.
+        if handle_guard.is_some() || self.has_in_flight_stop() {
             return Err("Already recording".to_string());
         }
 
@@ -225,6 +154,7 @@ impl AudioRecorder {
 
         let output_path = PathBuf::from(output_path);
         let (stop_tx, stop_rx) = mpsc::channel();
+        let handle_interrupt = capture_interrupt.clone();
         capture_interrupt.attach(stop_tx.clone());
         let (ready_tx, ready_rx) = oneshot::channel();
         let stop_tx_clone = stop_tx.clone();
@@ -247,13 +177,12 @@ impl AudioRecorder {
             }
             let (device, config) = stream::input_device_config(file_feed.as_ref(), device_name)?;
 
-            // Derive the largest callback payload (in i16 samples) this stream can
-            // ever deliver, so every preallocated chunk and scratch conversion
-            // buffer is sized to hold it without growing on the real-time thread.
-            let chunk_capacity = match &device {
-                Some(device) => max_callback_samples(device, &config),
-                None => chunk_capacity_for(FRAME_SAMPLES, 1),
-            };
+            // Use a compact frame-aligned chunk size decoupled from the host's
+            // advertised max callback range, sized to hold >= 2s of small
+            // callbacks within ~1–3 MiB; larger callbacks split cleanly across
+            // slices in `recorder_stream.rs` without RT reallocation.
+            let (chunk_capacity, writer_queue_capacity, recycle_capacity) =
+                writer_pool_layout(config.sample_rate().0, config.channels() as usize);
 
             // Initialize silence detector and level meter
             let silence_detector = Arc::new(Mutex::new(
@@ -292,7 +221,6 @@ impl AudioRecorder {
             .map_err(|error| readiness_reporter.wav_open_failed(error))?;
             capture_interrupt.wav_opened();
 
-            let (writer_queue_capacity, recycle_capacity) = writer_pool_capacities(chunk_capacity);
             let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterMsg>(writer_queue_capacity);
             // Bounded so returning a buffer is alloc-free (fixed ring buffer; no
             // per-send heap node like an unbounded channel) and, by conservation
@@ -433,6 +361,7 @@ impl AudioRecorder {
             let stop_requested = Arc::new(AtomicBool::new(false));
             let callback_drained = Arc::new(AtomicBool::new(false));
             let first_callback = Arc::new(AtomicBool::new(false));
+            let drain_state = Arc::new(CallbackDrainState::default());
 
             // Common audio processing closure
             let process_audio = {
@@ -449,40 +378,39 @@ impl AudioRecorder {
                 let capture_metrics_clone = capture_metrics.clone();
                 let first_callback_clone = first_callback.clone();
                 let capture_interrupt_rt = capture_interrupt.clone();
+                let drain_state_rt = drain_state.clone();
 
-                move |f32_samples: &[f32], i16_samples: &[i16]| {
-                    if capture_interrupt_rt.is_interrupted() {
-                        callback_drained_clone.store(true, Ordering::SeqCst);
+                move |f32_samples: &[f32], i16_samples: &[i16], slice: CallbackSlice| {
+                    let phase = drain_state_rt.begin_slice(
+                        slice,
+                        capture_interrupt_rt.is_interrupted(),
+                        &stop_requested_clone,
+                        &callback_drained_clone,
+                        &first_callback_clone,
+                    );
+                    if phase == CallbackPhase::Skip {
                         return;
                     }
-                    first_callback_clone.store(true, Ordering::SeqCst);
                     // A panic in this real-time path would unwind into CPAL's
                     // `extern "C"` WASAPI callback (CPAL wraps it in no catch_unwind)
                     // and ABORT the whole process. Catch it and drop this buffer
                     // instead of crashing — covers both the recording and the
                     // stop/drain-window callbacks (the silent Windows stop crash).
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        // Drain barrier: if stop was requested, handle final write then exit
-                        if stop_requested_clone.load(Ordering::SeqCst) {
-                            // Only write on the first callback after stop; skip all subsequent ones
-                            if !callback_drained_clone.load(Ordering::SeqCst) {
-                                // Plan 060.1: the final buffer contributes capture
-                                // speech evidence (no second scan, no allocation) and
-                                // an unwritable final buffer is counted as dropped so
-                                // the integrity check — not the no-speech gate — owns
-                                // the outcome.
-                                drain_final_callback(
-                                    f32_samples,
-                                    i16_samples,
-                                    &capture_metrics_clone,
-                                    &recycle_rx,
-                                    &writer_tx_clone,
-                                    &recycle_tx_for_drop,
-                                    &dropped_chunks_clone,
-                                    stream_tap_rt.as_ref(),
-                                );
-                                callback_drained_clone.store(true, Ordering::SeqCst);
-                            }
+                        if phase == CallbackPhase::Draining {
+                            // Plan 060.1: every slice of the final physical
+                            // callback contributes evidence and writes to the
+                            // WAV/tap before `callback_drained` is acknowledged.
+                            drain_final_callback(
+                                f32_samples,
+                                i16_samples,
+                                &capture_metrics_clone,
+                                &recycle_rx,
+                                &writer_tx_clone,
+                                &recycle_tx_for_drop,
+                                &dropped_chunks_clone,
+                                stream_tap_rt.as_ref(),
+                            );
                             return;
                         }
                         // Reuse one traversal for callback RMS and recording-wide metrics.
@@ -515,6 +443,7 @@ impl AudioRecorder {
                             stream_tap::enqueue_frame_rt(tap, i16_samples);
                         }
                     }));
+                    drain_state_rt.finish_slice(slice, phase, &callback_drained_clone);
                 }
             };
 
@@ -667,9 +596,11 @@ impl AudioRecorder {
 
         // Set the handle using the guard we already have
         *handle_guard = Some(RecordingHandle {
+            generation: recording_generation,
             stop_tx,
             thread_handle,
             capture_metrics: take_capture_metrics,
+            interrupt: Some(handle_interrupt),
         });
 
         // Store the audio level receiver
@@ -686,45 +617,28 @@ impl AudioRecorder {
 
         Ok(ready_rx)
     }
+}
 
-    /// Detach the active recording handle and clear side-channel receivers
-    /// under a short lock so the caller can release `RecorderState`'s mutex
-    /// before waiting for post-roll, drain, and WAV finalization.
-    pub fn take_pending_stop(&mut self) -> Result<Option<PendingRecordingStop>, String> {
-        let handle = self
-            .recording_handle
-            .lock()
-            .map_err(|e| format!("Failed to acquire lock: {}", e))?
-            .take();
-
-        if let Ok(mut guard) = self.silence_event_receiver.lock() {
-            guard.take();
+pub(super) fn join_recorder_worker(
+    thread_handle: Worker<Result<String, String>>,
+    deadline: Option<Instant>,
+) -> Result<String, String> {
+    let outcome = match deadline {
+        Some(deadline) => {
+            thread_handle.join_within(deadline.saturating_duration_since(Instant::now()))
         }
-        if let Ok(mut guard) = self.audio_level_receiver.lock() {
-            guard.take();
-        }
-
-        Ok(handle.map(|handle| {
-            self.active_stops.fetch_add(1, Ordering::AcqRel);
-            PendingRecordingStop {
-                handle: Some(handle),
-                active_stops: self.active_stops.clone(),
-            }
-        }))
-    }
-
-    pub fn stop_recording(&mut self) -> Result<String, String> {
-        self.stop_recording_with_post_roll(Duration::ZERO)
-    }
-
-    pub fn stop_recording_with_post_roll(&mut self, post_roll: Duration) -> Result<String, String> {
-        let Some(pending) = self.take_pending_stop()? else {
-            return Err("Not recording".to_string());
-        };
-        pending.stop_blocking_preserving_metrics(post_roll)
+        None => thread_handle.join_within(STOP_JOIN_TIMEOUT),
+    };
+    match outcome {
+        Some(Ok(result)) => result,
+        Some(Err(_)) => Err("Recording thread panicked".to_string()),
+        None => Err("Recording thread failed to stop within timeout".to_string()),
     }
 }
 
+#[cfg(test)]
+#[path = "recorder_pool_tests.rs"]
+mod pool_tests;
 #[cfg(test)]
 #[path = "recorder_stop_tests.rs"]
 mod stop_tests;

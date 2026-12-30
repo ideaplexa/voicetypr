@@ -83,9 +83,7 @@ impl ClipboardOps for Clipboard {
 #[cfg(any(not(target_os = "macos"), test))]
 pub(super) const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(500);
 
-// Platform-specific clipboard settle delay (after set_text, before paste).
-// Windows consolidates clipboard propagation + Win32 SendInput readiness into
-// one calibrated settle (previously stacked 25ms + 20ms + 50ms).
+// Platform clipboard settle delay (Windows consolidates clipboard + SendInput settle).
 #[cfg(target_os = "macos")]
 pub(super) const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(15);
 #[cfg(target_os = "windows")]
@@ -93,9 +91,7 @@ pub(super) const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(35);
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(50);
 
-// Platform-specific pre-paste delay in try_paste_with_rdev (0 = skip entirely).
-// macOS uses core-graphics and Windows uses batched Win32 SendInput (not rdev),
-// so neither needs an rdev pre-paste sleep.
+// Pre-paste rdev delay (0 on macOS/Windows: CGEvent and SendInput do not use rdev).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) const RDEV_PRE_PASTE_DELAY: Duration = Duration::from_millis(0);
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

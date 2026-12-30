@@ -76,8 +76,7 @@ pub struct AppState {
     pub(crate) config_revision: std::sync::atomic::AtomicU64,
     pub recording_config_cache:
         Arc<tokio::sync::RwLock<Option<crate::commands::audio::RecordingConfig>>>,
-    pub(crate) writing_settings_revision: std::sync::atomic::AtomicU64,
-    pub(crate) writing_settings_cache: Mutex<Option<Arc<crate::writing::WritingSettings>>>,
+    pub(crate) writing_settings_cache: crate::writing::WritingSettingsCache,
     pub license_cache: Arc<tokio::sync::RwLock<crate::commands::license::RuntimeLicenseCache>>,
     pub license_validation_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) license_check_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -127,8 +126,7 @@ impl AppState {
             window_manager: Arc::new(Mutex::new(None)),
             config_revision: Default::default(),
             recording_config_cache: Arc::new(tokio::sync::RwLock::new(None)),
-            writing_settings_revision: Default::default(),
-            writing_settings_cache: Mutex::new(None),
+            writing_settings_cache: Default::default(),
             license_cache: Arc::new(tokio::sync::RwLock::new(Default::default())),
             license_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
             license_check_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -157,18 +155,6 @@ impl AppState {
             self.stop_intent
                 .fetch_max(generation, std::sync::atomic::Ordering::Release);
         }
-    }
-
-    /// Invalidate the cached `WritingSettings` snapshot and bump its revision
-    /// so an in-flight load cannot repopulate stale data.
-    pub(crate) fn invalidate_writing_settings_cache(&self) {
-        let mut cache = self
-            .writing_settings_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        self.writing_settings_revision
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
-        *cache = None;
     }
 
     pub fn set_window_manager(&self, manager: WindowManager) {

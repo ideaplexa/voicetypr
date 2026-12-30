@@ -169,7 +169,7 @@ impl RefUnwindSafe for RecordingConfig {}
 pub async fn invalidate_recording_config_cache<R: Runtime>(app: &AppHandle<R>) {
     crate::commands::ai_lifecycle::invalidate();
     let app_state = app.state::<AppState>();
-    app_state.invalidate_writing_settings_cache();
+    app_state.writing_settings_cache.invalidate();
     let mut cache = app_state.recording_config_cache.write().await;
     app_state
         .config_revision

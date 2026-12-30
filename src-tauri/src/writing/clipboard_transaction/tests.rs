@@ -355,3 +355,53 @@ fn commit_begin_rejects_clipboard_change_between_unlocked_snapshot_and_commit() 
     assert!(err.contains("Clipboard changed"), "{err}");
     assert_eq!(snapshot(&board.0), Some(expected_newer));
 }
+
+#[test]
+fn budget_exhaustion_or_timeout_preserves_original_clipboard_without_overwriting() {
+    let board = PrivateBoard::new();
+    let original_payload = vec![vec![(
+        "public.utf8-plain-text".into(),
+        vec![b'p'; 1024].into(),
+    )]];
+    write(&board.0, &original_payload);
+    let expected = snapshot_of(&board.0);
+    let before = board.0.changeCount();
+
+    // Exceeding the byte cap produces no restorable snapshot -> commit_begin
+    // fails closed without clobbering the user's clipboard.
+    let too_large = snapshot_with_limits(&board.0, 512, Duration::from_secs(1)).map(Arc::new);
+    assert!(too_large.is_none());
+    let mut transactions = Transactions::default();
+    let err = transactions
+        .commit_begin(
+            &board.0,
+            "withheld-transcript",
+            false,
+            before,
+            too_large,
+            None,
+            || true,
+        )
+        .unwrap_err();
+    assert!(err.contains("preserving existing clipboard"), "{err}");
+    assert_eq!(board.0.changeCount(), before);
+    assert_eq!(snapshot(&board.0), Some(expected.clone()));
+
+    // A blocking provider exceeding the 50 ms deadline returns TimedOut within
+    // the deadline rather than blocking arbitrarily, and the clipboard stays intact.
+    let started = Instant::now();
+    let timed_out = snapshot_with_runner(Duration::from_millis(40), |cancelled, _| {
+        thread::sleep(Duration::from_millis(400));
+        if cancelled.load(Ordering::Acquire) {
+            return Err(SnapshotAbort::TimedOut);
+        }
+        Ok(())
+    });
+    assert_eq!(timed_out, Err(SnapshotAbort::TimedOut));
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "bounded snapshot worker took too long: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(snapshot(&board.0), Some(expected));
+}

@@ -163,6 +163,9 @@ pub(crate) use stop::{build_desktop_transcription_request, prepare_local_audio};
 #[path = "audio_history_tests.rs"]
 mod history_tests;
 #[cfg(test)]
+#[path = "audio_hotpath_tests.rs"]
+mod hotpath_tests;
+#[cfg(test)]
 #[path = "audio_tests.rs"]
 mod tests;
 

@@ -1,4 +1,3 @@
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
@@ -201,28 +200,14 @@ pub fn load_writing_settings_arc<R: tauri::Runtime>(
     let Some(app_state) = app.try_state::<crate::AppState>() else {
         return read_writing_settings_from_store(app).map(Arc::new);
     };
-
-    let revision = app_state.writing_settings_revision.load(Ordering::Acquire);
-    {
-        let cache = app_state
-            .writing_settings_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = cache.as_ref() {
-            return Ok(Arc::clone(cached));
-        }
-    }
-
+    let revision = match app_state.writing_settings_cache.get_or_revision() {
+        Ok(cached) => return Ok(cached),
+        Err(revision) => revision,
+    };
     let loaded = Arc::new(read_writing_settings_from_store(app)?);
-    {
-        let mut cache = app_state
-            .writing_settings_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if revision == app_state.writing_settings_revision.load(Ordering::Acquire) {
-            *cache = Some(Arc::clone(&loaded));
-        }
-    }
+    app_state
+        .writing_settings_cache
+        .store_if_unchanged(revision, &loaded);
     Ok(loaded)
 }
 
@@ -254,14 +239,7 @@ pub fn save_writing_settings<R: tauri::Runtime>(
         .save()
         .map_err(|e| format!("Failed to save writing settings: {}", e))?;
     if let Some(app_state) = app.try_state::<crate::AppState>() {
-        let mut cache = app_state
-            .writing_settings_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        app_state
-            .writing_settings_revision
-            .fetch_add(1, Ordering::Release);
-        *cache = Some(Arc::new(sanitized));
+        app_state.writing_settings_cache.replace(sanitized);
     }
     Ok(())
 }

@@ -105,21 +105,46 @@ async fn finish_cancel<R: RecordingRuntime>(
             .await;
     }
 
+    enum CancelStopWait {
+        Pending(crate::audio::recorder::PendingRecordingStop),
+        InFlight(crate::audio::recorder::InFlightStop),
+        None,
+    }
+
     let requested = Instant::now();
-    let Some((result, metrics)) = state.pending_start.with_current(cancel_generation, || {
+    // Detach any active handle or capture the generation's in-flight stop
+    // under short locks, then wait for teardown OUTSIDE both `pending_start`
+    // and `RecorderState` before removing files or publishing `Idle`.
+    let Some(stop_action) = state.pending_start.with_current(cancel_generation, || {
         let recorder = app.state::<RecorderState>();
-        let pending_stop = match recorder.inner().0.lock() {
+        match recorder.inner().0.lock() {
             Err(error) => Err(format!("Failed to acquire recorder lock: {error}")),
-            Ok(mut recorder) => recorder.take_pending_stop(),
-        };
-        let (result, metrics) = match pending_stop {
-            Err(error) => (Err(error), None),
-            Ok(Some(pending)) => {
-                let (stop_result, metrics) = pending.stop_blocking(Duration::ZERO);
-                (stop_result.map(|_| ()), Some(metrics))
+            Ok(mut recorder) => {
+                match recorder.take_pending_stop_for(cancel_generation, Duration::ZERO)? {
+                    Some(pending) => Ok(CancelStopWait::Pending(pending)),
+                    None => Ok(recorder
+                        .in_flight_stop_for(cancel_generation)
+                        .map_or(CancelStopWait::None, CancelStopWait::InFlight)),
+                }
             }
-            Ok(None) => (Ok(()), None),
-        };
+        }
+    }) else {
+        return Ok(false);
+    };
+    let (result, metrics) = match stop_action {
+        Err(error) => (Err(error), None),
+        Ok(CancelStopWait::Pending(pending)) => {
+            let (stop_result, metrics) = pending.wait().await;
+            (stop_result.map(|_| ()), Some(metrics))
+        }
+        Ok(CancelStopWait::InFlight(in_flight)) => {
+            in_flight.interrupt_now();
+            in_flight.wait_async().await;
+            (Ok(()), None)
+        }
+        Ok(CancelStopWait::None) => (Ok(()), None),
+    };
+    let Some((result, metrics)) = state.pending_start.with_current(cancel_generation, || {
         if let Some(path) = state.current_recording_path.take(cancel_generation) {
             if result.is_ok() {
                 crate::recording::storage::remove_finished_audio(&path);

@@ -1,12 +1,11 @@
-use super::stream::{convert_f32_bounded, convert_i16_bounded, convert_u16_bounded};
 use super::writer::{
-    chunk_capacity_for, enqueue_writer_chunk, join_stream_tap_bounded, join_writer_bounded,
-    next_writer_action, sane_max_frames, u16_to_f32, u16_to_i16, write_block, write_failure,
-    writer_pool_capacities, WriterAction, WriterMsg, CHUNK_CAPACITY_MIN, CHUNK_FALLBACK_FRAMES,
-    CHUNK_POOL_SLACK, MAX_REASONABLE_CALLBACK_FRAMES, RECYCLE_CHANNEL_CAPACITY,
-    WRITER_POOL_MAX_BYTES, WRITER_QUEUE_CAPACITY,
+    chunk_capacity_for, join_stream_tap_bounded, join_writer_bounded, next_writer_action,
+    sane_max_frames, u16_to_f32, u16_to_i16, write_block, write_failure, WriterAction, WriterMsg,
+    CHUNK_CAPACITY_MIN, CHUNK_FALLBACK_FRAMES, CHUNK_POOL_SLACK, MAX_REASONABLE_CALLBACK_FRAMES,
+    RECYCLE_CHANNEL_CAPACITY, WRITER_QUEUE_CAPACITY,
 };
 use super::*;
+use crate::audio::file_feed::FRAME_SAMPLES;
 use crate::audio::stream_tap::StreamTapWorkerSummary;
 
 /// A disk that refuses every write with `error` (an OS error code, or
@@ -285,11 +284,11 @@ fn the_take_after_an_incomplete_stop_records_and_delivers_whole() {
             take_on_disk(&worker_path, code, false)?;
             Ok::<String, String>("Recording stopped".to_string())
         });
-        *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle::for_test(
             stop_tx,
             thread_handle,
-            capture_metrics: recorder.last_capture_metrics.clone(),
-        });
+            recorder.last_capture_metrics.clone(),
+        ));
         let result = recorder.stop_recording();
         files.writer_stopped(false);
         assert!(!recorder.is_recording());
@@ -681,20 +680,15 @@ fn test_drain_flag_signaling() {
     let stop_clone = stop_requested.clone();
     let drained_clone = callback_drained.clone();
 
-    // Spawn a thread simulating the audio callback
     let handle = thread::spawn(move || {
-        // Simulate callback loop checking the drain flag
         while !stop_clone.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(1));
         }
-        // Acknowledge drain
         drained_clone.store(true, Ordering::SeqCst);
     });
 
-    // Main thread signals stop
     stop_requested.store(true, Ordering::SeqCst);
 
-    // Spin-wait for drain acknowledgment with 200ms timeout
     let drain_start = Instant::now();
     while !callback_drained.load(Ordering::SeqCst) {
         if drain_start.elapsed() > Duration::from_millis(200) {
@@ -732,110 +726,4 @@ fn test_u16_to_f32_midpoint_and_symmetry() {
     assert!((u16_to_f32(u16::MAX) - (32767.0 / 32768.0)).abs() < f32::EPSILON);
     assert_eq!(u16_to_f32(32769), 1.0 / 32768.0);
     assert_eq!(u16_to_f32(32767), -1.0 / 32768.0);
-}
-
-#[test]
-fn oversized_rt_callbacks_never_reallocate_scratch_buffers() {
-    let cap = 64;
-    let total = cap * 3 + 17;
-
-    let f32_input: Vec<f32> = (0..total)
-        .map(|i| ((i % 100) as f32 / 100.0) - 0.5)
-        .collect();
-    let mut i16_scratch = Vec::with_capacity(cap);
-    let orig_ptr = i16_scratch.as_ptr();
-    let orig_cap = i16_scratch.capacity();
-    let mut collected_i16 = Vec::new();
-    convert_f32_bounded(&f32_input, &mut i16_scratch, |f, i| {
-        assert_eq!(f.len(), i.len());
-        assert!(i.len() <= orig_cap);
-        collected_i16.extend_from_slice(i);
-    });
-    assert_eq!(i16_scratch.capacity(), orig_cap);
-    assert_eq!(i16_scratch.as_ptr(), orig_ptr);
-    assert_eq!(collected_i16.len(), total);
-
-    let i16_input: Vec<i16> = (0..total).map(|i| (i as i16).wrapping_mul(37)).collect();
-    let mut f32_scratch = Vec::with_capacity(cap);
-    let orig_f32_ptr = f32_scratch.as_ptr();
-    let orig_f32_cap = f32_scratch.capacity();
-    let mut collected_f32 = Vec::new();
-    convert_i16_bounded(&i16_input, &mut f32_scratch, |f, i| {
-        assert_eq!(f.len(), i.len());
-        assert!(f.len() <= orig_f32_cap);
-        collected_f32.extend_from_slice(f);
-    });
-    assert_eq!(f32_scratch.capacity(), orig_f32_cap);
-    assert_eq!(f32_scratch.as_ptr(), orig_f32_ptr);
-    assert_eq!(collected_f32.len(), total);
-
-    let u16_input: Vec<u16> = (0..total).map(|i| (i as u16).wrapping_mul(113)).collect();
-    let mut u16_f32 = Vec::with_capacity(cap);
-    let mut u16_i16 = Vec::with_capacity(cap);
-    let orig_u16_f32_cap = u16_f32.capacity();
-    let orig_u16_i16_cap = u16_i16.capacity();
-    let mut u16_count = 0usize;
-    convert_u16_bounded(&u16_input, &mut u16_f32, &mut u16_i16, |f, i| {
-        assert_eq!(f.len(), i.len());
-        assert!(f.len() <= orig_u16_f32_cap.min(orig_u16_i16_cap));
-        u16_count += f.len();
-    });
-    assert_eq!(u16_f32.capacity(), orig_u16_f32_cap);
-    assert_eq!(u16_i16.capacity(), orig_u16_i16_cap);
-    assert_eq!(u16_count, total);
-}
-
-#[test]
-fn enqueue_writer_chunk_splits_oversized_input_without_reallocating() {
-    let chunk_cap = 8;
-    let (pool_tx, pool_rx) = mpsc::sync_channel::<Vec<i16>>(4);
-    let mut expected_caps = Vec::new();
-    for _ in 0..2 {
-        let v = Vec::with_capacity(chunk_cap);
-        expected_caps.push(v.capacity());
-        pool_tx.send(v).unwrap();
-    }
-    let (writer_tx, writer_rx) = mpsc::sync_channel::<WriterMsg>(4);
-    let (recycle_tx, _recycle_rx) = mpsc::sync_channel::<Vec<i16>>(4);
-    let dropped = AtomicU64::new(0);
-
-    // 20 samples require 3 chunks of capacity 8, but only 2 are in the pool:
-    // the first 2 chunks are written without growing, and the 3rd is dropped.
-    let samples: Vec<i16> = (1..=20).collect();
-    enqueue_writer_chunk(&samples, &pool_rx, &writer_tx, &recycle_tx, &dropped, false);
-
-    assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    let mut received = Vec::new();
-    while let Ok(WriterMsg::Chunk(buf)) = writer_rx.try_recv() {
-        assert_eq!(buf.capacity(), expected_caps[0]);
-        received.extend_from_slice(&buf);
-    }
-    assert_eq!(received, (1..=16).collect::<Vec<i16>>());
-}
-
-#[test]
-fn writer_and_stream_pools_stay_within_memory_budget() {
-    for &chunk_capacity in &[8_192usize, 16_384, 32_768, 65_536, 131_072] {
-        let (queue_cap, recycle_cap) = writer_pool_capacities(chunk_capacity);
-        assert_eq!(recycle_cap, queue_cap + CHUNK_POOL_SLACK);
-        assert!(queue_cap >= 8);
-        let bytes = recycle_cap * chunk_capacity * std::mem::size_of::<i16>();
-        // Typical sizes stay <= 2 MiB; extreme 256 KiB chunks stay <= 3 MiB.
-        assert!(
-            bytes <= WRITER_POOL_MAX_BYTES.max(12 * chunk_capacity * 2),
-            "chunk_capacity={chunk_capacity}: writer pool {bytes} bytes too large"
-        );
-        assert!(
-            bytes <= 4 * 1024 * 1024,
-            "chunk_capacity={chunk_capacity}: writer pool {bytes} bytes exceeded 4 MiB"
-        );
-
-        let (tap_q, tap_r) = crate::audio::stream_tap::stream_pool_capacities(chunk_capacity);
-        assert_eq!(tap_r, tap_q + crate::audio::stream_tap::STREAM_POOL_SLACK);
-        let tap_bytes = tap_r * chunk_capacity * std::mem::size_of::<i16>();
-        assert!(
-            tap_bytes <= 2 * 1024 * 1024,
-            "chunk_capacity={chunk_capacity}: stream tap pool {tap_bytes} bytes exceeded 2 MiB"
-        );
-    }
 }

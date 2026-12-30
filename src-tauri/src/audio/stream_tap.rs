@@ -7,23 +7,21 @@ use crate::audio::worker::{spawn_worker, Worker};
 use crate::transcription::stream::StreamSessionGate;
 use crate::utils::logger::log_performance;
 
-pub const STREAM_QUEUE_CAPACITY: usize = 64;
+pub const STREAM_QUEUE_CAPACITY: usize = 256;
 pub const STREAM_POOL_SLACK: usize = 4;
 pub const STREAM_RECYCLE_CAPACITY: usize = STREAM_QUEUE_CAPACITY + STREAM_POOL_SLACK;
-pub const STREAM_POOL_MAX_BYTES: usize = 1024 * 1024;
-const STREAM_POOL_MIN_QUEUE: usize = 4;
 
 /// Derive bounded `(queue_capacity, recycle_capacity)` for the streaming tap
-/// pool so large host buffer capacities never trigger tens of MiB of per-start
-/// allocation while maintaining exact conservation (`recycle == queue + slack`).
+/// pool. Because callers pass compact frame-aligned chunks (<= 2048 samples =
+/// 4 KiB), keeping the full 256-slot depth uses <= 1.02 MiB total while
+/// avoiding slot starvation on small callbacks.
 pub(crate) fn stream_pool_capacities(chunk_capacity: usize) -> (usize, usize) {
     let bytes_per_chunk = chunk_capacity
         .max(1)
         .saturating_mul(std::mem::size_of::<i16>());
-    let total_chunks = (STREAM_POOL_MAX_BYTES / bytes_per_chunk).clamp(
-        STREAM_POOL_MIN_QUEUE + STREAM_POOL_SLACK,
-        STREAM_RECYCLE_CAPACITY,
-    );
+    let max_bytes = 2 * 1024 * 1024;
+    let total_chunks =
+        (max_bytes / bytes_per_chunk).clamp(64 + STREAM_POOL_SLACK, STREAM_RECYCLE_CAPACITY);
     let queue_capacity = total_chunks.saturating_sub(STREAM_POOL_SLACK).max(1);
     (queue_capacity, queue_capacity + STREAM_POOL_SLACK)
 }
