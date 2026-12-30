@@ -24,7 +24,14 @@ impl RecordingSize {
         Ok(())
     }
 }
-pub(super) const WRITER_QUEUE_CAPACITY: usize = 1024; // Bounded memory; multi-second disk-stall slack.
+pub(super) const WRITER_QUEUE_CAPACITY: usize = 128; // Bounded memory; multi-second disk-stall slack.
+
+// Hard cap on preallocated WAV-writer chunk pool memory per recording start.
+// Keeps per-start pool memory bounded to ~2–3 MiB even on hosts that advertise
+// large max buffer sizes (e.g. 65536 stereo frames = 256 KiB/chunk), while
+// preserving multi-second disk-stall headroom.
+pub(super) const WRITER_POOL_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const WRITER_POOL_MIN_QUEUE: usize = 8;
 
 // Minimum capacity (in i16 samples) of each recycled chunk and each scratch
 // conversion buffer. Real audio devices never deliver per-callback buffers this
@@ -49,6 +56,22 @@ pub(super) const CHUNK_POOL_SLACK: usize = 4;
 // `WRITER_QUEUE_CAPACITY + CHUNK_POOL_SLACK` buffers at once, so this exact bound
 // makes `try_send` on the real-time thread always succeed without blocking.
 pub(super) const RECYCLE_CHANNEL_CAPACITY: usize = WRITER_QUEUE_CAPACITY + CHUNK_POOL_SLACK;
+
+/// Derive bounded `(writer_queue_capacity, recycle_pool_capacity)` for a given
+/// per-chunk sample capacity so total preallocated memory stays within
+/// [`WRITER_POOL_MAX_BYTES`] (with a floor of [`WRITER_POOL_MIN_QUEUE`] queue
+/// slots) while maintaining exact conservation (`recycle == queue + slack`).
+pub(super) fn writer_pool_capacities(chunk_capacity: usize) -> (usize, usize) {
+    let bytes_per_chunk = chunk_capacity
+        .max(1)
+        .saturating_mul(std::mem::size_of::<i16>());
+    let total_chunks = (WRITER_POOL_MAX_BYTES / bytes_per_chunk).clamp(
+        WRITER_POOL_MIN_QUEUE + CHUNK_POOL_SLACK,
+        RECYCLE_CHANNEL_CAPACITY,
+    );
+    let queue_capacity = total_chunks.saturating_sub(CHUNK_POOL_SLACK).max(1);
+    (queue_capacity, queue_capacity + CHUNK_POOL_SLACK)
+}
 
 /// Hard deadline the recording thread gives the WAV writer worker to drain its
 /// bounded queue and finalize during stop. With the block-write fast path the
@@ -96,6 +119,103 @@ pub(super) fn next_writer_action(
     }
 }
 
+fn send_chunk_or_drop(
+    chunk: Vec<i16>,
+    writer_tx: &SyncSender<WriterMsg>,
+    recycle_tx: &SyncSender<Vec<i16>>,
+    dropped_chunks: &AtomicU64,
+    count_disconnected: bool,
+) {
+    match writer_tx.try_send(WriterMsg::Chunk(chunk)) {
+        Ok(()) => {}
+        Err(TrySendError::Full(WriterMsg::Chunk(mut chunk))) => {
+            dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            chunk.clear();
+            // try_send: never blocks or allocates on the RT thread. By
+            // conservation the recycle channel always has room.
+            let _ = recycle_tx.try_send(chunk);
+        }
+        Err(TrySendError::Full(WriterMsg::Finalize)) => {
+            if count_disconnected {
+                dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            if count_disconnected {
+                dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Real-time-safe chunk enqueue: reuses preallocated pool buffers and NEVER
+/// heap-reallocates on the audio callback thread (Invariant 1). If a host
+/// delivers more samples than a single recycled chunk's capacity, splits across
+/// preallocated chunks and counts any sub-chunk that cannot be enqueued as
+/// dropped.
+pub(super) fn enqueue_writer_chunk(
+    i16_samples: &[i16],
+    recycle_rx: &mpsc::Receiver<Vec<i16>>,
+    writer_tx: &SyncSender<WriterMsg>,
+    recycle_tx: &SyncSender<Vec<i16>>,
+    dropped_chunks: &AtomicU64,
+    count_disconnected: bool,
+) {
+    let Ok(mut chunk) = recycle_rx.try_recv() else {
+        dropped_chunks.fetch_add(1, Ordering::SeqCst);
+        return;
+    };
+    chunk.clear();
+    let cap = chunk.capacity();
+    if i16_samples.len() <= cap {
+        chunk.extend_from_slice(i16_samples);
+        send_chunk_or_drop(
+            chunk,
+            writer_tx,
+            recycle_tx,
+            dropped_chunks,
+            count_disconnected,
+        );
+        return;
+    }
+    if cap == 0 {
+        dropped_chunks.fetch_add(1, Ordering::SeqCst);
+        let _ = recycle_tx.try_send(chunk);
+        return;
+    }
+    let mut parts = i16_samples.chunks(cap);
+    if let Some(first) = parts.next() {
+        chunk.extend_from_slice(first);
+        send_chunk_or_drop(
+            chunk,
+            writer_tx,
+            recycle_tx,
+            dropped_chunks,
+            count_disconnected,
+        );
+    }
+    for part in parts {
+        let Ok(mut next) = recycle_rx.try_recv() else {
+            dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            continue;
+        };
+        next.clear();
+        if part.len() > next.capacity() {
+            dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            let _ = recycle_tx.try_send(next);
+            continue;
+        }
+        next.extend_from_slice(part);
+        send_chunk_or_drop(
+            next,
+            writer_tx,
+            recycle_tx,
+            dropped_chunks,
+            count_disconnected,
+        );
+    }
+}
+
 /// One final-callback drain step (plan 060.1), factored out so the evidence +
 /// integrity guarantees are unit-testable.
 ///
@@ -126,31 +246,14 @@ pub(super) fn drain_final_callback(
         stream_tap::enqueue_frame_rt(tap, i16_samples);
     }
 
-    let Ok(mut chunk) = recycle_rx.try_recv() else {
-        // Pool exhausted: the final buffer cannot be written — count it so
-        // the integrity check fails the recording (never silently truncate).
-        dropped_chunks.fetch_add(1, Ordering::SeqCst);
-        return;
-    };
-    chunk.clear();
-    chunk.extend_from_slice(i16_samples);
-    match writer_tx.try_send(WriterMsg::Chunk(chunk)) {
-        Ok(()) => {}
-        Err(TrySendError::Full(WriterMsg::Chunk(mut chunk))) => {
-            dropped_chunks.fetch_add(1, Ordering::SeqCst);
-            chunk.clear();
-            // Full carries the message we tried to send (never the queue
-            // front). Return that buffer to the pool for the RT thread;
-            // the drop is counted above.
-            let _ = recycle_tx.try_send(chunk);
-        }
-        // Disconnected (writer gone) counts the same way. The
-        // Full(Finalize) arm exists only for pattern totality: a Chunk
-        // send can never observe a Full carrying a different message.
-        Err(TrySendError::Full(WriterMsg::Finalize)) | Err(TrySendError::Disconnected(_)) => {
-            dropped_chunks.fetch_add(1, Ordering::SeqCst);
-        }
-    }
+    enqueue_writer_chunk(
+        i16_samples,
+        recycle_rx,
+        writer_tx,
+        recycle_tx,
+        dropped_chunks,
+        true,
+    );
 }
 
 pub(in crate::audio) fn f32_to_i16(sample: f32) -> i16 {

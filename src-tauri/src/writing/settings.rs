@@ -14,7 +14,10 @@ pub use result::{
     AiExecutionMetadata, AppliedWritingOperation, ContextHint, WritingError, WritingOperationKind,
     WritingProfile, WritingResult, WritingStageTimings, WritingWarning,
 };
-pub use store::{load_writing_settings, sanitize_writing_settings, save_writing_settings};
+pub use store::{
+    load_writing_settings, load_writing_settings_arc, sanitize_writing_settings,
+    save_writing_settings,
+};
 pub use types::{
     AgentNote, AgentNoteFrequency, AppDeliveryMode, AppFormattingRule, AppRuleStyleMode,
     CustomWord, Snippet, TermScope, TermSource, TextReplacementRule, WritingSettings,

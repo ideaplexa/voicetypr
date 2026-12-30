@@ -108,16 +108,17 @@ async fn finish_cancel<R: RecordingRuntime>(
     let requested = Instant::now();
     let Some((result, metrics)) = state.pending_start.with_current(cancel_generation, || {
         let recorder = app.state::<RecorderState>();
-        let (result, metrics) = match recorder.inner().0.lock() {
-            Err(error) => (
-                Err(format!("Failed to acquire recorder lock: {error}")),
-                None,
-            ),
-            Ok(mut recorder) if recorder.is_recording() => {
-                let result = recorder.stop_recording().map(|_| ());
-                (result, Some(recorder.take_last_capture_metrics()))
+        let pending_stop = match recorder.inner().0.lock() {
+            Err(error) => Err(format!("Failed to acquire recorder lock: {error}")),
+            Ok(mut recorder) => recorder.take_pending_stop(),
+        };
+        let (result, metrics) = match pending_stop {
+            Err(error) => (Err(error), None),
+            Ok(Some(pending)) => {
+                let (stop_result, metrics) = pending.stop_blocking(Duration::ZERO);
+                (stop_result.map(|_| ()), Some(metrics))
             }
-            Ok(_) => (Ok(()), None),
+            Ok(None) => (Ok(()), None),
         };
         if let Some(path) = state.current_recording_path.take(cancel_generation) {
             if result.is_ok() {

@@ -145,13 +145,27 @@ impl TakeRoute {
             return Self::Unavailable;
         };
         let settings = remote.lock().await;
+        Self::from_online_settings(&settings)
+    }
+
+    /// Fast synchronous equivalent of `read` when `RemoteSettings` is uncontended.
+    /// Returns `None` if the lock is currently held (caller falls back to `read`).
+    pub(super) fn try_read<R: Runtime>(app: &AppHandle<R>) -> Option<Self> {
+        let Some(remote) = app.try_state::<Mutex<RemoteSettings>>() else {
+            return Some(Self::Unavailable);
+        };
+        let settings = remote.try_lock().ok()?;
+        Some(Self::from_online_settings(&settings))
+    }
+
+    fn from_online_settings(settings: &RemoteSettings) -> Self {
         if settings
             .get_active_connection()
             .is_some_and(|c| c.status != ConnectionStatus::Online)
         {
             return Self::Unavailable;
         }
-        Self::from_settings(&settings)
+        Self::from_settings(settings)
     }
 
     fn from_settings(settings: &RemoteSettings) -> Self {

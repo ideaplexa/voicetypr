@@ -1,3 +1,4 @@
+use std::sync::atomic::{compiler_fence, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,7 +11,51 @@ use objc2_foundation::{ns_string, NSArray, NSData, NSString};
 // and a lazy promise loses its data if Voicetypr crashes before the first read.
 // Keep eager data and today's timer; do not describe this as a read receipt.
 const RESTORE_DELAY: Duration = Duration::from_millis(500);
-type Snapshot = Vec<Vec<(String, Vec<u8>)>>;
+/// Hard aggregate byte cap for clipboard snapshot reads so screenshots, Office
+/// documents, or Figma payloads cannot stall dictation delivery.
+const SNAPSHOT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Hard wall-clock budget for snapshotting all clipboard items/representations.
+const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_millis(50);
+
+/// Overwrite sensitive clipboard bytes using volatile writes so the compiler
+/// cannot elide zeroization when a snapshot is dropped.
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, aligned, mutable reference to an
+        // initialized `u8` owned by the slice.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ZeroizingBytes(Vec<u8>);
+
+impl ZeroizingBytes {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for ZeroizingBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::new(bytes)
+    }
+}
+
+impl Drop for ZeroizingBytes {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.0);
+    }
+}
+
+type Snapshot = Vec<Vec<(String, ZeroizingBytes)>>;
 
 struct Pending {
     generation: u64,
@@ -32,17 +77,51 @@ static TRANSACTIONS: Mutex<Transactions> = Mutex::new(Transactions {
 });
 
 // Materialize every representation of every item before overwriting the board.
-// A failed/lazy/unreadable representation disqualifies the whole snapshot; RTF,
-// images and file URLs must never be silently downgraded to plain text.
+// A failed/lazy/unreadable representation or exceeding the byte/time budget
+// disqualifies the whole snapshot; RTF, images and file URLs must never be
+// silently downgraded to plain text.
 fn snapshot(board: &NSPasteboard) -> Option<Snapshot> {
+    snapshot_with_limits(board, SNAPSHOT_MAX_BYTES, SNAPSHOT_TIME_BUDGET)
+}
+
+fn snapshot_with_limits(
+    board: &NSPasteboard,
+    max_bytes: usize,
+    time_budget: Duration,
+) -> Option<Snapshot> {
+    let started = Instant::now();
     let count = board.changeCount();
+    let mut total_bytes: usize = 0;
     let mut result = Vec::new();
     let items = board.pasteboardItems()?;
     for item in items.iter() {
+        if started.elapsed() > time_budget {
+            log::debug!(
+                "Clipboard snapshot exceeded {}ms budget; skipping restore",
+                time_budget.as_millis()
+            );
+            return None;
+        }
         let mut formats = Vec::new();
         for kind in item.types().iter() {
+            if started.elapsed() > time_budget {
+                log::debug!(
+                    "Clipboard snapshot exceeded {}ms budget; skipping restore",
+                    time_budget.as_millis()
+                );
+                return None;
+            }
             let data = item.dataForType(&kind)?;
-            formats.push((kind.to_string(), data.to_vec()));
+            let next_total = total_bytes.saturating_add(data.len());
+            if next_total > max_bytes {
+                log::debug!(
+                    "Clipboard snapshot exceeded {} byte cap; skipping restore",
+                    max_bytes
+                );
+                return None;
+            }
+            total_bytes = next_total;
+            formats.push((kind.to_string(), ZeroizingBytes::new(data.to_vec())));
         }
         if formats.is_empty() {
             return None;
@@ -68,7 +147,10 @@ fn restore_owned(
     for formats in original {
         let item = NSPasteboardItem::new();
         for (kind, bytes) in formats {
-            if !item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind)) {
+            if !item.setData_forType(
+                &NSData::with_bytes(bytes.as_slice()),
+                &NSString::from_str(kind),
+            ) {
                 return false;
             }
         }
@@ -95,7 +177,34 @@ fn restore_owned(
     false
 }
 
+/// Capture a read-only pasteboard snapshot outside `TRANSACTIONS` unless `keep`
+/// is true or we already own `before` from a rapid back-to-back take.
+fn prepare_snapshot_unlocked(board: &NSPasteboard, keep: bool) -> (isize, Option<Arc<Snapshot>>) {
+    let before = board.changeCount();
+    if keep {
+        return (before, None);
+    }
+    if let Some(carried) = TRANSACTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .carried_original(before)
+    {
+        return (before, Some(carried));
+    }
+    // Read-only snapshot runs OUTSIDE `TRANSACTIONS` so slow clipboard
+    // providers cannot block `owns`, `finish`, `abandon`, or `try_copy_held`.
+    let original = snapshot(board).map(Arc::new);
+    (before, original)
+}
+
 impl Transactions {
+    fn carried_original(&self, before: isize) -> Option<Arc<Snapshot>> {
+        self.pending
+            .as_ref()
+            .filter(|p| p.change_count == before)
+            .and_then(|p| p.original.clone())
+    }
+
     fn begin(&mut self, board: &NSPasteboard, text: &str, keep: bool) -> Result<u64, String> {
         self.begin_if_current(board, text, keep, None, || true)
     }
@@ -111,14 +220,29 @@ impl Transactions {
         let before = board.changeCount();
         let original = if keep {
             None
-        } else if let Some(pending) = self
-            .pending
-            .as_ref()
-            .filter(|p| p.change_count == before && p.original.is_some())
-        {
-            pending.original.clone()
+        } else if let Some(carried) = self.carried_original(before) {
+            Some(carried)
         } else {
             snapshot(board).map(Arc::new)
+        };
+        self.commit_begin(board, text, keep, before, original, retry, seal)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_begin(
+        &mut self,
+        board: &NSPasteboard,
+        text: &str,
+        keep: bool,
+        before: isize,
+        original: Option<Arc<Snapshot>>,
+        retry: Option<&dyn Fn() -> Result<(), String>>,
+        seal: impl FnOnce() -> bool,
+    ) -> Result<u64, String> {
+        let original = if keep {
+            None
+        } else {
+            self.carried_original(before).or(original)
         };
         let item = NSPasteboardItem::new();
         if !item.setString_forType(
@@ -126,6 +250,14 @@ impl Transactions {
             ns_string!("public.utf8-plain-text"),
         ) {
             return Err("Clipboard text unavailable".into());
+        }
+        if !keep {
+            // Mark transient dictation writes so clipboard history managers
+            // (Raycast, Alfred, Maccy, Paste, etc.) do not permanently record
+            // temporary paste payloads.
+            let empty = NSData::new();
+            let _ = item.setData_forType(&empty, ns_string!("org.nspasteboard.TransientType"));
+            let _ = item.setData_forType(&empty, ns_string!("org.nspasteboard.AutoGeneratedType"));
         }
         // Snapshotting may invoke another app's slow provider. Never overwrite
         // a new copy that arrived during that operation.
@@ -233,10 +365,12 @@ impl Transactions {
 
 pub(crate) fn begin(text: &str, keep: bool) -> Result<u64, String> {
     objc2::rc::autoreleasepool(|_| {
+        let board = NSPasteboard::generalPasteboard();
+        let (before, original) = prepare_snapshot_unlocked(&board, keep);
         TRANSACTIONS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .begin(&NSPasteboard::generalPasteboard(), text, keep)
+            .commit_begin(&board, text, keep, before, original, None, || true)
     })
 }
 
@@ -245,16 +379,14 @@ pub(crate) fn begin_retry(
     current: &dyn Fn() -> Result<(), String>,
 ) -> Result<u64, String> {
     objc2::rc::autoreleasepool(|_| {
+        let board = NSPasteboard::generalPasteboard();
+        let (before, original) = prepare_snapshot_unlocked(&board, false);
         TRANSACTIONS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .begin_if_current(
-                &NSPasteboard::generalPasteboard(),
-                text,
-                false,
-                Some(current),
-                || true,
-            )
+            .commit_begin(&board, text, false, before, original, Some(current), || {
+                true
+            })
     })
 }
 
@@ -338,8 +470,8 @@ pub(crate) fn verify_slow_reader() -> Result<serde_json::Value, &'static str> {
 
 fn verify_board(board: &NSPasteboard) -> Result<serde_json::Value, &'static str> {
     let original = vec![vec![
-        ("public.rtf".into(), b"{\\rtf1 fixture}".to_vec()),
-        ("public.png".into(), vec![137, 80, 78, 71]),
+        ("public.rtf".into(), b"{\\rtf1 fixture}".to_vec().into()),
+        ("public.png".into(), vec![137, 80, 78, 71].into()),
     ]];
     if !restore(board, &original, board.changeCount()) {
         return Err("fixture_setup_failed");
@@ -377,7 +509,7 @@ fn verify_board(board: &NSPasteboard) -> Result<serde_json::Value, &'static str>
     // never authorize restoration over that newer copy.
     let copy = vec![vec![(
         "public.utf8-plain-text".into(),
-        b"controlled-fixture".to_vec(),
+        b"controlled-fixture".to_vec().into(),
     )]];
     restore(board, &copy, board.changeCount());
     let protected_copy = transactions.poll(board, copied, Instant::now() + RESTORE_DELAY)

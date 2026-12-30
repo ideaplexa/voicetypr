@@ -107,7 +107,7 @@ pub(super) fn prepare<R: Runtime>(app: &AppHandle<R>, generation: u64) -> Option
             MEDIA_CONTROLLER.resume_if_we_paused();
         }
         let display = live
-            .then(|| crate::writing::load_writing_settings(app).ok())
+            .then(|| crate::writing::load_writing_settings_arc(app).ok())
             .flatten()
             .map(|writing| PreviewDisplayPolicy {
                 editing_commands: writing.editing_commands,
@@ -344,18 +344,16 @@ fn stop_owned<R: Runtime>(
     crate::context_capture::discard(generation);
     state.capture_interrupts.interrupt(generation);
     let recorder_state = app.state::<RecorderState>();
-    let result = recorder_state
+    let pending_stop = recorder_state
         .inner()
         .0
         .lock()
         .map_err(|e| format!("Failed to acquire recorder lock: {e}"))
-        .and_then(|mut recorder| {
-            if recorder.is_recording() {
-                recorder.stop_recording()
-            } else {
-                Ok(String::new())
-            }
-        });
+        .and_then(|mut recorder| recorder.take_pending_stop());
+    let result = pending_stop.and_then(|pending| match pending {
+        Some(pending) => pending.stop_blocking(Duration::ZERO).0,
+        None => Ok(String::new()),
+    });
     if let Some(files) = files {
         files.writer_stopped(
             result

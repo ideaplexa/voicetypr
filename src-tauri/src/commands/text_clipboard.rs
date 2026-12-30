@@ -84,18 +84,20 @@ impl ClipboardOps for Clipboard {
 pub(super) const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(500);
 
 // Platform-specific clipboard settle delay (after set_text, before paste).
+// Windows consolidates clipboard propagation + Win32 SendInput readiness into
+// one calibrated settle (previously stacked 25ms + 20ms + 50ms).
 #[cfg(target_os = "macos")]
 pub(super) const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(15);
 #[cfg(target_os = "windows")]
-pub(super) const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(25);
+pub(super) const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(35);
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(50);
 
 // Platform-specific pre-paste delay in try_paste_with_rdev (0 = skip entirely).
-#[cfg(target_os = "macos")]
+// macOS uses core-graphics and Windows uses batched Win32 SendInput (not rdev),
+// so neither needs an rdev pre-paste sleep.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) const RDEV_PRE_PASTE_DELAY: Duration = Duration::from_millis(0);
-#[cfg(target_os = "windows")]
-pub(super) const RDEV_PRE_PASTE_DELAY: Duration = Duration::from_millis(20);
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) const RDEV_PRE_PASTE_DELAY: Duration = Duration::from_millis(50);
 
@@ -481,7 +483,7 @@ pub(super) fn insert_via_clipboard(
     let remember_for_commands = dictation_generation.is_some()
         && app_handle
             .as_ref()
-            .and_then(|app| crate::writing::load_writing_settings(app).ok())
+            .and_then(|app| crate::writing::load_writing_settings_arc(app).ok())
             .is_some_and(|settings| settings.editing_commands);
     let wants_enter = matches!(send_request, SendRequest::Enter { .. });
     crate::insertion::voice_keys::forget_insertion();

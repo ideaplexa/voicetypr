@@ -1,4 +1,6 @@
-use tauri::AppHandle;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
 use super::super::normalize_language_scope;
@@ -174,7 +176,7 @@ pub(super) fn validate_dictionary_languages(
     })
 }
 
-pub fn load_writing_settings<R: tauri::Runtime>(
+fn read_writing_settings_from_store<R: tauri::Runtime>(
     app: &AppHandle<R>,
 ) -> Result<WritingSettings, String> {
     let store = app.store("settings").map_err(|e| e.to_string())?;
@@ -188,6 +190,46 @@ pub fn load_writing_settings<R: tauri::Runtime>(
     } else {
         Ok(WritingSettings::default())
     }
+}
+
+/// Load `WritingSettings` as a shared `Arc`, serving from `AppState`'s cache
+/// when managed and populated to avoid repeated JSON deserialization and
+/// sanitization on hot dictation paths.
+pub fn load_writing_settings_arc<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Arc<WritingSettings>, String> {
+    let Some(app_state) = app.try_state::<crate::AppState>() else {
+        return read_writing_settings_from_store(app).map(Arc::new);
+    };
+
+    let revision = app_state.writing_settings_revision.load(Ordering::Acquire);
+    {
+        let cache = app_state
+            .writing_settings_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.as_ref() {
+            return Ok(Arc::clone(cached));
+        }
+    }
+
+    let loaded = Arc::new(read_writing_settings_from_store(app)?);
+    {
+        let mut cache = app_state
+            .writing_settings_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if revision == app_state.writing_settings_revision.load(Ordering::Acquire) {
+            *cache = Some(Arc::clone(&loaded));
+        }
+    }
+    Ok(loaded)
+}
+
+pub fn load_writing_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<WritingSettings, String> {
+    load_writing_settings_arc(app).map(|settings| (*settings).clone())
 }
 
 pub fn save_writing_settings<R: tauri::Runtime>(
@@ -210,5 +252,16 @@ pub fn save_writing_settings<R: tauri::Runtime>(
     );
     store
         .save()
-        .map_err(|e| format!("Failed to save writing settings: {}", e))
+        .map_err(|e| format!("Failed to save writing settings: {}", e))?;
+    if let Some(app_state) = app.try_state::<crate::AppState>() {
+        let mut cache = app_state
+            .writing_settings_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        app_state
+            .writing_settings_revision
+            .fetch_add(1, Ordering::Release);
+        *cache = Some(Arc::new(sanitized));
+    }
+    Ok(())
 }

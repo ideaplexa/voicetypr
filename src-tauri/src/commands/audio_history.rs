@@ -25,6 +25,8 @@ pub(crate) use entries::{
     is_duplicate_transcription, page_history_keys, reconcile_transcription_history_entry,
 };
 pub(super) use rows::save_failed_transcription_if_current;
+#[cfg(test)]
+pub(super) use rows::save_store_blocking;
 pub(crate) use rows::{
     build_success_transcription_row, commit_history_row,
     save_transcription_with_recording_if_current,

@@ -24,6 +24,8 @@ pub struct RecordingConfig {
     pub transcription_task: String,
     pub final_text_language: String,
     pub show_recording_status: bool,
+    pub selected_microphone: Option<String>,
+    pub auto_paste_transcription: bool,
     // Internal cache metadata
     pub(super) loaded_at: Instant,
 }
@@ -130,6 +132,13 @@ impl RecordingConfig {
                 .get("show_recording_status")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
+            selected_microphone: store
+                .get("selected_microphone")
+                .and_then(|v| v.as_str().map(|s| s.to_string())),
+            auto_paste_transcription: store
+                .get("auto_paste_transcription")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| Settings::default().auto_paste_transcription),
             loaded_at: Instant::now(),
         };
         let mut config = config;
@@ -160,6 +169,7 @@ impl RefUnwindSafe for RecordingConfig {}
 pub async fn invalidate_recording_config_cache<R: Runtime>(app: &AppHandle<R>) {
     crate::commands::ai_lifecycle::invalidate();
     let app_state = app.state::<AppState>();
+    app_state.invalidate_writing_settings_cache();
     let mut cache = app_state.recording_config_cache.write().await;
     app_state
         .config_revision

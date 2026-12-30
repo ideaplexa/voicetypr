@@ -51,6 +51,64 @@ pub(super) fn input_device_config(
     Ok((device, config))
 }
 
+/// Convert an F32 callback buffer into `i16_scratch` in bounded chunks so an
+/// oversized host callback can never reallocate on the real-time audio thread.
+pub(super) fn convert_f32_bounded<F: FnMut(&[f32], &[i16])>(
+    data: &[f32],
+    i16_scratch: &mut Vec<i16>,
+    mut process_audio: F,
+) {
+    let cap = i16_scratch.capacity();
+    if cap == 0 || data.is_empty() {
+        return;
+    }
+    for slice in data.chunks(cap) {
+        i16_scratch.clear();
+        i16_scratch.extend(slice.iter().map(|&sample| f32_to_i16(sample)));
+        process_audio(slice, i16_scratch);
+    }
+}
+
+/// Convert an I16 callback buffer into `f32_scratch` in bounded chunks so an
+/// oversized host callback can never reallocate on the real-time audio thread.
+pub(super) fn convert_i16_bounded<F: FnMut(&[f32], &[i16])>(
+    data: &[i16],
+    f32_scratch: &mut Vec<f32>,
+    mut process_audio: F,
+) {
+    let cap = f32_scratch.capacity();
+    if cap == 0 || data.is_empty() {
+        return;
+    }
+    for slice in data.chunks(cap) {
+        f32_scratch.clear();
+        f32_scratch.extend(slice.iter().map(|&sample| i16_to_f32(sample)));
+        process_audio(f32_scratch, slice);
+    }
+}
+
+/// Convert a U16 callback buffer into `f32_scratch` and `i16_scratch` in
+/// bounded chunks so an oversized host callback can never reallocate on the
+/// real-time audio thread.
+pub(super) fn convert_u16_bounded<F: FnMut(&[f32], &[i16])>(
+    data: &[u16],
+    f32_scratch: &mut Vec<f32>,
+    i16_scratch: &mut Vec<i16>,
+    mut process_audio: F,
+) {
+    let cap = f32_scratch.capacity().min(i16_scratch.capacity());
+    if cap == 0 || data.is_empty() {
+        return;
+    }
+    for slice in data.chunks(cap) {
+        f32_scratch.clear();
+        f32_scratch.extend(slice.iter().map(|&sample| u16_to_f32(sample)));
+        i16_scratch.clear();
+        i16_scratch.extend(slice.iter().map(|&sample| u16_to_i16(sample)));
+        process_audio(f32_scratch, i16_scratch);
+    }
+}
+
 pub(super) fn build_capture_stream<F, E>(
     device: &Option<cpal::Device>,
     config: &cpal::SupportedStreamConfig,
@@ -75,12 +133,7 @@ where
                 .build_input_stream(
                     &config.config(),
                     move |data: &[f32], _: &_| {
-                        // Convert F32 to I16 with proper clamping to avoid distortion
-                        i16_scratch.clear();
-                        i16_scratch.extend(data.iter().map(|&sample| f32_to_i16(sample)));
-
-                        // Process audio
-                        process_audio(data, &i16_scratch);
+                        convert_f32_bounded(data, &mut i16_scratch, &process_audio);
                     },
                     err_fn,
                     None,
@@ -94,12 +147,7 @@ where
                 .build_input_stream(
                     &config.config(),
                     move |data: &[i16], _: &_| {
-                        // Convert I16 to F32 for processing
-                        f32_scratch.clear();
-                        f32_scratch.extend(data.iter().map(|&sample| i16_to_f32(sample)));
-
-                        // Process audio
-                        process_audio(&f32_scratch, data);
+                        convert_i16_bounded(data, &mut f32_scratch, &process_audio);
                     },
                     err_fn,
                     None,
@@ -114,16 +162,12 @@ where
                 .build_input_stream(
                     &config.config(),
                     move |data: &[u16], _: &_| {
-                        // Convert U16 to F32 for processing
-                        f32_scratch.clear();
-                        f32_scratch.extend(data.iter().map(|&sample| u16_to_f32(sample)));
-
-                        // Convert U16 to I16 for writing
-                        i16_scratch.clear();
-                        i16_scratch.extend(data.iter().map(|&sample| u16_to_i16(sample)));
-
-                        // Process audio
-                        process_audio(&f32_scratch, &i16_scratch);
+                        convert_u16_bounded(
+                            data,
+                            &mut f32_scratch,
+                            &mut i16_scratch,
+                            &process_audio,
+                        );
                     },
                     err_fn,
                     None,

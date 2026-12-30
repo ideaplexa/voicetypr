@@ -78,8 +78,6 @@ pub(in crate::commands::audio) async fn stop_take_with_action(
     // DO NOT request cancellation here - we want transcription to complete!
     // Cancellation should only happen in cancel_recording command
 
-    let capture_metrics;
-    let silence_stopped;
     let mut mic_dropped = false;
     let mut disk_full = false;
     let mut incomplete = false;
@@ -93,96 +91,115 @@ pub(in crate::commands::audio) async fn stop_take_with_action(
     if action != StopAction::Silence && !post_roll.is_zero() {
         crate::whisper::eager_final::release_mark(task_generation);
     }
+    let effective_post_roll =
+        crate::recording::secure_input::post_roll(&app_state, task_generation, post_roll);
+    let stopped;
+    let capture_metrics;
     {
-        let mut recorder = state
-            .inner()
-            .0
-            .lock()
-            .map_err(|e| format!("Failed to acquire recorder lock: {}", e))?;
+        let recorder = {
+            let mut guard = state
+                .inner()
+                .0
+                .lock()
+                .map_err(|e| format!("Failed to acquire recorder lock: {}", e))?;
 
-        if recording_generation_is_stale(task_generation) {
-            finalizer.settled();
-            return Ok(String::new());
-        }
-
-        // Check if actually recording first
-        if !recorder.is_recording() {
-            log::warn!("stop_recording called but not currently recording");
-            // Don't error - just return empty result; only reset if this stop owns the flow.
-            drop(recorder); // Drop the lock before updating state
-            if stop_should_reset_to_idle(entry_state) {
-                start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
-            } else if entry_state == RecordingState::Stopping
-                && !transcription_task_in_flight(task_generation)
-            {
-                // A prior stop left us stuck in Stopping with no in-flight
-                // transcription to advance the state (e.g. it errored before
-                // spawning the transcription task). Recover to Idle so the
-                // hotkey/UI is not frozen until restart. Only safe when no
-                // transcription task is running; otherwise the legit task will
-                // flip Stopping -> Transcribing on its own.
-                log::warn!(
-                    "stop_recording: recovering from stuck Stopping state (no transcription in flight)"
-                );
-                start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
-            } else {
-                log::debug!(
-                    "stop_recording: stop/transcribe already in progress (entry state={:?}); not overriding",
-                    entry_state
-                );
+            if recording_generation_is_stale(task_generation) {
+                finalizer.settled();
+                return Ok(String::new());
             }
-            finalizer.settled();
-            return Ok(String::new());
-        }
 
-        let stopped = recorder.stop_recording_with_post_roll(
-            crate::recording::secure_input::post_roll(&app_state, task_generation, post_roll),
-        );
-        silence_stopped = action == StopAction::Silence && stopped.is_ok();
-        let stop_message = match stopped {
-            Ok(msg) => msg,
-            Err(e) => {
-                writer_pending = crate::recording::storage::writer_may_be_running(&e);
-                mic_dropped = e.starts_with("Audio device error:");
-                disk_full = crate::audio::recorder::stop_error_is_disk_full(&e);
-                incomplete = crate::audio::recorder::stop_error_is_incomplete(&e);
-                stop_os_error = crate::commands::dictation_telemetry::OsError::in_message(&e);
-                log::error!("Recorder stop returned error");
-                if crate::audio::recorder::stop_error_is_integrity_failure(&e) {
-                    stop_integrity_failure = true;
-                } else if crate::audio::recorder::stop_error_is_unfinalized(&e) {
-                    stop_unfinalized = true;
+            // Check if actually recording first and detach the handle under a
+            // short lock so the blocking post-roll + drain + finalize wait runs
+            // off the recorder mutex and off Tokio worker threads.
+            let Some(pending) = guard.take_pending_stop()? else {
+                log::warn!("stop_recording called but not currently recording");
+                // Don't error - just return empty result; only reset if this stop owns the flow.
+                drop(guard); // Drop the lock before updating state
+                if stop_should_reset_to_idle(entry_state) {
+                    start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
+                } else if entry_state == RecordingState::Stopping
+                    && !transcription_task_in_flight(task_generation)
+                {
+                    // A prior stop left us stuck in Stopping with no in-flight
+                    // transcription to advance the state (e.g. it errored before
+                    // spawning the transcription task). Recover to Idle so the
+                    // hotkey/UI is not frozen until restart. Only safe when no
+                    // transcription task is running; otherwise the legit task will
+                    // flip Stopping -> Transcribing on its own.
+                    log::warn!(
+                        "stop_recording: recovering from stuck Stopping state (no transcription in flight)"
+                    );
+                    start_cleanup::update_state(&app, task_generation, RecordingState::Idle, None);
+                } else {
+                    log::debug!(
+                        "stop_recording: stop/transcribe already in progress (entry state={:?}); not overriding",
+                        entry_state
+                    );
                 }
-                format!("Recorder stop error: {}", e)
-            }
+                finalizer.settled();
+                return Ok(String::new());
+            };
+            pending
         };
-        capture_metrics = recorder.take_last_capture_metrics();
-        crate::audio::tail_shadow::released(task_generation, stop_start);
-        log::info!("{}", stop_message);
-        if let Some(metrics) = capture_metrics {
-            if let Some(first_audio_ms) = metrics.start_to_first_audio_ms {
-                log::info!("⏱️ [REC TIMING] start_to_first_audio_ms={first_audio_ms}");
-            }
-            log::info!(
-                "Stop post-roll: post_roll_ms={}, post_roll_interrupted={}, post_roll_speech_detected={}",
-                metrics.post_roll_ms,
-                metrics.post_roll_interrupted,
-                metrics.post_roll_speech_detected
-            );
-        }
+        let stop_fut = recorder.stop_recording_with_post_roll(effective_post_roll);
+        (stopped, capture_metrics) = stop_fut.await;
+    } // MutexGuard dropped here before waiting on spawn_blocking
 
-        // Monitor system resources after recording stop
-        #[cfg(debug_assertions)]
-        system_monitor::log_resources_after_operation(
-            "RECORDING_STOP",
-            stop_start.elapsed().as_millis() as u64,
+    let silence_stopped = action == StopAction::Silence && stopped.is_ok();
+    let stop_message = match stopped {
+        Ok(msg) => msg,
+        Err(e) => {
+            writer_pending = crate::recording::storage::writer_may_be_running(&e);
+            mic_dropped = e.starts_with("Audio device error:");
+            disk_full = crate::audio::recorder::stop_error_is_disk_full(&e);
+            incomplete = crate::audio::recorder::stop_error_is_incomplete(&e);
+            stop_os_error = crate::commands::dictation_telemetry::OsError::in_message(&e);
+            log::error!("Recorder stop returned error");
+            if crate::audio::recorder::stop_error_is_integrity_failure(&e) {
+                stop_integrity_failure = true;
+            } else if crate::audio::recorder::stop_error_is_unfinalized(&e) {
+                stop_unfinalized = true;
+            }
+            format!("Recorder stop error: {}", e)
+        }
+    };
+    crate::audio::tail_shadow::released(task_generation, stop_start);
+    log::info!("{}", stop_message);
+    if let Some(metrics) = capture_metrics {
+        if let Some(first_audio_ms) = metrics.start_to_first_audio_ms {
+            log::info!("⏱️ [REC TIMING] start_to_first_audio_ms={first_audio_ms}");
+        }
+        log::info!(
+            "Stop post-roll: post_roll_ms={}, post_roll_interrupted={}, post_roll_speech_detected={}",
+            metrics.post_roll_ms,
+            metrics.post_roll_interrupted,
+            metrics.post_roll_speech_detected
         );
-    } // MutexGuard dropped here BEFORE any await
+    }
+
+    // Monitor system resources after recording stop
+    #[cfg(debug_assertions)]
+    system_monitor::log_resources_after_operation(
+        "RECORDING_STOP",
+        stop_start.elapsed().as_millis() as u64,
+    );
     crate::recording::headless::capture(task_generation, stop_requested, capture_metrics);
 
-    app_state.pending_start.with_current(task_generation, || {
-        MEDIA_CONTROLLER.resume_if_we_paused();
-    });
+    // Offload media resume (which joins macOS pause polling and spawns osascript)
+    // to spawn_blocking so transcription begins immediately. Guarded by the
+    // controller's epoch so a newer take's pause is never undone.
+    if !crate::recording::headless::is(task_generation) {
+        let resume_epoch = app_state.pending_start.with_current(task_generation, || {
+            MEDIA_CONTROLLER
+                .has_pending_or_active_pause()
+                .then(|| MEDIA_CONTROLLER.epoch())
+        });
+        if let Some(Some(epoch)) = resume_epoch {
+            tokio::task::spawn_blocking(move || {
+                MEDIA_CONTROLLER.resume_if_we_paused_at(epoch);
+            });
+        }
+    }
     let capture_files = app_state.capture_files.take(task_generation);
     let route = app_state.capture_route.take(task_generation);
     if let Some(files) = &capture_files {

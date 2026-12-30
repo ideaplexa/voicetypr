@@ -19,6 +19,8 @@ fn parakeet_config() -> RecordingConfig {
         transcription_task: "transcribe".to_string(),
         final_text_language: "en".to_string(),
         show_recording_status: true,
+        selected_microphone: None,
+        auto_paste_transcription: true,
         loaded_at: std::time::Instant::now(),
     }
 }

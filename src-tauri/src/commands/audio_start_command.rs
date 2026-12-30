@@ -115,7 +115,11 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
                     "Selected remote unavailable. Reconnect or choose another source.",
                 ));
             }
-            if route != route::TakeRoute::read(&app).await {
+            let current_route = match route::TakeRoute::try_read(&app) {
+                Some(current) => current,
+                None => route::TakeRoute::read(&app).await,
+            };
+            if route != current_route {
                 return Err(crate::outcome::fail_now(
                     &app,
                     crate::outcome::Outcome::StartFailed(crate::outcome::StartFailure::Other),
@@ -124,7 +128,11 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
             }
             R::validate(&app).await?;
             start_cleanup::validate_capture_disk_space(&app, source)?;
-            if route != route::TakeRoute::read(&app).await {
+            let post_validate_route = match route::TakeRoute::try_read(&app) {
+                Some(current) => current,
+                None => route::TakeRoute::read(&app).await,
+            };
+            if route != post_validate_route {
                 return Err(crate::outcome::fail_now(
                     &app,
                     crate::outcome::Outcome::StartFailed(crate::outcome::StartFailure::Other),
@@ -307,31 +315,32 @@ pub(crate) async fn start_recording_with_permit<R: RecordingRuntime>(
         start_cleanup::abort_start(&app, Some(&capture_files), recording_generation)?;
         return Ok(false);
     }
-    // Get selected microphone from settings (before acquiring recorder lock)
-    log::debug!(
-        "⏱️ [REC TIMING] getting microphone settings (+{}ms)",
-        recording_start.elapsed().as_millis()
-    );
-    let selected_microphone = match get_settings(app.clone()).await {
-        Ok(settings) => {
-            if let Some(mic) = settings.selected_microphone {
-                log::info!("Using selected microphone: {}", mic);
-                Some(mic)
-            } else {
-                log::info!("Using default microphone");
-                None
-            }
+    // Read selected microphone from cached RecordingConfig (avoids a full
+    // `get_settings` deserialization on every recording start).
+    let selected_microphone = match config.selected_microphone.clone() {
+        Some(mic) => {
+            log::info!("Using selected microphone: {}", mic);
+            Some(mic)
         }
-        Err(e) => {
-            log::warn!(
-                "Failed to get settings for microphone selection: {}. Using default.",
-                e
-            );
+        None => {
+            log::info!("Using default microphone");
             None
         }
     };
 
-    let route = route.confirm(route::TakeRoute::read(&app).await);
+    // Direct routes were just verified via `route.admits` above and are
+    // re-checked synchronously inside `start_cleanup::construct` with no await
+    // in between; only non-direct (Remote) routes need an extra online-status
+    // confirmation here.
+    let route = if route.direct() {
+        route
+    } else {
+        let current = match route::TakeRoute::try_read(&app) {
+            Some(current) => current,
+            None => route::TakeRoute::read(&app).await,
+        };
+        route.confirm(current)
+    };
 
     if !start_permit.is_current(&app)
         || recording_generation_is_stale(recording_generation)

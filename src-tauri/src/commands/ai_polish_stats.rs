@@ -11,7 +11,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
-use crate::commands::history_index::{compare_history_keys, HistoryIndex};
+use crate::commands::history_index::{sort_history_keys, HistoryIndex};
 
 const CACHE_TTL: Duration = Duration::from_secs(5);
 const MAX_HISTORY_ROWS: usize = 300;
@@ -200,15 +200,9 @@ pub async fn get_ai_polish_stats(app: AppHandle) -> Result<Vec<AiPolishModelStat
             .store("transcriptions")
             .map_err(|_| "Unable to read polish history".to_string())?;
         let keys = match app.try_state::<HistoryIndex>() {
-            Some(index) => index.page(
-                store.length(),
-                |key| store.has(key),
-                || store.keys(),
-                MAX_HISTORY_ROWS,
-            ),
+            Some(index) => index.page(store.length(), || store.keys(), MAX_HISTORY_ROWS),
             None => {
-                let mut keys = store.keys();
-                keys.sort_unstable_by(|a, b| compare_history_keys(a, b));
+                let mut keys = sort_history_keys(store.keys());
                 keys.truncate(MAX_HISTORY_ROWS);
                 keys
             }
@@ -227,6 +221,7 @@ pub async fn get_ai_polish_stats(app: AppHandle) -> Result<Vec<AiPolishModelStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::history_index::compare_history_keys;
     use serde_json::json;
 
     fn entry(

@@ -161,6 +161,7 @@ impl super::AudioRecorder {
         *self.recording_handle.lock().unwrap() = Some(super::RecordingHandle {
             stop_tx,
             thread_handle,
+            capture_metrics: self.last_capture_metrics.clone(),
         });
         rx
     }
@@ -328,6 +329,7 @@ impl super::AudioRecorder {
     pub fn new() -> Self {
         Self {
             recording_handle: Arc::new(Mutex::new(None)),
+            active_stops: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             audio_level_receiver: Arc::new(Mutex::new(None)),
             silence_event_receiver: Arc::new(Mutex::new(None)),
             last_capture_metrics: Arc::new(Mutex::new(None)),
@@ -348,6 +350,7 @@ impl super::AudioRecorder {
         self.end_of_speech = end_of_speech;
     }
 
+    #[allow(dead_code)]
     pub fn take_last_capture_metrics(&self) -> Option<CaptureAudioMetrics> {
         self.last_capture_metrics
             .lock()
@@ -374,6 +377,9 @@ impl super::AudioRecorder {
     }
 
     pub(crate) fn idle_for_update(&self) -> bool {
+        if self.active_stops.load(Ordering::Acquire) > 0 {
+            return false;
+        }
         self.recording_handle.try_lock().is_ok_and(|guard| {
             guard
                 .as_ref()
@@ -383,6 +389,9 @@ impl super::AudioRecorder {
 
     /// Whether the capture thread has returned (or never started).
     pub fn capture_thread_finished(&self) -> bool {
+        if self.active_stops.load(Ordering::Acquire) > 0 {
+            return false;
+        }
         self.recording_handle
             .lock()
             .map(|guard| {

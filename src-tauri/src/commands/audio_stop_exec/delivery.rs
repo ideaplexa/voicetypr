@@ -263,10 +263,11 @@ pub(super) async fn process_successful_transcription(input: SuccessfulTranscript
     }
     dictation_telemetry.landing_permitted();
     // Now handle text insertion or clipboard copy based on auto_paste_transcription.
-    // Missing setting keys default inside get_settings; actual settings-read failures fail closed
-    // to avoid surprising paste into the wrong app.
-    let auto_paste = match get_settings(app_for_process.clone()).await {
-        Ok(settings) => settings.auto_paste_transcription,
+    // Read from cached RecordingConfig to avoid a full `get_settings` scan on
+    // every delivery; actual config-read failures fail closed to avoid
+    // surprising paste into the wrong app.
+    let auto_paste = match get_recording_config(&app_for_process).await {
+        Ok(config) => config.auto_paste_transcription,
         Err(error) => {
             log::error!("Failed to read auto-paste setting: {}", error);
             false
