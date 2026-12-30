@@ -159,6 +159,37 @@ struct TranscriptPart {
     text: Option<String>,
 }
 
+static GEMINI_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+fn build_gemini_client(loopback: bool) -> Result<reqwest::Client, GeminiError> {
+    // Never follow HTTP redirects so `x-goog-api-key` cannot leak to another origin.
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10));
+    if loopback {
+        builder = builder.no_proxy();
+    } else {
+        #[cfg(not(test))]
+        {
+            builder = builder.https_only(true);
+        }
+    }
+    builder.build().map_err(|e| transport_error(&e))
+}
+
+fn http_client_for(loopback: bool) -> Result<reqwest::Client, GeminiError> {
+    if loopback {
+        // Loopback endpoints (tests or local HTTP) bypass proxies and HTTPS-only
+        // enforcement and use isolated pools so recycled test ports never collide.
+        build_gemini_client(true)
+    } else if let Some(client) = GEMINI_CLIENT.get() {
+        Ok(client.clone())
+    } else {
+        let built = build_gemini_client(false)?;
+        Ok(GEMINI_CLIENT.get_or_init(|| built).clone())
+    }
+}
+
 pub async fn transcribe(
     path: &Path,
     api_key: &str,
@@ -170,14 +201,7 @@ pub async fn transcribe(
         return Err(GeminiError::Auth);
     }
     key.set_sensitive(true);
-    let mut client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(config.timeout);
-    if loopback {
-        client = client.no_proxy();
-    }
-    let client = client.build().map_err(|e| transport_error(&e))?;
+    let client = http_client_for(loopback)?;
 
     let audio = read_audio(path).await?;
     let vocabulary = sanitize_vocabulary(config.vocabulary);
@@ -205,6 +229,7 @@ pub async fn transcribe(
 
     let mut response = client
         .post(endpoint)
+        .timeout(config.timeout)
         .header("x-goog-api-key", key)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body)
@@ -289,16 +314,10 @@ async fn validate_key_at(base_url: &str, api_key: &str) -> Result<(), GeminiErro
         return Err(GeminiError::Auth);
     }
     key.set_sensitive(true);
-    let mut client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(15));
-    if loopback {
-        client = client.no_proxy();
-    }
-    let client = client.build().map_err(|e| transport_error(&e))?;
+    let client = http_client_for(loopback)?;
     let response = client
         .get(endpoint)
+        .timeout(Duration::from_secs(15))
         .header("x-goog-api-key", key)
         .send()
         .await

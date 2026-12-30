@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::{Condvar, Mutex};
 use tauri::{AppHandle, Manager};
 
 use crate::AppState;
@@ -7,6 +9,10 @@ use crate::AppState;
 /// Watches for display/monitor configuration changes and repositions floating windows.
 pub struct DisplayWatcher {
     started: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    #[cfg(target_os = "windows")]
+    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     app: AppHandle,
 }
 
@@ -14,6 +20,10 @@ impl DisplayWatcher {
     pub fn new(app: AppHandle) -> Self {
         Self {
             started: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "windows")]
+            stop: Arc::new((Mutex::new(false), Condvar::new())),
+            #[cfg(target_os = "windows")]
+            handle: Mutex::new(None),
             app,
         }
     }
@@ -85,22 +95,27 @@ impl DisplayWatcher {
 
     #[cfg(target_os = "windows")]
     fn start_windows(&self) {
-        // On Windows, we use a polling approach since WM_DISPLAYCHANGE requires a window message loop
-        // The polling checks for display geometry changes every 2 seconds
+        // On Windows, we use a polling approach since WM_DISPLAYCHANGE requires a window message loop.
+        // Wait on a Condvar so Drop wakes and joins immediately instead of stalling up to 2 s.
         use std::thread;
         use std::time::Duration;
 
         let app = self.app.clone();
-        let started = self.started.clone();
+        let stop = self.stop.clone();
 
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let mut last_geometry = windows_display_geometry();
+            let (lock, cvar) = &*stop;
 
-            while started.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_secs(2));
-                if !started.load(Ordering::Relaxed) {
+            loop {
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let (guard, _) = cvar
+                    .wait_timeout_while(guard, Duration::from_secs(2), |stopped| !*stopped)
+                    .unwrap_or_else(|e| e.into_inner());
+                if *guard {
                     break;
                 }
+                drop(guard);
 
                 let geometry = windows_display_geometry();
                 if geometry == last_geometry {
@@ -120,6 +135,10 @@ impl DisplayWatcher {
                 }
             }
         });
+
+        if let Ok(mut guard) = self.handle.lock() {
+            *guard = Some(handle);
+        }
     }
 }
 
@@ -148,6 +167,19 @@ fn windows_display_geometry() -> [i32; 7] {
 impl Drop for DisplayWatcher {
     fn drop(&mut self) {
         self.started.store(false, Ordering::Relaxed);
+        #[cfg(target_os = "windows")]
+        {
+            let (lock, cvar) = &*self.stop;
+            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *stopped = true;
+            cvar.notify_all();
+            drop(stopped);
+            if let Ok(mut guard) = self.handle.lock() {
+                if let Some(handle) = guard.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
         log::debug!("DisplayWatcher stopped");
     }
 }

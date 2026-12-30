@@ -64,7 +64,7 @@ fn read_samples_f32<R: Read>(mut reader: WavReader<R>) -> Result<Vec<f32>, Strin
             .map_err(|e| e.to_string());
     }
     let expected = u64::from(reader.len()) * 2;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity((expected as usize).min(64 * 1024 * 1024));
     reader
         .into_inner()
         .take(expected)
@@ -122,9 +122,15 @@ pub(crate) fn normalize_for_local_engine(
     };
     let mut writer =
         WavWriter::create(&out_path, out_spec).map_err(|e| format!("WAV create failed: {}", e))?;
-    for &s in &pcm_i16 {
-        writer
-            .write_sample(s)
+    if !pcm_i16.is_empty() {
+        let len = u32::try_from(pcm_i16.len())
+            .map_err(|_| "WAV write failed: sample count exceeds u32".to_string())?;
+        let mut sample_writer = writer.get_i16_writer(len);
+        for &s in &pcm_i16 {
+            sample_writer.write_sample(s);
+        }
+        sample_writer
+            .flush()
             .map_err(|e| format!("WAV write failed: {}", e))?;
     }
     writer
@@ -144,7 +150,7 @@ pub(crate) fn normalize_for_local_engine(
 
 /// The engine input for 16 kHz mono pre-gain samples, in memory: speech-gated
 /// peak gain, trailing-silence trim and seeded TPDF dither to i16.
-pub(crate) fn normalize_samples(resampled: Vec<f32>) -> (Vec<i16>, NormalizationMetrics) {
+pub(crate) fn normalize_samples(mut resampled: Vec<f32>) -> (Vec<i16>, NormalizationMetrics) {
     // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
     // the larger quiet-speech cap when the clip is modulated like real speech
     // (voiced energy AND genuine near-silent gaps); steady noise/tones stay at 10x.
@@ -152,17 +158,14 @@ pub(crate) fn normalize_samples(resampled: Vec<f32>) -> (Vec<i16>, Normalization
     let speech_like = has_speech_like_modulation(&resampled);
     let input_duration_ms = duration_ms(resampled.len());
     let gain = peak_normalization_gain(peak, speech_like);
-    let normalized: Vec<f32> = if (gain - 1.0).abs() > 1e-3 {
-        resampled
-            .iter()
-            .map(|&x| (x * gain).clamp(-1.0, 1.0))
-            .collect()
-    } else {
-        resampled
-    };
+    if (gain - 1.0).abs() > 1e-3 {
+        for x in &mut resampled {
+            *x = (*x * gain).clamp(-1.0, 1.0);
+        }
+    }
     stop_stages::mark(Mark::NormalizeGain);
 
-    let trimmed = trim_trailing_silence_for_whisper(&normalized);
+    let trimmed = trim_trailing_silence_for_whisper(&resampled);
     stop_stages::mark(Mark::NormalizeTrim);
     let output_duration_ms = duration_ms(trimmed.len());
     let metrics = NormalizationMetrics {

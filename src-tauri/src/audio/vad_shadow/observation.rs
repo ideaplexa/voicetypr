@@ -3,10 +3,88 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 use super::super::silero_vad::{self, Summary};
 use super::super::speech_evidence::SpeechEvidenceClass;
-use super::{prepare_watchdog, BUSY, WORKERS};
+use super::{prepare_watchdog, WorkerLease, BUSY, WORKERS};
+
+struct ShadowJob {
+    file: File,
+    slot: Option<Slot>,
+    worker: WorkerLease<'static>,
+    report: Arc<dyn Fn(Summary) + Send + Sync>,
+    tail: Option<super::super::tail_shadow::Inputs>,
+}
+
+enum ShadowDispatcher {
+    Idle,
+    Running(mpsc::SyncSender<ShadowJob>),
+    Closed,
+}
+
+static SHADOW_DISPATCHER: Mutex<ShadowDispatcher> = Mutex::new(ShadowDispatcher::Idle);
+
+pub(super) fn close_worker() {
+    let mut state = SHADOW_DISPATCHER.lock().unwrap_or_else(|e| e.into_inner());
+    *state = ShadowDispatcher::Closed;
+}
+
+fn enqueue_shadow_job(job: ShadowJob) -> bool {
+    let sender = {
+        let mut state = SHADOW_DISPATCHER.lock().unwrap_or_else(|e| e.into_inner());
+        match &*state {
+            ShadowDispatcher::Running(tx) => tx.clone(),
+            ShadowDispatcher::Closed => return false,
+            ShadowDispatcher::Idle => {
+                let (tx, rx) = mpsc::sync_channel::<ShadowJob>(1);
+                if std::thread::Builder::new()
+                    .name("vad-shadow".into())
+                    .spawn(move || {
+                        while let Ok(job) = rx.recv() {
+                            run_shadow_job(job);
+                        }
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                *state = ShadowDispatcher::Running(tx.clone());
+                tx
+            }
+        }
+    };
+    sender.try_send(job).is_ok()
+}
+
+fn run_shadow_job(job: ShadowJob) {
+    let ShadowJob {
+        file,
+        slot,
+        worker,
+        report,
+        tail,
+    } = job;
+    let _worker = worker;
+    let _slot = slot;
+    if WORKERS.stopping() {
+        return;
+    }
+    let mut reader = BufReader::new(file);
+    let summary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        silero_vad::analyze(&mut reader, silero_vad::BUDGET)
+    }))
+    .unwrap_or_else(|_| Summary::skipped("unavailable"));
+    report(summary);
+    // Measured after the VAD summary, so its input and runtime are unchanged.
+    if let Some(tail) = tail {
+        if !WORKERS.stopping() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::super::tail_shadow::observe(tail, &mut reader, || WORKERS.stopping())
+            }));
+        }
+    }
+}
 
 pub(super) struct Slot(&'static AtomicBool);
 impl Slot {
@@ -66,7 +144,7 @@ impl Observation {
         let generation = self.generation;
         let correlation = self.correlation;
         let gate_skipped = self.gate_skipped;
-        let report = std::sync::Arc::new(move |summary: Summary| {
+        let report: Arc<dyn Fn(Summary) + Send + Sync> = Arc::new(move |summary: Summary| {
             if WORKERS.stopping() {
                 return;
             }
@@ -120,39 +198,18 @@ impl Observation {
             }
             return;
         };
-        let slot = self.slot;
-        let failed = report.clone();
-        // Spawn failure drops the closure, closing the handle and releasing the slot.
-        // No native error strings enter either telemetry or the log.
-        if std::thread::Builder::new()
-            .name("vad-shadow".into())
-            .spawn(move || {
-                let _worker = worker;
-                let _slot = slot;
-                if WORKERS.stopping() {
-                    return;
-                }
-                let mut reader = BufReader::new(file);
-                let summary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    silero_vad::analyze(&mut reader, silero_vad::BUDGET)
-                }))
-                .unwrap_or_else(|_| Summary::skipped("unavailable"));
-                report(summary);
-                // Measured after the VAD summary, so its input and runtime are unchanged.
-                if let Some(tail) = tail {
-                    if !WORKERS.stopping() {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            super::super::tail_shadow::observe(tail, &mut reader, || {
-                                WORKERS.stopping()
-                            })
-                        }));
-                    }
-                }
-            })
-            .is_err()
-        {
-            // The rejected spawn already dropped its lease. Re-enter so a
-            // concurrent quit cannot tear analytics down during this report.
+        let failed = Arc::clone(&report);
+        let job = ShadowJob {
+            file,
+            slot: self.slot,
+            worker,
+            report,
+            tail,
+        };
+        // Enqueue failure drops the job inside `enqueue_shadow_job`, closing
+        // the handle and releasing the slot/lease. No native error strings enter
+        // either telemetry or the log.
+        if !enqueue_shadow_job(job) {
             if let Some(_worker) = WORKERS.enter() {
                 failed(Summary::skipped("unavailable"));
             }

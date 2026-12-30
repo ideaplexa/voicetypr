@@ -94,6 +94,7 @@ pub(super) async fn protocol(mock: &MockServer, final_reply: ResponseTemplate) {
         .and(|r: &Request| {
             r.body_json::<serde_json::Value>().is_ok_and(|j| {
                 j["prompt"] == json!([1, 2, 6])
+                    && j["cache_prompt"] == true
                     && j["logit_bias"] == json!({"2": false})
                     && j["ignore_eos"] == false
                     && j["stop"] == json!([])

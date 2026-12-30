@@ -178,6 +178,16 @@ fn without_cpu<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+mod worker;
+
+pub(crate) fn has_active_worker() -> bool {
+    worker::has_active_worker()
+}
+
+pub(crate) fn shutdown_worker(budget: Duration) -> bool {
+    worker::shutdown_global_worker(budget)
+}
+
 /// Speech probability per 512-sample window of 16 kHz mono audio, from the same
 /// CPU-only model as [`analyze`]. The model reads the audio front to back, so the
 /// value for a window depends only on audio up to its end.
@@ -253,10 +263,26 @@ mod runtime {
     use crate::audio::resampler::StreamingResampler;
     use sha2::{Digest, Sha256};
     use std::io::Write;
+    use std::sync::OnceLock;
     use whisper_rs::{WhisperVadContext, WhisperVadContextParams};
-    const MODEL: &[u8] = include_bytes!("../../models/silero/ggml-silero-v6.2.0.bin");
+
+    pub(super) const MODEL: &[u8] = include_bytes!("../../models/silero/ggml-silero-v6.2.0.bin");
     const MAX_SECONDS: u32 = 120;
     const RATE: usize = 16_000;
+    pub(super) const WINDOW: usize = 512;
+
+    static MODEL_VERIFIED: OnceLock<Result<(), &'static str>> = OnceLock::new();
+
+    /// Verify the embedded model's SHA-256 once per process.
+    pub(super) fn verify_model() -> Result<(), &'static str> {
+        *MODEL_VERIFIED.get_or_init(|| {
+            if hex::encode(Sha256::digest(MODEL)) == MODEL_SHA256 {
+                Ok(())
+            } else {
+                Err("model_invalid")
+            }
+        })
+    }
 
     pub(crate) struct Stream {
         context: WhisperVadContext,
@@ -264,9 +290,7 @@ mod runtime {
 
     impl Stream {
         pub(crate) fn new() -> Result<Self, &'static str> {
-            if hex::encode(Sha256::digest(MODEL)) != MODEL_SHA256 {
-                return Err("model_invalid");
-            }
+            verify_model()?;
             let mut model = tempfile::NamedTempFile::new().map_err(|_| "unavailable")?;
             model.write_all(MODEL).map_err(|_| "unavailable")?;
             let path = model.path().to_str().ok_or("unavailable")?;
@@ -303,21 +327,20 @@ mod runtime {
             Ok(probabilities)
         }
     }
-    const WINDOW: usize = 512;
     #[cfg(target_os = "macos")]
     unsafe extern "C" {
         fn voicetypr_vad_cpu_only_v1() -> i32;
     }
 
-    /// Streaming decode/downmix/resample, without normalization, trimming or timestamps
-    /// rebased to a speech boundary. Memory is capped at 120 seconds of mono 16 kHz.
+    /// Streaming block-read decode/downmix/resample, without normalization, trimming
+    /// or timestamps rebased to a speech boundary. Memory is capped at 120 s @ 16 kHz.
     pub(super) fn read_wav(
         input: impl Read + Seek,
         start: Instant,
         budget: Duration,
     ) -> Result<Vec<f32>, &'static str> {
         expired(start, budget)?;
-        let mut reader = hound::WavReader::new(input).map_err(|_| "unavailable")?;
+        let reader = hound::WavReader::new(input).map_err(|_| "unavailable")?;
         let spec = reader.spec();
         if spec.sample_format != hound::SampleFormat::Int
             || spec.bits_per_sample != 16
@@ -333,42 +356,62 @@ mod runtime {
         if duration > spec.sample_rate * MAX_SECONDS {
             return Err("too_long");
         }
+        let expected_bytes = u64::from(reader.len()) * 2;
+        let frame_bytes = usize::from(spec.channels) * 2;
         let mut resampler = if spec.sample_rate == RATE as u32 {
             None
         } else {
             Some(StreamingResampler::new(spec.sample_rate as usize).map_err(|_| "unavailable")?)
         };
-        let mut samples = reader.samples::<i16>();
+        let mut data = reader.into_inner().take(expected_bytes);
         let mut output = Vec::with_capacity(
             ((u64::from(duration) * RATE as u64).div_ceil(u64::from(spec.sample_rate))) as usize,
         );
-        let mut chunk = Vec::with_capacity(2048);
+        // 8 KB = 2048 stereo frames or 4096 mono frames per block read.
+        let mut raw = [0u8; 8192];
+        let mut carry = 0usize;
+        let mut total_read = 0u64;
+        let mut chunk = Vec::with_capacity(raw.len() / frame_bytes);
         loop {
             expired(start, budget)?;
-            chunk.clear();
-            for _ in 0..2048 {
-                let Some(first) = samples.next() else { break };
-                let mut sum = f32::from(first.map_err(|_| "unavailable")?) / 32768.0;
-                if spec.channels == 2 {
-                    let second = samples
-                        .next()
-                        .ok_or("unavailable")?
-                        .map_err(|_| "unavailable")?;
-                    sum = (sum + f32::from(second) / 32768.0) * 0.5;
-                }
-                chunk.push(sum);
-            }
-            if chunk.is_empty() {
+            let n = data.read(&mut raw[carry..]).map_err(|_| "unavailable")?;
+            if n == 0 {
                 break;
             }
-            if let Some(resampler) = resampler.as_mut() {
-                output.extend(resampler.push(&chunk).map_err(|_| "unavailable")?);
+            total_read += n as u64;
+            let available = carry + n;
+            let usable = (available / frame_bytes) * frame_bytes;
+            chunk.clear();
+            if spec.channels == 1 {
+                for b in raw[..usable].chunks_exact(2) {
+                    chunk.push(f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0);
+                }
             } else {
-                output.extend_from_slice(&chunk);
+                for b in raw[..usable].chunks_exact(4) {
+                    let left = f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0;
+                    let right = f32::from(i16::from_le_bytes([b[2], b[3]])) / 32768.0;
+                    chunk.push((left + right) * 0.5);
+                }
             }
-            if output.len() > RATE * MAX_SECONDS as usize {
-                return Err("too_long");
+            let rem = available - usable;
+            if rem > 0 {
+                raw.copy_within(usable..available, 0);
             }
+            carry = rem;
+
+            if !chunk.is_empty() {
+                if let Some(resampler) = resampler.as_mut() {
+                    output.extend(resampler.push(&chunk).map_err(|_| "unavailable")?);
+                } else {
+                    output.extend_from_slice(&chunk);
+                }
+                if output.len() > RATE * MAX_SECONDS as usize {
+                    return Err("too_long");
+                }
+            }
+        }
+        if carry != 0 || total_read < expected_bytes {
+            return Err("unavailable");
         }
         if let Some(resampler) = resampler {
             output.extend(resampler.finish().map_err(|_| "unavailable")?);
@@ -378,62 +421,24 @@ mod runtime {
     }
 
     pub(super) fn speech_probabilities(samples: &[f32]) -> Result<Vec<f32>, &'static str> {
-        NATIVE_FAILED.set(false);
-        if hex::encode(Sha256::digest(MODEL)) != MODEL_SHA256 {
-            return Err("model_invalid");
-        }
-        let mut model = tempfile::NamedTempFile::new().map_err(|_| "unavailable")?;
-        model.write_all(MODEL).map_err(|_| "unavailable")?;
-        let path = model.path().to_str().ok_or("unavailable")?;
-        #[cfg(target_os = "macos")]
-        // SAFETY: pinned native build sentinel, no arguments or resources.
-        if unsafe { voicetypr_vad_cpu_only_v1() } != 1 {
-            return Err("unavailable");
-        }
-        let mut params = WhisperVadContextParams::new();
-        params.set_use_gpu(false);
-        params.set_n_threads(1);
-        let mut context = WhisperVadContext::new(path, params).map_err(|_| "unavailable")?;
-        context.detect_speech(samples).map_err(|_| "unavailable")?;
-        if NATIVE_FAILED.get() || context.probabilities().len() != samples.len().div_ceil(WINDOW) {
-            return Err("unavailable");
-        }
-        Ok(context.probabilities().to_vec())
+        verify_model()?;
+        super::worker::probabilities_on_global_worker(samples.to_vec())
     }
 
-    /// One CPU thread and a fresh context per take. The native API processes the
-    /// whole take without a cancellation callback. Deadline checks are cooperative;
-    /// over-budget work remains unknown and holds the single worker until it exits.
+    /// Reuses a single persistent CPU Silero VAD worker thread and context across
+    /// takes. Deadline checks are cooperative; over-budget work returns `"budget"`
+    /// without blocking the caller or queueing additional takes.
     pub fn analyze(input: impl Read + Seek, budget: Duration) -> Summary {
-        NATIVE_FAILED.set(false);
         let start = Instant::now();
         let mut result = (|| {
             let samples = read_wav(input, start, budget)?;
             if samples.is_empty() {
                 return Err("empty");
             }
-            if hex::encode(Sha256::digest(MODEL)) != MODEL_SHA256 {
-                return Err("model_invalid");
-            }
+            verify_model()?;
             expired(start, budget)?;
-            let mut model = tempfile::NamedTempFile::new().map_err(|_| "unavailable")?;
-            model.write_all(MODEL).map_err(|_| "unavailable")?;
-            let path = model.path().to_str().ok_or("unavailable")?;
-            #[cfg(target_os = "macos")]
-            // SAFETY: pinned native build sentinel, no arguments or resources.
-            if unsafe { voicetypr_vad_cpu_only_v1() } != 1 {
-                return Err("unavailable");
-            }
-            let mut params = WhisperVadContextParams::new();
-            params.set_use_gpu(false);
-            params.set_n_threads(1);
-            let mut context = WhisperVadContext::new(path, params).map_err(|_| "unavailable")?;
-            expired(start, budget)?;
-            context.detect_speech(&samples).map_err(|_| "unavailable")?;
-            expired(start, budget)?;
-            summarize(&samples, context.probabilities())
+            super::worker::analyze_on_global_worker(samples, start, budget)
         })();
-        // Include native context destruction and temporary-file cleanup in the budget.
         if start.elapsed() >= budget {
             result = Err("budget");
         }
@@ -484,189 +489,4 @@ mod runtime {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cpu_vad_does_not_initialize_metal_in_a_fresh_process() {
-        const CHILD: &str = "VOICETYPR_TEST_CPU_VAD_NO_METAL";
-        if std::env::var_os(CHILD).is_some() {
-            initialize_logging();
-            let result = analyze(wav(&[0; 512], 16_000, 1), Duration::from_secs(10));
-            assert_eq!(
-                result.status,
-                if cpu_supported() {
-                    "complete"
-                } else {
-                    "runtime_unsupported"
-                }
-            );
-            assert!(!METAL_LOGGED.load(std::sync::atomic::Ordering::Relaxed));
-            return;
-        }
-        let home = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "audio::silero_vad::tests::cpu_vad_does_not_initialize_metal_in_a_fresh_process",
-            ])
-            .env(CHILD, "1")
-            .env("HOME", home.path())
-            .env("USERPROFILE", home.path())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success());
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("CPU VAD child exceeded its deadline");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    #[test]
-    fn native_frame_errors_cannot_turn_zero_filled_probabilities_into_silence() {
-        NATIVE_FAILED.set(false);
-        observe_native_log(whisper_rs::GGMLLogLevel::Info);
-        assert!(runtime::summarize(&[0.0; 512], &[0.0]).is_ok());
-        observe_native_log(whisper_rs::GGMLLogLevel::Error);
-        assert_eq!(
-            runtime::summarize(&[0.0; 512], &[0.0]).err(),
-            Some("unavailable")
-        );
-        NATIVE_FAILED.set(false);
-    }
-
-    #[test]
-    fn probability_threshold_and_partial_tail_count_only_actual_samples() {
-        let samples = vec![0.0_f32; 513];
-        let summary = runtime::summarize(&samples, &[0.0, 1.0]).unwrap();
-        assert_eq!(summary.frames, 2);
-        assert_eq!(summary.analyzed_ms, 32);
-        assert_eq!(summary.speech_ms, 1);
-        assert_eq!(summary.probability_mean_milli, 500);
-        assert_eq!(summary.probability_max_milli, 1000);
-        let summary = runtime::summarize(&samples, &[0.5, 0.49]).unwrap();
-        assert_eq!(summary.speech_ms, 32);
-        for probabilities in [
-            vec![0.0],
-            vec![0.0, f32::NAN],
-            vec![0.0, f32::INFINITY],
-            vec![0.0, -0.01],
-            vec![0.0, 1.01],
-        ] {
-            assert_eq!(
-                runtime::summarize(&samples, &probabilities).err(),
-                Some("unavailable")
-            );
-        }
-        assert_eq!(runtime::summarize(&[], &[]).err(), Some("empty"));
-    }
-
-    #[test]
-    fn bundled_ggml_bytes_and_provenance_match_the_runtime_pin() {
-        use sha2::{Digest, Sha256};
-        let model = include_bytes!("../../models/silero/ggml-silero-v6.2.0.bin");
-        let provenance: serde_json::Value =
-            serde_json::from_str(include_str!("../../models/silero/provenance.json")).unwrap();
-        assert_eq!(model.len(), 885_098);
-        assert_eq!(hex::encode(Sha256::digest(model)), MODEL_SHA256);
-        assert_eq!(provenance["sha256"], MODEL_SHA256);
-        assert_eq!(provenance["size_bytes"], model.len());
-    }
-
-    #[test]
-    fn expired_budget_never_reads_audio_or_loads_runtime() {
-        struct NoRead;
-        impl Read for NoRead {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                panic!("expired work must not read");
-            }
-        }
-        impl Seek for NoRead {
-            fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
-                panic!("expired work must not seek");
-            }
-        }
-        let summary = analyze(NoRead, Duration::ZERO);
-        assert_eq!(summary.status, "budget");
-        assert_eq!(summary.speech_detected(), None);
-        assert_eq!(summary.frames, 0);
-    }
-
-    #[test]
-    fn incomplete_results_never_claim_silence() {
-        for status in [
-            "budget",
-            "busy",
-            "unavailable",
-            "too_long",
-            "unsupported",
-            "runtime_unsupported",
-            "empty",
-        ] {
-            assert_eq!(Summary::skipped(status).speech_detected(), None);
-        }
-    }
-
-    fn wav(samples: &[i16], rate: u32, channels: u16) -> std::io::Cursor<Vec<u8>> {
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        {
-            let mut writer = hound::WavWriter::new(
-                &mut bytes,
-                hound::WavSpec {
-                    channels,
-                    sample_rate: rate,
-                    bits_per_sample: 16,
-                    sample_format: hound::SampleFormat::Int,
-                },
-            )
-            .unwrap();
-            for sample in samples {
-                writer.write_sample(*sample).unwrap();
-            }
-            writer.finalize().unwrap();
-        }
-        bytes.set_position(0);
-        bytes
-    }
-
-    #[test]
-    fn raw_audio_keeps_leading_silence_and_partial_tail() {
-        let mut samples = vec![0_i16; 16_001];
-        samples[16_000] = 4000;
-        let input = wav(&samples, 16_000, 1);
-        let decoded = runtime::read_wav(input, Instant::now(), Duration::from_secs(10)).unwrap();
-        assert_eq!(decoded.len(), 16_001);
-        assert_eq!(decoded[16_000], 4000.0 / 32768.0);
-        assert!(decoded[..16_000].iter().all(|sample| *sample == 0.0));
-    }
-
-    #[test]
-    fn bundled_model_loads_and_recurrent_state_is_reset_between_takes() {
-        initialize_logging();
-        let silence = vec![0_i16; 16_001];
-        let first = analyze(wav(&silence, 16_000, 1), Duration::from_secs(10));
-        if !cpu_supported() {
-            assert_eq!(first.status, "runtime_unsupported");
-            return;
-        }
-        let noise = (0..16_000)
-            .map(|i| ((i * 7919 % 2000) - 1000) as i16)
-            .collect::<Vec<_>>();
-        let middle = analyze(wav(&noise, 16_000, 1), Duration::from_secs(10));
-        let last = analyze(wav(&silence, 16_000, 1), Duration::from_secs(10));
-        assert_eq!(first.status, "complete");
-        assert_eq!(middle.status, "complete");
-        assert_eq!(last.status, "complete");
-        assert_eq!(first.frames, 32);
-        assert_eq!(first.probability_mean_milli, last.probability_mean_milli);
-        assert_eq!(first.probability_max_milli, last.probability_max_milli);
-        assert_eq!(first.speech_detected(), Some(false));
-        assert_eq!(last.speech_detected(), Some(false));
-    }
-}
+mod tests;

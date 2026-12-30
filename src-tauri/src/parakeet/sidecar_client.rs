@@ -41,21 +41,35 @@ pub(super) fn cancelled_error() -> ParakeetError {
     }
 }
 
+/// Resolves once `cancel` becomes `true`, reusing a single interval timer
+/// instead of registering a new sleep timer on every select iteration.
+pub(super) async fn wait_until_cancelled(cancel: &AtomicBool) {
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut interval = tokio::time::interval(Duration::from_millis(100));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval.tick().await;
+    while !cancel.load(Ordering::Relaxed) {
+        interval.tick().await;
+    }
+}
+
 /// Waits for the sidecar slot, giving up as soon as the request is cancelled.
 pub(super) async fn acquire_slot(
     inner: Arc<RwLock<Option<ParakeetSidecar>>>,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<OwnedRwLockWriteGuard<Option<ParakeetSidecar>>, ParakeetError> {
-    let acquire = inner.write_owned();
-    tokio::pin!(acquire);
-    loop {
-        if is_cancelled(cancel) {
-            return Err(cancelled_error());
-        }
-        tokio::select! {
-            guard = &mut acquire => return Ok(guard),
-            _ = tokio::time::sleep(Duration::from_millis(100)), if cancel.is_some() => {}
-        }
+    if is_cancelled(cancel) {
+        return Err(cancelled_error());
+    }
+    let Some(flag) = cancel else {
+        return Ok(inner.write_owned().await);
+    };
+    tokio::select! {
+        biased;
+        () = wait_until_cancelled(flag) => Err(cancelled_error()),
+        guard = inner.write_owned() => Ok(guard),
     }
 }
 
@@ -192,8 +206,11 @@ impl ParakeetClient {
                     guard
                 }
                 () = async {
+                    let mut interval = tokio::time::interval(Duration::from_millis(100));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    interval.tick().await;
                     while active() {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        interval.tick().await;
                     }
                 } => return SlotRun::Closed,
             }

@@ -436,3 +436,77 @@ fn catalog_adapter_maps_errors_to_the_shared_cloud_taxonomy() {
         assert!(matched, "{check}");
     }
 }
+
+#[tokio::test]
+async fn pooled_client_refuses_http_redirects_without_forwarding_api_key() {
+    let (_tmp, path) = audio_file();
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_url = format!("http://{}/leaked", target.local_addr().unwrap());
+
+    let redirector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirector_url = format!("http://{}", redirector.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = redirector.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        let _ = socket.read(&mut buf).await;
+        let response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    // Exercise the pooled non-loopback client directly against a redirect as well
+    // as the end-to-end transcribe path (Policy::none refuses 302 without following).
+    let pooled_a = http_client_for(false).unwrap();
+    let pooled_b = http_client_for(false).unwrap();
+    assert!(GEMINI_CLIENT.get().is_some());
+    let resp = pooled_a
+        .get(&redirector_url)
+        .header("x-goog-api-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FOUND);
+    server.await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), target.accept())
+            .await
+            .is_err(),
+        "pooled Gemini client must never follow redirects"
+    );
+
+    // Also verify end-to-end `transcribe` treats 302 as BadResponse and never follows.
+    let _ = pooled_b;
+    let redirector2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirector2_url = format!("http://{}", redirector2.local_addr().unwrap());
+    let target_url2 = format!("http://{}/leaked2", target.local_addr().unwrap());
+    let server2 = tokio::spawn(async move {
+        let (mut socket, _) = redirector2.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        let mut buf = [0; 4096];
+        while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        let response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target_url2}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    let config = Config {
+        base_url: &redirector2_url,
+        ..Config::default()
+    };
+    let err = transcribe(&path, KEY, &config).await.unwrap_err();
+    assert_eq!(err, GeminiError::BadResponse);
+    server2.await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), target.accept())
+            .await
+            .is_err(),
+        "transcribe must never follow redirects"
+    );
+}

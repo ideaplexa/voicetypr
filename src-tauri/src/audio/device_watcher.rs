@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -8,6 +8,43 @@ use tauri_plugin_store::StoreExt;
 
 use crate::audio::recorder::AudioRecorder;
 use crate::commands::settings::update_tray_menu;
+
+const DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+struct StopSignal {
+    stopped: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl StopSignal {
+    fn new() -> Self {
+        Self {
+            stopped: Mutex::new(false),
+            condvar: Condvar::new(),
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wait up to `interval`, waking immediately if `signal()` is called.
+    /// Returns `true` if the watcher should continue, `false` if stopped.
+    fn wait_timeout(&self, interval: Duration) -> bool {
+        let guard = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = self
+            .condvar
+            .wait_timeout_while(guard, interval, |stopped| !*stopped)
+            .unwrap_or_else(|e| e.into_inner());
+        !*guard
+    }
+
+    fn signal(&self) {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        self.condvar.notify_all();
+    }
+}
 
 /// Check if device watcher should start and start it if conditions are met.
 /// Conditions: onboarding_completed = true AND microphone permission granted.
@@ -67,7 +104,7 @@ impl Inputs {
 /// Created in a deferred state - does not poll devices until `start()` is called.
 /// This prevents early mic permission prompts before user grants permission.
 pub struct DeviceWatcher {
-    stop: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
     started: Arc<AtomicBool>,
     handle: Mutex<Option<thread::JoinHandle<()>>>,
     app: AppHandle,
@@ -78,7 +115,7 @@ impl DeviceWatcher {
     /// Call `start()` after mic permission is granted to begin polling.
     pub fn new(app: AppHandle) -> Self {
         Self {
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(StopSignal::new()),
             started: Arc::new(AtomicBool::new(false)),
             handle: Mutex::new(None),
             app,
@@ -102,7 +139,7 @@ impl DeviceWatcher {
 
         log::info!("Starting DeviceWatcher after mic permission granted");
 
-        let stop_flag = self.stop.clone();
+        let stop_signal = self.stop.clone();
         let app = self.app.clone();
 
         let handle = thread::spawn(move || {
@@ -112,7 +149,7 @@ impl DeviceWatcher {
             // default while it is away and uses it again when it returns.
             let mut last: Option<Inputs> = None;
 
-            while !stop_flag.load(Ordering::Relaxed) {
+            while !stop_signal.is_stopped() {
                 if let Some(now) = Inputs::current() {
                     if last.as_ref() != Some(&now) {
                         log::info!("Audio inputs changed; count: {}", now.devices.len());
@@ -135,7 +172,9 @@ impl DeviceWatcher {
                     }
                 }
 
-                thread::sleep(Duration::from_millis(1500));
+                if !stop_signal.wait_timeout(DEVICE_POLL_INTERVAL) {
+                    break;
+                }
             }
         });
 
@@ -147,7 +186,7 @@ impl DeviceWatcher {
 
 impl Drop for DeviceWatcher {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.signal();
 
         if let Ok(mut guard) = self.handle.lock() {
             if let Some(handle) = guard.take() {
@@ -156,5 +195,30 @@ impl Drop for DeviceWatcher {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StopSignal;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn stop_signal_wakes_waiter_immediately() {
+        let signal = Arc::new(StopSignal::new());
+        let waiter = Arc::clone(&signal);
+        let handle = std::thread::spawn(move || {
+            assert!(!waiter.wait_timeout(Duration::from_secs(30)));
+        });
+        std::thread::sleep(Duration::from_millis(15));
+        let started = Instant::now();
+        signal.signal();
+        handle.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "stop wake stalled for {:?}",
+            started.elapsed()
+        );
     }
 }

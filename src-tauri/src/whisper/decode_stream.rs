@@ -154,6 +154,9 @@ fn run_decode_thread<F>(
         None
     };
     let language = config.language.as_deref();
+    // Session-scoped WhisperState reused across all 1 s preview windows in this
+    // recording and dropped as soon as this decode thread exits.
+    let mut preview_state: Option<whisper_rs::WhisperState> = None;
 
     while let Ok(control) = rx.recv() {
         match control {
@@ -172,10 +175,12 @@ fn run_decode_thread<F>(
                     // while the batch decode runs.
                     let stop = stopped.clone();
                     let should_cancel = move || stop.load(Ordering::SeqCst);
-                    match config
-                        .transcriber
-                        .decode_window(buffer.window(), language, should_cancel)
-                    {
+                    match config.transcriber.decode_window_with_state(
+                        &mut preview_state,
+                        buffer.window(),
+                        language,
+                        should_cancel,
+                    ) {
                         Ok(segments) => {
                             let partial = buffer.ingest(&segments, false);
                             // Re-check AFTER the (slow) decode: if stop landed while this

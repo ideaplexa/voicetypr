@@ -89,6 +89,9 @@ enum Response<'a> {
 
 struct CachedContext {
     model_path: String,
+    /// Reusable decode state for the single-threaded request loop; declared
+    /// before `context` so it drops before the underlying `WhisperContext`.
+    state: Option<whisper_rs::WhisperState>,
     context: WhisperContext,
 }
 
@@ -321,7 +324,7 @@ fn handle_request(
 fn ensure_context<'a>(
     cache: &'a mut Option<CachedContext>,
     model_path: &str,
-) -> Result<&'a WhisperContext, String> {
+) -> Result<&'a mut CachedContext, String> {
     if cache
         .as_ref()
         .map(|cached| cached.model_path.as_str() != model_path)
@@ -334,13 +337,13 @@ fn ensure_context<'a>(
             .map_err(|err| format!("failed to load Vulkan Whisper context: {err}"))?;
         cache.replace(CachedContext {
             model_path: model_path.to_string(),
+            state: None,
             context,
         });
     }
 
     cache
-        .as_ref()
-        .map(|cached| &cached.context)
+        .as_mut()
         .ok_or_else(|| "Vulkan context cache was not initialized".to_string())
 }
 
@@ -482,7 +485,7 @@ fn resolve_transcript_language(
 }
 
 fn transcribe_with_context(
-    context: &WhisperContext,
+    cached: &mut CachedContext,
     audio_path: &Path,
     language: Option<&str>,
     translate: bool,
@@ -536,9 +539,15 @@ fn transcribe_with_context(
     params.set_max_len(0);
     params.set_length_penalty(-1.0);
 
-    let mut state = context
-        .create_state()
-        .map_err(|err| format!("failed to create Whisper state: {err}"))?;
+    let mut state = match cached.state.take() {
+        Some(state) => state,
+        None => cached
+            .context
+            .create_state()
+            .map_err(|err| format!("failed to create Whisper state: {err}"))?,
+    };
+    // If inference fails or is cancelled, `state` is dropped rather than put
+    // back so an aborted/corrupted state is never reused on the next request.
     full_with_cancel(&mut state, params, &audio, move || cancelled.get())
         .map_err(|err| format!("Whisper inference failed: {err}"))?;
 
@@ -556,6 +565,7 @@ fn transcribe_with_context(
             text: segment_text,
         });
     }
+    cached.state = Some(state);
 
     Ok(TranscriptionOutput {
         text: transcript_text::normalize_transcript_spacing_for_language(

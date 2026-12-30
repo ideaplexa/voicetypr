@@ -8,7 +8,9 @@ mod support;
 #[cfg(test)]
 mod tests;
 
-use whisper_rs::WhisperContext;
+use std::sync::Mutex;
+
+use whisper_rs::{WhisperContext, WhisperState};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use super::eager_final::native as eager_native;
@@ -39,6 +41,9 @@ use voicetypr_speech::AudioPayload;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContextParameters};
 
 pub struct Transcriber {
+    /// Reusable batch decode state; declared before `context` so it drops
+    /// before the underlying `WhisperContext` is torn down.
+    pub(super) reusable_state: Mutex<Option<WhisperState>>,
     pub(super) context: WhisperContext,
     cpu_profile: bool,
     /// Acceleration this loaded instance serves ("cpu" | "metal"); the
@@ -46,6 +51,31 @@ pub struct Transcriber {
     backend: &'static str,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) eager_model: eager_native::ModelLease,
+}
+
+impl Transcriber {
+    pub(super) fn take_or_create_state(&self) -> Result<WhisperState, whisper_rs::WhisperError> {
+        let cached = match self.reusable_state.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => {
+                // Discard any state left behind by a panicked holder.
+                let mut slot = poisoned.into_inner();
+                slot.take();
+                self.reusable_state.clear_poison();
+                None
+            }
+        };
+        match cached {
+            Some(state) => Ok(state),
+            None => self.context.create_state(),
+        }
+    }
+
+    pub(super) fn return_reusable_state(&self, state: WhisperState) {
+        if let Ok(mut slot) = self.reusable_state.lock() {
+            *slot = Some(state);
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct WhisperTranscriptionOutput {

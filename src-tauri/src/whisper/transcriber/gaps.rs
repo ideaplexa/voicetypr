@@ -1,4 +1,4 @@
-use whisper_rs::{FullParams, WhisperContext};
+use whisper_rs::{FullParams, WhisperContext, WhisperState};
 
 use super::support::full_with_cancel;
 
@@ -91,10 +91,12 @@ pub(in crate::whisper) fn speech_gaps(
     gaps
 }
 
-/// Re-decode each speech gap once and splice its segments in place. A failed
+/// Re-decode each speech gap once and splice its segments in place, reusing
+/// `reusable_state` across gaps and discarding it on error/cancel. A failed
 /// re-decode keeps the original segments; a cancellation stops the dictation.
 pub(super) fn fill_speech_gaps<F: Fn() -> bool + Clone + 'static>(
     context: &WhisperContext,
+    reusable_state: &mut Option<WhisperState>,
     params: &FullParams<'_, '_>,
     audio: &[f32],
     segments: &mut Vec<DecodedSpan>,
@@ -110,10 +112,16 @@ pub(super) fn fill_speech_gaps<F: Fn() -> bool + Clone + 'static>(
             return Err("Transcription cancelled".to_string());
         }
         let span = &audio[cs_to_sample(start_cs)..cs_to_sample(end_cs).min(audio.len())];
-        let Ok(mut state) = context.create_state() else {
-            continue;
+        let mut state = match reusable_state.take() {
+            Some(state) => state,
+            None => match context.create_state() {
+                Ok(state) => state,
+                Err(_) => continue,
+            },
         };
         if full_with_cancel(&mut state, params.clone(), span, should_cancel.clone()).is_err() {
+            // Discard errored/aborted state rather than returning it to the pool.
+            drop(state);
             if should_cancel() {
                 return Err("Transcription cancelled".to_string());
             }
@@ -128,6 +136,7 @@ pub(super) fn fill_speech_gaps<F: Fn() -> bool + Clone + 'static>(
                 end_cs: segment.end_timestamp(),
             })
             .collect();
+        *reusable_state = Some(state);
         if splice_recovered(segments, index, start_cs, end_cs, recovered) {
             filled += 1;
         }

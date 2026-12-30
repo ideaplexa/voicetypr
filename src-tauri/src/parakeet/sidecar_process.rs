@@ -1,4 +1,4 @@
-use super::client::cancelled_error;
+use super::client::{cancelled_error, wait_until_cancelled};
 use super::protocol::{log_parakeet_stderr, parse_response_line};
 use super::stream_types::STREAM_WRITE_TIMEOUT;
 use super::transport;
@@ -192,15 +192,12 @@ impl ParakeetSidecar {
     {
         if let Some(cancel) = &cancel_flag {
             tokio::select! {
-                result = self.write_command(command) => result?,
-                () = async {
-                    while !cancel.load(Ordering::Relaxed) {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                } => {
+                biased;
+                () = wait_until_cancelled(cancel) => {
                     self.terminate_child_for_cancel(command).await;
-                    return Err(cancelled_error())
-                },
+                    return Err(cancelled_error());
+                }
+                result = self.write_command(command) => result?,
             }
         } else {
             self.write_command(command).await?;
@@ -239,22 +236,32 @@ impl ParakeetSidecar {
         mut progress_callback: Option<&mut F>,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<ParakeetResponse, ParakeetError> {
+        let cancel_wait = async {
+            if let Some(flag) = cancel_flag.as_deref() {
+                wait_until_cancelled(flag).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::pin!(cancel_wait);
+
         loop {
             if cancel_flag
                 .as_ref()
                 .is_some_and(|flag| flag.load(Ordering::Relaxed))
             {
                 self.terminate_child_for_cancel(command).await;
-                return Err(ParakeetError::SidecarError {
-                    code: "cancelled".to_string(),
-                    message: "Cancelled by user".to_string(),
-                });
+                return Err(cancelled_error());
             }
 
             let event = if cancel_flag.is_some() {
                 tokio::select! {
+                    biased;
+                    () = &mut cancel_wait => {
+                        self.terminate_child_for_cancel(command).await;
+                        return Err(cancelled_error());
+                    }
                     event = self.rx.recv() => event,
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
                 }
             } else {
                 self.rx.recv().await
