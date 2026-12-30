@@ -565,6 +565,59 @@ fn same_size_corrupt_cross_kv_weight_is_rejected_with_and_without_revision_marke
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 #[test]
+fn settled_file_hash_cache_reuses_digest_and_invalidates_on_change() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    let temp = TempDir::new().expect("temp dir");
+    let path = temp.path().join("weight.bin");
+    fs::write(&path, b"original-bytes").expect("write original");
+
+    let calls = AtomicUsize::new(0);
+    let compute = |p: &std::path::Path| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        String::from_utf8(fs::read(p).ok()?).ok()
+    };
+
+    // Freshly written files bypass the cache so rapid writes cannot collide on
+    // filesystem timestamp granularity.
+    let immediate = SystemTime::now();
+    assert_eq!(
+        super::cache::hash_file_cached_for_test(&path, immediate, compute).as_deref(),
+        Some("original-bytes")
+    );
+    assert_eq!(
+        super::cache::hash_file_cached_for_test(&path, immediate, compute).as_deref(),
+        Some("original-bytes")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // Once settled (>2s older than `now`), the first read populates the cache
+    // and subsequent reads reuse it without rehashing.
+    let settled = SystemTime::now() + Duration::from_secs(10);
+    assert_eq!(
+        super::cache::hash_file_cached_for_test(&path, settled, compute).as_deref(),
+        Some("original-bytes")
+    );
+    assert_eq!(
+        super::cache::hash_file_cached_for_test(&path, settled, compute).as_deref(),
+        Some("original-bytes")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    // Mutating the file changes its metadata stamp and immediately invalidates
+    // the cached digest.
+    fs::write(&path, b"mutated-bytes!").expect("write mutated");
+    let later = SystemTime::now() + Duration::from_secs(20);
+    assert_eq!(
+        super::cache::hash_file_cached_for_test(&path, later, compute).as_deref(),
+        Some("mutated-bytes!")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
 fn shipped_cohere_pins_cover_the_exact_catalog_size_and_nano_legacy_generation() {
     for definition in AVAILABLE_MODELS
         .iter()

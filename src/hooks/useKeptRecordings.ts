@@ -14,8 +14,12 @@ export function useKeptRecordings() {
   useEffect(() => {
     let active = true;
     void invoke<KeptRecording[]>("list_kept_dictations")
-      .then((next) => { if (active) setKept(next); })
-      .catch(() => { if (active) setKept([]); });
+      .then((next) => {
+        if (active) setKept((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
+      })
+      .catch(() => {
+        if (active) setKept((prev) => (prev.length === 0 ? prev : []));
+      });
     const timer = window.setTimeout(() => setTick((value) => value + 1), REFRESH_MS);
     return () => {
       active = false;

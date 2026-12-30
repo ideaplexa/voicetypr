@@ -53,11 +53,13 @@ pub(crate) fn start_delivery_events(app: AppHandle, delivery: Arc<LocalLightDeli
     let mut states = delivery.subscribe();
     let event_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        loop {
+        let mut last = *states.borrow_and_update();
+        let _ = event_app.emit(EVENT, last);
+        while states.changed().await.is_ok() {
             let state = *states.borrow_and_update();
-            let _ = event_app.emit(EVENT, state);
-            if states.changed().await.is_err() {
-                break;
+            if state != last {
+                last = state;
+                let _ = event_app.emit(EVENT, state);
             }
         }
     });

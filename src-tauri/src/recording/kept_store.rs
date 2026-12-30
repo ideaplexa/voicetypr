@@ -13,6 +13,12 @@ pub(super) struct Store {
     pub(super) fallback: Vec<(PathBuf, Option<super::storage::CaptureFiles>)>,
 }
 
+pub(super) fn has_unexpired_clips() -> bool {
+    let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    store.expire(Instant::now());
+    !store.clips.is_empty()
+}
+
 impl Store {
     pub(super) fn live_recoveries(&self, now: Instant) -> Vec<serde_json::Value> {
         self.clips

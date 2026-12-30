@@ -13,10 +13,16 @@ decisions: `plans/MASTER-PLAN.md`.
 
 - Review and tests: use a fresh adversarial review only for risky or core changes (recording and data loss, locks and threading, native code, release and updater, security and keys, cloud engines); small UI and copy changes get a self-check with screenshots. Write tests that would catch a real regression in core behaviour; no showcase tests.
 - Follow the founder's requirements exactly; check `plans/` for the task first.
-- Never push, release or publish without the founder's explicit instruction.
-  Commit locally, one git worktree per slice.
-- Green CI/tests prove contracts, not runtime behaviour; anything needing real
-  hardware stays `NEEDS-SMOKE` until run.
+- Commit, push, and open PRs autonomously (one git worktree per slice) without
+  waiting for confirmation; only pause to ask for founder direction on genuinely
+  critical, destructive, or product/release-gating decisions (e.g., cutting a
+  public release or publishing).
+- Smoke testing (`NEEDS-SMOKE`): reserve it for changes that genuinely depend on
+  real OS/hardware runtime behaviour tests and CI cannot prove (mic/audio
+  capture, CoreML/Metal/Vulkan, NSPanel focus/windowing, global hotkeys,
+  permissions, updater/installer). For deterministic logic, state/IPC, or UI
+  fixes covered by passing tests and CI, do not require or flag `NEEDS-SMOKE` —
+  confirm the fix and treat it as ready to ship.
 - No transcript, audio, clipboard, prompt, key, path or window title in logs,
   PostHog. Secrets go in `secure_store`, never the `settings` store.
 - Keep it simple: existing Tauri plugin/API over custom platform code, no

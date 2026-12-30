@@ -82,7 +82,7 @@ impl Drop for Pending {
             *self.delivery.state.borrow(),
             DeliveryState::Downloading { .. }
         ) {
-            self.delivery.state.send_replace(DeliveryState::Cancelled);
+            self.delivery.publish_state(DeliveryState::Cancelled);
         }
     }
 }
@@ -219,7 +219,14 @@ impl LocalLightDelivery {
     }
 
     fn publish_state(&self, state: DeliveryState) {
-        self.state.send_replace(state);
+        self.state.send_if_modified(|current| {
+            if *current == state {
+                false
+            } else {
+                *current = state;
+                true
+            }
+        });
     }
 
     pub fn cancel(&self) {
@@ -271,7 +278,7 @@ impl LocalLightDelivery {
                 return Err(Error::Busy);
             }
             *pending = Some(cancel.clone());
-            self.state.send_replace(DeliveryState::Downloading {
+            self.publish_state(DeliveryState::Downloading {
                 received: 0,
                 total: artifact.download_size,
             });

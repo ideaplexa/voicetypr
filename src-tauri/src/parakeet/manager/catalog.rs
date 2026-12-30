@@ -15,10 +15,11 @@ use crate::parakeet::sidecar::{
     ParakeetStreamHandle, ParakeetStreamOpenRequest, ParakeetStreamPartial,
 };
 
+#[cfg(target_os = "macos")]
+use super::cache::cohere_update_size_for_install;
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use super::cache::{
-    cohere_pin_install, cohere_update_size, fluid_audio_model_dir, model_files_complete,
-    CoherePinInstall,
+    cohere_pin_install, fluid_audio_model_dir, model_files_complete, CoherePinInstall,
 };
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 use super::recovery::{begin_cohere_download, recover_before_admission};
@@ -79,27 +80,27 @@ impl ParakeetManager {
             // Use get_available_models() which filters out Apple Silicon-only models on Intel
             get_available_models()
                 .into_iter()
-                .map(|definition| ParakeetModelStatus {
-                    name: definition.id.to_string(),
-                    display_name: definition.display_name.to_string(),
-                    size: definition.estimated_size,
-                    url: format!("https://huggingface.co/{}", definition.repo_id),
-                    sha256: String::new(),
-                    downloaded: self.is_model_downloaded(definition),
-                    speed_score: definition.speed_score,
-                    accuracy_score: definition.accuracy_score,
-                    recommended: definition.recommended,
-                    engine: "parakeet".to_string(),
-                    supported_languages: definition
-                        .languages
-                        .iter()
-                        .map(|language| (*language).to_string())
-                        .collect(),
-                    runtime: "coreml".to_string(),
-                    update_size: dirs::home_dir().and_then(|home| {
-                        let directory = fluid_audio_model_dir(&home, definition);
-                        cohere_update_size(&directory, definition)
-                    }),
+                .map(|definition| {
+                    let (downloaded, update_size) = self.model_catalog_install_state(definition);
+                    ParakeetModelStatus {
+                        name: definition.id.to_string(),
+                        display_name: definition.display_name.to_string(),
+                        size: definition.estimated_size,
+                        url: format!("https://huggingface.co/{}", definition.repo_id),
+                        sha256: String::new(),
+                        downloaded,
+                        speed_score: definition.speed_score,
+                        accuracy_score: definition.accuracy_score,
+                        recommended: definition.recommended,
+                        engine: "parakeet".to_string(),
+                        supported_languages: definition
+                            .languages
+                            .iter()
+                            .map(|language| (*language).to_string())
+                            .collect(),
+                        runtime: "coreml".to_string(),
+                        update_size,
+                    }
                 })
                 .collect()
         }
@@ -249,6 +250,44 @@ impl ParakeetManager {
                     })
                 }
             })
+    }
+
+    /// Compute both download completeness and Cohere update availability in one
+    /// filesystem pass so `list_models()` never verifies pinned Cohere files twice.
+    #[cfg(target_os = "macos")]
+    fn model_catalog_install_state(
+        &self,
+        definition: &ParakeetModelDefinition,
+    ) -> (bool, Option<u64>) {
+        let Some(home) = dirs::home_dir() else {
+            return (false, None);
+        };
+        let fluid_audio_model_path = fluid_audio_model_dir(&home, definition);
+        if definition.kind.is_cohere() {
+            if !self.client.is_loading_model() {
+                if let Err(error) = recover_before_admission(definition) {
+                    log::warn!(
+                        "Cohere transaction recovery failed for {}: {}",
+                        definition.id,
+                        error
+                    );
+                }
+            }
+            if definition.pin.is_some() {
+                let install = cohere_pin_install(&fluid_audio_model_path, definition);
+                let downloaded = install != CoherePinInstall::Missing;
+                if downloaded {
+                    trace!("Found complete FluidAudio model for {}", definition.id);
+                }
+                let update_size = cohere_update_size_for_install(install, definition);
+                return (downloaded, update_size);
+            }
+        }
+        let downloaded = model_files_complete(&fluid_audio_model_path, definition);
+        if downloaded {
+            trace!("Found complete FluidAudio model for {}", definition.id);
+        }
+        (downloaded, None)
     }
 
     /// Check if a Parakeet model is available.

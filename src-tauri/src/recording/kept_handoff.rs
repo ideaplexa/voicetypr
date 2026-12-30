@@ -76,6 +76,9 @@ pub struct KeptSummary {
 /// Failed dictations still waiting for a retry, even after the island card is closed.
 #[tauri::command]
 pub async fn list_kept_dictations(app: AppHandle) -> Vec<KeptSummary> {
+    if !store::has_unexpired_clips() {
+        return Vec::new();
+    }
     let candidates = local_candidates(&app).await;
     let current = current_retry_model(&app, &candidates);
     let probes = probe_store_availability(None);
