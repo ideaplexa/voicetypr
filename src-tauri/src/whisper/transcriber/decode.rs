@@ -64,8 +64,8 @@ impl Transcriber {
         Ok(segments)
     }
 
-    /// Convenience wrapper for single-shot preview window decodes (tests).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Convenience wrapper for single-shot preview window decodes in macOS arm64 tests.
+    #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
     pub(crate) fn decode_window(
         &self,
         samples_16k: &[f32],
