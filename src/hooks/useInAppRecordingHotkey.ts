@@ -46,7 +46,7 @@ function hasAltGraph(event: KeyboardEvent): boolean {
  */
 export function useInAppRecordingHotkey(): void {
   const hotkey = useSetting("hotkey");
-  const recording = useRecording();
+  const recording = useRecording({ subscribe: false });
 
   // The combo the engine installs, once it has answered: a malformed stored
   // hotkey resolves to the fallback default. Undefined while a load is pending.

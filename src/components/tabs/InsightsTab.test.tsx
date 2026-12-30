@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -81,5 +81,17 @@ describe("Insights", () => {
     await screen.findByRole("alert");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Words dictated")).toBeInTheDocument();
+  });
+  it("uses a single delegated hover/focus tooltip on the ActivityCalendar", async () => {
+    const { container } = render(<InsightsTab />);
+    await screen.findByText("Words dictated");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    const cell = container.querySelector<HTMLElement>("[data-cell-key][tabindex='0']");
+    expect(cell).not.toBeNull();
+    fireEvent.focus(cell!);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/words/);
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+    fireEvent.blur(cell!);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 });

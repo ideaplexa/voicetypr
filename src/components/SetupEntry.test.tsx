@@ -1,7 +1,7 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { AppContainer } from "@/components/AppContainer";
 import { continueSetup, savedResumeStep, setupLeftForLater } from "@/components/onboarding/setupSteps";
 import { ModelManagementProvider } from "@/contexts/ModelManagementContext";
@@ -29,6 +29,12 @@ vi.mock("@/contexts/ModelAvailabilityContext", () => ({
 }));
 
 const commands: string[] = [];
+beforeAll(async () => {
+  // Pre-warm lazy OnboardingDesktop transform so parallel Vitest runs do not
+  // race Testing Library's 1 s findByRole timeout on first dynamic import.
+  await import("@/components/onboarding/OnboardingDesktop");
+});
+
 beforeEach(() => {
   localStorage.clear();
   commands.length = 0;
@@ -116,7 +122,7 @@ it("offers a session exit on a stalled read without exposing Buy or reopening it
     expect(commands).not.toContain("save_settings");
     expect(commands).not.toContain("record_onboarding_completed");
     expect(notify).not.toHaveBeenCalled();
-    act(() => continueSetup());
+    await act(async () => continueSetup());
     expect(screen.getByText("Buy Voicetypr")).toBeInTheDocument();
   } finally {
     vi.useRealTimers();

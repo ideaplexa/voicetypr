@@ -51,25 +51,26 @@ describe("useAppEvents registration lifecycle", () => {
       setSourceFilter: vi.fn(),
     };
     const mounted = renderHook(() => useAppEvents(options), { wrapper: StrictMode });
-    expect(pendingOverview).toHaveLength(2);
+    // EventCoordinator multiplexes concurrent registrations for the same event
+    // onto a single Tauri listen() call.
+    expect(pendingOverview).toHaveLength(1);
 
-    await act(async () => pendingOverview[1]());
-    await waitFor(() => expect(listeners.get("hotkey-registration-failed")?.size).toBe(1));
     await act(async () => pendingOverview[0]());
+    await waitFor(() => expect(listeners.get("hotkey-registration-failed")?.size).toBe(1));
     await act(async () => {});
 
-    expect(
-      vi.mocked(listen).mock.calls.filter(([event]) => event === "hotkey-registration-failed"),
-    ).toHaveLength(1);
     expect(listeners.get("hotkey-registration-failed")?.size).toBe(1);
+    expect(listeners.get("navigate-to-overview")?.size).toBe(1);
     act(() => {
       for (const handler of listeners.get("navigate-to-overview") ?? []) {
         handler({ payload: null } as Event<unknown>);
       }
     });
+    expect(setActiveSection).toHaveBeenCalledTimes(1);
     expect(setActiveSection).toHaveBeenCalledWith("home");
     mounted.unmount();
     expect(listeners.get("hotkey-registration-failed")?.size).toBe(0);
+    expect(listeners.get("navigate-to-overview")?.size).toBe(0);
   });
 
   it("routes tray and island events to main while the island is active", async () => {

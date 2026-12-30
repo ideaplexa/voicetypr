@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { ModelsSection } from "../sections/ModelsSection";
 import { useSettings } from "@/contexts/SettingsContext";
-import { useDownloadProgress, useModelManagementContext } from "@/contexts/ModelManagementContext";
+import { useModelManagementContext } from "@/contexts/ModelManagementContext";
 import { createLogger } from "@/lib/logger";
 
 import type { SourceFilterProps } from "../sections/models/types";
@@ -11,8 +11,7 @@ const log = createLogger("models-tab");
 export function ModelsTab(sourceFilterProps: SourceFilterProps) {
   const { settings, updateSettings } = useSettings();
 
-  // Use the model management context
-  const downloadProgress = useDownloadProgress();
+  // Use the model management context (individual rows subscribe to progress via useModelDownloadProgress)
   const {
     downloadPhases,
     verifyingModels,
@@ -57,7 +56,6 @@ export function ModelsTab(sourceFilterProps: SourceFilterProps) {
     <ModelsSection
       {...sourceFilterProps}
       models={sortedModels}
-      downloadProgress={downloadProgress}
       downloadPhases={downloadPhases}
       verifyingModels={verifyingModels}
       downloadErrors={downloadErrors}

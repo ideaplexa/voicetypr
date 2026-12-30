@@ -64,4 +64,31 @@ describe('Words preview tail', () => {
     words.step(0, false);
     expect(line.style.transform).toBe('translateX(40px)');
   });
+
+  it('measures offsetWidth at most once per streaming update when the cut does not move', () => {
+    const [line, committed, tentative] = [0, 1, 2].map(() => document.createElement('span'));
+    line.append(committed, tentative);
+    let reads = 0;
+    Object.defineProperty(line, 'offsetWidth', {
+      configurable: true,
+      get: () => {
+        reads += 1;
+        return (line.textContent ?? '').length * 5;
+      },
+    });
+    const words = new Words(line, committed, tentative);
+
+    words.update('hello', '', false);
+    expect(reads).toBe(1);
+
+    reads = 0;
+    words.update('hello world', '', false);
+    expect(reads).toBe(1);
+    words.step(0, false);
+    expect(line.style.transform).toBe('translateX(30px)');
+
+    reads = 0;
+    words.update('hello world', ' next', false);
+    expect(reads).toBe(1);
+  });
 });

@@ -41,9 +41,10 @@ export function usePolishSettingsLoad({
         // A superseded attempt applies nothing and leaves the start guard
         // alone: the effect that replaced it owns the guard now.
         if (signal.aborted) return;
-        await loadEnhancementOptionsRef.current(loadedAISettings?.enabled ?? false, signal);
-        if (signal.aborted) return;
-        const writingSettingsLoaded = await loadWritingSettingsRef.current(signal);
+        const [, writingSettingsLoaded] = await Promise.all([
+          loadEnhancementOptionsRef.current(loadedAISettings?.enabled ?? false, signal),
+          loadWritingSettingsRef.current(signal),
+        ]);
         if (signal.aborted) return;
         completed = writingSettingsLoaded;
         setSettingsLoaded(writingSettingsLoaded);

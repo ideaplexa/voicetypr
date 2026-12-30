@@ -141,22 +141,54 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
     }).catch(() => { streamPending = false; });
   };
   let quickRevision = 0;
+  let quickScheduled = false;
+  let quickInFlight = false;
+  let quickRerun = false;
   const readQuick = async () => {
+    quickInFlight = true;
     const revision = ++quickRevision;
-    try { const options = await call<QuickOptions>('island_quick_options'); if (!destroyed && revision === quickRevision) island.quickOptions(options); } catch { /* Change events retry without logging IDs. */ }
+    try {
+      const options = await call<QuickOptions>('island_quick_options');
+      if (!destroyed && revision === quickRevision) island.quickOptions(options);
+    } catch { /* Change events retry without logging IDs. */ } finally {
+      quickInFlight = false;
+      if (quickRerun && !destroyed) {
+        quickRerun = false;
+        scheduleReadQuick();
+      }
+    }
+  };
+  const scheduleReadQuick = () => {
+    if (destroyed) return;
+    if (quickInFlight) {
+      quickRerun = true;
+      return;
+    }
+    if (quickScheduled) return;
+    quickScheduled = true;
+    void Promise.resolve().then(() => {
+      quickScheduled = false;
+      if (!destroyed) void readQuick();
+    });
   };
   const readSettings = async () => {
     const revision = ++settingsRevision;
     try {
-      const settings = await call<PillSettings>('get_settings');
+      const [settings, geometry] = await Promise.all([
+        call<PillSettings>('get_settings'),
+        call<PillGeometry>('pill_get_geometry').catch(() => null),
+      ]);
       if (destroyed || revision !== settingsRevision) return;
       streamEnabled = islandShowsLiveWords(settings);
       island.settings(settings); syncStream();
-      // Geometry events are authoritative; this fallback also supports old settings fixtures.
-      const anchor = isMacOS ? settings.pill_indicator_position ?? 'bottom-center' : 'bottom-right';
-      if (!geometryReceived) island.geometry({ anchor, anchorX: anchor.endsWith('-left') ? 11 : anchor.endsWith('-right') ? 451 : 231, anchorY: anchor.startsWith('top-') ? 17 : 425 });
-      const geometry = await call<PillGeometry>('pill_get_geometry');
-      if (!destroyed && revision === settingsRevision && geometry?.anchor) { geometryReceived = true; island.geometry(geometry); }
+      if (geometry?.anchor) {
+        geometryReceived = true;
+        island.geometry(geometry);
+      } else if (!geometryReceived) {
+        // Geometry events are authoritative; this fallback also supports old settings fixtures.
+        const anchor = isMacOS ? settings.pill_indicator_position ?? 'bottom-center' : 'bottom-right';
+        island.geometry({ anchor, anchorX: anchor.endsWith('-left') ? 11 : anchor.endsWith('-right') ? 451 : 231, anchorY: anchor.startsWith('top-') ? 17 : 425 });
+      }
     } catch { /* Subsequent settings/geometry events recover without sensitive logs. */ }
   };
   let recordingStateKnown = false;
@@ -257,8 +289,8 @@ export function createRecordingPill(root: HTMLElement, deps: RecordingPillDeps =
   subscribeFeedback<QueueFull>('queue-full', value => island.queueFull(value));
   subscribeFeedback<DictationHeld>('dictation-held', value => island.held(value));
   subscribeFeedback<{generation:number}>('paste-retire', value => island.retirePasted(value.generation));
-  subscribe('settings-changed', () => { void readSettings(); void readQuick(); });
-  for (const event of ['model-changed', 'audio-device-changed', 'polish-options-changed', 'ai-enabled-changed', 'sharing-status-changed', 'shortcut-settings-changed', 'microphone-granted', 'audio-devices-updated']) subscribe(event, () => { void readQuick(); });
+  subscribe('settings-changed', () => { void readSettings(); scheduleReadQuick(); });
+  for (const event of ['model-changed', 'audio-device-changed', 'polish-options-changed', 'ai-enabled-changed', 'sharing-status-changed', 'shortcut-settings-changed', 'microphone-granted', 'audio-devices-updated']) subscribe(event, () => { scheduleReadQuick(); });
   subscribe('island-escape', () => island.closeQuick());
   void Promise.resolve().then(async () => {
     await Promise.all(subscriptions);

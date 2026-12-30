@@ -28,7 +28,6 @@ class Layer {
     this.el.style.opacity = String(this.alpha);
     const lift = this.on && !reduced ? 4 * (1 - t) : 0;
     this.el.style.transform = lift ? `translateY(${lift}px)` : '';
-    this.el.style.filter = reduced ? '' : this.on ? lift ? `blur(${lift * .75}px)` : '' : this.alpha > 0 ? `blur(${2 * (1 - this.alpha)}px)` : '';
     if (!this.on && this.alpha === 0) this.el.hidden = true;
     let secondMoving = false;
     if (this.second) {

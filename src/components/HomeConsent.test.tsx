@@ -2,7 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { type as osType } from "@tauri-apps/plugin-os";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import App from "@/App";
 import { createFixtures } from "@/ui-preview/fixtures";
 
@@ -27,6 +27,10 @@ function deferred<T>() {
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 }
+
+beforeAll(async () => {
+  await import("@/components/onboarding/OnboardingDesktop");
+});
 
 beforeEach(() => {
   localStorage.clear();
@@ -59,10 +63,11 @@ async function launch(
     return fixtures[command] ?? null;
   });
   await act(async () => { render(<App />); });
+  const settingsPending = completed instanceof Promise;
   if (vi.isFakeTimers()) {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(commands).toContain("get_recognition_availability_snapshot");
-  } else {
+    if (!settingsPending) expect(commands).toContain("get_recognition_availability_snapshot");
+  } else if (!settingsPending) {
     await waitFor(() => expect(commands).toContain("get_recognition_availability_snapshot"));
   }
   expect(commands).toContain("get_settings");

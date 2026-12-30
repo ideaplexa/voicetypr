@@ -1,5 +1,5 @@
 import { recordEvent } from "@/lib/observability";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Share2 } from "lucide-react";
 import { PageHeader, Segmented, SettingsPage } from "@/components/settings/settings-ui";
 import { Button } from "@/components/settings/SettingsButton";
@@ -35,10 +35,25 @@ export function InsightsTab() {
     : trigger.kbdLabel !== "Not set"
       ? [trigger.kbdLabel]
       : [];
-  const overview = stats ? computeUsageOverview(stats, period) : null;
-  const firstUse = stats?.first_use
-    ? parseLocalDay(stats.first_use).toLocaleDateString("en-US", { month: "long", day: "numeric" })
-    : null;
+  const overview = useMemo(
+    () => (stats ? computeUsageOverview(stats, period) : null),
+    [stats, period],
+  );
+  const firstUseKey = stats?.first_use;
+  const firstUse = useMemo(
+    () =>
+      firstUseKey
+        ? parseLocalDay(firstUseKey).toLocaleDateString("en-US", {
+            month: "long",
+            day: "numeric",
+          })
+        : null,
+    [firstUseKey],
+  );
+  const shareStats = useMemo(
+    () => (shareOpen && stats ? toShareCardStats(stats, period) : null),
+    [shareOpen, stats, period],
+  );
   return (
     <SettingsPage wide container className="insights gap-4">
       <PageHeader
@@ -100,11 +115,11 @@ export function InsightsTab() {
           </>
         )
       )}
-      {stats && (
+      {shareStats && (
         <ShareStatsModal
           open={shareOpen}
           onOpenChange={setShareOpen}
-          stats={toShareCardStats(stats, period)}
+          stats={shareStats}
         />
       )}
     </SettingsPage>

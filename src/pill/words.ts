@@ -42,6 +42,7 @@ export class Words {
   private cut = 0;
   private committedRtl = false;
   private freshFrom: number | null = null;
+  private lastWidth = 0;
   private prefix = document.createTextNode('');
   private fresh = document.createElement('span');
   constructor(readonly line: HTMLElement, readonly committedEl: HTMLElement, readonly tentativeEl: HTMLElement) {
@@ -84,16 +85,24 @@ export class Words {
     const rtl = this.committedRtl || RTL.test(tentative);
     const shownTentative = this.shownTentative(tentative, rtl);
     const nextCut = this.nextCut(committed, shownTentative.length, rtl, rewrote ? 0 : this.cut);
+    let cutMoved = false;
     if (!rewrote && nextCut !== this.cut) {
       this.cut = nextCut;
       this.drawCommitted(oldCommitted);
+      cutMoved = true;
     } else this.cut = nextCut;
-    const oldWidth = this.line.offsetWidth;
+    const oldWidth = !rewrote && !reduced ? (cutMoved ? this.line.offsetWidth : this.lastWidth) : 0;
     if (appended && !reduced) { this.freshFrom = oldCommitted.length; this.age = 0; }
     else { this.freshFrom = null; this.age = 1; }
     this.drawCommitted(committed);
     this.committed = committed; this.tentative = tentative; this.tentativeEl.textContent = shownTentative;
-    if (!rewrote && !reduced && oldWidth) this.offset += Math.max(0, this.line.offsetWidth - oldWidth);
+    if (reduced) {
+      this.lastWidth = 0;
+    } else {
+      const newWidth = this.line.offsetWidth;
+      if (!rewrote && oldWidth) this.offset += Math.max(0, newWidth - oldWidth);
+      this.lastWidth = newWidth;
+    }
   }
   step(dt: number, reduced: boolean) {
     if (this.offset === 0 && this.age === 1) return false;
@@ -106,8 +115,8 @@ export class Words {
     return this.offset !== 0 || this.age < 1;
   }
   clear() {
-    if (!this.committed && !this.tentative && this.offset === 0 && this.age === 1) return;
-    this.committed = this.tentative = ''; this.offset = 0; this.age = 1; this.cut = 0; this.committedRtl = false; this.freshFrom = null;
+    if (!this.committed && !this.tentative && this.offset === 0 && this.age === 1 && this.lastWidth === 0) return;
+    this.committed = this.tentative = ''; this.offset = 0; this.age = 1; this.cut = 0; this.committedRtl = false; this.freshFrom = null; this.lastWidth = 0;
     this.prefix.data = ''; this.fresh.textContent = ''; this.tentativeEl.textContent = ''; this.line.style.transform = '';
   }
 }

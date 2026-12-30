@@ -51,8 +51,9 @@ export class Glyph {
     return this.arc !== this.targetArc || this.alpha !== target || this.end < 1 || (this.kind === 'spin' && (!reduced || this.spinAge < 1));
   }
   draw(seconds: number, width: number, reduced: boolean) {
+    if (this.canvas.hidden) return;
     const g = this.g; if (!g) return;
-    const scale = 2 * (window.devicePixelRatio || 1);
+    const scale = window.devicePixelRatio || 1;
     if (this.scale !== scale) { this.scale = scale; this.canvas.width = Math.ceil(260 * scale); this.canvas.height = Math.ceil(24 * scale); }
     g.setTransform(scale, 0, 0, scale, 0, 0); g.clearRect(0, 0, 260, 24);
     if (this.alpha === 0) return;

@@ -12,6 +12,7 @@ import { getModelDisplayName } from "@/lib/model-display";
 import { languageName, machineName } from "@/lib/engine-switch";
 import { cn } from "@/lib/utils";
 import { Download, Ellipsis, X } from "lucide-react";
+import { useModelDownloadProgress } from "@/contexts/ModelManagementContext";
 import type { ModelInfo } from "@/types";
 import { localDeliveryLabel } from "./localCapabilities";
 import type { LocalModelActions, ModelEntry } from "./types";
@@ -74,7 +75,7 @@ export function LocalModelRow({
   nanoMetalPilot,
 }: LocalModelRowProps) {
   const displayName = getModelDisplayName(name, { [name]: model });
-  const progress = downloadProgress[name];
+  const progress = useModelDownloadProgress(name, downloadProgress);
   // An update keeps the installed model in use until the new files are in place.
   const updating = model.downloaded && Boolean(model.update_size) && progress !== undefined;
   const usable = model.downloaded && !model.requires_setup && (progress === undefined || updating);

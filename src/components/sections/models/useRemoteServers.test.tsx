@@ -219,4 +219,22 @@ describe("removing a saved computer", () => {
     expect(invoke).not.toHaveBeenCalledWith("set_active_remote_server", { serverId: null });
     expect(error).toHaveBeenCalledOnce();
   });
+
+  it("does not run LAN discovery on mount unless remote tab is active", async () => {
+    await mounted();
+    expect(invoke).not.toHaveBeenCalledWith("discover_remote_servers", expect.anything());
+
+    const { rerender, unmount } = renderHook(
+      ({ active }: { active: boolean }) => useRemoteServers({ discoverWhenActive: active }),
+      { initialProps: { active: false } },
+    );
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("list_remote_servers"));
+    expect(invoke).not.toHaveBeenCalledWith("discover_remote_servers", expect.anything());
+
+    rerender({ active: true });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("discover_remote_servers", { timeoutMs: 1200 }),
+    );
+    unmount();
+  });
 });

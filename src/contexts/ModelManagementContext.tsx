@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, ReactNode } from "react";
 import { useModelManagement } from "@/hooks/useModelManagement";
 import { useDownloadProgressStore, type DownloadProgressStore } from "@/lib/download-progress-store";
 
@@ -65,6 +65,29 @@ export function useDownloadProgress<T>(select: (progress: Record<string, number>
 export function useDownloadProgress<T>(select?: (progress: Record<string, number>) => T) {
   const { progressStore } = useModelManagementContext();
   return useDownloadProgressStore(progressStore as DownloadProgressStore, select as (p: Record<string, number>) => T);
+}
+
+/**
+ * Subscribe to a single model's download progress when no explicit `propProgress`
+ * map is supplied, so progress ticks re-render only the active row.
+ */
+export function useModelDownloadProgress(
+  modelName: string | undefined,
+  propProgress?: Record<string, number>,
+): number | undefined {
+  const context = useContext(ModelManagementContext);
+  const select = useCallback(
+    (progress: Record<string, number>) => (modelName ? progress[modelName] : undefined),
+    [modelName],
+  );
+  const subscribed = useDownloadProgressStore(
+    propProgress === undefined && modelName ? (context?.progressStore ?? null) : null,
+    select,
+  );
+  if (propProgress !== undefined) {
+    return modelName ? propProgress[modelName] : undefined;
+  }
+  return subscribed;
 }
 
 export function useOptionalModelManagementContext() {

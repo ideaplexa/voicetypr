@@ -1,9 +1,9 @@
 import { TranscriptionHistory } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
-import { useState, useMemo, useCallback, useEffect } from "react";
+import { useState, useMemo, useCallback, useDeferredValue, useEffect } from "react";
 import { getModelDisplayName } from "@/lib/model-display";
 import { createLogger } from "@/lib/logger";
-import { applyHistoryFilters, sourceLabel } from "./recentRecordingsHelpers";
+import { sourceLabel } from "./recentRecordingsHelpers";
 import { parseHistoryDate } from "@/lib/history-date";
 import { useRecentRecordingsActions } from "./useRecentRecordingsActions";
 
@@ -28,6 +28,18 @@ interface RecordingVerificationResult {
   exists: boolean;
 }
 
+interface IndexedHistoryEntry {
+  item: TranscriptionHistory;
+  date: Date | null;
+  time: number;
+  dayTime: number | null;
+  textLower: string;
+  appLower: string;
+  sourceLower: string;
+  modelLower: string;
+  modelDisplayLower: string;
+}
+
 export function useRecordingVerification({
   selectedId,
   history,
@@ -40,23 +52,30 @@ export function useRecordingVerification({
     () => (selectedId ? history.find((item) => item.id === selectedId) : undefined),
     [selectedId, history],
   );
+  const selectedItemId = selected?.id;
+  const selectedFilename = selected?.recording_file;
 
   useEffect(() => {
-    const item = selectedId ? history.find((entry) => entry.id === selectedId) : undefined;
-    const filename = item?.recording_file;
-    if (!item || !filename) return;
+    if (!selectedItemId || !selectedFilename) return;
     let cancelled = false;
 
     void (async () => {
       try {
-        const exists = await invoke<boolean>("check_recording_exists", { filename });
+        const exists = await invoke<boolean>("check_recording_exists", {
+          filename: selectedFilename,
+        });
         if (!cancelled) {
-          setResult({ id: item.id, filename, checked: true, exists });
+          setResult({ id: selectedItemId, filename: selectedFilename, checked: true, exists });
         }
       } catch {
         log.error("Failed to verify saved recording availability");
         if (!cancelled) {
-          setResult({ id: item.id, filename, checked: false, exists: false });
+          setResult({
+            id: selectedItemId,
+            filename: selectedFilename,
+            checked: false,
+            exists: false,
+          });
         }
       }
     })();
@@ -64,12 +83,10 @@ export function useRecordingVerification({
     return () => {
       cancelled = true;
     };
-  }, [selectedId, history]);
+  }, [selectedItemId, selectedFilename]);
 
   const matches = Boolean(
-    selected?.recording_file &&
-      result?.id === selected.id &&
-      result.filename === selected.recording_file,
+    selectedFilename && result?.id === selectedItemId && result?.filename === selectedFilename,
   );
   return {
     verified: Boolean(matches && result?.checked && result.exists),
@@ -85,6 +102,7 @@ export function useRecentRecordings({
   onHistoryUpdate?: () => void;
 }) {
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [sourceFilter, setSourceFilter] = useState("all");
   const [appFilter, setAppFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("all");
@@ -94,7 +112,7 @@ export function useRecentRecordings({
 
   // Reset the visible page whenever the result set changes — adjusted during
   // render instead of a synchronous setState in an effect.
-  const filterKey = `${searchQuery}\u0000${sourceFilter}\u0000${dateFilter}\u0000${appFilter}`;
+  const filterKey = `${deferredSearchQuery}\u0000${sourceFilter}\u0000${dateFilter}\u0000${appFilter}`;
   const [lastFilterKey, setLastFilterKey] = useState(filterKey);
   if (lastFilterKey !== filterKey) {
     setLastFilterKey(filterKey);
@@ -110,54 +128,116 @@ export function useRecentRecordings({
     return [...names].sort();
   }, [history]);
 
-  const filteredHistory = useMemo(() => {
-    const structural = applyHistoryFilters(history, sourceFilter, appFilter, dateFilter)
-      .map((item) => ({ item, time: parseHistoryDate(item.timestamp)?.getTime() ?? -Infinity }))
-      .sort((a, b) => (a.time === b.time ? 0 : b.time - a.time))
-      .map(({ item }) => item);
-    if (!searchQuery.trim()) return structural;
-    const q = searchQuery.trim().toLowerCase();
-    return structural.filter(
-      (item) =>
-        item.text.toLowerCase().includes(q) ||
-        (item.writing?.context_hint?.app_name?.toLowerCase().includes(q) ?? false) ||
-        sourceLabel(item.writing?.source).toLowerCase().includes(q) ||
-        (item.model && item.model.toLowerCase().includes(q)) ||
-        (item.model && (getModelDisplayName(item.model) ?? "").toLowerCase().includes(q)),
+  // Precompute parsed timestamps, lowercase search strings, and descending sort
+  // order once per history array so search keystrokes never re-parse or re-sort.
+  const indexedHistory = useMemo<IndexedHistoryEntry[]>(() => {
+    return history
+      .map((item) => {
+        const parsed = parseHistoryDate(item.timestamp);
+        const dayDate = parsed ? new Date(parsed) : null;
+        dayDate?.setHours(0, 0, 0, 0);
+        return {
+          item,
+          date: dayDate,
+          time: parsed ? parsed.getTime() : -Infinity,
+          dayTime: dayDate ? dayDate.getTime() : null,
+          textLower: item.text.toLowerCase(),
+          appLower: item.writing?.context_hint?.app_name?.toLowerCase() ?? "",
+          sourceLower: sourceLabel(item.writing?.source).toLowerCase(),
+          modelLower: item.model ? item.model.toLowerCase() : "",
+          modelDisplayLower: item.model ? (getModelDisplayName(item.model) ?? "").toLowerCase() : "",
+        };
+      })
+      .sort((a, b) => (a.time === b.time ? 0 : b.time - a.time));
+  }, [history]);
+
+  const structuralHistory = useMemo(() => {
+    if (sourceFilter === "all" && appFilter === "all" && dateFilter === "all") {
+      return indexedHistory;
+    }
+    const todayBase = new Date();
+    todayBase.setHours(0, 0, 0, 0);
+    const todayTime = todayBase.getTime();
+    const sevenDaysAgo = new Date(todayBase);
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+    const sevenDaysAgoTime = sevenDaysAgo.getTime();
+
+    return indexedHistory.filter((entry) => {
+      if (sourceFilter !== "all") {
+        const src = entry.item.writing?.source;
+        if (sourceFilter === "desktop_recording" && src !== "desktop_recording") return false;
+        if (sourceFilter === "audio_file" && src !== "audio_file" && src !== "audio_bytes") {
+          return false;
+        }
+        if (sourceFilter === "remote_server" && src !== "remote_server") return false;
+        if (sourceFilter === "cli" && src !== "cli") return false;
+      }
+
+      if (appFilter !== "all" && entry.item.writing?.context_hint?.app_name !== appFilter) {
+        return false;
+      }
+
+      if (dateFilter !== "all") {
+        if (entry.dayTime === null) return false;
+        if (dateFilter === "today" && entry.dayTime !== todayTime) return false;
+        if (dateFilter === "last7" && entry.dayTime < sevenDaysAgoTime) return false;
+      }
+
+      return true;
+    });
+  }, [indexedHistory, sourceFilter, appFilter, dateFilter]);
+
+  const filteredEntries = useMemo(() => {
+    const q = deferredSearchQuery.trim().toLowerCase();
+    if (!q) return structuralHistory;
+    return structuralHistory.filter(
+      (entry) =>
+        entry.textLower.includes(q) ||
+        entry.appLower.includes(q) ||
+        entry.sourceLower.includes(q) ||
+        entry.modelLower.includes(q) ||
+        entry.modelDisplayLower.includes(q),
     );
-  }, [history, searchQuery, sourceFilter, appFilter, dateFilter]);
+  }, [structuralHistory, deferredSearchQuery]);
+
+  const filteredHistory = useMemo(
+    () => filteredEntries.map((entry) => entry.item),
+    [filteredEntries],
+  );
 
   const groupedHistory = useMemo(() => {
     const groups: Record<string, TranscriptionHistory[]> = {};
     const today = new Date();
     today.setHours(0, 0, 0, 0);
+    const todayTime = today.getTime();
+    const todayYear = today.getFullYear();
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayTime = yesterday.getTime();
 
-    filteredHistory.slice(0, visibleCount).forEach((item) => {
-      const itemDate = parseHistoryDate(item.timestamp);
-      itemDate?.setHours(0, 0, 0, 0);
-
+    const limit = Math.min(filteredEntries.length, visibleCount);
+    for (let i = 0; i < limit; i++) {
+      const { item, date: itemDate, dayTime } = filteredEntries[i];
       let groupKey: string;
-      if (!itemDate) {
+      if (!itemDate || dayTime === null) {
         groupKey = "Unknown date";
-      } else if (itemDate.getTime() === today.getTime()) {
+      } else if (dayTime === todayTime) {
         groupKey = "Today";
-      } else if (itemDate.getTime() === yesterday.getTime()) {
+      } else if (dayTime === yesterdayTime) {
         groupKey = "Yesterday";
       } else {
-        groupKey = (
-          itemDate.getFullYear() !== today.getFullYear() ? DAY_GROUP_WITH_YEAR : DAY_GROUP
-        ).format(itemDate);
+        groupKey = (itemDate.getFullYear() !== todayYear ? DAY_GROUP_WITH_YEAR : DAY_GROUP).format(
+          itemDate,
+        );
       }
       if (!groups[groupKey]) {
         groups[groupKey] = [];
       }
       groups[groupKey].push(item);
-    });
+    }
 
     return groups;
-  }, [filteredHistory, visibleCount]);
+  }, [filteredEntries, visibleCount]);
 
   const toggleShowOriginal = useCallback((id: string) => {
     setShowOriginalIds((prev) => {

@@ -141,14 +141,11 @@ describe("selected recording verification", () => {
     ]);
   });
 
-  it("re-checks after history replacement without flickering while the recheck is pending", async () => {
+  it("does not redundantly re-check when history array updates without changing selected id or filename", async () => {
     const first = deferred<boolean>();
-    const second = deferred<boolean>();
-    invokeMock
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise);
+    invokeMock.mockImplementationOnce(() => first.promise);
     const firstRows = [recorded("row")];
-    const replacementRows = [firstRows[0]];
+    const replacementRows = [firstRows[0], recorded("other")];
     const { result, rerender } = renderHook(
       ({ history }) => useRecordingVerification({ selectedId: "row", history }),
       { initialProps: { history: firstRows } },
@@ -158,10 +155,8 @@ describe("selected recording verification", () => {
 
     rerender({ history: replacementRows });
     await act(async () => {});
-    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
     expect(result.current).toEqual({ verified: true, checked: true });
-    await act(async () => second.resolve(false));
-    expect(result.current).toEqual({ verified: false, checked: true });
   });
 
   it("keeps a missing file distinct from a failed check and logs no filename", async () => {

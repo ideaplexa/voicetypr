@@ -9,7 +9,7 @@ export interface SourceFilterProps {
 
 export interface ModelsSectionProps extends SourceFilterProps {
   models: [string, ModelInfo][];
-  downloadProgress: Record<string, number>;
+  downloadProgress?: Record<string, number>;
   downloadPhases?: Record<string, string>;
   verifyingModels: Set<string>;
   currentModel?: string;
@@ -43,7 +43,7 @@ export interface DiscoveredRemoteServer {
 export type ModelEntry = [string, ModelInfo];
 
 export interface LocalModelActions {
-  downloadProgress: Record<string, number>;
+  downloadProgress?: Record<string, number>;
   downloadPhases: Record<string, string>;
   verifyingModels: Set<string>;
   downloadErrors: Record<string, string>;

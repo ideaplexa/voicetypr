@@ -15,7 +15,11 @@ import { Button } from "@/components/settings/SettingsButton";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ChevronDown } from "lucide-react";
 import { getErrorMessage } from "@/utils/error";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useModelDownloadProgress,
+  useOptionalModelManagementContext,
+} from "@/contexts/ModelManagementContext";
 import { ActiveSourceCard, type ActiveSourceStatus } from "./models/ActiveSourceCard";
 import { cloudCapabilityLabel } from "./models/cloudCapabilities";
 import { CloudApiKeyModal, CloudProvidersPanel } from "./models/CloudProvidersBlock";
@@ -55,7 +59,9 @@ export function ModelsSection({
   refreshModels,
 }: ModelsSectionProps) {
   const { refreshSettings, settings } = useSettings();
-  const selectedModel = models.find(([name]) => name === currentModel)?.[1];
+  const modelManagementContext = useOptionalModelManagementContext();
+  const modelsByName = useMemo(() => Object.fromEntries(models), [models]);
+  const selectedModel = currentModel ? modelsByName[currentModel] : undefined;
   const remotes = useRemoteServers();
   const activeModel = remotes.sourceChoiceRequired ? undefined : currentModel;
   const language = useSpokenLanguage(selectedModel?.supported_languages ?? undefined);
@@ -85,7 +91,7 @@ export function ModelsSection({
     : selectedModel && isCloudModel(selectedModel)
       ? "cloud"
       : "local";
-  const modelLabel = (name: string) => getModelDisplayName(name, Object.fromEntries(models)) || humanizeModelId(name);
+  const modelLabel = (name: string) => getModelDisplayName(name, modelsByName) || humanizeModelId(name);
   useTauriEvent<{ model: string; reason: string }>("engine-switch-save-failed", ({ model, reason }) => {
     setLanguageProblem({ title: `Couldn't switch to ${modelLabel(model)}`, reason: friendlyModelError(reason, "The change wasn't saved.") });
   });
@@ -99,18 +105,32 @@ export function ModelsSection({
       setSourceFilter(trackedSource);
     }
   }, [trackedSource, setSourceFilter]);
+  const { discoverRemoteServers } = remotes;
+  useEffect(() => {
+    if (sourceFilter === "remote") {
+      void discoverRemoteServers();
+    }
+  }, [sourceFilter, discoverRemoteServers]);
   useTauriEvent<{ model: string; engine: string }>("model-changed", () => {
     void remotes.fetchActiveRemoteServer();
     void remotes.fetchRemoteServers();
     void refreshSettings();
   });
 
-  const local = models
-    .filter(([, model]) => isLocalModel(model))
-    .sort(([a], [b]) => Number(b === currentModel) - Number(a === currentModel));
-  const providers = models
-    .filter(([, model]) => isCloudModel(model))
-    .sort(([a], [b]) => Number(b === currentModel) - Number(a === currentModel));
+  const local = useMemo(
+    () =>
+      models
+        .filter(([, model]) => isLocalModel(model))
+        .sort(([a], [b]) => Number(b === currentModel) - Number(a === currentModel)),
+    [models, currentModel],
+  );
+  const providers = useMemo(
+    () =>
+      models
+        .filter(([, model]) => isCloudModel(model))
+        .sort(([a], [b]) => Number(b === currentModel) - Number(a === currentModel)),
+    [models, currentModel],
+  );
 
   const activeServer = remotes.activeRemoteServer
     ? remotes.remoteServers.find((item) => item.id === remotes.activeRemoteServer)
@@ -119,9 +139,9 @@ export function ModelsSection({
     ? activeServer?.name || getModelDisplayName(activeServer?.model) || "Another computer"
     : selectedModel && isCloudModel(selectedModel)
       ? resolveCloudModelLabel(selectedModel) ||
-        getModelDisplayName(currentModel, Object.fromEntries(models)) ||
+        getModelDisplayName(currentModel, modelsByName) ||
         "Cloud"
-      : getModelDisplayName(currentModel, Object.fromEntries(models)) ||
+      : getModelDisplayName(currentModel, modelsByName) ||
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
   const loadingModel = pendingSelect ?? modelLoading.loading;
   const localInUse = !remotes.activeRemoteServer && trackedSource === "local" && currentModel;
@@ -143,6 +163,11 @@ export function ModelsSection({
     !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
   const pickerLanguages = onDevice ? undefined : (languageStatus?.supported ?? language.supportedLanguages);
   const held = onDevice && pending?.from.model === currentModel && pending?.from.engine === language.currentEngine && pending.from_language === language.languageValue ? pending : null;
+  const heldDownloadProgress = useModelDownloadProgress(held?.download?.model, downloadProgress);
+  const currentDownloadProgress = (modelName: string) =>
+    downloadProgress !== undefined
+      ? downloadProgress[modelName]
+      : modelManagementContext?.progressStore.get()[modelName];
   const activeCloudHold = useRef<number | undefined>(undefined);
   const cloudNoticeId = held?.guidance === "cloud" ? held.id : undefined;
   useEffect(() => {
@@ -166,12 +191,12 @@ export function ModelsSection({
   let notice: { kind: "engine-switch" | "language"; value: ModelLanguageNotice } | null = null;
   if (held && (cloudNoticeId === undefined || sourceFilter === "local")) {
     const target = held.download;
-    const row = models.find(([name]) => name === target?.model)?.[1];
+    const row = target ? modelsByName[target.model] : undefined;
     notice = { kind: "language", value: pendingLanguageNotice(
-      held, row ? localModelSize(row) : null, target ? downloadProgress[target.model] ?? held.progress ?? (verifyingModels.has(target.model) ? 100 : 0) : 0,
+      held, row ? localModelSize(row) : null, target ? heldDownloadProgress ?? held.progress ?? (verifyingModels.has(target.model) ? 100 : 0) : 0,
       () => {
         if (target) void language.awaitDownload(target, held).then((started) => {
-          if (started && downloadProgress[target.model] === undefined && !verifyingModels.has(target.model)) return onDownload(target.model);
+          if (started && currentDownloadProgress(target.model) === undefined && !verifyingModels.has(target.model)) return onDownload(target.model);
         }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(held.language)}`, error));
       },
       () => { if (target) void onCancelDownload(target.model); },
@@ -199,7 +224,7 @@ export function ModelsSection({
         : download ? [{ label: download.label, run: () => {
             if (!onDevice) return;
             void language.awaitDownload(download.alternative).then((started) => {
-              if (started && downloadProgress[download.alternative.model] === undefined && !verifyingModels.has(download.alternative.model)) return onDownload(download.alternative.model);
+              if (started && currentDownloadProgress(download.alternative.model) === undefined && !verifyingModels.has(download.alternative.model)) return onDownload(download.alternative.model);
             }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(language.languageValue)}`, error));
           } }] : [] } };
     }

@@ -1,11 +1,9 @@
 import { recordEvent } from "@/lib/observability";
 import { dotCentre, pickPlacement, PickGuard, quickKinds, quickRows, quickTitles, type QuickKind, type QuickOptions } from '@/pill/quick-settings';
-import { icon } from '@/pill/icons';
 import { StackView } from '@/pill/stack-view';
 import { enabledActionRects } from '@/pill/action-regions';
 import { blockedCard, clipboardOutcomeCard, recoveryCard, noteCard, shortCard, noticeCard, type FeedbackCard } from '@/pill/feedback';
 import type { DictationBlocked, DictationRecovery, DictationNote, RecordingTooShort, IslandNotice } from '@/types/island-events';
-import { formatKeyForDisplay } from '@/lib/keyboard-normalizer';
 import { createIslandDom } from '@/pill/dom';
 import { Crossfade } from '@/pill/crossfade';
 import { Words } from '@/pill/words';
@@ -19,7 +17,8 @@ import { OutlineClock } from '@/pill/outline-clock';
 import { groupLeft, waveZone, ZONE } from '@/pill/zones';
 import { IslandMachine } from '@/pill/island';
 import { createPerfProbe, type PerfProbe, type PerfSink } from '@/pill/perf';
-import { copiedTitle, elapsed, contextMicName, queueCopy, shortCopy, shortcutVerb, styleName } from '@/pill/copy';
+import { copiedTitle, elapsed, queueCopy, shortCopy, styleName } from '@/pill/copy';
+import { formatWordCount, measureInlineWidth, renderContextText, setPillText } from '@/pill/renderer-context';
 import { TakeQueue, TakeRowsView, type TakeQueueEvent } from '@/pill/take-rows';
 import type { DictationHeld, QueueFull } from '@/types/island-events';
 import { islandShowsLiveWords, type DictationContext, type EngineWait, type IslandActions, type PillPointer, type PillSettings } from '@/pill/contracts';
@@ -93,12 +92,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
   const rowLayers = ['row', 'work', 'note'].map(name => layers.entries[name as 'row' | 'work' | 'note'].el);
   const clearOpening = () => { if (openingTimer !== undefined) deps.clearTimeout(openingTimer); openingTimer = undefined; openingLabel = false; };
   const timers = () => { clearOpening(); for (const id of [startTimer, feedbackTimer, hoverTimer, copiedTimer, finishingTimer, pickTimer]) if (id !== undefined) deps.clearTimeout(id); startTimer = feedbackTimer = hoverTimer = copiedTimer = finishingTimer = pickTimer = undefined; finishing = false; };
-  const text = (selector: string, value: string) => { const el = dom.get<HTMLElement>(selector); if (el.textContent !== value) el.textContent = value; if (el.matches('.done-label,.note-text')) el.title = value; };
-  const inlineWidth = (selector: string) => {
-    const range = document.createRange(); range.selectNodeContents(dom.get(selector));
-    const width = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect().width : 0;
-    range.detach(); return width;
-  };
+  const text = (selector: string, value: string) => setPillText(dom, selector, value);
+  const inlineWidth = (selector: string) => measureInlineWidth(dom, selector);
   // Broad click-through regions remain spring-derived. Cursor targets additionally
   // follow actual enabled button layout; both are published atomically on change.
   let sentRects: Rect[] = [], sentActionRects: Rect[] = [], actionRegionsDirty = true;
@@ -119,7 +114,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (sameRects(rects, sentRects, settled ? 0 : .01) && sameRects(actionRects, sentActionRects, settled ? 0 : .01)) return;
     sentRects = rects; sentActionRects = actionRects; deps.hitRegions(rects, actionRects);
   };
-  const wake = () => { actionRegionsDirty = true; if (!deps.staticPreview && !destroyed && frame === undefined) { last = performance.now(); frame = requestAnimationFrame(tick); } };
+  const wake = (dirtyActions = true) => { if (dirtyActions) actionRegionsDirty = true; if (!deps.staticPreview && !destroyed && frame === undefined) { last = performance.now(); frame = requestAnimationFrame(tick); } };
   const syncTime = (now: number) => {
     if (machine.recording && !machine.pending) waveSeconds = Math.max(0, (now - machine.startedAt) / 1000);
     // Capture readiness, not keypress, starts the clock and the audio time base.
@@ -209,6 +204,8 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     nudge(dom.canvas, nowPose.gx - targetPose.gx, glyphTop(nowPose) - glyphTop(targetPose));
     nudge(ctlEl, 0, iconCentreY(nowPose) - iconCentreY(targetPose));
   };
+  const beyondCapsule: PillGeometry = { anchor: geometry.anchor, anchorX: geometry.anchorX, anchorY: geometry.anchorY };
+  const stackGeometry: PillGeometry = { anchor: geometry.anchor, anchorX: geometry.anchorX, anchorY: geometry.anchorY };
   function tick(now: number) {
     frame = undefined;
     if (destroyed) return;
@@ -231,23 +228,31 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     moving = badge.step(dt, IX.x + size / 2 - 4, top ? badgeY - 6 : H.x - 2 - badgeY - 6, reduced, badgeFromX, badgeFromY) || moving;
     if (shapeMoving) paint();
     if (moving) buttonRects = undefined;
-    glyph.draw(waveSeconds, Math.max(0, GW.x), reduced);
+    if (!dom.canvas.hidden) glyph.draw(waveSeconds, Math.max(0, GW.x), reduced);
     const landed = machine.state === 'rest' && W.x < 12.5 && H.x < 12.5;
     // Cards tuck only while the mic is on (and while the capsule settles to rest, for the handoff); they come back while a take still transcribes.
     stack.tuck(mode === 'never' || machine.recording || !machine.processing && !landed);
     if (!machine.recording && takes.releaseNeeds()) scheduleRows();
-    const beyondCapsule = {...geometry,anchorY:geometry.anchorY+(top ? 1 : -1)*Math.max(0,H.x-12)};
+    beyondCapsule.anchor = geometry.anchor;
+    beyondCapsule.anchorX = geometry.anchorX;
+    beyondCapsule.anchorY = geometry.anchorY + (top ? 1 : -1) * Math.max(0, H.x - 12);
     if (takes.advance(now)) followQueue(now);
     rows.setGeometry(beyondCapsule);
     rows.render(takes.layout(machine.recording ? machine.takeGeneration : undefined), now, mode !== 'never', stack.reach);
     if (queueFace !== undefined) syncTime(now);
     // Cards sit beyond the queue rows, by today's rule; with no rows nothing moves.
-    stack.setGeometry(rows.count ? {...beyondCapsule,anchorY:beyondCapsule.anchorY+(top ? 1 : -1)*rows.extent} : machine.recording || machine.processing ? beyondCapsule : geometry);
+    if (rows.count) {
+      stackGeometry.anchor = beyondCapsule.anchor;
+      stackGeometry.anchorX = beyondCapsule.anchorX;
+      stackGeometry.anchorY = beyondCapsule.anchorY + (top ? 1 : -1) * rows.extent;
+      stack.setGeometry(stackGeometry);
+    } else {
+      stack.setGeometry(machine.recording || machine.processing ? beyondCapsule : geometry);
+    }
     const stackMoving = stack.step(dt,reduced,landed,mode !== "never");
     targetsMoving = stackMoving || targetsMoving; moving = stackMoving || moving;
     hit(!moving, targetsMoving);
     if (!deps.staticPreview && (moving || (!dom.surface.hidden && machine.recording && !reduced))) frame = requestAnimationFrame(tick);
-    else dom.surface.style.willChange = 'auto';
   }
   const sync = () => {
     actionRegionsDirty = true;
@@ -299,10 +304,10 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     if (machine.processing) layers.swapText(dom.get('.work-label'), label);
     else if (!machine.processing) text('.work-label', label);
     dom.get<HTMLButtonElement>('.skip').hidden = machine.context.kind === 'command' || state !== 'polishing' || !deps.actions.skip;
-    text('.done-count', machine.audioClip ? '· voice clip' : `· ${machine.words} ${machine.words === 1 ? 'word' : 'words'}`);
+    text('.done-count', machine.audioClip ? '· voice clip' : `· ${formatWordCount(machine.words)}`);
     text('.notice-title', state === 'error' ? machine.error : state === 'no_permission' ? 'Allow Accessibility to paste automatically' : machine.audioClip ? 'Audio clip copied' : copiedTitle(deps.mac));
     dom.get('.notice-title').title = dom.get('.notice-title').textContent ?? '';
-    text('.notice-count', state === 'error' || machine.audioClip ? '' : `${machine.words} words`);
+    text('.notice-count', state === 'error' || machine.audioClip ? '' : formatWordCount(machine.words));
     text('.notice-sub', state === 'no_permission' ? `${machine.audioClip ? 'Your voice clip' : 'Your words'} ${machine.audioClip ? 'is' : 'are'} copied — press ${deps.mac ? '⌘V' : 'Ctrl+V'} for now` : state === 'copied' ? `${outcomeApp || machine.context.app.name || 'The app'} didn't accept the paste` : '');
     dom.get<HTMLButtonElement>('.privacy-settings').hidden = state !== 'no_permission' || !deps.actions.openPrivacySettings;
     text('.privacy-settings', deps.mac ? 'Open System Settings' : 'Open Privacy settings');
@@ -367,35 +372,12 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     else {
       if (reduced) { for (const spring of springs) spring.snap(); if (farRow(state)) { IY.x = H.x - 2 - ITOP.x; GY.x = H.x - 2 - GTOP.x; } }
       // New targets, same live springs: content is re-expressed against the new box so nothing jumps.
-      layout(); paint(); dom.surface.style.willChange = 'width,height'; wake();
+      layout(); paint(); wake();
     }
   };
   const announce = (value: string) => { dom.announcement.textContent = value; };
-  const contextText = () => {
-    const c = machine.context, style = c.polish.style ? `✦ ${styleName(c)}` : '· not polished';
-    layers.swapText(dom.get('.style-name'), c.polish.style ? styleName(c) : '· not polished'); text('.mic-name', contextMicName(c));
-    dom.get<HTMLElement>('.style-icon').hidden = dom.get<HTMLElement>('.style-chevron').hidden = !c.polish.style;
-    dom.get<HTMLElement>('.mic-dot').classList.toggle('bad', !c.mic.ok); text('.engine-chip', c.kind === 'command' ? (c.commandTarget === 'selection' ? 'Command · Edit selection' : 'Command · Generate') : c.engine.short_name);
-    dom.get<HTMLElement>('.style-chip').hidden = c.kind === 'command';
-    dom.get<HTMLElement>('.mic-chip').title = c.mic.tooltip;
-    dom.get<HTMLElement>('.style-chip').classList.toggle('raw', !c.polish.style);
-    if (pick) return; // Defer chip ink until its panel returns, then cross-fade it.
-    const labels = quick ? [quick.polish.current, quick.engine.current, quick.mic_ok ? quick.mic.current : 'No mic', quick.language.current] : [style.replace(/^✦ /, ''), c.engine.short_name, c.mic.ok ? contextMicName(c) : 'No mic', c.language.label];
-    for (const [index, selector] of ['.peek-style', '.peek-engine', '.peek-mic', '.peek-language'].entries()) layers.swapText(dom.get(`${selector} .quick-label`), labels[index]);
-    const micOk = quick?.mic_ok ?? c.mic.ok;
-    dom.get<HTMLElement>('.peek-mic').classList.toggle('bad', !micOk);
-    const hint = dom.get<HTMLElement>('.peek-hint'); hint.replaceChildren();
-    if (!micOk) hint.textContent = 'No mic — pick one below';
-    else {
-      hint.append(shortcutVerb(quick?.shortcut_caps.mode ?? c.mode));
-      for (const key of quick?.shortcut_caps.keys ?? shortcut.split('+')) { const cap = document.createElement('kbd'); cap.className = 'kc'; cap.textContent = key === 'Space' ? 'Space' : formatKeyForDisplay(key, deps.mac); hint.append(cap); }
-      hint.append(' to talk');
-    }
-    const record = dom.get<HTMLButtonElement>('.record');
-    record.classList.toggle('bad', !micOk);
-    record.innerHTML = icon(micOk ? 'mic' : 'mic-off', 16);
-
-  };
+  const contextText = () =>
+    renderContextText({ dom, layers, context: machine.context, quick, pickOpen: !!pick, shortcut, mac: deps.mac });
   const foldStart = () => { if (startTimer !== undefined) deps.clearTimeout(startTimer); startTimer = deps.setTimeout(() => { startTimer = undefined; if (!pick) machine.foldStart(); sync(); }, 800); };
   const rest = () => { endTake(); stack.dropLive(); pick = undefined; timers(); machine.rest(); cancelPending = stopPending = false; sync(); followQueue(performance.now()); };
   const flash = (kind: 'too_short' | 'nospeech' | 'error', message = '') => {
@@ -504,8 +486,9 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     const speed = pointerTime && p.x !== undefined && p.y !== undefined ? Math.hypot(p.x - pointerX, p.y - pointerY) / Math.max(4, now - pointerTime) * 1000 : 0;
     if (pick && p.x !== undefined && p.y !== undefined) pickGuard.pointer(p.x, p.y);
     pointerX = p.x ?? pointerX; pointerY = p.y ?? pointerY; pointerTime = now;
+    const hoverChanged = inside !== hovering;
     if (inside && !hovering) entered = now;
-    hovering = inside; if (!inside) slowSince = 0; dom.surface.classList.toggle('hovered', inside);
+    hovering = inside; if (!inside) slowSince = 0; if (hoverChanged) dom.surface.classList.toggle('hovered', inside);
     if (hoverTimer !== undefined) deps.clearTimeout(hoverTimer); hoverTimer = undefined;
     if (machine.state === 'rest' && inside && !pick) {
       if (speed >= 50 || !slowSince) slowSince = now;
@@ -514,13 +497,19 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
     }
     else if ((machine.state === 'peek' || pick) && !inside) hoverTimer = deps.setTimeout(() => { hoverTimer = undefined; if (!hovering) { if (pick) { if (machine.state === 'peek') rest(); else closePick(); } else rest(); } }, 400);
     stack.pointer(p.x,p.y); rows.pointer(p.x,p.y);
-    if (machine.state === 'pasted') {
+    if (machine.state === 'pasted' && hoverChanged) {
       if (feedbackTimer !== undefined) { deps.clearTimeout(feedbackTimer);feedbackTimer=undefined;pastedLeft=Math.max(0,pastedLeft-(now-pastedSince)); }
       if (!inside) { pastedSince=now;feedbackTimer=deps.setTimeout(rest,pastedLeft); }
       pastedClock.pause(inside);
       sync();
     }
-    if (machine.recording) sync();
+    if (machine.recording && hoverChanged) {
+      const cancelEl = dom.get<HTMLButtonElement>('.cancel');
+      cancelEl.style.opacity = hovering ? '' : '0';
+      cancelEl.inert = !hovering;
+      actionRegionsDirty = true;
+      wake();
+    }
     // Button rects are cached and re-measured only after a layout or motion change.
     buttonRects ??= [...dom.surface.querySelectorAll<HTMLButtonElement>('button')].map(button => ({ button, rect: button.getBoundingClientRect() }));
     for (const { button, rect: b } of buttonRects) button.classList.toggle('hov', inside && p.x !== undefined && p.y !== undefined && p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom);
@@ -743,7 +732,17 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       glyph.wave.sample(value.level);
       if (reduced) { glyph.wave.advance((performance.now() - machine.startedAt) / 1000, 1 / 60); syncTime(performance.now()); glyph.draw(waveSeconds, GW.x, true); }
     },
-    stream(value: TranscriptionStreamEvent) { if (enabledStream && machine.stream(value)) sync(); },
+    stream(value: TranscriptionStreamEvent) {
+      if (!enabledStream) return;
+      const prevState = machine.state;
+      if (!machine.stream(value)) return;
+      if (prevState === 'live' && machine.state === prevState) {
+        words.update(machine.displayCommitted, machine.displayTentative, reduced);
+        wake(false);
+      } else {
+        sync();
+      }
+    },
     work(state: 'transcribing' | 'polishing', generation?: number) {
       endTake();
       const hint=stack.stack.items.find(item=>item.key===`escape_hint:${machine.takeGeneration}`);
@@ -780,7 +779,7 @@ export function createIsland(host: HTMLElement, deps: RendererDeps) {
       stack.dropLive(value.generation ?? machine.generation);
       pick = undefined;
       polished = value.polished === true; pastedLeft=2400;pastedSince=performance.now();text('.done-label', value.audio_clip === true ? 'Audio clip pasted' : 'Pasted');
-      timers(); announce(value.audio_clip === true ? (value.outcome === 'pasted' ? 'Audio clip pasted' : 'Audio clip copied') : value.outcome === 'pasted' ? `Pasted · ${value.words} words` : value.outcome === 'no_permission' ? 'Copied — allow Accessibility to paste automatically' : copiedTitle(deps.mac));
+      timers(); announce(value.audio_clip === true ? (value.outcome === 'pasted' ? 'Audio clip pasted' : 'Audio clip copied') : value.outcome === 'pasted' ? `Pasted · ${formatWordCount(value.words)}` : value.outcome === 'no_permission' ? 'Copied — allow Accessibility to paste automatically' : copiedTitle(deps.mac));
       // A new outcome never inherits the previous take's pause: the clock and the dismissal timer both follow the pointer as it is now.
       pastedClock.pause(value.outcome === 'pasted' && hovering);
       if (value.outcome === 'pasted') pastedClock.start(2400);

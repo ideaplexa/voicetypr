@@ -1,6 +1,6 @@
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { calendarWeeks } from "@/components/insights/stats";
 import type { UsageDay } from "@/types/usage";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const MONTH_SHORT = new Intl.DateTimeFormat("en-US", { month: "short" });
 const FULL_DAY = new Intl.DateTimeFormat("en-US", {
@@ -10,9 +10,57 @@ const FULL_DAY = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
 });
 
+interface ActiveTooltip {
+  key: string;
+  label: string;
+  x: number;
+  y: number;
+}
+
 export function ActivityCalendar({ days }: { days: UsageDay[] }) {
-  const weeks = calendarWeeks(days, 43);
-  const activeDays = weeks.flat().filter((cell) => cell.active && !cell.future).length;
+  const tooltipId = useId();
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const [tooltip, setTooltip] = useState<ActiveTooltip | null>(null);
+
+  const { weeks, activeDays, cellLabels } = useMemo(() => {
+    const computedWeeks = calendarWeeks(days, 43);
+    let active = 0;
+    const labels = new Map<string, string>();
+    for (const week of computedWeeks) {
+      for (const cell of week) {
+        if (cell.active && !cell.future) active += 1;
+        labels.set(cell.key, `${FULL_DAY.format(cell.date)} · ${cell.words.toLocaleString()} words`);
+      }
+    }
+    return { weeks: computedWeeks, activeDays: active, cellLabels: labels };
+  }, [days]);
+
+  const showCellTooltip = useCallback(
+    (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return;
+      const cellEl = target.closest<HTMLElement>("[data-cell-key]");
+      if (!cellEl) return;
+      const key = cellEl.dataset.cellKey;
+      if (!key) return;
+      const label = cellLabels.get(key);
+      if (!label) return;
+      const container = gridContainerRef.current;
+      if (!container) return;
+      const containerRect = container.getBoundingClientRect();
+      const cellRect = cellEl.getBoundingClientRect();
+      const x = cellRect.left - containerRect.left + cellRect.width / 2;
+      const y = cellRect.top - containerRect.top;
+      setTooltip((prev) =>
+        prev && prev.key === key && prev.x === x && prev.y === y ? prev : { key, label, x, y },
+      );
+    },
+    [cellLabels],
+  );
+
+  const hideTooltip = useCallback(() => {
+    setTooltip((prev) => (prev === null ? prev : null));
+  }, []);
+
   return (
     <section
       data-pencil-name="Activity"
@@ -69,38 +117,61 @@ export function ActivityCalendar({ days }: { days: UsageDay[] }) {
                 </span>
               ))}
             </div>
-            <div
-              role="img"
-              aria-label={`Activity over 43 weeks, Monday to Sunday: ${activeDays} active days. Today is outlined.`}
-              className="flex gap-[3px]"
-            >
-              {weeks.map((week) => (
-                <div data-pencil-name="W" key={week[0].key} className="flex flex-col gap-[3px]">
-                  {week.map((cell) => (
-                    <Tooltip key={cell.key}>
-                      <TooltipTrigger
-                        render={
-                          <div
-                            data-pencil-name="d"
-                            className="size-3 rounded-[3px]"
-                            style={{
-                              background: cell.future
-                                ? "transparent"
-                                : `var(--activity-${cell.level})`,
-                              outline: cell.today ? "1px solid var(--foreground)" : undefined,
-                              outlineOffset: -0.5,
-                            }}
-                          />
-                        }
-                      />
-                      <TooltipContent>
-                        {FULL_DAY.format(cell.date)}{" "}
-                        · {cell.words.toLocaleString()} words
-                      </TooltipContent>
-                    </Tooltip>
-                  ))}
+            <div ref={gridContainerRef} className="relative">
+              <div
+                role="img"
+                aria-label={`Activity over 43 weeks, Monday to Sunday: ${activeDays} active days. Today is outlined.`}
+                className="flex gap-[3px]"
+                onMouseOver={(event) => showCellTooltip(event.target)}
+                onMouseLeave={hideTooltip}
+                onFocus={(event) => showCellTooltip(event.target)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    hideTooltip();
+                  }
+                }}
+              >
+                {weeks.map((week) => (
+                  <div data-pencil-name="W" key={week[0].key} className="flex flex-col gap-[3px]">
+                    {week.map((cell) => {
+                      const label = cellLabels.get(cell.key);
+                      const isActive = tooltip?.key === cell.key;
+                      return (
+                        <div
+                          key={cell.key}
+                          data-pencil-name="d"
+                          data-cell-key={cell.key}
+                          tabIndex={cell.future ? undefined : 0}
+                          aria-label={cell.future ? undefined : label}
+                          aria-describedby={isActive ? tooltipId : undefined}
+                          className="size-3 rounded-[3px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                          style={{
+                            background: cell.future
+                              ? "transparent"
+                              : `var(--activity-${cell.level})`,
+                            outline: cell.today ? "1px solid var(--foreground)" : undefined,
+                            outlineOffset: -0.5,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+              {tooltip && (
+                <div
+                  id={tooltipId}
+                  role="tooltip"
+                  className="pointer-events-none absolute z-50 whitespace-nowrap rounded-md bg-foreground px-3 py-1.5 text-xs text-background shadow-md"
+                  style={{
+                    left: tooltip.x,
+                    top: tooltip.y - 6,
+                    transform: "translate(-50%, -100%)",
+                  }}
+                >
+                  {tooltip.label}
                 </div>
-              ))}
+              )}
             </div>
           </div>
         </div>
