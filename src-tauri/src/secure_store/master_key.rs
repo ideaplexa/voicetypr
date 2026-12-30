@@ -183,6 +183,7 @@ pub(super) fn load_existing_into_cache(
 /// `voicetypr providers` calling `initialize_encryption_key`) never creates a
 /// new persistent Keychain/DPAPI/keyfile item. Creation is deferred to writable
 /// startup (`initialize_secure_store`) or the first v2 write (`ensure_for_dir`).
+#[cfg(any(not(target_os = "windows"), test))]
 pub(super) fn initialize_early() -> Result<bool, String> {
     #[cfg(test)]
     {

@@ -34,7 +34,7 @@ pub fn initialize_encryption_key() -> Result<(), String> {
     #[cfg(all(target_os = "windows", test))]
     {
         master_key::initialize_early()?;
-        return windows_identity::initialize_test_identity();
+        windows_identity::initialize_test_identity()
     }
     #[cfg(not(target_os = "windows"))]
     {
