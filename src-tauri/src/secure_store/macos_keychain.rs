@@ -1,6 +1,11 @@
 //! Direct macOS Keychain (`Security.framework` + `CoreFoundation.framework`)
 //! persistence for the random 256-bit v2 master key.
 //!
+//! Uses the standard macOS file-based login keychain rather than the Data
+//! Protection Keychain because Voicetypr is a non-sandboxed Developer ID app
+//! (`app-sandbox = false`, no provisioning profile or `keychain-access-groups`),
+//! where `kSecUseDataProtectionKeychain` fails with `errSecMissingEntitlement`.
+//!
 //! Uses RAII `CfGuard` wrappers for every owned `CFTypeRef` (Create Rule and
 //! `CF_RETURNS_RETAINED` outputs) to guarantee zero CoreFoundation leaks.
 
@@ -75,8 +80,6 @@ extern "C" {
     static kSecClassGenericPassword: CFStringRef;
     static kSecAttrService: CFStringRef;
     static kSecAttrAccount: CFStringRef;
-    static kSecAttrAccessible: CFStringRef;
-    static kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFStringRef;
     static kSecValueData: CFStringRef;
     static kSecReturnData: CFStringRef;
     static kSecMatchLimit: CFStringRef;
@@ -234,20 +237,15 @@ fn store_new_key(key: &ZeroizingKey) -> Result<(), KeychainError> {
     let account = cf_string(ACCOUNT).map_err(KeychainError::Allocation)?;
     let value_data = cf_data(key.as_bytes()).map_err(KeychainError::Allocation)?;
     // SAFETY: Reading immutable Apple framework CFStringRef constants.
+    // Stored in the standard login keychain (non-sandboxed Developer ID app);
+    // `kSecAttrAccessible*` is ignored by the file-based login keychain.
     let (keys, values) = unsafe {
         (
-            [
-                kSecClass,
-                kSecAttrService,
-                kSecAttrAccount,
-                kSecAttrAccessible,
-                kSecValueData,
-            ],
+            [kSecClass, kSecAttrService, kSecAttrAccount, kSecValueData],
             [
                 kSecClassGenericPassword,
                 service.as_ptr(),
                 account.as_ptr(),
-                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                 value_data.as_ptr(),
             ],
         )

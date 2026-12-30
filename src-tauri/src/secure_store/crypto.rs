@@ -1,4 +1,5 @@
 use super::master_key;
+use super::store::ReadFailure;
 #[cfg(target_os = "windows")]
 use super::windows_identity;
 use super::zeroize::{ZeroizingBytes, ZeroizingKey};
@@ -152,7 +153,9 @@ pub(super) fn encrypt_value_with_key(value: &str, key: &[u8; 32]) -> Result<Stri
 }
 
 /// Decrypt a stored value for `key_name`, loading a directory-backed v2 key
-/// read-only if needed.
+/// read-only if needed, distinguishing transient master-key unavailability
+/// (`ReadFailure::Unavailable`) from corrupted/tampered entry data
+/// (`ReadFailure::Damaged`).
 ///
 /// - `"v2:..."` values decrypt ONLY with the v2 master key and `aad = key_name`.
 /// - Unprefixed values decrypt ONLY with the legacy key(s) and empty AAD.
@@ -160,13 +163,22 @@ pub(super) fn decrypt_value_for_dir(
     dir: Option<&Path>,
     key_name: &str,
     encrypted: &str,
-) -> Result<String, String> {
+) -> Result<String, (ReadFailure, String)> {
     if encrypted.starts_with(V2_PREFIX) {
-        let v2_key = master_key::try_load_for_dir(dir)?
-            .ok_or_else(|| "Master key not initialized".to_string())?;
-        return decrypt_v2_with_key(key_name, encrypted, v2_key.as_bytes());
+        let v2_key = match master_key::try_load_for_dir(dir) {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return Err((
+                    ReadFailure::Unavailable,
+                    "Master key is temporarily unavailable".to_string(),
+                ));
+            }
+            Err(error) => return Err((ReadFailure::Unavailable, error)),
+        };
+        return decrypt_v2_with_key(key_name, encrypted, v2_key.as_bytes())
+            .map_err(|error| (ReadFailure::Damaged, error));
     }
-    decrypt_legacy_value(encrypted)
+    decrypt_legacy_value_checked(encrypted)
 }
 
 /// Decrypt a stored value for `key_name` using the currently initialized keys.
@@ -175,7 +187,7 @@ pub(super) fn decrypt_value(key_name: &str, encrypted: &str) -> Result<String, S
     if encrypted.starts_with(V2_PREFIX) {
         let v2_key = master_key::cached()
             .or(master_key::try_load_for_dir(None)?)
-            .ok_or_else(|| "Master key not initialized".to_string())?;
+            .ok_or_else(|| "Master key is temporarily unavailable".to_string())?;
         return decrypt_v2_with_key(key_name, encrypted, v2_key.as_bytes());
     }
     decrypt_legacy_value(encrypted)
@@ -183,21 +195,27 @@ pub(super) fn decrypt_value(key_name: &str, encrypted: &str) -> Result<String, S
 
 /// Decrypt a legacy (unprefixed, empty-AAD) value using the platform legacy key(s).
 pub(super) fn decrypt_legacy_value(encrypted: &str) -> Result<String, String> {
+    decrypt_legacy_value_checked(encrypted).map_err(|(_, error)| error)
+}
+
+fn decrypt_legacy_value_checked(encrypted: &str) -> Result<String, (ReadFailure, String)> {
     #[cfg(target_os = "windows")]
     {
-        for key in windows_identity::keys()? {
+        let keys = windows_identity::keys().map_err(|error| (ReadFailure::Unavailable, error))?;
+        for key in keys {
             match decrypt_value_with_key(encrypted, key.as_bytes()) {
                 Ok(value) => return Ok(value),
                 Err(error) if error == "Decryption failed" => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err((ReadFailure::Damaged, error)),
             }
         }
-        Err("Decryption failed".to_string())
+        Err((ReadFailure::Damaged, "Decryption failed".to_string()))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let key = legacy_key()?;
+        let key = legacy_key().map_err(|error| (ReadFailure::Unavailable, error))?;
         decrypt_value_with_key(encrypted, key.as_bytes())
+            .map_err(|error| (ReadFailure::Damaged, error))
     }
 }
 

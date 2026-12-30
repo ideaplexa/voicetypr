@@ -312,3 +312,81 @@ fn secure_get_many_handles_present_missing_unreadable_and_fresh_install() {
         .unwrap_err()
         .starts_with("Secure store"));
 }
+
+#[test]
+fn transient_master_key_unavailability_reports_unavailable_not_damaged() {
+    initialize_encryption_key().unwrap();
+    let dir = TempDir::new().unwrap();
+    let (app, _plugin) = mock_store_app(&dir);
+    let path = dir.path().join(SECURE_STORE_FILE);
+
+    secure_set(app.handle(), "trial_clock_latest", "1700000000").unwrap();
+    let before = read_back(&path);
+
+    // Transient OS master key lock/unavailability MUST surface ReadFailure::Unavailable
+    // (never ReadFailure::Damaged) on both read and update paths so trial_clock
+    // does not set its sticky UNREADABLE lockout flag.
+    master_key::with_test_master_key(None, || {
+        assert_eq!(
+            secure_read(app.handle(), "trial_clock_latest"),
+            Err(ReadFailure::Unavailable)
+        );
+        let update_err =
+            secure_update_checked(app.handle(), "trial_clock_latest", |_| Some("1".into()))
+                .unwrap_err();
+        assert_eq!(update_err.0, Some(ReadFailure::Unavailable));
+        assert_eq!(read_back(&path), before);
+    });
+
+    // Once the master key is available again, the saved entry reads cleanly.
+    assert_eq!(
+        secure_read(app.handle(), "trial_clock_latest").unwrap(),
+        Some("1700000000".to_string())
+    );
+
+    // By contrast, corrupted ciphertext or swapped-key AAD mismatch with an
+    // available master key MUST still report ReadFailure::Damaged.
+    let valid_other = encrypt_value("other_key", "1700000000").unwrap();
+    let tampered = tamper_ciphertext(&encrypt_value("trial_clock_latest", "1700000000").unwrap());
+    for bad_value in [tampered, valid_other] {
+        write_store_file(
+            &dir,
+            &serde_json::json!({ "trial_clock_latest": bad_value }),
+        );
+        assert_eq!(
+            secure_read(app.handle(), "trial_clock_latest"),
+            Err(ReadFailure::Damaged)
+        );
+        let update_err =
+            secure_update_checked(app.handle(), "trial_clock_latest", |_| Some("1".into()))
+                .unwrap_err();
+        assert_eq!(update_err.0, Some(ReadFailure::Damaged));
+    }
+}
+
+#[test]
+fn early_load_only_init_loads_existing_key_without_creating_new_item() {
+    let cache = once_cell::sync::OnceCell::new();
+
+    // Absent master key: load-only path leaves cache empty and returns Ok(false)
+    // without creating any persistent key.
+    let loaded = master_key::load_existing_into_cache(&cache, || Ok(None)).unwrap();
+    assert!(!loaded);
+    assert!(cache.get().is_none());
+
+    // Existing master key: load-only path populates the cache and returns Ok(true).
+    let expected = [0x33u8; 32];
+    let loaded = master_key::load_existing_into_cache(&cache, || {
+        Ok(Some(zeroize::ZeroizingKey::new(expected)))
+    })
+    .unwrap();
+    assert!(loaded);
+    assert_eq!(cache.get().unwrap().as_bytes(), &expected);
+
+    // Subsequent calls hit the cache without re-invoking the OS key backend.
+    let loaded = master_key::load_existing_into_cache(&cache, || {
+        panic!("cached key must not query OS keychain again")
+    })
+    .unwrap();
+    assert!(loaded);
+}

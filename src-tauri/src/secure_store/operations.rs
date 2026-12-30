@@ -193,10 +193,15 @@ fn update_within<R: Runtime>(
     windows_identity::ensure_persisted(key).map_err(|error| (None, error))?;
     let path = store_path(app).map_err(|error| (None, error))?;
     let dir = path.parent().map(Path::to_path_buf);
-    let mut damaged = false;
+    let mut decrypt_failure: Option<ReadFailure> = None;
     let updated = change_within(app, wait, |entries| {
-        let current = decrypt_raw_entry_for_dir(dir.as_deref(), key, entries.get(key))
-            .inspect_err(|_| damaged = true)?;
+        let current = match decrypt_raw_entry_checked(dir.as_deref(), key, entries.get(key)) {
+            Ok(value) => value,
+            Err((failure, error)) => {
+                decrypt_failure = Some(failure);
+                return Err(error);
+            }
+        };
         let saved = next(current);
         match &saved {
             Some(value) => {
@@ -211,38 +216,55 @@ fn update_within<R: Runtime>(
         }
         Ok(saved)
     });
-    updated.map_err(|(failure, error)| (failure.or(damaged.then_some(ReadFailure::Damaged)), error))
+    updated.map_err(|(failure, error)| (failure.or(decrypt_failure), error))
 }
 
-/// Decrypt a raw stored entry for `key_name`. Read failures never mutate
-/// anything: the saved record stays exactly as-is for recovery (re-entering the
-/// value, activation, or an explicit reset).
-pub(super) fn decrypt_raw_entry_for_dir(
+/// Decrypt a raw stored entry for `key_name`, classifying transient master-key
+/// unavailability (`ReadFailure::Unavailable`) separately from damaged entry
+/// data (`ReadFailure::Damaged`). Read failures never mutate anything: the
+/// saved record stays exactly as-is for recovery.
+pub(super) fn decrypt_raw_entry_checked(
     dir: Option<&Path>,
     key_name: &str,
     raw: Option<&serde_json::Value>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, (ReadFailure, String)> {
     let encrypted = match raw {
         None => return Ok(None),
         Some(value) => value.as_str().ok_or_else(|| {
             log::error!(
                 "A saved secret has an unexpected format (expected encrypted text). The saved entry was preserved."
             );
-            "A saved secret has an unexpected format; the saved entry was preserved".to_string()
+            (
+                ReadFailure::Damaged,
+                "A saved secret has an unexpected format; the saved entry was preserved"
+                    .to_string(),
+            )
         })?,
     };
     decrypt_value_for_dir(dir, key_name, encrypted)
         .map(Some)
-        .map_err(|e| {
+        .map_err(|(failure, e)| {
             log::error!(
                 "A saved secret could not be decrypted: {}. The saved entry was preserved.",
                 e
             );
-            format!(
-                "A saved secret could not be decrypted ({}); the saved entry was preserved",
-                e
+            (
+                failure,
+                format!(
+                    "A saved secret could not be decrypted ({}); the saved entry was preserved",
+                    e
+                ),
             )
         })
+}
+
+/// Decrypt a raw stored entry for `key_name`, returning only the error message.
+pub(super) fn decrypt_raw_entry_for_dir(
+    dir: Option<&Path>,
+    key_name: &str,
+    raw: Option<&serde_json::Value>,
+) -> Result<Option<String>, String> {
+    decrypt_raw_entry_checked(dir, key_name, raw).map_err(|(_, error)| error)
 }
 
 /// Convenience wrapper for tests that operate on an already-initialized key.
@@ -324,8 +346,7 @@ fn read_entry<R: Runtime>(
     match read_store(&path)? {
         // No file yet: fresh installation, nothing stored.
         None => Ok(None),
-        Some(disk) => decrypt_raw_entry_for_dir(path.parent(), key, disk.get(key))
-            .map_err(|error| (ReadFailure::Damaged, error)),
+        Some(disk) => decrypt_raw_entry_checked(path.parent(), key, disk.get(key)),
     }
 }
 

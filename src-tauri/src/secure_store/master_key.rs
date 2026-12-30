@@ -1,7 +1,9 @@
 //! OS-protected 256-bit v2 master key storage for `secure.dat`.
 //!
-//! - macOS (non-test): macOS Keychain (`Security.framework`, generic password,
-//!   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
+//! - macOS (non-test): macOS login keychain (`Security.framework`, generic
+//!   password). Early startup (`initialize_early`) is strictly load-only so
+//!   read-only CLI inspection never creates a Keychain item; creation is
+//!   deferred to `initialize_secure_store` / first v2 write (`ensure_for_dir`).
 //! - Windows (non-test): DPAPI-protected random 32-byte key file
 //!   (`secure-master-key.dpapi`) beside `secure.dat`.
 //! - Linux / other (non-test): `0600` random 32-byte key file
@@ -155,7 +157,32 @@ pub(super) fn load_or_create_protected_keyfile(
     }
 }
 
+/// Load-only helper shared by early startup and read-only inspection paths:
+/// loads an existing master key into `cache` without ever creating a new
+/// persistent OS Keychain/DPAPI/keyfile item.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn load_existing_into_cache(
+    cache: &once_cell::sync::OnceCell<ZeroizingKey>,
+    load_existing: impl FnOnce() -> Result<Option<ZeroizingKey>, String>,
+) -> Result<bool, String> {
+    if cache.get().is_some() {
+        return Ok(true);
+    }
+    match load_existing()? {
+        Some(key) => {
+            let _ = cache.set(key);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 /// Initialize the v2 master key during early startup (before `AppHandle` exists).
+///
+/// Strictly load-only on all platforms so read-only CLI inspection (such as
+/// `voicetypr providers` calling `initialize_encryption_key`) never creates a
+/// new persistent Keychain/DPAPI/keyfile item. Creation is deferred to writable
+/// startup (`initialize_secure_store`) or the first v2 write (`ensure_for_dir`).
 pub(super) fn initialize_early() -> Result<bool, String> {
     #[cfg(test)]
     {
@@ -165,16 +192,7 @@ pub(super) fn initialize_early() -> Result<bool, String> {
 
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        if V2_MASTER_KEY.get().is_some() {
-            return Ok(true);
-        }
-        match macos_keychain::load_or_create_key()? {
-            Some(key) => {
-                let _ = V2_MASTER_KEY.set(key);
-                Ok(true)
-            }
-            None => Ok(false),
-        }
+        load_existing_into_cache(&V2_MASTER_KEY, macos_keychain::load_existing_only)
     }
 
     #[cfg(all(not(target_os = "macos"), not(test)))]
