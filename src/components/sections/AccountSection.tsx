@@ -7,7 +7,6 @@ import { LicenseKeyDialog } from "@/components/LicenseKeyDialog";
 import { ActivateLicenseCard } from "@/components/sections/ActivateLicenseCard";
 import { LicenseStatusCard } from "@/components/sections/LicenseStatusCard";
 import { useLicenseReason } from "@/lib/license-reason";
-import { isMacOS } from "@/lib/platform";
 
 export function AccountSection({ embedded = false }: { embedded?: boolean } = {}) {
   const {

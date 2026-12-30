@@ -1650,6 +1650,7 @@ describe("EnhancementsSection", () => {
     const addRule = await screen.findByRole("button", { name: "Add app rule" });
     await waitFor(() => expect(addRule).toBeEnabled());
     await user.click(addRule);
+    await user.type(await screen.findByRole("combobox", { name: "App or website 1" }), "Slack{Enter}");
     await user.click(await screen.findByRole("switch", { name: /Press Enter after pasting/ }));
 
     await waitFor(() => {

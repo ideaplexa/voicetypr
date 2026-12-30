@@ -1,5 +1,5 @@
 import { appDisplayName } from "@/lib/appDisplayName";
-import { useEffect, useState, type MouseEvent } from "react";
+import { useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, FolderOpen, Loader2, Pencil, RotateCcw, Sparkles, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";

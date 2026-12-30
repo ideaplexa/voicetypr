@@ -1,7 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecentRecordings } from "../RecentRecordings";
+import { useHistoryDrafts } from "@/state/historyDrafts";
 import type { TranscriptionHistory } from "@/types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
@@ -28,6 +29,9 @@ const arrived = entry("arrived", "Just dictated", "2026-09-29T11:00:00Z");
 const detail = () => screen.getByRole("region", { name: "Dictation detail" });
 
 describe("History editing while dictations arrive", () => {
+  // Unsaved drafts outlive a mount by design.
+  beforeEach(() => useHistoryDrafts.getState().dropAll());
+
   it.each([
     ["an older entry", older],
     ["the newest entry", newest],

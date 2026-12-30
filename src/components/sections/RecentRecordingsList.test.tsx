@@ -80,6 +80,8 @@ describe("RecentRecordingsList rows", () => {
         isLoading={false}
         loadError={null}
         hotkey="Alt+Space"
+        drafts={{}}
+        recordingMode="toggle"
         readinessStatus={{ ready: true, label: "Ready" } as never}
       />,
     );
@@ -121,6 +123,7 @@ it.each([
       appPaths={new Map()}
       visibleCount={60}
       onLoadMore={vi.fn()}
+      drafts={{}}
       selectedId={null}
       onSelect={vi.fn()}
       isLoading={false}
