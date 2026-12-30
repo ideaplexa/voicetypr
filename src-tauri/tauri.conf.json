@@ -30,13 +30,13 @@
     ],
     "security": {
       "csp": {
-        "default-src": "'self' customprotocol: asset:",
+        "default-src": "'self' customprotocol: asset: http://asset.localhost",
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
-        "img-src": "'self' asset: data:",
+        "img-src": "'self' asset: http://asset.localhost data:",
         "font-src": "'self'",
-        "connect-src": "'self' ipc: https://voicetypr.com https://api.voicetypr.com https://github.com asset:",
-        "media-src": "'self' asset:"
+        "connect-src": "'self' ipc: http://ipc.localhost https://voicetypr.com https://api.voicetypr.com https://github.com asset: http://asset.localhost",
+        "media-src": "'self' asset: http://asset.localhost"
       }
     }
   },
