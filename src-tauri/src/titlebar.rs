@@ -88,7 +88,11 @@ mod tests {
     #[test]
     fn centers_the_buttons_on_the_frontend_toggle() {
         let shell = include_str!("../../src/components/AppShell.tsx");
-        assert!(shell.contains("top-[5px] size-7"));
+        let sidebar = include_str!("../../src/components/Sidebar.tsx");
+        assert!(
+            shell.contains("<SidebarToggleControl className=\"absolute left-[80px] top-[5px]\" />")
+        );
+        assert!(sidebar.contains("relative inline-flex size-7 shrink-0"));
         assert_eq!(button_bottom(680.0, 14.0), 654.0);
         assert_eq!(button_bottom(680.0, 16.0), 653.0);
     }
