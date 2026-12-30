@@ -204,7 +204,7 @@ export function ReportProblemSection({
       }}
       noValidate
     >
-      <label htmlFor="report-email" className="sr-only">
+      <label htmlFor="report-email" className="-mb-1.5 text-[12.5px] font-medium text-foreground">
         Email address
       </label>
       <Input
@@ -212,7 +212,7 @@ export function ReportProblemSection({
         name="email"
         type="email"
         autoComplete="email"
-        placeholder="Your email (so we can reply)"
+        placeholder="So we can reply"
         value={email}
         onChange={(event) => {
           setEmail(event.target.value);
@@ -224,20 +224,20 @@ export function ReportProblemSection({
         disabled={isSubmitting}
         aria-invalid={Boolean(emailError)}
         aria-describedby={emailError ? "report-email-error" : undefined}
-        className="h-10 rounded-[10px] border-0 bg-background px-3 text-[13px] leading-[normal] text-foreground shadow-none ring-1 ring-inset ring-border placeholder:text-muted-foreground md:text-[13px]"
+        className="h-10 rounded-[10px] border-0 bg-background px-3 text-[13px] leading-[normal] text-foreground shadow-none ring-1 ring-inset ring-border aria-invalid:ring-1 aria-invalid:ring-destructive dark:aria-invalid:ring-destructive placeholder:text-muted-foreground md:text-[13px]"
       />
       {emailError ? (
-        <FieldError id="report-email-error" className="text-muted-foreground">
+        <FieldError id="report-email-error">
           {emailError}
         </FieldError>
       ) : null}
-      <label htmlFor="report-message" className="sr-only">
+      <label htmlFor="report-message" className="-mb-1.5 text-[12.5px] font-medium text-foreground">
         What were you doing, and what went wrong?
       </label>
       <Textarea
         id="report-message"
         name="message"
-        placeholder="What were you doing, and what went wrong?"
+        placeholder="For example: I pressed my shortcut and nothing was pasted"
         value={message}
         onChange={(event) => {
           setMessage(event.target.value);
@@ -249,10 +249,10 @@ export function ReportProblemSection({
         disabled={isSubmitting}
         aria-invalid={Boolean(messageError)}
         aria-describedby={messageError ? "report-message-error" : "report-diagnostics-note"}
-        className="h-24 min-h-24 resize-none rounded-[10px] border-0 bg-background p-3 text-[13px] leading-[normal] text-muted-foreground shadow-none ring-1 ring-inset ring-border placeholder:text-muted-foreground md:text-[13px]"
+        className="h-24 min-h-24 resize-none rounded-[10px] border-0 bg-background p-3 text-[13px] leading-[normal] text-foreground shadow-none ring-1 ring-inset ring-border aria-invalid:ring-1 aria-invalid:ring-destructive dark:aria-invalid:ring-destructive placeholder:text-muted-foreground md:text-[13px]"
       />
       {messageError ? (
-        <FieldError id="report-message-error" className="text-muted-foreground">
+        <FieldError id="report-message-error">
           {messageError}
         </FieldError>
       ) : null}

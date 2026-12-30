@@ -159,21 +159,11 @@ impl CustomConfig {
             ("ai_model_needs_reselection", Some(json!(false))),
         ];
         // Match update_ai_settings without staging changes in the live store.
-        let options = if self.enabled {
+        if self.enabled {
             changes.push((crate::ai::starting_style::KEY, None));
-            crate::ai::starting_style::enabled_options(&store)
-        } else {
-            changes.push((
-                "final_text_language",
-                Some(json!(FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT)),
-            ));
-            changes.push((
-                "transcription_task",
-                Some(json!(TRANSCRIPTION_TASK_TRANSCRIBE)),
-            ));
-            EnhancementOptions::default_for_ai_enabled(false)
-        };
-        changes.push(("enhancement_options", Some(json!(options))));
+            let options = crate::ai::starting_style::enabled_options(&store);
+            changes.push(("enhancement_options", Some(json!(options))));
+        }
         let previous = store.get(GENERATION);
         custom_ai::commit(
             app,

@@ -162,7 +162,34 @@ describe("ApiKeyModal", () => {
       fireEvent.submit(form);
     }
 
-    // Should still submit since the button is disabled but form submission works
-    expect(onSubmit).toHaveBeenCalledWith("test-key");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("shows why a key was refused under the field, keeping it and its focus", async () => {
+    const onSubmit = vi.fn().mockRejectedValue(new Error("Invalid key"));
+    render(<ApiKeyModal {...defaultProps} onSubmit={onSubmit} />);
+    const input = screen.getByLabelText("API Key");
+    fireEvent.change(input, { target: { value: "wrong" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid key");
+    expect(input).toHaveValue("wrong");
+    expect(input).toHaveFocus();
+    expect(input).toHaveAccessibleDescription("Invalid key");
+
+    fireEvent.change(input, { target: { value: "right" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("ignores Escape while a key is being saved", () => {
+    const onClose = vi.fn();
+    const { rerender } = render(<ApiKeyModal {...defaultProps} onClose={onClose} />);
+    const input = screen.getByLabelText("API Key");
+    fireEvent.change(input, { target: { value: "typed" } });
+    rerender(<ApiKeyModal {...defaultProps} onClose={onClose} isLoading />);
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(input).toHaveValue("typed");
   });
 });

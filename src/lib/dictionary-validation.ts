@@ -54,8 +54,8 @@ export function dictionaryEntryError(kind: DictionaryKind, entry: DictionaryEntr
     }
   } else if (kind === "corrections") {
     const rule = entry as TextReplacementRule;
-    if (!rule.from.trim()) return "Enter text to match.";
-    if (!rule.to.length) return "Enter replacement text.";
+    if (!rule.from.trim()) return "Fill in From: the text Voicetypr writes.";
+    if (!rule.to.length) return "Fill in To: the text you want instead.";
     if (settings.replacements.some((candidate) => candidate !== original &&
       normalizedText(candidate.from) === normalizedText(rule.from) &&
       scopesOverlap(languageScope(candidate.language), languageScope(rule.language)))) {

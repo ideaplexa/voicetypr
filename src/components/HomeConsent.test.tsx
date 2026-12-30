@@ -89,8 +89,10 @@ it.each(["macos", "windows"] as const)("never offers sharing before Welcome on %
 
 it("lets returning users explicitly consent without waiting for models", async () => {
   const { writes } = await launch(true);
-  expect(await screen.findByRole("switch", { name: share })).toBeChecked();
+  const control = await screen.findByRole("switch", { name: share });
+  expect(control).not.toBeChecked();
   expect(writes).toEqual([]);
+  fireEvent.click(control);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(writes).toEqual([{ enabled: true }]));
 });

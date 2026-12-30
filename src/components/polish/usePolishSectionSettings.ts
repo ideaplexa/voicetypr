@@ -20,11 +20,17 @@ export function usePolishSectionSettings({
   settings,
   updateSettings,
 }: UsePolishSectionSettingsOptions) {
-  const [enhancementOptions, setEnhancementOptions] = useState<{
+  const [enhancementOptions, setOptions] = useState<{
     preset: EnhancementPreset;
   }>({
     preset: "PersonalDictation",
   });
+  // The style stays the user's while Polish is off, so the picker keeps showing it.
+  const [chosenStyle, setChosenStyle] = useState<EnhancementPreset | null>(null);
+  const setEnhancementOptions = useCallback((next: { preset: EnhancementPreset }) => {
+    setOptions(next);
+    if (next.preset !== "PersonalDictation") setChosenStyle(next.preset);
+  }, []);
   const writingSettings = useWritingSettings((state) => state.settings);
   const loadWritingSettings = useWritingSettings((state) => state.load);
   const handleWritingSettingsChange = useWritingSettings((state) => state.update);
@@ -74,16 +80,12 @@ export function usePolishSectionSettings({
     }
   };
 
-  const persistEnhancementOptionsRef = useRef(persistEnhancementOptions);
   const loadEnhancementOptionsRef = useRef(loadEnhancementOptions);
   const loadWritingSettingsRef = useRef(loadWritingSettings);
-  const handleFinalTextLanguageChangeRef = useRef(handleFinalTextLanguageChange);
   const updateSettingsRef = useRef(updateSettings);
   useEffect(() => {
-    persistEnhancementOptionsRef.current = persistEnhancementOptions;
     loadEnhancementOptionsRef.current = loadEnhancementOptions;
     loadWritingSettingsRef.current = loadWritingSettings;
-    handleFinalTextLanguageChangeRef.current = handleFinalTextLanguageChange;
     updateSettingsRef.current = updateSettings;
   });
 
@@ -98,31 +100,14 @@ export function usePolishSectionSettings({
     await loadEnhancementOptionsRef.current(true);
   }, []);
 
-  const handlePolishToggled = useCallback(
-    async (enabled: boolean) => {
-      if (enabled) {
-        await loadEnhancementOptionsRef.current(true);
-        return;
-      }
-      const nextPreset: EnhancementPreset = "PersonalDictation";
-
-      if (
-        nextPreset === "PersonalDictation" &&
-        settings?.final_text_language &&
-        settings.final_text_language !== "same_as_transcript"
-      ) {
-        await handleFinalTextLanguageChangeRef.current("same_as_transcript");
-      }
-
-      if (nextPreset !== enhancementOptions.preset) {
-        await persistEnhancementOptionsRef.current({ preset: nextPreset });
-      }
-    },
-    [settings, enhancementOptions.preset],
-  );
+  // Turning Polish off changes nothing else: its style and language stay saved.
+  const handlePolishToggled = useCallback(async (enabled: boolean) => {
+    if (enabled) await loadEnhancementOptionsRef.current(true);
+  }, []);
 
   const handleActiveProviderCleared = useCallback(async () => {
     setEnhancementOptions({ preset: "PersonalDictation" });
+    setChosenStyle(null);
     try {
       await updateSettingsRef.current({
         final_text_language: "same_as_transcript",
@@ -131,11 +116,11 @@ export function usePolishSectionSettings({
     } catch (error) {
       log.error("Failed to refresh language settings after API key removal:", error);
     }
-  }, []);
+  }, [setEnhancementOptions]);
 
   return {
     enhancementOptions,
-    setEnhancementOptions,
+    chosenStyle,
     writingSettings,
     settingsLoaded,
     setSettingsLoaded,

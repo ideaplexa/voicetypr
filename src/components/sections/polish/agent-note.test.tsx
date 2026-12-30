@@ -46,7 +46,7 @@ it("controls frequency, built-in destinations, and specific website targets", as
   await user.click(screen.getByRole("switch", { name: "Use built-in AI apps and sites" }));
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ use_default_ai_apps: false }));
 
-  const target = screen.getByRole("textbox", { name: "Add AI-app note target" });
+  const target = screen.getByRole("combobox", { name: "Add AI-app note target" });
   fireEvent.change(target, { target: { value: "https://www.linear.app/team/issue?x=1" } });
   fireEvent.keyDown(target, { key: "Enter" });
   expect(await screen.findByText("linear.app")).toBeTruthy();

@@ -2,9 +2,9 @@ use crate::commands::key_normalizer::is_typing_safe_single_key;
 use crate::commands::shortcuts::{
     decode_shortcut_settings_value, hold_shortcut_transition, is_single_key_shortcut,
     next_ai_enabled, normalized_custom_shortcut_conflict, pressed_shortcut_should_run,
-    should_normalize_preset_to_clean_on_enable, validate_shortcut_settings, CustomHoldTransition,
-    ExistingShortcutStrings, ModifierKind, ModifierSpec, ShortcutAction, ShortcutBinding,
-    ShortcutSettings, ShortcutTrigger, SideKind, TriggerKind, MAX_SINGLE_KEY_BINDINGS,
+    stage_polish_switch, validate_shortcut_settings, CustomHoldTransition, ExistingShortcutStrings,
+    ModifierKind, ModifierSpec, ShortcutAction, ShortcutBinding, ShortcutSettings, ShortcutTrigger,
+    SideKind, TriggerKind, MAX_SINGLE_KEY_BINDINGS,
 };
 use keytrigger::KeyPhase;
 use std::collections::HashSet;
@@ -338,26 +338,41 @@ fn next_ai_enabled_toggles_correctly() {
 }
 
 #[test]
-fn enabling_polish_normalizes_any_non_clean_preset_to_clean() {
-    // A non-AI preset would leave Polish "on but inert" — normalize to Clean.
-    assert!(should_normalize_preset_to_clean_on_enable(Some(
-        "PersonalDictation"
-    )));
-    // Legacy global reshaping presets must NOT survive a tray/shortcut enable;
-    // normalize them even before the recording-path migration runs.
-    assert!(should_normalize_preset_to_clean_on_enable(Some("Notes")));
-    assert!(should_normalize_preset_to_clean_on_enable(Some("Writing")));
-    assert!(should_normalize_preset_to_clean_on_enable(Some("Message")));
-    assert!(should_normalize_preset_to_clean_on_enable(Some("Code")));
-    // Legacy aliases resolve to a reshaping preset too — normalize.
-    assert!(should_normalize_preset_to_clean_on_enable(Some("Coding")));
-    // Already-Clean is left alone.
-    assert!(!should_normalize_preset_to_clean_on_enable(Some(
+fn the_polish_switch_keeps_the_chosen_style_and_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = dir.path().to_str().unwrap().to_string();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    let store = tauri_plugin_store::StoreExt::store(app.handle(), "settings").unwrap();
+    store.set(
+        "enhancement_options",
+        serde_json::json!({ "preset": "Message" }),
+    );
+    store.set("final_text_language", serde_json::json!("es"));
+
+    for enabled in [false, true] {
+        stage_polish_switch(&store, enabled).unwrap();
+        assert_eq!(store.get("ai_enabled").unwrap(), enabled);
+        assert_eq!(
+            store.get("enhancement_options").unwrap()["preset"],
+            "Message"
+        );
+        assert_eq!(store.get("final_text_language").unwrap(), "es");
+    }
+
+    // A preset that needs no AI would leave Polish on but doing nothing.
+    store.set(
+        "enhancement_options",
+        serde_json::json!({ "preset": "PersonalDictation" }),
+    );
+    stage_polish_switch(&store, true).unwrap();
+    assert_eq!(
+        store.get("enhancement_options").unwrap()["preset"],
         "CleanDictation"
-    )));
-    // "Default" and a missing preset both resolve to Clean when enabled.
-    assert!(!should_normalize_preset_to_clean_on_enable(Some("Default")));
-    assert!(!should_normalize_preset_to_clean_on_enable(None));
+    );
 }
 
 #[test]

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useVocabularyUsage, ScopeFilter } from "@/components/settings/DictionaryScope";
 import { Button } from "@/components/settings/SettingsButton";
 import { Input } from "@/components/ui/input";
@@ -28,6 +29,8 @@ type Editor = {
   source: DictionaryEntry | null;
   sourceIndex: number;
   draft: DictionaryEntry;
+  /** Save was tried, so problems are shown from now on. */
+  submitted: boolean;
 };
 let nextEditorId = 0;
 const entryIds = new WeakMap<DictionaryEntry, number>();
@@ -49,6 +52,23 @@ const columns: Record<DictionaryTab, string[]> = {
   corrections: ["From", "To", "Language"],
   snippets: ["Trigger", "Expansion", "Language"],
 };
+const listKeys = {
+  words: "custom_words",
+  corrections: "replacements",
+  snippets: "snippets",
+} as const;
+
+/** Puts a deleted entry back into the list as it is by then, unless it was added again. */
+function restore(kind: DictionaryTab, item: DictionaryEntry, index: number) {
+  const { settings, update } = useWritingSettings.getState();
+  if (dictionaryEntryError(kind, item, settings, item)) {
+    toast.error(`“${primaryText(kind, item)}” is already in your Dictionary.`);
+    return;
+  }
+  const items: DictionaryEntry[] = [...settings[listKeys[kind]]];
+  items.splice(index, 0, item);
+  update({ [listKeys[kind]]: items });
+}
 const sectionTitles: Record<DictionaryTab, string> = {
   words: "Your words",
   corrections: "Corrections",
@@ -65,10 +85,24 @@ export function DictionarySection() {
   const scope = (selectedScope.startsWith("app:") || selectedScope.startsWith("project:")) &&
     !settings.custom_words.some((word) => scopeKey(word.scope) === selectedScope)
     ? "all" : selectedScope;
-  const { usage, reset } = useVocabularyUsage(settings.custom_words);
+  const { usage, reset } = useVocabularyUsage(settings.custom_words, tab === "words");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [showAll, setShowAll] = useState(false);
   const [editing, setEditing] = useState<Editor | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const editorId = editing?.id;
+  // The form opens below the list, so bring it into view with the first field ready;
+  // closing hands focus back to the button that opened it, when it is still there.
+  useEffect(() => {
+    if (editorId === undefined) return;
+    formRef.current?.scrollIntoView?.({ block: "nearest" });
+    formRef.current?.querySelector("input")?.focus({ preventScroll: true });
+    return () => {
+      if (openerRef.current?.isConnected && !formRef.current?.isConnected) openerRef.current.focus();
+    };
+  }, [editorId]);
   const loadSuggestions = useDictionarySuggestions((state) => state.load);
   useEffect(() => {
     void load();
@@ -99,12 +133,14 @@ export function DictionarySection() {
         : kind === "corrections"
           ? { from: "", to: "", language: null, enabled: true }
           : { trigger: "", body: "", language: null, enabled: true, preserve_literal: true });
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setEditing({
       id: ++nextEditorId,
       kind,
       source,
       sourceIndex: source ? list(kind).indexOf(source) : -1,
       draft: { ...draft },
+      submitted: false,
     });
   };
   const patchDraft = (patch: Partial<CustomWord & TextReplacementRule & Snippet>) => {
@@ -122,11 +158,11 @@ export function DictionarySection() {
     if (kind === "snippets") update({ snippets: items as Snippet[] });
   };
   const save = () => {
-    if (
-      !activeEditor ||
-      dictionaryEntryError(tab, activeEditor.draft, settings, activeEditor.source)
-    )
+    if (!activeEditor) return;
+    if (dictionaryEntryError(tab, activeEditor.draft, settings, activeEditor.source)) {
+      setEditing({ ...activeEditor, submitted: true });
       return;
+    }
     const existing = list(tab);
     if (activeEditor.source && existing[activeEditor.sourceIndex] !== activeEditor.source) {
       setEditing(null);
@@ -149,13 +185,18 @@ export function DictionarySection() {
     setEditing(null);
   };
   const remove = (item: DictionaryEntry) => {
+    const kind = tab;
+    const index = list(kind).indexOf(item);
     updateList(
-      tab,
-      list(tab).filter((candidate) => candidate !== item),
+      kind,
+      list(kind).filter((candidate) => candidate !== item),
     );
     if (editing?.source === item) setEditing(null);
+    toast(`“${primaryText(kind, item)}” deleted`, {
+      action: { label: "Undo", onClick: () => restore(kind, item, index) },
+    });
   };
-  const normalized = search.trim().toLocaleLowerCase();
+  const normalized = deferredSearch.trim().toLowerCase();
   const filtered = useMemo(() => {
     const rows =
       tab === "words"
@@ -183,13 +224,13 @@ export function DictionarySection() {
             }));
     return rows.filter((row) =>
       (scope === "all" || !("phrase" in row.item) || scopeKey(row.item.scope) === scope) &&
-      row.values.some((value) => value.toLocaleLowerCase().includes(normalized)),
+      row.values.some((value) => value.toLowerCase().includes(normalized)),
     );
   }, [scope, tab, normalized, settings.custom_words, settings.replacements, settings.snippets]);
   const collapseWords = tab === "words" && normalized.length === 0;
   const visibleRows = collapseWords && !showAll ? filtered.slice(0, 8) : filtered;
   const label = tab === "words" ? "word" : tab === "corrections" ? "correction" : "snippet";
-  const error = activeEditor
+  const error = activeEditor?.submitted
     ? dictionaryEntryError(tab, activeEditor.draft, settings, activeEditor.source)
     : null;
   const searchLabel = `Search ${tab}`;
@@ -232,7 +273,7 @@ export function DictionarySection() {
         }}
         toolbar={
           <div className="flex flex-1 flex-wrap items-center justify-end gap-2.5">
-            {tab === "words" && <ScopeFilter words={settings.custom_words} value={scope} onChange={(next) => { setScope(next); setShowAll(false); setEditing(null); }} reset={reset} />}
+            {tab === "words" && <ScopeFilter words={settings.custom_words} value={scope} onChange={(next) => { setScope(next); setShowAll(false); setEditing(null); }} used={[...usage.values()].some((entry) => (entry?.hit_count ?? 0) > 0)} reset={reset} />}
             {tab !== "words" ? (
               <Button
                 variant="outline"
@@ -307,15 +348,26 @@ export function DictionarySection() {
           </div>
           {filtered.length === 0 ? (
             <div className="px-5 py-10 text-center text-sm text-muted-foreground">
-              {normalized ? `No ${tab} match “${search}”.` : tab === "words" && scope !== "all" ? "No words in this scope." : emptyCopy[tab]}
+              {normalized ? `No ${tab} match “${deferredSearch}”.` : tab === "words" && scope !== "all" ? "No words in this scope." : emptyCopy[tab]}
             </div>
           ) : null}
           {activeEditor ? (
-            <div key={activeEditor.id} className="border-t border-border bg-muted/40 p-4">
+            <form
+              key={activeEditor.id}
+              ref={formRef}
+              aria-label={activeEditor.source ? `Edit ${label}` : `New ${label}`}
+              noValidate
+              className="border-t border-border bg-muted/40 p-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                save();
+              }}
+            >
               {tab === "words" ? (
                 <WordFields
                   item={activeEditor.draft as CustomWord}
                   index={0}
+                  showErrors={activeEditor.submitted}
                   onChange={(_, patch) => patchDraft(patch)}
                 />
               ) : null}
@@ -323,6 +375,7 @@ export function DictionarySection() {
                 <CorrectionFields
                   item={activeEditor.draft as TextReplacementRule}
                   index={0}
+                  showErrors={activeEditor.submitted}
                   onChange={(_, patch) => patchDraft(patch)}
                 />
               ) : null}
@@ -330,23 +383,24 @@ export function DictionarySection() {
                 <SnippetFields
                   item={activeEditor.draft as Snippet}
                   index={0}
+                  showErrors={activeEditor.submitted}
                   onChange={(_, patch) => patchDraft(patch)}
                 />
               ) : null}
               {error ? (
-                <p role="alert" className="mt-2 text-xs text-muted-foreground">
+                <p role="alert" className="mt-2 text-xs text-destructive">
                   {error}
                 </p>
               ) : null}
               <div className="mt-3 flex gap-2">
-                <Button size="sm" disabled={!!error} onClick={save}>
+                <Button type="submit" size="sm">
                   Save
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => setEditing(null)}>
+                <Button type="button" size="sm" variant="outline" onClick={() => setEditing(null)}>
                   Cancel
                 </Button>
               </div>
-            </div>
+            </form>
           ) : null}
         </section>
         {tab === "words" ? (
@@ -398,6 +452,7 @@ function Row({
 }) {
   const primary = primaryText(kind, item);
   const secondary = secondaryText(kind, item);
+  const name = primary || `row ${index + 1}`;
   const hits = kind === "words" && "phrase" in item ? usage.get(item)?.hit_count : undefined;
   return (
     <tr className="group/row border-t border-border first:border-t-0 hover:bg-muted/45">
@@ -418,7 +473,7 @@ function Row({
         {dictionaryLanguageLabel(item.language)}
         {languageWarning ? (
           <span role="status" className="block whitespace-normal text-xs text-destructive">
-            Unsupported language scope; preserved.
+            Voicetypr doesn’t support this language. Edit to change it.
           </span>
         ) : null}
       </td>
@@ -428,7 +483,7 @@ function Row({
             size="icon-sm"
             variant="ghost"
             className="bg-card shadow-2xs"
-            aria-label={`Edit row ${index + 1}`}
+            aria-label={`Edit ${name}`}
             aria-expanded={editing}
             onClick={onEdit}
           >
@@ -437,7 +492,7 @@ function Row({
           <Button
             size="icon-sm"
             variant="ghost"
-            aria-label={`Delete row ${index + 1}`}
+            aria-label={`Delete ${name}`}
             onClick={onDelete}
           >
             <Trash2 className="size-3.5" />

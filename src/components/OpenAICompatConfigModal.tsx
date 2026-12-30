@@ -202,7 +202,7 @@ export function OpenAICompatConfigModal({
             </Button>
           </DialogFooter>
           {testResult && inputsMatchTest && (
-            <div className={`mt-2 text-sm ${testResult.ok ? "text-green-600" : "text-red-600"}`}>
+            <div className={`mt-2 text-sm ${testResult.ok ? "text-sage" : "text-destructive"}`}>
               {testResult.message}
             </div>
           )}

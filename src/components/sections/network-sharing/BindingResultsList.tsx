@@ -60,9 +60,9 @@ export function BindingResultsList({
       <Label className="text-sm font-medium">Connect from another device</Label>
       <div className="space-y-1">
         {reachableBindings.length === 0 ? (
-          <div className="rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+          <div className="rounded-md border border-warn/25 bg-warn-bg px-3 py-2 text-sm text-warn">
             <p className="font-medium">No network address available</p>
-            <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
+            <p className="mt-1 text-xs text-warn">
               Connect this device to Wi-Fi or Ethernet so other Voicetypr apps can reach it.
             </p>
           </div>
@@ -73,7 +73,7 @@ export function BindingResultsList({
                 key={`ok:${result.ip}:${result.interface_name ?? ""}`}
                 className="flex items-center gap-2"
               >
-                <CheckCircle className="h-4 w-4 text-green-500 flex-shrink-0" />
+                <CheckCircle className="h-4 w-4 text-sage flex-shrink-0" />
                 <div className="flex-1 px-3 py-2 rounded-md bg-background/60 border border-border/60 font-mono text-sm">
                   <span className="font-semibold">
                     {result.ip}:{savedPort}
@@ -123,7 +123,7 @@ export function BindingResultsList({
         </p>
       )}
       {failedBindings.length > 0 && (
-        <p className="text-xs text-amber-500">
+        <p className="text-xs text-warn">
           Some addresses could not be used - hover for details
         </p>
       )}

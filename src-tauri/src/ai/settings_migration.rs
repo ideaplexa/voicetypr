@@ -178,11 +178,11 @@ fn migrate_with_route(
     if let Some(stored_options) = values.get("enhancement_options").cloned() {
         let normalized = if legacy_style {
             Ok(crate::ai::prompts::EnhancementOptions::default_for_ai_enabled(ai_enabled))
+        } else if ai_enabled {
+            crate::ai::prompts::enhancement_options_for_ai_enabled(Some(&stored_options), true)
         } else {
-            crate::ai::prompts::enhancement_options_for_ai_enabled(
-                Some(&stored_options),
-                ai_enabled,
-            )
+            // Off keeps the chosen style for when Polish is turned back on.
+            crate::ai::prompts::parse_enhancement_options_from_value(&stored_options, false)
         }
         .and_then(|options| {
             serde_json::to_value(options)
@@ -491,6 +491,27 @@ mod ai_settings_migration_tests {
         assert_eq!(
             values["enhancement_options"],
             json!({ "preset": "Writing" })
+        );
+    }
+
+    #[test]
+    fn a_restart_with_polish_off_keeps_the_chosen_style() {
+        let mut values = values_with_enabled(
+            false,
+            "custom",
+            "local-model",
+            json!({ "custom": "local-model" }),
+        );
+        values.insert(
+            "enhancement_options".to_string(),
+            json!({ "preset": "Message" }),
+        );
+        values.insert(GLOBAL_STYLE_MIGRATED_KEY.to_string(), json!(true));
+
+        migrate_ai_settings_values(&mut values);
+        assert_eq!(
+            values["enhancement_options"],
+            json!({ "preset": "Message" })
         );
     }
 

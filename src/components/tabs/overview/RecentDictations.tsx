@@ -72,12 +72,16 @@ export function RecentDictations({
   history,
   totalCount,
   isLoading,
+  loadError = null,
+  onRetry,
   shortcutCaps,
   onOpenHistory,
 }: {
   history: TranscriptionHistory[];
   totalCount: number;
   isLoading: boolean;
+  loadError?: string | null;
+  onRetry?: () => void;
   shortcutCaps: string[];
   onOpenHistory?: () => void;
 }) {
@@ -126,7 +130,18 @@ export function RecentDictations({
           </button>
         ) : null}
       </div>
-      {isLoading ? <SkeletonRows /> : items.length === 0 ? (
+      {isLoading ? <SkeletonRows /> : items.length === 0 && loadError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-center gap-x-2 px-5 pb-6 pt-1 text-[13.5px]">
+          <p className="text-foreground">Couldn&apos;t load history</p>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-[7px] font-medium text-sage hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            Try again
+          </button>
+        </div>
+      ) : items.length === 0 ? (
         <div className="px-5 pb-6 pt-1 text-center">
           <p className="text-[13.5px] font-medium text-foreground">No dictations yet</p>
           <p className="mx-auto mt-1.5 max-w-md text-[12.5px] leading-[normal] text-muted-foreground">

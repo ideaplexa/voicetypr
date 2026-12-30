@@ -95,15 +95,15 @@ describe("ProfileBackupCard", () => {
     expect(within(dialog).getByText("Compatibility warnings")).toBeInTheDocument();
     expect(within(dialog).getByRole("radio", { name: "Replace & re-initialize" })).toHaveAttribute(
       "aria-checked",
-      "true",
+      "false",
     );
     expect(within(dialog).getByRole("radio", { name: "Merge dictionary & rules" })).toHaveAttribute(
       "aria-checked",
-      "false",
+      "true",
     );
   });
 
-  it("imports with replace by default and reloads settings and writing settings", async () => {
+  it("imports with replace when selected and reloads settings and writing settings", async () => {
     const rawJson = JSON.stringify({ schema_version: 1 });
     vi.mocked(invoke).mockImplementation((command: string) => {
       if (command === "open_profile_file") return Promise.resolve(rawJson);
@@ -115,6 +115,7 @@ describe("ProfileBackupCard", () => {
     render(<ProfileBackupCard />);
     await userEvent.click(screen.getByRole("button", { name: "Import profile" }));
     const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Replace & re-initialize" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Import profile" }));
 
     await waitFor(() =>
@@ -131,7 +132,7 @@ describe("ProfileBackupCard", () => {
     );
   });
 
-  it("imports with merge when selected", async () => {
+  it("merges by default, keeping this computer's settings", async () => {
     const rawJson = JSON.stringify({ schema_version: 1 });
     vi.mocked(invoke).mockImplementation((command: string) => {
       if (command === "open_profile_file") return Promise.resolve(rawJson);
@@ -143,7 +144,6 @@ describe("ProfileBackupCard", () => {
     render(<ProfileBackupCard />);
     await userEvent.click(screen.getByRole("button", { name: "Import profile" }));
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("radio", { name: "Merge dictionary & rules" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Import profile" }));
 
     await waitFor(() =>

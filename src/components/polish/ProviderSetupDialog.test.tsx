@@ -91,6 +91,7 @@ function makeProps(overrides: Partial<ProviderSetupDialogProps> = {}): ProviderS
     providerSearch: "",
     setProviderSearch: vi.fn(),
     onSelectModel: vi.fn(async () => {}),
+    onRememberModel: vi.fn(async () => {}),
     onSelectReasoning: vi.fn(async () => {}),
     onToggleFastMode: vi.fn(async () => {}),
     onRefreshAgentCli: vi.fn(async () => {}),

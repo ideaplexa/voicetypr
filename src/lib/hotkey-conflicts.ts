@@ -199,8 +199,8 @@ export function checkForSystemConflict(
  */
 export function formatConflictMessage(conflict: ConflictInfo): string {
   if (conflict.severity === "error") {
-    return `⚠️ This hotkey is reserved by the system: ${conflict.description}`;
+    return `This hotkey is reserved by the system: ${conflict.description}`;
   } else {
-    return `ℹ️ This hotkey may conflict: ${conflict.description}`;
+    return `This hotkey may conflict: ${conflict.description}. You can still save it.`;
   }
 }

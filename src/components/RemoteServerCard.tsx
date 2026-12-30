@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { getModelDisplayName } from "@/lib/model-display";
 import { RemoteModelControlSnapshot, SpeechModelEngine } from "@/types";
 import { invoke } from "@tauri-apps/api/core";
+import { ask } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -294,7 +295,6 @@ function RemoteTranscriptionModelControl({
             <SelectTrigger
               className="h-8 w-full sm:w-[220px]"
               aria-label={`Transcription model on ${serverName}`}
-              onClick={(event) => event.stopPropagation()}
             >
               <SelectValue placeholder={currentLabel} />
             </SelectTrigger>
@@ -325,12 +325,7 @@ function RemoteTranscriptionModelControl({
 
 function RemoteModelControlShell({ children }: { children: React.ReactNode }) {
   return (
-    <div
-      className="mt-3 border-t border-border/60 pt-3"
-      onClick={(event) => event.stopPropagation()}
-    >
-      {children}
-    </div>
+    <div className="mt-3 border-t border-border/60 pt-3">{children}</div>
   );
 }
 
@@ -359,10 +354,7 @@ function LockedMessage({
             size="sm"
             variant="outline"
             className="mt-2 h-7 px-2 text-xs"
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction();
-            }}
+            onClick={onAction}
           >
             {actionLabel}
           </Button>
@@ -411,25 +403,21 @@ export function RemoteServerCard({
   };
   const status = getDisplayStatus();
 
-  const handleRemove = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleRemove = async () => {
     setRemoving(true);
     try {
+      const confirmed = await ask(
+        `${isActive ? "Voicetypr is using this computer now. " : ""}To use it again you'll need its address and password.`,
+        { title: `Remove ${displayName}?`, kind: "warning", okLabel: "Remove", cancelLabel: "Keep" },
+      );
+      if (!confirmed) return;
       await onRemove(server.id);
     } finally {
       setRemoving(false);
     }
   };
 
-  const handleEdit = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onEdit(server);
-  };
-
-  const handleDeselect = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onDeselect?.();
-  };
+  const handleEdit = () => onEdit(server);
 
   const displayName = server.name || `${server.host}:${server.port}`;
   const modelDisplayName = getModelDisplayName(server.model) ?? server.model;
@@ -445,16 +433,12 @@ export function RemoteServerCard({
         compact
           ? "rounded-none border-0 border-t border-border bg-transparent p-4 transition-colors"
           : "rounded-xl border border-border bg-card p-4 transition-colors",
-        isSelectable && !isActive ? "cursor-pointer" : "cursor-default",
         status === "self_connection"
           ? "border-warn/30 bg-warn-bg"
           : isActive
             ? "border-sage/50 bg-sage-bg/40"
-            : isSelectable
-              ? "hover:border-sage/40 hover:bg-muted/30"
-              : "",
+            : "",
       )}
-      onClick={() => isSelectable && !isActive && onSelect(server.id)}
     >
       <div className="flex items-center justify-between gap-4">
         <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -577,8 +561,20 @@ export function RemoteServerCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {isSelectable && (
+            <Button
+              size="sm"
+              variant="outline"
+              className={cn("rounded-full", isActive && "border-sage bg-sage-bg text-sage")}
+              aria-label={`${isActive ? "In use" : "Use"}: ${displayName}`}
+              aria-pressed={isActive}
+              onClick={() => { if (!isActive) onSelect(server.id); }}
+            >
+              {isActive ? "In use" : "Use"}
+            </Button>
+          )}
           {isActive && onDeselect && (
-            <Button size="sm" variant="outline" onClick={handleDeselect}>
+            <Button size="sm" variant="outline" onClick={onDeselect}>
               Stop routing
             </Button>
           )}

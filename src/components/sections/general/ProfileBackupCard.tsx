@@ -100,7 +100,7 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
   const [rawProfile, setRawProfile] = useState<string | null>(null);
   const [preview, setPreview] = useState<ProfilePreview | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [mode, setMode] = useState<ImportMode>("replace");
+  const [mode, setMode] = useState<ImportMode>("merge");
   const busy = exporting || picking || importing;
 
   const exportProfile = async () => {
@@ -127,7 +127,7 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
       const nextPreview = await invoke<ProfilePreview>("inspect_profile_json", { rawJson });
       setRawProfile(rawJson);
       setPreview(nextPreview);
-      setMode("replace");
+      setMode("merge");
       setDialogOpen(true);
     } catch (error) {
       toast.error(getErrorMessage(error, "Could not inspect the profile"));
@@ -219,8 +219,8 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
             </div>
 
             {preview.warnings.length > 0 ? (
-              <div className="rounded-[12px] border border-amber-500/30 bg-amber-500/10 p-3">
-                <div className="flex items-center gap-2 text-[13px] font-medium text-amber-700 dark:text-amber-300">
+              <div className="rounded-[12px] border border-warn/25 bg-warn-bg p-3">
+                <div className="flex items-center gap-2 text-[13px] font-medium text-warn">
                   <TriangleAlert className="size-4" />
                   Compatibility warnings
                 </div>
@@ -235,19 +235,19 @@ export function ProfileBackupCard({ pane = false }: { pane?: boolean }) {
             <RadioGroup
               aria-label="Profile import mode"
               value={mode}
-              onValueChange={(value) => setMode(value === "merge" ? "merge" : "replace")}
+              onValueChange={(value) => setMode(value === "replace" ? "replace" : "merge")}
               className="grid gap-2"
             >
-              <ImportModeOption
-                value="replace"
-                title="Replace & re-initialize"
-                description="Re-apply all portable preferences from defaults. Your API keys, microphone, sharing credentials, privacy choices, labs settings, and onboarding stay local to this computer."
-                disabled={importing}
-              />
               <ImportModeOption
                 value="merge"
                 title="Merge dictionary & rules"
                 description="Keep this computer's app settings and add missing words, spoken forms, replacements, snippets, app rules, and dictionary packs."
+                disabled={importing}
+              />
+              <ImportModeOption
+                value="replace"
+                title="Replace & re-initialize"
+                description="Re-apply all portable preferences from defaults. Your API keys, microphone, sharing credentials, privacy choices, labs settings, and onboarding stay local to this computer."
                 disabled={importing}
               />
             </RadioGroup>

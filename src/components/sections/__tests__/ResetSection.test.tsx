@@ -171,7 +171,7 @@ describe("ResetSection", () => {
 
     expect(
       screen.getByText(
-        "Clears settings, history and downloaded models, then restarts. Keeps your license and API keys.",
+        "Deletes settings, history, recordings and downloaded models, then restarts. Keeps your license and API keys.",
       ),
     ).toBeInTheDocument();
   });

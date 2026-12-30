@@ -40,6 +40,7 @@ export function EnhancementsSection() {
 
   const {
     enhancementOptions,
+    chosenStyle,
     writingSettings,
     settingsLoaded,
     setSettingsLoaded,
@@ -84,6 +85,7 @@ export function EnhancementsSection() {
     handleApiKeySubmit,
     handleRemoveApiKey,
     handleSelectModel,
+    handleRememberModel,
     handleSelectReasoning,
     handleToggleFastMode,
     getDisplayModels,
@@ -94,6 +96,7 @@ export function EnhancementsSection() {
   } = useAiProviderSettings({
     readinessAiReady: readiness?.ai_ready,
     settingsLoaded,
+    providerSetupOpen,
     onPolishEnabled: handlePolishEnabled,
     onModelSelected: () => setProviderSetupOpen(true),
     onEnabledModelSelected: handleEnabledModelSelected,
@@ -143,10 +146,9 @@ export function EnhancementsSection() {
   const showEmptyState = settingsLoaded && !hasPolishConnection;
   const showAiModelReselectionNotice =
     aiModelNeedsReselection && aiSettings.enabled && !aiSettings.model;
-  const effectiveFinalTextLanguage =
-    enhancementOptions.preset === "PersonalDictation"
-      ? "same_as_transcript"
-      : normalizedFinalTextLanguage;
+  const effectiveFinalTextLanguage = polishActive
+    ? normalizedFinalTextLanguage
+    : "same_as_transcript";
   const selectedDisplayModel = getDisplayModels(aiSettings.provider).find(
     (model) => model.id === aiSettings.model,
   );
@@ -237,6 +239,12 @@ export function EnhancementsSection() {
     }
   }, [agentCliStatus, providerSetupOpen, probeAgentCli, providerTab, providers]);
 
+  const nearbyTextSetting = (
+    <PolishContextSetting
+      checked={settings?.polish_context_enabled ?? true}
+      onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })}
+    />
+  );
   const localLightControl = <LocalLightSetting onStatusChange={setLocalLightStatus} />;
   const offlineToolsDisclosure = (
     <PolishDisclosure
@@ -294,7 +302,8 @@ export function EnhancementsSection() {
                   onOpenProviderSetup={openProviderSetup}
                 />
               }
-              preset={enhancementOptions.preset}
+              preset={polishActive ? enhancementOptions.preset : "PersonalDictation"}
+              savedStyle={chosenStyle ?? aiSettings.savedStyle}
               finalTextLanguage={effectiveFinalTextLanguage}
               writingSettings={writingSettings}
               aiFormattingEnabled={polishOn}
@@ -306,20 +315,23 @@ export function EnhancementsSection() {
               onFinalTextLanguageChange={handleFinalTextLanguageChange}
               onWritingSettingsChange={handleWritingSettingsChange}
             />
+            {/* What leaves the computer is not an advanced detail while Polish sends it. */}
+            {polishOn ? (
+              <section className="rounded-[14px] border border-border bg-card px-4 sm:px-5">
+                {nearbyTextSetting}
+              </section>
+            ) : null}
             <section className="overflow-hidden rounded-[14px] border border-border bg-card">
               <PolishDisclosure
                 title="More options"
-                subtitle="Keep my words, nearby text, learned tone, AI-app note"
+                subtitle={polishOn ? "Keep my words, learned tone, AI-app note" : "Keep my words, nearby text, learned tone, AI-app note"}
               >
                 <div className="pt-1">
                   <KeepWordsSetting
                     checked={settings?.polish_keep_words ?? false}
                     onCheckedChange={(checked) => void updateSettings({ polish_keep_words: checked })}
                   />
-                  <PolishContextSetting
-                    checked={settings?.polish_context_enabled ?? true}
-                    onCheckedChange={(checked) => void updateSettings({ polish_context_enabled: checked })}
-                  />
+                  {polishOn ? null : nearbyTextSetting}
                   <LearnedToneSetting
                     enabled={settings?.learned_tone_enabled ?? false}
                     keepWords={settings?.polish_keep_words ?? false}
@@ -362,6 +374,7 @@ export function EnhancementsSection() {
         providerSearch={providerSearch}
         setProviderSearch={setProviderSearch}
         onSelectModel={handleSelectModel}
+        onRememberModel={handleRememberModel}
         onSelectReasoning={handleSelectReasoning}
         onToggleFastMode={handleToggleFastMode}
         onRefreshAgentCli={handleRefreshAgentCli}

@@ -29,6 +29,9 @@ import { SettingsPaneRow } from "@/components/settings/settings-ui";
 
 import { isMacOS } from "@/lib/platform";
 
+const log = createLogger("settings");
+const AUTOSTART_LABEL = isMacOS ? "Open at login" : "Start with Windows";
+
 interface AppBehaviorCardProps {
   rows?: "startup" | "updates";
   pane?: boolean;
@@ -65,7 +68,8 @@ export function AppBehaviorCard({
   onCheckUpdatesAutomaticallyChange,
   onLaunchAtStartupResolved,
 }: AppBehaviorCardProps) {
-  const log = createLogger("settings");
+  const showStartup = rows !== "updates";
+  const showUpdates = rows !== "startup";
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [autostartLoading, setAutostartLoading] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
@@ -77,12 +81,14 @@ export function AppBehaviorCard({
   const update = useUpdateStatus();
 
   useEffect(() => {
+    if (!showUpdates) return;
     void getVersion()
       .then(setVersion)
       .catch(() => setVersion("—"));
-  }, []);
+  }, [showUpdates]);
 
   useEffect(() => {
+    if (!showStartup) return;
     const checkAutostart = async () => {
       try {
         const enabled = await invoke<boolean>("get_autostart_status");
@@ -93,34 +99,36 @@ export function AppBehaviorCard({
     };
 
     void checkAutostart();
-  }, []);
+  }, [showStartup]);
 
   useEffect(() => {
+    if (!showUpdates) return;
     invoke<DistributionInfo>("get_distribution_info")
       .then((info) => setUpdateDistribution(isStoreDistribution(info) ? "store" : "direct"))
       .catch((error) => {
         log.error("Failed to check update distribution:", error);
         setUpdateDistribution("error");
       });
-  }, []);
+  }, [showUpdates]);
 
   const handleAutostartToggle = async (checked: boolean) => {
+    const previous = autostartEnabled;
+    const failed = () => toast.error(`Couldn't turn ${checked ? "on" : "off"} "${AUTOSTART_LABEL}". Try again.`);
     setAutostartLoading(true);
+    setAutostartEnabled(checked);
+    let actualState = previous;
     try {
-      const actualState = await invoke<boolean>("set_autostart", {
+      actualState = await invoke<boolean>("set_autostart", {
         enabled: checked,
       });
-      setAutostartEnabled(actualState);
+      if (actualState !== checked) failed();
       await onLaunchAtStartupResolved(actualState);
-
-      if (actualState !== checked) {
-        toast.warning(
-          `Autostart ${checked ? "enable" : "disable"} failed. Current state: ${actualState ? "enabled" : "disabled"}.`,
-        );
-      }
     } catch (error) {
       log.error("Failed to toggle autostart:", error);
+      failed();
     } finally {
+      // Whatever went wrong, the switch ends on what the system has.
+      setAutostartEnabled(actualState);
       setAutostartLoading(false);
     }
   };
@@ -164,15 +172,15 @@ export function AppBehaviorCard({
   if (pane)
     return (
       <>
-        {rows !== "updates" && (
+        {showStartup && (
           <SettingsPaneRow
             className="min-h-[66px]"
-            title={isMacOS ? "Open at login" : "Start with Windows"}
+            title={AUTOSTART_LABEL}
             description={`Start Voicetypr quietly in the ${isMacOS ? "menu bar" : "system tray"}.`}
             control={
               <Switch
                 id="autostart"
-                aria-label={isMacOS ? "Open at login" : "Start with Windows"}
+                aria-label={AUTOSTART_LABEL}
                 checked={autostartEnabled}
                 onCheckedChange={handleAutostartToggle}
                 disabled={autostartLoading}
@@ -180,7 +188,7 @@ export function AppBehaviorCard({
             }
           />
         )}
-        {rows !== "startup" &&
+        {showUpdates &&
           (updateDistribution === "store" ? (
             <SettingsPaneRow
               className="min-h-[66px]"

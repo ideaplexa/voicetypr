@@ -8,14 +8,14 @@ beforeEach(() => {
   mockInvoke.mockReset().mockImplementation(async (command: string) => command === "get_telemetry_status"
     ? { enabled: true, available: true, consent_required: true } : undefined);
 });
-it("shows one pre-ticked control and saves one unified opt-out", async () => {
+it("starts with sharing off and turns it on only when asked", async () => {
   render(<PrivacyConsentDialog />);
   await screen.findByText("Help improve Voicetypr");
   const control = screen.getByRole("switch");
-  expect(control).toBeChecked();
+  expect(control).not.toBeChecked();
   fireEvent.click(control);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("set_telemetry_consent", { enabled: false }));
+  await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("set_telemetry_consent", { enabled: true }));
   expect(mockInvoke).not.toHaveBeenCalledWith("set_product_analytics_consent", expect.anything());
 });
 it("keeps the prompt pending after a save failure", async () => {
@@ -26,7 +26,7 @@ it("keeps the prompt pending after a save failure", async () => {
   render(<PrivacyConsentDialog />);
   await screen.findByText("Help improve Voicetypr");
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("set_telemetry_consent", { enabled: true }));
+  await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("set_telemetry_consent", { enabled: false }));
   expect(screen.getByText("Help improve Voicetypr")).toBeInTheDocument();
 });
 it("pauses all sharing when deferred", async () => {

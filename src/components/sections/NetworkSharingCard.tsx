@@ -3,7 +3,8 @@ import { SharingStatusHeader } from "./network-sharing/SharingStatusHeader";
 import { useSharingControls } from "./network-sharing/useSharingControls";
 import { useSharingStatus } from "./network-sharing/useSharingStatus";
 import { ConnectionSettingsPanel } from "./network-sharing/ConnectionSettingsPanel";
-import { NO_NETWORK_SENTINEL } from "./network-sharing/sharingUtils";
+import { StartPasswordRow } from "./network-sharing/StartPasswordRow";
+import { NO_NETWORK_SENTINEL, generateSharingPassword } from "./network-sharing/sharingUtils";
 import { SettingsPaneCard, SettingsPaneRow } from "@/components/settings/settings-ui";
 import { Button } from "@/components/settings/SettingsButton";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -12,6 +13,7 @@ import { toast } from "sonner";
 import { createLogger } from "@/lib/logger";
 import { isMacOS, isWindows } from "@/lib/platform";
 import { cn } from "@/lib/utils";
+import { useState } from "react";
 import { ChevronDown, Copy, ShieldAlert } from "lucide-react";
 
 const log = createLogger("network");
@@ -40,6 +42,21 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     updateSettings: sharing.updateSettings,
   });
 
+  // Sharing starts with a password unless the user turns it off or already saved one.
+  const [startPassword, setStartPassword] = useState(generateSharingPassword);
+  const [noPassword, setNoPassword] = useState(false);
+  // The password this session started with, so it can still be read on the other computer.
+  const [issuedPassword, setIssuedPassword] = useState<string | null>(null);
+  const needsStartPassword =
+    !sharing.status.enabled && sharing.statusRead === "ready" && !sharing.status.password_configured;
+  const toggleFromPane = async (checked: boolean) => {
+    const issued = checked && needsStartPassword && !noPassword ? startPassword.trim() : "";
+    const changed = await actions.handleToggleSharing(checked, issued);
+    if (!changed) return;
+    setIssuedPassword(issued || null);
+    setStartPassword(generateSharingPassword());
+  };
+
   const computer = isMacOS ? "Mac" : "PC";
   const primaryBinding = sharing.status.binding_results.find(
     (result) => result.success && result.ip !== "127.0.0.1" && result.ip !== NO_NETWORK_SENTINEL,
@@ -65,7 +82,11 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     onSavePort: () => {
       void actions.handleSavePort();
     },
-    onSavePassword: () => actions.handleSavePassword(),
+    onSavePassword: async () => {
+      const saved = await actions.handleSavePassword();
+      if (saved) setIssuedPassword(null);
+      return saved;
+    },
     onToggleModelControl: (checked: boolean) => {
       void actions.handleToggleModelControl(checked);
     },
@@ -81,6 +102,9 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
     </div>
   );
 
+  // A firewall that may be in the way is shown with the address, not tucked away.
+  const firewallAttention =
+    sharing.firewallCheck.state === "blocked" || sharing.firewallCheck.state === "unknown";
   const firewallRow = (
     <SettingsPaneRow
       title="Firewall"
@@ -155,16 +179,35 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
           <SharingStatusHeader
             pane
             enabled={sharing.status.enabled}
-            loading={sharing.loading}
+            loading={
+              sharing.loading ||
+              sharing.statusRead === "loading" ||
+              (needsStartPassword && !noPassword && !startPassword.trim())
+            }
             hostLicenseRefusal={sharing.status.host_license_refusal}
             activeRemoteServer={sharing.activeRemoteServer}
             hasShareableModel={sharing.hasShareableModel}
             currentSelectionShareable={sharing.currentSelectionShareable}
             modelDisplayName={sharing.modelDisplayName}
             onToggleSharing={(checked) => {
-              void actions.handleToggleSharing(checked);
+              void toggleFromPane(checked);
             }}
           />
+          {needsStartPassword ? (
+            <StartPasswordRow
+              password={startPassword}
+              noPassword={noPassword}
+              disabled={sharing.loading}
+              onPasswordChange={setStartPassword}
+              onNoPasswordChange={setNoPassword}
+              onCopy={() => void actions.copyPassword(startPassword.trim())}
+            />
+          ) : !sharing.status.enabled && sharing.status.password_configured ? (
+            <SettingsPaneRow
+              title="Password"
+              description="Your saved password will be used. You can change it once sharing is on."
+            />
+          ) : null}
           {sharing.status.enabled ? (
             <>
               <SettingsPaneRow
@@ -185,6 +228,23 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                   </Button>
                 }
               />
+              {issuedPassword ? (
+                <SettingsPaneRow
+                  title="Password for the other computer"
+                  description={<code className="select-text font-mono text-foreground">{issuedPassword}</code>}
+                  control={
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label="Copy password"
+                      onClick={() => void actions.copyPassword(issuedPassword)}
+                    >
+                      <Copy className="size-3.5" />
+                      Copy
+                    </Button>
+                  }
+                />
+              ) : null}
               <ConnectionSettingsPanel pane rows="password" {...connectionSettingsProps} />
               <SettingsPaneRow
                 title="Connected devices"
@@ -208,6 +268,17 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                   </span>
                 }
               />
+              {firewallAttention ? (
+                <>
+                  {firewallRow}
+                  <p className="pb-3 text-xs text-muted-foreground">
+                    If the other computer can&apos;t connect:{" "}
+                    {isMacOS
+                      ? "press Open, choose Options, and set Voicetypr to Allow incoming connections."
+                      : "press Open, choose Allow an app through the firewall, and tick Voicetypr for Private networks."}
+                  </p>
+                </>
+              ) : null}
             </>
           ) : null}
         </SettingsPaneCard>
@@ -229,20 +300,9 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
             (result) => result.ip !== "127.0.0.1" && result.ip !== NO_NETWORK_SENTINEL,
           );
           const hasFailedBinding = externalBindings.some((result) => !result.success);
-          const hasFirewallAttention =
-            sharing.firewallCheck.state === "blocked" ||
-            sharing.firewallCheck.state === "unknown";
-          const needsAttention = hasFailedBinding || hasFirewallAttention;
-          const detailsSummary =
-            hasFirewallAttention && hasFailedBinding
-              ? "Firewall check and some network addresses need attention."
-              : sharing.firewallCheck.state === "blocked"
-                ? "Firewall may block connections · Check details"
-                : sharing.firewallCheck.state === "unknown"
-                  ? "Couldn't check the firewall · Check details"
-                  : hasFailedBinding
-                    ? "Some network addresses could not be used."
-                    : "Security code, firewall check, model changes";
+          const detailsSummary = hasFailedBinding
+            ? "Some network addresses could not be used."
+            : "Security code, firewall check, model changes";
           return (
           <SettingsPaneCard className="py-0">
             <Collapsible>
@@ -253,14 +313,14 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                 <span>
                   <span className="flex items-center gap-2 text-[13.5px] font-medium text-foreground">
                     Connection details
-                    {needsAttention ? (
+                    {hasFailedBinding ? (
                       <span aria-hidden className="size-1.5 rounded-full bg-warn" />
                     ) : null}
                   </span>
                   <span
                     className={cn(
                       "mt-0.5 block text-xs",
-                      needsAttention ? "text-warn" : "text-muted-foreground",
+                      hasFailedBinding ? "text-warn" : "text-muted-foreground",
                     )}
                   >
                     {detailsSummary}
@@ -323,7 +383,7 @@ export function NetworkSharingCard({ pane = false }: { pane?: boolean } = {}) {
                     </div>
                   </div>
                   <ConnectionSettingsPanel pane rows="advanced" {...connectionSettingsProps} />
-                  {firewallRow}
+                  {firewallAttention ? null : firewallRow}
                 </div>
               </CollapsibleContent>
             </Collapsible>

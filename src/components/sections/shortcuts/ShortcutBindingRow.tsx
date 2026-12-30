@@ -11,8 +11,8 @@ import {
 import { ValidationPresets } from "@/lib/keyboard-normalizer";
 import type { ShortcutActionDefinition, ShortcutBinding } from "@/types/shortcuts";
 import { Check, Pencil, Trash2, X } from "lucide-react";
-import { useState, type Dispatch, type SetStateAction } from "react";
-import { formatBindingDisplay, singleKeyValidation, type EditingCapture } from "@/components/sections/shortcuts/shortcutUtils";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { bindingKeyCaps, singleKeyValidation, type EditingCapture } from "@/components/sections/shortcuts/shortcutUtils";
 
 type ShortcutBindingRowProps = {
   pane?: boolean;
@@ -58,6 +58,13 @@ export function ShortcutBindingRow({
   );
   const refusal = verdict?.ok === false ? verdict : null;
   const [captureRevision, setCaptureRevision] = useState(0);
+  // Closing the editor removes the control that had focus; Edit takes it back.
+  const editRef = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(isEditing);
+  useEffect(() => {
+    if (wasEditing.current && !isEditing) editRef.current?.focus();
+    wasEditing.current = isEditing;
+  }, [isEditing]);
 
   if (isEditing && editingCapture) {
     return (
@@ -69,6 +76,8 @@ export function ShortcutBindingRow({
           <HotkeyInput
             key={captureRevision}
             inline
+            onCancel={cancelEdit}
+            mode={action.action === "hold_to_record" ? "hold" : "toggle"}
             value={editingCapture.combo}
             onChange={(combo) =>
               setEditingCapture((prev) =>
@@ -108,7 +117,6 @@ export function ShortcutBindingRow({
             type="button"
             size="icon-sm"
             aria-label="Save"
-            className="bg-green-600 text-white hover:bg-green-600/90"
             disabled={
               isSaving ||
               (!editingCapture.combo && !editingCapture.bareModifier) ||
@@ -169,11 +177,12 @@ export function ShortcutBindingRow({
       }
     >
       <span aria-label={`${action.label} shortcut`}>
-        <KeyCaps caps={[formatBindingDisplay(binding)]} />
+        <KeyCaps caps={bindingKeyCaps(binding)} />
       </span>
       <div className="flex items-center gap-1">
         {isSaving && <Spinner className="mr-1 h-4 w-4 text-muted-foreground" />}
         <Button
+          ref={editRef}
           type="button"
           variant="ghost"
           size="icon-sm"

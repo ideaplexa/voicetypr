@@ -89,20 +89,24 @@ export function useSharingControls({
     }
   };
 
-  const handleToggleSharing = async (checked: boolean) => {
+  /**
+   * `startPassword` is a new password to start with; without one, the password
+   * draft or the saved password applies. True when the change went through.
+   */
+  const handleToggleSharing = async (checked: boolean, startPassword = password): Promise<boolean> => {
     setLoading(true);
     try {
       if (checked) {
         const validatedPort = parseSharingPort(port);
         if (!validatedPort) {
           toast.error(`Enter a valid port between ${MIN_SHARING_PORT} and ${MAX_SHARING_PORT}`);
-          return;
+          return false;
         }
 
         await invoke("start_sharing", {
           port: validatedPort,
-          password: password || null,
-          preservePassword: !password,
+          password: startPassword || null,
+          preservePassword: !startPassword,
           serverName: null, // Use hostname
         });
         toast.success("Remote transcription enabled");
@@ -114,11 +118,13 @@ export function useSharingControls({
       setPassword("");
       setShowPassword(false);
       await fetchStatus();
+      return true;
     } catch (error) {
       log.error("Failed to toggle sharing:", error);
       const errorMessage = error instanceof Error ? error.message : String(error);
       toast.error(errorMessage || "Failed to toggle remote transcription");
       await fetchStatus();
+      return false;
     } finally {
       setLoading(false);
     }
@@ -269,8 +275,16 @@ export function useSharingControls({
     // Extract just the IP from "192.168.1.1 (eth0)" format
     const justIp = ip.split(" ")[0];
     const address = `${justIp}:${savedPort}`;
-    navigator.clipboard.writeText(address);
-    toast.success("Address copied to clipboard");
+    return copyText(address, "Address");
+  };
+
+  const copyText = async (text: string, what: "Address" | "Password") => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`${what} copied to clipboard`);
+    } catch {
+      toast.error(`Couldn't copy the ${what.toLowerCase()}. Try again.`);
+    }
   };
 
   return {
@@ -280,5 +294,6 @@ export function useSharingControls({
     handleSavePort,
     handleSavePassword,
     copyAddress,
+    copyPassword: (value: string) => copyText(value, "Password"),
   };
 }

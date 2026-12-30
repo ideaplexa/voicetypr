@@ -45,8 +45,8 @@ function AgentCliUpdateCommand({
   };
 
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs">
-      <span className="font-medium text-amber-800 dark:text-amber-200">Update required. Run:</span>
+    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-warn/25 bg-warn-bg px-2.5 py-2 text-xs">
+      <span className="font-medium text-warn">Update required. Run:</span>
       <code className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
         {command}
       </code>
@@ -154,7 +154,7 @@ export function AgentProviderRow({
               (agentProbe?.state === "outdated" ? (
                 <Badge
                   variant="outline"
-                  className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                  className="border-warn/25 bg-warn-bg text-warn"
                 >
                   {statusCopy}
                 </Badge>

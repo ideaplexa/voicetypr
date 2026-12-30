@@ -25,8 +25,10 @@
   --destructive-foreground: #ffffff;
   --border: #E4E4E0;
   --input: #E4E4E0;
+  /* Off switch track: 3:1 or better against cards, the page and its white thumb. */
+  --switch-off: #85857F;
   --ring: #3F7D5C;
-  --sage: #3F7D5C;
+  --sage: #3B7656;
   --sage-foreground: #ffffff;
   --sage-bg: #E3EFE7;
   /* Text below 14px uses muted-foreground (text-2, >=4.5:1 in both themes); text-3 is for icons, placeholders, and decorative separators only. */
@@ -82,6 +84,7 @@
   --destructive-foreground: #141415;
   --border: #2C2C2F;
   --input: rgba(255, 255, 255, 0.12);
+  --switch-off: #77777A;
   --ring: #8FD1A8;
   --sage: #8FD1A8;
   --sage-foreground: #141415;
@@ -136,6 +139,7 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-switch-off: var(--switch-off);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);

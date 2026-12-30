@@ -27,7 +27,10 @@ const STYLE_EXAMPLES: Record<ActivePreset, [before: string, after: string]> = {
 };
 
 interface EnhancementSettingsProps {
+  /** PersonalDictation while Polish is off. */
   preset: EnhancementPreset;
+  /** The style to show while Polish is off, which turning it on brings back. */
+  savedStyle?: EnhancementPreset | null;
   finalTextLanguage: string;
   writingSettings: WritingSettings;
   aiFormattingEnabled: boolean;
@@ -44,6 +47,7 @@ interface EnhancementSettingsProps {
 /** The calm active Polish surface: provider, style, language, then compact app rules. */
 export function EnhancementSettings({
   preset,
+  savedStyle,
   finalTextLanguage,
   writingSettings,
   aiFormattingEnabled,
@@ -56,7 +60,8 @@ export function EnhancementSettings({
   onFinalTextLanguageChange,
   onWritingSettingsChange,
 }: EnhancementSettingsProps) {
-  const shownPreset: ActivePreset = preset === "PersonalDictation" ? "CleanDictation" : preset;
+  const style = preset === "PersonalDictation" ? savedStyle : preset;
+  const shownPreset: ActivePreset = !style || style === "PersonalDictation" ? "CleanDictation" : style;
   const polishOff = preset === "PersonalDictation";
   const modeAvailable = (mode: EnhancementPreset): boolean => {
     if (!presetRequiresAiFormatting(mode)) return true;

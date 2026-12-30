@@ -52,7 +52,7 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
     void Promise.resolve(invoke<ToneSummary[]>("list_tone_profiles")).then((value) => {
       if (current) setProfiles(value ?? []);
     }).catch(() => {
-      if (current) toast.error("Couldn’t load local tone profiles.");
+      if (current) toast.error("Couldn’t load your learned tones.");
     });
     const request = enabled && !keepWords
       ? invoke<FeedbackTarget | null>("tone_feedback_target")
@@ -95,7 +95,7 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
       setRecentSuggestionIds([]);
       setRevision((value) => value + 1);
     } catch {
-      toast.error("Couldn’t reset local tone profiles.");
+      toast.error("Couldn’t reset your learned tones.");
     } finally {
       setBusy(false);
     }
@@ -108,7 +108,7 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
         <Switch id="learned-tone" aria-label="Learn tone per app" checked={enabled} onCheckedChange={onEnabledChange} />
       </div>
       <p className="text-sm text-muted-foreground">
-        Confirm a recent dictation or share how you edited it. Profiles stay on this device. After three samples, Polish with your own provider can include a short style instruction.
+        Tell Voicetypr whether you kept or changed a recent dictation, and it learns how you write in each app. This stays on this device. After three examples in an app, Polish with your own provider can match your style there.
       </p>
       {enabled && keepWords && (
         <p className="text-sm text-muted-foreground">Paused while Keep my words is on.</p>
@@ -157,8 +157,8 @@ export function LearnedToneSetting({ enabled, keepWords, onEnabledChange }: Prop
                     {profile.badges.length > 0
                       ? profile.badges.join(" · ")
                       : profile.sample_count < 3
-                        ? `${profile.sample_count} of 3 samples`
-                        : "No clear register preference yet"}
+                        ? `${profile.sample_count} of 3 examples`
+                        : "No clear style yet"}
                   </p>
                 </div>
                 <Button size="sm" variant="ghost" disabled={busy} aria-label={`Reset tone for ${profile.app_key}`} onClick={() => void reset(profile.app_key)}>Reset</Button>

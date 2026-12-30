@@ -19,7 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/settings/SettingsSwitch";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ExternalLink, Key, RefreshCw, Settings2, Trash2, Zap } from "lucide-react";
@@ -64,6 +64,7 @@ export function CloudProviderRow({
     showGuidedSetup,
     setGuidedSetupProvider,
     onSelectModel,
+    onRememberModel,
     onSelectReasoning,
     onToggleFastMode,
     onSetupApiKey,
@@ -72,6 +73,7 @@ export function CloudProviderRow({
   const {
     hasKey,
     isSelected,
+    selectedModel,
     modelPickerGroups,
     selectedModelItem,
     statusCopy,
@@ -111,9 +113,9 @@ export function CloudProviderRow({
               items={modelPickerGroups}
               value={selectedModelItem}
               onValueChange={(item) => {
-                if (item) {
-                  void onSelectModel(provider.id, fromModelSelectValue(item.value));
-                }
+                if (!item) return;
+                const modelId = fromModelSelectValue(item.value);
+                void (isSelected ? onSelectModel : onRememberModel)(provider.id, modelId);
               }}
               itemToStringLabel={(item) => item.label}
               itemToStringValue={(item) => item.value}
@@ -232,6 +234,19 @@ export function CloudProviderRow({
                 </label>
               )}
             </>
+          )}
+          {!provider.isCustom && hasKey && !isSelected && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`Use ${provider.name}`}
+              onClick={() =>
+                void onSelectModel(provider.id, selectedModel, { autoDefault: !selectedModel })
+              }
+            >
+              Use
+            </Button>
           )}
           {hasKey ? (
             <>

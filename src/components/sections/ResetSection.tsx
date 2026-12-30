@@ -104,7 +104,7 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
         />
         <SettingsPaneRow
           title="Reset app"
-          description="Clears settings, history and downloaded models, then restarts. Keeps your license and API keys."
+          description="Deletes settings, history, recordings and downloaded models, then restarts. Keeps your license and API keys."
           control={
             <Button
               variant="destructive"
@@ -139,6 +139,7 @@ export function ResetSection({ pane = false }: { pane?: boolean } = {}) {
         </p>
         <ul className="mb-3 list-inside list-disc space-y-0.5 text-xs text-muted-foreground">
           <li>Delete all transcription history</li>
+          <li>Delete all saved recordings</li>
           <li>Remove all downloaded models</li>
           <li>Clear all settings and preferences</li>
           <li>Reset system permissions</li>

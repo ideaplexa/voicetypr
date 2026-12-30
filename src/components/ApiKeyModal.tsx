@@ -1,15 +1,17 @@
 import { ExternalLink, Loader2 } from "lucide-react";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { getErrorMessage } from "@/utils/error";
 
 interface ApiKeyModalProps {
   isOpen: boolean;
   inline?: boolean;
   onClose: () => void;
-  onSubmit: (apiKey: string) => void;
+  /** A rejection is shown under the field, with what was typed left in place. */
+  onSubmit: (apiKey: string) => void | Promise<void>;
   providerName: string;
   isLoading?: boolean;
   title?: string;
@@ -31,16 +33,30 @@ export function ApiKeyModal({
   docsUrl,
 }: ApiKeyModalProps) {
   const [apiKey, setApiKey] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (apiKey.trim()) {
-      onSubmit(apiKey);
+    if (!apiKey.trim() || isLoading) return;
+    setError(null);
+    try {
+      await onSubmit(apiKey);
+    } catch (reason) {
+      setError(getErrorMessage(reason, "Couldn't save this key."));
     }
   };
 
+  // The field is disabled while saving, which drops its focus.
+  useEffect(() => {
+    if (error && !isLoading) inputRef.current?.focus();
+  }, [error, isLoading]);
+
   const handleClose = () => {
+    // Closing mid-save would lose the typed key and hide whether it was saved.
+    if (isLoading) return;
     setApiKey("");
+    setError(null);
     onClose();
   };
 
@@ -51,6 +67,7 @@ export function ApiKeyModal({
     setWasOpen(isOpen);
     if (!isOpen) {
       setApiKey("");
+      setError(null);
     }
   }
 
@@ -120,14 +137,25 @@ export function ApiKeyModal({
         <div className="grid gap-2">
           <Label htmlFor="apiKey">API Key</Label>
           <Input
+            ref={inputRef}
             id="apiKey"
             type="password"
             placeholder={`Enter your ${displayName} API key`}
             value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
+            onChange={(e) => {
+              setApiKey(e.target.value);
+              setError(null);
+            }}
             disabled={isLoading}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "apiKey-error" : undefined}
             autoFocus
           />
+          {error ? (
+            <p id="apiKey-error" role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
         </div>
 
         {providerUrl && (

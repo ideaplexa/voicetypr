@@ -1,10 +1,45 @@
 import { Check, Edit2, X } from "lucide-react";
 import { Button } from "../ui/button";
 import { formatHotkey } from "@/lib/hotkey-utils";
+import { useEffect, useRef } from "react";
 import { formatBareModifierDisplay } from "./formatBareModifierDisplay";
-import type { BareModifierSpec } from "./types";
+import type { BareModifierSpec, HotkeyCaptureMode } from "./types";
+
+/** Says what was captured, and why a key can't be used, as it happens. */
+function CaptureFeedback({
+  announcement,
+  validationError,
+  conflictWarning,
+}: {
+  announcement: string;
+  validationError: string;
+  conflictWarning: string;
+}) {
+  return (
+    <div aria-live="polite">
+      <span className="sr-only">{announcement}</span>
+      {validationError ? (
+        <p className="mt-1 text-xs text-destructive">{validationError}</p>
+      ) : conflictWarning ? (
+        <p className="mt-1 text-xs text-warn">{conflictWarning}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Focus starts on the capture area, so Tab goes on to the buttons after it. */
+function useFocusOnOpen() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+  return ref;
+}
 
 interface HotkeyInlineViewProps {
+  announcement: string;
+  conflictWarning: string;
+  mode?: HotkeyCaptureMode;
   pendingBareModifier: BareModifierSpec | null;
   pendingHotkey: string;
   currentKeysDisplay: string;
@@ -20,12 +55,22 @@ export function HotkeyInlineView({
   value,
   placeholder,
   validationError,
+  conflictWarning,
+  announcement,
+  mode,
 }: HotkeyInlineViewProps) {
+  const focusRef = useFocusOnOpen();
   return (
-    <div className="min-w-0 flex-1">
+    <div
+      ref={focusRef}
+      tabIndex={-1}
+      role="group"
+      aria-label="Press the new shortcut. Escape cancels."
+      className="min-w-0 flex-1 outline-none"
+    >
       <div className="flex min-h-8 items-center font-mono text-sm">
         {pendingBareModifier ? (
-          <span className="text-foreground">{formatBareModifierDisplay(pendingBareModifier)}</span>
+          <span className="text-foreground">{formatBareModifierDisplay(pendingBareModifier, mode)}</span>
         ) : pendingHotkey ? (
           formatHotkey(pendingHotkey)
         ) : currentKeysDisplay ? (
@@ -36,7 +81,11 @@ export function HotkeyInlineView({
           <span className="text-muted-foreground">{placeholder || "Press keys…"}</span>
         )}
       </div>
-      {validationError && <p className="mt-1 text-xs text-destructive">{validationError}</p>}
+      <CaptureFeedback
+        announcement={announcement}
+        validationError={validationError}
+        conflictWarning={conflictWarning}
+      />
     </div>
   );
 }
@@ -69,7 +118,7 @@ export function HotkeyDisplayView({
         </Button>
       </div>
       {saveStatus === "success" && (
-        <div className="flex items-center gap-1 text-sm text-green-600">
+        <div className="flex items-center gap-1 text-sm text-sage">
           <Check className="w-3 h-3" />
           <span>Hotkey updated successfully</span>
         </div>
@@ -84,6 +133,8 @@ interface HotkeyEditViewProps {
   currentKeysDisplay: string;
   canSave: boolean;
   validationError: string;
+  conflictWarning: string;
+  announcement: string;
   onSave: () => void;
   onCancel: () => void;
 }
@@ -94,11 +145,20 @@ export function HotkeyEditView({
   currentKeysDisplay,
   canSave,
   validationError,
+  conflictWarning,
+  announcement,
   onSave,
   onCancel,
 }: HotkeyEditViewProps) {
+  const focusRef = useFocusOnOpen();
   return (
-    <div className="space-y-2">
+    <div
+      ref={focusRef}
+      tabIndex={-1}
+      role="group"
+      aria-label="Press the new shortcut. Escape cancels."
+      className="space-y-2 outline-none"
+    >
       <div className="flex items-center gap-2">
         <div className="flex-1 flex items-center">
           {editLabel ? (
@@ -129,11 +189,11 @@ export function HotkeyEditView({
           <span className="text-xs text-muted-foreground">Click ✓ to save</span>
         </div>
       )}
-      {validationError && (
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-destructive">{validationError}</span>
-        </div>
-      )}
+      <CaptureFeedback
+        announcement={announcement}
+        validationError={validationError}
+        conflictWarning={conflictWarning}
+      />
     </div>
   );
 }

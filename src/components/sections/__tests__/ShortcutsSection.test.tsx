@@ -265,7 +265,7 @@ describe("ShortcutsSection", () => {
     await user.click(within(pasteRow).getByRole("button", { name: "Save" }));
 
     const notice = await screen.findByRole("alert");
-    expect(notice).toHaveTextContent("Alt+C is already assigned to Copy last transcript.");
+    expect(notice).toHaveTextContent("⌥ + C is already assigned to Copy last transcript.");
     expect(within(notice).getByRole("button", { name: "Choose another key" })).toBeInTheDocument();
     expect(
       vi.mocked(invoke).mock.calls.filter(([command]) => command === "update_shortcut_settings"),
@@ -412,7 +412,7 @@ describe("ShortcutsSection", () => {
       within(await screen.findByRole("alert")).getByRole("button", { name: "Add it again" }),
     );
     const taken = await screen.findByRole("alert");
-    expect(taken).toHaveTextContent("Alt+Shift+C is already assigned to Paste last transcript.");
+    expect(taken).toHaveTextContent("⌥ + ⇧ + C is already assigned to Paste last transcript.");
 
     await user.click(within(taken).getByRole("button", { name: "Choose another key" }));
     await user.keyboard("{Alt>}x{/Alt}");
@@ -773,8 +773,8 @@ describe("ShortcutsSection", () => {
     await waitFor(() => {
       // Backend returned "Alt+R"; verify the read-mode display reflects it (not the submitted "Alt+Shift+C")
       const display = within(copyRow).getByLabelText("Copy last transcript shortcut");
-      expect(display).toHaveTextContent("Alt+R");
-      expect(display).not.toHaveTextContent("Shift");
+      expect(display).toHaveTextContent("⌥R");
+      expect(display).not.toHaveTextContent("⇧");
     });
   });
 

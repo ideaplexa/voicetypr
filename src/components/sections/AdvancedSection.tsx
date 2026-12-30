@@ -63,7 +63,7 @@ const QUICK_FIXES: QuickFix[] = [
     solution: () =>
       isMacOS
         ? "Place the cursor in an editable text field. Check Accessibility permission under Settings → Troubleshooting."
-        : "Place the cursor in an editable text field, then confirm Auto-paste after transcription is enabled in Recording.",
+        : "Place the cursor in an editable text field, then check that Paste automatically is on in Recording.",
   },
   {
     id: "hotkey",
@@ -217,6 +217,7 @@ export function AdvancedSection({ embedded = false }: { embedded?: boolean } = {
                       <Button
                         size="sm"
                         variant="ghost"
+                        aria-label="Refresh permission status"
                         onClick={() => refresh()}
                         disabled={isLoading}
                         className="h-8 px-2"
@@ -275,7 +276,7 @@ export function AdvancedSection({ embedded = false }: { embedded?: boolean } = {
                     className={
                       embedded
                         ? "flex items-center gap-1.5 rounded-full bg-sage-bg px-2.5 py-1 text-sage"
-                        : "flex items-center gap-1.5 text-green-600"
+                        : "flex items-center gap-1.5 text-sage"
                     }
                   >
                     <CheckCircle className="h-4 w-4" />
@@ -367,7 +368,7 @@ export function AdvancedSection({ embedded = false }: { embedded?: boolean } = {
                                 : fix.id === "insertion"
                                   ? isMacOS
                                     ? "Allow Accessibility, then try again."
-                                    : "Check auto-paste, then try again."
+                                    : "Turn on Paste automatically, then try again."
                                   : fix.id === "hotkey"
                                     ? "Pick a shortcut no other app uses."
                                     : "Check your internet connection and retry."}

@@ -1,9 +1,11 @@
 import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Mock Tauri invoke
 const mockInvoke = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true) }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
 }));
@@ -334,12 +336,8 @@ describe("RemoteServerCard", () => {
     });
   });
 
-  // ============================================================================
-  // Interaction Tests
-  // ============================================================================
-
   describe("interactions", () => {
-    it("calls onSelect when clicking card while server is online", async () => {
+    it("calls onSelect when pressing Use while server is online", async () => {
       const server = createMockServer();
 
       await act(async () => {
@@ -358,15 +356,15 @@ describe("RemoteServerCard", () => {
         expect(screen.getByText("Online")).toBeInTheDocument();
       });
 
-      const card = screen.getByText("192.168.1.100:47842").closest("[class*='p-4']");
+      const use = screen.getByRole("button", { name: "Use: 192.168.1.100:47842" });
       await act(async () => {
-        fireEvent.click(card!);
+        fireEvent.click(use);
       });
 
       expect(mockOnSelect).toHaveBeenCalledWith("server-1");
     });
 
-    it("still calls onSelect when clicking card while server is offline", async () => {
+    it("still calls onSelect when pressing Use while server is offline", async () => {
       const server = createMockServer({ status: "Offline" });
 
       await act(async () => {
@@ -385,15 +383,15 @@ describe("RemoteServerCard", () => {
         expect(screen.getByText("Offline")).toBeInTheDocument();
       });
 
-      const card = screen.getByText("192.168.1.100:47842").closest("[class*='p-4']");
+      const use = screen.getByRole("button", { name: "Use: 192.168.1.100:47842" });
       await act(async () => {
-        fireEvent.click(card!);
+        fireEvent.click(use);
       });
 
       expect(mockOnSelect).toHaveBeenCalledWith("server-1");
     });
 
-    it("does not deselect when clicking an already-active card", async () => {
+    it("does not deselect when pressing In use", async () => {
       const server = createMockServer();
 
       await act(async () => {
@@ -409,9 +407,10 @@ describe("RemoteServerCard", () => {
         );
       });
 
-      const card = screen.getByText("192.168.1.100:47842").closest("[class*='p-4']");
+      const use = screen.getByRole("button", { name: "In use: 192.168.1.100:47842" });
       await act(async () => {
-        fireEvent.click(card!);
+        expect(use).toHaveAttribute("aria-pressed", "true");
+        fireEvent.click(use);
       });
 
       expect(mockOnSelect).not.toHaveBeenCalled();
@@ -465,7 +464,7 @@ describe("RemoteServerCard", () => {
       expect(mockOnEdit).toHaveBeenCalledWith(server);
     });
 
-    it("calls onRemove when clicking Remove button", async () => {
+    it("asks before removing, and keeps the computer when declined", async () => {
       mockOnRemove.mockResolvedValue(undefined);
 
       const server = createMockServer();
@@ -483,10 +482,15 @@ describe("RemoteServerCard", () => {
       });
 
       const removeButton = screen.getByTitle("Remove server");
+      vi.mocked(ask).mockResolvedValueOnce(false);
       await act(async () => {
         fireEvent.click(removeButton);
       });
+      expect(mockOnRemove).not.toHaveBeenCalled();
 
+      await act(async () => {
+        fireEvent.click(removeButton);
+      });
       expect(mockOnRemove).toHaveBeenCalledWith("server-1");
     });
 
@@ -573,12 +577,7 @@ describe("RemoteServerCard", () => {
         expect(screen.getByText("This Machine")).toBeInTheDocument();
       });
 
-      const card = screen.getByText("192.168.1.100:47842").closest("[class*='p-4']");
-      await act(async () => {
-        fireEvent.click(card!);
-      });
-
-      expect(mockOnSelect).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: /Use/ })).not.toBeInTheDocument();
     });
   });
 

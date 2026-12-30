@@ -6,6 +6,7 @@ import { Button } from "@/components/settings/SettingsButton";
 import { DictionarySuggestions } from "@/components/settings/DictionarySuggestions";
 import { Textarea } from "@/components/ui/textarea";
 import { useDictionarySuggestions, type DictionarySuggestion } from "@/state/dictionarySuggestions";
+import { useHistoryDrafts } from "@/state/historyDrafts";
 import { getErrorMessage } from "@/utils/error";
 import { getModelDisplayName } from "@/lib/model-display";
 import type { TranscriptionHistory } from "@/types";
@@ -40,7 +41,7 @@ function formatHistoryDateTime(timestamp: Date): string {
       : dayOffset === 1
         ? "Yesterday"
         : date.toLocaleDateString([], { month: "short", day: "numeric" });
-  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return `${label} ${time}`;
 }
 
@@ -57,7 +58,9 @@ export function RecentRecordingDetail({
   onClose,
 }: Props) {
   const offer = useDictionarySuggestions((state) => state.offer);
-  const [draft, setDraft] = useState<string | null>(null);
+  const draft = useHistoryDrafts((state) => state.drafts[item.id] ?? null);
+  const setDraft = (text: string) => useHistoryDrafts.getState().setDraft(item.id, text);
+  const dropDraft = () => useHistoryDrafts.getState().dropDraft(item.id);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const [offered, setOffered] = useState<string[]>([]);
@@ -73,7 +76,7 @@ export function RecentRecordingDetail({
       offer(found ?? []);
       setOffered((found ?? []).map((suggestion) => suggestion.id));
       setSaved(draft.trim());
-      setDraft(null);
+      dropDraft();
       onEdited?.();
     } catch (error) {
       toast.error(getErrorMessage(error, "Couldn't save your edit"));
@@ -119,9 +122,13 @@ export function RecentRecordingDetail({
   ]
     .filter(Boolean)
     .join(" · ");
-  const copy = (text: string) => {
-    void navigator.clipboard.writeText(text);
-    toast.success("Copied to clipboard");
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Copied to clipboard");
+    } catch {
+      toast.error("Couldn't copy that text. Try again.");
+    }
   };
   return (
     <div className="h-full overflow-y-auto p-[22px]">
@@ -133,7 +140,7 @@ export function RecentRecordingDetail({
               type="button"
               aria-label="Copy"
               title="Copy"
-              onClick={() => copy(text)}
+              onClick={() => void copy(text)}
               className="grid size-[33px] place-items-center rounded-[10px] text-muted-foreground hover:bg-muted"
             >
               <Copy className="size-[15px]" />
@@ -249,7 +256,7 @@ export function RecentRecordingDetail({
             >
               Save
             </Button>
-            <Button size="sm" variant="outline" disabled={saving} onClick={() => setDraft(null)}>
+            <Button size="sm" variant="outline" disabled={saving} onClick={() => dropDraft()}>
               Cancel
             </Button>
           </div>
@@ -271,7 +278,7 @@ export function RecentRecordingDetail({
               type="button"
               title={recovery.copyLabel}
               aria-label={recovery.copyLabel}
-              onClick={() => copy(recovery.text)}
+              onClick={() => void copy(recovery.text)}
               className="text-xs text-muted-foreground hover:text-sage"
             >
               Copy original

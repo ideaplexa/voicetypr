@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HotkeyInput } from "./HotkeyInput";
+import type { HotkeyInputProps } from "./hotkey-input/types";
 import { checkForSystemConflict } from "@/lib/hotkey-conflicts";
 
 // Mock the platform detection
@@ -290,8 +291,10 @@ describe("HotkeyInput — flags reserved Cmd+Ctrl combos on capture (macOS)", ()
     await user.keyboard("{Meta>}{Control>}[Space]{/Control}{/Meta}");
 
     await waitFor(() => {
-      expect(screen.getByText(/may conflict: macOS Emoji Picker/)).toBeInTheDocument();
+      expect(screen.getByText(/may conflict: macOS Emoji Picker.*still save it/)).toBeInTheDocument();
     });
+    await user.click(screen.getByTitle("Save hotkey"));
+    expect(onChange).toHaveBeenCalledWith(expect.stringContaining("Space"));
   });
 });
 
@@ -340,5 +343,63 @@ describe("HotkeyInput — window keyboard propagation", () => {
     } finally {
       sidebar.release();
     }
+  });
+});
+
+describe("HotkeyInput inline editor by keyboard", () => {
+  const renderEditor = (props: Partial<HotkeyInputProps> = {}) => {
+    const onChange = vi.fn();
+    const onCancel = vi.fn();
+    render(
+      <>
+        <HotkeyInput inline value="" onChange={onChange} onCancel={onCancel} {...props} />
+        <button type="button">Save</button>
+        <button type="button">Cancel</button>
+      </>,
+    );
+    return { onChange, onCancel };
+  };
+
+  it("closes the parent's editor on Escape", async () => {
+    const { onCancel } = renderEditor();
+    await userEvent.setup().keyboard("{Escape}");
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it("lets Tab reach Save and Cancel, and Enter press the focused one, keeping the captured key", async () => {
+    const user = userEvent.setup();
+    const { onChange } = renderEditor();
+    await user.keyboard("{Meta>}{Shift>}k{/Shift}{/Meta}");
+    expect(onChange).toHaveBeenLastCalledWith("CommandOrControl+Shift+K");
+
+    await user.tab();
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toHaveFocus();
+    const pressed = vi.fn();
+    save.addEventListener("click", pressed);
+    await user.keyboard("{Enter}");
+    expect(pressed).toHaveBeenCalledOnce();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(save).toHaveFocus();
+    expect(onChange).toHaveBeenLastCalledWith("CommandOrControl+Shift+K");
+    expect(screen.getByText("Captured Command Shift K")).toBeInTheDocument();
+  });
+
+  it("announces the captured shortcut in words", async () => {
+    renderEditor();
+    await userEvent.setup().keyboard("{Meta>}{Shift>}k{/Shift}{/Meta}");
+    expect(screen.getByText("Captured Command Shift K").closest("[aria-live='polite']")).not.toBeNull();
+  });
+
+  it.each([
+    ["hold", "hold to record"],
+    ["toggle", "tap to start, tap to stop"],
+    ["hybrid", "tap or hold"],
+  ] as const)("labels a lone modifier for %s mode", async (mode, gesture) => {
+    renderEditor({ mode, allowBareModifier: true, onBareModifier: vi.fn() });
+    await userEvent.setup().keyboard("{Alt>}{/Alt}");
+    expect(await screen.findByText(new RegExp(gesture))).toBeInTheDocument();
   });
 });

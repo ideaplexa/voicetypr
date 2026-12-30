@@ -3,6 +3,7 @@ import { getCloudProviderByModel } from "@/lib/cloudProviders";
 import { createLogger } from "@/lib/logger";
 import { getErrorMessage } from "@/utils/error";
 import { invoke } from "@tauri-apps/api/core";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import type { CloudProviderDefinition } from "@/lib/cloudProviders";
@@ -45,17 +46,18 @@ export function useCloudProviders({
       try {
         await provider.addKey(apiKey);
         await refreshModels();
-        toast.success(
-          `${provider.providerName} key ${cloudModal.mode === "update" ? "updated" : "saved"}`,
-        );
         setCloudModal(null);
-        if (cloudModal.mode === "connect") {
-          await clearActiveRemote();
-          await Promise.resolve(onSelect(provider.modelName));
+        // Saving a key never changes what transcribes; Use does.
+        if (cloudModal.mode === "update") {
+          toast.success(`${provider.providerName} key updated`);
+        } else {
+          toast.success(`${provider.providerName} key saved`, {
+            action: {
+              label: `Use ${provider.providerName}`,
+              onClick: () => void clearActiveRemote().then(() => onSelect(provider.modelName)),
+            },
+          });
         }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        toast.error(`Failed to save ${provider.providerName} key: ${message}`);
       } finally {
         setCloudModalLoading(false);
       }
@@ -71,10 +73,25 @@ export function useCloudProviders({
         return;
       }
 
+      const inUse = settings?.current_model === provider.modelName;
+      if (
+        inUse &&
+        !(await ask(
+          `${provider.providerName} is the model you're using. Without its key you can't dictate until you choose another model.`,
+          { title: `Remove ${provider.providerName} key?`, kind: "warning", okLabel: "Remove key" },
+        ))
+      ) {
+        return;
+      }
+
       try {
         await provider.removeKey();
-        toast.success(`${provider.providerName} disconnected`);
-        if (settings?.current_model === provider.modelName) {
+        toast.success(
+          inUse
+            ? `${provider.providerName} key removed. Choose another model to keep dictating.`
+            : `${provider.providerName} key removed`,
+        );
+        if (inUse) {
           await updateSettings({
             current_model: "",
             current_model_engine: "whisper",
@@ -96,19 +113,16 @@ export function useCloudProviders({
   );
 
   const handleCloudModelChange = useCallback(
-    async (providerId: string, modelId: string, requiresSetup: boolean) => {
+    async (providerId: string, modelId: string) => {
       try {
+        // Saves this provider's model only; "Use" is what makes it active.
         await invoke("set_cloud_stt_model", { providerId, modelId });
         await refreshModels();
-        if (!requiresSetup) {
-          await clearActiveRemote();
-          await Promise.resolve(onSelect(providerId));
-        }
       } catch (error) {
         toast.error(getErrorMessage(error, "Failed to update cloud model"));
       }
     },
-    [clearActiveRemote, onSelect, refreshModels],
+    [refreshModels],
   );
 
   const activeProvider = cloudModal ? getCloudProviderByModel(cloudModal.providerId) : undefined;
@@ -134,11 +148,7 @@ export interface CloudProvidersApi {
   closeCloudModal: () => void;
   handleCloudKeySubmit: (apiKey: string) => Promise<void>;
   handleCloudDisconnect: (modelName: string) => Promise<void>;
-  handleCloudModelChange: (
-    providerId: string,
-    modelId: string,
-    requiresSetup: boolean,
-  ) => Promise<void>;
+  handleCloudModelChange: (providerId: string, modelId: string) => Promise<void>;
   activeProvider: CloudProviderDefinition | undefined;
   isModalOpen: boolean;
 }

@@ -1,12 +1,14 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { expect, it, vi } from "vitest";
 import { SettingsProvider } from "@/contexts/SettingsContext";
 import { StorageCleanupCard } from "./StorageCleanupCard";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(async () => true) }));
 vi.mock("@/hooks/useTauriEvent", () => ({ useTauriEvent: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() } }));
 
@@ -87,3 +89,34 @@ it.each([
     expect(toast.dismiss).toHaveBeenCalledWith(`retention-${field}`);
   },
 );
+
+it.each([
+  { from: 30, to: "7 days", asks: true },
+  { from: null, to: "90 days", asks: true },
+  { from: 7, to: "30 days", asks: false },
+  { from: 7, to: "Keep forever", asks: false },
+])("asks before history is kept for less time ($from → $to)", async ({ from, to, asks }) => {
+  const user = userEvent.setup();
+  vi.clearAllMocks();
+  vi.mocked(ask).mockResolvedValue(false);
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "get_settings" ? { transcription_cleanup_days: from } : undefined,
+  );
+  render(
+    <SettingsProvider>
+      <StorageCleanupCard pane />
+    </SettingsProvider>,
+  );
+  const control = await screen.findByRole("combobox", { name: "Transcript history cleanup" });
+  const before = control.textContent;
+  await user.click(control);
+  await user.click(await screen.findByRole("option", { name: to }));
+  if (!asks) {
+    await waitFor(() => expect(control).toHaveTextContent(to));
+    expect(ask).not.toHaveBeenCalled();
+    return;
+  }
+  await waitFor(() => expect(ask).toHaveBeenCalledOnce());
+  expect(control.textContent).toBe(before);
+  expect(invoke).not.toHaveBeenCalledWith("save_settings", expect.anything());
+});

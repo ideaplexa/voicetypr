@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useEnhancementsStore } from "@/state/enhancements";
 
-const API_KEY_AUTH_COPY = "Polish failed. Your API key was rejected. Update it in provider settings.";
+const API_KEY_AUTH_COPY = "Polish failed. Your API key was rejected.";
 const CLI_AUTH_PREFIX = "Sign in required — run ";
 
 function authBannerCopy(message: string) {
@@ -52,6 +52,11 @@ export function OwnProviderSetting({
           <span className="flex-1">
             {polishError.kind === "auth" ? authBannerCopy(polishError.message) : polishError.message}
           </span>
+          {polishError.kind === "auth" && !polishError.message.startsWith(CLI_AUTH_PREFIX) ? (
+            <button type="button" className="font-medium text-foreground underline" onClick={onOpenProviderSetup}>
+              Update key
+            </button>
+          ) : null}
           <button type="button" aria-label="Dismiss Polish error" onClick={clearPolishError}>
             <X className="size-4" aria-hidden />
           </button>

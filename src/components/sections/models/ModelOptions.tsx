@@ -142,7 +142,7 @@ export function ModelOptions({
       {engine === "gemini" ? (
         <OptionRow
           title="Live streaming (gemini-transcribe-live-1)"
-          description="With Real-time words on, Gemini Live transcribes verbatim and may cost more. If streaming fails, VoiceTypr uploads the recording as usual. Gemini cleanup applies only to uploads."
+          description="With Real-time words on, Gemini Live transcribes verbatim and may cost more. If streaming fails, Voicetypr uploads the recording as usual. Gemini cleanup applies only to uploads."
           control={
             <Switch
               id={`${baseId}-gemini-live`}
@@ -223,7 +223,7 @@ export function ModelOptions({
           title="Remove filler words"
           description={
             geminiLive
-              ? "VoiceTypr removes fillers locally from live English dictation. This also applies to uploads when Gemini cleanup is off."
+              ? "Voicetypr removes fillers locally from live English dictation. This also applies to uploads when Gemini cleanup is off."
               : "Hesitations like um, uh, and accidental repeats — keeps reactions"
           }
           control={

@@ -72,7 +72,7 @@ it("allows only Clean for on-device cleanup when no AI provider is ready", () =>
 
 it("uses Same as I speak in the final-language selector", () => {
   renderSettings();
-  expect(screen.getByRole("combobox", { name: "Final language" })).toHaveTextContent("Same as I speak");
+  expect(screen.getByRole("combobox", { name: "Final language: Same as I speak" })).toHaveTextContent("Same as I speak");
 });
 
 it("keeps Indic output progressive rather than visible for European-only dictation", () => {

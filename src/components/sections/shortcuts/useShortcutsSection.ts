@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { SHORTCUTS_CHANGED, shortcutSaveReason, type ShortcutSaveProblem } from "@/lib/shortcut-save-problem";
 import {
   bindingFromEditingCapture,
+  bindingKeyCaps,
   countEnabledSingleKeyBindings,
   createBinding,
   emptySettings,
@@ -186,7 +187,7 @@ export function useShortcutsSection() {
       );
       if (duplicateBinding) {
         setSaveProblem({
-          reason: `${nextBinding.shortcut.trim()} is already assigned to ${actionLabels.get(duplicateBinding.action) ?? duplicateBinding.action}.`,
+          reason: `${bindingKeyCaps(nextBinding).join(" + ")} is already assigned to ${actionLabels.get(duplicateBinding.action) ?? duplicateBinding.action}.`,
           action: "Choose another key",
           retry: () => {
             // An open edit keeps what was typed in it. On this row the key is

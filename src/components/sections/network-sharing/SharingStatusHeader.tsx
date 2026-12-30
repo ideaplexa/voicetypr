@@ -110,23 +110,23 @@ export function SharingStatusHeader({
         <div className="px-4 py-3">
           <div
             role="status"
-            className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20"
+            className="flex items-start gap-2 p-3 rounded-lg bg-warn-bg border border-warn/25"
           >
-            <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
-            <p className="text-xs text-amber-600 dark:text-amber-500">{licenseNotice}</p>
+            <AlertTriangle className="h-4 w-4 text-warn mt-0.5 flex-shrink-0" />
+            <p className="text-xs text-warn">{licenseNotice}</p>
           </div>
         </div>
       )}
 
       {!hasShareableModel && !enabled && (
         <div className="px-4 py-3">
-          <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
-            <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-warn-bg border border-warn/25">
+            <AlertTriangle className="h-4 w-4 text-warn mt-0.5 flex-shrink-0" />
             <div>
-              <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
+              <p className="text-sm font-medium text-warn">
                 No shareable local model
               </p>
-              <p className="text-xs text-amber-600 dark:text-amber-500">
+              <p className="text-xs text-warn">
                 Remote sharing requires a downloaded Whisper or Parakeet model on this device.
               </p>
             </div>
@@ -136,13 +136,13 @@ export function SharingStatusHeader({
 
       {hasShareableModel && !currentSelectionShareable && !enabled && !activeRemoteServer && (
         <div className="px-4 py-3">
-          <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
-            <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />
+          <div className="flex items-start gap-2 p-3 rounded-lg bg-warn-bg border border-warn/25">
+            <AlertTriangle className="h-4 w-4 text-warn mt-0.5 flex-shrink-0" />
             <div>
-              <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
+              <p className="text-sm font-medium text-warn">
                 Current model cannot be shared
               </p>
-              <p className="text-xs text-amber-600 dark:text-amber-500">
+              <p className="text-xs text-warn">
                 Cloud sources cannot be shared over the network. Select a downloaded Whisper or
                 Parakeet model in Transcription to enable sharing.
               </p>

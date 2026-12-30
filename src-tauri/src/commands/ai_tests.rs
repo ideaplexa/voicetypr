@@ -583,3 +583,81 @@ fn custom_validation_model_resolution_never_yields_gpt5_nano() {
     // Whitespace-only values are treated as absent (must error).
     assert!(resolve_custom_validation_model(Some("   "), Some("  ")).is_err());
 }
+
+fn settings_app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = dir.to_str().unwrap().to_string();
+    tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap()
+}
+
+#[test]
+fn style_and_language_survive_turning_polish_off_and_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = settings_app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("enhancement_options", json!({ "preset": "Message" }));
+    store.set("final_text_language", json!("es"));
+
+    // Off, on again, then a model change while on.
+    for enabled in [false, true, true] {
+        stage_polish_choices(&store, enabled, "gemini").unwrap();
+        assert_eq!(
+            store.get("enhancement_options").unwrap()["preset"],
+            "Message"
+        );
+        assert_eq!(store.get("final_text_language").unwrap(), "es");
+    }
+
+    // Removing the provider is the one change that clears them.
+    stage_polish_choices(&store, false, "").unwrap();
+    assert_eq!(
+        store.get("enhancement_options").unwrap()["preset"],
+        "PersonalDictation"
+    );
+    assert_eq!(
+        store.get("final_text_language").unwrap(),
+        FINAL_TEXT_LANGUAGE_SAME_AS_TRANSCRIPT
+    );
+}
+
+#[test]
+fn an_off_preset_does_not_replace_the_style_while_a_provider_is_off() {
+    use crate::ai::prompts::EnhancementPreset;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = settings_app(dir.path());
+    let store = app.store("settings").unwrap();
+    let off = EnhancementOptions::default_for_ai_enabled(false);
+    let message = EnhancementOptions {
+        preset: EnhancementPreset::Message,
+    };
+
+    store.set("ai_enabled", json!(false));
+    assert!(off_is_already_saved(&store, &off, true));
+    assert!(!off_is_already_saved(&store, &message, true));
+    // Without an own provider the preset is Local Light's only off switch.
+    assert!(!off_is_already_saved(&store, &off, false));
+}
+
+#[test]
+fn remembering_a_model_never_changes_the_active_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = settings_app(dir.path());
+    let store = app.store("settings").unwrap();
+    store.set("ai_enabled", json!(true));
+    store.set("ai_provider", json!("gemini"));
+    store.set("ai_model", json!("gemini-model"));
+
+    remember_model_only(&store, "anthropic", "claude-model");
+
+    assert_eq!(store.get("ai_enabled").unwrap(), true);
+    assert_eq!(store.get("ai_provider").unwrap(), "gemini");
+    assert_eq!(store.get("ai_model").unwrap(), "gemini-model");
+    assert_eq!(
+        store.get("ai_models_by_provider").unwrap(),
+        json!({ "gemini": "gemini-model", "anthropic": "claude-model" })
+    );
+}

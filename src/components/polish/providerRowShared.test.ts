@@ -38,6 +38,7 @@ function props(providerId: string): ProviderRowProps {
     providerQuery: "",
     showGuidedSetup: false,
     onSelectModel: vi.fn(),
+    onRememberModel: vi.fn(),
     onSelectReasoning: vi.fn(),
     onToggleFastMode: vi.fn(),
     onRefreshAgentCli: vi.fn(),

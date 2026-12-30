@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -15,6 +15,8 @@ const log = createLogger("audio-upload");
 
 export function useAudioUploadSection() {
   const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
   const [isDragging, setIsDragging] = useState(false);
   const activePeer = useFilePeer();
   const { settings } = useSettings();
@@ -199,7 +201,8 @@ export function useAudioUploadSection() {
         if (!isCurrentSelection()) return;
         setCopied(true);
         toast.success("Copied to clipboard");
-        setTimeout(() => {
+        window.clearTimeout(copiedTimer.current);
+        copiedTimer.current = window.setTimeout(() => {
           if (isCurrentSelection()) setCopied(false);
         }, 2000);
       } catch (error) {
@@ -232,11 +235,11 @@ export function useAudioUploadSection() {
   };
 
   useEffect(() => {
-    const handleFileDrop = (filePath: string) => {
+    const handleFileDrop = (filePath: string): boolean => {
       const current = useUploadStore.getState();
       if (current.status === "done" && current.error) {
         toast.info("Choose Transcribe Another File when you’re ready to replace this transcript.");
-        return;
+        return false;
       }
 
       const supportedExtensions = ["wav", "mp3", "m4a", "flac", "ogg", "mp4", "webm"];
@@ -244,11 +247,12 @@ export function useAudioUploadSection() {
 
       if (!fileExtension || !supportedExtensions.includes(fileExtension)) {
         toast.error("Unsupported file format. Please drop an audio or video file.");
-        return;
+        return false;
       }
 
       select(filePath);
       setCopied(false);
+      return true;
     };
 
     const unlisten = listen("tauri://drag-drop", (event) => {
@@ -257,13 +261,17 @@ export function useAudioUploadSection() {
 
       const payload = event.payload as { paths: string[]; position: { x: number; y: number } };
       if (payload.paths && payload.paths.length > 0) {
-        handleFileDrop(payload.paths[0]);
+        if (handleFileDrop(payload.paths[0]) && payload.paths.length > 1) {
+          toast.info("One file at a time. Only the first file you dropped was added.");
+        }
       }
     });
 
-    const unlistenHover = listen("tauri://drag-hover", () => {
+    const showDrag = () => {
       if (useUploadStore.getState().status !== "processing") setIsDragging(true);
-    });
+    };
+    const unlistenEnter = listen("tauri://drag-enter", showDrag);
+    const unlistenOver = listen("tauri://drag-over", showDrag);
 
     const unlistenLeave = listen("tauri://drag-leave", () => {
       setIsDragging(false);
@@ -271,7 +279,8 @@ export function useAudioUploadSection() {
 
     return () => {
       unlisten.then((fn) => fn());
-      unlistenHover.then((fn) => fn());
+      unlistenEnter.then((fn) => fn());
+      unlistenOver.then((fn) => fn());
       unlistenLeave.then((fn) => fn());
     };
   }, [select]);

@@ -49,6 +49,12 @@ export function LanguageSelection({
     return languages;
   }, [englishOnly, supportedLanguages]);
 
+  const selected = englishOnly
+    ? "English"
+    : value === "same_as_transcript" && sameAsOptionLabel
+      ? sameAsOptionLabel
+      : (languages.find((language) => language.value === value)?.label ?? "Select language");
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -56,20 +62,14 @@ export function LanguageSelection({
           <Button
             variant="outline"
             role="combobox"
-            aria-label={label}
+            aria-label={`${label}: ${selected}`}
             aria-expanded={open}
             disabled={disabled || englishOnly}
             className={cn("w-48 justify-between", className)}
           />
         }
       >
-        {englishOnly
-          ? "English"
-          : value === "same_as_transcript" && sameAsOptionLabel
-            ? sameAsOptionLabel
-            : value
-              ? languages.find((language) => language.value === value)?.label
-              : "Select language"}
+        {selected}
         <ChevronsUpDown className="opacity-50" />
       </PopoverTrigger>
       <PopoverContent align={priorityLanguages ? "end" : "center"} className={cn("w-[200px] p-0", priorityLanguages && "w-[248px] rounded-[26px] p-1")}>

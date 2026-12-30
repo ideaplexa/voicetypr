@@ -7,6 +7,8 @@ import { RecentRecordingDetail } from "./RecentRecordingDetail";
 import { useRecentRecordings, useRecordingVerification } from "./useRecentRecordings";
 import { useReadiness } from "@/contexts/ReadinessContext";
 import { useSettings } from "@/contexts/SettingsContext";
+import { useActiveTrigger } from "@/hooks/useActiveTrigger";
+import { useHistoryDrafts } from "@/state/historyDrafts";
 import { homeStatus } from "@/lib/home-readiness";
 import type { ScreenId, SettingsPane } from "@/components/navigation";
 import type { SourceFilter } from "./models/types";
@@ -39,6 +41,9 @@ export function RecentRecordings({
 }: RecentRecordingsProps) {
   const readiness = useReadiness();
   const { settings } = useSettings();
+  const { mode: recordingMode } = useActiveTrigger(settings);
+  const editing = useHistoryDrafts((state) => state.drafts);
+  const { dropDraft, dropAll } = useHistoryDrafts.getState();
   const emptyStatus = homeStatus({
     model: settings?.current_model ?? "",
     engine: settings?.current_model_engine ?? "whisper",
@@ -81,7 +86,8 @@ export function RecentRecordings({
   }, []);
 
   // The existing transcription-added flow prepends completed uploads. Select any
-  // newly prepended entry, including one arriving while the upload dialog is open.
+  // newly prepended entry, including one arriving while the upload dialog is open,
+  // unless the open entry is being edited: the edit stays in front of the user.
   if (previousHistory !== history) {
     setPreviousHistory(history);
     const newest = history[0];
@@ -90,7 +96,7 @@ export function RecentRecordings({
       setDrawerOpen(true);
       setPendingInspectionId(null);
     } else if (newest && !previousHistory.some((item) => item.id === newest.id)) {
-      setSelectedId(newest.id);
+      if (!selectedId || !(selectedId in editing)) setSelectedId(newest.id);
     } else if (selectedId && !history.some((item) => item.id === selectedId)) {
       setSelectedId(null);
     }
@@ -98,6 +104,12 @@ export function RecentRecordings({
   if (selectedId && !recordings.filteredHistory.some((item) => item.id === selectedId)) {
     setSelectedId(null);
   }
+  // Clearing History removes the entries, so their unsaved edits go too.
+  const hadHistory = useRef(false);
+  useEffect(() => {
+    if (hadHistory.current && history.length === 0 && !loadError) dropAll();
+    hadHistory.current = history.length > 0;
+  }, [history.length, loadError, dropAll]);
   const selected = recordings.filteredHistory.find((item) => item.id === selectedId);
   const recordingVerification = useRecordingVerification({
     selectedId: selected?.id ?? null,
@@ -115,6 +127,7 @@ export function RecentRecordings({
     const index = recordings.filteredHistory.findIndex((item) => item.id === id);
     const next = recordings.filteredHistory[index + 1] ?? recordings.filteredHistory[index - 1];
     if (await recordings.handleDelete(event, id)) {
+      dropDraft(id);
       setSelectedId(next?.id ?? null);
       if (!next) setDrawerOpen(false);
     }
@@ -174,12 +187,14 @@ export function RecentRecordings({
             visibleCount={recordings.visibleCount}
             onLoadMore={handleLoadMore}
             selectedId={selectedId}
+            drafts={editing}
             onSelect={handleSelect}
             isLoading={isLoading}
             loadError={loadError}
             onRetry={onHistoryUpdate}
             onTranscribeFile={onTranscribeFile}
             hotkey={hotkey}
+            recordingMode={recordingMode}
             readinessStatus={emptyStatus}
             onReadinessAction={() => {
               if (emptyStatus.pane) onNavigateSettingsPane?.(emptyStatus.pane);

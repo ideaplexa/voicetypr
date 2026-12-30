@@ -26,6 +26,8 @@ export const HotkeyInput = React.memo(function HotkeyInput(
     handleEdit,
     editLabel,
     canSave,
+    conflictWarning,
+    announcement,
   } = useHotkeyCapture({ ...props, allowBareModifier: props.onBareModifier !== undefined });
 
   if (inline) {
@@ -37,6 +39,9 @@ export const HotkeyInput = React.memo(function HotkeyInput(
         value={value}
         placeholder={placeholder}
         validationError={validationError}
+        conflictWarning={conflictWarning}
+        announcement={announcement}
+        mode={props.mode}
       />
     );
   }
@@ -59,6 +64,8 @@ export const HotkeyInput = React.memo(function HotkeyInput(
       currentKeysDisplay={currentKeysDisplay}
       canSave={canSave}
       validationError={validationError}
+      conflictWarning={conflictWarning}
+      announcement={announcement}
       onSave={handleSave}
       onCancel={handleCancel}
     />

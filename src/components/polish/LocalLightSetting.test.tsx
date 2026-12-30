@@ -145,7 +145,7 @@ describe("LocalLightSetting", () => {
     vi.mocked(invoke).mockRejectedValue(new Error("backend unavailable"));
     render(<LocalLightSetting />);
 
-    expect(await screen.findByText("Local Light status could not be loaded.")).toBeInTheDocument();
+    expect(await screen.findByText("Something went wrong while checking.")).toBeInTheDocument();
     expect(screen.queryByText(/Checking Local Light/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
