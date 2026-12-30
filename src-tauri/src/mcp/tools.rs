@@ -13,8 +13,12 @@ use crate::whisper::cache::TranscriberCache;
 use crate::whisper::manager::WhisperManager;
 
 #[cfg(test)]
+pub(crate) use execution::reload_settings_store;
+#[cfg(not(test))]
+use execution::reload_settings_store;
+#[cfg(test)]
 pub(super) use execution::{cli_dictation_allowed, polish_tool};
-use execution::{dictate_tool, reload_settings_store, transcribe_file_tool};
+use execution::{dictate_tool, transcribe_file_tool};
 pub(crate) use execution::{
     ensure_audio_license, ensure_local_file_transcription, validate_audio_file_path,
 };

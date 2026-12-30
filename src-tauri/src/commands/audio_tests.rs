@@ -1024,7 +1024,7 @@ fn should_hide_pill_when_idle_for_always() {
 fn delivery_waits_for_focus_only_after_the_pill_hid() {
     assert_eq!(super::focus_settle_after_hide(false), None);
     assert_eq!(
-        super::focus_settle_after_hide(true),
+        super::focus_settle_after_hide_for(true, false),
         Some(std::time::Duration::from_millis(20))
     );
 }
@@ -1404,9 +1404,6 @@ async fn cancel_between_gate_and_spawned_history_save_is_rechecked_inside_task()
         "spawned history task must recheck cancellation at the write site"
     );
 }
-/// Build a minimal RecordingConfig pinned to the Parakeet engine with a
-/// non-empty model. Only the guard-relevant fields matter; the rest are
-/// inert defaults.
 fn parakeet_recording_config() -> RecordingConfig {
     RecordingConfig {
         show_pill_widget: true,
@@ -1425,6 +1422,8 @@ fn parakeet_recording_config() -> RecordingConfig {
         transcription_task: "transcribe".to_string(),
         final_text_language: "en".to_string(),
         show_recording_status: true,
+        selected_microphone: None,
+        auto_paste_transcription: true,
         loaded_at: std::time::Instant::now(),
     }
 }

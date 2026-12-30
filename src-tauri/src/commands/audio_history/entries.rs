@@ -199,8 +199,8 @@ pub(crate) fn reconcile_transcription_history_entry(
     }
 }
 
-pub(crate) fn page_history_keys(mut keys: Vec<String>, limit: usize) -> Vec<String> {
-    keys.sort_unstable_by(|a, b| crate::commands::history_index::compare_history_keys(a, b));
+pub(crate) fn page_history_keys(keys: Vec<String>, limit: usize) -> Vec<String> {
+    let mut keys = crate::commands::history_index::sort_history_keys(keys);
     keys.truncate(limit);
     keys
 }

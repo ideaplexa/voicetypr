@@ -398,3 +398,12 @@ fn run_insertion_returns_no_permission() {
     assert_eq!(outcome, PasteOutcome::NoPermission);
     assert_eq!(clipboard.current, "transcription");
 }
+
+#[test]
+fn rdev_pre_paste_delay_is_zero_on_macos_and_windows() {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    assert!(
+        RDEV_PRE_PASTE_DELAY.is_zero(),
+        "macOS (CGEvent) and Windows (SendInput) must not sleep for obsolete rdev pre-paste delay"
+    );
+}

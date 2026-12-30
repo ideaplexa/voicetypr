@@ -238,7 +238,7 @@ pub(super) fn try_paste_with_rdev(
         cfg!(any(target_os = "macos", target_os = "linux"))
     );
 
-    // Pre-paste delay; 0 on macOS (skip entirely), conservative on Windows/Linux.
+    // Pre-paste delay; 0 on macOS and Windows (skip entirely), conservative on Linux (rdev).
     if !RDEV_PRE_PASTE_DELAY.is_zero() {
         thread::sleep(RDEV_PRE_PASTE_DELAY);
     }
@@ -302,13 +302,11 @@ pub(crate) fn paste_mac(
 
     log::debug!("Starting macOS paste simulation (core-graphics ⌘V)");
 
-    // Settle delay (kept from the previous implementation).
-    thread::sleep(Duration::from_millis(15));
-
     // Build ⌘V deterministically: the Command flag is set ON the V key events
     // themselves, so the paste no longer depends on the OS tracking a separately
     // posted synthetic Cmd key-down (rdev's approach, which intermittently dropped
-    // the modifier and pasted a bare "v").
+    // the modifier and pasted a bare "v"). Callers have already waited
+    // `CLIPBOARD_SETTLE_DELAY` after writing to NSPasteboard.
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .map_err(|_| "Failed to create CGEventSource".to_string())?;
     let cmd = CGEventFlags::CGEventFlagCommand;
@@ -378,8 +376,7 @@ pub(crate) fn paste_windows(
     let cb = std::mem::size_of::<INPUT>() as i32;
 
     stop_stages::mark(Mark::SendInputSettleStart);
-    // Settle before injecting (matches prior Windows timing).
-    thread::sleep(Duration::from_millis(50));
+    // Callers have already waited the consolidated `CLIPBOARD_SETTLE_DELAY`.
 
     // SAFETY: `inputs` is a valid, correctly-sized slice of INPUT for the call.
     current()?;

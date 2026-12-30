@@ -183,3 +183,70 @@ fn test_parking_lot_mutex_survives_panic() {
     let value = mutex.lock().clone();
     assert_eq!(value, Some(String::from("modified-before-panic")));
 }
+
+#[test]
+fn epoch_guard_prevents_stale_async_resume_from_undoing_newer_pause() {
+    let controller = MediaPauseController::new();
+    assert!(!controller.has_pending_or_active_pause());
+
+    // Take 1 paused media at epoch 0.
+    let take1_epoch = controller.epoch();
+    controller
+        .was_playing_before_recording
+        .store(true, Ordering::SeqCst);
+    assert!(controller.has_pending_or_active_pause());
+
+    // Take 2 begins before Take 1's offloaded resume runs: epoch advances.
+    controller.epoch.fetch_add(1, Ordering::SeqCst);
+
+    // Take 1's stale async resume must bail out without clearing Take 2's state.
+    assert!(!controller.resume_if_we_paused_at(take1_epoch));
+    assert!(controller
+        .was_playing_before_recording
+        .load(Ordering::SeqCst));
+
+    // A matching epoch (Take 2's own stop) consumes the flag normally.
+    let take2_epoch = controller.epoch();
+    let _ = controller.resume_if_we_paused_at(take2_epoch);
+    assert!(!controller
+        .was_playing_before_recording
+        .load(Ordering::SeqCst));
+}
+
+#[test]
+fn windows_back_to_back_pause_carries_forward_owned_session() {
+    // Only carry forward when both the owned-pause flag and session id exist.
+    assert!(MediaPauseController::should_carry_forward_owned_pause(
+        true, true
+    ));
+    assert!(!MediaPauseController::should_carry_forward_owned_pause(
+        true, false
+    ));
+    assert!(!MediaPauseController::should_carry_forward_owned_pause(
+        false, true
+    ));
+    assert!(!MediaPauseController::should_carry_forward_owned_pause(
+        false, false
+    ));
+
+    #[cfg(target_os = "windows")]
+    {
+        let controller = MediaPauseController::new();
+        controller
+            .was_playing_before_recording
+            .store(true, Ordering::SeqCst);
+        *controller.paused_session_source_app_user_model_id.lock() =
+            Some("SpotifyAB.SpotifyMusic".to_string());
+        assert!(controller.pause_if_playing());
+        assert!(controller
+            .was_playing_before_recording
+            .load(Ordering::SeqCst));
+        assert_eq!(
+            controller
+                .paused_session_source_app_user_model_id
+                .lock()
+                .as_deref(),
+            Some("SpotifyAB.SpotifyMusic")
+        );
+    }
+}

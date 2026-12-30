@@ -5,6 +5,7 @@ use super::writer::{
     RECYCLE_CHANNEL_CAPACITY, WRITER_QUEUE_CAPACITY,
 };
 use super::*;
+use crate::audio::file_feed::FRAME_SAMPLES;
 use crate::audio::stream_tap::StreamTapWorkerSummary;
 
 /// A disk that refuses every write with `error` (an OS error code, or
@@ -283,10 +284,11 @@ fn the_take_after_an_incomplete_stop_records_and_delivers_whole() {
             take_on_disk(&worker_path, code, false)?;
             Ok::<String, String>("Recording stopped".to_string())
         });
-        *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle::for_test(
             stop_tx,
             thread_handle,
-        });
+            recorder.last_capture_metrics.clone(),
+        ));
         let result = recorder.stop_recording();
         files.writer_stopped(false);
         assert!(!recorder.is_recording());
@@ -678,20 +680,15 @@ fn test_drain_flag_signaling() {
     let stop_clone = stop_requested.clone();
     let drained_clone = callback_drained.clone();
 
-    // Spawn a thread simulating the audio callback
     let handle = thread::spawn(move || {
-        // Simulate callback loop checking the drain flag
         while !stop_clone.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(1));
         }
-        // Acknowledge drain
         drained_clone.store(true, Ordering::SeqCst);
     });
 
-    // Main thread signals stop
     stop_requested.store(true, Ordering::SeqCst);
 
-    // Spin-wait for drain acknowledgment with 200ms timeout
     let drain_start = Instant::now();
     while !callback_drained.load(Ordering::SeqCst) {
         if drain_start.elapsed() > Duration::from_millis(200) {

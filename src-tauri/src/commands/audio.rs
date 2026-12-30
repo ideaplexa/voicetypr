@@ -21,9 +21,8 @@ use crate::commands::dictation_telemetry::{
     DictationCompletionGuard,
 };
 use crate::commands::settings::{
-    get_settings, normalize_final_text_language, normalize_transcription_task,
-    resolve_pill_indicator_mode, task_uses_translate_to_english, Settings,
-    TRANSCRIPTION_TASK_TRANSCRIBE,
+    normalize_final_text_language, normalize_transcription_task, resolve_pill_indicator_mode,
+    task_uses_translate_to_english, Settings, TRANSCRIPTION_TASK_TRANSCRIBE,
 };
 use crate::license::LicenseState;
 use crate::media::MediaPauseController;
@@ -134,7 +133,11 @@ pub(crate) use outcomes::{
     desktop_failure_from_transcription_error, is_non_speech_transcript, TranscriptionFailure,
 };
 
+#[cfg(test)]
+use history::save_store_blocking;
 use history::{maybe_save_recording_if_current, save_failed_transcription_if_current};
+#[cfg(test)]
+use lifecycle::focus_settle_after_hide_for;
 use lifecycle::{
     emit_recording_too_short_feedback, revoke_saved_recording, stop_should_reset_to_idle,
     transcription_task_in_flight, DecodeJourneyGuard, DeliveryJourneyGuard,
@@ -159,6 +162,9 @@ pub(crate) use stop::{build_desktop_transcription_request, prepare_local_audio};
 #[cfg(test)]
 #[path = "audio_history_tests.rs"]
 mod history_tests;
+#[cfg(test)]
+#[path = "audio_hotpath_tests.rs"]
+mod hotpath_tests;
 #[cfg(test)]
 #[path = "audio_tests.rs"]
 mod tests;

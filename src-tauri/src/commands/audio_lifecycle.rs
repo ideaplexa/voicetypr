@@ -228,6 +228,12 @@ impl UnrecordedCopy {
         self.history = None;
     }
 
+    /// Re-arm deletion when an in-memory History commit is rolled back because
+    /// disk persistence failed.
+    pub(crate) fn restore_unrecorded(&mut self, filename: String) {
+        self.filename = Some(filename);
+    }
+
     pub(super) fn revoke_unlinked_post(&mut self) -> bool {
         if self
             .history
@@ -454,9 +460,18 @@ pub(super) fn should_hide_pill_when_idle(mode: &str) -> bool {
     mode != "always"
 }
 
-/// Focus settles after the pill hides; a take that hid nothing waits for nothing.
+/// Focus settles after hiding a window that can affect focus; on macOS the
+/// non-activating NSPanel pill never steals focus, and a take that hid nothing
+/// waits for nothing.
 pub(crate) fn focus_settle_after_hide(hidden: bool) -> Option<Duration> {
-    hidden.then_some(Duration::from_millis(20))
+    focus_settle_after_hide_for(hidden, cfg!(target_os = "macos"))
+}
+
+pub(crate) fn focus_settle_after_hide_for(
+    hidden: bool,
+    non_activating_panel: bool,
+) -> Option<Duration> {
+    (hidden && !non_activating_panel).then_some(Duration::from_millis(20))
 }
 
 pub(super) fn emit_recording_too_short_feedback<R: Runtime>(

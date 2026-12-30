@@ -24,17 +24,27 @@ impl RecordingSize {
         Ok(())
     }
 }
-pub(super) const WRITER_QUEUE_CAPACITY: usize = 1024; // Bounded memory; multi-second disk-stall slack.
+pub(super) const WRITER_QUEUE_CAPACITY: usize = 768; // Bounded memory; >= 2s headroom even at 128-frame 48kHz callbacks.
+
+// Compact, frame-aligned per-chunk sample capacity used for the WAV writer and
+// stream-tap pools, decoupled from any host's advertised max callback size so
+// huge advertised ranges (e.g. 65536 stereo frames) never starve queue depth or
+// cause tens/hundreds of MiB of per-start allocation.
+pub(super) const POOL_CHUNK_TARGET_SAMPLES: usize = 2048;
+pub(super) const MIN_BUFFER_DURATION_MS: u64 = 2000;
+pub(super) const SMALL_CALLBACK_FRAMES: usize = 128;
 
 // Minimum capacity (in i16 samples) of each recycled chunk and each scratch
 // conversion buffer. Real audio devices never deliver per-callback buffers this
 // large, so this floor guarantees a reused buffer can swallow any realistic
 // callback payload without growing — growing would allocate on the real-time
 // audio thread and glitch the capture.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const CHUNK_CAPACITY_MIN: usize = 8192;
 // Fallback per-callback frame bound used when a host reports no buffer-size
 // range for its default input config (some ALSA/OSS setups). 8192 frames
 // comfortably exceeds the largest buffer real input devices expose.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const CHUNK_FALLBACK_FRAMES: usize = 8192;
 // Buffers preallocated beyond the writer-queue depth so one is always free while
 // another is being written and a third is being assembled in the callback. By
@@ -48,7 +58,34 @@ pub(super) const CHUNK_POOL_SLACK: usize = 4;
 // alloc-free. By conservation the channel can never contain more than
 // `WRITER_QUEUE_CAPACITY + CHUNK_POOL_SLACK` buffers at once, so this exact bound
 // makes `try_send` on the real-time thread always succeed without blocking.
+#[cfg(test)]
 pub(super) const RECYCLE_CHANNEL_CAPACITY: usize = WRITER_QUEUE_CAPACITY + CHUNK_POOL_SLACK;
+
+/// Frame-aligned compact block capacity (in i16 samples) for preallocated RT
+/// audio pools. Always a positive multiple of `channels`.
+pub(super) fn pool_chunk_capacity(channels: usize) -> usize {
+    let ch = channels.max(1);
+    let frames = (POOL_CHUNK_TARGET_SAMPLES / ch).max(1);
+    frames * ch
+}
+
+/// Derive `(chunk_samples, writer_queue_capacity, recycle_pool_capacity)` sized
+/// to buffer at least [`MIN_BUFFER_DURATION_MS`] of [`SMALL_CALLBACK_FRAMES`]
+/// callbacks at `sample_rate` while keeping total preallocated memory compact
+/// (~1–3 MiB regardless of advertised host max buffer size) and preserving
+/// exact conservation (`recycle == queue + slack`).
+pub(super) fn writer_pool_layout(sample_rate: u32, channels: usize) -> (usize, usize, usize) {
+    let chunk_samples = pool_chunk_capacity(channels);
+    let frames_for_budget = (sample_rate.max(8_000) as u64 * MIN_BUFFER_DURATION_MS).div_ceil(1000);
+    let queue_capacity = (frames_for_budget as usize)
+        .div_ceil(SMALL_CALLBACK_FRAMES)
+        .clamp(128, WRITER_QUEUE_CAPACITY);
+    (
+        chunk_samples,
+        queue_capacity,
+        queue_capacity + CHUNK_POOL_SLACK,
+    )
+}
 
 /// Hard deadline the recording thread gives the WAV writer worker to drain its
 /// bounded queue and finalize during stop. With the block-write fast path the
@@ -96,6 +133,103 @@ pub(super) fn next_writer_action(
     }
 }
 
+fn send_chunk_or_drop(
+    chunk: Vec<i16>,
+    writer_tx: &SyncSender<WriterMsg>,
+    recycle_tx: &SyncSender<Vec<i16>>,
+    dropped_chunks: &AtomicU64,
+    count_disconnected: bool,
+) {
+    match writer_tx.try_send(WriterMsg::Chunk(chunk)) {
+        Ok(()) => {}
+        Err(TrySendError::Full(WriterMsg::Chunk(mut chunk))) => {
+            dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            chunk.clear();
+            // try_send: never blocks or allocates on the RT thread. By
+            // conservation the recycle channel always has room.
+            let _ = recycle_tx.try_send(chunk);
+        }
+        Err(TrySendError::Full(WriterMsg::Finalize)) => {
+            if count_disconnected {
+                dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            if count_disconnected {
+                dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// Real-time-safe chunk enqueue: reuses preallocated pool buffers and NEVER
+/// heap-reallocates on the audio callback thread (Invariant 1). If a host
+/// delivers more samples than a single recycled chunk's capacity, splits across
+/// preallocated chunks and counts any sub-chunk that cannot be enqueued as
+/// dropped.
+pub(super) fn enqueue_writer_chunk(
+    i16_samples: &[i16],
+    recycle_rx: &mpsc::Receiver<Vec<i16>>,
+    writer_tx: &SyncSender<WriterMsg>,
+    recycle_tx: &SyncSender<Vec<i16>>,
+    dropped_chunks: &AtomicU64,
+    count_disconnected: bool,
+) {
+    let Ok(mut chunk) = recycle_rx.try_recv() else {
+        dropped_chunks.fetch_add(1, Ordering::SeqCst);
+        return;
+    };
+    chunk.clear();
+    let cap = chunk.capacity();
+    if i16_samples.len() <= cap {
+        chunk.extend_from_slice(i16_samples);
+        send_chunk_or_drop(
+            chunk,
+            writer_tx,
+            recycle_tx,
+            dropped_chunks,
+            count_disconnected,
+        );
+        return;
+    }
+    if cap == 0 {
+        dropped_chunks.fetch_add(1, Ordering::SeqCst);
+        let _ = recycle_tx.try_send(chunk);
+        return;
+    }
+    let mut parts = i16_samples.chunks(cap);
+    if let Some(first) = parts.next() {
+        chunk.extend_from_slice(first);
+        send_chunk_or_drop(
+            chunk,
+            writer_tx,
+            recycle_tx,
+            dropped_chunks,
+            count_disconnected,
+        );
+    }
+    for part in parts {
+        let Ok(mut next) = recycle_rx.try_recv() else {
+            dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            continue;
+        };
+        next.clear();
+        if part.len() > next.capacity() {
+            dropped_chunks.fetch_add(1, Ordering::SeqCst);
+            let _ = recycle_tx.try_send(next);
+            continue;
+        }
+        next.extend_from_slice(part);
+        send_chunk_or_drop(
+            next,
+            writer_tx,
+            recycle_tx,
+            dropped_chunks,
+            count_disconnected,
+        );
+    }
+}
+
 /// One final-callback drain step (plan 060.1), factored out so the evidence +
 /// integrity guarantees are unit-testable.
 ///
@@ -126,31 +260,14 @@ pub(super) fn drain_final_callback(
         stream_tap::enqueue_frame_rt(tap, i16_samples);
     }
 
-    let Ok(mut chunk) = recycle_rx.try_recv() else {
-        // Pool exhausted: the final buffer cannot be written — count it so
-        // the integrity check fails the recording (never silently truncate).
-        dropped_chunks.fetch_add(1, Ordering::SeqCst);
-        return;
-    };
-    chunk.clear();
-    chunk.extend_from_slice(i16_samples);
-    match writer_tx.try_send(WriterMsg::Chunk(chunk)) {
-        Ok(()) => {}
-        Err(TrySendError::Full(WriterMsg::Chunk(mut chunk))) => {
-            dropped_chunks.fetch_add(1, Ordering::SeqCst);
-            chunk.clear();
-            // Full carries the message we tried to send (never the queue
-            // front). Return that buffer to the pool for the RT thread;
-            // the drop is counted above.
-            let _ = recycle_tx.try_send(chunk);
-        }
-        // Disconnected (writer gone) counts the same way. The
-        // Full(Finalize) arm exists only for pattern totality: a Chunk
-        // send can never observe a Full carrying a different message.
-        Err(TrySendError::Full(WriterMsg::Finalize)) | Err(TrySendError::Disconnected(_)) => {
-            dropped_chunks.fetch_add(1, Ordering::SeqCst);
-        }
-    }
+    enqueue_writer_chunk(
+        i16_samples,
+        recycle_rx,
+        writer_tx,
+        recycle_tx,
+        dropped_chunks,
+        true,
+    );
 }
 
 pub(in crate::audio) fn f32_to_i16(sample: f32) -> i16 {
@@ -177,12 +294,14 @@ pub(super) fn u16_to_i16(sample: u16) -> i16 {
 /// terabytes of RAM and ABORT the process on Windows (silent crash, no panic).
 /// Real input callbacks deliver at most a few thousand frames, so any reported
 /// max above this ceiling is treated as "unknown" and falls back to a safe default.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const MAX_REASONABLE_CALLBACK_FRAMES: usize = 1 << 16; // 65536 frames (~1.3s @ 48kHz)
 
 /// Sanitizes a device-reported max buffer size (in frames) into a trustworthy
 /// bound, rejecting bogus/unbounded values (0, or above
 /// [`MAX_REASONABLE_CALLBACK_FRAMES`]) so the chunk pool never preallocates from a
 /// garbage size. Returns `None` (→ caller falls back) for rejected values.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn sane_max_frames(reported_max: u32) -> Option<usize> {
     let frames = reported_max as usize;
     (1..=MAX_REASONABLE_CALLBACK_FRAMES)
@@ -219,39 +338,11 @@ pub(crate) fn find_input_device(
     }
 }
 
-/// Largest callback payload (in i16 samples) a CPAL input stream built from
-/// `config` could ever deliver on the real-time thread.
-///
-/// CPAL always delivers exactly one buffer per callback, and the host can only
-/// pick a frame count inside the device's supported buffer-size range, so the
-/// range maximum (times the channel count) bounds every callback's sample count.
-/// Sizing every preallocated chunk — and the scratch conversion buffers — to this
-/// bound means `extend_from_slice` on the real-time thread never reallocates.
-pub(super) fn max_callback_samples(
-    device: &cpal::Device,
-    config: &cpal::SupportedStreamConfig,
-) -> usize {
-    let channels = config.channels() as usize;
-    let format = config.sample_format();
-    let max_frames = device
-        .supported_input_configs()
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter(|c| c.channels() == config.channels() && c.sample_format() == format)
-        .filter_map(|c| match c.buffer_size() {
-            cpal::SupportedBufferSize::Range { max, .. } => sane_max_frames(*max),
-            cpal::SupportedBufferSize::Unknown => None,
-        })
-        .max()
-        .unwrap_or(CHUNK_FALLBACK_FRAMES);
-    chunk_capacity_for(max_frames, channels)
-}
-
 /// Pure core of [`max_callback_samples`]: the capacity (in i16 samples) needed so
 /// a reused buffer never grows for a callback delivering `max_frames` frames
 /// across `channels`. Floored at [`CHUNK_CAPACITY_MIN`] so a device that
 /// under-reports its range still leaves headroom.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn chunk_capacity_for(max_frames: usize, channels: usize) -> usize {
     max_frames.saturating_mul(channels).max(CHUNK_CAPACITY_MIN)
 }

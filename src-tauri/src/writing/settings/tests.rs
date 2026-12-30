@@ -574,3 +574,95 @@ fn style_mode_round_trips_and_stays_readable_by_older_versions() {
         assert_eq!(back.app_formatting_rules[0].style_mode, Some(mode));
     }
 }
+
+#[tokio::test]
+async fn writing_settings_arc_cache_hits_and_invalidates_on_save_and_config_invalidation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = root.path().to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .manage(crate::AppState::new())
+        .build(context)
+        .unwrap();
+
+    let first = load_writing_settings_arc(app.handle()).unwrap();
+    let second = load_writing_settings_arc(app.handle()).unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &second),
+        "repeated loads must hit the Arc cache without re-deserializing"
+    );
+
+    let mut updated = (*first).clone();
+    updated.editing_commands = !updated.editing_commands;
+    save_writing_settings(app.handle(), &updated).unwrap();
+
+    let after_save = load_writing_settings_arc(app.handle()).unwrap();
+    assert_eq!(after_save.editing_commands, updated.editing_commands);
+    assert!(!std::sync::Arc::ptr_eq(&first, &after_save));
+
+    // Direct store mutation followed by config invalidation must drop the cache.
+    let store = app.store("settings").unwrap();
+    let mut from_disk = updated.clone();
+    from_disk.spoken_punctuation = !from_disk.spoken_punctuation;
+    store.set(
+        WRITING_SETTINGS_KEY,
+        serde_json::to_value(&from_disk).unwrap(),
+    );
+    crate::commands::audio::invalidate_recording_config_cache(app.handle()).await;
+
+    let reloaded = load_writing_settings_arc(app.handle()).unwrap();
+    assert_eq!(reloaded.spoken_punctuation, from_disk.spoken_punctuation);
+    assert!(!std::sync::Arc::ptr_eq(&after_save, &reloaded));
+}
+
+#[test]
+fn mcp_reload_settings_store_invalidates_writing_settings_cache_after_external_edit() {
+    use tauri::Manager;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = root.path().to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .manage(crate::AppState::new())
+        .build(context)
+        .unwrap();
+
+    // First read populates the WritingSettings Arc cache.
+    let initial = WritingSettings {
+        editing_commands: false,
+        ..WritingSettings::default()
+    };
+    save_writing_settings(app.handle(), &initial).unwrap();
+    let first = load_writing_settings_arc(app.handle()).unwrap();
+    assert!(!first.editing_commands);
+
+    // Simulate an external desktop process writing updated writing_settings to disk.
+    let settings_path = app.path().app_data_dir().unwrap().join("settings");
+    let external = WritingSettings {
+        editing_commands: true,
+        ..WritingSettings::default()
+    };
+    std::fs::write(
+        &settings_path,
+        serde_json::to_vec(&serde_json::json!({
+            WRITING_SETTINGS_KEY: external,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Before MCP reload, cache still serves the prior snapshot.
+    assert!(
+        !load_writing_settings_arc(app.handle())
+            .unwrap()
+            .editing_commands
+    );
+
+    // MCP store reload invalidates the cached Arc<WritingSettings>.
+    assert!(crate::mcp::tools::reload_settings_store(app.handle()));
+    let after_reload = load_writing_settings_arc(app.handle()).unwrap();
+    assert!(after_reload.editing_commands);
+    assert!(!std::sync::Arc::ptr_eq(&first, &after_reload));
+}

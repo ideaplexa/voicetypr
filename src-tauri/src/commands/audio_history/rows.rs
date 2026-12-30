@@ -22,6 +22,20 @@ fn headless_history(generation: u64) -> Option<Option<Result<(), String>>> {
         })
 }
 
+/// Persist a Tauri store on Tokio's blocking pool so serializing large
+/// `transcriptions` JSON never stalls async worker threads.
+pub(in crate::commands::audio) async fn save_store_blocking<R: tauri::Runtime>(
+    store: std::sync::Arc<tauri_plugin_store::Store<R>>,
+) -> Result<(), tauri_plugin_store::Error> {
+    tokio::task::spawn_blocking(move || store.save())
+        .await
+        .map_err(|e| {
+            tauri_plugin_store::Error::Io(std::io::Error::other(format!(
+                "History save task failed: {e}"
+            )))
+        })?
+}
+
 #[tauri::command]
 pub async fn cleanup_old_transcriptions(app: AppHandle, days: Option<u32>) -> Result<(), String> {
     if let Some(days) = days {
@@ -42,7 +56,9 @@ pub async fn cleanup_old_transcriptions(app: AppHandle, days: Option<u32>) -> Re
             }
         }
 
-        store.save().map_err(|e| e.to_string())?;
+        save_store_blocking(store)
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -67,6 +83,7 @@ pub async fn save_transcription_with_recording(
     recording_file: Option<String>,
     writing_metadata: Option<serde_json::Value>,
 ) -> Result<(), String> {
+    let mut no_copy = UnrecordedCopy::none();
     save_transcription_with_recording_internal(
         app,
         text,
@@ -74,7 +91,7 @@ pub async fn save_transcription_with_recording(
         recording_file,
         writing_metadata,
         None,
-        || (),
+        &mut no_copy,
     )
     .await
     .unwrap_or(Ok(()))
@@ -101,7 +118,7 @@ pub(crate) async fn save_transcription_with_recording_if_current(
         recording_file,
         writing_metadata,
         Some(take),
-        || copy.recorded(),
+        copy,
     )
     .await;
     copy.revoke_unlinked_post();
@@ -141,7 +158,7 @@ async fn save_transcription_with_recording_internal(
     recording_file: Option<String>,
     writing_metadata: Option<serde_json::Value>,
     take: Option<(u64, crate::recording::delivery::Delivery)>,
-    recorded: impl FnOnce(),
+    copy: &mut UnrecordedCopy,
 ) -> Option<Result<(), String>> {
     // De-dup guard: skip saving if the most recent entry matches the same text & model within a short window
     if let Ok(store) = app.store("transcriptions") {
@@ -180,45 +197,48 @@ async fn save_transcription_with_recording_internal(
         writing_metadata,
     );
 
-    let commit_result = take
-        .is_none_or(|(generation, delivery)| {
-            delivery.history_eligible(&app.state::<AppState>(), generation)
-        })
-        .then(|| {
-            commit_history_row(&store, &timestamp, transcription_data.clone(), recorded)
-                .map_err(|e| format!("Failed to save transcription: {}", e))
-        });
-
-    match commit_result {
-        None => {
-            log::info!(
-                "Skipped transcription history save for stale/cancelled generation {}",
-                take.map_or(0, |(generation, _)| generation)
-            );
-            None
-        }
-        Some(Err(e)) => Some(Err(e)),
-        Some(Ok(())) => {
-            crate::commands::history_index::note_added(&app, &timestamp);
-            // Emit the new transcription data to frontend for append-only update
-            let _ = emit_to_window(&app, "main", "transcription-added", transcription_data);
-
-            // Refresh tray menu (best-effort, off the take's critical path) so
-            // Recent Transcriptions stays updated
-            let tray_app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = crate::commands::settings::update_tray_menu(tray_app).await {
-                    log::warn!(
-                        "Failed to update tray menu after saving transcription: {}",
-                        e
-                    );
-                }
-            });
-
-            log::info!("Saved transcription with {} characters", text.len());
-            Some(Ok(()))
-        }
+    // Commit the in-memory store entry, index revision bump, and `UnrecordedCopy`
+    // disarm TOGETHER synchronously (zero disk I/O), then offload ONLY the
+    // slow JSON disk serialization/flush (`store.save()`) to `spawn_blocking`.
+    // That way a quit/cancellation while disk save is queued can never delete a
+    // recording already owned by History or lose the in-memory row.
+    let eligible = take.is_none_or(|(generation, delivery)| {
+        delivery.history_eligible(&app.state::<AppState>(), generation)
+    });
+    if !eligible {
+        log::info!(
+            "Skipped transcription history save for stale/cancelled generation {}",
+            take.map_or(0, |(generation, _)| generation)
+        );
+        return None;
     }
+    store.set(&timestamp, transcription_data.clone());
+    crate::commands::history_index::note_added(&app, &timestamp);
+    let saved_filename = copy.filename.clone();
+    copy.recorded();
+
+    if let Err(e) = save_store_blocking(store.clone()).await {
+        store.delete(&timestamp);
+        crate::commands::history_index::note_removed(&app, &timestamp);
+        if let Some(filename) = saved_filename {
+            copy.restore_unrecorded(filename);
+        }
+        return Some(Err(format!("Failed to save transcription: {}", e)));
+    }
+
+    // Emit the new transcription data to frontend for append-only update
+    let _ = emit_to_window(&app, "main", "transcription-added", transcription_data);
+
+    // Delivery takes (`take.is_some()`) emit `history-updated` immediately
+    // after this returns, which already calls `menu::runtime::refresh`.
+    // Only standalone callers refresh the tray menu here to avoid
+    // duplicating the tray rebuild on every dictation.
+    if take.is_none() {
+        crate::menu::runtime::refresh(&app);
+    }
+
+    log::info!("Saved transcription with {} characters", text.len());
+    Some(Ok(()))
 }
 
 pub(in crate::commands::audio) async fn save_failed_transcription_if_current(
@@ -232,15 +252,8 @@ pub(in crate::commands::audio) async fn save_failed_transcription_if_current(
         return skipped;
     }
     let recording_file = copy.filename.clone()?;
-    save_failed_transcription_internal(
-        app,
-        Some(generation),
-        failure,
-        model,
-        recording_file,
-        || copy.recorded(),
-    )
-    .await
+    save_failed_transcription_internal(app, Some(generation), failure, model, recording_file, copy)
+        .await
 }
 
 /// Write one History row. `recorded` runs only once the row is on disk, in the
@@ -271,7 +284,7 @@ async fn save_failed_transcription_internal(
     failure: &TranscriptionFailure,
     model: String,
     recording_file: String,
-    recorded: impl FnOnce(),
+    copy: &mut UnrecordedCopy,
 ) -> Option<Result<(), String>> {
     let store = match app.store("transcriptions") {
         Ok(store) => store,
@@ -288,46 +301,50 @@ async fn save_failed_transcription_internal(
         }
     };
 
-    let commit_result = match generation {
+    let saved_filename = match generation {
         Some(generation) => {
             let app_state = app.state::<AppState>();
-            persist_if_current(&app_state, generation, || {
-                commit_history_row(&store, &timestamp, transcription_data.clone(), recorded)
-                    .map_err(|e| format!("Failed to save failed transcription: {}", e))
-            })
+            let Some(saved_filename) = persist_if_current(&app_state, generation, || {
+                store.set(&timestamp, transcription_data.clone());
+                crate::commands::history_index::note_added(app, &timestamp);
+                let filename = copy.filename.clone();
+                copy.recorded();
+                filename
+            }) else {
+                log::info!(
+                    "Skipped failed-transcription history save for stale/cancelled generation {}",
+                    generation
+                );
+                return None;
+            };
+            saved_filename
         }
-        None => Some(
-            commit_history_row(&store, &timestamp, transcription_data.clone(), recorded)
-                .map_err(|e| format!("Failed to save failed transcription: {}", e)),
-        ),
+        None => {
+            store.set(&timestamp, transcription_data.clone());
+            crate::commands::history_index::note_added(app, &timestamp);
+            let filename = copy.filename.clone();
+            copy.recorded();
+            filename
+        }
     };
 
-    match commit_result {
-        None => {
-            log::info!(
-                "Skipped failed-transcription history save for stale/cancelled generation {}",
-                generation.unwrap_or_default()
-            );
-            None
+    if let Err(e) = save_store_blocking(store.clone()).await {
+        store.delete(&timestamp);
+        crate::commands::history_index::note_removed(app, &timestamp);
+        if let Some(filename) = saved_filename {
+            copy.restore_unrecorded(filename);
         }
-        Some(Err(e)) => Some(Err(e)),
-        Some(Ok(())) => {
-            crate::commands::history_index::note_added(app, &timestamp);
-            // Emit the new transcription data to frontend
-            let _ = emit_to_window(app, "main", "transcription-added", transcription_data);
-
-            // Refresh tray menu
-            if let Err(e) = crate::commands::settings::update_tray_menu(app.clone()).await {
-                log::warn!(
-                    "Failed to update tray menu after saving failed transcription: {}",
-                    e
-                );
-            }
-
-            log::info!("Saved failed transcription with recording file");
-            Some(Ok(()))
-        }
+        return Some(Err(format!("Failed to save failed transcription: {}", e)));
     }
+
+    // Emit the new transcription data to frontend
+    let _ = emit_to_window(app, "main", "transcription-added", transcription_data);
+
+    // Refresh tray menu
+    crate::menu::runtime::refresh(app);
+
+    log::info!("Saved failed transcription with recording file");
+    Some(Ok(()))
 }
 
 /// Newest history key via the managed index (falls back to a full sort when the
@@ -338,7 +355,7 @@ fn history_page_keys(
     limit: usize,
 ) -> Vec<String> {
     match app.try_state::<crate::commands::history_index::HistoryIndex>() {
-        Some(index) => index.page(store.length(), |key| store.has(key), || store.keys(), limit),
+        Some(index) => index.page(store.length(), || store.keys(), limit),
         None => page_history_keys(store.keys(), limit),
     }
 }
@@ -388,17 +405,13 @@ pub async fn get_transcription_history(
         for (key, value) in pending_updates {
             store.set(&key, value);
         }
+        crate::commands::history_index::note_updated(&app);
 
-        store
-            .save()
+        save_store_blocking(store)
+            .await
             .map_err(|e| format!("Failed to save reconciled transcription history: {}", e))?;
 
-        if let Err(e) = crate::commands::settings::update_tray_menu(app.clone()).await {
-            log::warn!(
-                "Failed to update tray menu after reconciling transcription history: {}",
-                e
-            );
-        }
+        crate::menu::runtime::refresh(&app);
     }
 
     Ok(entries)
@@ -422,18 +435,13 @@ pub async fn delete_transcription_entry(app: AppHandle, timestamp: String) -> Re
     store.delete(&timestamp);
     crate::commands::history_index::note_removed(&app, &timestamp);
 
-    // Save the store
-    store
-        .save()
+    // Save the store off the Tokio worker pool
+    save_store_blocking(store)
+        .await
         .map_err(|e| format!("Failed to save store after deletion: {}", e))?;
 
-    // Emit event to update UI
+    // Emit event to update UI (also triggers `menu::runtime::refresh` for tray)
     let _ = emit_to_window(&app, "main", "history-updated", ());
-
-    // Refresh tray menu to reflect removal
-    if let Err(e) = crate::commands::settings::update_tray_menu(app.clone()).await {
-        log::warn!("Failed to update tray menu after deletion: {}", e);
-    }
 
     log::info!("Deleted transcription entry: {}", timestamp);
     Ok(())
@@ -456,18 +464,13 @@ pub async fn clear_all_transcriptions(app: AppHandle) -> Result<(), String> {
     }
     crate::commands::history_index::note_reset(&app);
 
-    // Save the store
-    store
-        .save()
+    // Save the store off the Tokio worker pool
+    save_store_blocking(store)
+        .await
         .map_err(|e| format!("Failed to save store after clearing: {}", e))?;
 
-    // Emit event to update UI
+    // Emit event to update UI (also triggers `menu::runtime::refresh` for tray)
     let _ = emit_to_window(&app, "main", "history-updated", ());
-
-    // Refresh tray menu after clearing
-    if let Err(e) = crate::commands::settings::update_tray_menu(app.clone()).await {
-        log::warn!("Failed to update tray menu after clearing history: {}", e);
-    }
 
     log::info!("Cleared all transcription entries: {} items", count);
     Ok(())

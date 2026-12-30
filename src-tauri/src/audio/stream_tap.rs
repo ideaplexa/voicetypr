@@ -8,7 +8,23 @@ use crate::transcription::stream::StreamSessionGate;
 use crate::utils::logger::log_performance;
 
 pub const STREAM_QUEUE_CAPACITY: usize = 256;
-pub const STREAM_RECYCLE_CAPACITY: usize = STREAM_QUEUE_CAPACITY + 4;
+pub const STREAM_POOL_SLACK: usize = 4;
+pub const STREAM_RECYCLE_CAPACITY: usize = STREAM_QUEUE_CAPACITY + STREAM_POOL_SLACK;
+
+/// Derive bounded `(queue_capacity, recycle_capacity)` for the streaming tap
+/// pool. Because callers pass compact frame-aligned chunks (<= 2048 samples =
+/// 4 KiB), keeping the full 256-slot depth uses <= 1.02 MiB total while
+/// avoiding slot starvation on small callbacks.
+pub(crate) fn stream_pool_capacities(chunk_capacity: usize) -> (usize, usize) {
+    let bytes_per_chunk = chunk_capacity
+        .max(1)
+        .saturating_mul(std::mem::size_of::<i16>());
+    let max_bytes = 2 * 1024 * 1024;
+    let total_chunks =
+        (max_bytes / bytes_per_chunk).clamp(64 + STREAM_POOL_SLACK, STREAM_RECYCLE_CAPACITY);
+    let queue_capacity = total_chunks.saturating_sub(STREAM_POOL_SLACK).max(1);
+    (queue_capacity, queue_capacity + STREAM_POOL_SLACK)
+}
 
 #[derive(Debug)]
 pub enum StreamTapMsg {
@@ -180,10 +196,11 @@ pub fn spawn_noop_worker_with_factory(
     sink: Option<Box<dyn StreamTapSink>>,
     sink_after_play: Option<(StreamTapSinkFactory, u32, u16, Receiver<()>)>,
 ) -> StreamTapHandle {
-    let (tx, rx) = mpsc::sync_channel::<StreamTapMsg>(STREAM_QUEUE_CAPACITY);
-    let (pool_tx, pool_rx) = mpsc::sync_channel::<Vec<i16>>(STREAM_RECYCLE_CAPACITY);
+    let (queue_capacity, recycle_capacity) = stream_pool_capacities(chunk_capacity);
+    let (tx, rx) = mpsc::sync_channel::<StreamTapMsg>(queue_capacity);
+    let (pool_tx, pool_rx) = mpsc::sync_channel::<Vec<i16>>(recycle_capacity);
 
-    for _ in 0..STREAM_RECYCLE_CAPACITY {
+    for _ in 0..recycle_capacity {
         let _ = pool_tx.send(Vec::with_capacity(chunk_capacity));
     }
 

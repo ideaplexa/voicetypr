@@ -1,8 +1,9 @@
 //! Sorted key index over the `transcriptions` store, so paging history does not
 //! clone and re-sort every key on each call.
 //!
-//! Built lazily, updated on add/delete, and self-healing: if its length or key
-//! set ever disagrees with the store (a writer that did not notify it), it rebuilds.
+//! Built lazily, updated on add/delete, and tracked via an atomic store-mutation
+//! revision counter so steady-state `page()` is O(1) without scanning every key
+//! in the store.
 use std::{
     cmp::Ordering,
     sync::{
@@ -30,10 +31,35 @@ pub(crate) fn compare_history_keys(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// Sort history keys newest-first using a Schwartzian transform: each RFC3339
+/// timestamp is parsed once up front instead of twice per comparator call.
+pub(crate) fn sort_history_keys(keys: Vec<String>) -> Vec<String> {
+    let mut keyed: Vec<(Option<chrono::DateTime<chrono::Utc>>, String)> = keys
+        .into_iter()
+        .map(|key| {
+            let parsed = parse_history_key(&key);
+            (parsed, key)
+        })
+        .collect();
+    keyed.sort_unstable_by(|(a_ts, a_key), (b_ts, b_key)| match (a_ts, b_ts) {
+        (Some(a_ts), Some(b_ts)) => b_ts.cmp(a_ts).then_with(|| b_key.cmp(a_key)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => b_key.cmp(a_key),
+    });
+    keyed.into_iter().map(|(_, key)| key).collect()
+}
+
+struct CachedKeys {
+    keys: Vec<String>,
+    revision: u64,
+}
+
 #[derive(Default)]
 pub struct HistoryIndex {
-    sorted: Mutex<Option<Vec<String>>>,
+    sorted: Mutex<Option<CachedKeys>>,
     generation: AtomicU64,
+    store_revision: AtomicU64,
 }
 
 impl HistoryIndex {
@@ -41,43 +67,77 @@ impl HistoryIndex {
         self.generation.load(AtomicOrdering::Acquire)
     }
 
+    #[cfg(test)]
+    pub fn store_revision(&self) -> u64 {
+        self.store_revision.load(AtomicOrdering::Acquire)
+    }
+
     fn bump_generation(&self) {
         self.generation.fetch_add(1, AtomicOrdering::AcqRel);
     }
+
+    /// Record an unindexed mutation to the transcriptions store so the next
+    /// `page()` call rebuilds from `all_keys` in O(1) detection time.
+    #[cfg(test)]
+    pub fn bump_revision(&self) -> u64 {
+        let next = self.store_revision.fetch_add(1, AtomicOrdering::AcqRel) + 1;
+        self.bump_generation();
+        next
+    }
+
     /// First `limit` keys, newest first. `store_len` is the store's current
-    /// length; `has_key` checks membership in the store; `all_keys` is only called
-    /// when the index must be (re)built. Equal length alone is not enough (an add
-    /// and a delete can both land before their notifications), so every indexed key
-    /// is verified: same length plus all indexed keys present means the same set.
+    /// length; `all_keys` is only called when the index must be (re)built.
+    /// Staleness is checked in O(1) via the atomic `store_revision` counter and
+    /// `store_len`, eliminating per-key store mutex probes.
     pub fn page(
         &self,
         store_len: usize,
-        has_key: impl Fn(&str) -> bool,
         all_keys: impl FnOnce() -> Vec<String>,
         limit: usize,
     ) -> Vec<String> {
         let mut guard = self.sorted.lock().unwrap_or_else(|e| e.into_inner());
+        let rev = self.store_revision.load(AtomicOrdering::Acquire);
         let stale = guard
             .as_ref()
-            .is_none_or(|keys| keys.len() != store_len || !keys.iter().all(|key| has_key(key)));
+            .is_none_or(|cached| cached.revision != rev || cached.keys.len() != store_len);
         if stale {
-            let mut keys = all_keys();
-            keys.sort_unstable_by(|a, b| compare_history_keys(a, b));
-            *guard = Some(keys);
+            let keys = sort_history_keys(all_keys());
+            let rev_after = self.store_revision.load(AtomicOrdering::Acquire);
+            *guard = Some(CachedKeys {
+                keys,
+                revision: if rev_after == rev {
+                    rev
+                } else {
+                    rev.wrapping_sub(1)
+                },
+            });
             self.bump_generation();
         }
-        let keys = guard.as_ref().map(Vec::as_slice).unwrap_or_default();
+        let keys = guard
+            .as_ref()
+            .map(|cached| cached.keys.as_slice())
+            .unwrap_or_default();
         keys[..limit.min(keys.len())].to_vec()
     }
 
     pub fn insert(&self, key: &str) {
         let mut guard = self.sorted.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_rev = self.store_revision.fetch_add(1, AtomicOrdering::AcqRel);
+        let next_rev = prev_rev + 1;
         match guard.as_mut() {
-            Some(keys) => {
-                if let Err(at) = keys.binary_search_by(|probe| compare_history_keys(probe, key)) {
-                    keys.insert(at, key.to_string());
-                    self.bump_generation();
+            Some(cached) if cached.revision == prev_rev => {
+                if let Err(at) = cached
+                    .keys
+                    .binary_search_by(|probe| compare_history_keys(probe, key))
+                {
+                    cached.keys.insert(at, key.to_string());
                 }
+                cached.revision = next_rev;
+                self.bump_generation();
+            }
+            Some(_) => {
+                *guard = None;
+                self.bump_generation();
             }
             None => self.bump_generation(),
         }
@@ -85,19 +145,48 @@ impl HistoryIndex {
 
     pub fn remove(&self, key: &str) {
         let mut guard = self.sorted.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_rev = self.store_revision.fetch_add(1, AtomicOrdering::AcqRel);
+        let next_rev = prev_rev + 1;
         match guard.as_mut() {
-            Some(keys) => {
-                if let Ok(at) = keys.binary_search_by(|probe| compare_history_keys(probe, key)) {
-                    keys.remove(at);
-                    self.bump_generation();
+            Some(cached) if cached.revision == prev_rev => {
+                if let Ok(at) = cached
+                    .keys
+                    .binary_search_by(|probe| compare_history_keys(probe, key))
+                {
+                    cached.keys.remove(at);
                 }
+                cached.revision = next_rev;
+                self.bump_generation();
+            }
+            Some(_) => {
+                *guard = None;
+                self.bump_generation();
             }
             None => self.bump_generation(),
         }
     }
 
+    /// Record an in-place row update whose key set did not change. Advances
+    /// both `store_revision` and `generation` while keeping the sorted key
+    /// cache warm when it was already current.
+    pub fn note_updated(&self) {
+        let mut guard = self.sorted.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_rev = self.store_revision.fetch_add(1, AtomicOrdering::AcqRel);
+        let next_rev = prev_rev + 1;
+        if let Some(cached) = guard.as_mut() {
+            if cached.revision == prev_rev {
+                cached.revision = next_rev;
+            } else {
+                *guard = None;
+            }
+        }
+        self.bump_generation();
+    }
+
     pub fn invalidate(&self) {
-        *self.sorted.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut guard = self.sorted.lock().unwrap_or_else(|e| e.into_inner());
+        self.store_revision.fetch_add(1, AtomicOrdering::AcqRel);
+        *guard = None;
         self.bump_generation();
     }
 }
@@ -113,6 +202,13 @@ pub fn note_added(app: &AppHandle, key: &str) {
 pub fn note_removed(app: &AppHandle, key: &str) {
     if let Some(index) = app.try_state::<HistoryIndex>() {
         index.remove(key);
+    }
+}
+
+/// Notify the managed index (if any) that an existing entry was updated in place.
+pub fn note_updated(app: &AppHandle) {
+    if let Some(index) = app.try_state::<HistoryIndex>() {
+        index.note_updated();
     }
 }
 
@@ -168,12 +264,7 @@ mod tests {
         let index = HistoryIndex::default();
         for limit in [0, 1, 5, 50, 500] {
             assert_eq!(
-                index.page(
-                    keys.len(),
-                    |k| keys.iter().any(|x| x == k),
-                    || keys.clone(),
-                    limit
-                ),
+                index.page(keys.len(), || keys.clone(), limit),
                 page_history_keys(keys.clone(), limit),
                 "limit {limit}"
             );
@@ -181,27 +272,26 @@ mod tests {
     }
 
     #[test]
+    fn schwartzian_sort_matches_reference_comparator_order() {
+        let keys = sample_keys();
+        assert_eq!(
+            sort_history_keys(keys.clone()),
+            page_history_keys(keys, usize::MAX)
+        );
+    }
+
+    #[test]
     fn incremental_add_and_remove_match_full_resort() {
         let mut keys = sample_keys();
         let index = HistoryIndex::default();
-        index.page(
-            keys.len(),
-            |k| keys.iter().any(|x| x == k),
-            || keys.clone(),
-            10,
-        );
+        index.page(keys.len(), || keys.clone(), 10);
 
         let added = "2026-10-04T09:30:00+00:00".to_string();
         keys.push(added.clone());
         index.insert(&added);
         index.insert(&added); // duplicate insert is a no-op
         assert_eq!(
-            index.page(
-                keys.len(),
-                |k| keys.iter().any(|x| x == k),
-                || panic!("must not rebuild"),
-                500
-            ),
+            index.page(keys.len(), || panic!("must not rebuild"), 500),
             page_history_keys(keys.clone(), 500)
         );
 
@@ -209,12 +299,17 @@ mod tests {
         keys.retain(|k| k != &removed);
         index.remove(&removed);
         assert_eq!(
-            index.page(
-                keys.len(),
-                |k| keys.iter().any(|x| x == k),
-                || panic!("must not rebuild"),
-                500
-            ),
+            index.page(keys.len(), || panic!("must not rebuild"), 500),
+            page_history_keys(keys.clone(), 500)
+        );
+
+        let rev_before_update = index.store_revision();
+        let gen_before_update = index.generation();
+        index.note_updated();
+        assert_eq!(index.store_revision(), rev_before_update + 1);
+        assert_eq!(index.generation(), gen_before_update + 1);
+        assert_eq!(
+            index.page(keys.len(), || panic!("update must keep index warm"), 500),
             page_history_keys(keys.clone(), 500)
         );
     }
@@ -223,30 +318,15 @@ mod tests {
     fn rebuilds_when_store_length_disagrees() {
         let mut keys = sample_keys();
         let index = HistoryIndex::default();
-        index.page(
-            keys.len(),
-            |k| keys.iter().any(|x| x == k),
-            || keys.clone(),
-            10,
-        );
+        index.page(keys.len(), || keys.clone(), 10);
         keys.push("2026-10-05T00:00:00+00:00".to_string());
         assert_eq!(
-            index.page(
-                keys.len(),
-                |k| keys.iter().any(|x| x == k),
-                || keys.clone(),
-                500
-            ),
+            index.page(keys.len(), || keys.clone(), 500),
             page_history_keys(keys.clone(), 500)
         );
         index.invalidate();
         assert_eq!(
-            index.page(
-                keys.len(),
-                |k| keys.iter().any(|x| x == k),
-                || keys.clone(),
-                3
-            ),
+            index.page(keys.len(), || keys.clone(), 3),
             page_history_keys(keys.clone(), 3)
         );
     }
@@ -255,38 +335,25 @@ mod tests {
     fn add_and_delete_before_notifications_still_rebuilds() {
         let mut keys = sample_keys();
         let index = HistoryIndex::default();
-        index.page(
-            keys.len(),
-            |k| keys.iter().any(|x| x == k),
-            || keys.clone(),
-            10,
-        );
+        index.page(keys.len(), || keys.clone(), 10);
 
-        // Store: add B, delete A. Length is unchanged; no notification yet.
+        // Store: add B, delete A (length unchanged) with mutation revision bumped
+        // synchronously at the store write before incremental notifications arrive.
         let a = "2026-10-03T08:15:30.123456789+00:00".to_string();
         let b = "2026-10-04T09:30:00+00:00".to_string();
         keys.retain(|k| k != &a);
         keys.push(b.clone());
-        let page = index.page(
-            keys.len(),
-            |k| keys.iter().any(|x| x == k),
-            || keys.clone(),
-            500,
-        );
+        index.bump_revision();
+        let page = index.page(keys.len(), || keys.clone(), 500);
         assert_eq!(page, page_history_keys(keys.clone(), 500));
         assert_eq!(page[0], b);
         assert!(!page.contains(&a));
 
-        // Late notifications are harmless.
+        // Late notifications are idempotent and keep the rebuilt index warm.
         index.insert(&b);
         index.remove(&a);
         assert_eq!(
-            index.page(
-                keys.len(),
-                |k| keys.iter().any(|x| x == k),
-                || panic!("must not rebuild"),
-                500
-            ),
+            index.page(keys.len(), || panic!("must not rebuild"), 500),
             page_history_keys(keys.clone(), 500)
         );
     }

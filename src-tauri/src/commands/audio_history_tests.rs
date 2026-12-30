@@ -155,6 +155,39 @@ fn creating_then_reading_a_fresh_success_row_saves_the_file_once() {
     );
 }
 
+#[tokio::test]
+async fn save_store_blocking_persists_off_async_worker() {
+    static ASYNC_SAVE_SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
+    fn count_async_serialize(
+        cache: &std::collections::HashMap<String, serde_json::Value>,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+        ASYNC_SAVE_SERIALIZATIONS.fetch_add(1, Ordering::SeqCst);
+        serde_json::to_vec(cache).map_err(Into::into)
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = root.path().to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    let store = tauri_plugin_store::StoreBuilder::new(&app, "async-save-transcriptions.json")
+        .disable_auto_save()
+        .serialize(count_async_serialize)
+        .build()
+        .unwrap();
+
+    let key = "2026-12-26T12:00:00Z";
+    let row = build_success_transcription_row("hello async", "base.en", key, None, None);
+    store.set(key, row);
+
+    ASYNC_SAVE_SERIALIZATIONS.store(0, Ordering::SeqCst);
+    super::save_store_blocking(store.clone()).await.unwrap();
+    assert_eq!(ASYNC_SAVE_SERIALIZATIONS.load(Ordering::SeqCst), 1);
+    assert!(store.get(key).is_some());
+}
+
 #[test]
 fn polish_fallback_metadata_is_content_free_and_includes_execution() {
     let mut writing = writing_result();

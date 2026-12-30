@@ -48,6 +48,7 @@ impl MediaPauseController {
     /// device we muted. Player pause state is left alone (the player owns
     /// it); the system output mute is ours to restore.
     pub fn cleanup_on_exit(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         let mut guard = self.pending_pause.lock();
         self.join_pending_pause_locked(&mut guard);
         let mechanism = self
@@ -94,9 +95,14 @@ impl MediaPauseController {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn resume_macos(&self) -> bool {
         let mut guard = self.pending_pause.lock();
         self.join_pending_pause_locked(&mut guard);
+        self.resume_macos_locked(None)
+    }
+
+    pub(super) fn resume_macos_locked(&self, expected_epoch: Option<u64>) -> bool {
         let mechanism = self
             .pause_mechanism
             .swap(PAUSE_MECHANISM_NONE, Ordering::SeqCst);
@@ -109,6 +115,12 @@ impl MediaPauseController {
                     log::debug!("Media already playing, skipping resume");
                     return false;
                 }
+                if self.epoch_superseded(expected_epoch) {
+                    // A newer recording started while osascript was running;
+                    // keep the paused state for it instead of resuming.
+                    self.set_pause_state(PAUSE_MECHANISM_COMMAND, false, 0);
+                    return false;
+                }
                 log::info!("🎵 Resuming media via MediaRemote play...");
                 media_remote::send_command(media_remote::Command::Play)
             }
@@ -118,6 +130,10 @@ impl MediaPauseController {
                 // toggling already-playing media would pause it.
                 match now_playing_snapshot_via_osascript().and_then(|s| s.is_playing) {
                     Some(false) => {
+                        if self.epoch_superseded(expected_epoch) {
+                            self.set_pause_state(PAUSE_MECHANISM_KEY, false, 0);
+                            return false;
+                        }
                         log::info!("🎵 Resuming media via media key event...");
                         post_media_play_pause_key();
                         true
@@ -140,6 +156,10 @@ impl MediaPauseController {
                     return true;
                 }
                 let device = self.muted_output_device.swap(0, Ordering::SeqCst);
+                if self.epoch_superseded(expected_epoch) {
+                    self.set_pause_state(PAUSE_MECHANISM_MUTE, false, device);
+                    return false;
+                }
                 log::info!("🎵 Unmuting output device {}...", device);
                 match set_output_device_muted(device, false) {
                     Ok(()) => {

@@ -8,8 +8,11 @@ fn test_wait_for_recording_end_returns_thread_result() {
     let thread_handle =
         spawn_worker(|_| Ok::<String, String>("Recording stopped by user".to_string()));
     let handle = RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
+        capture_metrics: Arc::new(Mutex::new(None)),
+        interrupt: None,
     };
 
     let mut recorder = AudioRecorder::new();
@@ -30,8 +33,11 @@ fn stop_recording_surfaces_worker_error_and_clears_handle() {
     let mut recorder = AudioRecorder::new();
 
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
+        capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     let err = recorder.stop_recording().unwrap_err();
@@ -57,8 +63,11 @@ fn stop_recording_requests_immediate_drain() {
     });
     let mut recorder = AudioRecorder::new();
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
+        capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     assert_eq!(recorder.stop_recording().unwrap(), "stopped");
@@ -196,8 +205,11 @@ fn recording_thread_finished_is_true_after_worker_self_exits() {
     }
 
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
+        capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     assert!(recorder.recording_thread_finished());
@@ -213,8 +225,11 @@ fn recording_thread_finished_is_false_while_worker_runs() {
     });
 
     *recorder.recording_handle.lock().unwrap() = Some(RecordingHandle {
+        generation: 0,
         stop_tx,
         thread_handle,
+        capture_metrics: recorder.last_capture_metrics.clone(),
+        interrupt: None,
     });
 
     assert!(!recorder.recording_thread_finished());

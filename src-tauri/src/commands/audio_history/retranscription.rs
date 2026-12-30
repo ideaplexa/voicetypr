@@ -37,8 +37,8 @@ pub async fn save_retranscription(
     store.set(&timestamp, transcription_data.clone());
     crate::commands::history_index::note_added(&app, &timestamp);
 
-    store
-        .save()
+    super::rows::save_store_blocking(store)
+        .await
         .map_err(|e| format!("Failed to save retranscription: {}", e))?;
 
     // Emit the new transcription data to frontend for append-only update
@@ -96,9 +96,10 @@ pub async fn update_transcription(
         })?;
 
     store.set(&timestamp, updated.clone());
+    crate::commands::history_index::note_updated(&app);
 
-    store
-        .save()
+    super::rows::save_store_blocking(store)
+        .await
         .map_err(|e| format!("Failed to save updated transcription: {}", e))?;
 
     // Emit update event to frontend
