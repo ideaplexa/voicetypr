@@ -20,8 +20,13 @@ pub enum ParakeetModelKind {
 }
 
 impl ParakeetModelKind {
-    pub(crate) fn listed(self, downloaded: bool) -> bool {
-        downloaded || self != Self::TdtV2
+    pub(crate) fn listed(
+        self,
+        downloaded: bool,
+        selected: bool,
+        has_folder: impl FnOnce() -> bool,
+    ) -> bool {
+        self != Self::TdtV2 || downloaded || selected || has_folder()
     }
 
     /// Whether this is a Cohere Transcribe Core ML export.

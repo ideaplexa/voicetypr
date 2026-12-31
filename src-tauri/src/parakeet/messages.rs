@@ -55,6 +55,8 @@ pub enum ParakeetCommand {
         low_speech_probability: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         custom_vocabulary: Option<Vec<ParakeetVocabularyTerm>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        personal_vocabulary: Option<Vec<ParakeetVocabularyTerm>>,
     },
     Diarize {
         audio_path: String,
@@ -423,6 +425,7 @@ mod tests {
             language: Some("en".to_string()),
             translate_to_english: false,
             low_speech_probability: true,
+            personal_vocabulary: None,
             custom_vocabulary: Some(vec![
                 ParakeetVocabularyTerm {
                     text: "Voicetypr".to_string(),
@@ -451,6 +454,7 @@ mod tests {
             language: None,
             translate_to_english: false,
             low_speech_probability: false,
+            personal_vocabulary: None,
             custom_vocabulary: None,
         };
 
@@ -626,6 +630,7 @@ mod tests {
                 language: None,
                 translate_to_english: false,
                 low_speech_probability: false,
+                personal_vocabulary: None,
                 custom_vocabulary: None,
             }
             .request_timeout_secs(),

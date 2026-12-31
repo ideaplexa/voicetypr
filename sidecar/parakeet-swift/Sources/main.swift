@@ -3769,10 +3769,16 @@ struct ParakeetSidecar {
     static func decodeCustomVocabulary(from data: Data) -> [IncomingVocabularyTerm] {
         struct TranscribeCommand: Decodable {
             let custom_vocabulary: [IncomingVocabularyTerm]?
+            let personal_vocabulary: [IncomingVocabularyTerm]?
         }
 
         do {
-            return try JSONDecoder().decode(TranscribeCommand.self, from: data).custom_vocabulary ?? []
+            let command = try JSONDecoder().decode(TranscribeCommand.self, from: data)
+            switch loadedModel {
+            case .tdt(.ultra): return command.personal_vocabulary ?? []
+            case .tdt(.v2): return command.custom_vocabulary ?? []
+            default: return []
+            }
         } catch {
             log("⚠️ Custom vocabulary ignored: command vocabulary payload could not be decoded")
             return []

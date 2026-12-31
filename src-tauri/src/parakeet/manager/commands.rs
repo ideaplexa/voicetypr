@@ -18,6 +18,12 @@ impl ParakeetManager {
         translate: bool,
         custom_vocabulary: Vec<ParakeetVocabularyTerm>,
     ) -> ParakeetCommand {
+        let terms = (!custom_vocabulary.is_empty()).then_some(custom_vocabulary);
+        let (custom_vocabulary, personal_vocabulary) = match definition.kind {
+            ParakeetModelKind::TdtV2 => (terms, None),
+            ParakeetModelKind::TdtUltra => (None, terms),
+            _ => (None, None),
+        };
         ParakeetCommand::Transcribe {
             audio_path: audio_path.to_string_lossy().to_string(),
             model_id: Some(definition.id.to_string()),
@@ -25,7 +31,8 @@ impl ParakeetManager {
             language,
             translate_to_english: translate,
             low_speech_probability: false,
-            custom_vocabulary: (!custom_vocabulary.is_empty()).then_some(custom_vocabulary),
+            custom_vocabulary,
+            personal_vocabulary,
         }
     }
 
@@ -58,5 +65,37 @@ impl ParakeetManager {
             overlap_duration: Some(15.0),
             eager_unload: Some(false),
         }
+    }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn transcribe_uses_the_loaded_model_and_its_vocabulary_protocol() {
+    for definition in crate::parakeet::models::AVAILABLE_MODELS.iter() {
+        let command = ParakeetManager::transcribe_command(
+            definition,
+            std::path::Path::new("take.wav"),
+            None,
+            false,
+            vec![crate::parakeet::messages::ParakeetVocabularyTerm {
+                text: "TestTerm".into(),
+                aliases: vec![],
+            }],
+        );
+        let json = serde_json::to_value(&command).unwrap();
+        assert_eq!(
+            json.get("personal_vocabulary").is_some(),
+            definition.id == "parakeet-ultra"
+        );
+        assert_eq!(
+            json.get("custom_vocabulary").is_some(),
+            definition.id == "parakeet-tdt-0.6b-v2"
+        );
+        assert_eq!(json["type"], "transcribe");
+        assert_eq!(json["model_id"], definition.id);
+        assert_eq!(
+            json["model_version"],
+            ParakeetManager::model_version_for(definition)
+        );
     }
 }

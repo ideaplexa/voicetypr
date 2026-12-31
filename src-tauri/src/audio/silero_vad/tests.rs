@@ -231,15 +231,41 @@ fn persistent_worker_reuses_context_and_cleans_up_temp_file_on_shutdown() {
     let worker = worker::VadWorker::new().expect("spawn persistent VAD worker");
     let silence = vec![0.0_f32; 16_000];
     let first = worker
-        .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
+        .analyze_samples(
+            silence.clone(),
+            Instant::now(),
+            Duration::from_secs(10),
+            None,
+        )
         .unwrap();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let probe = worker
+            .analyze_samples(
+                silence.clone(),
+                Instant::now(),
+                Duration::from_secs(10),
+                Some(f32::MIN_POSITIVE),
+            )
+            .unwrap();
+        assert_eq!(probe.frames, 1, "native probe stops on the first crossing");
+    }
     let second = worker
-        .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
+        .analyze_samples(
+            silence.clone(),
+            Instant::now(),
+            Duration::from_secs(10),
+            None,
+        )
         .unwrap();
     let probs = worker.speech_probabilities(silence).unwrap();
 
     assert_eq!(first.status, "complete");
     assert_eq!(second.status, "complete");
+    assert_eq!(
+        second.frames, 32,
+        "the next shadow run still measures every frame"
+    );
     assert_eq!(first.probability_mean_milli, second.probability_mean_milli);
     assert_eq!(probs.len(), 32);
     assert_eq!(
@@ -278,7 +304,12 @@ fn shared_worker_closes_channel_and_drains_even_with_extra_arc_held() {
     let silence = vec![0.0_f32; 16_000];
     assert_eq!(
         extra_holder
-            .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
+            .analyze_samples(
+                silence.clone(),
+                Instant::now(),
+                Duration::from_secs(10),
+                None
+            )
             .unwrap()
             .status,
         "complete"
@@ -305,7 +336,7 @@ fn shared_worker_closes_channel_and_drains_even_with_extra_arc_held() {
     );
     assert_eq!(
         extra_holder
-            .analyze_samples(silence, Instant::now(), Duration::from_secs(10))
+            .analyze_samples(silence, Instant::now(), Duration::from_secs(10), None)
             .err(),
         Some("unavailable")
     );

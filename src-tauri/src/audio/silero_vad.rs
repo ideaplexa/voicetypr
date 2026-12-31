@@ -7,6 +7,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 pub const MODEL_SHA256: &str = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987";
+const TDT_THRESHOLD: f32 = 0.30;
 pub const BUDGET: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Serialize)]
@@ -223,7 +224,7 @@ pub(crate) fn low_speech_probability(samples: &[f32]) -> Option<bool> {
     let _lease = super::vad_shadow::admit_native()?;
     let start = Instant::now();
     runtime::verify_model().ok()?;
-    worker::analyze_on_global_worker(samples.to_vec(), start, BUDGET)
+    worker::analyze_on_global_worker(samples.to_vec(), start, BUDGET, Some(TDT_THRESHOLD))
         .ok()
         .and_then(|summary| summary.low_speech_probability())
 }
@@ -458,7 +459,7 @@ mod runtime {
             }
             verify_model()?;
             expired(start, budget)?;
-            super::worker::analyze_on_global_worker(samples, start, budget)
+            super::worker::analyze_on_global_worker(samples, start, budget, None)
         })();
         if start.elapsed() >= budget {
             result = Err("budget");
@@ -489,7 +490,7 @@ mod runtime {
         }
         let mut summary = Summary::skipped("complete");
         // Classify before rounding the reporting metrics.
-        summary.low_probability = Some(probabilities.iter().all(|&p| p < 0.30));
+        summary.low_probability = Some(probabilities.iter().all(|&p| p < TDT_THRESHOLD));
         let mut total_probability = 0.0_f64;
         let mut speech_samples = 0_usize;
         for (chunk, &probability) in samples.chunks(WINDOW).zip(probabilities) {

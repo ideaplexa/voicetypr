@@ -46,7 +46,11 @@ fn window_secs_for(long_tdt: bool) -> u32 {
 
 /// Reads the window size at startup and logs it.
 pub(crate) fn log_window_in_effect() {
-    log::info!("upload_window: window_s={}", window_secs());
+    log::info!(
+        "upload_window: window_s={} tdt_window_s={}",
+        window_secs(),
+        window_secs_for(cfg!(target_os = "macos"))
+    );
 }
 
 fn window_secs_from(raw: Option<&str>, long_tdt: bool) -> u32 {
@@ -64,7 +68,7 @@ fn window_secs_from(raw: Option<&str>, long_tdt: bool) -> u32 {
 /// Where to end a window that starts at `samples[0]` and fills all of it: at
 /// the quietest 100 ms in its second half (last 30 s at most), so the cut
 /// lands in a pause rather than inside a word.
-fn cut(samples: &[i16]) -> usize {
+fn cut(samples: &[i16], unread: usize) -> usize {
     let window = samples.len();
     let loudness = |at: usize| -> u64 {
         samples[at..at + HOP]
@@ -72,7 +76,9 @@ fn cut(samples: &[i16]) -> usize {
             .map(|sample| u64::from(sample.unsigned_abs()))
             .sum()
     };
-    let last_hop = window - HOP;
+    // Search only cuts that leave at least two seconds for the final decode.
+    let reserve = (2 * SAMPLE_RATE).saturating_sub(unread);
+    let last_hop = (window - HOP).min(window.saturating_sub(reserve + HOP / 2));
     let first = window - (window / 2).min(30 * SAMPLE_RATE);
     let quietest = (first..=last_hop)
         .step_by(HOP / 4)
@@ -155,7 +161,7 @@ impl Windows {
         let end = if self.unread == 0 {
             self.buffered.len()
         } else {
-            cut(&self.buffered)
+            cut(&self.buffered, self.unread)
         };
         let audio = TempAudio::new().map_err(|error| error.to_string())?;
         let mut writer =
@@ -311,7 +317,18 @@ mod tests {
         assert_eq!(window_secs_from(Some("15"), true), 15);
         let pause = 73 * SAMPLE_RATE;
         let samples = speech_with_pauses(90 * SAMPLE_RATE, &[49 * SAMPLE_RATE, pause]);
-        assert!(cut(&samples).abs_diff(pause) < HOP);
+        assert!(cut(&samples, 2 * SAMPLE_RATE).abs_diff(pause) < HOP);
+    }
+
+    #[test]
+    fn short_overflow_keeps_two_seconds_even_with_a_quieter_late_pause() {
+        let window = 90 * SAMPLE_RATE;
+        let mut audio = vec![900; window];
+        audio[80 * SAMPLE_RATE..81 * SAMPLE_RATE].fill(200);
+        audio[window - 2 * HOP..].fill(0);
+        let end = cut(&audio, HOP);
+        assert!(window + HOP - end >= 2 * SAMPLE_RATE);
+        assert!((80 * SAMPLE_RATE..81 * SAMPLE_RATE).contains(&end));
     }
 
     /// Speech-like loudness with a silent pause centred at each of `pauses`

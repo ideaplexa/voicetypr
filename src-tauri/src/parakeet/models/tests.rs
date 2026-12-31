@@ -4,18 +4,20 @@ use super::{
 };
 
 #[test]
-fn legacy_v2_remains_resolvable_but_only_installed_copies_are_listed() {
+fn legacy_v2_is_listed_for_selection_repair_or_removal() {
     let models = catalog_for_platform("macos", "aarch64");
     let v2 = models
         .iter()
         .find(|m| m.id == "parakeet-tdt-0.6b-v2")
         .unwrap();
-    assert!(!v2.kind.listed(false));
-    assert!(models.iter().all(|m| m.kind.listed(true)));
+    assert!(!v2.kind.listed(false, false, || false));
+    assert!(v2.kind.listed(false, true, || false));
+    assert!(v2.kind.listed(false, false, || true));
+    assert!(models.iter().all(|m| m.kind.listed(true, false, || false)));
     assert!(models
         .iter()
         .filter(|m| m.id != v2.id)
-        .all(|m| m.kind.listed(false)));
+        .all(|m| m.kind.listed(false, false, || false)));
 }
 
 #[test]

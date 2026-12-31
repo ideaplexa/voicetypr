@@ -107,14 +107,18 @@ fn build_model(directory: &Path) -> Result<TdtModel, String> {
         .with_execution_provider(ExecutionProvider::Cpu)
         .with_intra_threads(threads)
         .with_inter_threads(1);
-    let long_encoder = super::arena::encoder_options();
-    let mut encoder = config.clone();
-    if long_encoder.is_some() {
-        encoder = encoder.with_custom_configure(|builder| Ok(builder.with_env_allocators()?));
-    }
-    let mut model =
-        ParakeetTDT::from_pretrained_with_joint_config(directory, Some(encoder), Some(config))
-            .map_err(|error| classify_model_error(&error.to_string()))?;
+    // Session-local arenas release weights on unload. Only long encoder
+    // runs ask ORT to return unused blocks between takes.
+    let mut model = ParakeetTDT::from_pretrained(directory, Some(config))
+        .map_err(|error| classify_model_error(&error.to_string()))?;
+    let long_encoder = ort::session::RunOptions::new()
+        .ok()
+        .and_then(|mut options| {
+            options
+                .set("memory.enable_memory_arena_shrinkage", "cpu:0")
+                .ok()?;
+            Some(Arc::new(options))
+        });
     if let Some(options) = &long_encoder {
         model.set_long_encoder_options(Arc::clone(options));
     }

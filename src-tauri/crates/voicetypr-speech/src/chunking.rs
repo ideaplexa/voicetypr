@@ -2,8 +2,8 @@
 //! inference.
 
 pub const SAMPLE_RATE: usize = 16_000;
-pub const MAX_SAMPLES: usize = 45 * SAMPLE_RATE;
-const TDT_MIN_SAMPLES: usize = 30 * SAMPLE_RATE;
+pub const MAX_SAMPLES: usize = 30 * SAMPLE_RATE;
+const TDT_MIN_SAMPLES: usize = 25 * SAMPLE_RATE;
 const HOP: usize = SAMPLE_RATE / 10;
 /// The Cohere encoder's hard ceiling: no chunk is ever longer.
 pub const COHERE_MAX_SAMPLES: usize = 35 * SAMPLE_RATE;
@@ -116,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn continuous_speech_keeps_at_least_thirty_seconds() {
+    fn continuous_speech_keeps_at_least_twenty_five_seconds() {
         let audio = vec![0.1; 65 * SAMPLE_RATE];
         let chunks = split(&audio);
         assert_eq!(chunks[0].end, TDT_MIN_SAMPLES);
@@ -129,10 +129,10 @@ mod tests {
     #[test]
     fn brief_pause_above_old_noise_floor_is_split_without_overlap() {
         let mut audio = vec![0.1; 55 * SAMPLE_RATE];
-        audio[36 * SAMPLE_RATE..36 * SAMPLE_RATE + 2 * HOP].fill(0.008);
+        audio[27 * SAMPLE_RATE..27 * SAMPLE_RATE + 2 * HOP].fill(0.008);
         let chunks = split(&audio);
         assert_eq!(chunks.len(), 2);
-        assert!((36 * SAMPLE_RATE..36 * SAMPLE_RATE + 2 * HOP).contains(&chunks[0].end));
+        assert!((27 * SAMPLE_RATE..27 * SAMPLE_RATE + 2 * HOP).contains(&chunks[0].end));
         covers_exactly_once(&chunks, audio.len());
     }
 
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn non_finite_samples_count_as_loud() {
         let mut audio = vec![0.1; 55 * SAMPLE_RATE];
-        for (sample, value) in audio[36 * SAMPLE_RATE..36 * SAMPLE_RATE + 2 * HOP]
+        for (sample, value) in audio[27 * SAMPLE_RATE..27 * SAMPLE_RATE + 2 * HOP]
             .iter_mut()
             .zip(
                 [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]

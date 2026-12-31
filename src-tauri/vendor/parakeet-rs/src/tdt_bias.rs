@@ -27,14 +27,17 @@ impl Bias {
         let ids: HashMap<_, _> = pieces[..pieces.len() - 1]
             .iter()
             .enumerate()
-            .filter(|(_, s)| !s.is_empty() && !s.starts_with('<'))
+            .filter(|(_, s)| !s.is_empty() && !s.starts_with('<') && s.as_str() != "▁")
             .map(|(i, s)| (s.as_str(), i))
             .collect();
+        let longest = ids.keys().map(|s| s.len()).max()?;
         let mut trie = Self {
             nodes: vec![Node::default()],
             boundaries: pieces
                 .iter()
-                .map(|s| s.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+                .map(|s| {
+                    !s.starts_with("<0x") && s.chars().next().is_none_or(|c| !c.is_alphanumeric())
+                })
                 .collect(),
             bonus: f64::from(bonus),
             floor,
@@ -60,7 +63,7 @@ impl Bias {
                     .split_whitespace()
                     .flat_map(|w| std::iter::once('▁').chain(w.chars()))
                     .collect();
-                let Some(path) = encode(&text, &ids) else {
+                let Some(path) = encode(&text, &ids, longest) else {
                     continue;
                 };
                 let mut node = 0;
@@ -123,7 +126,7 @@ fn capital(s: &str) -> String {
         .collect()
 }
 
-fn encode(text: &str, ids: &HashMap<&str, usize>) -> Option<Vec<usize>> {
+fn encode(text: &str, ids: &HashMap<&str, usize>, longest: usize) -> Option<Vec<usize>> {
     let mut best = vec![(usize::MAX, 0, 0); text.len() + 1];
     best[0].0 = 0;
     for (end, _) in text
@@ -131,7 +134,9 @@ fn encode(text: &str, ids: &HashMap<&str, usize>) -> Option<Vec<usize>> {
         .skip(1)
         .chain(std::iter::once((text.len(), ' ')))
     {
-        for (start, _) in text[..end].char_indices() {
+        let first = text.ceil_char_boundary(end.saturating_sub(longest));
+        for (offset, _) in text[first..end].char_indices() {
+            let start = first + offset;
             if best[start].0 >= 48 || best[start].0 + 1 >= best[end].0 {
                 continue;
             }
@@ -417,6 +422,18 @@ impl<'a> Walk<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oxlint_cannot_bias_a_bare_space_or_end_at_a_byte_fallback() {
+        let pieces = ["▁", "oxlint", "▁ox", "lint", "<0xC3>", "<blk>"].map(str::to_owned);
+        let trie = Bias::compile(&pieces, &["oxlint".into()], 4., -4.).unwrap();
+        assert_eq!(trie.nodes[0].children.len(), 1);
+        assert!(trie.child(0, 0).is_none());
+        assert!(trie.child(0, 2).is_some());
+        assert!(!trie.boundaries[4]);
+        let bare = ["▁", "oxlint", "<blk>"].map(str::to_owned);
+        assert!(Bias::compile(&bare, &["oxlint".into()], 4., -4.).is_none());
+    }
 
     fn decode(word: &str, first: f32, continuation: usize) -> Vec<usize> {
         let pieces = ["▁plain", "▁bias", "ed", "x", "<blk>"].map(str::to_owned);

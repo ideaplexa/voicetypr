@@ -82,12 +82,7 @@ pub(crate) async fn finish<R: Runtime>(
         && request.task == TranscriptionTask::Transcribe
         && match (&key.sidecar, active) {
             (Some(sidecar), ActiveEngineSelection::Parakeet { model_name }) => {
-                // Speculation used ordinary gain and allowed blank retries.
-                // A low-probability final must run its own unboosted decode.
-                !crate::audio::normalizer::TAKE_LOW_SPEECH
-                    .try_with(|low| *low)
-                    .unwrap_or(false)
-                    && sidecar.model == *model_name
+                sidecar.model == *model_name
                     && sidecar.language == request.spoken_language
                     && sidecar.vocabulary
                         == crate::transcription::executor::parakeet_options(

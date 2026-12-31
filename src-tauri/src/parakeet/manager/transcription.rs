@@ -85,7 +85,9 @@ impl ParakeetManager {
                 )));
             };
             let low = crate::parakeet::models::is_v3_family(model_name)
-                && low_speech_probability(&audio_path).await;
+                && crate::audio::normalizer::TAKE_LOW_SPEECH
+                    .try_with(|low| *low)
+                    .unwrap_or(false);
             let make_command = |language, translate, terms| {
                 let mut command =
                     Self::transcribe_command(definition, &audio_path, language, translate, terms);
@@ -315,24 +317,4 @@ pub(super) fn diarization_cancelled() -> ParakeetError {
         code: "cancelled".to_string(),
         message: "Cancelled by user".to_string(),
     }
-}
-
-/// Reuse pre-gain evidence for a take. File and CLI requests have no recording
-/// preparation, so measure their WAV once off the async runtime.
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-async fn low_speech_probability(path: &std::path::Path) -> bool {
-    if let Ok(low) = crate::audio::normalizer::TAKE_LOW_SPEECH.try_with(|low| *low) {
-        return low;
-    }
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        use crate::audio::silero_vad::{analyze, BUDGET};
-        let _lease = crate::audio::vad_shadow::admit_native()?;
-        let file = std::fs::File::open(path).ok()?;
-        analyze(file, BUDGET).low_speech_probability()
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(false)
 }

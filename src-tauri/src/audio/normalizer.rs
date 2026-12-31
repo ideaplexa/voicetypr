@@ -116,12 +116,10 @@ pub(crate) fn normalize_for_local_engine(
 
     let resampled = read_pre_gain_pcm(input_wav)?;
     stop_stages::mark(Mark::NormalizeRead);
-    let low = if tdt {
-        super::silero_vad::low_speech_probability(&resampled)
-    } else {
-        None
-    };
-    let (pcm_i16, metrics) = normalize_with_evidence(resampled, low);
+    let (pcm_i16, metrics, low_speech_probability) =
+        normalize_with_evidence(resampled, |samples| {
+            tdt && super::silero_vad::low_speech_probability(samples) == Some(true)
+        });
 
     // Write final WAV
     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
@@ -150,7 +148,7 @@ pub(crate) fn normalize_for_local_engine(
         .map_err(|e| format!("WAV finalize failed: {}", e))?;
 
     Ok(NormalizedAudio {
-        low_speech_probability: low == Some(true),
+        low_speech_probability,
         path: out_path,
         metrics,
         pcm: if retain_pcm {
@@ -164,25 +162,25 @@ pub(crate) fn normalize_for_local_engine(
 /// The engine input for 16 kHz mono pre-gain samples, in memory: speech-gated
 /// peak gain, trailing-silence trim and seeded TPDF dither to i16.
 pub(crate) fn normalize_samples(resampled: Vec<f32>) -> (Vec<i16>, NormalizationMetrics) {
-    normalize_with_evidence(resampled, None)
+    let (pcm, metrics, _) = normalize_with_evidence(resampled, |_| false);
+    (pcm, metrics)
 }
 
 fn normalize_with_evidence(
     mut resampled: Vec<f32>,
-    low: Option<bool>,
-) -> (Vec<i16>, NormalizationMetrics) {
+    probe: impl FnOnce(&[f32]) -> bool,
+) -> (Vec<i16>, NormalizationMetrics, bool) {
     // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
     // the larger quiet-speech cap when the clip is modulated like real speech
-    // (voiced energy AND genuine near-silent gaps); steady noise/tones stay at 10x.
+    // (voiced energy and genuine near-silent gaps). The TDT probe below
+    // can further limit the gain for steady noise.
     let peak = resampled.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
     let speech_like = has_speech_like_modulation(&resampled);
     let input_duration_ms = duration_ms(resampled.len());
     let gain = peak_normalization_gain(peak, speech_like);
-    let gain = if low == Some(true) {
-        gain.min(1.0)
-    } else {
-        gain
-    };
+    // Never spend a VAD pass on modulated speech or on unboosted audio.
+    let low = !speech_like && gain > 1.0 && probe(&resampled);
+    let gain = if low { 1.0 } else { gain };
     if (gain - 1.0).abs() > 1e-3 {
         for x in &mut resampled {
             *x = (*x * gain).clamp(-1.0, 1.0);
@@ -191,7 +189,7 @@ fn normalize_with_evidence(
     stop_stages::mark(Mark::NormalizeGain);
 
     // A missed whisper must still reach recognition in full.
-    let trimmed = if low == Some(true) {
+    let trimmed = if low {
         &resampled[..]
     } else {
         trim_trailing_silence_for_whisper(&resampled)
@@ -216,7 +214,7 @@ fn normalize_with_evidence(
         pcm_i16.push(y as i16);
     }
 
-    (pcm_i16, metrics)
+    (pcm_i16, metrics, low)
 }
 
 pub(crate) fn read_pre_gain_pcm(input_wav: &Path) -> Result<Vec<f32>, String> {
@@ -468,7 +466,8 @@ mod evidence_tests {
         }
         for noise in signals {
             assert_eq!(whisper_gain(&noise), 10.);
-            let (pcm, metrics) = normalize_with_evidence(noise.clone(), Some(true));
+            let (pcm, metrics, low) = normalize_with_evidence(noise.clone(), |_| true);
+            assert!(low);
             assert_eq!(metrics.applied_gain, 1.);
             assert_eq!(pcm.len(), noise.len());
             assert!(pcm
@@ -479,19 +478,33 @@ mod evidence_tests {
     }
 
     #[test]
-    fn even_a_vad_miss_preserves_quiet_syllables_and_the_tail() {
+    fn quiet_modulated_speech_and_unboosted_audio_bypass_the_probe() {
         let samples: Vec<_> = (0..48_000)
             .map(|i| {
                 let level = if i < 12_000 { 0.012 } else { 0.0007 };
                 level * (i as f32 * 0.055).sin()
             })
             .collect();
-        let (pcm, metrics) = normalize_with_evidence(samples.clone(), Some(true));
+        let (pcm, metrics, low) = normalize_with_evidence(samples.clone(), |_| panic!("speech"));
+        assert!(!low && metrics.speech_like_modulation && metrics.applied_gain > 1.);
+        assert_eq!((pcm, metrics), normalize_samples(samples));
+        for peak in [0., 0.8, 1.] {
+            let (_, _, low) = normalize_with_evidence(vec![peak; 16000], |_| panic!("no boost"));
+            assert!(!low);
+        }
+    }
+
+    #[test]
+    fn even_a_vad_miss_preserves_the_full_quiet_tail() {
+        let samples: Vec<_> = (0..48_000)
+            .map(|i| 0.0007 * (i as f32 * 0.055).sin())
+            .collect();
+        let (pcm, metrics, low) = normalize_with_evidence(samples.clone(), |_| true);
+        assert!(low);
         assert_eq!(metrics.trimmed_duration_ms, 0);
         assert_eq!(pcm.len(), samples.len());
         assert!(pcm[47_000..].iter().any(|s| s.abs() > 15));
-        let fallback = normalize_samples(samples.clone());
-        assert!(fallback.1.applied_gain > 1.);
-        assert_eq!(normalize_with_evidence(samples, Some(false)), fallback);
+        let (pcm, metrics, _) = normalize_with_evidence(samples.clone(), |_| false);
+        assert_eq!((pcm, metrics), normalize_samples(samples));
     }
 }

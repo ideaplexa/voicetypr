@@ -57,6 +57,7 @@ enum WorkerRequest {
         samples: Vec<f32>,
         start: Instant,
         budget: Duration,
+        stop_at: Option<f32>,
         reply: mpsc::SyncSender<Result<Summary, &'static str>>,
     },
     Probabilities {
@@ -140,6 +141,7 @@ impl VadWorker {
                             samples,
                             start,
                             budget,
+                            stop_at,
                             reply,
                         } => {
                             let result = run_analyze(
@@ -151,6 +153,7 @@ impl VadWorker {
                                 &samples,
                                 start,
                                 budget,
+                                stop_at,
                             );
                             let _ = reply.try_send(result);
                         }
@@ -193,6 +196,7 @@ impl VadWorker {
         samples: Vec<f32>,
         start: Instant,
         budget: Duration,
+        stop_at: Option<f32>,
     ) -> Result<Summary, &'static str> {
         expired(start, budget)?;
         let tx = self
@@ -206,6 +210,7 @@ impl VadWorker {
             samples,
             start,
             budget,
+            stop_at,
             reply: reply_tx,
         });
         drop(tx);
@@ -303,6 +308,7 @@ fn run_analyze(
     samples: &[f32],
     start: Instant,
     budget: Duration,
+    stop_at: Option<f32>,
 ) -> Result<Summary, &'static str> {
     if samples.is_empty() {
         return Err("empty");
@@ -317,6 +323,15 @@ fn run_analyze(
         model_path,
     )?;
     expired(start, budget)?;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(threshold) = stop_at {
+        unsafe extern "C" {
+            fn voicetypr_vad_stop_at_v1(threshold: f32);
+        }
+        // SAFETY: the pinned patch consumes this thread-local value on entry
+        // to the very next detect_speech, including on native error paths.
+        unsafe { voicetypr_vad_stop_at_v1(threshold) };
+    }
     if vad.context.detect_speech(samples).is_err() {
         // Discard potentially corrupted native state so the next take reloads cleanly.
         *loaded = None;
@@ -327,7 +342,15 @@ fn run_analyze(
         return Err("unavailable");
     }
     expired(start, budget)?;
-    let result = summarize(samples, vad.context.probabilities());
+    let probabilities = vad.context.probabilities();
+    // Only a positive probe may finish early. A truncated negative result
+    // remains invalid, and shadow measurements always require every frame.
+    let measured = if stop_at.is_some_and(|t| probabilities.last().is_some_and(|&p| p >= t)) {
+        &samples[..samples.len().min(probabilities.len() * WINDOW)]
+    } else {
+        samples
+    };
+    let result = summarize(measured, probabilities);
     if result.is_err() {
         *loaded = None;
     }
@@ -385,9 +408,10 @@ pub(crate) fn analyze_on_global_worker(
     samples: Vec<f32>,
     start: Instant,
     budget: Duration,
+    stop_at: Option<f32>,
 ) -> Result<Summary, &'static str> {
     let worker = global_worker()?;
-    worker.analyze_samples(samples, start, budget)
+    worker.analyze_samples(samples, start, budget, stop_at)
 }
 
 pub(crate) fn probabilities_on_global_worker(samples: Vec<f32>) -> Result<Vec<f32>, &'static str> {

@@ -236,6 +236,31 @@ const fn bias(token_bonus: f32, max_words: usize) -> BiasSettings {
     }
 }
 
+pub(crate) const ULTRA_PERSONAL_CAP: usize = 25;
+
+pub(crate) fn parakeet_bias_enabled<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    use tauri_plugin_store::StoreExt;
+    app.store("settings")
+        .ok()
+        .is_some_and(|store| crate::commands::settings::load_parakeet_vocabulary_bias(&store))
+}
+
+/// The backend is absent when the Labs opt-in is off.
+pub(crate) fn parakeet_bias_limit(
+    model: &str,
+    backend: Option<ParakeetBackend>,
+    language: Option<&str>,
+) -> usize {
+    if !crate::parakeet::models::is_v3_family(model) {
+        return 0;
+    }
+    match backend {
+        Some(ParakeetBackend::Sidecar) if model == "parakeet-ultra" => ULTRA_PERSONAL_CAP,
+        Some(backend) => parakeet_vocabulary_bias(backend, language).map_or(0, |s| s.max_words),
+        None => 0,
+    }
+}
+
 /// Calibrated Rust decoder settings. FluidAudio manages its own weights.
 pub fn parakeet_vocabulary_bias(
     backend: ParakeetBackend,

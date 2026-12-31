@@ -311,21 +311,16 @@ impl ParakeetManager {
                 }
             }
         };
-        // A failed pilot load can admit ORT. Select bias after admission.
-        let vocabulary = if counter.outcome == Some(Outcome::Ok) {
-            BiasList::for_take(
-                own_v3::bias_enabled(app),
-                pilot,
-                options.language.as_deref(),
-                &options.custom_vocabulary,
-            )
-        } else {
-            BiasList::for_backend(
-                crate::provider_capabilities::ParakeetBackend::Ort,
-                options.language.as_deref(),
-                &options.custom_vocabulary,
-            )
-        }
+        let vocabulary = BiasList::for_take(
+            crate::provider_capabilities::parakeet_bias_enabled(app),
+            if counter.outcome == Some(Outcome::Ok) {
+                Pilot::TryOwn
+            } else {
+                Pilot::Off
+            },
+            options.language.as_deref(),
+            &options.custom_vocabulary,
+        )
         .map(Arc::new);
         let started = Instant::now();
         stop_stages::mark(Mark::DecodeStart);

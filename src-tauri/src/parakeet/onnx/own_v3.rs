@@ -97,28 +97,21 @@ pub(crate) struct BiasReport {
 }
 
 impl BiasList {
-    /// The take's list, only when the hidden flag is on, the take tries the own
-    /// runtime, its language is enabled and the list is not empty.
+    /// Both Windows runtimes require the same opt-in and language gate.
     pub(crate) fn for_take(
         flag: bool,
         pilot: Pilot,
         language: Option<&str>,
         terms: &[ParakeetVocabularyTerm],
     ) -> Option<Self> {
-        if !flag || pilot != Pilot::TryOwn || terms.is_empty() {
+        if !flag || terms.is_empty() {
             return None;
         }
-        Self::for_backend(ParakeetBackend::Own, language, terms)
-    }
-
-    pub(crate) fn for_backend(
-        backend: ParakeetBackend,
-        language: Option<&str>,
-        terms: &[ParakeetVocabularyTerm],
-    ) -> Option<Self> {
-        if terms.is_empty() {
-            return None;
-        }
+        let backend = if pilot == Pilot::TryOwn {
+            ParakeetBackend::Own
+        } else {
+            ParakeetBackend::Ort
+        };
         let settings = parakeet_vocabulary_bias(backend, language)?;
         let cap = settings.max_words.min(MAX_BIAS_WORDS);
         let dropped = terms.len().saturating_sub(cap);
@@ -192,9 +185,9 @@ async fn verify_package(
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod windows;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(crate) use windows::{bias_enabled, candidate, enabled, report, Placement, WindowsPilot};
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(super) use windows::{build_model, OwnModel};
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+pub(crate) use windows::{candidate, enabled, report, Placement, WindowsPilot};
 
 #[cfg(test)]
 mod tests {
@@ -242,9 +235,9 @@ mod tests {
     }
 
     #[test]
-    fn ort_uses_calibrated_languages_without_the_pilot_flag() {
+    fn ort_requires_bias_opt_in_and_calibrated_language() {
         let terms = terms(&["Voicetypr"]);
-        let list = |language| BiasList::for_backend(ParakeetBackend::Ort, language, &terms);
+        let list = |language| BiasList::for_take(true, Pilot::Off, language, &terms);
         assert_eq!(list(Some("en-US")).unwrap().words(), ["Voicetypr"]);
         assert_eq!(list(Some("es")).unwrap().settings().max_words, 100);
         assert!(list(None).is_none());
@@ -252,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn pilot_bias_requires_own_runtime_backend() {
+    fn opted_in_bias_survives_fallback_to_ort() {
         let list = terms(&["Voicetypr"]);
         for pilot in [
             Pilot::Off,
@@ -260,7 +253,7 @@ mod tests {
             Pilot::Fallback(Outcome::UnverifiedPackage),
             Pilot::Fallback(Outcome::LoadFailed),
         ] {
-            assert!(BiasList::for_take(true, pilot, Some("en"), &list).is_none());
+            assert!(BiasList::for_take(true, pilot, Some("en"), &list).is_some());
         }
         assert!(BiasList::for_take(true, Pilot::TryOwn, Some("en"), &[]).is_none());
         assert!(BiasList::for_take(true, Pilot::TryOwn, None, &list).is_none());

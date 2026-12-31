@@ -151,7 +151,7 @@ async fn wav_worker_uses_bounded_windows_and_offsets() {
             .iter()
             .map(|word| word.start)
             .collect::<Vec<_>>(),
-        vec![0.0, 30.0]
+        vec![0.0, 25.0]
     );
     assert_contiguous(&output.words, duration);
 }
@@ -165,14 +165,14 @@ async fn wav_worker_cuts_in_quiet_gap_and_transcribes_remainder() {
         Duration::ZERO,
     );
     slot.load("model".into(), token()).await.unwrap();
-    let file = wav_file_with_gap(55, 38 * SAMPLE_RATE..40 * SAMPLE_RATE);
+    let file = wav_file_with_gap(55, 27 * SAMPLE_RATE..29 * SAMPLE_RATE);
     let (output, duration) = slot
         .transcribe_wav(admit(&slot), file.path().into(), token())
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(duration, 55.0);
-    assert!(output.words[0].end > 38.0 && output.words[0].end < 40.0);
+    assert!(output.words[0].end > 27.0 && output.words[0].end < 29.0);
     assert_contiguous(&output.words, duration);
 }
 
@@ -191,8 +191,8 @@ async fn wav_worker_continuous_speech_and_short_eof() {
         .await
         .unwrap();
     assert_eq!(duration, 100.0);
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
-    assert_eq!(output.words[0].end, 30.0);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(output.words[0].end, 25.0);
     assert_contiguous(&output.words, duration);
 
     let file = wav_file(7);

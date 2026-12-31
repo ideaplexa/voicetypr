@@ -251,7 +251,7 @@ take (tray, state events; the hotkey stops it like any recording).
 | Engine | Where | Live preview | Notes |
 |---|---|---|---|
 | Whisper | in-process; Windows GPU via sidecar | decode-ahead re-decode | Metal on Apple Silicon; English default |
-| Parakeet TDT v3 | macOS Swift sidecar; Windows x64 in-process ONNX | decode-ahead on both (Windows: `parakeet/live_preview.rs`, loaded model on a free engine only); complete-WAV final | 25 European languages; CTC custom vocabulary on macOS only |
+| Parakeet TDT V3 and Ultra | macOS Swift sidecar; Windows x64 in-process ONNX | decode-ahead on both (Windows: `parakeet/live_preview.rs`, loaded model on a free engine only); complete-WAV final | 25 European languages. Labs vocabulary bias on Windows for calibrated languages and on macOS Ultra for up to 25 personal spellings. macOS V3 bias is off |
 | Parakeet Unified (EN) | Swift sidecar | native streaming | best English preview |
 | Nemotron multilingual | Swift sidecar | native streaming | |
 | Soniox | cloud | realtime WS (`stt-rt-v6`) | WS final authoritative; REST `stt-async-v6` fallback |
@@ -263,8 +263,13 @@ take (tray, state events; the hotkey stops it like any recording).
 Windows Parakeet uses `parakeet/onnx/` with the official Microsoft CPU
 `onnxruntime.dll` beside the executable, lazily loaded by verified absolute
 path after CPU admission; Macs do not use ORT. `audio/vad_shadow.rs` runs
-whisper.cpp Silero CPU VAD after finalization, measuring only: it never gates
-capture, recognition or delivery.
+whisper.cpp Silero CPU VAD after finalization for shadow measurements.
+A separate pre-gain probe runs only on V3 and Ultra recordings without
+speech-like modulation that would get more than 1× gain. It exits at the first
+frame scoring 0.30 or higher. Only a complete result below 0.30 caps gain at
+1×, preserves the tail and disables FluidAudio #909 blank retries. Missing
+evidence keeps normal processing. Neither path drops audio or transcripts.
+File uploads skip the probe.
 
 Soniox v5 selections resolve to v6 and are rewritten on settings save; history
 is untouched. Both transports use Bearer authentication (WS on the upgrade).

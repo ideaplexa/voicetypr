@@ -8,13 +8,14 @@ struct StatusResponse: Encodable {
     let modelPath: String? = nil
     let precision: String? = nil
     let attention: String? = nil
-    let customVocabularySupported: Bool = true
+    let customVocabularySupported: Bool
     let customVocabularyReady: Bool
 
     init(loadedModel: String?, modelVersion: String?) {
         self.loadedModel = loadedModel
         self.modelVersion = modelVersion
-        customVocabularyReady = modelVersion == "v3" || modelVersion == "ultra" || ctcVocabularyReady()
+        customVocabularySupported = modelVersion == "ultra" || modelVersion == "v2"
+        customVocabularyReady = modelVersion == "ultra" || (modelVersion == "v2" && ctcVocabularyReady())
     }
 }
 
@@ -25,9 +26,11 @@ extension ParakeetSidecar {
     ) async throws -> (String, [Segment], Float) {
         guard let manager = asrManager else { throw ASRError.notInitialized }
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-        let terms = version == .v2 ? [] : vocabulary.map {
-            CustomVocabularyTerm(text: $0.text, aliases: $0.aliases)
-        }
+        // V3 inserts distractors even with short lists. Ultra accepts only
+        // separately scoped personal spellings, never aliases or legacy packs.
+        let terms = version == .ultra ? vocabulary.prefix(25).map {
+            CustomVocabularyTerm(text: $0.text)
+        } : []
         let result = try await withLibraryStdoutRedirected {
             // The manager survives the take. Clear its trie before any other
             // request (including live preview) can use it, even on failure.

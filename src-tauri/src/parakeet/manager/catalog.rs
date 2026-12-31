@@ -35,8 +35,12 @@ impl ParakeetManager {
     /// - **macOS (Intel)**: Returns an empty list (Parakeet requires Apple Silicon)
     /// - **Windows x64**: Returns the ONNX models (V3, Ultra) after CPU admission
     /// - **Windows ARM64/Linux**: Returns empty vector
-    #[allow(clippy::needless_return)]
     pub fn list_models(&self) -> Vec<ParakeetModelStatus> {
+        self.list_models_for_selection("")
+    }
+
+    #[allow(clippy::needless_return)]
+    pub(crate) fn list_models_for_selection(&self, _selected: &str) -> Vec<ParakeetModelStatus> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             let root = self.onnx_root();
@@ -83,7 +87,14 @@ impl ParakeetManager {
                 .filter_map(|definition| {
                     let (downloaded, update_size) = self.model_catalog_install_state(definition);
                     // Keep the definition resolvable for existing selections and reinstalls.
-                    if !definition.kind.listed(downloaded) {
+                    if !definition
+                        .kind
+                        .listed(downloaded, definition.id == _selected, || {
+                            dirs::home_dir().is_some_and(|home| {
+                                fluid_audio_model_dir(&home, definition).is_dir()
+                            })
+                        })
+                    {
                         return None;
                     }
                     Some(ParakeetModelStatus {
