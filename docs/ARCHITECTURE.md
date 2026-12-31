@@ -266,10 +266,12 @@ path after CPU admission; Macs do not use ORT. `audio/vad_shadow.rs` runs
 whisper.cpp Silero CPU VAD after finalization for shadow measurements.
 A separate pre-gain probe runs only on V3 and Ultra recordings without
 speech-like modulation that would get more than 1× gain. It exits at the first
-frame scoring 0.30 or higher. Only a complete result below 0.30 caps gain at
-1×, preserves the tail and disables FluidAudio #909 blank retries. Missing
-evidence keeps normal processing. Neither path drops audio or transcripts.
-File uploads skip the probe.
+frame scoring 0.30 or higher. A complete result below 0.30 preserves the tail
+and disables FluidAudio #909 blank retries on the final decode. Gain stays
+unchanged even when Silero misses quiet speech. Missing evidence keeps normal
+processing. File uploads skip the probe. Speculative Parakeet overlap decodes
+always skip blank retries. An empty result falls through to the normal final
+decode, and the probe never discards a nonempty transcript.
 
 Soniox v5 selections resolve to v6 and are rewritten on settings save; history
 is untouched. Both transports use Bearer authentication (WS on the upgrade).

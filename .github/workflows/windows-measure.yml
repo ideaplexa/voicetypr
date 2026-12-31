@@ -104,7 +104,7 @@ jobs:
           VOICETYPR_REQUIRE_VULKAN_SIDECAR: "1"
         shell: pwsh
         run: |
-          $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
+          $env:RUSTFLAGS = "$env:RUSTFLAGS --cfg voicetypr_vad_stop_at_v1 -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
           $overlay = @{
             identifier = $env:MEASURE_ID
             productName = "Voicetypr Measure"

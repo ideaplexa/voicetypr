@@ -1,5 +1,5 @@
 //! Content-free, advisory analysis only. Nothing here returns an engine decision.
-//! TDT also uses bounded pre-gain evidence to limit gain and blank retries.
+//! TDT also uses bounded pre-gain evidence to preserve the tail and skip blank retries.
 use std::io::{Read, Seek};
 use std::time::Duration;
 use std::time::Instant;
@@ -215,8 +215,8 @@ pub(crate) fn read_mono_16k(
     runtime::read_wav(input, Instant::now(), budget)
 }
 
-/// Only a complete measurement can limit gain. A busy or unavailable worker
-/// leaves the ordinary decoder and gain policy untouched.
+/// Only a complete low result disables blank retries on the final decode.
+/// A busy or unavailable worker leaves the ordinary decoder policy untouched.
 pub(crate) fn low_speech_probability(samples: &[f32]) -> Option<bool> {
     if !cpu_supported() || samples.is_empty() || samples.len() > 120 * 16_000 {
         return None;

@@ -172,15 +172,14 @@ fn normalize_with_evidence(
 ) -> (Vec<i16>, NormalizationMetrics, bool) {
     // Peak-normalize to TARGET_PEAK with the historical 10x safety cap. Only unlock
     // the larger quiet-speech cap when the clip is modulated like real speech
-    // (voiced energy and genuine near-silent gaps). The TDT probe below
-    // can further limit the gain for steady noise.
+    // (voiced energy and genuine near-silent gaps). A VAD miss must never
+    // reduce this gain because even real quiet speech can score below 0.30.
     let peak = resampled.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
     let speech_like = has_speech_like_modulation(&resampled);
     let input_duration_ms = duration_ms(resampled.len());
     let gain = peak_normalization_gain(peak, speech_like);
     // Never spend a VAD pass on modulated speech or on unboosted audio.
     let low = !speech_like && gain > 1.0 && probe(&resampled);
-    let gain = if low { 1.0 } else { gain };
     if (gain - 1.0).abs() > 1e-3 {
         for x in &mut resampled {
             *x = (*x * gain).clamp(-1.0, 1.0);
@@ -445,7 +444,7 @@ mod evidence_tests {
     use super::*;
 
     #[test]
-    fn low_probability_noise_keeps_its_level_and_all_samples() {
+    fn low_probability_skips_blank_recovery_without_changing_gain() {
         let mut seed = 41_u32;
         let mut random = || {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -468,12 +467,9 @@ mod evidence_tests {
             assert_eq!(whisper_gain(&noise), 10.);
             let (pcm, metrics, low) = normalize_with_evidence(noise.clone(), |_| true);
             assert!(low);
-            assert_eq!(metrics.applied_gain, 1.);
+            assert_eq!(metrics.applied_gain, 10.);
             assert_eq!(pcm.len(), noise.len());
-            assert!(pcm
-                .iter()
-                .zip(noise)
-                .all(|(&sample, x)| (sample as f32 - x * 32767.).abs() < 2.));
+            assert_eq!(pcm, normalize_samples(noise).0);
         }
     }
 
@@ -503,7 +499,8 @@ mod evidence_tests {
         assert!(low);
         assert_eq!(metrics.trimmed_duration_ms, 0);
         assert_eq!(pcm.len(), samples.len());
-        assert!(pcm[47_000..].iter().any(|s| s.abs() > 15));
+        assert_eq!(metrics.applied_gain, 10.);
+        assert!(pcm[47_000..].iter().any(|s| s.abs() > 200));
         let (pcm, metrics, _) = normalize_with_evidence(samples.clone(), |_| false);
         assert_eq!((pcm, metrics), normalize_samples(samples));
     }

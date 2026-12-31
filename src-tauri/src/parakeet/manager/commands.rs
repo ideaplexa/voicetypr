@@ -7,6 +7,22 @@ use crate::parakeet::models::{ParakeetModelDefinition, ParakeetModelKind};
 
 use super::ParakeetManager;
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+impl ParakeetCommand {
+    /// FluidAudio #909 retries blank windows with perturbed audio. The wire
+    /// flag controls retries only, including for a speculative first pass.
+    pub(crate) fn without_blank_recovery(mut self) -> Self {
+        if let Self::Transcribe {
+            low_speech_probability,
+            ..
+        } = &mut self
+        {
+            *low_speech_probability = true;
+        }
+        self
+    }
+}
+
 impl ParakeetManager {
     /// The transcribe request names its model so the sidecar decodes with it
     /// even if another job loaded a different model, or the child was respawned.
@@ -92,6 +108,9 @@ fn transcribe_uses_the_loaded_model_and_its_vocabulary_protocol() {
             definition.id == "parakeet-tdt-0.6b-v2"
         );
         assert_eq!(json["type"], "transcribe");
+        assert_eq!(json["low_speech_probability"], false);
+        let speculative = serde_json::to_value(command.without_blank_recovery()).unwrap();
+        assert_eq!(speculative["low_speech_probability"], true);
         assert_eq!(json["model_id"], definition.id);
         assert_eq!(
             json["model_version"],

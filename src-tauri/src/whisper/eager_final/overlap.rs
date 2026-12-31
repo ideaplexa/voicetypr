@@ -213,6 +213,11 @@ pub(super) fn speculate_sidecar(
     if stopped() {
         return Err(Reason::Cancelled);
     }
+    // The speculative pass skips FluidAudio blank recovery. Only the full
+    // take can decide whether to retry a blank after seeing the VAD evidence.
+    if text.trim().is_empty() {
+        return Err(Reason::Native);
+    }
     Ok(Output {
         pieces: Vec::new(),
         samples: canon.len(),
@@ -430,6 +435,31 @@ async fn discard(pending: &mut Pending) {
         let _ = tokio::time::timeout(RELEASE_WAIT, receiver).await;
     }
     pending.result = None;
+}
+
+#[cfg(test)]
+#[test]
+fn blank_sidecar_speculation_defers_to_the_full_take() {
+    let _guard = tests::lifecycle();
+    let dir = tests::scratch();
+    let path = dir.path().join("overlap.wav");
+    for text in ["", "  ", "quiet"] {
+        let decode: SidecarDecode = Arc::new(move |_, _| {
+            Ok(ParakeetResponse::Transcription {
+                text: text.into(),
+                segments: Vec::new(),
+                language: None,
+                duration: None,
+            })
+        });
+        let result = speculate_sidecar(&decode, &[0; 1600], &path, 1600, || false);
+        if text.trim().is_empty() {
+            assert_eq!(result.err(), Some(Reason::Native));
+        } else {
+            assert_eq!(result.unwrap().sidecar.unwrap().text, text);
+        }
+        assert!(!path.exists());
+    }
 }
 
 #[cfg(test)]

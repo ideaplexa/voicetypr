@@ -30,7 +30,9 @@ impl ParakeetManager {
         let Some(definition) = self.get_model_definition(model) else {
             return Ok(None);
         };
-        let command = Self::transcribe_command(definition, path, language, false, vocabulary);
+        // Speculation gets one pass. A blank defers to the full take.
+        let command = Self::transcribe_command(definition, path, language, false, vocabulary)
+            .without_blank_recovery();
         match self
             .client
             .send_when_free(&command, std::time::Duration::ZERO, proceed)
@@ -89,16 +91,13 @@ impl ParakeetManager {
                     .try_with(|low| *low)
                     .unwrap_or(false);
             let make_command = |language, translate, terms| {
-                let mut command =
+                let command =
                     Self::transcribe_command(definition, &audio_path, language, translate, terms);
-                if let ParakeetCommand::Transcribe {
-                    low_speech_probability,
-                    ..
-                } = &mut command
-                {
-                    *low_speech_probability = low;
+                if low {
+                    command.without_blank_recovery()
+                } else {
+                    command
                 }
-                command
             };
             let _active_guard = self.mark_real_transcription_active();
             let warm_wait_ms = options
