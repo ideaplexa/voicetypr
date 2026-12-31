@@ -31,8 +31,9 @@ for root in "$@"; do
     for lang in C CXX; do
       flags=$(sed -n "s/^CMAKE_${lang}_FLAGS_RELEASE:[A-Z]*=//p" "$cache" | tr -d '\r')
       echo "$build: CMAKE_${lang}_FLAGS_RELEASE=$flags"
-      case " $flags " in *" /O2 "*) ;; *) echo "::error::$build: CMAKE_${lang}_FLAGS_RELEASE lacks /O2"; status=1 ;; esac
-      case " $flags " in *" /DNDEBUG "*) ;; *) echo "::error::$build: CMAKE_${lang}_FLAGS_RELEASE lacks /DNDEBUG"; status=1 ;; esac
+      # CI uses dash-prefixed MSVC options. Local PowerShell builds use slashes.
+      case " $flags " in *" -O2 "*|*" /O2 "*) ;; *) echo "::error::$build: CMAKE_${lang}_FLAGS_RELEASE lacks /O2"; status=1 ;; esac
+      case " $flags " in *" -DNDEBUG "*|*" /DNDEBUG "*) ;; *) echo "::error::$build: CMAKE_${lang}_FLAGS_RELEASE lacks /DNDEBUG"; status=1 ;; esac
     done
     check_project "$build/ggml/src/ggml-cpu.vcxproj"
     check_project "$build/src/whisper.vcxproj"
