@@ -16,6 +16,7 @@ use crate::transcription::TranscriptionResult;
 
 mod auth;
 mod control;
+mod sync;
 mod transcribe;
 
 use control::{control_models_endpoint, status_endpoint};
@@ -124,6 +125,20 @@ pub trait ServerContext: Send + Sync {
     fn allow_remote_paste(&self) -> bool {
         crate::remote::paste::is_remote_paste_enabled()
     }
+    fn sync_profile(
+        &self,
+        _request: crate::account::sync::lan::Request,
+    ) -> impl std::future::Future<
+        Output = Result<serde_json::Value, crate::account::sync::lan::Failure>,
+    > + Send
+    where
+        Self: Sized,
+    {
+        std::future::ready(Err(crate::account::sync::lan::Failure::Unavailable))
+    }
+    fn prepare_paste(&self, _take: &TranscriptionResult) -> Result<String, String> {
+        Err("remote_paste_unavailable".into())
+    }
     /// Paste `text` at the host's active cursor. `Ok(true)` when pasted,
     /// `Ok(false)` when the host left it on the clipboard without pasting.
     fn deliver_to_cursor(&self, _text: &str) -> Result<bool, String> {
@@ -225,6 +240,7 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
     uploads: UploadLimits,
 ) -> warp::filters::BoxedFilter<(warp::reply::Response,)> {
     let auth_limiter = Arc::new(AuthRateLimiter::new());
+    let sync_route = sync::routes(ctx.clone(), auth_limiter.clone(), uploads.clone());
     let stream_route = super::stream::route(
         ctx.clone(),
         transcription_guard.clone(),
@@ -247,6 +263,7 @@ pub fn create_routes_with_limits<T: ServerContext + 'static>(
         .or(transcribe_route)
         .or(control_models_route)
         .or(stream_route)
+        .or(sync_route)
         .map(Reply::into_response)
         .boxed()
 }

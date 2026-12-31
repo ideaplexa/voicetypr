@@ -71,6 +71,12 @@ for (const path of allRustFiles()) {
   for (const match of source.matchAll(macros)) {
     const end = closing(source, match.index + match[0].length - 1, '(', ')');
     const call = source.slice(match.index, end + 1);
+    // QR and sync errors can quote entire credentials or private records.
+    // These modules must never emit log messages, even at trace level.
+    if (/(?:remote[\\/]lifecycle[\\/]pairing|remote[\\/]http[\\/]sync|account[\\/]sync[\\/]lan)\.rs$/.test(path)) {
+      report(path, source, match.index);
+      continue;
+    }
     // Direct arguments or captured format fields, not counts such as text.len().
     const names = 'base_url|model_path|file_path|log_path|models_dir|output_path|recording_file|text|transcript|url|host|domain|site|argv|command_line|window_title|title';
     const captures = new RegExp(`\\{(?:${names})(?:[}:])`).test(call);

@@ -234,6 +234,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let exit_code = builder
+        .plugin(remote::lifecycle::pairing::plugin())
         .setup(move |app| app_setup::setup_app(app, app_version))
         .invoke_handler(tauri::generate_handler![
             writing::tone::list_tone_profiles,

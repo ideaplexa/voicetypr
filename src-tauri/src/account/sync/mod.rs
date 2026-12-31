@@ -1,9 +1,10 @@
-//! Profile sync: carries the allow-listed writing profile between the devices of
-//! one account. It runs only when asked, and only while signed in.
+//! Account sync runs on demand while signed in. LAN sync uses the same profile
+//! mapper with a separate, password-authenticated desktop replica.
 //! Records hold user text: nothing here logs them.
 
 mod desktop;
 mod engine;
+pub(crate) mod lan;
 mod mapper;
 mod state;
 

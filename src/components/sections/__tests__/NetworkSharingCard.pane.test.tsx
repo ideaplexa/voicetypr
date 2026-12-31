@@ -37,6 +37,7 @@ describe("NetworkSharingCard settings pane", () => {
           server_name: "My-PC",
           active_connections: 1,
           password_configured: true,
+          can_pair: true,
           binding_results: [
             { ip: "192.168.1.20", success: true, error: null, interface_name: "Wi-Fi" },
           ],
@@ -67,6 +68,8 @@ describe("NetworkSharingCard settings pane", () => {
     renderWithProviders(<NetworkSharingCard pane />);
 
     const details = await screen.findByRole("button", { name: "Connection details" });
+    expect(screen.getByRole("button", { name: "Pair phone" })).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("plugin:mobile-pairing|get_remote_pairing_qr_payload");
     expect(screen.getByText("Only share on a network you trust")).toBeInTheDocument();
     expect(screen.getByText("Needed to connect.")).toBeInTheDocument();
     expect(
@@ -83,6 +86,17 @@ describe("NetworkSharingCard settings pane", () => {
     expect(screen.getByText("Firewall")).toBeInTheDocument();
     expect(screen.getByText("Allow model changes")).toBeInTheDocument();
     expect(screen.getByText("Allow paste at cursor")).toBeInTheDocument();
+  });
+
+  it.each([false, true])("hides pairing when the password is unusable (configured %s)", async (configured) => {
+    const base = mockInvoke.getMockImplementation() as (command: string) => Promise<object>;
+    mockInvoke.mockImplementation(async (command: string) => {
+      const result = await base(command);
+      return command === "get_sharing_status" ? { ...result, password_configured: configured, can_pair: false } : result;
+    });
+    renderWithProviders(<NetworkSharingCard pane />);
+    await screen.findByText("Only share on a network you trust");
+    expect(screen.queryByRole("button", { name: "Pair phone" })).toBeNull();
   });
 
   describe("before sharing starts", () => {
@@ -141,6 +155,7 @@ describe("NetworkSharingCard settings pane", () => {
       sharingOff({ password_configured: true });
       renderWithProviders(<NetworkSharingCard pane />);
       expect(await screen.findByText(/Your saved password will be used/)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Pair phone" })).toBeNull();
       await start();
       await waitFor(() =>
         expect(mockInvoke).toHaveBeenCalledWith(

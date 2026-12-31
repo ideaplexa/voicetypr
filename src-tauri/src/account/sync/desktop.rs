@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 
-struct AppProfile<'a>(&'a AppHandle);
+pub(super) struct AppProfile<'a>(pub(super) &'a AppHandle);
 
 impl ProfileStore for AppProfile<'_> {
     fn load(&self) -> Result<ProfileSnapshot, AccountError> {

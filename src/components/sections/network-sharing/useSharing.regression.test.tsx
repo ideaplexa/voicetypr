@@ -54,6 +54,7 @@ function sharingStatus(overrides: Partial<SharingStatus> = {}): SharingStatus {
     server_name: null,
     active_connections: 0,
     password_configured: false,
+    can_pair: false,
     binding_results: [],
     allow_model_control: false,
     allow_remote_paste: false,

@@ -398,10 +398,12 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
                         // transcription was in flight: never touch the cursor.
                         Some(false)
                     } else {
-                        let text_for_delivery = trimmed.to_string();
+                        let take = result.clone();
                         let ctx_for_delivery = ctx.clone();
                         let paste_result = tokio::task::spawn_blocking(move || {
-                            if ctx_for_delivery.stream_shutdown().is_cancelled()
+                            let text = ctx_for_delivery.prepare_paste(&take)?;
+                            if text.trim().is_empty()
+                                || ctx_for_delivery.stream_shutdown().is_cancelled()
                                 || !remote_paste_allowed(
                                     ctx_for_delivery.allow_remote_paste(),
                                     ctx_for_delivery.get_password().as_deref(),
@@ -409,7 +411,7 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
                             {
                                 return Ok(false);
                             }
-                            ctx_for_delivery.deliver_to_cursor(&text_for_delivery)
+                            ctx_for_delivery.deliver_to_cursor(&text)
                         })
                         .await
                         .unwrap_or_else(|error| Err(format!("delivery task failed: {error}")));
@@ -445,11 +447,8 @@ pub(super) async fn handle_transcribe<T: ServerContext + 'static>(
                 StatusCode::OK,
             ))
         }
-        Ok(Err(error)) => {
-            warn!(
-                "[Remote Server] Transcription FAILED on '{}': {}",
-                server_name, error
-            );
+        Ok(Err(_)) => {
+            warn!("[Remote Server] Transcription failed");
             Ok(warp::reply::with_status(
                 warp::reply::json(&ErrorResponse {
                     error: "transcription_failed".to_string(),

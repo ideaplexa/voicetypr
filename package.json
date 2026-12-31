@@ -59,6 +59,7 @@
     "cnfast": "^0.1.0",
     "lucide-react": "^1.33.0",
     "next-themes": "^0.4.6",
+    "qrcode.react": "4.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-error-boundary": "^6.1.3",

@@ -13,6 +13,7 @@ export interface SharingStatus {
   server_name: string | null;
   active_connections: number;
   password_configured: boolean;
+  can_pair: boolean;
   binding_results: BindingResult[];
   allow_model_control: boolean;
   allow_remote_paste: boolean;
