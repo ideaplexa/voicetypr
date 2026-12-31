@@ -440,14 +440,16 @@ pub(super) async fn local_candidates(app: &AppHandle) -> Vec<(String, String)> {
         .filter(|m| m.downloaded)
         .map(|m| (m.name, "parakeet".into()))
         .collect();
-    let whisper = app.state::<tokio::sync::RwLock<crate::whisper::manager::WhisperManager>>();
     models.extend(
-        whisper
+        app.state::<tokio::sync::RwLock<crate::whisper::manager::WhisperManager>>()
             .read()
             .await
             .get_downloaded_model_names()
             .into_iter()
             .map(|m| (m, "whisper".into())),
+    );
+    models.extend(
+        crate::tinyasr::manager::ready(app, "auto").then(|| ("tinyasr".into(), "tinyasr".into())),
     );
     models
 }

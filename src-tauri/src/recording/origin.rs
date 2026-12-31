@@ -57,7 +57,7 @@ impl Origin {
     pub(crate) fn allows_retry(&self, engine: Option<&str>, explicit_local: bool) -> bool {
         match engine {
             None => matches!(self, Self::Peer(_)),
-            Some("whisper" | "whisper.cpp" | "parakeet") => {
+            Some("tinyasr" | "whisper" | "whisper.cpp" | "parakeet") => {
                 explicit_local || matches!(self, Self::Local | Self::Unknown)
             }
             Some(id) => matches!(self, Self::Cloud(saved) if saved == id),

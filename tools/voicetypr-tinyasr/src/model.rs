@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::F32Ext;
 use crate::fbank::{BINS, Fbank};
 use crate::pool::{copy, give, zeros};
@@ -96,7 +96,7 @@ impl Ints<'_> {
             self.raw[i] as i8
         } else {
             let b = self.raw[i / 2];
-            (if i % 2 == 0 { b & 15 } else { b >> 4 }) as i8 - 8
+            (if i.is_multiple_of(2) { b & 15 } else { b >> 4 }) as i8 - 8
         }
     }
 
@@ -425,7 +425,7 @@ impl<'a> Tensors<'a> {
         let b = Some(self.vec(&crate::compat::cat2(k, ".bias"), cout)?);
         let perm = |p: usize| (p % cin) * 9 + p / cin;
         let w = match data {
-            Data::Int(q) if q.row == kk && q.group == kk && kk % 16 == 0 => {
+            Data::Int(q) if q.row == kk && q.group == kk && kk.is_multiple_of(16) => {
                 Weight::Int(Quant::new(cout, kk, kk, q.bits == 4, |j, p| q.code(j, perm(p)), |j, _| q.scale(j, 0)))
             }
             data => {
@@ -896,7 +896,7 @@ struct Layer {
 }
 
 impl Layer {
-    fn forward(&self, x: &mut Vec<f32>, t: usize, st: Option<&mut LayerState>, left: usize, masked: &[bool], pe: &[f32]) {
+    fn forward(&self, x: &mut [f32], t: usize, st: Option<&mut LayerState>, left: usize, masked: &[bool], pe: &[f32]) {
         let orig = copy(x);
         let tk = left + t;
         let (mut key, mut nl, mut v1, mut v2, mut c1, mut c2) = (None, None, None, None, None, None);
@@ -984,7 +984,7 @@ impl Stack {
     }
 }
 
-fn run(layers: &[Layer], x: &mut Vec<f32>, t: usize, st: Option<&mut [LayerState]>, left: usize, masked: &[bool], pos_dim: usize) {
+fn run(layers: &[Layer], x: &mut [f32], t: usize, st: Option<&mut [LayerState]>, left: usize, masked: &[bool], pos_dim: usize) {
     // the relative-position encodings depend on (left, t) alone: once for all the layers of the stack
     let np = left + 2 * t - 1;
     let mut pe = vec![0.0; np * pos_dim];
@@ -1572,10 +1572,9 @@ impl Model {
                     bypass_mid: w.vec(&crate::compat::cat2(&p, ".bypass_mid.bypass_scale"), dim)?,
                 };
                 // the streaming state of every layer is laid out as layer 0's
-                if let Some(l0) = layers.first() {
-                    if layer.sa1.inp.n() != l0.sa1.inp.n() || layer.sa2.inp.n() != l0.sa2.inp.n() {
-                        return Err(SHAPE);
-                    }
+                if let Some(l0) = layers.first()
+                    && (layer.sa1.inp.n() != l0.sa1.inp.n() || layer.sa2.inp.n() != l0.sa2.inp.n()) {
+                    return Err(SHAPE);
                 }
                 layers.push(layer);
             }
@@ -1630,7 +1629,7 @@ impl Model {
         // decoder: embedding (vocabulary x dec_dim, dec_dim in groups of 4) and its convolution over `context` tokens
         let (dd, demb) = w.take("decoder.embedding.weight")?;
         let dec_dim: usize = dd.get(1..).map_or(0, |r| r.iter().product());
-        if dd.len() < 2 || dec_dim == 0 || dec_dim % 4 != 0 || dd[0] == 0 {
+        if dd.len() < 2 || dec_dim == 0 || !dec_dim.is_multiple_of(4) || dd[0] == 0 {
             return Err(SHAPE);
         }
         let dec_emb = match demb {
@@ -1644,7 +1643,7 @@ impl Model {
         let dec_conv2_k = if w.cfg.contains_key("dec_conv2_k") { w.c("dec_conv2_k", 0, 16)? } else { 0 };
         let k1 = if dec_conv2_k > 1 {
             let k = context.checked_sub(dec_conv2_k - 1).ok_or(SETTING)?;
-            if k == 0 || dec_dim % 2 != 0 {
+            if k == 0 || !dec_dim.is_multiple_of(2) {
                 return Err(SHAPE);
             }
             k
@@ -1653,7 +1652,7 @@ impl Model {
         };
         let dec_conv_raw = w.vec("decoder.conv.weight", dec_dim * 4 * k1)?;
         // Pack dec_conv into ((g * k1 + k) * 4 + i) * 4 + (o % 4) when dec_dim % 4 == 0 for fast NEON 4x4 grouped conv.
-        let dec_conv = if dec_dim % 4 == 0 {
+        let dec_conv = if dec_dim.is_multiple_of(4) {
             let ng = dec_dim / 4;
             let mut packed = vec![0.0f32; ng * k1 * 16];
             for g in 0..ng {
@@ -2020,13 +2019,14 @@ impl Model {
             self.dec_emb.row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
         }
         let mut h1 = vec![0.0f32; k2 * d];
-        if d % 4 == 0 {
+        if d.is_multiple_of(4) {
             for t in 0..k2 {
                 crate::kernels::dec_conv_g4(&self.dec_conv, &rows[t * d..(t + k1) * d], d, k1, &mut h1[t * d..(t + 1) * d]);
             }
         } else {
             for t in 0..k2 {
                 let h1_t = &mut h1[t * d..(t + 1) * d];
+                #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
                 for o in 0..d {
                     let g = o / 4;
                     let mut a = 0.0;
@@ -2075,9 +2075,10 @@ impl Model {
             self.dec_emb.row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
         }
         let mut y = vec![0.0; d];
-        if d % 4 == 0 {
+        if d.is_multiple_of(4) {
             crate::kernels::dec_conv_g4(&self.dec_conv, &rows, d, c, &mut y);
         } else {
+            #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
             for o in 0..d {
                 let g = o / 4;
                 let mut a = 0.0;
@@ -2137,6 +2138,7 @@ impl Model {
     /// modified_beam_search (icefall beam_search.py): per frame, every hypothesis is extended by its log-softmax over the
     /// language's tokens; the `beam` best (hypothesis, token) pairs survive, blank keeping the text; at most one token
     /// per frame; hypotheses with the same tokens are merged (log-add). Continues from `hyps`.
+    #[expect(clippy::too_many_arguments, reason = "preserve the upstream inference interface")]
     fn beam_rnnt(
         &self,
         enc: &[f32],
@@ -2622,7 +2624,8 @@ impl<'m> Stream<'m> {
         let (win, step) = (self.window(), 2 * self.m.chunk);
         while self.chunks * step + win <= self.nfeat {
             let s = self.chunks * step - self.feat0;
-            let t = self.chunk(&self.feats[s * BINS..(s + win) * BINS].to_vec());
+            let window = self.feats[s * BINS..(s + win) * BINS].to_vec();
+            let t = self.chunk(&window);
             out.extend(t);
             self.chunks += 1;
         }

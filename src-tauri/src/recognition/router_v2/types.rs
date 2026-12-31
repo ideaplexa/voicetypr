@@ -115,7 +115,7 @@ impl RerouteDecision {
 
 pub(crate) fn compute_target(engine: &str) -> ComputeTarget {
     match engine {
-        "whisper" | "whisper.cpp" | "parakeet" => ComputeTarget::Local,
+        "tinyasr" | "whisper" | "whisper.cpp" | "parakeet" => ComputeTarget::Local,
         "remote" => ComputeTarget::Remote,
         _ => ComputeTarget::Cloud,
     }

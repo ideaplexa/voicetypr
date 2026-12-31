@@ -9,6 +9,7 @@ use crate::whisper;
 /// Snapshot of recognition engine availability
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RecognitionAvailabilitySnapshot {
+    pub tinyasr_available: bool,
     pub whisper_available: bool,
     pub parakeet_available: bool,
     pub cloud_selected: bool,
@@ -21,7 +22,8 @@ pub struct RecognitionAvailabilitySnapshot {
 
 impl RecognitionAvailabilitySnapshot {
     pub fn any_available(&self) -> bool {
-        self.whisper_available
+        self.tinyasr_available
+            || self.whisper_available
             || self.parakeet_available
             || (self.cloud_selected && self.cloud_ready)
             || self.remote_available
@@ -50,7 +52,7 @@ fn selection_error(
     }
 }
 
-/// Only a selected, missing Parakeet model needs an early capture guard.
+/// Guard a missing Parakeet model or TinyASR language pack before capture.
 /// Other engines retain their existing stop-time selection and fallback paths.
 pub async fn selected_model_error(
     app: &tauri::AppHandle,
@@ -68,6 +70,15 @@ pub async fn selected_model_error(
         .get("current_model")
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default();
+    if engine == "tinyasr" {
+        let language = store
+            .get("speech_language")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "en".into());
+        return (!crate::tinyasr::manager::ready(app, &language)).then_some(
+            "Download a matching TinyASR language pack in Transcription before recording.",
+        );
+    }
     if engine != "parakeet" || model.is_empty() {
         return None;
     }
@@ -122,6 +133,7 @@ mod selected_model_tests {
     #[test]
     fn missing_selected_parakeet_fails_even_with_whisper_available() {
         let availability = RecognitionAvailabilitySnapshot {
+            tinyasr_available: false,
             whisper_available: true,
             parakeet_available: false,
             cloud_selected: false,
@@ -164,6 +176,7 @@ mod selected_model_tests {
 
     fn available_whisper() -> RecognitionAvailabilitySnapshot {
         RecognitionAvailabilitySnapshot {
+            tinyasr_available: false,
             whisper_available: true,
             parakeet_available: false,
             cloud_selected: false,
@@ -255,6 +268,7 @@ pub async fn recognition_availability_snapshot(
         };
 
     RecognitionAvailabilitySnapshot {
+        tinyasr_available: crate::tinyasr::manager::ready(app, "auto"),
         whisper_available,
         parakeet_available,
         cloud_selected,
@@ -549,6 +563,12 @@ pub async fn auto_select_model_if_needed(
         }
     }
 
+    if selection.is_none()
+        && availability.tinyasr_available
+        && crate::tinyasr::manager::ready(app, &settings.speech_language)
+    {
+        selection = Some(("tinyasr".into(), "tinyasr".into()));
+    }
     if selection.is_none() && availability.cloud_selected && availability.cloud_ready {
         if let Some(engine) = initial_engine.as_ref().and_then(|v| v.as_str()) {
             if crate::cloud_stt::CloudProvider::from_id(engine).is_some() {
@@ -622,98 +642,5 @@ pub async fn auto_select_model_if_needed(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::RecognitionAvailabilitySnapshot;
-    use crate::remote::settings::{ConnectionStatus, RemoteSettings};
-    #[test]
-    fn remote_availability_snapshot_reports_no_active_remote_as_unresolved() {
-        let settings = RemoteSettings::default();
-
-        let (remote_selected, remote_status, remote_last_checked, remote_available) =
-            super::remote_availability_from_settings(Some(&settings));
-
-        assert!(!remote_selected);
-        assert_eq!(remote_status, ConnectionStatus::Unknown);
-        assert_eq!(remote_last_checked, 0);
-        assert!(!remote_available);
-    }
-
-    #[test]
-    fn remote_availability_snapshot_reports_structured_remote_state() {
-        let mut settings = RemoteSettings::default();
-        let conn = settings.add_connection(
-            "192.168.1.10".to_string(),
-            47842,
-            None,
-            Some("Remote".to_string()),
-            None,
-        );
-        let conn_id = conn.id.clone();
-        settings
-            .set_active_connection(Some(conn_id.clone()))
-            .unwrap();
-        let active = settings
-            .saved_connections
-            .iter_mut()
-            .find(|c| c.id == conn_id)
-            .expect("active connection should exist");
-        active.status = ConnectionStatus::Unknown;
-        active.last_checked = 1_717_000_000_000;
-
-        let (remote_selected, remote_status, remote_last_checked, remote_available) =
-            super::remote_availability_from_settings(Some(&settings));
-
-        assert!(remote_selected);
-        assert_eq!(remote_status, ConnectionStatus::Unknown);
-        assert_eq!(remote_last_checked, 1_717_000_000_000);
-        assert!(!remote_available);
-    }
-
-    #[test]
-    fn any_available_is_true_when_authenticated_remote_is_available() {
-        let snapshot = RecognitionAvailabilitySnapshot {
-            whisper_available: false,
-            parakeet_available: false,
-            cloud_selected: false,
-            cloud_ready: false,
-            remote_selected: true,
-            remote_status: ConnectionStatus::Online,
-            remote_last_checked: 1,
-            remote_available: true,
-        };
-
-        assert!(snapshot.any_available());
-    }
-
-    #[test]
-    fn any_available_is_false_when_remote_is_only_selected() {
-        let snapshot = RecognitionAvailabilitySnapshot {
-            whisper_available: false,
-            parakeet_available: false,
-            cloud_selected: false,
-            cloud_ready: false,
-            remote_selected: true,
-            remote_status: ConnectionStatus::Unknown,
-            remote_last_checked: 1,
-            remote_available: false,
-        };
-
-        assert!(!snapshot.any_available());
-    }
-
-    #[test]
-    fn any_available_is_false_when_nothing_is_ready() {
-        let snapshot = RecognitionAvailabilitySnapshot {
-            whisper_available: false,
-            parakeet_available: false,
-            cloud_selected: false,
-            cloud_ready: false,
-            remote_selected: false,
-            remote_status: ConnectionStatus::Unknown,
-            remote_last_checked: 0,
-            remote_available: false,
-        };
-
-        assert!(!snapshot.any_available());
-    }
-}
+#[path = "model_selection_tests.rs"]
+mod tests;

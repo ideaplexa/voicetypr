@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::F32Ext;
 
 // Micro-kernel tile: MR rows x NR columns of accumulators. aarch64 has 32 vector registers
@@ -156,6 +156,7 @@ fn blocked(a: &[f32], b: &(dyn Panels + Sync), bias: Option<&[f32]>, out: &mut [
             #[allow(unsafe_code)]
             // SAFETY: the level was detected on this CPU (`x86`)
             match x86() {
+                #[cfg(feature = "avx512")]
                 X86::Avx512 => unsafe { x86::rows_avx512(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
                 X86::Avx2 | X86::Avx => unsafe { x86::rows_avx(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols) },
                 X86::Sse2 => rows(&a[i0 * k..i1 * k], k, panel, &init, o, n, cols),
@@ -647,7 +648,7 @@ fn swoosh_affine4(x: &mut [f32], a: f32, b: f32, shift: f32, c: f32) {
 /// `swoosh` (model.rs) on NEON / WASM SIMD128: softplus(v - shift) - 0.08 v - c. x.len() a multiple of 4.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
 pub fn swoosh4(x: &mut [f32], shift: f32, c: f32) {
-    assert!(x.len() % 4 == 0);
+    assert!(x.len().is_multiple_of(4));
     #[cfg(target_arch = "aarch64")]
     swoosh_affine4(x, 1.0, 1.0, shift, c);
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -657,7 +658,7 @@ pub fn swoosh4(x: &mut [f32], shift: f32, c: f32) {
 /// `swash` (zapformer.rs) on NEON / WASM SIMD128: 0.25 * softplus(4*v - 1.0) - 0.08*v - 0.07831542.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
 pub fn swash4(x: &mut [f32]) {
-    assert!(x.len() % 4 == 0);
+    assert!(x.len().is_multiple_of(4));
     #[cfg(target_arch = "aarch64")]
     swoosh_affine4(x, 0.25, 4.0, 1.0, 0.078_315_42);
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -676,7 +677,6 @@ pub fn sigmoid_inplace(x: &mut [f32]) {
     #[cfg(target_arch = "aarch64")]
     {
         logistic_neon(x, false);
-        return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -696,7 +696,7 @@ pub fn sigmoid_inplace(x: &mut [f32]) {
 /// `silu` (zapformer.rs) on NEON, 16 values (4 vectors in lockstep) at a time: v / (1 + exp(-v)).
 #[cfg(target_arch = "aarch64")]
 pub fn silu4(x: &mut [f32]) {
-    assert!(x.len() % 4 == 0);
+    assert!(x.len().is_multiple_of(4));
     logistic_neon(x, true);
 }
 
@@ -775,7 +775,7 @@ fn logistic_neon(x: &mut [f32], mul_x: bool) {
 /// `rows` is `k1` consecutive rows of length `d`, starting at the desired time offset.
 /// Writes `out[0..d] = relu(sum_{k,i} w[g,k,i,o] * rows[k*d + 4*g + i])`.
 pub fn dec_conv_g4(w: &[f32], rows: &[f32], d: usize, k1: usize, out: &mut [f32]) {
-    assert!(d % 4 == 0 && out.len() >= d && rows.len() >= k1 * d && w.len() >= (d / 4) * k1 * 16);
+    assert!(d.is_multiple_of(4) && out.len() >= d && rows.len() >= k1 * d && w.len() >= (d / 4) * k1 * 16);
     #[cfg(target_arch = "aarch64")]
     #[allow(unsafe_code)]
     // SAFETY: NEON is mandatory on aarch64; all slice lengths are asserted above.
@@ -805,7 +805,6 @@ pub fn dec_conv_g4(w: &[f32], rows: &[f32], d: usize, k1: usize, out: &mut [f32]
             }
             vst1q_f32(op.add(g * 4), vmaxq_f32(acc, zero));
         }
-        return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -940,7 +939,6 @@ pub fn softmax_inplace(x: &mut [f32]) {
         for v in &mut x[n16..] {
             *v *= inv;
         }
-        return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -1076,7 +1074,6 @@ pub fn gelu_inplace(x: &mut [f32]) {
             let erf = 1.0 - poly * exp(-z * z);
             *v = 0.5 * *v * (1.0 + if z < 0.0 { -erf } else { erf });
         }
-        return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -1125,7 +1122,7 @@ pub fn sum_sq(x: &[f32]) -> f32 {
         for &v in &x[n16..] {
             sum += v * v;
         }
-        return sum;
+        sum
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     return wasm::sum_sq(x);
@@ -1176,7 +1173,7 @@ pub fn sum_diff_sq(x: &[f32], b: &[f32]) -> f32 {
             let d = v - bv;
             sum += d * d;
         }
-        return sum;
+        sum
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     return wasm::sum_diff_sq(x, b);
@@ -1270,7 +1267,6 @@ pub fn layer_norm_inplace(x: &mut [f32], d: usize, w: &[f32], b: &[f32]) {
                 *v = (*v - mean) * inv * wv + bv;
             }
         }
-        return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -1302,6 +1298,7 @@ pub fn vector<R>(f: impl FnOnce() -> R) -> R {
         fn avx2<R>(f: impl FnOnce() -> R) -> R {
             f()
         }
+        #[cfg(feature = "avx512")]
         #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
         fn avx512<R>(f: impl FnOnce() -> R) -> R {
             f()
@@ -1309,6 +1306,7 @@ pub fn vector<R>(f: impl FnOnce() -> R) -> R {
         #[allow(unsafe_code)]
         // SAFETY: the level was detected on this CPU (`x86`).
         match x86() {
+            #[cfg(feature = "avx512")]
             X86::Avx512 => return unsafe { avx512(f) },
             X86::Avx2 => return unsafe { avx2(f) },
             X86::Avx => return unsafe { avx(f) },
@@ -1589,7 +1587,7 @@ impl Quant {
 
     /// `lay`: the layout of the path that will multiply it.
     fn with_layout(n: usize, k: usize, group: usize, int4: bool, lay: Lay, code: impl Fn(usize, usize) -> i8, scale: impl Fn(usize, usize) -> f32) -> Quant {
-        assert!(n > 0 && group > 0 && group % 16 == 0 && k % group == 0);
+        assert!(n > 0 && group > 0 && group.is_multiple_of(16) && k.is_multiple_of(group));
         let wd = lay.width();
         let pb = k * wd / if int4 { 2 } else { 1 };
         let ng = k / group;
@@ -1656,7 +1654,7 @@ impl Quant {
     /// `gemm` of m rows; `wide`: they are the m / 2 rows of `a` as (hi, lo) pairs of int8 rows (`gemm_wide`).
     fn gemm_as(&self, a: &[f32], m: usize, bias: Option<&[f32]>, wide: bool) -> Vec<f32> {
         let per = if wide { 2 } else { 1 }; // rows of the product per row of `a`
-        assert!(m % per == 0 && a.len() >= m / per * self.k);
+        assert!(m.is_multiple_of(per) && a.len() >= m / per * self.k);
         let a = &a[..m / per * self.k];
         let path = path();
         assert!(!wide || !matches!(path, Path::F32 | Path::X86), "16-bit activations: integer kernels only");
@@ -1757,10 +1755,10 @@ impl Quant {
             #[allow(unsafe_code)]
             // SAFETY: the level was detected on this CPU (`x86`).
             unsafe {
-                if lvl == X86::Avx512 {
-                    x86::quant_avx512(self, a, m, &init, jp0, jp1, &mut o, w)
-                } else {
-                    x86::quant_avx2(self, a, m, &init, jp0, jp1, &mut o, w)
+                match lvl {
+                    #[cfg(feature = "avx512")]
+                    X86::Avx512 => x86::quant_avx512(self, a, m, &init, jp0, jp1, &mut o, w),
+                    _ => x86::quant_avx2(self, a, m, &init, jp0, jp1, &mut o, w),
                 }
             }
             o
@@ -1829,7 +1827,7 @@ impl Quant {
         #[allow(unsafe_code)]
         if path == Path::Mmla && (p1 - p0 == 1 || p1 - p0 == 2) && (2 * p1) <= m && g % 16 == 0 && k % g == 0 {
             let pairs = p1 - p0;
-            let o0 = (2 * p0 - r0) * stride - c0;
+            let row_offset = (2 * p0 - r0) * stride;
             assert!(act.q.len() >= pairs * 2 * k && act.s.len() >= pairs * ng * 4);
             while jp + 2 <= jp1 && (jp + 2) * 8 <= n {
                 let j0 = jp * 8;
@@ -1837,12 +1835,13 @@ impl Quant {
                 let w1 = &self.w[(jp + 1) * pb..(jp + 2) * pb];
                 let sw0 = &self.s[jp * ng * 8..(jp + 1) * ng * 8];
                 let sw1 = &self.s[(jp + 1) * ng * 8..(jp + 2) * ng * 8];
-                assert!(o0 + j0 + (2 * pairs - 1) * stride + 16 <= out.len());
+                let offset = row_offset + (j0 - c0);
+                assert!(offset + (2 * pairs - 1) * stride + 16 <= out.len());
                 assert!(w0.len() >= k * if self.int4 { 4 } else { 8 } && w1.len() >= k * if self.int4 { 4 } else { 8 });
                 assert!(sw0.len() >= ng * 8 && sw1.len() >= ng * 8);
                 // SAFETY: all slices and bounds are asserted above; i8mm is enabled on Path::Mmla.
                 unsafe {
-                    let op = out[o0 + j0..].as_mut_ptr();
+                    let op = out[offset..].as_mut_ptr();
                     let bp = bias[j0..].as_ptr();
                     for pp in 0..pairs {
                         let qa = act.q.as_ptr().add(pp * 2 * k);
@@ -2130,7 +2129,7 @@ impl Quant {
 fn tile4(rr: usize, int4: bool, a: &[i8], sa: &[f32], w: &[u8], sw: &[f32], k: usize, g: usize, t: &mut [[f32; 8]; 4]) {
     let ng = k / g;
     assert!((1..=4).contains(&rr) && a.len() >= rr * k && sa.len() >= rr * ng);
-    assert!(w.len() >= k * if int4 { 4 } else { 8 } && sw.len() >= ng * 8 && g % 16 == 0 && k % g == 0);
+    assert!(w.len() >= k * if int4 { 4 } else { 8 } && sw.len() >= ng * 8 && g.is_multiple_of(16) && k.is_multiple_of(g));
     for r in 0..rr {
         for o in 0..8 {
             let mut f = 0f32;
@@ -2153,8 +2152,8 @@ fn tile4(rr: usize, int4: bool, a: &[i8], sa: &[f32], w: &[u8], sw: &[f32], k: u
 fn pack_act(a: &[f32], m: usize, k: usize, g: usize) -> Act {
     let pairs = m.div_ceil(2);
     let ng = k / g;
-    let mut q = if m % 2 == 0 { crate::pool::any_i8(pairs * 2 * k) } else { crate::pool::zeros_i8(pairs * 2 * k) };
-    let mut s = if m % 2 == 0 { crate::pool::any(pairs * ng * 4) } else { crate::pool::zeros(pairs * ng * 4) };
+    let mut q = if m.is_multiple_of(2) { crate::pool::any_i8(pairs * 2 * k) } else { crate::pool::zeros_i8(pairs * 2 * k) };
+    let mut s = if m.is_multiple_of(2) { crate::pool::any(pairs * ng * 4) } else { crate::pool::zeros(pairs * ng * 4) };
     for p in 0..pairs {
         let r0 = 2 * p;
         let dst = &mut q[p * 2 * k..(p + 1) * 2 * k];
@@ -2231,7 +2230,7 @@ fn pack_rows(a: &[f32], m: usize, k: usize, g: usize) -> (Vec<i8>, Vec<f32>) {
 #[allow(unsafe_code)]
 fn quant_group_neon(x: &[f32], inv: f32, out: &mut [i8]) {
     use core::arch::aarch64::*;
-    assert!(x.len() == out.len() && x.len() % 16 == 0);
+    assert!(x.len() == out.len() && x.len().is_multiple_of(16));
     // SAFETY: NEON is mandatory on aarch64; slices have identical lengths divisible by 16 (asserted).
     unsafe {
         let v = vdupq_n_f32(inv);
@@ -2361,7 +2360,7 @@ fn absmax(x: &[f32]) -> f32 {
             m1 = vmaxnmq_f32(m1, vabsq_f32(vld1q_f32(p.add(4))));
         }
         let m = vmaxnmq_f32(vmaxnmq_f32(m0, m1), vmaxnmq_f32(m2, m3));
-        return vmaxnmvq_f32(m);
+        vmaxnmvq_f32(m)
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     return wasm::absmax(x);
@@ -2419,7 +2418,7 @@ fn quant8(x: &[f32], inv: f32, out: &mut [i8]) {
 fn tile(path: Path, rp: usize, int4: bool, a: &[i8], sa: &[f32], w: &[u8], sw: &[f32], k: usize, g: usize, t: &mut [[[f32; 4]; 4]; RPMAX]) {
     let ng = k / g;
     assert!((1..=RPMAX).contains(&rp) && (rp <= 2 || path == Path::Mmla) && a.len() >= rp * 2 * k && sa.len() >= rp * ng * 4);
-    assert!(w.len() >= k * if int4 { 4 } else { 8 } && sw.len() >= ng * 8 && g % 16 == 0 && k % g == 0);
+    assert!(w.len() >= k * if int4 { 4 } else { 8 } && sw.len() >= ng * 8 && g.is_multiple_of(16) && k.is_multiple_of(g));
     match path {
         #[cfg(target_arch = "aarch64")]
         Path::Mmla | Path::Neon => {
@@ -2488,12 +2487,13 @@ fn tile_scalar(rp: usize, int4: bool, a: &[i8], sa: &[f32], w: &[u8], sw: &[f32]
         let base = (o / 2) * 16 + (o % 2) * 8 + kk % 8;
         if int4 {
             let b = w[base + (kk / 16) * 64];
-            (if (kk / 8) % 2 == 0 { b << 4 } else { b & 0xf0 }) as i8 as i32
+            (if (kk / 8).is_multiple_of(2) { b << 4 } else { b & 0xf0 }) as i8 as i32
         } else {
             w[base + (kk / 8) * 64] as i8 as i32
         }
     };
     for r in 0..rp {
+        #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
         for pp in 0..4 {
             for (lane, &(ri, oi)) in MMLA_LANES.iter().enumerate() {
                 let o = 2 * pp + oi;
@@ -3970,7 +3970,7 @@ impl QuantF {
     pub fn new(n: usize, k: usize, code: impl Fn(usize, usize) -> i8, scale: impl Fn(usize) -> f32) -> QuantF {
         let int = (cfg!(target_arch = "aarch64") || cfg!(all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))
             && matches!(path(), Path::Neon | Path::Dot | Path::Mmla)
-            && k % 16 == 0;
+            && k.is_multiple_of(16);
         QuantF::new_as(n, k, int, code, scale)
     }
 
@@ -3981,6 +3981,7 @@ impl QuantF {
         }
         let mut q = vec![0i8; n.div_ceil(NR) * k * NR];
         let mut s = vec![0f32; n.div_ceil(NR) * NR];
+        #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
         for j in 0..n {
             let (panel, l) = (j / NR, j % NR);
             for p in 0..k {
@@ -4017,6 +4018,7 @@ impl QuantF {
                     fn avx2(q: &QuantF, a: &[f32], m: usize, bias: Option<&[f32]>, jp0: usize, jp1: usize, o: &mut [f32]) {
                         q.panels_small(a, m, bias, jp0, jp1, o)
                     }
+                    #[cfg(feature = "avx512")]
                     #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
                     fn avx512(q: &QuantF, a: &[f32], m: usize, bias: Option<&[f32]>, jp0: usize, jp1: usize, o: &mut [f32]) {
                         q.panels_small(a, m, bias, jp0, jp1, o)
@@ -4024,6 +4026,7 @@ impl QuantF {
                     #[allow(unsafe_code)]
                     // SAFETY: the level was detected on this CPU (`x86`).
                     match x86() {
+                        #[cfg(feature = "avx512")]
                         X86::Avx512 => unsafe { avx512(self, a, m, bias, jp0, jp1, &mut o) },
                         X86::Avx2 => unsafe { avx2(self, a, m, bias, jp0, jp1, &mut o) },
                         X86::Avx => unsafe { avx(self, a, m, bias, jp0, jp1, &mut o) },
@@ -4125,7 +4128,12 @@ impl QuantF {
         let start = {
             let mut jp = jp0;
             let lvl = x86();
-            let pp = if m <= 2 && lvl >= X86::Avx { 4 } else if m <= 4 && lvl >= X86::Avx512 { 2 } else { 0 };
+            let pp = match lvl {
+                #[cfg(feature = "avx512")]
+                X86::Avx512 if m > 2 && m <= 4 => 2,
+                _ if m <= 2 && lvl >= X86::Avx => 4,
+                _ => 0,
+            };
             if pp > 0 {
                 let zero = [0f32; 4 * NR];
                 while jp + pp <= jp1 && (jp + pp) * NR <= n {
@@ -4139,9 +4147,13 @@ impl QuantF {
                     unsafe {
                         let (q, sc, op) = (self.q.as_ptr().add(jp * k * NR), self.s.as_ptr().add(jp * NR), o.as_mut_ptr().add(c0));
                         match (lvl, m) {
+                            #[cfg(feature = "avx512")]
                             (X86::Avx512, 4) => x86::q8p_avx512::<4, 2>(a.as_ptr(), k, q, sc, init.as_ptr(), op, w),
+                            #[cfg(feature = "avx512")]
                             (X86::Avx512, 3) => x86::q8p_avx512::<3, 2>(a.as_ptr(), k, q, sc, init.as_ptr(), op, w),
+                            #[cfg(feature = "avx512")]
                             (X86::Avx512, 2) => x86::q8p_avx512::<2, 4>(a.as_ptr(), k, q, sc, init.as_ptr(), op, w),
+                            #[cfg(feature = "avx512")]
                             (X86::Avx512, _) => x86::q8p_avx512::<1, 4>(a.as_ptr(), k, q, sc, init.as_ptr(), op, w),
                             (X86::Avx2, 2) => x86::q8p_avx2::<2>(a.as_ptr(), k, q, sc, init.as_ptr(), op, w),
                             (X86::Avx2, _) => x86::q8p_avx2::<1>(a.as_ptr(), k, q, sc, init.as_ptr(), op, w),
@@ -4176,6 +4188,7 @@ impl QuantF {
                     2 => kernel_q8::<2>(a, k, panel, sc, &init, (&mut tile[..2]).try_into().unwrap()),
                     _ => kernel_q8::<1>(a, k, panel, sc, &init, (&mut tile[..1]).try_into().unwrap()),
                 }
+                #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
                 for r in 0..rows {
                     let o0 = (i + r) * w + (jp - jp0) * NR;
                     o[o0..o0 + NR].copy_from_slice(&tile[r]);
@@ -4212,8 +4225,8 @@ pub fn gemm_attn_qk(q: &[f32], rows: usize, k: &[f32], tk: usize, dh: usize, k_s
     let p = path();
     let use_int8 = matches!(p, Path::Dot | Path::Mmla)
         || (cfg!(all(target_arch = "wasm32", target_feature = "simd128", not(target_feature = "relaxed-simd"))) && p == Path::Wasm);
-    if use_int8 && dh >= 16 && dh % 16 == 0 && rows >= 128 && tk >= 128 {
-        let group = if dh % 64 == 0 { 64 } else if dh % 32 == 0 { 32 } else { 16 };
+    if use_int8 && dh >= 16 && dh.is_multiple_of(16) && rows >= 128 && tk >= 128 {
+        let group = if dh.is_multiple_of(64) { 64 } else if dh.is_multiple_of(32) { 32 } else { 16 };
         let ng = dh / group;
         let lay = if p == Path::Dot { Lay::Dot4 } else { Lay::Pair };
         let wd = lay.width();
@@ -4296,6 +4309,7 @@ pub fn gemm_attn_wv(att: &[f32], rows: usize, tk: usize, v: &[f32], dh: usize, v
                     }
                 }
                 if len < G {
+                    #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
                     for o in 0..cols {
                         tile[o][len..G].fill(0.0);
                     }
@@ -4389,6 +4403,7 @@ pub enum X86 {
     Sse2,
     Avx,
     Avx2,
+    #[cfg(feature = "avx512")]
     Avx512,
 }
 
@@ -4399,14 +4414,17 @@ pub fn x86() -> X86 {
     static L: AtomicU8 = AtomicU8::new(0);
     let v = L.load(Ordering::Relaxed);
     if v != 0 {
-        return [X86::Sse2, X86::Avx, X86::Avx2, X86::Avx512][v as usize - 1];
+        return [X86::Sse2, X86::Avx, X86::Avx2, #[cfg(feature = "avx512")] X86::Avx512][v as usize - 1];
     }
     #[cfg(feature = "std")]
     let l = {
         use std::arch::is_x86_feature_detected as has;
         let avx2 = has!("avx2") && has!("fma");
+        #[cfg(feature = "avx512")]
         let avx512 = avx2 && has!("avx512f") && has!("avx512bw") && has!("avx512dq") && has!("avx512vl");
-        let l = if avx512 { X86::Avx512 } else if avx2 { X86::Avx2 } else if has!("avx") { X86::Avx } else { X86::Sse2 };
+        let l = if avx2 { X86::Avx2 } else if has!("avx") { X86::Avx } else { X86::Sse2 };
+        #[cfg(feature = "avx512")]
+        let l = if avx512 { X86::Avx512 } else { l };
         match std::env::var("TINYASR_X86").as_deref() {
             Ok("sse2") => X86::Sse2,
             Ok("avx") => l.min(X86::Avx),
@@ -4415,15 +4433,15 @@ pub fn x86() -> X86 {
         }
     };
     #[cfg(not(feature = "std"))]
-    let l = if cfg!(all(target_feature = "avx512f", target_feature = "avx512bw", target_feature = "avx512dq", target_feature = "avx512vl")) {
-        X86::Avx512
-    } else if cfg!(all(target_feature = "avx2", target_feature = "fma")) {
+    let l = if cfg!(all(target_feature = "avx2", target_feature = "fma")) {
         X86::Avx2
     } else if cfg!(target_feature = "avx") {
         X86::Avx
     } else {
         X86::Sse2
     };
+    #[cfg(all(not(feature = "std"), feature = "avx512", target_feature = "avx512f", target_feature = "avx512bw", target_feature = "avx512dq", target_feature = "avx512vl"))]
+    let l = if l == X86::Avx2 { X86::Avx512 } else { l };
     L.store(l as u8 + 1, Ordering::Relaxed);
     l
 }
@@ -4444,12 +4462,16 @@ impl ActX {
     fn new(a: &[f32], m: usize, k: usize, g: usize) -> ActX {
         let ng = k / g;
         let (mut q, mut s, mut sum) = (vec![0i8; m * k], vec![0f32; m * ng], vec![0i32; m * ng]);
-        if g % 16 == 0 && x86() >= X86::Avx {
+        if g.is_multiple_of(16) && x86() >= X86::Avx {
             assert!(a.len() >= m * k);
             #[allow(unsafe_code)]
             // SAFETY: a holds m rows of k, q m x k, s and sum m x ng (just made); the level was detected on this CPU.
             unsafe {
-                if x86() >= X86::Avx512 { x86::act_avx512(a, m, k, g, &mut q, &mut s, &mut sum) } else { x86::act_avx(a, m, k, g, &mut q, &mut s, &mut sum) }
+                match x86() {
+                    #[cfg(feature = "avx512")]
+                    X86::Avx512 => x86::act_avx512(a, m, k, g, &mut q, &mut s, &mut sum),
+                    _ => x86::act_avx(a, m, k, g, &mut q, &mut s, &mut sum),
+                }
             }
             return ActX { q, s, sum, k, ng };
         }
@@ -4498,6 +4520,7 @@ pub enum IntX86 {
     /// AVX-VNNI (Alder Lake, Zen 5 on): `vpdpbusd` on ymm.
     AvxVnni,
     /// AVX-512 VNNI (Ice Lake, Zen 4 on): `vpdpbusd` on zmm.
+    #[cfg(feature = "avx512")]
     Avx512Vnni,
 }
 
@@ -4510,9 +4533,11 @@ pub fn int_x86() -> IntX86 {
             use std::arch::is_x86_feature_detected as has;
             let lvl = x86();
             let forced = std::env::var("TINYASR_INT_X86");
+            #[cfg(feature = "avx512")]
             if lvl >= X86::Avx512 && has!("avx512vnni") && forced.as_deref().is_err() {
-                IntX86::Avx512Vnni
-            } else if lvl >= X86::Avx2 && has!("avxvnni") && forced.as_deref() != Ok("avx2") {
+                return IntX86::Avx512Vnni;
+            }
+            if lvl >= X86::Avx2 && has!("avxvnni") && forced.as_deref() != Ok("avx2") {
                 IntX86::AvxVnni
             } else if lvl >= X86::Avx2 {
                 IntX86::Avx2
@@ -4522,14 +4547,18 @@ pub fn int_x86() -> IntX86 {
         })
     }
     #[cfg(not(feature = "std"))]
-    if cfg!(all(target_feature = "avx512f", target_feature = "avx512bw", target_feature = "avx512dq", target_feature = "avx512vl", target_feature = "avx512vnni")) {
-        IntX86::Avx512Vnni
-    } else if cfg!(all(target_feature = "avxvnni", target_feature = "avx2", target_feature = "fma")) {
-        IntX86::AvxVnni
-    } else if cfg!(all(target_feature = "avx2", target_feature = "fma")) {
-        IntX86::Avx2
-    } else {
-        IntX86::Avx
+    {
+        #[cfg(feature = "avx512")]
+        if x86() == X86::Avx512 && cfg!(target_feature = "avx512vnni") {
+            return IntX86::Avx512Vnni;
+        }
+        if cfg!(all(target_feature = "avxvnni", target_feature = "avx2", target_feature = "fma")) {
+            IntX86::AvxVnni
+        } else if cfg!(all(target_feature = "avx2", target_feature = "fma")) {
+            IntX86::Avx2
+        } else {
+            IntX86::Avx
+        }
     }
 }
 
@@ -4564,6 +4593,7 @@ mod x86 {
 
     /// `kernel` on AVX-512: R rows x 16 columns, one zmm accumulator per row.
     #[inline(always)]
+    #[cfg(feature = "avx512")]
     unsafe fn kernel_avx512<const R: usize>(a: *const f32, k: usize, panel: *const f32, init: &[f32; NR], out: &mut [[f32; NR]]) {
         // SAFETY: as `kernel_avx`.
         unsafe {
@@ -4607,6 +4637,7 @@ mod x86 {
         };
     }
     rows!(rows_avx, "avx", kernel_avx, 6, 1 2 3 4 5 6);
+    #[cfg(feature = "avx512")]
     rows!(rows_avx512, "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma", kernel_avx512, 12, 1 2 3 4 5 6 7 8 9 10 11 12);
 
     /// One 64-byte block of an integer panel (8 outputs x 8 bytes, in pairs [output 2p | output 2p + 1]) transposed:
@@ -4640,7 +4671,7 @@ mod x86 {
                 let k0 = b * ks;
                 let sc = _mm256_loadu_ps(s.add(k0 / g * 8));
                 let t = transpose(w.add(b * 64));
-                let byte = |i: usize| if i % 2 == 0 { t[i / 2] } else { _mm_unpackhi_epi64(t[i / 2], t[i / 2]) };
+                let byte = |i: usize| if i.is_multiple_of(2) { t[i / 2] } else { _mm_unpackhi_epi64(t[i / 2], t[i / 2]) };
                 let wv = |v: __m128i| _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v)), sc);
                 for h in 0..if INT4 { 2 } else { 1 } {
                     for i in 0..8 {
@@ -4662,6 +4693,7 @@ mod x86 {
     /// As `quant8_avx2` on AVX-512: 16 outputs (two integer panels w0, w1 with scales s0, s1; zmm).
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "avx512")]
     unsafe fn quant16_avx512<const R: usize, const INT4: bool>(a: *const f32, k: usize, w0: *const u8, w1: *const u8, s0: *const f32, s1: *const f32, g: usize, init: *const f32, out: *mut f32, stride: usize) {
         let ks = if INT4 { 16 } else { 8 };
         // SAFETY: as `quant8_avx2`, for two panels and 16 outputs.
@@ -4673,7 +4705,7 @@ mod x86 {
                 let sc = _mm512_insertf32x8::<1>(_mm512_castps256_ps512(_mm256_loadu_ps(s0.add(k0 / g * 8))), _mm256_loadu_ps(s1.add(k0 / g * 8)));
                 let (t0, t1) = (transpose(w0.add(b * 64)), transpose(w1.add(b * 64)));
                 // byte i of outputs 0..8 (low half), 8..16 (high half)
-                let byte = |i: usize| if i % 2 == 0 { _mm_unpacklo_epi64(t0[i / 2], t1[i / 2]) } else { _mm_unpackhi_epi64(t0[i / 2], t1[i / 2]) };
+                let byte = |i: usize| if i.is_multiple_of(2) { _mm_unpacklo_epi64(t0[i / 2], t1[i / 2]) } else { _mm_unpackhi_epi64(t0[i / 2], t1[i / 2]) };
                 let wv = |v: __m128i| _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(v)), sc);
                 for h in 0..if INT4 { 2 } else { 1 } {
                     for i in 0..8 {
@@ -4724,13 +4756,14 @@ mod x86 {
 
     /// `quant_avx2` on AVX-512, two panels at a time (jp0 even; a last odd panel pairs with zero scales, so its
     /// missing outputs are zeros: o must be wide enough for whole pairs).
+    #[cfg(feature = "avx512")]
     #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn quant_avx512(q: &super::Quant, a: &[f32], m: usize, init: &[f32], jp0: usize, jp1: usize, o: &mut [f32], stride: usize) {
         let (k, g, ng, pb) = (q.k, q.group, q.k / q.group, q.panel_bytes());
         let np = q.n.div_ceil(8);
         let pairs = (jp1 - jp0).div_ceil(2);
-        assert!(jp0 % 2 == 0 && jp1 <= np && a.len() >= m * k && init.len() >= jp0 * 8 + pairs * 16 && q.w.len() >= jp1 * pb && q.s.len() >= jp1 * ng * 8);
+        assert!(jp0.is_multiple_of(2) && jp1 <= np && a.len() >= m * k && init.len() >= jp0 * 8 + pairs * 16 && q.w.len() >= jp1 * pb && q.s.len() >= jp1 * ng * 8);
         assert!(m == 0 || o.len() >= (m - 1) * stride + pairs * 16);
         let zero = vec![0f32; ng * 8];
         for pp in 0..pairs {
@@ -4771,6 +4804,7 @@ mod x86 {
     /// R rows x one panel (8 outputs) on AVX-512 VNNI: per row one zmm of lane pairs.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "avx512")]
     unsafe fn int512<const R: usize, const INT4: bool, const _V: bool>(act: &super::ActX, r0: usize, w: *const u8, sw: *const f32, g: usize, o: *mut f32, stride: usize, init: *const f32, c: usize) {
         let (k, ng) = (act.k, act.ng);
         let ks = if INT4 { 16 } else { 8 };
@@ -4818,10 +4852,11 @@ mod x86 {
 
     /// `ActX::new` on AVX-512 (g a multiple of 16): per group absmax (NaN skipped, as `max`), codes rounded half away
     /// from zero and truncated (`vcvttps2dq`: the same integers as `quant8`, |v| <= 127.5), their sum.
+    #[cfg(feature = "avx512")]
     #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
     pub unsafe fn act_avx512(a: &[f32], m: usize, k: usize, g: usize, q: &mut [i8], s: &mut [f32], sum: &mut [i32]) {
         let ng = k / g;
-        assert!(g % 16 == 0 && a.len() >= m * k && q.len() >= m * k && s.len() >= m * ng && sum.len() >= m * ng);
+        assert!(g.is_multiple_of(16) && a.len() >= m * k && q.len() >= m * k && s.len() >= m * ng && sum.len() >= m * ng);
         // SAFETY: every access is inside the m x k (q, a) and m x ng (s, sum) asserted above.
         unsafe {
             let (ap, qp) = (a.as_ptr(), q.as_mut_ptr());
@@ -4854,7 +4889,7 @@ mod x86 {
     #[target_feature(enable = "avx")]
     pub unsafe fn act_avx(a: &[f32], m: usize, k: usize, g: usize, q: &mut [i8], s: &mut [f32], sum: &mut [i32]) {
         let ng = k / g;
-        assert!(g % 16 == 0 && a.len() >= m * k && q.len() >= m * k && s.len() >= m * ng && sum.len() >= m * ng);
+        assert!(g.is_multiple_of(16) && a.len() >= m * k && q.len() >= m * k && s.len() >= m * ng && sum.len() >= m * ng);
         // SAFETY: as `act_avx512`.
         unsafe {
             let (ap, qp) = (a.as_ptr(), q.as_mut_ptr());
@@ -4897,6 +4932,7 @@ mod x86 {
 
     /// `kernel_q8` (non-aarch64) for R rows x P consecutive panels (q: P x k x NR codes, sc, init: P x NR) on
     /// AVX-512, the PR sums independent; per output the same operations in the same order: the same bits.
+    #[cfg(feature = "avx512")]
     #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
     pub unsafe fn q8p_avx512<const R: usize, const P: usize>(a: *const f32, k: usize, q: *const i8, sc: *const f32, init: *const f32, o: *mut f32, stride: usize) {
         // SAFETY: the caller's bounds (see the call).
@@ -4968,6 +5004,7 @@ mod x86 {
     /// shared. The same integer sums and float steps per output: the same bits.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "avx512")]
     unsafe fn int512x2<const R: usize, const INT4: bool, const _V: bool>(act: &super::ActX, r0: usize, w: *const u8, pb: usize, sw: *const f32, swb: *const f32, g: usize, o: *mut f32, stride: usize, init: *const f32, c: usize) {
         let (k, ng) = (act.k, act.ng);
         let ks = if INT4 { 16 } else { 8 };
@@ -5339,6 +5376,7 @@ mod x86 {
             }};
         }
         match kern {
+            #[cfg(feature = "avx512")]
             super::IntX86::Avx512Vnni => {
                 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vnni,avx2,fma")]
                 #[allow(clippy::too_many_arguments)]
@@ -5449,7 +5487,9 @@ mod tests {
                     assert!((want[r * n + j] - want_f32[r * n + j]).abs() < 0.05 * (k as f32).sqrt() * if int4 { 0.1 } else { 1.0 });
                 }
             }
-            let mut paths = vec![Path::Scalar];
+            let paths = vec![Path::Scalar];
+            #[cfg(any(target_arch = "aarch64", all(target_arch = "arm", any(target_os = "android", target_os = "linux"))))]
+            let mut paths = paths;
             #[cfg(target_arch = "aarch64")]
             {
                 paths.push(Path::Neon);
@@ -5470,6 +5510,7 @@ mod tests {
                     for jp in 0..n.div_ceil(8) {
                         let mut t = [[[0f32; 4]; 4]; RPMAX];
                         tile(path, 1, int4, &act.q[p * 2 * k..], &act.s[p * ng * 4..], &q.w[jp * pb..], &q.s[jp * ng * 8..], k, g, &mut t);
+                        #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
                         for pp in 0..4 {
                             for (l, &(ri, oi)) in lanes.iter().enumerate() {
                                 let (r, o) = (2 * p + ri, jp * 8 + 2 * pp + oi);
@@ -5541,6 +5582,7 @@ mod tests {
                 kerns.push(IntX86::AvxVnni);
             }
         }
+        #[cfg(feature = "avx512")]
         if x86() >= X86::Avx512 && std::arch::is_x86_feature_detected!("avx512vnni") {
             kerns.push(IntX86::Avx512Vnni);
         }
@@ -5559,6 +5601,7 @@ mod tests {
                 for jp in 0..n.div_ceil(8) {
                     let mut t = [[[0f32; 4]; 4]; RPMAX];
                     tile_scalar(1, int4, &act.q[p * 2 * k..], &act.s[p * ng * 4..], &q.w[jp * pb..], &q.s[jp * ng * 8..], k, g, &mut t);
+                    #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
                     for pp in 0..4 {
                         for (l, &(ri, oi)) in MMLA_LANES.iter().enumerate() {
                             let (r, o) = (2 * p + ri, jp * 8 + 2 * pp + oi);
@@ -5607,13 +5650,17 @@ mod tests {
         for &(m, k, g) in &[(1, 64, 16), (3, 384, 64), (5, 512, 512), (2, 96, 32), (4, 1152, 1152)] {
             let a: Vec<f32> = (0..m * k).map(|i| if i % 37 == 5 { 0.0 } else if i % 41 == 7 { -0.0 } else { rnd(&mut seed) * if i % 3 == 0 { 0.01 } else { 4.0 } }).collect();
             let ng = k / g;
-            for lvl in [X86::Avx, X86::Avx512] {
+            for lvl in [X86::Avx, #[cfg(feature = "avx512")] X86::Avx512] {
                 if x86() < lvl {
                     continue;
                 }
                 let (mut q, mut s, mut sum) = (vec![0i8; m * k], vec![0f32; m * ng], vec![0i32; m * ng]);
                 unsafe {
-                    if lvl == X86::Avx512 { x86::act_avx512(&a, m, k, g, &mut q, &mut s, &mut sum) } else { x86::act_avx(&a, m, k, g, &mut q, &mut s, &mut sum) }
+                    match lvl {
+                        #[cfg(feature = "avx512")]
+                        X86::Avx512 => x86::act_avx512(&a, m, k, g, &mut q, &mut s, &mut sum),
+                        _ => x86::act_avx(&a, m, k, g, &mut q, &mut s, &mut sum),
+                    }
                 }
                 for i in 0..m * ng {
                     let x = &a[i * g..(i + 1) * g];
@@ -5766,6 +5813,7 @@ mod tests {
                     unsafe { x86::rows_avx(&a, k, &panel, &init, &mut got, stride, cols) };
                     assert!(got == want, "avx m{m} k{k}");
                 }
+                #[cfg(feature = "avx512")]
                 if lvl >= X86::Avx512 {
                     got.fill(0.0);
                     unsafe { x86::rows_avx512(&a, k, &panel, &init, &mut got, stride, cols) };
@@ -5820,13 +5868,17 @@ mod tests {
             let mut init = vec![0f32; np.div_ceil(2) * 16];
             init[..n].copy_from_slice(&bias);
             let w = np.div_ceil(2) * 16;
-            for l in [X86::Avx2, X86::Avx512] {
+            for l in [X86::Avx2, #[cfg(feature = "avx512")] X86::Avx512] {
                 if lvl < l {
                     continue;
                 }
                 let mut o = vec![0f32; m * w];
                 unsafe {
-                    if l == X86::Avx2 { x86::quant_avx2(&q, &a, m, &init, 0, np, &mut o, w) } else { x86::quant_avx512(&q, &a, m, &init, 0, np, &mut o, w) }
+                    match l {
+                        #[cfg(feature = "avx512")]
+                        X86::Avx512 => x86::quant_avx512(&q, &a, m, &init, 0, np, &mut o, w),
+                        _ => x86::quant_avx2(&q, &a, m, &init, 0, np, &mut o, w),
+                    }
                 }
                 for r in 0..m {
                     assert!(o[r * w..r * w + n] == want[r * n..(r + 1) * n], "{l:?} m{m} n{n} k{k} g{g} int4 {int4}");

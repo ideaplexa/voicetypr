@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 export function supportsSpokenLanguage(model: ModelInfo, language: string): boolean {
+  // TinyASR needs the pack picker in Transcription, not the single-file downloader.
+  if (model.engine === "tinyasr") return false;
   if (model.supported_languages?.length) {
     return language === "auto"
       ? model.supported_languages.length > 1

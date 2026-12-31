@@ -76,6 +76,7 @@ pub(crate) fn on_exit(app_handle: &AppHandle) {
     }
     recording::kept::cleanup();
     crate::commands::ai_lifecycle::cancel_recording();
+    crate::tinyasr::engine::lock().shutdown();
     product_analytics::shutdown();
     #[cfg(target_os = "windows")]
     crate::commands::text::drain_clipboard_for_exit(clipboard_exit_started);

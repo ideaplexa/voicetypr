@@ -47,6 +47,7 @@ mod state;
 mod state_machine;
 mod store_lock;
 mod telemetry;
+mod tinyasr;
 #[cfg(target_os = "macos")]
 mod titlebar;
 mod tls;
@@ -143,7 +144,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     audio::silero_vad::initialize_logging();
     let app_start = Instant::now();
     let app_version = env!("CARGO_PKG_VERSION");
-    // Log application startup
     log_lifecycle_event("APPLICATION_START", Some(app_version), None);
 
     #[cfg(debug_assertions)]
@@ -191,7 +191,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_os::init())
         .plugin(app_logging::setup_logging(&app_context.config().identifier).build())
-        // Replaced tauri-plugin-cache with simple_store-backed cache
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
@@ -223,7 +222,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
     }
 
-    // Add NSPanel plugin on macOS
     #[cfg(target_os = "macos")]
     {
         builder = builder
@@ -270,6 +268,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             activate_live_preview,
             get_active_stream_capabilities,
             provider_capabilities::command::resolve_provider_capability,
+            tinyasr::manager::tinyasr_packs,
+            tinyasr::manager::change_tinyasr_pack,
             get_model_status,
             get_model_load_state,
             preload_model,

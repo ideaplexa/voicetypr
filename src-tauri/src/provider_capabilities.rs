@@ -13,6 +13,7 @@ pub use resolve::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderEngine {
+    TinyAsr,
     Whisper,
     Parakeet,
     Soniox,
@@ -55,6 +56,7 @@ impl LiveOptIns {
 impl ProviderEngine {
     pub fn from_engine_str(engine: &str) -> Option<Self> {
         match engine.trim().to_ascii_lowercase().as_str() {
+            "tinyasr" => Some(Self::TinyAsr),
             "whisper" => Some(Self::Whisper),
             "parakeet" => Some(Self::Parakeet),
             "soniox" => Some(Self::Soniox),
@@ -72,6 +74,7 @@ impl ProviderEngine {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::TinyAsr => "tinyasr",
             Self::Whisper => "whisper",
             Self::Parakeet => "parakeet",
             Self::Soniox => "soniox",
@@ -123,7 +126,7 @@ impl ProviderEngine {
                 supports_vocabulary_terms: false,
                 supports_translate_task: false,
             },
-            Self::Deepgram => ProviderCapabilities {
+            Self::TinyAsr | Self::Deepgram => ProviderCapabilities {
                 shareable_remote: false,
                 supports_initial_prompt: false,
                 supports_structured_terms: false,

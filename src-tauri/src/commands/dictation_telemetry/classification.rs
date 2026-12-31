@@ -6,6 +6,7 @@ pub(crate) fn dictation_engine_kind_from_id(
     engine: &str,
 ) -> Option<crate::product_analytics::EngineKind> {
     match engine {
+        "tinyasr" => Some(crate::product_analytics::EngineKind::TinyAsr),
         "parakeet" => Some(crate::product_analytics::EngineKind::Parakeet),
         "whisper" | "whisper.cpp" => Some(crate::product_analytics::EngineKind::Whisper),
         "remote" => Some(crate::product_analytics::EngineKind::Remote),
@@ -26,9 +27,9 @@ pub(crate) fn dictation_transport(
 ) -> crate::product_analytics::DictationTransport {
     use crate::product_analytics::DictationTransport;
     match selection {
-        ActiveEngineSelection::Whisper { .. } | ActiveEngineSelection::Parakeet { .. } => {
-            DictationTransport::Local
-        }
+        ActiveEngineSelection::TinyAsr
+        | ActiveEngineSelection::Whisper { .. }
+        | ActiveEngineSelection::Parakeet { .. } => DictationTransport::Local,
         ActiveEngineSelection::Remote { .. } => DictationTransport::Remote,
         ActiveEngineSelection::Cloud { .. } => match ws_final_supplied_text {
             Some(true) => DictationTransport::Ws,

@@ -6,7 +6,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::{F32Ext, F64Ext};
 use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, gemm_attn_qk, gemm_attn_wv, ln, map, sigmoid, sigmoid_inplace};
 use crate::model::{Data, R, SHAPE, Tensors};
@@ -313,6 +313,7 @@ fn angular_freq_basis(t: usize) -> Vec<f32> {
     let lo = low.ln();
     let hi = (1.0 + low).ln();
     let mut freqs = [0.0f64; NUM_FREQS];
+    #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
     for k in 1..NUM_FREQS {
         let a = lo + (hi - lo) * (k as f64) / ((NUM_FREQS - 1) as f64);
         freqs[k] = core::f64::consts::PI * (core::f64::consts::E.powf(a) - low);
@@ -488,6 +489,7 @@ impl ZapAttn {
         })
     }
 
+    #[expect(clippy::too_many_arguments, reason = "preserve the upstream inference interface")]
     fn forward(
         &self,
         x_qkp: &[f32],
@@ -813,7 +815,7 @@ impl ZapEncoder {
             stacks.push(ZapStack { ds, dim, proj, proj_t, input_scale, residual_scales, layers });
         }
 
-        if ds_max % out_ds != 0 {
+        if !ds_max.is_multiple_of(out_ds) {
             return Err(SHAPE);
         }
         let out_norm = RmsNorm::load(w, "encoder.out_norm")?;

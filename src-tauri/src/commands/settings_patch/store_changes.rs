@@ -9,7 +9,7 @@ use super::super::{
 use super::patch::{PatchWriteContext, SettingsPatch, StoreChange};
 use super::store_ops::{delete, set};
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
-use crate::whisper::languages::validate_language;
+use crate::tinyasr::catalog::speech_code;
 use tauri_plugin_store::Store;
 
 impl SettingsPatch {
@@ -23,7 +23,8 @@ impl SettingsPatch {
         context: &PatchWriteContext,
     ) -> Vec<StoreChange> {
         let mut changes = Vec::new();
-        let validated_speech_language = validate_language(Some(&settings.speech_language));
+        let validated_speech_language =
+            speech_code(&settings.current_model_engine, &settings.speech_language);
         let normalized_transcription_task =
             normalize_transcription_task(Some(&settings.transcription_task), false);
         let normalized_final_text_language = normalize_final_text_language(

@@ -40,14 +40,7 @@ pub struct ParakeetVocabularyStatusResponse {
     pub ready: bool,
 }
 
-/// Returns status of all available speech recognition models (Whisper + Parakeet).
-///
-/// **Platform Behavior**:
-/// - **macOS (Apple Silicon)**: Returns Whisper and Parakeet models
-/// - **macOS (Intel)**: Returns Whisper models only
-/// - **Windows/Linux**: Returns Whisper models only (Parakeet filtered at compile time)
-///
-/// Parakeet models are excluded anywhere Apple Neural Engine support is unavailable.
+/// The desktop catalog includes TinyASR on every CPU. Its packs are managed separately.
 #[tauri::command]
 pub async fn get_model_status(app: tauri::AppHandle) -> Result<ModelStatusResponse, String> {
     // Filesystem and keychain checks run off the async runtime; the whisper
@@ -76,6 +69,7 @@ fn collect_model_status(app: &AppHandle) -> ModelStatusResponse {
     let parakeet_models = parakeet_manager.list_models();
     models.extend(parakeet_models.into_iter().map(convert_parakeet_model));
 
+    models.push(crate::tinyasr::manager::model_info(app));
     // Inject cloud providers (e.g., Soniox)
     models.extend(collect_cloud_models(app));
 

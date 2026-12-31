@@ -21,6 +21,7 @@ impl Selection {
     pub async fn read<R: Runtime>(app: &AppHandle<R>, s: &Settings) -> Result<Self, String> {
         let engine = ProviderEngine::from_engine_str(&s.current_model_engine);
         let model = match engine {
+            Some(ProviderEngine::TinyAsr) => Some("tinyasr".into()),
             Some(ProviderEngine::Whisper) => app
                 .state::<RwLock<WhisperManager>>()
                 .read()

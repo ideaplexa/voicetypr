@@ -1,6 +1,7 @@
 import type { ModelInfo } from "@/types";
 
 const KNOWN_MODEL_DISPLAY_NAMES: Record<string, string> = {
+  tinyasr: "TinyASR",
   "base.en": "Base (English)",
   small: "Small (Multilingual)",
   "small.en": "Small (English)",

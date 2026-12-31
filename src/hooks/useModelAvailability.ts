@@ -25,6 +25,7 @@ type RemoteAvailabilityStatusPayload =
   | "SelfConnection";
 
 interface RecognitionAvailabilitySnapshot {
+  tinyasr_available?: boolean;
   whisper_available: boolean;
   parakeet_available: boolean;
   cloud_selected: boolean;
@@ -135,6 +136,7 @@ function deriveAvailabilityState(
   const remoteStatus = normalizeRemoteStatus(snapshot);
   const remoteAvailable = remoteStatus === "online";
   const hasLocalReadySource =
+    snapshot.tinyasr_available ||
     snapshot.whisper_available ||
     snapshot.parakeet_available ||
     (snapshot.cloud_selected && snapshot.cloud_ready);

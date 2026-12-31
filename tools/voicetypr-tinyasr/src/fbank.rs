@@ -6,7 +6,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::{F32Ext, F64Ext};
 
 pub const BINS: usize = 80;

@@ -79,6 +79,10 @@ pub(super) async fn snapshot<R: Runtime>(
         Ok(())
     };
     for (engine, available) in [
+        (
+            ProviderEngine::TinyAsr,
+            crate::tinyasr::manager::ready(app, &s.speech_language),
+        ),
         (ProviderEngine::Whisper, whisper),
         (ProviderEngine::Parakeet, parakeet),
     ] {

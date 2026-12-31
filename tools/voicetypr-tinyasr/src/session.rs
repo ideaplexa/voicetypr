@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use crate::model::Token;
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::F64Ext;
 use crate::text::{W, balance_quotes, cap, end_mark, is_end, norm, show_quotes, spans, trim_trail, units, words};
 use crate::vad::{CHUNK, VadState};
@@ -321,10 +321,9 @@ impl<'m> Session<'m> {
         let mut open = self.cap_first(&self.open);
         let from = open.last().map_or(self.last_end, |w| w.end as f64); // the tail goes on after the open words
         let mut tail: Vec<Word> = self.out(&tw, tw.iter().map(|w| w.w.clone()), from);
-        if self.open.is_empty() && self.ended {
-            if let Some(w) = tail.iter_mut().find(|w| w.text.chars().any(|c| c.is_alphanumeric())) {
-                w.text = cap(&w.text);
-            }
+        if self.open.is_empty() && self.ended
+            && let Some(w) = tail.iter_mut().find(|w| w.text.chars().any(|c| c.is_alphanumeric())) {
+            w.text = cap(&w.text);
         }
         // a pause the end-of-turn head says the speaker goes on after: "..." on the last word shown (no mark or a
         // plain full stop) until speech comes back; shown only, never committed
@@ -458,11 +457,10 @@ impl<'m> Session<'m> {
             return;
         }
         // no dot: when the re-decoded audio passes CAP, cut at the longest pause between words
-        if self.dec_len > CAP && ws.len() > 1 {
-            if let Some(j) = longest_pause(ws) {
-                let cut = at(j);
-                self.freeze(j + 1, cut, CTX);
-            }
+        if self.dec_len > CAP && ws.len() > 1
+            && let Some(j) = longest_pause(ws) {
+            let cut = at(j);
+            self.freeze(j + 1, cut, CTX);
         }
     }
 

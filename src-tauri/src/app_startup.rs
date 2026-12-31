@@ -297,8 +297,14 @@ pub(crate) async fn perform_startup_checks(app: tauri::AppHandle) {
             .and_then(|v| v.as_str().map(|s| s.to_string()));
 
         if let Some(lang) = speech_language {
-            use crate::whisper::languages::validate_language;
-            let validated = validate_language(Some(&lang));
+            let engine = store.get("current_model_engine");
+            let validated = crate::tinyasr::catalog::speech_code(
+                engine
+                    .as_ref()
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("whisper"),
+                &lang,
+            );
             if validated != lang.as_str() {
                 log::warn!(
                     "Invalid speech language '{}' in settings, resetting to '{}'",
@@ -333,6 +339,8 @@ pub(crate) async fn perform_startup_checks(app: tauri::AppHandle) {
                     // it as a Whisper id would reset the user's choice on every
                     // launch. Key readiness is checked before recording.
                     log::debug!("Keeping cloud model selection for engine '{}'", engine);
+                } else if engine == "tinyasr" {
+                    _model_available = crate::tinyasr::manager::ready(&app, "auto");
                 } else if engine == "parakeet" {
                     // Check ParakeetManager for Parakeet models
                     if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {

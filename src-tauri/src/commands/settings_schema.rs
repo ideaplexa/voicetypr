@@ -459,10 +459,13 @@ pub fn normalize_speech_language_for_model(
 /// Known codes only, each once: the dictation language first (choosing a
 /// language to dictate means you speak it), then the others in the user's order.
 pub fn normalize_spoken_languages(spoken: Vec<String>, speech_language: &str) -> Vec<String> {
-    let speech_language = validate_language(Some(speech_language));
+    let speech_language = crate::tinyasr::catalog::speech_code("tinyasr", speech_language);
     let mut normalized: Vec<String> = Vec::new();
     for code in std::iter::once(speech_language.to_string()).chain(spoken) {
-        if crate::whisper::languages::is_language_supported(&code) && !normalized.contains(&code) {
+        if (crate::whisper::languages::is_language_supported(&code)
+            || matches!(code.as_str(), "ku" | "ky" | "or"))
+            && !normalized.contains(&code)
+        {
             normalized.push(code);
         }
     }

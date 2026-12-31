@@ -61,10 +61,12 @@ impl RetrySelection {
                     engine: None,
                 });
             }
-            if matches!(previous.engine.as_deref(), Some("whisper" | "parakeet"))
-                && !candidates
-                    .iter()
-                    .any(|(m, e)| *m == previous.model && Some(e) == previous.engine.as_ref())
+            if matches!(
+                previous.engine.as_deref(),
+                Some("tinyasr" | "whisper" | "parakeet")
+            ) && !candidates
+                .iter()
+                .any(|(m, e)| *m == previous.model && Some(e) == previous.engine.as_ref())
             {
                 return Err("Requested engine is not ready".into());
             }

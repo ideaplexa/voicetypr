@@ -181,6 +181,8 @@ pub(in crate::commands) async fn select(
             if let (Some(server), Some(restore)) = (server, restore) {
                 let engine = if let Some(p) = crate::cloud_stt::CloudProvider::from_id(model) {
                     p.id()
+                } else if model == "tinyasr" {
+                    "tinyasr"
                 } else if app
                     .state::<AsyncRwLock<WhisperManager>>()
                     .read()

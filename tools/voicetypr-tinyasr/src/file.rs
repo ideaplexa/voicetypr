@@ -353,10 +353,9 @@ impl Transcription<'_> {
             let (keep, next, ctx) = if !full || ws.len() < 2 {
                 // a sentence end or the end of the audio
                 if end {
-                    if let Some(last) = ws.last_mut() {
-                        if !is_end(&last.w, &self.m.asr.langs[self.lang]) {
-                            last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
-                        }
+                    if let Some(last) = ws.last_mut()
+                        && !is_end(&last.w, &self.m.asr.langs[self.lang]) {
+                        last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
                     }
                 } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
                     // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
