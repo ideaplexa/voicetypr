@@ -279,7 +279,32 @@ mkdir -p "$TMPDIR"
 # host-default arm64 build can never be mistaken for an x86_64 cross build.
 echo "🏗️  Compiling Swift package..."
 cd "$SCRIPT_DIR"
-swift build -c "$BUILD_CONFIG" "${SCRATCH_ARGS[@]}" --triple "$SWIFT_TRIPLE"
+# 0.18.8 exposes no switch for #909. Overlay its retry predicate at compile
+# time, without editing the SwiftPM checkout or changing the first decode.
+swift package "${SCRATCH_ARGS[@]}" resolve
+TDT="${SCRATCH_DIR:-$SCRIPT_DIR/.build}/checkouts/FluidAudio/Sources/FluidAudio/ASR/Parakeet/SlidingWindow/TDT"
+PIPELINE="$(cd "$TDT" && pwd -P)/AsrManager+Pipeline.swift"
+OVERLAY="$TMPDIR/recovery-$SWIFT_TRIPLE"
+mkdir -p "$OVERLAY"
+grep -Fq '&& Self.shouldRecoverEmptyDecode(' "$PIPELINE" || {
+    echo "FluidAudio recovery predicate changed; review the #909 guard" >&2
+    exit 1
+}
+sed 's/&& Self.shouldRecoverEmptyDecode(/\&\& !Self.skipBlankRecovery \&\& Self.shouldRecoverEmptyDecode(/' "$PIPELINE" > "$OVERLAY/Pipeline.swift"
+echo 'extension AsrManager { @TaskLocal public static var skipBlankRecovery = false }' >> "$OVERLAY/Pipeline.swift"
+PATCH_HASH="$(shasum -a 256 < "$OVERLAY/Pipeline.swift" | cut -d ' ' -f 1)"
+VFS="$OVERLAY/overlay-$PATCH_HASH.json"
+# JSON quoting also covers spaces and quotes in the scratch path.
+if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys
+print(json.dumps({"version":0,"roots":[{"type":"file","name":sys.argv[1],"external-contents":sys.argv[2]}]}))' \
+        "$PIPELINE" "$OVERLAY/Pipeline.swift" > "$VFS"
+else
+    jq -n --arg name "$PIPELINE" --arg copy "$OVERLAY/Pipeline.swift" \
+        '{version:0,roots:[{type:"file",name:$name,"external-contents":$copy}]}' > "$VFS"
+fi
+swift build -c "$BUILD_CONFIG" "${SCRATCH_ARGS[@]}" --triple "$SWIFT_TRIPLE" \
+    -Xswiftc -DVOICETYPR_TDT_GUARD -Xswiftc -vfsoverlay -Xswiftc "$VFS"
 
 # Create dist directory
 mkdir -p "$DIST_DIR"

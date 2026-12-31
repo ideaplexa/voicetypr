@@ -281,13 +281,6 @@ impl ParakeetManager {
             .clone()
             .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let pilot = own_v3::candidate(app, model_name);
-        let vocabulary = BiasList::for_take(
-            own_v3::bias_enabled(app),
-            pilot,
-            options.language.as_deref(),
-            &options.custom_vocabulary,
-        )
-        .map(Arc::new);
         let mut counter = Counter::for_take(pilot);
         let admission_started = Instant::now();
         let admitted = async {
@@ -318,6 +311,17 @@ impl ParakeetManager {
                 }
             }
         };
+        let vocabulary = BiasList::for_take(
+            crate::provider_capabilities::parakeet_bias_enabled(app),
+            if counter.outcome == Some(Outcome::Ok) {
+                Pilot::TryOwn
+            } else {
+                Pilot::Off
+            },
+            options.language.as_deref(),
+            &options.custom_vocabulary,
+        )
+        .map(Arc::new);
         let started = Instant::now();
         stop_stages::mark(Mark::DecodeStart);
         let result = self

@@ -151,22 +151,21 @@ fn install(app: &tauri::AppHandle, engine: ProviderEngine, model: &str) -> Insta
     }
 }
 
-/// The own runtime counts only while its vocabulary bias is opted into, since
-/// that is the one thing the backend changes in the answer.
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-fn parakeet_backend(app: &tauri::AppHandle, model: &str) -> Option<ParakeetBackend> {
-    use crate::parakeet::onnx::own_v3;
-    let own = own_v3::candidate(app, model) == own_v3::Pilot::TryOwn && own_v3::bias_enabled(app);
-    Some(if own {
-        ParakeetBackend::Own
-    } else {
-        ParakeetBackend::Ort
-    })
-}
-
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-fn parakeet_backend(_app: &tauri::AppHandle, _model: &str) -> Option<ParakeetBackend> {
-    cfg!(target_os = "macos").then_some(ParakeetBackend::Sidecar)
+pub(crate) fn parakeet_backend(app: &tauri::AppHandle, model: &str) -> Option<ParakeetBackend> {
+    if !super::parakeet_bias_enabled(app) {
+        return None;
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        use crate::parakeet::onnx::own_v3;
+        Some(if own_v3::candidate(app, model) == own_v3::Pilot::TryOwn {
+            ParakeetBackend::Own
+        } else {
+            ParakeetBackend::Ort
+        })
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    (cfg!(target_os = "macos") && model == "parakeet-ultra").then_some(ParakeetBackend::Sidecar)
 }
 
 #[tauri::command]

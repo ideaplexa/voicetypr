@@ -3,7 +3,7 @@
 
 pub const SAMPLE_RATE: usize = 16_000;
 pub const MAX_SAMPLES: usize = 30 * SAMPLE_RATE;
-pub const FALLBACK_SAMPLES: usize = 15 * SAMPLE_RATE;
+const TDT_MIN_SAMPLES: usize = 25 * SAMPLE_RATE;
 const HOP: usize = SAMPLE_RATE / 10;
 /// The Cohere encoder's hard ceiling: no chunk is ever longer.
 pub const COHERE_MAX_SAMPLES: usize = 35 * SAMPLE_RATE;
@@ -24,82 +24,40 @@ impl Chunk {
     }
 }
 
+/// Keep the ONNX attention matrix bounded. At equal window widths the sum
+/// of squares orders pauses exactly as RMS, without a division or square root.
 pub fn split(samples: &[f32]) -> Vec<Chunk> {
-    if samples.is_empty() {
-        return Vec::new();
-    }
-    if samples.len() <= MAX_SAMPLES {
-        return vec![Chunk {
-            start: 0,
-            end: samples.len(),
-        }];
-    }
-
-    let quiet: Vec<bool> = samples
-        .chunks(HOP)
-        .map(|window| window.iter().all(|sample| sample.abs() < 0.003))
-        .collect();
-    let mut boundaries = vec![0];
-    let mut quiet_start = None;
-    for (i, is_quiet) in quiet
-        .iter()
-        .copied()
-        .chain(std::iter::once(false))
-        .enumerate()
-    {
-        if is_quiet && quiet_start.is_none() {
-            quiet_start = Some(i);
-        }
-        if !is_quiet {
-            if let Some(first) = quiet_start.take() {
-                if i - first >= 8 {
-                    let boundary = ((first + i) * HOP / 2).min(samples.len());
-                    if boundary - boundaries[boundaries.len() - 1] >= 2 * SAMPLE_RATE
-                        && samples.len() - boundary >= 2 * SAMPLE_RATE
-                    {
-                        boundaries.push(boundary);
-                    }
-                }
-            }
-        }
-    }
-    boundaries.push(samples.len());
-
-    let mut chunks = Vec::new();
-    for pair in boundaries.windows(2) {
-        let mut start = pair[0];
-        while pair[1] - start > MAX_SAMPLES {
-            chunks.push(Chunk {
-                start,
-                end: start + FALLBACK_SAMPLES,
-            });
-            start += FALLBACK_SAMPLES;
-        }
-        if start < pair[1] {
-            chunks.push(Chunk {
-                start,
-                end: pair[1],
-            });
-        }
-    }
-    chunks
+    split_at_valleys(samples, MAX_SAMPLES, TDT_MIN_SAMPLES - HOP / 2, |x| x * x)
 }
 
 /// Chunks of at most `COHERE_MAX_SAMPLES`, each cut at the quietest 100 ms of
 /// the last five seconds of its window (the earliest one on a tie).
 pub fn split_cohere_35s(samples: &[f32]) -> Vec<Chunk> {
+    split_at_valleys(
+        samples,
+        COHERE_MAX_SAMPLES,
+        COHERE_MAX_SAMPLES - COHERE_TAIL_SEARCH_SAMPLES,
+        f64::abs,
+    )
+}
+
+fn split_at_valleys(
+    samples: &[f32],
+    limit: usize,
+    first: usize,
+    energy: fn(f64) -> f64,
+) -> Vec<Chunk> {
     if samples.is_empty() {
         return Vec::new();
     }
     let mut chunks = Vec::new();
     let mut start = 0;
-    while samples.len() - start > COHERE_MAX_SAMPLES {
+    while samples.len() - start > limit {
         let rest = &samples[start..];
-        let first = COHERE_MAX_SAMPLES - COHERE_TAIL_SEARCH_SAMPLES;
-        let last = (COHERE_MAX_SAMPLES - HOP).min(rest.len() - COHERE_MIN_TAIL_SAMPLES - HOP / 2);
+        let last = (limit - HOP).min(rest.len() - COHERE_MIN_TAIL_SAMPLES - HOP / 2);
         let mut quietest = (f64::INFINITY, first);
         for at in (first..=last).step_by(HOP / 4) {
-            let energy = loudness(&rest[at..at + HOP]);
+            let energy = loudness(&rest[at..at + HOP], energy);
             if energy.total_cmp(&quietest.0).is_lt() {
                 quietest = (energy, at);
             }
@@ -115,13 +73,13 @@ pub fn split_cohere_35s(samples: &[f32]) -> Vec<Chunk> {
     chunks
 }
 
-/// Summed magnitude; a non-finite sample makes the window infinitely loud.
-fn loudness(window: &[f32]) -> f64 {
+/// Summed energy or magnitude; a non-finite sample makes the window infinitely loud.
+fn loudness(window: &[f32], energy: fn(f64) -> f64) -> f64 {
     window
         .iter()
         .map(|sample| {
             if sample.is_finite() {
-                f64::from(sample.abs())
+                energy(f64::from(*sample))
             } else {
                 f64::INFINITY
             }
@@ -158,29 +116,29 @@ mod tests {
     }
 
     #[test]
-    fn continuous_speech_uses_fifteen_second_fallback() {
+    fn continuous_speech_keeps_at_least_twenty_five_seconds() {
         let audio = vec![0.1; 65 * SAMPLE_RATE];
         let chunks = split(&audio);
-        assert_eq!(chunks[0].end, 15 * SAMPLE_RATE);
+        assert_eq!(chunks[0].end, TDT_MIN_SAMPLES);
         assert!(chunks
             .iter()
-            .all(|chunk| chunk.end - chunk.start <= 30 * SAMPLE_RATE));
+            .all(|chunk| chunk.end - chunk.start <= MAX_SAMPLES));
         covers_exactly_once(&chunks, audio.len());
     }
 
     #[test]
-    fn sustained_quiet_gap_is_split_without_overlap() {
-        let mut audio = vec![0.1; 40 * SAMPLE_RATE];
-        audio[18 * SAMPLE_RATE..20 * SAMPLE_RATE].fill(0.0);
+    fn brief_pause_above_old_noise_floor_is_split_without_overlap() {
+        let mut audio = vec![0.1; 55 * SAMPLE_RATE];
+        audio[27 * SAMPLE_RATE..27 * SAMPLE_RATE + 2 * HOP].fill(0.008);
         let chunks = split(&audio);
         assert_eq!(chunks.len(), 2);
-        assert!((18 * SAMPLE_RATE..20 * SAMPLE_RATE).contains(&chunks[0].end));
+        assert!((27 * SAMPLE_RATE..27 * SAMPLE_RATE + 2 * HOP).contains(&chunks[0].end));
         covers_exactly_once(&chunks, audio.len());
     }
 
     #[test]
     fn boundary_words_have_unique_offsets() {
-        let audio = vec![0.1; 31 * SAMPLE_RATE];
+        let audio = vec![0.1; MAX_SAMPLES + 1];
         let chunks = split(&audio);
         covers_exactly_once(&chunks, audio.len());
         let boundary = chunks[0].end;
@@ -223,23 +181,25 @@ mod tests {
 
     #[test]
     fn non_finite_samples_count_as_loud() {
-        let mut audio = vec![0.1; 40 * SAMPLE_RATE];
-        for (sample, value) in audio[18 * SAMPLE_RATE..20 * SAMPLE_RATE].iter_mut().zip(
-            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
-                .into_iter()
-                .cycle(),
-        ) {
+        let mut audio = vec![0.1; 55 * SAMPLE_RATE];
+        for (sample, value) in audio[27 * SAMPLE_RATE..27 * SAMPLE_RATE + 2 * HOP]
+            .iter_mut()
+            .zip(
+                [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+                    .into_iter()
+                    .cycle(),
+            )
+        {
             *sample = value;
         }
         let chunks = split(&audio);
-        // A quiet reading of the gap would cut inside it instead of falling back.
-        assert_eq!(chunks[0].end, FALLBACK_SAMPLES);
+        assert_eq!(chunks[0].end, TDT_MIN_SAMPLES);
         covers_exactly_once(&chunks, audio.len());
     }
 
     #[test]
     fn partial_last_hop_is_covered() {
-        let audio = vec![0.1; 30 * SAMPLE_RATE + 17];
+        let audio = vec![0.1; MAX_SAMPLES + 17];
         let chunks = split(&audio);
         assert!(chunks
             .iter()

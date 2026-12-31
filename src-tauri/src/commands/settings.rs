@@ -57,7 +57,8 @@ pub(crate) mod settings_store;
 ))]
 pub(crate) use settings_store::load_own_nano_metal;
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-pub(crate) use settings_store::{load_own_parakeet_v3, load_parakeet_vocabulary_bias};
+pub(crate) use settings_store::load_own_parakeet_v3;
+pub(crate) use settings_store::load_parakeet_vocabulary_bias;
 #[path = "settings_quick.rs"]
 mod settings_quick;
 pub(crate) use settings_quick::{save_quick_setting, QuickSetting};

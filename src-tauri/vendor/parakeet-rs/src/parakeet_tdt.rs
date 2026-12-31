@@ -5,7 +5,7 @@ use crate::decoder_tdt::ParakeetTDTDecoder;
 use crate::error::{Error, Result};
 use crate::execution::ModelConfig as ExecutionConfig;
 use crate::model_tdt::ParakeetTDTModel;
-use crate::timestamps::{process_timestamps, rebuild_text, TimestampMode};
+use crate::timestamps::{TimestampMode, process_timestamps, rebuild_text};
 use crate::transcriber::Transcriber;
 use crate::vocab::Vocabulary;
 use std::path::{Path, PathBuf};
@@ -105,6 +105,17 @@ impl ParakeetTDT {
             feature_cache,
             model_dir: path.to_path_buf(),
         })
+    }
+
+    /// Install one take's list. Empty clears it, including before previews.
+    pub fn set_vocabulary(&mut self, words: &[String], bonus: f32, floor: f32) {
+        self.model.bias =
+            crate::tdt_bias::Bias::compile(&self.decoder.vocab.id_to_token, words, bonus, floor);
+    }
+
+    /// The caller also terminates these options when a take is cancelled.
+    pub fn set_long_encoder_options(&mut self, options: std::sync::Arc<ort::session::RunOptions>) {
+        self.model.long_encoder_options = Some(options);
     }
 
     pub fn model_dir(&self) -> &Path {

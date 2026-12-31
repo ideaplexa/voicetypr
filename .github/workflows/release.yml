@@ -961,7 +961,7 @@ jobs:
         run: |
           # Only this main-executable build writes the map, never clippy/tests.
           $targetRoot = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR).Replace('\', '/')
-          $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
+          $env:RUSTFLAGS = "$env:RUSTFLAGS --cfg voicetypr_vad_stop_at_v1 -C target-feature=+crt-static -C link-arg=/PDBALTPATH:%_PDB%".Trim()
           $env:VOICETYPR_MAIN_MAP = "$targetRoot/voicetypr.map"
           $noBeforeBuild = Join-Path $env:RUNNER_TEMP 'tauri-no-before-build.json'
           Set-Content -Path $noBeforeBuild -Value '{"build":{"beforeBuildCommand":""}}' -NoNewline -Encoding utf8

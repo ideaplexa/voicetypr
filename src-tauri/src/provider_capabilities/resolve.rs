@@ -6,7 +6,7 @@
 //! model without a streaming decode, a LAN peer that cannot stream, or a saved
 //! option that needs the upload path (Deepgram paragraphs).
 
-use super::{parakeet_vocabulary_bias, LiveOptIns, ParakeetBackend, ProviderEngine};
+use super::{parakeet_bias_limit, LiveOptIns, ParakeetBackend, ProviderEngine};
 use crate::transcription::stream::EngineStreamCapabilities;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -158,11 +158,7 @@ fn vocabulary(
     let capabilities = engine.capabilities();
     match engine {
         ProviderEngine::Parakeet => {
-            let biased = !crate::parakeet::models::is_cohere_nano_model(model)
-                && parakeet_backend
-                    .and_then(|backend| parakeet_vocabulary_bias(backend, language))
-                    .is_some();
-            if biased {
+            if parakeet_bias_limit(model, parakeet_backend, language) > 0 {
                 VocabularyStrategy::AcousticBias
             } else {
                 VocabularyStrategy::None

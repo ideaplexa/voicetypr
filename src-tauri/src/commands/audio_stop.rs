@@ -246,6 +246,7 @@ fn select_best_fallback_model(
 }
 
 pub(crate) struct PreparedAudio {
+    pub low_speech_probability: bool,
     pub path: PathBuf,
     pub metrics: Option<crate::audio::normalizer::NormalizationMetrics>,
     pub pcm: Option<voicetypr_speech::SealedCapture>,
@@ -255,6 +256,7 @@ pub(crate) struct PreparedAudio {
 pub(crate) async fn prepare_local_audio(
     audio_path: &Path,
     whisper: bool,
+    tdt: bool,
 ) -> Result<PreparedAudio, PathBuf> {
     // Normalize captured audio to Whisper contract (WAV PCM s16, mono, 16k):
     // try in-process first (off the async runtime), fall back to the streaming decoder.
@@ -266,12 +268,13 @@ pub(crate) async fn prepare_local_audio(
     let input = audio_path.to_owned();
     let dir = parent_dir.clone();
     let in_proc = tokio::task::spawn_blocking(move || {
-        crate::audio::normalizer::normalize_for_local_engine(&input, &dir, whisper)
+        crate::audio::normalizer::normalize_for_local_engine(&input, &dir, whisper, tdt)
     })
     .await;
     let reason = match in_proc {
         Ok(Ok(normalized)) => {
             return Ok(PreparedAudio {
+                low_speech_probability: normalized.low_speech_probability,
                 path: normalized.path,
                 metrics: Some(normalized.metrics),
                 pcm: normalized.pcm,
@@ -295,6 +298,7 @@ pub(crate) async fn prepare_local_audio(
     }
     Ok(PreparedAudio {
         path,
+        low_speech_probability: false,
         metrics: None,
         pcm: None,
     })

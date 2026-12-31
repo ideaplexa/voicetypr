@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::super::own_v3::BiasList;
 use super::super::unknown_token;
 use crate::transcription::engine_clock;
-use voicetypr_speech::chunking::{self, FALLBACK_SAMPLES, MAX_SAMPLES};
+use voicetypr_speech::chunking::{self, MAX_SAMPLES};
 use voicetypr_speech::engine::LocalEngineModel;
 
 use super::lifecycle::message;
@@ -60,8 +60,7 @@ impl<M: Model> Slot<M> {
     }
 
     /// Stream normalized PCM into the same blocking worker that owns the model.
-    /// Read 15 seconds at a time, retaining up to 30 seconds of lookahead for
-    /// quiet-gap boundaries before falling back to a 15-second cut.
+    /// Keep a bounded lookahead so a cut never leaves a tiny final chunk.
     #[cfg_attr(
         not(all(target_os = "windows", target_arch = "x86_64")),
         allow(dead_code)
@@ -107,7 +106,8 @@ impl<M: Model> Slot<M> {
             let mut words = Vec::new();
             let mut sample_count = 0usize;
             let mut window_start = 0usize;
-            let mut window = Vec::with_capacity(MAX_SAMPLES + FALLBACK_SAMPLES);
+            const READ_SAMPLES: usize = 5 * chunking::SAMPLE_RATE;
+            let mut window = Vec::with_capacity(MAX_SAMPLES + READ_SAMPLES);
             let mut samples = reader.samples::<i16>();
             let mut transcribe_chunk = |chunk: chunking::Chunk,
                                         window: &[f32],
@@ -137,7 +137,7 @@ impl<M: Model> Slot<M> {
                     return Err("Transcription cancelled".into());
                 }
                 let mut read_count = 0usize;
-                for _ in 0..FALLBACK_SAMPLES {
+                for _ in 0..READ_SAMPLES {
                     if read_count.is_multiple_of(chunking::SAMPLE_RATE / 10) && cancelled() {
                         return Err("Transcription cancelled".into());
                     }

@@ -30,7 +30,9 @@ impl ParakeetManager {
         let Some(definition) = self.get_model_definition(model) else {
             return Ok(None);
         };
-        let command = Self::transcribe_command(definition, path, language, false, vocabulary);
+        // Speculation gets one pass. A blank defers to the full take.
+        let command = Self::transcribe_command(definition, path, language, false, vocabulary)
+            .without_blank_recovery();
         match self
             .client
             .send_when_free(&command, std::time::Duration::ZERO, proceed)
@@ -83,6 +85,19 @@ impl ParakeetManager {
                 return Err(ParakeetError::SpawnError(format!(
                     "Unknown Parakeet model: {model_name}"
                 )));
+            };
+            let low = crate::parakeet::models::is_v3_family(model_name)
+                && crate::audio::normalizer::TAKE_LOW_SPEECH
+                    .try_with(|low| *low)
+                    .unwrap_or(false);
+            let make_command = |language, translate, terms| {
+                let command =
+                    Self::transcribe_command(definition, &audio_path, language, translate, terms);
+                if low {
+                    command.without_blank_recovery()
+                } else {
+                    command
+                }
             };
             let _active_guard = self.mark_real_transcription_active();
             let warm_wait_ms = options
@@ -146,9 +161,7 @@ impl ParakeetManager {
                     .await
                     .ok_or_else(|| ParakeetError::Unavailable("Transcription cancelled".into()))?;
                 let load_command = Self::load_model_command(definition);
-                let command = Self::transcribe_command(
-                    definition,
-                    &audio_path,
+                let command = make_command(
                     options.language,
                     options.translate,
                     options.custom_vocabulary,
@@ -203,9 +216,7 @@ impl ParakeetManager {
             #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
             let (result, elapsed_ms) = {
                 let inference_start = Instant::now();
-                let command = Self::transcribe_command(
-                    definition,
-                    &audio_path,
+                let command = make_command(
                     options.language,
                     options.translate,
                     options.custom_vocabulary,

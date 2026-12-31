@@ -53,6 +53,7 @@ mod model;
 mod model_eou;
 mod model_nemotron;
 mod model_tdt;
+mod tdt_bias;
 mod model_unified;
 mod nemotron;
 mod parakeet;

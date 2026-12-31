@@ -60,6 +60,10 @@ fn native_frame_errors_cannot_turn_zero_filled_probabilities_into_silence() {
 #[test]
 fn probability_threshold_and_partial_tail_count_only_actual_samples() {
     let samples = vec![0.0_f32; 513];
+    for (peak, low) in [(0.2999, true), (0.30, false), (0.91, false)] {
+        let summary = runtime::summarize(&samples, &[0.0, peak]).unwrap();
+        assert_eq!(summary.low_speech_probability(), Some(low));
+    }
     let summary = runtime::summarize(&samples, &[0.0, 1.0]).unwrap();
     assert_eq!(summary.frames, 2);
     assert_eq!(summary.analyzed_ms, 32);
@@ -126,6 +130,7 @@ fn incomplete_results_never_claim_silence() {
         "empty",
     ] {
         assert_eq!(Summary::skipped(status).speech_detected(), None);
+        assert_eq!(Summary::skipped(status).low_speech_probability(), None);
     }
 }
 
@@ -209,6 +214,8 @@ fn bundled_model_loads_and_recurrent_state_is_reset_between_takes() {
     assert_eq!(middle.status, "complete");
     assert_eq!(last.status, "complete");
     assert_eq!(first.frames, 32);
+    assert_eq!(first.low_speech_probability(), Some(true));
+    assert_eq!(last.low_speech_probability(), Some(true));
     assert_eq!(first.probability_mean_milli, last.probability_mean_milli);
     assert_eq!(first.probability_max_milli, last.probability_max_milli);
     assert_eq!(first.speech_detected(), Some(false));
@@ -224,15 +231,41 @@ fn persistent_worker_reuses_context_and_cleans_up_temp_file_on_shutdown() {
     let worker = worker::VadWorker::new().expect("spawn persistent VAD worker");
     let silence = vec![0.0_f32; 16_000];
     let first = worker
-        .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
+        .analyze_samples(
+            silence.clone(),
+            Instant::now(),
+            Duration::from_secs(10),
+            None,
+        )
         .unwrap();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let probe = worker
+            .analyze_samples(
+                silence.clone(),
+                Instant::now(),
+                Duration::from_secs(10),
+                Some(f32::MIN_POSITIVE),
+            )
+            .unwrap();
+        assert_eq!(probe.frames, 1, "native probe stops on the first crossing");
+    }
     let second = worker
-        .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
+        .analyze_samples(
+            silence.clone(),
+            Instant::now(),
+            Duration::from_secs(10),
+            None,
+        )
         .unwrap();
     let probs = worker.speech_probabilities(silence).unwrap();
 
     assert_eq!(first.status, "complete");
     assert_eq!(second.status, "complete");
+    assert_eq!(
+        second.frames, 32,
+        "the next shadow run still measures every frame"
+    );
     assert_eq!(first.probability_mean_milli, second.probability_mean_milli);
     assert_eq!(probs.len(), 32);
     assert_eq!(
@@ -271,7 +304,12 @@ fn shared_worker_closes_channel_and_drains_even_with_extra_arc_held() {
     let silence = vec![0.0_f32; 16_000];
     assert_eq!(
         extra_holder
-            .analyze_samples(silence.clone(), Instant::now(), Duration::from_secs(10))
+            .analyze_samples(
+                silence.clone(),
+                Instant::now(),
+                Duration::from_secs(10),
+                None
+            )
             .unwrap()
             .status,
         "complete"
@@ -298,7 +336,7 @@ fn shared_worker_closes_channel_and_drains_even_with_extra_arc_held() {
     );
     assert_eq!(
         extra_holder
-            .analyze_samples(silence, Instant::now(), Duration::from_secs(10))
+            .analyze_samples(silence, Instant::now(), Duration::from_secs(10), None)
             .err(),
         Some("unavailable")
     );

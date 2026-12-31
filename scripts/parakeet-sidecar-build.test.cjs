@@ -24,6 +24,12 @@ function spawnCapture(cmd, args, opts) {
 }
 
 const FAKE_SWIFT = String.raw`#!/bin/sh
+if [ "$1" = package ]; then
+  tdt=".build/checkouts/FluidAudio/Sources/FluidAudio/ASR/Parakeet/SlidingWindow/TDT"
+  mkdir -p "$tdt"
+  echo '&& Self.shouldRecoverEmptyDecode(' > "$tdt/AsrManager+Pipeline.swift"
+  exit 0
+fi
 cfg=release
 show=false
 triple=""
@@ -155,7 +161,7 @@ function resolveTool(tool) {
 function onlyTools(s, ...parsers) {
   const dir = path.join(s.root, `tools-${parsers.join("-") || "none"}`);
   fs.mkdirSync(dir);
-  const tools = ["bash", "sh", "dirname", "sed", "head", "mkdir", "cp", "cmp", "chmod", "ln", "basename", "shasum", "cut", "cat", "find", "du", "ls", ...parsers];
+  const tools = ["bash", "sh", "dirname", "grep", "sed", "head", "mkdir", "cp", "cmp", "chmod", "ln", "basename", "shasum", "cut", "cat", "find", "du", "ls", ...parsers];
   for (const tool of tools) {
     fs.symlinkSync(resolveTool(tool), path.join(dir, tool));
   }

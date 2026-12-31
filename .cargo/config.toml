@@ -6,3 +6,7 @@ CMAKE_PROJECT_INCLUDE = { value = "src-tauri/cmake/whisper-eager-v1.cmake", rela
 # Separate pre-patch shared artifacts: upstream does not track CMAKE_* changes.
 # The native ABI sentinel also rejects stale libraries if RUSTFLAGS overrides this.
 rustflags = ["--cfg", "voicetypr_vad_cpu_only_v1", "--cfg", "voicetypr_whisper_eager_v1"]
+
+[target.'cfg(target_os = "windows")']
+# Rebuild cached whisper-rs-sys artifacts from before the VAD threshold patch.
+rustflags = ["--cfg", "voicetypr_vad_stop_at_v1"]

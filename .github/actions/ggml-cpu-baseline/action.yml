@@ -30,7 +30,8 @@ runs:
       if: runner.os == 'Windows'
       shell: bash
       run: |
+        # Git Bash treats a leading /O2 as a path when passing the flags to Cargo.
         cat <<'MSVC_ENV' >> "$GITHUB_ENV"
-        CMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG
-        CMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG
+        CMAKE_C_FLAGS_RELEASE=-O2 -Ob2 -DNDEBUG
+        CMAKE_CXX_FLAGS_RELEASE=-O2 -Ob2 -DNDEBUG
         MSVC_ENV

@@ -1,6 +1,6 @@
 use crate::agent_loop::vocabulary::AddArgs;
 use crate::{
-    provider_capabilities::{parakeet_vocabulary_bias, ParakeetBackend},
+    provider_capabilities::{command::parakeet_backend, parakeet_bias_limit},
     writing,
 };
 use serde_json::json;
@@ -44,13 +44,16 @@ impl Vocabulary {
             crate::cloud_stt::common::TRANSCRIPTION_PROMPT_MAX_BYTES,
         );
         let soniox = writing::compile_soniox_context(&settings, lang);
-        let bias = parakeet_vocabulary_bias(ParakeetBackend::Own, lang).map_or(0, |s| s.max_words);
+        let model = crate::commands::settings::read_settings_snapshot(handle)?.current_model;
+        let bias = parakeet_bias_limit(&model, parakeet_backend(handle, &model), lang);
         let budgets = json!({
             "whisper_bytes": whisper.unwrap_or_default().len(),
             "openai_groq_bytes": cloud.unwrap_or_default().len(),
             "soniox_json_bytes": soniox.map( |s| serde_json::to_vec(&s)).transpose()?.unwrap_or_default().len(),
             "deepgram_keyterms": writing::compile_deepgram_keyterms(&settings,lang).len(),
-            "parakeet_bias_terms": writing::compile_parakeet_custom_vocabulary(&settings,lang).len().min(bias),
+            "parakeet_bias_model": model,
+            "parakeet_bias_cap": bias,
+            "parakeet_bias_terms": writing::parakeet_vocabulary_for_model(&settings,&model,lang).len().min(bias),
             "polish_bytes": writing::smart_formatting_ai_context(&settings,lang).unwrap_or_default().len()
         });
         if json {

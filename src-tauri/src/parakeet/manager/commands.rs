@@ -7,6 +7,22 @@ use crate::parakeet::models::{ParakeetModelDefinition, ParakeetModelKind};
 
 use super::ParakeetManager;
 
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+impl ParakeetCommand {
+    /// FluidAudio #909 retries blank windows with perturbed audio. The wire
+    /// flag controls retries only, including for a speculative first pass.
+    pub(crate) fn without_blank_recovery(mut self) -> Self {
+        if let Self::Transcribe {
+            low_speech_probability,
+            ..
+        } = &mut self
+        {
+            *low_speech_probability = true;
+        }
+        self
+    }
+}
+
 impl ParakeetManager {
     /// The transcribe request names its model so the sidecar decodes with it
     /// even if another job loaded a different model, or the child was respawned.
@@ -18,19 +34,21 @@ impl ParakeetManager {
         translate: bool,
         custom_vocabulary: Vec<ParakeetVocabularyTerm>,
     ) -> ParakeetCommand {
+        let terms = (!custom_vocabulary.is_empty()).then_some(custom_vocabulary);
+        let (custom_vocabulary, personal_vocabulary) = match definition.kind {
+            ParakeetModelKind::TdtV2 => (terms, None),
+            ParakeetModelKind::TdtUltra => (None, terms),
+            _ => (None, None),
+        };
         ParakeetCommand::Transcribe {
             audio_path: audio_path.to_string_lossy().to_string(),
             model_id: Some(definition.id.to_string()),
             model_version: Some(Self::model_version_for(definition).to_string()),
             language,
             translate_to_english: translate,
-            prompt: None,
-            use_word_timestamps: Some(true),
-            chunk_duration: None,
-            overlap_duration: None,
-            attention: None,
-            local_attention_context: None,
-            custom_vocabulary: (!custom_vocabulary.is_empty()).then_some(custom_vocabulary),
+            low_speech_probability: false,
+            custom_vocabulary,
+            personal_vocabulary,
         }
     }
 
@@ -63,5 +81,40 @@ impl ParakeetManager {
             overlap_duration: Some(15.0),
             eager_unload: Some(false),
         }
+    }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn transcribe_uses_the_loaded_model_and_its_vocabulary_protocol() {
+    for definition in crate::parakeet::models::AVAILABLE_MODELS.iter() {
+        let command = ParakeetManager::transcribe_command(
+            definition,
+            std::path::Path::new("take.wav"),
+            None,
+            false,
+            vec![crate::parakeet::messages::ParakeetVocabularyTerm {
+                text: "TestTerm".into(),
+                aliases: vec![],
+            }],
+        );
+        let json = serde_json::to_value(&command).unwrap();
+        assert_eq!(
+            json.get("personal_vocabulary").is_some(),
+            definition.id == "parakeet-ultra"
+        );
+        assert_eq!(
+            json.get("custom_vocabulary").is_some(),
+            definition.id == "parakeet-tdt-0.6b-v2"
+        );
+        assert_eq!(json["type"], "transcribe");
+        assert_eq!(json["low_speech_probability"], false);
+        let speculative = serde_json::to_value(command.without_blank_recovery()).unwrap();
+        assert_eq!(speculative["low_speech_probability"], true);
+        assert_eq!(json["model_id"], definition.id);
+        assert_eq!(
+            json["model_version"],
+            ParakeetManager::model_version_for(definition)
+        );
     }
 }

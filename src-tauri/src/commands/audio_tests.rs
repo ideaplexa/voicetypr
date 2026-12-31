@@ -1652,7 +1652,7 @@ async fn local_preparation_keeps_whisper_pcm_and_the_half_second_boundary() {
     mono_wav(&path, 8_000);
     assert_eq!(super::stop::too_short(&path), None);
     for whisper in [true, false] {
-        let prepared = super::stop::prepare_local_audio(&path, whisper)
+        let prepared = super::stop::prepare_local_audio(&path, whisper, false)
             .await
             .unwrap();
         assert!(prepared.path.is_file());

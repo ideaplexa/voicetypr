@@ -236,13 +236,37 @@ const fn bias(token_bonus: f32, max_words: usize) -> BiasSettings {
     }
 }
 
-/// Bias settings when this runtime applies a vocabulary list to a take in
-/// `language`; `None` means the list does not reach recognition.
+pub(crate) const ULTRA_PERSONAL_CAP: usize = 25;
+
+pub(crate) fn parakeet_bias_enabled<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    use tauri_plugin_store::StoreExt;
+    app.store("settings")
+        .ok()
+        .is_some_and(|store| crate::commands::settings::load_parakeet_vocabulary_bias(&store))
+}
+
+/// The backend is absent when the Labs opt-in is off.
+pub(crate) fn parakeet_bias_limit(
+    model: &str,
+    backend: Option<ParakeetBackend>,
+    language: Option<&str>,
+) -> usize {
+    if !crate::parakeet::models::is_v3_family(model) {
+        return 0;
+    }
+    match backend {
+        Some(ParakeetBackend::Sidecar) if model == "parakeet-ultra" => ULTRA_PERSONAL_CAP,
+        Some(backend) => parakeet_vocabulary_bias(backend, language).map_or(0, |s| s.max_words),
+        None => 0,
+    }
+}
+
+/// Calibrated Rust decoder settings. FluidAudio manages its own weights.
 pub fn parakeet_vocabulary_bias(
     backend: ParakeetBackend,
     language: Option<&str>,
 ) -> Option<BiasSettings> {
-    if backend != ParakeetBackend::Own {
+    if backend == ParakeetBackend::Sidecar {
         return None;
     }
     let language = language?.trim().to_ascii_lowercase();
@@ -306,10 +330,16 @@ mod tests {
                 .capabilities()
                 .supports_vocabulary_terms
         );
-        for backend in [ParakeetBackend::Sidecar, ParakeetBackend::Ort] {
-            for language in [Some("en"), Some("de"), None] {
-                assert_eq!(parakeet_vocabulary_bias(backend, language), None);
-            }
+        // FluidAudio manages its own per-token weights.
+        for language in [Some("en"), Some("de"), None] {
+            assert_eq!(
+                parakeet_vocabulary_bias(ParakeetBackend::Sidecar, language),
+                None
+            );
+            assert_eq!(
+                parakeet_vocabulary_bias(ParakeetBackend::Ort, language),
+                parakeet_vocabulary_bias(ParakeetBackend::Own, language)
+            );
         }
         let english = Some(BiasSettings {
             token_bonus: 4.0,

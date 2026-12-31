@@ -11,6 +11,7 @@ use super::slot::{Admitted, Model, Output, Slot, Word};
 
 struct TdtModel {
     model: ParakeetTDT,
+    long_encoder: Option<Arc<ort::session::RunOptions>>,
     threads: usize,
 }
 
@@ -42,6 +43,11 @@ impl Model for TdtModel {
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Output, String> {
         let options = self.model.run_options();
+        let long = self.long_encoder.clone();
+        if let Some(long) = &long {
+            long.unterminate()
+                .map_err(|_| "Could not reset the encoder".to_string())?;
+        }
         options
             .unterminate()
             .map_err(|_| "Could not reset the ONNX Runtime run options".to_string())?;
@@ -49,6 +55,9 @@ impl Model for TdtModel {
             cancelled,
             || {
                 let _ = options.terminate();
+                if let Some(long) = &long {
+                    let _ = long.terminate();
+                }
             },
             || self.transcribe_chunk(samples),
         );
@@ -98,10 +107,27 @@ fn build_model(directory: &Path) -> Result<TdtModel, String> {
         .with_execution_provider(ExecutionProvider::Cpu)
         .with_intra_threads(threads)
         .with_inter_threads(1);
-    let model = ParakeetTDT::from_pretrained(directory, Some(config))
+    // Session-local arenas release weights on unload. Only long encoder
+    // runs ask ORT to return unused blocks between takes.
+    let mut model = ParakeetTDT::from_pretrained(directory, Some(config))
         .map_err(|error| classify_model_error(&error.to_string()))?;
+    let long_encoder = ort::session::RunOptions::new()
+        .ok()
+        .and_then(|mut options| {
+            options
+                .set("memory.enable_memory_arena_shrinkage", "cpu:0")
+                .ok()?;
+            Some(Arc::new(options))
+        });
+    if let Some(options) = &long_encoder {
+        model.set_long_encoder_options(Arc::clone(options));
+    }
     super::threads::record(threads);
-    Ok(TdtModel { model, threads })
+    Ok(TdtModel {
+        model,
+        threads,
+        long_encoder,
+    })
 }
 
 /// One take admitted on the loaded model; see `Slot::admit`.
@@ -129,8 +155,19 @@ impl Model for BackendModel {
     }
 
     fn use_vocabulary(&mut self, list: Option<&BiasList>) {
-        if let Self::Own(model) = self {
-            model.use_vocabulary(list);
+        match self {
+            Self::Own(model) => model.use_vocabulary(list),
+            Self::Ort(model) => match list {
+                Some(list) => {
+                    let settings = list.settings();
+                    model.model.set_vocabulary(
+                        list.words(),
+                        settings.token_bonus,
+                        settings.acoustic_floor,
+                    );
+                }
+                None => model.model.set_vocabulary(&[], 0.0, 0.0),
+            },
         }
     }
 }

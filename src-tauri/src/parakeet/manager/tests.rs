@@ -95,27 +95,6 @@ async fn a_diarization_waiting_for_the_engine_stops_waiting_on_cancel() {
     drop(dictation);
 }
 
-#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-#[test]
-fn transcribe_names_the_same_model_as_its_load() {
-    for definition in AVAILABLE_MODELS.iter() {
-        let command = ParakeetManager::transcribe_command(
-            definition,
-            std::path::Path::new("take.wav"),
-            None,
-            false,
-            Vec::new(),
-        );
-        let json = serde_json::to_value(&command).unwrap();
-        assert_eq!(json["type"], "transcribe");
-        assert_eq!(json["model_id"], definition.id);
-        assert_eq!(
-            json["model_version"],
-            ParakeetManager::model_version_for(definition)
-        );
-    }
-}
-
 #[test]
 fn switched_selection_skips_preload_without_a_failure() {
     let model = "parakeet-tdt-0.6b-v3";

@@ -5,17 +5,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static CLI_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 static USED: AtomicUsize = AtomicUsize::new(0);
 
-/// One thread per physical core, at most eight, on a CPU with SMT: eight on an
+/// Up to eight physical cores. Leave one free above four on non-SMT. Eight on an
 /// 8-core, 16-thread Ryzen 7 5825U took 0.091 of the audio's length against 0.109
 /// at four, with the same words (MOI-1390), and nothing past eight was measured.
 /// That leaves the sibling hardware threads unclaimed; ONNX Runtime sets no
 /// affinity, so it is headroom for the audio thread and the UI, not a reservation.
 /// The rule before this, every logical processor up to four, is the floor and
-/// stays the whole rule wherever nothing was measured: four logical processors or
-/// fewer, no SMT, or a core count Windows can't give.
+/// stays the rule when the physical count is missing or exceeds the affinity limit.
 fn default_for(physical: Option<usize>, logical: usize) -> usize {
     let floor = logical.clamp(1, 4);
     match physical {
+        Some(cores) if cores == logical && cores > 4 => (cores - 1).min(8),
         Some(cores) if cores > 0 && cores < logical => floor.max(cores.min(8)),
         _ => floor,
     }
@@ -63,7 +63,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn with_smt_one_thread_per_physical_core_up_to_eight_and_never_fewer_than_before() {
+    fn bounded_threads_leave_headroom_on_non_smt_above_four() {
         for (physical, logical, threads) in [
             (Some(1), 1, 1),
             (Some(2), 2, 2),
@@ -72,7 +72,10 @@ mod tests {
             (Some(4), 8, 4),
             (Some(6), 12, 6),
             (Some(8), 16, 8),
-            (Some(8), 8, 4),
+            (Some(5), 5, 4),
+            (Some(6), 6, 5),
+            (Some(8), 8, 7),
+            (Some(12), 12, 8),
             (Some(8), 4, 4),
             (Some(14), 20, 8),
             (Some(16), 32, 8),

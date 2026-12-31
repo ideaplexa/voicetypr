@@ -243,17 +243,6 @@ func segmentsFromTokenTimings(_ tokenTimings: [TokenTiming]?, gapSeconds: Double
     return segments
 }
 
-struct StatusResponse: Encodable {
-    let type: String = "status"
-    let loadedModel: String?
-    let modelVersion: String?
-    let modelPath: String? = nil
-    let precision: String? = nil
-    let attention: String? = nil
-    let customVocabularySupported: Bool = true
-    let customVocabularyReady: Bool = ctcVocabularyReady()
-}
-
 struct ProgressResponse: Encodable {
     let type: String = "progress"
     let progress: Double
@@ -2094,7 +2083,7 @@ struct ParakeetSidecar {
                         let language = json["language"] as? String
                         let translateToEnglish = json["translate_to_english"] as? Bool ?? false
                         let customVocabulary = decodeCustomVocabulary(from: data)
-                        await transcribeFile(audioPath, language: language, translateToEnglish: translateToEnglish, customVocabulary: customVocabulary, encoder: encoder)
+                        await transcribeFile(audioPath, language: language, translateToEnglish: translateToEnglish, customVocabulary: customVocabulary, lowSpeechProbability: json["low_speech_probability"] as? Bool ?? false, encoder: encoder)
                     } else {
                         sendError("missing_audio_path", message: "audio_path is required", encoder: encoder)
                     }
@@ -2600,6 +2589,9 @@ struct ParakeetSidecar {
             await manager.cleanup()
         }
         cachedEouManagers.removeAll()
+        cachedCtcSpotter = nil
+        cachedCtcTokenizer = nil
+        cachedCtcModels = nil
         asrManager = nil
         loadedAsrModels = nil
         unifiedManager = nil
@@ -2654,6 +2646,7 @@ struct ParakeetSidecar {
         language: String? = nil,
         translateToEnglish: Bool = false,
         customVocabulary: [IncomingVocabularyTerm] = [],
+        lowSpeechProbability: Bool = false,
         encoder: JSONEncoder
     ) async {
         guard isModelLoaded, let selectedModel = loadedModel else {
@@ -2681,23 +2674,11 @@ struct ParakeetSidecar {
             // Sentence-sized timed segments (TDT only); empty means "no timing".
             var segments: [Segment] = []
             switch selectedModel {
-            case .tdt:
-                guard let manager = asrManager else { throw ASRError.notInitialized }
-                var decoderState = TdtDecoderState.make(
-                    decoderLayers: await manager.decoderLayerCount
+            case .tdt(let version):
+                (finalText, segments, duration) = try await transcribeTdt(
+                    fileURL, version: version, language: languageHint, vocabulary: customVocabulary,
+                    lowSpeechProbability: lowSpeechProbability
                 )
-                let result = try await withLibraryStdoutRedirected {
-                    try await manager.transcribe(fileURL, decoderState: &decoderState, language: languageHint)
-                }
-                finalText = await rescoreTranscriptIfPossible(
-                    result: result, audioURL: fileURL, customVocabulary: customVocabulary
-                )
-                // Vocabulary rescoring rewrites words, so token timings no longer
-                // line up with the text: send segments only for the untouched transcript.
-                if finalText == result.text {
-                    segments = segmentsFromTokenTimings(result.tokenTimings)
-                }
-                duration = Float(result.duration)
                 transcriptLanguage = language
 
             case .unified640:
@@ -3788,10 +3769,16 @@ struct ParakeetSidecar {
     static func decodeCustomVocabulary(from data: Data) -> [IncomingVocabularyTerm] {
         struct TranscribeCommand: Decodable {
             let custom_vocabulary: [IncomingVocabularyTerm]?
+            let personal_vocabulary: [IncomingVocabularyTerm]?
         }
 
         do {
-            return try JSONDecoder().decode(TranscribeCommand.self, from: data).custom_vocabulary ?? []
+            let command = try JSONDecoder().decode(TranscribeCommand.self, from: data)
+            switch loadedModel {
+            case .tdt(.ultra): return command.personal_vocabulary ?? []
+            case .tdt(.v2): return command.custom_vocabulary ?? []
+            default: return []
+            }
         } catch {
             log("⚠️ Custom vocabulary ignored: command vocabulary payload could not be decoded")
             return []

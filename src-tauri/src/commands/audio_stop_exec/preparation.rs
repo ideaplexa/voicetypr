@@ -17,6 +17,7 @@ pub(super) struct PreparationInput {
 }
 
 pub(super) struct PreparedTranscription {
+    pub low_speech_probability: bool,
     pub config: RecordingConfig,
     pub engine_selection: ActiveEngineSelection,
     pub speech_evidence_attempt: SpeechEvidenceAttempt,
@@ -238,22 +239,23 @@ pub(super) async fn prepare_transcription(input: PreparationInput) -> Preparatio
         capture_metrics,
     )
     .with_shadow_file(&audio_path, task_generation, false);
-    let (audio_path, whisper_pcm) = match &engine_selection {
+    let (audio_path, whisper_pcm, low_speech_probability) = match &engine_selection {
         ActiveEngineSelection::Cloud { provider, .. } => {
             log::info!(
                 "[RECORD] {} selected — skipping normalization",
                 provider.display_name()
             );
-            (audio_path, None)
+            (audio_path, None, false)
         }
         ActiveEngineSelection::Remote { .. } => {
             log::info!("[RECORD] Remote server selected — skipping normalization");
-            (audio_path, None)
+            (audio_path, None, false)
         }
         _ => {
             let normalization_started = std::time::Instant::now();
             let whisper = matches!(engine_selection, ActiveEngineSelection::Whisper { .. });
-            let prepared = match stop::prepare_local_audio(&audio_path, whisper).await {
+            let tdt = crate::parakeet::models::is_v3_family(engine_selection.model_name());
+            let prepared = match stop::prepare_local_audio(&audio_path, whisper, tdt).await {
                 Ok(prepared) => prepared,
                 Err(out_path) => {
                     speech_evidence_attempt.set_outcome(SpeechEvidenceOutcome::PreparationFailure);
@@ -346,13 +348,18 @@ pub(super) async fn prepare_transcription(input: PreparationInput) -> Preparatio
                 return PreparationOutcome::Finished(Ok("".to_string()));
             }
 
-            (normalized_path, prepared.pcm)
+            (
+                normalized_path,
+                prepared.pcm,
+                prepared.low_speech_probability,
+            )
         }
     };
     PreparationOutcome::Ready(Box::new(PreparedTranscription {
         config,
         engine_selection,
         speech_evidence_attempt,
+        low_speech_probability,
         audio_path,
         whisper_pcm,
         ticket,

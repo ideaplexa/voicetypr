@@ -33,26 +33,42 @@ const CANCEL_CHECK: usize = SAMPLE_RATE;
 
 /// The window size in effect, read once.
 pub(crate) fn window_secs() -> u32 {
-    static WINDOW_SECS: OnceLock<u32> = OnceLock::new();
-    *WINDOW_SECS.get_or_init(|| window_secs_from(std::env::var(WINDOW_ENV).ok().as_deref()))
+    window_secs_for(false)
+}
+
+const LONG_TDT_SECS: u32 = 90;
+
+fn window_secs_for(long_tdt: bool) -> u32 {
+    static OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+    let raw = OVERRIDE.get_or_init(|| std::env::var(WINDOW_ENV).ok());
+    window_secs_from(raw.as_deref(), long_tdt)
 }
 
 /// Reads the window size at startup and logs it.
 pub(crate) fn log_window_in_effect() {
-    log::info!("upload_window: window_s={}", window_secs());
+    log::info!(
+        "upload_window: window_s={} tdt_window_s={}",
+        window_secs(),
+        window_secs_for(cfg!(target_os = "macos"))
+    );
 }
 
-fn window_secs_from(raw: Option<&str>) -> u32 {
+fn window_secs_from(raw: Option<&str>, long_tdt: bool) -> u32 {
+    let default = if long_tdt {
+        LONG_TDT_SECS
+    } else {
+        DEFAULT_UPLOAD_WINDOW_SECS
+    };
     raw.and_then(|value| value.trim().parse::<u32>().ok())
-        .map_or(DEFAULT_UPLOAD_WINDOW_SECS, |secs| {
+        .map_or(default, |secs| {
             secs.clamp(*WINDOW_SECS_RANGE.start(), *WINDOW_SECS_RANGE.end())
         })
 }
 
 /// Where to end a window that starts at `samples[0]` and fills all of it: at
-/// the quietest 100 ms in its second half, so the cut lands in a pause rather
-/// than inside a word.
-fn cut(samples: &[i16]) -> usize {
+/// the quietest 100 ms in its second half (last 30 s at most), so the cut
+/// lands in a pause rather than inside a word.
+fn cut(samples: &[i16], unread: usize) -> usize {
     let window = samples.len();
     let loudness = |at: usize| -> u64 {
         samples[at..at + HOP]
@@ -60,8 +76,11 @@ fn cut(samples: &[i16]) -> usize {
             .map(|sample| u64::from(sample.unsigned_abs()))
             .sum()
     };
-    let last_hop = window - HOP;
-    let quietest = (window / 2..=last_hop)
+    // Search only cuts that leave at least two seconds for the final decode.
+    let reserve = (2 * SAMPLE_RATE).saturating_sub(unread);
+    let last_hop = (window - HOP).min(window.saturating_sub(reserve + HOP / 2));
+    let first = window - (window / 2).min(30 * SAMPLE_RATE);
+    let quietest = (first..=last_hop)
         .step_by(HOP / 4)
         .min_by_key(|&at| loudness(at))
         .unwrap_or(last_hop);
@@ -89,7 +108,11 @@ impl Windows {
     /// `None` when the file fits in one window, so the caller decodes it as
     /// it is.
     pub(crate) fn open(path: &Path) -> Result<Option<Self>, String> {
-        Self::open_with(path, window_secs() as usize * SAMPLE_RATE)
+        Self::open_for(path, false)
+    }
+
+    pub(crate) fn open_for(path: &Path, long_tdt: bool) -> Result<Option<Self>, String> {
+        Self::open_with(path, window_secs_for(long_tdt) as usize * SAMPLE_RATE)
     }
 
     pub(crate) fn open_with(path: &Path, window: usize) -> Result<Option<Self>, String> {
@@ -138,7 +161,7 @@ impl Windows {
         let end = if self.unread == 0 {
             self.buffered.len()
         } else {
-            cut(&self.buffered)
+            cut(&self.buffered, self.unread)
         };
         let audio = TempAudio::new().map_err(|error| error.to_string())?;
         let mut writer =
@@ -268,15 +291,44 @@ mod tests {
 
     #[test]
     fn the_window_override_is_clamped_and_falls_back_to_the_default() {
-        assert_eq!(window_secs_from(None), DEFAULT_UPLOAD_WINDOW_SECS);
-        assert_eq!(window_secs_from(Some("15")), 15);
-        assert_eq!(window_secs_from(Some(" 60 ")), 60);
-        assert_eq!(window_secs_from(Some("1")), 5);
-        assert_eq!(window_secs_from(Some("0")), 5);
-        assert_eq!(window_secs_from(Some("900")), 120);
-        assert_eq!(window_secs_from(Some("-30")), DEFAULT_UPLOAD_WINDOW_SECS);
-        assert_eq!(window_secs_from(Some("thirty")), DEFAULT_UPLOAD_WINDOW_SECS);
-        assert_eq!(window_secs_from(Some("")), DEFAULT_UPLOAD_WINDOW_SECS);
+        assert_eq!(window_secs_from(None, false), DEFAULT_UPLOAD_WINDOW_SECS);
+        assert_eq!(window_secs_from(Some("15"), false), 15);
+        assert_eq!(window_secs_from(Some(" 60 "), false), 60);
+        assert_eq!(window_secs_from(Some("1"), false), 5);
+        assert_eq!(window_secs_from(Some("0"), false), 5);
+        assert_eq!(window_secs_from(Some("900"), false), 120);
+        assert_eq!(
+            window_secs_from(Some("-30"), false),
+            DEFAULT_UPLOAD_WINDOW_SECS
+        );
+        assert_eq!(
+            window_secs_from(Some("thirty"), false),
+            DEFAULT_UPLOAD_WINDOW_SECS
+        );
+        assert_eq!(
+            window_secs_from(Some(""), false),
+            DEFAULT_UPLOAD_WINDOW_SECS
+        );
+    }
+
+    #[test]
+    fn coreml_tdt_keeps_long_windows_and_respects_the_override() {
+        assert_eq!(window_secs_from(None, true), 90);
+        assert_eq!(window_secs_from(Some("15"), true), 15);
+        let pause = 73 * SAMPLE_RATE;
+        let samples = speech_with_pauses(90 * SAMPLE_RATE, &[49 * SAMPLE_RATE, pause]);
+        assert!(cut(&samples, 2 * SAMPLE_RATE).abs_diff(pause) < HOP);
+    }
+
+    #[test]
+    fn short_overflow_keeps_two_seconds_even_with_a_quieter_late_pause() {
+        let window = 90 * SAMPLE_RATE;
+        let mut audio = vec![900; window];
+        audio[80 * SAMPLE_RATE..81 * SAMPLE_RATE].fill(200);
+        audio[window - 2 * HOP..].fill(0);
+        let end = cut(&audio, HOP);
+        assert!(window + HOP - end >= 2 * SAMPLE_RATE);
+        assert!((80 * SAMPLE_RATE..81 * SAMPLE_RATE).contains(&end));
     }
 
     /// Speech-like loudness with a silent pause centred at each of `pauses`

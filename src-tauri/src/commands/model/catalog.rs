@@ -66,7 +66,17 @@ fn collect_model_status(app: &AppHandle) -> ModelStatusResponse {
         .collect();
 
     let parakeet_manager = app.state::<ParakeetManager>();
-    let parakeet_models = parakeet_manager.list_models();
+    use tauri_plugin_store::StoreExt;
+    let selected = app
+        .store("settings")
+        .ok()
+        .and_then(|store| store.get("current_model"));
+    let parakeet_models = parakeet_manager.list_models_for_selection(
+        selected
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .unwrap_or_default(),
+    );
     models.extend(parakeet_models.into_iter().map(convert_parakeet_model));
 
     models.push(crate::tinyasr::manager::model_info(app));

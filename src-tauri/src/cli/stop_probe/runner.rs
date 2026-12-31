@@ -185,12 +185,16 @@ async fn take(
     let recorder_stopped = Instant::now();
     stopped.map_err(failed("recorder stop"))?;
 
-    let normalized = crate::commands::audio::prepare_local_audio(&path, engine == "whisper")
-        .await
-        .map_err(|partial| {
-            files.0.push(partial);
-            "stop-probe: normalize failed"
-        })?;
+    let normalized = crate::commands::audio::prepare_local_audio(
+        &path,
+        engine == "whisper",
+        crate::parakeet::models::is_v3_family(active.model_name()),
+    )
+    .await
+    .map_err(|partial| {
+        files.0.push(partial);
+        "stop-probe: normalize failed"
+    })?;
     files.0.push(normalized.path.clone());
     let normalized_at = Instant::now();
 
@@ -206,7 +210,11 @@ async fn take(
         generation,
     )
     .map_err(failed("transcription request"))?;
-    let result = crate::transcription::executor::transcribe_with_app(app, request)
+    let result = crate::audio::normalizer::TAKE_LOW_SPEECH
+        .scope(
+            normalized.low_speech_probability,
+            crate::transcription::executor::transcribe_with_app(app, request),
+        )
         .await
         .map_err(failed("engine"))?;
     let engine_done = Instant::now();

@@ -28,13 +28,6 @@ pub(crate) fn enabled(app: &AppHandle, model: &str) -> bool {
             .is_some_and(|store| crate::commands::settings::load_own_parakeet_v3(&store))
 }
 
-/// The hidden vocabulary-bias opt-in; it only matters on own-runtime takes.
-pub(crate) fn bias_enabled(app: &AppHandle) -> bool {
-    app.store("settings")
-        .ok()
-        .is_some_and(|store| crate::commands::settings::load_parakeet_vocabulary_bias(&store))
-}
-
 pub(crate) fn candidate(app: &AppHandle, model: &str) -> Pilot {
     policy(
         crate::release_channel::IS_PRERELEASE_BUILD,

@@ -26,11 +26,8 @@ impl Sidecar {
         self.stdin.flush().unwrap();
         loop {
             let mut reply = String::new();
-            assert_ne!(
-                self.stdout.read_line(&mut reply).unwrap(),
-                0,
-                "the sidecar exited"
-            );
+            let read = self.stdout.read_line(&mut reply).unwrap();
+            assert_ne!(read, 0, "the sidecar exited");
             match serde_json::from_str::<ParakeetResponse>(reply.trim()) {
                 Ok(ParakeetResponse::Progress { .. }) | Err(_) => continue,
                 Ok(response) => return response,
@@ -96,23 +93,17 @@ impl Harness {
 
     /// The command the manager sends for a dictation of this language.
     fn transcribe(&self, path: &Path, language: Option<&str>) -> ParakeetResponse {
-        self.transcribe_with(path, language, Vec::new())
+        self.send(&self.command(path, language, Vec::new()))
     }
 
-    fn transcribe_with(
+    fn command(
         &self,
         path: &Path,
         language: Option<&str>,
         vocabulary: Vec<ParakeetVocabularyTerm>,
-    ) -> ParakeetResponse {
-        let command = ParakeetManager::transcribe_command(
-            self.definition,
-            path,
-            language.map(str::to_owned),
-            false,
-            vocabulary,
-        );
-        self.send(&command)
+    ) -> ParakeetCommand {
+        let language = language.map(str::to_owned);
+        ParakeetManager::transcribe_command(self.definition, path, language, false, vocabulary)
     }
 
     fn send(&self, command: &ParakeetCommand) -> ParakeetResponse {
@@ -131,7 +122,8 @@ impl Harness {
         let harness = self.clone();
         let language = language.to_owned();
         Arc::new(move |path, _| {
-            Ok(harness.transcribe_with(path, Some(&language), vocabulary.clone()))
+            let cmd = harness.command(path, Some(&language), vocabulary.clone());
+            Ok(harness.send(&cmd.without_blank_recovery()))
         })
     }
 }
@@ -277,6 +269,11 @@ fn overlap_sidecar_delivers_bytes_equal_to_the_plain_decode() {
             ]
             .into_iter()
             .find_map(|(differs, field)| differs.then_some(field)),
+            (Err(Reason::Native), ParakeetResponse::Transcription { text, .. })
+                if text.trim().is_empty() =>
+            {
+                None
+            }
             (Err(_), _) => Some("speculation_failed"),
             _ => Some("plain_failed"),
         };
@@ -821,7 +818,7 @@ fn dictionary_edit_mid_take_discards_the_speculation() {
     ));
     let with_b = crate::writing::parakeet_vocabulary_for_model(&b, model, Some("en"));
     assert!(!with_b.is_empty());
-    let plain = harness.transcribe_with(&normalized, Some("en"), with_b);
+    let plain = harness.send(&harness.command(&normalized, Some("en"), with_b));
     match (stock, plain) {
         (
             ParakeetResponse::Transcription { text, segments, .. },

@@ -31,12 +31,16 @@ impl ParakeetManager {
     /// Platform-filtered catalog: CoreML on Apple Silicon, ONNX on Windows x64.
     ///
     /// # Platform Behavior
-    /// - **macOS (Apple Silicon)**: Returns all Parakeet models
+    /// - **macOS (Apple Silicon)**: Includes legacy V2 only when installed
     /// - **macOS (Intel)**: Returns an empty list (Parakeet requires Apple Silicon)
     /// - **Windows x64**: Returns the ONNX models (V3, Ultra) after CPU admission
     /// - **Windows ARM64/Linux**: Returns empty vector
-    #[allow(clippy::needless_return)]
     pub fn list_models(&self) -> Vec<ParakeetModelStatus> {
+        self.list_models_for_selection("")
+    }
+
+    #[allow(clippy::needless_return)]
+    pub(crate) fn list_models_for_selection(&self, _selected: &str) -> Vec<ParakeetModelStatus> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         {
             let root = self.onnx_root();
@@ -80,9 +84,20 @@ impl ParakeetManager {
             // Use get_available_models() which filters out Apple Silicon-only models on Intel
             get_available_models()
                 .into_iter()
-                .map(|definition| {
+                .filter_map(|definition| {
                     let (downloaded, update_size) = self.model_catalog_install_state(definition);
-                    ParakeetModelStatus {
+                    // Keep the definition resolvable for existing selections and reinstalls.
+                    if !definition
+                        .kind
+                        .listed(downloaded, definition.id == _selected, || {
+                            dirs::home_dir().is_some_and(|home| {
+                                fluid_audio_model_dir(&home, definition).is_dir()
+                            })
+                        })
+                    {
+                        return None;
+                    }
+                    Some(ParakeetModelStatus {
                         name: definition.id.to_string(),
                         display_name: definition.display_name.to_string(),
                         size: definition.estimated_size,
@@ -100,7 +115,7 @@ impl ParakeetManager {
                             .collect(),
                         runtime: "coreml".to_string(),
                         update_size,
-                    }
+                    })
                 })
                 .collect()
         }

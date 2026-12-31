@@ -20,6 +20,15 @@ pub enum ParakeetModelKind {
 }
 
 impl ParakeetModelKind {
+    pub(crate) fn listed(
+        self,
+        downloaded: bool,
+        selected: bool,
+        has_folder: impl FnOnce() -> bool,
+    ) -> bool {
+        self != Self::TdtV2 || downloaded || selected || has_folder()
+    }
+
     /// Whether this is a Cohere Transcribe Core ML export.
     pub fn is_cohere(self) -> bool {
         matches!(
@@ -42,6 +51,10 @@ impl ParakeetModelKind {
     pub fn has_streaming_decode(self) -> bool {
         !self.is_cohere() || self.is_cohere_nano()
     }
+}
+
+pub(crate) fn is_v3_family(model: &str) -> bool {
+    matches!(model, "parakeet-ultra" | "parakeet-tdt-0.6b-v3")
 }
 
 /// Whether a catalog model can feed the desktop live preview. Unknown ids keep
