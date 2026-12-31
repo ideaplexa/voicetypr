@@ -158,10 +158,11 @@ fn vocabulary(
     let capabilities = engine.capabilities();
     match engine {
         ProviderEngine::Parakeet => {
-            let biased = !crate::parakeet::models::is_cohere_nano_model(model)
-                && parakeet_backend
-                    .and_then(|backend| parakeet_vocabulary_bias(backend, language))
-                    .is_some();
+            let biased = crate::parakeet::models::is_v3_family(model)
+                && parakeet_backend.is_some_and(|backend| {
+                    backend == ParakeetBackend::Sidecar
+                        || parakeet_vocabulary_bias(backend, language).is_some()
+                });
             if biased {
                 VocabularyStrategy::AcousticBias
             } else {

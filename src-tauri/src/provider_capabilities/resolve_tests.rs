@@ -63,6 +63,23 @@ fn language_platform_and_runtime_narrow_the_answer() {
         );
     }
 
+    for model in ["parakeet-ultra", "parakeet-tdt-0.6b-v3"] {
+        for backend in [ParakeetBackend::Sidecar, ParakeetBackend::Ort] {
+            assert_eq!(
+                vocabulary(E::Parakeet, model, Some("de"), Some(backend)),
+                V::AcousticBias
+            );
+            assert_eq!(
+                vocabulary(
+                    E::Parakeet,
+                    "parakeet-unified-640ms",
+                    Some("de"),
+                    Some(backend)
+                ),
+                V::None
+            );
+        }
+    }
     let own = |language| {
         resolve(
             E::Parakeet,

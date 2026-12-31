@@ -236,13 +236,12 @@ const fn bias(token_bonus: f32, max_words: usize) -> BiasSettings {
     }
 }
 
-/// Bias settings when this runtime applies a vocabulary list to a take in
-/// `language`; `None` means the list does not reach recognition.
+/// Calibrated Rust decoder settings. FluidAudio manages its own weights.
 pub fn parakeet_vocabulary_bias(
     backend: ParakeetBackend,
     language: Option<&str>,
 ) -> Option<BiasSettings> {
-    if backend != ParakeetBackend::Own {
+    if backend == ParakeetBackend::Sidecar {
         return None;
     }
     let language = language?.trim().to_ascii_lowercase();
@@ -306,10 +305,16 @@ mod tests {
                 .capabilities()
                 .supports_vocabulary_terms
         );
-        for backend in [ParakeetBackend::Sidecar, ParakeetBackend::Ort] {
-            for language in [Some("en"), Some("de"), None] {
-                assert_eq!(parakeet_vocabulary_bias(backend, language), None);
-            }
+        // FluidAudio manages its own per-token weights.
+        for language in [Some("en"), Some("de"), None] {
+            assert_eq!(
+                parakeet_vocabulary_bias(ParakeetBackend::Sidecar, language),
+                None
+            );
+            assert_eq!(
+                parakeet_vocabulary_bias(ParakeetBackend::Ort, language),
+                parakeet_vocabulary_bias(ParakeetBackend::Own, language)
+            );
         }
         let english = Some(BiasSettings {
             token_bonus: 4.0,

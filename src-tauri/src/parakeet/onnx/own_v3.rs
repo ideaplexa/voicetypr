@@ -108,7 +108,18 @@ impl BiasList {
         if !flag || pilot != Pilot::TryOwn || terms.is_empty() {
             return None;
         }
-        let settings = parakeet_vocabulary_bias(ParakeetBackend::Own, language)?;
+        Self::for_backend(ParakeetBackend::Own, language, terms)
+    }
+
+    pub(crate) fn for_backend(
+        backend: ParakeetBackend,
+        language: Option<&str>,
+        terms: &[ParakeetVocabularyTerm],
+    ) -> Option<Self> {
+        if terms.is_empty() {
+            return None;
+        }
+        let settings = parakeet_vocabulary_bias(backend, language)?;
         let cap = settings.max_words.min(MAX_BIAS_WORDS);
         let dropped = terms.len().saturating_sub(cap);
         let words: Vec<String> = terms
@@ -124,6 +135,10 @@ impl BiasList {
             dropped: u32::try_from(dropped).unwrap_or(u32::MAX),
             settings,
         })
+    }
+
+    pub(crate) fn words(&self) -> &[String] {
+        &self.words
     }
 
     pub(crate) fn settings(&self) -> BiasSettings {
@@ -227,7 +242,17 @@ mod tests {
     }
 
     #[test]
-    fn bias_requires_own_runtime_backend() {
+    fn ort_uses_calibrated_languages_without_the_pilot_flag() {
+        let terms = terms(&["Voicetypr"]);
+        let list = |language| BiasList::for_backend(ParakeetBackend::Ort, language, &terms);
+        assert_eq!(list(Some("en-US")).unwrap().words(), ["Voicetypr"]);
+        assert_eq!(list(Some("es")).unwrap().settings().max_words, 100);
+        assert!(list(None).is_none());
+        assert!(list(Some("ja")).is_none());
+    }
+
+    #[test]
+    fn pilot_bias_requires_own_runtime_backend() {
         let list = terms(&["Voicetypr"]);
         for pilot in [
             Pilot::Off,

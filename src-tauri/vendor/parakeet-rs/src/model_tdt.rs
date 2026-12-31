@@ -25,6 +25,8 @@ pub struct ParakeetTDTModel {
     // Voicetypr: every run goes through these options, so another thread can
     // terminate a run in progress.
     run_options: Arc<RunOptions>,
+    pub(crate) long_encoder_options: Option<Arc<RunOptions>>,
+    pub(crate) bias: Option<crate::tdt_bias::Bias>,
 }
 
 impl ParakeetTDTModel {
@@ -58,6 +60,8 @@ impl ParakeetTDTModel {
             decoder_joint,
             config,
             run_options: Arc::new(RunOptions::new()?),
+            long_encoder_options: None,
+            bias: None,
         })
     }
 
@@ -153,14 +157,22 @@ impl ParakeetTDTModel {
                 "audio_signal" => input_value,
                 "length" => length_value
             ),
-            &self.run_options,
+            if time_steps >= 1500 {
+                self.long_encoder_options
+                    .as_ref()
+                    .unwrap_or(&self.run_options)
+            } else {
+                &self.run_options
+            },
         )?;
 
         // TDT encoder outputs [batch, encoder_dim, time] directly
         let encoder_array =
             crate::tensor_utils::extract_3d_f32(&outputs["outputs"], "encoder output")?;
-        let encoded_len =
-            crate::tensor_utils::extract_scalar_i64(&outputs["encoded_lengths"], "encoder lengths")?;
+        let encoded_len = crate::tensor_utils::extract_scalar_i64(
+            &outputs["encoded_lengths"],
+            "encoder lengths",
+        )?;
 
         Ok((encoder_array, encoded_len))
     }
@@ -168,120 +180,59 @@ impl ParakeetTDTModel {
     fn greedy_decode(
         &mut self,
         encoder_out: &Array3<f32>,
-        _encoder_len: i64,
+        encoder_len: i64,
     ) -> Result<(Vec<usize>, Vec<usize>, Vec<usize>)> {
-        // encoder_out shape: [batch, encoder_dim, time]
-        let encoder_dim = encoder_out.shape()[1];
-        let time_steps = encoder_out.shape()[2];
-        let vocab_size = self.config.vocab_size;
-        let max_tokens_per_step = 10;
-        let blank_id = vocab_size - 1;
+        use crate::tdt_bias::{Step, Walk};
+        use ort::value::TensorRef;
 
-        // States: (num_layers=2, batch=1, hidden_dim=640)
-        let mut state_h = Array3::<f32>::zeros((2, 1, 640));
-        let mut state_c = Array3::<f32>::zeros((2, 1, 640));
-
-        let mut tokens = Vec::new();
-        let mut frame_indices = Vec::new();
-        let mut durations = Vec::new();
-
-        let mut t = 0;
-        let mut emitted_tokens = 0;
-        let mut last_emitted_token = blank_id as i32;
-
-        // Frame-by-frame RNN-T/TDT greedy decoding
-        while t < time_steps {
-            // Get single encoder frame: slice [0, :, t] and reshape to [1, encoder_dim, 1]
-            let frame = encoder_out.slice(ndarray::s![0, .., t]).to_owned();
-            let frame_reshaped = frame
-                .to_shape((1, encoder_dim, 1))
-                .map_err(|e| Error::Model(format!("Failed to reshape frame: {e}")))?
-                .to_owned();
-
-            // Current token for prediction network
-            let targets = Array2::from_shape_vec((1, 1), vec![last_emitted_token])
-                .map_err(|e| Error::Model(format!("Failed to create targets: {e}")))?;
-
-            // Run decoder_joint
+        let dim = encoder_out.shape()[1];
+        let frames = valid_frames(encoder_len, encoder_out.shape()[2])?;
+        let size = self.config.vocab_size;
+        let blank = size
+            .checked_sub(1)
+            .ok_or_else(|| Error::Model("Empty vocabulary".into()))?;
+        let mut walk = Walk::new(blank, self.bias.as_ref());
+        let mut frame = vec![0f32; dim];
+        let length = ort::value::Tensor::from_array(([1], vec![1i32]))?;
+        while let Some(index) = walk.next(frames) {
+            let path = walk.path(index);
+            for (dst, src) in
+                frame
+                    .iter_mut()
+                    .zip(encoder_out.slice(ndarray::s![0, .., path.frame]))
+            {
+                *dst = *src;
+            }
+            let target = [path.last];
             let outputs = self.decoder_joint.run_with_options(
                 ort::inputs!(
-                    "encoder_outputs" => ort::value::Value::from_array(frame_reshaped)?,
-                    "targets" => ort::value::Value::from_array(targets)?,
-                    "target_length" => ort::value::Value::from_array(Array1::from_vec(vec![1i32]))?,
-                    "input_states_1" => ort::value::Value::from_array(state_h.clone())?,
-                    "input_states_2" => ort::value::Value::from_array(state_c.clone())?
+                    "encoder_outputs" => TensorRef::from_array_view(([1,dim,1],&frame[..]))?,
+                    "targets" => TensorRef::from_array_view(([1,1],&target[..]))?,
+                    "target_length" => &length,
+                    "input_states_1" => TensorRef::from_array_view(([2,1,640],&path.h[..]))?,
+                    "input_states_2" => TensorRef::from_array_view(([2,1,640],&path.c[..]))?
                 ),
                 &self.run_options,
             )?;
-
-            // Extract logits
-            let (_, logits_data) = outputs["outputs"]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| Error::Model(format!("Failed to extract logits: {e}")))?;
-
-            // TDT outputs vocab_size + 5 durations
-            let vocab_logits: Vec<f32> = logits_data.iter().take(vocab_size).copied().collect();
-            let duration_logits: Vec<f32> = logits_data.iter().skip(vocab_size).copied().collect();
-
-            let token_id = vocab_logits
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|(idx, _)| idx)
-                .unwrap_or(blank_id);
-
-            let duration_step = if !duration_logits.is_empty() {
-                duration_logits
-                    .iter()
-                    .enumerate()
-                    .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-
-            // Check if blank token
-            if token_id != blank_id {
-                // Update states when we emit a token
-                if let Ok((h_shape, h_data)) =
-                    outputs["output_states_1"].try_extract_tensor::<f32>()
-                {
-                    let dims = h_shape.as_ref();
-                    state_h = Array3::from_shape_vec(
-                        (dims[0] as usize, dims[1] as usize, dims[2] as usize),
-                        h_data.to_vec(),
-                    )
-                    .map_err(|e| Error::Model(format!("Failed to update state_h: {e}")))?;
-                }
-                if let Ok((c_shape, c_data)) =
-                    outputs["output_states_2"].try_extract_tensor::<f32>()
-                {
-                    let dims = c_shape.as_ref();
-                    state_c = Array3::from_shape_vec(
-                        (dims[0] as usize, dims[1] as usize, dims[2] as usize),
-                        c_data.to_vec(),
-                    )
-                    .map_err(|e| Error::Model(format!("Failed to update state_c: {e}")))?;
-                }
-
-                tokens.push(token_id);
-                frame_indices.push(t);
-                durations.push(duration_step);
-                last_emitted_token = token_id as i32;
-                emitted_tokens += 1;
-            }
-            // When duration > 0, skip frames according to duration prediction
-            // Otherwise advance by 1 on blank or when max tokens reached
-            if duration_step > 0 {
-                t += duration_step;
-                emitted_tokens = 0;
-            } else if token_id == blank_id || emitted_tokens >= max_tokens_per_step {
-                t += 1;
-                emitted_tokens = 0;
-            }
+            let (_, logits) = outputs["outputs"].try_extract_tensor::<f32>()?;
+            let (_, h) = outputs["output_states_1"].try_extract_tensor::<f32>()?;
+            let (_, c) = outputs["output_states_2"].try_extract_tensor::<f32>()?;
+            walk.push(index, Step::new(logits, size, h, c)?)?;
         }
-
-        Ok((tokens, frame_indices, durations))
+        Ok(walk.finish().result)
     }
+}
+
+fn valid_frames(encoded: i64, available: usize) -> Result<usize> {
+    usize::try_from(encoded)
+        .map(|n| n.min(available))
+        .map_err(|_| Error::Model("Invalid encoded length".into()))
+}
+
+#[test]
+fn encoded_length_excludes_padding_and_never_indexes_past_the_tensor() {
+    assert_eq!(valid_frames(7, 12).unwrap(), 7);
+    assert_eq!(valid_frames(0, 12).unwrap(), 0);
+    assert_eq!(valid_frames(13, 12).unwrap(), 12);
+    assert!(valid_frames(-1, 12).is_err());
 }

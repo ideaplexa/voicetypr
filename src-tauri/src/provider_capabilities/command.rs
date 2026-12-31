@@ -151,17 +151,15 @@ fn install(app: &tauri::AppHandle, engine: ProviderEngine, model: &str) -> Insta
     }
 }
 
-/// The own runtime counts only while its vocabulary bias is opted into, since
-/// that is the one thing the backend changes in the answer.
+/// Only the experimental own runtime needs an explicit opt-in.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn parakeet_backend(app: &tauri::AppHandle, model: &str) -> Option<ParakeetBackend> {
     use crate::parakeet::onnx::own_v3;
-    let own = own_v3::candidate(app, model) == own_v3::Pilot::TryOwn && own_v3::bias_enabled(app);
-    Some(if own {
-        ParakeetBackend::Own
+    if own_v3::candidate(app, model) == own_v3::Pilot::TryOwn {
+        own_v3::bias_enabled(app).then_some(ParakeetBackend::Own)
     } else {
-        ParakeetBackend::Ort
-    })
+        Some(ParakeetBackend::Ort)
+    }
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
