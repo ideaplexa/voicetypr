@@ -56,21 +56,7 @@ fn expired(start: Instant, budget: Duration) -> Result<(), &'static str> {
 
 /// Matches the pinned non-native ggml x86 build, including OS-enabled AVX state.
 fn cpu_supported() -> bool {
-    #[cfg(test)]
-    if FORCE_UNSUPPORTED.get() {
-        return false;
-    }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        std::is_x86_feature_detected!("avx")
-            && std::is_x86_feature_detected!("avx2")
-            && std::is_x86_feature_detected!("fma")
-            && std::is_x86_feature_detected!("f16c")
-    }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    {
-        true
-    }
+    crate::whisper::cpu_supported()
 }
 
 /// Install discard-only native log hooks at entry, before any native workers.
@@ -170,20 +156,8 @@ pub(crate) fn with_native_logs_rerouted<T>(f: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(test)]
-thread_local! {
-    static FORCE_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
 fn without_cpu<T>(f: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            FORCE_UNSUPPORTED.set(self.0);
-        }
-    }
-    let _reset = Reset(FORCE_UNSUPPORTED.replace(true));
-    f()
+    crate::whisper::with_unsupported_cpu_for_test(f)
 }
 
 mod worker;

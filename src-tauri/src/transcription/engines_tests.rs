@@ -1,6 +1,6 @@
 use super::{
     parakeet_segments_to_transcription_segments, should_use_active_remote,
-    transcription_watchdog_budget, use_whisper_vulkan, ActiveEngineSelection,
+    transcription_watchdog_budget, tries_gpu, use_whisper_vulkan, ActiveEngineSelection,
 };
 use std::time::Duration;
 
@@ -11,6 +11,17 @@ fn vulkan_uses_default_context_and_override_uses_in_process_decoder() {
     assert!(!use_whisper_vulkan("cpu", None));
     assert!(!use_whisper_vulkan("auto", Some(512)));
     assert!(!use_whisper_vulkan("gpu", Some(512)));
+}
+
+#[test]
+fn tries_gpu_respects_permanent_refusal_latch_even_in_gpu_mode() {
+    assert!(tries_gpu("auto", None, false));
+    assert!(!tries_gpu("auto", Some(false), false));
+    assert!(tries_gpu("gpu", Some(false), false));
+    // Once permanently refused, even explicit `gpu` mode skips retries.
+    assert!(!tries_gpu("gpu", Some(false), true));
+    assert!(!tries_gpu("gpu", None, true));
+    assert!(!tries_gpu("auto", None, true));
 }
 
 #[test]

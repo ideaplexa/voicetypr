@@ -177,7 +177,10 @@ export function ModelsSection({
   // On a local model every language is offered: picking one this model can't do
   // switches to a downloaded model that can (with Undo), or offers the download.
   const onDevice =
-    !remotes.activeRemoteServer && (language.currentEngine === "whisper" || language.currentEngine === "parakeet");
+    !remotes.activeRemoteServer &&
+    (language.currentEngine === "whisper" ||
+      language.currentEngine === "parakeet" ||
+      language.currentEngine === "tinyasr");
   const pickerLanguages = onDevice ? undefined : (languageStatus?.supported ?? language.supportedLanguages);
   const held = onDevice && pending?.from.model === currentModel && pending?.from.engine === language.currentEngine && pending.from_language === language.languageValue ? pending : null;
   const heldDownloadProgress = useModelDownloadProgress(held?.download?.model, downloadProgress);
@@ -205,6 +208,17 @@ export function ModelsSection({
       ? engineSwitch.change
       : null;
   const dismiss = { label: "Got it", secondary: true, run: () => { setUndoProblem(null); engineSwitch.dismiss(); } };
+  const startRecommendedDownload = (target: { engine: string; model: string }) => {
+    if (target.engine === "tinyasr") {
+      return invoke("change_tinyasr_pack", { id: target.model, download: true }).then(() => {
+        void refreshModels();
+      });
+    }
+    if (currentDownloadProgress(target.model) === undefined && !verifyingModels.has(target.model)) {
+      return onDownload(target.model);
+    }
+    return undefined;
+  };
   let notice: { kind: "engine-switch" | "language"; value: ModelLanguageNotice } | null = null;
   if (held && (cloudNoticeId === undefined || sourceFilter === "local")) {
     const target = held.download;
@@ -213,10 +227,10 @@ export function ModelsSection({
       held, row ? localModelSize(row) : null, target ? heldDownloadProgress ?? held.progress ?? (verifyingModels.has(target.model) ? 100 : 0) : 0,
       () => {
         if (target) void language.awaitDownload(target, held).then((started) => {
-          if (started && currentDownloadProgress(target.model) === undefined && !verifyingModels.has(target.model)) return onDownload(target.model);
+          if (started) return startRecommendedDownload(target);
         }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(held.language)}`, error));
       },
-      () => { if (target) void onCancelDownload(target.model); },
+      () => { if (target && target.engine !== "tinyasr") void onCancelDownload(target.model); },
       () => setSourceFilter("cloud"),
     ) };
   } else if (undoProblem) {
@@ -246,7 +260,7 @@ export function ModelsSection({
         : download ? [{ label: download.label, run: () => {
             if (!onDevice) return;
             void language.awaitDownload(download.alternative).then((started) => {
-              if (started && currentDownloadProgress(download.alternative.model) === undefined && !verifyingModels.has(download.alternative.model)) return onDownload(download.alternative.model);
+              if (started) return startRecommendedDownload(download.alternative);
             }).catch((error: unknown) => showLanguageProblem(`Couldn't change the language to ${languageName(language.languageValue)}`, error));
           } }] : [] } };
     }

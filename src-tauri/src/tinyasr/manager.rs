@@ -41,6 +41,14 @@ pub fn ready<R: tauri::Runtime>(app: &AppHandle<R>, language: &str) -> bool {
             .any(|p| language == "auto" || p.languages.iter().any(|l| l == language))
     })
 }
+pub fn is_downloaded<R: tauri::Runtime>(app: &AppHandle<R>, model: &str) -> Option<bool> {
+    if model == "tinyasr" {
+        return Some(root(app).is_ok_and(|dir| !installed(&dir).is_empty()));
+    }
+    pack(model)
+        .ok()
+        .map(|_| root(app).is_ok_and(|dir| installed(&dir).iter().any(|p| p.id == model)))
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,23 +161,38 @@ pub async fn change_tinyasr_pack(app: AppHandle, id: String, download: bool) -> 
     let p = pack(&id)?;
     let dir = root(&app)?;
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let pack_id = id.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         let _guard = CHANGE
             .try_lock()
             .map_err(|_| "Another TinyASR change is in progress")?;
         if download {
             install(&dir, p, |done, total| {
+                let pct = 100 * done / total.max(1);
                 let _ = handle.emit(
                     "tinyasr-progress",
-                    serde_json::json!({"id":id,"percent":100*done/total}),
+                    serde_json::json!({"id": &pack_id, "percent": pct}),
                 );
+                crate::commands::engine_switch::download_progress(&handle, &pack_id, pct as f64);
             })
         } else {
             remove(&dir, p)
         }
     })
     .await
-    .map_err(|_| "TinyASR operation failed")??;
+    .map_err(|_| "TinyASR operation failed".to_string())
+    .and_then(|res| res.map_err(str::to_string));
+
+    if let Err(err) = outcome {
+        if download {
+            crate::commands::engine_switch::download_stopped(&app, &id);
+        }
+        return Err(err);
+    }
+
+    if download {
+        crate::commands::engine_switch::model_downloaded(&app, &id).await;
+    }
     crate::menu::runtime::refresh(&app);
     crate::recognition::emit_recognition_availability(&app).await;
     Ok(())

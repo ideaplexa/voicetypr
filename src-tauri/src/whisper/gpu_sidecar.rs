@@ -6,13 +6,18 @@ mod paths;
 mod process;
 mod protocol;
 #[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use client::SIDECAR_ABORT_ERROR;
 pub use client::{AccelerationRuntimeStatus, GpuSidecarClient, GpuTranscribeRequest};
+pub(crate) use diagnostics::is_permanent_gpu_refusal_code;
 
 #[cfg(test)]
-use client::should_attempt_vulkan_warm_on_preload;
+use client::{
+    should_attempt_vulkan_warm_on_preload, should_attempt_vulkan_warm_on_preload_with_refusal,
+};
 
 #[cfg(test)]
 use diagnostics::classify_gpu_error;
@@ -20,12 +25,13 @@ use diagnostics::classify_gpu_error;
 use paths::sidecar_search_dirs;
 #[cfg(test)]
 use process::{
-    drain_reply, send_cancel, GpuSidecarProcess, InFlight, ProcessLease, StopInPlace, CANCEL_GRACE,
+    drain_reply, ensure_sidecar_spawn_prerequisites, send_cancel, GpuSidecarProcess, InFlight,
+    ProcessLease, StopInPlace, CANCEL_GRACE,
 };
 #[cfg(test)]
 use protocol::{
     parse_response, seconds_to_duration_ms, sidecar_error,
     sidecar_segments_to_transcription_segments, transcription_timeout_for_duration, SidecarRequest,
-    SidecarResponse, SidecarSegment, CONTROL_REQUEST_TIMEOUT, DEFAULT_TRANSCRIPTION_TIMEOUT,
-    MAX_TRANSCRIPTION_TIMEOUT_SECS, MIN_TRANSCRIPTION_TIMEOUT_SECS,
+    SidecarResponse, SidecarSegment, DEFAULT_TRANSCRIPTION_TIMEOUT, MAX_TRANSCRIPTION_TIMEOUT_SECS,
+    MIN_TRANSCRIPTION_TIMEOUT_SECS, PROBE_REQUEST_TIMEOUT, SIDECAR_ERROR_CODES,
 };

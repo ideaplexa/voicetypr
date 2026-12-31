@@ -1,6 +1,11 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GeneralSettings } from "../GeneralSettings";
+import {
+  getAccelerationGuidance,
+  getAccelerationToastDescription,
+  getRecommendedActionDescription,
+} from "../recording/acceleration";
 import { TranscriptionPerformanceCard } from "../recording/TranscriptionPerformanceCard";
 
 const mockUpdateSettings = vi.fn().mockResolvedValue(undefined);
@@ -377,5 +382,51 @@ describe("GeneralSettings update distribution controls", () => {
       "data-value",
       "beta",
     );
+  });
+});
+
+describe("Permanent GPU refusal guidance copy", () => {
+  it("explains CPU fallback without telling incompatible/slow GPU owners to update graphics drivers", () => {
+    for (const diagnostic_code of ["no_suitable_gpu", "gpu_unsuitable"]) {
+      const guidance = getAccelerationGuidance({
+        mode: "gpu",
+        effective_backend: "cpu",
+        gpu_available: false,
+        message: "refused",
+        last_error: null,
+        diagnostic_code,
+        recommended_action: "gpu_refused",
+      });
+      expect(guidance.toLowerCase()).not.toContain("update your graphics driver");
+      expect(guidance.toLowerCase()).not.toContain("update or install your graphics driver");
+      expect(guidance.toLowerCase()).toContain("cpu");
+    }
+
+    const actionCopy = getRecommendedActionDescription("gpu_refused");
+    expect(actionCopy).toBeDefined();
+    expect(actionCopy?.toLowerCase()).not.toContain("graphics driver");
+  });
+
+  it("explains cpu_isa_unsupported accurately without promising CPU Whisper or driver updates", () => {
+    const status = {
+      mode: "auto",
+      effective_backend: "cpu",
+      gpu_available: false,
+      message:
+        "This CPU lacks AVX2/FMA/F16C instructions required for Whisper. Switch to Parakeet, TinyASR, or a cloud engine instead.",
+      last_error: "cpu_isa_unsupported",
+      diagnostic_code: "cpu_isa_unsupported",
+      recommended_action: "switch_engine",
+    };
+
+    const guidance = getAccelerationGuidance(status);
+    const toastDescription = getAccelerationToastDescription(status);
+    for (const copy of [guidance, toastDescription ?? ""]) {
+      expect(copy).toContain("Parakeet");
+      expect(copy).toContain("TinyASR");
+      expect(copy.toLowerCase()).toContain("cloud");
+      expect(copy.toLowerCase()).not.toContain("keep using cpu transcription");
+      expect(copy.toLowerCase()).not.toContain("graphics driver");
+    }
   });
 });

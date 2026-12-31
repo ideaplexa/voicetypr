@@ -287,17 +287,24 @@ pub async fn get_recognition_availability_snapshot(
     Ok(recognition_availability_snapshot(&app).await)
 }
 
-/// The best downloaded Parakeet model by (recommended, accuracy, speed,
+/// Downloaded Parakeet models ordered by (recommended, accuracy, speed,
 /// smaller), the same order `router::catalog::todays_order` uses.
-pub(super) fn pick_best_parakeet_model(
-    models: Vec<parakeet::ParakeetModelStatus>,
-) -> Option<String> {
+fn ranked_parakeet_models(models: Vec<parakeet::ParakeetModelStatus>) -> Vec<String> {
     let mut downloaded: Vec<_> = models.into_iter().filter(|m| m.downloaded).collect();
     downloaded.sort_by_key(|m| {
         let best_first = (m.recommended, m.accuracy_score, m.speed_score);
         (std::cmp::Reverse(best_first), m.size)
     });
-    downloaded.first().map(|m| m.name.clone())
+    downloaded.into_iter().map(|m| m.name).collect()
+}
+
+/// The best downloaded Parakeet model by (recommended, accuracy, speed,
+/// smaller), the same order `router::catalog::todays_order` uses.
+#[cfg(test)]
+pub(super) fn pick_best_parakeet_model(
+    models: Vec<parakeet::ParakeetModelStatus>,
+) -> Option<String> {
+    ranked_parakeet_models(models).into_iter().next()
 }
 
 async fn should_prefer_cpu_whisper_models(app: &tauri::AppHandle) -> bool {
@@ -317,7 +324,8 @@ async fn should_prefer_cpu_whisper_models(app: &tauri::AppHandle) -> bool {
         if mode == "cpu" {
             true
         } else if mode == "gpu" {
-            false
+            app.try_state::<whisper::gpu_sidecar::GpuSidecarClient>()
+                .is_some_and(|client| client.is_permanently_refused())
         } else if let Some(client) = app.try_state::<whisper::gpu_sidecar::GpuSidecarClient>() {
             client.status().await.gpu_available == Some(false)
         } else {
@@ -336,11 +344,11 @@ async fn should_prefer_cpu_whisper_models(app: &tauri::AppHandle) -> bool {
     }
 }
 
-async fn pick_best_whisper_model(
+async fn ranked_whisper_models(
     app: &tauri::AppHandle,
     manager: &AsyncRwLock<whisper::manager::WhisperManager>,
     route: &super::router::Route,
-) -> Option<String> {
+) -> Vec<String> {
     let manager = manager.read().await;
     let mut downloaded: Vec<_> = manager
         .get_models_status()
@@ -369,7 +377,60 @@ async fn pick_best_whisper_model(
                 .then(a.1.size.cmp(&b.1.size))
         });
     }
-    downloaded.first().map(|(name, _)| name.clone())
+    downloaded.into_iter().map(|(name, _)| name).collect()
+}
+
+/// Pure fallback selection for `auto_select_model_if_needed`.
+///
+/// Precedence:
+/// 1. `route_ready` (already language- and machine-qualified by the router).
+/// 2. Downloaded local model that actually covers `speech_language`
+///    (Parakeet -> installed TinyASR pack -> Whisper), so a language-unaware
+///    Parakeet or Whisper model never hijacks selection ahead of an installed
+///    TinyASR pack covering the user's language.
+/// 3. Language-unaware last-resort fallback (Parakeet -> Whisper -> TinyASR for
+///    `auto` -> selected Cloud).
+pub(super) fn choose_auto_selected_model(
+    speech_language: &str,
+    route_ready: Option<(&str, &str)>,
+    downloaded_parakeet: &[String],
+    downloaded_whisper: &[String],
+    installed_tinyasr_packs: &[&'static crate::tinyasr::catalog::Asset],
+    cloud_fallback: Option<&str>,
+) -> Option<(String, String)> {
+    if let Some((engine, model)) = route_ready {
+        return Some((engine.to_string(), model.to_string()));
+    }
+
+    if speech_language != "auto" {
+        if let Some(model) = downloaded_parakeet.iter().find(|model| {
+            crate::menu::languages::supports_language_exact("parakeet", model, speech_language)
+        }) {
+            return Some(("parakeet".to_string(), model.clone()));
+        }
+        if crate::menu::languages::tinyasr_installed_covers(
+            installed_tinyasr_packs,
+            speech_language,
+        ) {
+            return Some(("tinyasr".to_string(), "tinyasr".to_string()));
+        }
+        if let Some(model) = downloaded_whisper.iter().find(|model| {
+            crate::menu::languages::supports_language_exact("whisper", model, speech_language)
+        }) {
+            return Some(("whisper".to_string(), model.clone()));
+        }
+    }
+
+    if let Some(model) = downloaded_parakeet.first() {
+        return Some(("parakeet".to_string(), model.clone()));
+    }
+    if let Some(model) = downloaded_whisper.first() {
+        return Some(("whisper".to_string(), model.clone()));
+    }
+    if speech_language == "auto" && !installed_tinyasr_packs.is_empty() {
+        return Some(("tinyasr".to_string(), "tinyasr".to_string()));
+    }
+    cloud_fallback.map(|engine| (engine.to_string(), engine.to_string()))
 }
 
 /// This machine, for the router.
@@ -459,6 +520,9 @@ pub(crate) async fn downloaded_local_models(
 
 /// Whether a local model's files are verified now.
 pub(crate) async fn is_downloaded(app: &tauri::AppHandle, model: &str) -> bool {
+    if let Some(installed) = crate::tinyasr::manager::is_downloaded(app, model) {
+        return installed;
+    }
     downloaded_local_models(app, true, true)
         .await
         .contains(model)
@@ -541,41 +605,46 @@ pub async fn auto_select_model_if_needed(
         &settings.speech_language,
     );
     let route = route_with(app, &settings.speech_language, &spoken, &downloaded).await;
-    let mut selection: Option<(String, String)> = route
-        .ready
-        .map(|choice| (choice.engine.to_string(), choice.model.to_string()));
-
-    if selection.is_none() && availability.parakeet_available {
-        if let Some(parakeet_manager) = app.try_state::<parakeet::ParakeetManager>() {
-            if let Some(model) = pick_best_parakeet_model(parakeet_manager.list_models()) {
-                selection = Some(("parakeet".to_string(), model));
-            }
+    let route_ready = route.ready.map(|choice| (choice.engine, choice.model));
+    let downloaded_parakeet = if availability.parakeet_available {
+        app.try_state::<parakeet::ParakeetManager>()
+            .map(|manager| ranked_parakeet_models(manager.list_models()))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let downloaded_whisper = if availability.whisper_available {
+        match app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>() {
+            Some(whisper_state) => ranked_whisper_models(app, &whisper_state, &route).await,
+            None => Vec::new(),
         }
-    }
+    } else {
+        Vec::new()
+    };
+    let installed_tinyasr_packs = if availability.tinyasr_available {
+        crate::tinyasr::manager::root(app)
+            .map(|dir| crate::tinyasr::manager::installed(&dir))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let cloud_fallback = if availability.cloud_selected && availability.cloud_ready {
+        initial_engine
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .filter(|engine| crate::cloud_stt::CloudProvider::from_id(engine).is_some())
+    } else {
+        None
+    };
 
-    if selection.is_none() && availability.whisper_available {
-        if let Some(whisper_state) =
-            app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>()
-        {
-            if let Some(model) = pick_best_whisper_model(app, &whisper_state, &route).await {
-                selection = Some(("whisper".to_string(), model));
-            }
-        }
-    }
-
-    if selection.is_none()
-        && availability.tinyasr_available
-        && crate::tinyasr::manager::ready(app, &settings.speech_language)
-    {
-        selection = Some(("tinyasr".into(), "tinyasr".into()));
-    }
-    if selection.is_none() && availability.cloud_selected && availability.cloud_ready {
-        if let Some(engine) = initial_engine.as_ref().and_then(|v| v.as_str()) {
-            if crate::cloud_stt::CloudProvider::from_id(engine).is_some() {
-                selection = Some((engine.into(), engine.into()));
-            }
-        }
-    }
+    let selection = choose_auto_selected_model(
+        &settings.speech_language,
+        route_ready,
+        &downloaded_parakeet,
+        &downloaded_whisper,
+        &installed_tinyasr_packs,
+        cloud_fallback,
+    );
 
     let Some((engine, model)) = selection else {
         return Ok(());

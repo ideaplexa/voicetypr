@@ -7,12 +7,52 @@ pub(super) struct GpuDiagnostic {
     pub(super) message: &'static str,
 }
 
+pub(crate) fn is_permanent_gpu_refusal_code(code: &str) -> bool {
+    matches!(
+        code,
+        "no_suitable_gpu" | "gpu_unsuitable" | "cpu_isa_unsupported"
+    )
+}
+
 pub(super) fn classify_gpu_error(error: &str) -> GpuDiagnostic {
     let normalized = error.to_ascii_lowercase();
     let mentions_vulkan = normalized.contains("vulkan")
         || normalized.contains("vkcreateinstance")
         || normalized.contains("context_failed")
         || normalized.contains("probe_failed");
+
+    if normalized.contains("cpu_isa_unsupported")
+        || normalized.contains("avx2/fma/f16c")
+        || normalized.contains("lacks required avx2")
+    {
+        return GpuDiagnostic {
+            code: "cpu_isa_unsupported",
+            action: "switch_engine",
+            message: "This CPU lacks AVX2/FMA/F16C instructions required for Whisper. Switch to Parakeet, TinyASR, or a cloud engine instead.",
+        };
+    }
+
+    if normalized.contains("gpu_unsuitable")
+        || normalized.contains("too slow or unsuitable")
+        || normalized.contains("warm encode")
+    {
+        return GpuDiagnostic {
+            code: "gpu_unsuitable",
+            action: "gpu_refused",
+            message: "This GPU isn't suitable for local Vulkan acceleration. Voicetypr will stay on CPU mode for this session.",
+        };
+    }
+
+    if normalized.contains("no_suitable_gpu")
+        || normalized.contains("no suitable gpu")
+        || normalized.contains("no suitable vulkan gpu")
+    {
+        return GpuDiagnostic {
+            code: "no_suitable_gpu",
+            action: "gpu_refused",
+            message: "No compatible discrete or integrated Vulkan GPU was found. Voicetypr will stay on CPU mode for this session.",
+        };
+    }
 
     if normalized.contains("select or download")
         || normalized.contains("download a local whisper model")
