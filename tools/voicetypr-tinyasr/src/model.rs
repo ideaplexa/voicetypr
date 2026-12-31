@@ -1323,6 +1323,7 @@ struct DecConv2 {
 }
 
 pub struct Model {
+    fbank: Fbank,
     head: Option<Head>,
     embed: Option<Embed>,
     stacks: Vec<Stack>,
@@ -1466,6 +1467,134 @@ fn max_symbols() -> usize {
     3
 }
 
+/// Read-only memory-mapped `.tzf` parse helper across 64-bit Unix (macOS, iOS, Android, Linux) and Windows.
+/// Returns `None` if memory mapping is unsupported or fails so `Model::from_file` can fall back cleanly.
+#[cfg(all(
+    feature = "std",
+    any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[allow(unsafe_code)]
+fn try_mmap_load(file: &std::fs::File, len: usize) -> Option<Result<Model, &'static str>> {
+    use std::os::unix::io::AsRawFd;
+    unsafe extern "C" {
+        fn mmap(
+            addr: *mut core::ffi::c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut core::ffi::c_void;
+        fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
+    }
+    const PROT_READ: i32 = 1;
+    const MAP_PRIVATE: i32 = 2;
+    // SAFETY: `file` is a valid open descriptor and `0 < len <= isize::MAX` matches its stat length;
+    // `MAP_PRIVATE | PROT_READ` creates a private read-only mapping without modifying the file.
+    let ptr = unsafe { mmap(core::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+    if (ptr as isize) == -1 || ptr.is_null() {
+        return None;
+    }
+    struct MmapGuard(*mut core::ffi::c_void, usize);
+    impl Drop for MmapGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` and `self.1` came from a successful `mmap` call above.
+            unsafe {
+                munmap(self.0, self.1);
+            }
+        }
+    }
+    let _guard = MmapGuard(ptr, len);
+    // SAFETY: `ptr` is non-null, page-aligned, valid for `len` bytes (`len <= isize::MAX`), and unmapped only
+    // after `Model::from_bytes` finishes copying/repacking all tensors into owned heap allocations.
+    let slice = unsafe { core::slice::from_raw_parts(ptr.cast::<u8>(), len) };
+    Some(Model::from_bytes(slice))
+}
+
+#[cfg(all(feature = "std", windows))]
+#[allow(unsafe_code)]
+fn try_mmap_load(file: &std::fs::File, len: usize) -> Option<Result<Model, &'static str>> {
+    use std::os::windows::io::AsRawHandle;
+    type Handle = *mut core::ffi::c_void;
+    const PAGE_READONLY: u32 = 0x02;
+    const FILE_MAP_READ: u32 = 0x0004;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileMappingW(
+            hfile: Handle,
+            attributes: *const core::ffi::c_void,
+            flprotect: u32,
+            max_size_high: u32,
+            max_size_low: u32,
+            name: *const u16,
+        ) -> Handle;
+        fn MapViewOfFile(
+            hmapping: Handle,
+            desired_access: u32,
+            offset_high: u32,
+            offset_low: u32,
+            bytes_to_map: usize,
+        ) -> *mut core::ffi::c_void;
+        fn UnmapViewOfFile(base_addr: *const core::ffi::c_void) -> i32;
+        fn CloseHandle(hobject: Handle) -> i32;
+    }
+    // SAFETY: `file` is a valid open file handle; `0, 0` maps the file's current length read-only.
+    let mapping = unsafe {
+        CreateFileMappingW(
+            file.as_raw_handle() as Handle,
+            core::ptr::null(),
+            PAGE_READONLY,
+            0,
+            0,
+            core::ptr::null(),
+        )
+    };
+    if mapping.is_null() {
+        return None;
+    }
+    struct MappingGuard(Handle);
+    impl Drop for MappingGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a non-null handle returned by `CreateFileMappingW`.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let _mapping_guard = MappingGuard(mapping);
+    // SAFETY: `mapping` is valid and `0 < len <= isize::MAX` does not exceed the file size.
+    let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len) };
+    if view.is_null() {
+        return None;
+    }
+    struct ViewGuard(*const core::ffi::c_void);
+    impl Drop for ViewGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid view from `MapViewOfFile`, dropped before `_mapping_guard`.
+            unsafe {
+                UnmapViewOfFile(self.0);
+            }
+        }
+    }
+    let _view_guard = ViewGuard(view.cast_const());
+    // SAFETY: `view` is non-null, page-aligned, readable for `len` bytes, and outlives `Model::from_bytes`.
+    let slice = unsafe { core::slice::from_raw_parts(view.cast::<u8>(), len) };
+    Some(Model::from_bytes(slice))
+}
+
+#[cfg(all(
+    feature = "std",
+    not(windows),
+    not(all(
+        any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))
+))]
+fn try_mmap_load(_file: &std::fs::File, _len: usize) -> Option<Result<Model, &'static str>> {
+    None
+}
+
 impl Model {
     /// The recognizer from its .tzf file. Every shape the model runs with is checked here against the settings and
     /// the other tensors, so a corrupted file or one for another version of the library is an error, never a crash
@@ -1475,12 +1604,22 @@ impl Model {
         Self::from_tensors(Tensors::parse(b)?)
     }
 
-    /// Load a `.tzf` model directly from disk, reading one tensor at a time (~1 MiB scratch buffer)
-    /// instead of holding the full raw file in RAM alongside the packed model.
+    /// Load a `.tzf` model directly from disk via a temporary read-only memory map (macOS, Windows, iOS, Android,
+    /// Linux) so tensors are unpacked without ~1,187 seek/read syscalls or holding a second heap copy of the raw file,
+    /// falling back cleanly to buffered file parsing if `mmap` is unavailable or the file is small.
     #[cfg(feature = "std")]
     #[cold]
     pub fn from_file(path: &std::path::Path) -> Result<Model, &'static str> {
+        const MIN_MMAP_LEN: u64 = 64 * 1024;
         let file = std::fs::File::open(path).map_err(|_| "model file: cannot open")?;
+        let file_len = file.metadata().map_err(|_| "model file: cannot stat")?.len();
+        if file_len >= MIN_MMAP_LEN
+            && let Ok(len) = usize::try_from(file_len)
+            && len <= isize::MAX as usize
+            && let Some(res) = try_mmap_load(&file, len)
+        {
+            return res;
+        }
         Self::from_tensors(Tensors::parse_file(file)?)
     }
 
@@ -1766,6 +1905,7 @@ impl Model {
         let head = Head::load(&mut w, enc_dim, dec_dim)?;
         let (vad_on, vad_off) = vad_thresholds(&w.text)?;
         Ok(Model {
+            fbank: Fbank::new(),
             head,
             embed,
             stacks,
@@ -2436,7 +2576,7 @@ impl Model {
         if t < 16 {
             return None;
         }
-        let feats = Fbank::new().frames(audio, 0, t);
+        let feats = self.fbank.frames(audio, 0, t);
         Some(self.encode_full(&feats, t, lang))
     }
 
@@ -2730,6 +2870,120 @@ fn vad_thresholds(text: &BTreeMap<String, String>) -> R<(f32, f32)> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_synthetic_zapformer_tzf() -> Vec<u8> {
+    let mut b = b"TZF7".to_vec();
+    let push_str = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+    let cfgs: &[(&str, i32)] = &[
+        ("arch", 1),
+        ("left_context", 16),
+        ("chunk", 8),
+        ("context", 2),
+        ("output_downsampling_factor", 2),
+        ("n_stacks", 1),
+        ("encoder_dim.0", 16),
+        ("num_encoder_layers.0", 1),
+        ("downsampling_factor.0", 2),
+        ("num_heads.0", 2),
+        ("query_head_dim.0", 4),
+        ("value_head_dim.0", 4),
+        ("pos_head_dim.0", 4),
+        ("cnn_module_kernel.0", 0),
+        ("n_langs", 1),
+        ("shared", 2),
+        ("lang_size", 2),
+    ];
+    b.extend_from_slice(&(cfgs.len() as u32).to_le_bytes());
+    for &(k, v) in cfgs {
+        push_str(&mut b, k);
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let texts: &[(&str, &str)] = &[("arch", "zapformer"), ("lang.0", "en"), ("lang.0.full_stop", ".")];
+    b.extend_from_slice(&(texts.len() as u32).to_le_bytes());
+    for &(k, v) in texts {
+        push_str(&mut b, k);
+        push_str(&mut b, v);
+    }
+    let tensors: &[(&str, &[usize], f32)] = &[
+        ("encoder.encoders.0.proj.weight", &[16, 32], 0.02),
+        ("encoder.encoders.0.input_scale", &[1], 1.0),
+        ("encoder.encoders.0.residual_scales", &[2], 0.5),
+        ("encoder.encoders.0.layers.0.feed_forward1.in_proj.weight", &[16, 16], 0.01),
+        ("encoder.encoders.0.layers.0.feed_forward1.in_proj.bias", &[16], 0.0),
+        ("encoder.encoders.0.layers.0.feed_forward1.out_proj.weight", &[16, 16], 0.01),
+        ("encoder.encoders.0.layers.0.feed_forward1.out_proj.bias", &[16], 0.0),
+        ("encoder.encoders.0.layers.0.self_attn.in_norm.scale", &[1], 1.0),
+        ("encoder.encoders.0.layers.0.self_attn.in_norm.eps", &[1], 1e-5),
+        ("encoder.encoders.0.layers.0.self_attn.qkp_in_proj.weight", &[24, 16], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.qkp_in_proj.bias", &[24], 0.0),
+        ("encoder.encoders.0.layers.0.self_attn.rel_pos.weight", &[1024], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.vg_in_proj.weight", &[24, 16], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.vg_in_proj.bias", &[24], 0.0),
+        ("encoder.encoders.0.layers.0.self_attn.weighted_mean.weights", &[8], 0.1),
+        ("encoder.encoders.0.layers.0.self_attn.out_proj.weight", &[16, 8], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.out_proj.bias", &[16], 0.0),
+        ("encoder.encoders.0.layers.0.norm.scale", &[1], 1.0),
+        ("encoder.encoders.0.layers.0.norm.offset", &[1], 0.0),
+        ("encoder.encoders.0.layers.0.norm.ballast_rms", &[1], 1.0),
+        ("encoder.encoders.0.layers.0.norm.ballast_frames", &[1], 1.0),
+        ("encoder.out_norm.scale", &[1], 1.0),
+        ("encoder.out_norm.eps", &[1], 1e-5),
+        // 16 x (19 * 128) = 38,912 floats (~152 KiB) -> total `.tzf` > 64 KiB, exercising real OS `mmap`!
+        ("encoder_embed.out.weight", &[16, 2432], 0.01),
+        ("encoder_embed.out.bias", &[16], 0.0),
+        ("encoder_embed.convnext.pointwise_conv1.weight", &[128, 128], 0.01),
+        ("encoder_embed.convnext.pointwise_conv1.bias", &[128], 0.0),
+        ("encoder_embed.convnext.pointwise_conv2.weight", &[128, 128], 0.01),
+        ("encoder_embed.convnext.pointwise_conv2.bias", &[128], 0.0),
+        ("encoder_embed.convnext.depthwise_conv.weight", &[128, 49], 0.01),
+        ("encoder_embed.convnext.depthwise_conv.bias", &[128], 0.0),
+        ("encoder_embed.conv.0.weight", &[16, 1, 3, 3], 0.02),
+        ("encoder_embed.conv.0.bias", &[16], 0.0),
+        ("encoder_embed.conv.3.weight", &[64, 16, 3, 3], 0.01),
+        ("encoder_embed.conv.3.bias", &[64], 0.0),
+        ("encoder_embed.conv.5.weight", &[128, 64, 3, 3], 0.01),
+        ("encoder_embed.conv.5.bias", &[128], 0.0),
+        ("lang_embed.weight", &[1, 16], 0.01),
+        ("decoder.embedding.weight", &[4, 16], 0.02),
+        ("decoder.conv.weight", &[16, 4, 2], 0.02),
+        ("joiner.encoder_proj.weight", &[16, 32], 0.02),
+        ("joiner.encoder_proj.bias", &[16], 0.0),
+        ("joiner.decoder_proj.weight", &[16, 16], 0.02),
+        ("joiner.decoder_proj.bias", &[16], 0.0),
+        ("joiner.output_linear.weight", &[4, 16], 0.02),
+        ("joiner.output_linear.bias", &[4], 0.0),
+        ("joiner.duration_linear.weight", &[3, 16], 0.02),
+        ("joiner.duration_linear.bias", &[3], 0.0),
+    ];
+    b.extend_from_slice(&(tensors.len() as u32).to_le_bytes());
+    for &(name, dims, scale) in tensors {
+        push_str(&mut b, name);
+        b.push(0u8); // f32 tensor
+        b.push(dims.len() as u8);
+        let mut n = 1usize;
+        for &d in dims {
+            b.extend_from_slice(&(d as u32).to_le_bytes());
+            n *= d;
+        }
+        while !b.len().is_multiple_of(4) {
+            b.push(0);
+        }
+        for i in 0..n {
+            let v = if n == 1 { scale } else { scale * (((i % 11) as f32 - 5.0) * 0.2) };
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let pieces = ["<blk>", "▁hello", "▁world", "."];
+    b.extend_from_slice(&(pieces.len() as u32).to_le_bytes());
+    for p in pieces {
+        push_str(&mut b, p);
+    }
+    b
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2779,5 +3033,35 @@ mod tests {
         bad.extend_from_slice(&0u32.to_le_bytes()); // tensors
         bad.extend_from_slice(&0u32.to_le_bytes()); // pieces
         assert!(Model::from_bytes(&bad).is_err());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn mmap_from_file_and_buffered_fallback_match_from_bytes() {
+        let bytes = test_synthetic_zapformer_tzf();
+        assert!(bytes.len() > 64 * 1024, "fixture must exceed 64 KiB to exercise mmap");
+        let dir = std::env::temp_dir();
+        let path = dir.join(alloc::format!("tinyasr_mmap_test_{}.tzf", std::process::id()));
+        std::fs::write(&path, &bytes).expect("write temp tzf");
+
+        let from_mem = Model::from_bytes(&bytes).expect("from_bytes");
+        let from_mmap = Model::from_file(&path).expect("from_file mmap");
+        let file = std::fs::File::open(&path).expect("open temp tzf");
+        let from_fallback = Model::from_tensors(Tensors::parse_file(file).expect("parse_file")).expect("from_tensors");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!from_mem.has_head() && !from_mmap.has_head() && !from_fallback.has_head());
+        let audio: Vec<f32> = (0..8_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let e_mem = from_mem.encode_audio(&audio, 0).expect("encode mem");
+        let e_mmap = from_mmap.encode_audio(&audio, 0).expect("encode mmap");
+        let e_fb = from_fallback.encode_audio(&audio, 0).expect("encode fallback");
+        assert_eq!(e_mem, e_mmap);
+        assert_eq!(e_mem, e_fb);
+
+        // Small corrupt file (< 64 KiB) cleanly exercises the small-file fallback and returns Err without UB.
+        let small_path = dir.join(alloc::format!("tinyasr_small_test_{}.tzf", std::process::id()));
+        std::fs::write(&small_path, b"TZF7_TOO_SHORT").expect("write small tzf");
+        assert!(Model::from_file(&small_path).is_err());
+        let _ = std::fs::remove_file(&small_path);
     }
 }

@@ -58,6 +58,7 @@ impl Packed {
     }
 
     /// From b (k x n), row-major (avoids transposing before packing).
+    #[cfg(test)]
     pub fn from_cols(b: &[f32], k: usize, n: usize) -> Packed {
         Self::from_strided_cols(b, k, n, n, 0)
     }
@@ -1397,8 +1398,13 @@ pub fn path() -> Path {
     {
         static P: std::sync::OnceLock<Path> = std::sync::OnceLock::new();
         *P.get_or_init(|| {
-            let mmla = std::arch::is_aarch64_feature_detected!("i8mm");
-            let dot = std::arch::is_aarch64_feature_detected!("dotprod");
+            #[cfg(target_vendor = "apple")]
+            let (mmla, dot) = apple_cpu_features();
+            #[cfg(not(target_vendor = "apple"))]
+            let (mmla, dot) = (
+                std::arch::is_aarch64_feature_detected!("i8mm"),
+                std::arch::is_aarch64_feature_detected!("dotprod"),
+            );
             if std::env::var("INT8_DOT").is_ok_and(|v| v == "0") {
                 return Path::F32;
             }
@@ -1410,8 +1416,7 @@ pub fn path() -> Path {
                 Ok("i8mm") if mmla && dot => return Path::Mmla,
                 _ => {}
             }
-            // On Apple Silicon, sdot matches smmla's peak int8 MACs/cycle without row-pair interleaving or m=1 waste.
-            if mmla && dot && !cfg!(target_vendor = "apple") {
+            if mmla && dot {
                 Path::Mmla
             } else if dot {
                 Path::Dot
@@ -1430,7 +1435,7 @@ pub fn path() -> Path {
             return [Path::F32, Path::Scalar, Path::Neon, Path::Dot, Path::Mmla, Path::Wasm, Path::X86][v as usize - 1];
         }
         let (mmla, dot) = cpu_features();
-        let p = if mmla && dot && !cfg!(target_vendor = "apple") {
+        let p = if mmla && dot {
             Path::Mmla
         } else if dot {
             Path::Dot
@@ -1486,13 +1491,54 @@ pub fn path() -> Path {
 /// Whether the CPU has i8mm (with dotprod).
 #[cfg(target_arch = "aarch64")]
 fn has_i8mm() -> bool {
-    #[cfg(feature = "std")]
-    return std::arch::is_aarch64_feature_detected!("i8mm") && std::arch::is_aarch64_feature_detected!("dotprod");
-    #[cfg(not(feature = "std"))]
+    #[cfg(target_vendor = "apple")]
+    {
+        let (mmla, dot) = apple_cpu_features();
+        mmla && dot
+    }
+    #[cfg(all(not(target_vendor = "apple"), feature = "std"))]
+    {
+        std::arch::is_aarch64_feature_detected!("i8mm") && std::arch::is_aarch64_feature_detected!("dotprod")
+    }
+    #[cfg(all(not(target_vendor = "apple"), not(feature = "std")))]
     {
         let (mmla, dot) = cpu_features();
         mmla && dot
     }
+}
+
+/// Runtime detection of `(FEAT_I8MM, FEAT_DotProd)` on Apple Silicon (macOS & iOS) via `sysctlbyname`.
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+#[allow(unsafe_code)]
+fn apple_cpu_features() -> (bool, bool) {
+    unsafe extern "C" {
+        fn sysctlbyname(
+            name: *const core::ffi::c_char,
+            old: *mut core::ffi::c_void,
+            oldlen: *mut usize,
+            new: *const core::ffi::c_void,
+            newlen: usize,
+        ) -> i32;
+    }
+    let has = |name: &core::ffi::CStr| {
+        let mut v: u32 = 0;
+        let mut n = core::mem::size_of::<u32>();
+        // SAFETY: `v` holds `n` bytes; `sysctlbyname` writes at most `n`.
+        let r = unsafe {
+            sysctlbyname(
+                name.as_ptr(),
+                (&raw mut v).cast::<core::ffi::c_void>(),
+                &raw mut n,
+                core::ptr::null(),
+                0,
+            )
+        };
+        r == 0 && v != 0
+    };
+    (
+        cfg!(target_feature = "i8mm") || has(c"hw.optional.arm.FEAT_I8MM"),
+        cfg!(target_feature = "dotprod") || has(c"hw.optional.arm.FEAT_DotProd"),
+    )
 }
 
 /// (i8mm, dotprod) without std: what the kernel reports (Linux, Android: auxiliary vector), sysctl (Apple), else what
@@ -1515,17 +1561,7 @@ fn cpu_features() -> (bool, bool) {
     }
     #[cfg(target_vendor = "apple")]
     {
-        unsafe extern "C" {
-            fn sysctlbyname(name: *const core::ffi::c_char, old: *mut core::ffi::c_void, oldlen: *mut usize, new: *const core::ffi::c_void, newlen: usize) -> i32;
-        }
-        let has = |name: &core::ffi::CStr| {
-            let mut v: u32 = 0;
-            let mut n = core::mem::size_of::<u32>();
-            // SAFETY: v holds n bytes; sysctlbyname writes at most n.
-            let r = unsafe { sysctlbyname(name.as_ptr(), &mut v as *mut u32 as *mut core::ffi::c_void, &mut n, core::ptr::null(), 0) };
-            r == 0 && v != 0
-        };
-        (cfg!(target_feature = "i8mm") || has(c"hw.optional.arm.FEAT_I8MM"), cfg!(target_feature = "dotprod") || has(c"hw.optional.arm.FEAT_DotProd"))
+        apple_cpu_features()
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
     {
@@ -5966,6 +6002,35 @@ mod tests {
             for (&x, &y) in inp.iter().zip(&si) {
                 let want = x * sigmoid(x);
                 assert!((y - want).abs() < 2e-6, "silu4({x}): got {y}, want {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn avx512_is_default_off_and_apple_i8mm_dispatches() {
+        assert!(
+            core::hint::black_box(cfg!(not(feature = "avx512"))),
+            "avx512 feature must remain off by default so x86_64 binaries stay at 0 ZMM instructions"
+        );
+        let manifest = include_str!("../Cargo.toml");
+        let default_line = manifest
+            .lines()
+            .find(|l| l.trim_start().starts_with("default"))
+            .expect("default feature line");
+        assert!(!default_line.contains("avx512"), "default features must not enable avx512: {default_line}");
+
+        #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+        {
+            let (mmla, dot) = super::apple_cpu_features();
+            if std::env::var("TINYASR_KERNEL").is_err() && std::env::var("INT8_DOT").is_err() {
+                let expected = if mmla && dot {
+                    Path::Mmla
+                } else if dot {
+                    Path::Dot
+                } else {
+                    Path::Neon
+                };
+                assert_eq!(super::path(), expected);
             }
         }
     }

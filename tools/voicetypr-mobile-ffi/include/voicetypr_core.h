@@ -173,7 +173,7 @@ typedef struct VoicetyprAsrStreamHandle VoicetyprAsrStreamHandle;
  *   "threads": 2,                               // optional (default 2, 1..16)
  *   "beam_size": 2,                             // optional (default 2, 1..8)
  *   "context_phrases": ["Voicetypr", "GitHub"], // optional default hotwords
- *   "context_score": 1.0                        // optional (default 1.0, 0..10)
+ *   "context_score": 1.8                        // optional (default 1.8, 0..10)
  * }
  *
  * On success: sets *out_handle and returns
@@ -200,7 +200,7 @@ void voicetypr_asr_close(VoicetyprAsrHandle *handle);
  *   "language": "bn",                           // optional ("auto" or omitted -> tinylid / primary lang)
  *   "beam_size": 2,                             // optional override
  *   "context_phrases": ["..."],                 // optional override ([] clears defaults)
- *   "context_score": 1.0,                       // optional override
+ *   "context_score": 1.8,                       // optional override
  *   "lid_candidates": ["en", "bn", "hi"]        // optional candidates when language is "auto"
  * }
  *

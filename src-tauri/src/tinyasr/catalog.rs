@@ -50,12 +50,24 @@ pub fn languages() -> Vec<&'static str> {
     codes.dedup();
     codes
 }
+fn pack_priority(language: &str, pack: &Asset) -> (u8, usize) {
+    // For English, prioritize modern TDT + Hybrid-LSTM + EOU `en-ru-uk` (7.86% WER, 177x RTF),
+    // then `en-es-it-pt` (RNN-T + EOU), ahead of legacy headless 2-lang `en-fa` / `en-km` (10.49% WER, 75x RTF).
+    let tier = match (language, pack.id.as_str()) {
+        ("en", "en-ru-uk") => 0,
+        ("en", "en-es-it-pt") => 1,
+        ("en", _) => 2,
+        _ => 0,
+    };
+    (tier, pack.languages.len())
+}
+
 pub fn matching(language: &str, installed: impl Fn(&Asset) -> bool) -> Option<&'static Asset> {
     CATALOG
         .packs
         .iter()
         .filter(|p| p.languages.iter().any(|l| l == language) && installed(p))
-        .min_by_key(|p| p.languages.len())
+        .min_by_key(|p| pack_priority(language, p))
 }
 
 /// Extra TinyASR codes must survive saves and startup without changing Whisper's tokenizer.
@@ -122,5 +134,26 @@ mod tests {
         );
         assert_eq!(matching("de", |_| true).unwrap().id, "fr-de");
         assert!(matching("fr", |p| p.id == "bn").is_none());
+    }
+    #[test]
+    fn english_prioritizes_en_ru_uk_over_legacy_en_fa() {
+        // When all packs (or en-ru-uk + en-fa + en-km) are installed, modern TDT+LSTM `en-ru-uk` wins.
+        assert_eq!(matching("en", |_| true).unwrap().id, "en-ru-uk");
+        assert_eq!(
+            matching("en", |p| matches!(
+                p.id.as_str(),
+                "en-fa" | "en-km" | "en-ru-uk"
+            ))
+            .unwrap()
+            .id,
+            "en-ru-uk"
+        );
+        // When `en-ru-uk` is absent, `en-es-it-pt` (with EOU head) wins over headless `en-fa` / `en-km`.
+        assert_eq!(
+            matching("en", |p| p.id != "en-ru-uk").unwrap().id,
+            "en-es-it-pt"
+        );
+        // When only `en-fa` is installed, it still resolves cleanly.
+        assert_eq!(matching("en", |p| p.id == "en-fa").unwrap().id, "en-fa");
     }
 }

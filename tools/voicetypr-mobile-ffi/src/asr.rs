@@ -36,7 +36,8 @@ const DEFAULT_THREADS: usize = 2;
 const MAX_THREADS: usize = 16;
 const DEFAULT_BEAM_SIZE: usize = 2;
 const MAX_BEAM_SIZE: usize = 8;
-const DEFAULT_CONTEXT_SCORE: f32 = 1.0;
+pub(crate) const DEFAULT_CONTEXT_SCORE: f32 = 1.8;
+pub(crate) const MIN_AUTO_LID_PROB: f32 = 0.55;
 /// Cap raw PCM input at ~30 minutes of 192 kHz mono to avoid accidental OOM.
 const MAX_PCM_SAMPLES: usize = 30 * 60 * 192_000;
 
@@ -271,6 +272,45 @@ fn seconds_to_ms(sec: f32) -> u64 {
     }
 }
 
+pub(crate) fn choose_auto_language(
+    model_langs: &[String],
+    detected: Option<(String, f32)>,
+) -> (String, Option<String>, Option<f32>) {
+    let fallback = model_langs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| String::from("en"));
+    let Some((det_lang, prob)) = detected else {
+        return (fallback, None, None);
+    };
+    if prob < MIN_AUTO_LID_PROB {
+        // Low-confidence LID (< 0.55, e.g. code-switched Banglish returning ("en", ~0.36)):
+        // refuse to override the loaded pack or trigger a cross-pack host switch to "en".
+        let chosen = if det_lang.eq_ignore_ascii_case("en") {
+            model_langs
+                .iter()
+                .find(|m| !m.eq_ignore_ascii_case("en"))
+                .cloned()
+                .unwrap_or(fallback)
+        } else {
+            fallback
+        };
+        return (chosen, None, Some(prob));
+    }
+    let pack_supports = model_langs.iter().any(|m| {
+        m.eq_ignore_ascii_case(&det_lang)
+            || m.split(['-', '_'])
+                .next()
+                .is_some_and(|b| b.eq_ignore_ascii_case(&det_lang))
+    });
+    let chosen = if pack_supports {
+        det_lang.clone()
+    } else {
+        fallback
+    };
+    (chosen, Some(det_lang), Some(prob))
+}
+
 fn resolve_language(
     engine: &AsrEngine,
     requested: Option<&str>,
@@ -308,22 +348,10 @@ fn resolve_language(
             _ => model_langs.clone(),
         };
         let cand_refs: Vec<&str> = cand_owned.iter().map(String::as_str).collect();
-        if let Some((det_lang, prob)) = lid.detect(samples_16k, &cand_refs) {
-            // Only pick the detected language if this loaded pack actually supports it;
-            // still surface `detected_language` so the mobile host can prompt/switch packs.
-            let pack_supports = model_langs.iter().any(|m| {
-                m.eq_ignore_ascii_case(&det_lang)
-                    || m.split(['-', '_'])
-                        .next()
-                        .is_some_and(|b| b.eq_ignore_ascii_case(&det_lang))
-            });
-            let chosen = if pack_supports {
-                det_lang.clone()
-            } else {
-                model_langs[0].clone()
-            };
-            return Ok((chosen, Some(det_lang), Some(prob)));
-        }
+        return Ok(choose_auto_language(
+            &model_langs,
+            lid.detect(samples_16k, &cand_refs),
+        ));
     }
 
     Ok((model_langs[0].clone(), None, None))
@@ -660,7 +688,12 @@ pub unsafe extern "C" fn voicetypr_asr_detect_language_wav(
         let (language, prob, top) = if audio.is_empty() {
             (None, None, Vec::new())
         } else {
-            let raw_probs = lid.predict_parallel(audio, mode);
+            let eval_audio = if req.exact {
+                audio
+            } else {
+                &audio[..audio.len().min(6 * TARGET_SAMPLE_RATE as usize)]
+            };
+            let raw_probs = lid.predict_parallel(eval_audio, mode);
             let probs = if cand_refs.is_empty() {
                 raw_probs
             } else {

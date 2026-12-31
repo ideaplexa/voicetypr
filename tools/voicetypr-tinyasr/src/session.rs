@@ -170,7 +170,7 @@ impl<'m> Session<'m> {
     /// Feed 16 kHz audio (any length); returns what changed.
     pub fn push(&mut self, x: &[f32]) -> Vec<Event> {
         let m = self.m;
-        m.with_threads(|| self.push_here(x))
+        m.with_threads_keep_pool(|| self.push_here(x))
     }
 
     fn push_here(&mut self, x: &[f32]) -> Vec<Event> {
@@ -498,6 +498,9 @@ impl<'m> Session<'m> {
     /// a full stop (kept, or added); they were cut off mid-thought, "..." (the model writes a full stop on cut-off
     /// speech too: the audio it decodes ends in silence). ? ! and "..." stay. Without the head the text stays.
     fn close_last(&mut self) {
+        if !self.m.asr.has_head() {
+            return;
+        }
         let lang = &self.m.asr.langs[self.lang];
         if self.open.last().is_none_or(|w| !open_end(&w.w, lang)) {
             return;
@@ -616,6 +619,12 @@ impl<'m> Session<'m> {
             self.redecode(false);
         }
         self.display();
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        crate::pool::clear();
     }
 }
 

@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 pub const DEFAULT_CONTEXT_SCORE: f32 = 1.3;
 
 /// Maximum number of extracted phrases kept in a context graph.
-const MAX_PHRASES: usize = 32;
+const MAX_PHRASES: usize = 256;
 
 #[derive(Clone, Debug)]
 struct Node {
@@ -48,32 +48,67 @@ impl ContextGraph {
     }
 
     /// Build a context graph from explicit phrases using `pieces` and `allowed_ids`.
-    /// Returns `None` if none of the phrases encode into >= 2 valid tokens.
+    /// Returns `None` if none of the phrases encode into `1..=16` valid tokens.
     pub fn from_phrases(pieces: &[String], allowed_ids: &[u32], phrases: &[&str], score: f32) -> Option<Self> {
         let score = if score > 0.0 && score.is_finite() { score } else { DEFAULT_CONTEXT_SCORE };
         let bpe = BpeEncoder::new(pieces, allowed_ids);
         let mut seqs: Vec<Vec<u32>> = Vec::new();
-        for &raw in phrases.iter().take(MAX_PHRASES * 2) {
+        let mut accepted = 0usize;
+        for &raw in phrases {
+            if accepted >= MAX_PHRASES {
+                break;
+            }
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            // Add original casing, lowercase, and title-case variants so cased models match mid-sentence & sentence-start.
-            let mut variants: Vec<String> = Vec::with_capacity(3);
-            variants.push(String::from(trimmed));
-            let lower = to_lower(trimmed);
-            if lower != trimmed {
-                variants.push(lower.clone());
+            let all_ascii_upper = trimmed.chars().any(|c| c.is_ascii_alphabetic())
+                && trimmed.chars().filter(|c| c.is_alphabetic()).all(|c| c.is_ascii_uppercase());
+            // Add original casing, lowercase, and title-case variants (plus `_` -> space variants for snake_case
+            // identifiers like `rust_analyzer` when `_` is absent from BPE pieces).
+            let mut bases: Vec<String> = Vec::with_capacity(2);
+            bases.push(String::from(trimmed));
+            if trimmed.contains('_') {
+                let spaced: String = trimmed.replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+                if !spaced.is_empty() && spaced != trimmed {
+                    bases.push(spaced);
+                }
             }
-            let titled = title_case(&lower);
-            if titled != trimmed && titled != lower {
-                variants.push(titled);
+            let mut variants: Vec<(String, bool)> = Vec::with_capacity(6);
+            let mut push_var = |s: String, is_exact_case: bool| {
+                if !variants.iter().any(|(v, _)| v == &s) {
+                    variants.push((s, is_exact_case));
+                }
+            };
+            for base in &bases {
+                push_var(base.clone(), true);
+                let lower = to_lower(base);
+                push_var(lower.clone(), false);
+                let titled = title_case(&lower);
+                push_var(titled, false);
             }
-            for v in variants {
-                if let Some(ids) = bpe.encode_phrase(&v)
-                    && ids.len() >= 2 && ids.len() <= 12 && !seqs.contains(&ids) {
+            let mut added_any = false;
+            for (v, is_exact_case) in variants {
+                let Some(ids) = bpe.encode_phrase(&v) else {
+                    continue;
+                };
+                if ids.is_empty() || ids.len() > 16 {
+                    continue;
+                }
+                if ids.len() == 1 {
+                    let alnum_chars = v.chars().filter(|c| c.is_alphanumeric()).count();
+                    let min_chars = if v.is_ascii() { 3 } else { 2 };
+                    if alnum_chars < min_chars || (all_ascii_upper && !is_exact_case) {
+                        continue;
+                    }
+                }
+                added_any = true;
+                if !seqs.contains(&ids) {
                     seqs.push(ids);
                 }
+            }
+            if added_any {
+                accepted += 1;
             }
         }
         if seqs.is_empty() {
@@ -591,5 +626,84 @@ mod tests {
         let allowed: Vec<u32> = (1..pieces.len() as u32).collect();
         let bpe = BpeEncoder::new(&pieces, &allowed);
         assert_eq!(bpe.encode_word("Aviasales"), Some(vec![2, 3]));
+    }
+
+    #[test]
+    fn supports_256_phrases_without_64_term_truncation() {
+        let mut pieces: Vec<String> = vec!["<blk>".into(), "▁Term".into(), "▁Voicetypr".into(), "x".into()];
+        for i in 0..260 {
+            pieces.push(alloc::format!("p{i}"));
+        }
+        let allowed: Vec<u32> = (1..pieces.len() as u32).collect();
+        let mut phrases: Vec<String> = (0..255).map(|i| alloc::format!("Termp{i}")).collect();
+        phrases.push("Voicetyprx".into()); // 256th phrase -> ["▁Voicetypr", "x"] = [2, 3]
+        let refs: Vec<&str> = phrases.iter().map(String::as_str).collect();
+        let cg = ContextGraph::from_phrases(&pieces, &allowed, &refs, 1.8).expect("graph built");
+        let (s1, d1) = cg.step(0, 2);
+        let (s2, d2) = cg.step(s1, 3);
+        assert!(
+            (d1 + d2 + cg.finalize(s2) - 3.6).abs() < 1e-5,
+            "256th phrase must not be truncated: got {}",
+            d1 + d2 + cg.finalize(s2)
+        );
+    }
+
+    #[test]
+    fn handles_underscores_and_1token_terms_without_stopword_false_positives() {
+        // Notice `_` is absent from `pieces` (matching `en-ru-uk` and `gu-bn-pa-si-or-as`).
+        let pieces: Vec<String> = vec![
+            "<blk>",
+            "▁rust",
+            "▁Rust",
+            "▁analyzer",
+            "▁Analyzer",
+            "▁status",
+            "▁in",
+            "▁pr",
+            "▁P",
+            "R",
+            "▁can",
+            "▁C",
+            "<eou>",
+            "AN",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let allowed: Vec<u32> = (1..pieces.len() as u32).collect();
+
+        let cg = ContextGraph::from_phrases(
+            &pieces,
+            &allowed,
+            &["rust_analyzer", "status", "in", "PR", "CAN"],
+            1.8,
+        )
+        .expect("graph built");
+
+        // 1) `rust_analyzer` normalizes `_` -> space and matches both `rust analyzer` [1, 3] and `Rust Analyzer` [2, 4].
+        let (s1, d1) = cg.step(0, 1);
+        let (s2, d2) = cg.step(s1, 3);
+        assert!((d1 + d2 + cg.finalize(s2) - 3.6).abs() < 1e-5);
+        let (t1, td1) = cg.step(0, 2);
+        let (t2, td2) = cg.step(t1, 4);
+        assert!((td1 + td2 + cg.finalize(t2) - 3.6).abs() < 1e-5);
+
+        // 2) >= 3-char 1-token phrase `status` [5] is accepted cleanly (+1.8).
+        let (st, ds) = cg.step(0, 5);
+        assert!((ds + cg.finalize(st) - 1.8).abs() < 1e-5);
+
+        // 3) 2-char 1-token stopword `in` [6] and lowercased `pr` [7] from `PR` are rejected (0.0 false-positive bonus),
+        //    while exact 2-token `PR` [8, 9] IS accepted (+3.6).
+        assert_eq!(cg.step(0, 6).1, 0.0);
+        assert_eq!(cg.step(0, 7).1, 0.0);
+        let (p1, pd1) = cg.step(0, 8);
+        let (p2, pd2) = cg.step(p1, 9);
+        assert!((pd1 + pd2 + cg.finalize(p2) - 3.6).abs() < 1e-5);
+
+        // 4) All-caps acronym `CAN` [11, 13] is accepted (+3.6), while its 1-token lowercase stopword `can` [10] is NOT biased!
+        assert_eq!(cg.step(0, 10).1, 0.0);
+        let (c1, cd1) = cg.step(0, 11);
+        let (c2, cd2) = cg.step(c1, 13);
+        assert!((cd1 + cd2 + cg.finalize(c2) - 3.6).abs() < 1e-5);
     }
 }

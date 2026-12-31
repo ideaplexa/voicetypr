@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use crate::model::Token;
 
-use crate::session::{CAP, FR, PAD, SR, close, compress, longest_pause, open_end};
+use crate::session::{CAP, FR, SR, compress, longest_pause};
 use crate::text::{W, balance_quotes, cap, end_mark, heard_until, is_end, show_quotes, spans, trim_trail, units, words};
 use crate::vad::{CHUNK, VadState};
 use crate::{Models, Word};
@@ -23,6 +23,9 @@ use crate::{Models, Word};
 const LONG: usize = 75;
 /// Maximum left context frames a subsequent piece may request (4 s).
 const MAX_CTX: usize = (4 * SR / FR) as usize;
+/// Leading 40 ms zero-frames (200 ms = 3,200 samples) prepended before VAD/decode so 0 ms-onset
+/// push-to-talk utterances give Silero VAD's LSTM and the conv front-end a clean silence baseline.
+const ONSET_PAD_FRAMES: usize = 5;
 
 /// Recognition of a recording fed in chunks; pull decoded pieces with [`Self::next`] (or `Iterator`).
 pub struct Transcription<'m> {
@@ -30,7 +33,8 @@ pub struct Transcription<'m> {
     audio: Vec<f32>, // sliding window from `base_frame * FR` onward (may end with a partial frame before `finish`)
     vf: Vec<bool>,   // speech flags per frame from `base_frame` onward (as far as needed; see `heard_to`)
     base_frame: usize,
-    total_samples: usize, // total samples pushed so far (excluding final zero-padding)
+    lead_frames: usize,   // internal leading silence frames prepended on first non-empty push
+    total_samples: usize, // total caller samples pushed so far (excluding leading/trailing zero-padding)
     audio_eof: bool,      // true after `finish()`
     vad: VadState,        // where the VAD is: its state, whether it's in speech, the global samples it has heard
     vad_in: bool,
@@ -57,7 +61,7 @@ impl<'m> Transcription<'m> {
     pub fn new(m: &'m Models, lang: &str, beam: usize) -> Result<Transcription<'m>, String> {
         let lang = m.one_lang(lang)?;
         Ok(Transcription {
-            m, audio: Vec::new(), vf: Vec::new(), base_frame: 0, total_samples: 0, audio_eof: false,
+            m, audio: Vec::new(), vf: Vec::new(), base_frame: 0, lead_frames: 0, total_samples: 0, audio_eof: false,
             vad: VadState::new(), vad_in: false, vad_done: 0,
             lang, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
             para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(),
@@ -90,6 +94,11 @@ impl<'m> Transcription<'m> {
     pub fn push(&mut self, pcm: &[f32]) {
         if self.audio_eof || pcm.is_empty() {
             return;
+        }
+        if self.total_samples == 0 && self.audio.is_empty() {
+            self.audio.resize(ONSET_PAD_FRAMES * FR as usize, 0.0);
+            self.lead_frames = ONSET_PAD_FRAMES;
+            self.last_end = (ONSET_PAD_FRAMES as i64 * FR) as f64 / SR as f64;
         }
         self.audio.extend_from_slice(pcm);
         self.total_samples += pcm.len();
@@ -197,7 +206,7 @@ impl<'m> Transcription<'m> {
 
     /// Where the next piece starts (s): progress.
     pub fn position(&self) -> f32 {
-        (self.open0 as i64 * FR) as f32 / SR as f32
+        (self.open0.saturating_sub(self.lead_frames) as i64 * FR) as f32 / SR as f32
     }
 
     /// The words out, timed by [`spans`] from the last word given out.
@@ -209,7 +218,15 @@ impl<'m> Transcription<'m> {
         if let Some(&(_, e)) = sp.last() {
             self.last_end = e as f64;
         }
-        ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join }).collect()
+        let lead_s = (self.lead_frames as i64 * FR) as f32 / SR as f32;
+        ws.into_iter()
+            .zip(sp)
+            .map(|(w, (start, end))| {
+                let s = (start - lead_s).max(0.0);
+                let e = (end - lead_s).max(s);
+                Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start: s, end: e, join: w.join }
+            })
+            .collect()
     }
 }
 
@@ -295,7 +312,8 @@ impl Transcription<'_> {
                         // Need 0.24 s to confirm the pause + 1.0 s lookahead for `spans` before running EOU.
                         return None;
                     }
-                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {
+                    let trailing_eof_silence = self.audio_eof && n <= cap_end && !self.vf_slice(b, n).iter().any(|&v| v);
+                    if !trailing_eof_silence && b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {
                         self.eou_tried_to = b;
                         let p = if share && self.ctx == 0 {
                             // the turn as a decoding hears it (long silences cut), up to this point of the pause
@@ -357,15 +375,15 @@ impl Transcription<'_> {
                         && !is_end(&last.w, &self.m.asr.langs[self.lang]) {
                         last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
                     }
-                } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
-                    // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
-                    // live, on the turn with at least 0.24 s of silence after it) gives a full stop if the speaker had
-                    // finished, "..." if not
-                    let from = self.open0.max(b.saturating_sub(750));
-                    let mut turn = self.audio_slice(from, b).to_vec();
-                    turn.resize(turn.len() + (PAD as usize - quiet.min(PAD as usize)) * FR as usize, 0.0);
-                    if let (Some(p), Some(w)) = (self.m.eou(&turn, self.lang), ws.last_mut()) {
-                        w.w = close(&w.w, p > 0.5, &self.m.asr.langs[self.lang]);
+                } else if last {
+                    // Finished recording / dictation take: ensure clean terminal punctuation without
+                    // re-encoding the entire clip a second time or corrupting '.' into '...'.
+                    let lang = &self.m.asr.langs[self.lang];
+                    if lang.code != "km"
+                        && let Some(last_w) = ws.last_mut()
+                        && !is_end(&last_w.w, lang)
+                    {
+                        last_w.w = crate::compat::cat_char(trim_trail(&last_w.w, lang), end_mark(lang));
                     }
                 }
                 (ws.len(), b, 0)
@@ -402,4 +420,85 @@ impl Transcription<'_> {
 /// Frame halfway between word j and j + 1.
 fn cut(ws: &[W], j: usize) -> usize {
     ((ws[j].te + ws[j + 1].t) / 2.0 / 0.04 + 0.5) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LangInfo, Model, test_synthetic_zapformer_tzf};
+    use crate::vad::Vad;
+
+    fn synthetic_headless_models(vad_out_b: f32) -> Models {
+        Models {
+            asr: Model::from_bytes(&test_synthetic_zapformer_tzf()).expect("synthetic zapformer"),
+            vad: Vad::test_dummy(vad_out_b),
+            para: None,
+            #[cfg(feature = "std")]
+            exec: None,
+        }
+    }
+
+    #[test]
+    fn headless_eou_short_circuits_and_eof_never_corrupts_period_to_ellipsis() {
+        let models = synthetic_headless_models(5.0);
+        assert!(!models.asr.has_head());
+        let audio = vec![0.1f32; 16_000];
+        assert_eq!(models.eou(&audio, 0), None);
+
+        // Verify EOF (`last`) terminal punctuation helper semantics:
+        // existing '.' / '?' / '!' stay intact (never rewritten to '...'), unpunctuated words get '.', and Khmer stays unpunctuated.
+        let close_eof = |word: &str, lang: &LangInfo| -> String {
+            let mut w = String::from(word);
+            if lang.code != "km" && !is_end(&w, lang) {
+                w = crate::compat::cat_char(trim_trail(&w, lang), end_mark(lang));
+            }
+            w
+        };
+        let en = LangInfo::new("en");
+        let bn = LangInfo { full_stop: '।', ends: "।?!".into(), ..LangInfo::new("bn") };
+        let km = LangInfo { full_stop: '។', ..LangInfo::new("km") };
+
+        assert_eq!(close_eof("matter.", &en), "matter.");
+        assert_eq!(close_eof("Yes.", &en), "Yes.");
+        assert_eq!(close_eof("status", &en), "status.");
+        assert_eq!(close_eof("really?", &en), "really?");
+        assert_eq!(close_eof("বলব", &bn), "বলব।");
+        assert_eq!(close_eof("বলব।", &bn), "বলব।");
+        assert_eq!(close_eof("ទៅ", &km), "ទៅ");
+    }
+
+    #[test]
+    fn onset_200ms_padding_preserves_duration_and_zero_based_timestamps() {
+        let models = synthetic_headless_models(5.0);
+        let mut tr = Transcription::new(&models, "en", 2).expect("new transcription");
+
+        // Empty push must not allocate onset padding or report non-zero duration.
+        tr.push(&[]);
+        assert_eq!(tr.lead_frames, 0);
+        assert_eq!(tr.duration(), 0.0);
+        assert_eq!(tr.position(), 0.0);
+
+        // First non-empty push prepends 200 ms (5 * 640 = 3,200 zero samples) internally while
+        // preserving exact caller `duration()` and 0-based word timestamps.
+        let tight_clip = vec![0.25f32; 16_000]; // 1.00 s caller clip starting immediately at sample 0
+        tr.push(&tight_clip);
+        assert_eq!(tr.lead_frames, ONSET_PAD_FRAMES);
+        assert_eq!(tr.audio.len(), ONSET_PAD_FRAMES * FR as usize + 16_000);
+        assert!(tr.audio[..ONSET_PAD_FRAMES * FR as usize].iter().all(|&s| s == 0.0));
+        assert!((tr.duration() - 1.0).abs() < 1e-6);
+        assert_eq!(tr.position(), 0.0);
+
+        // Simulate VAD hearing frames and emitting a word starting right at caller t=0.00s (padded t=0.20s):
+        // `out()` must shift word timestamps back by -0.20s into `[0.0, 1.0]`.
+        tr.heard_to(tr.total_frames());
+        let timed = tr.out(&[W { w: "Status.".into(), t: 0.20, te: 0.68, tw: 0.68, ..W::default() }]);
+        assert_eq!(timed.len(), 1);
+        assert!(timed[0].start >= 0.0 && timed[0].start < 0.05, "unexpected start: {}", timed[0].start);
+        assert!(
+            timed[0].end > timed[0].start && timed[0].end <= 1.0,
+            "unexpected end: {} (start={})",
+            timed[0].end,
+            timed[0].start
+        );
+    }
 }

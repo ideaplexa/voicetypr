@@ -323,3 +323,40 @@ fn c_header_declares_every_exported_asr_symbol() {
         );
     }
 }
+
+#[test]
+fn default_context_score_and_banglish_auto_lid_guard() {
+    use crate::asr::{choose_auto_language, DEFAULT_CONTEXT_SCORE, MIN_AUTO_LID_PROB};
+
+    assert_eq!(std::hint::black_box(DEFAULT_CONTEXT_SCORE), 1.8);
+    assert_eq!(std::hint::black_box(MIN_AUTO_LID_PROB), 0.55);
+
+    // Loaded `bn.tzf` with low-confidence Banglish LID `("en", 0.3586)`: keeps `"bn"` and suppresses
+    // low-confidence cross-pack `detected_language` override while reporting `detected_prob`.
+    let bn_langs = vec![String::from("bn")];
+    let (chosen, det_lang, det_prob) =
+        choose_auto_language(&bn_langs, Some((String::from("en"), 0.3586)));
+    assert_eq!(chosen, "bn");
+    assert_eq!(det_lang, None);
+    assert_eq!(det_prob, Some(0.3586));
+
+    // High-confidence English (`0.93 >= 0.55`) on `bn.tzf` keeps `"bn"` for this handle while surfacing
+    // `detected_language: Some("en")` so a mobile host can switch packs intentionally.
+    let (chosen_hi, det_hi, prob_hi) =
+        choose_auto_language(&bn_langs, Some((String::from("en"), 0.93)));
+    assert_eq!(chosen_hi, "bn");
+    assert_eq!(det_hi.as_deref(), Some("en"));
+    assert_eq!(prob_hi, Some(0.93));
+
+    // Multilingual pack `["en", "fa"]`: low-confidence `"en"` (`0.40 < 0.55`) prefers non-English `"fa"`,
+    // while high-confidence `"en"` (`0.88 >= 0.55`) selects `"en"`.
+    let bi_langs = vec![String::from("en"), String::from("fa")];
+    assert_eq!(
+        choose_auto_language(&bi_langs, Some((String::from("en"), 0.40))).0,
+        "fa"
+    );
+    assert_eq!(
+        choose_auto_language(&bi_langs, Some((String::from("en"), 0.88))).0,
+        "en"
+    );
+}

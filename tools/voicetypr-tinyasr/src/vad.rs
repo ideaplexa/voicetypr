@@ -130,6 +130,27 @@ impl Vad {
         let z: f32 = st.h.iter().zip(&self.out_w).map(|(h, w)| h.max(0.0) * w).sum::<f32>() + self.out_b;
         sigmoid(z)
     }
+
+    #[cfg(test)]
+    pub(crate) fn test_dummy(out_b: f32) -> Vad {
+        let convs = [(129, 128, 1), (128, 64, 2), (64, 64, 2), (64, 128, 1)]
+            .into_iter()
+            .map(|(cin, cout, stride)| Conv {
+                w: Packed::from_rows(&vec![0.0; cout * cin * 3], cout, cin * 3),
+                b: vec![0.0; cout],
+                stride,
+            })
+            .collect();
+        Vad {
+            basis: Packed::from_rows(&vec![0.0; 258 * 256], 258, 256),
+            convs,
+            w_ih: Packed::from_rows(&vec![0.0; 4 * H * H], 4 * H, H),
+            w_hh: Packed::from_rows(&vec![0.0; 4 * H * H], 4 * H, H),
+            b: vec![0.0; 4 * H],
+            out_w: vec![0.0; H],
+            out_b,
+        }
+    }
 }
 
 /// Rows of [channel][tap] for a k=3, pad=1 convolution over time-major input (frames x ch).

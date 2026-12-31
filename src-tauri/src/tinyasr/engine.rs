@@ -9,9 +9,13 @@ use std::{
 };
 use tinyasr::{lid, Models, Transcription};
 
+pub(crate) const DEFAULT_CONTEXT_SCORE: f32 = 1.8;
+pub(crate) const MIN_AUTO_LID_PROB: f32 = 0.55;
+
 #[derive(Default)]
 pub struct TinyAsrEngine {
     resident: Option<(&'static str, Models)>,
+    last_language: Option<String>,
     lid: Option<lid::Model>,
     closed: bool,
 }
@@ -28,10 +32,42 @@ fn context_phrases(settings: &WritingSettings, language: &str) -> Vec<String> {
         .collect()
 }
 
+fn select_auto_language(
+    candidates: &[&str],
+    last_language: Option<&str>,
+    detected: Option<(String, f32)>,
+) -> String {
+    let first = candidates.first().copied().unwrap_or("en");
+    if let Some((ref det, prob)) = detected {
+        if prob >= MIN_AUTO_LID_PROB {
+            if let Some(&matched) = candidates.iter().find(|c| c.eq_ignore_ascii_case(det)) {
+                return matched.to_owned();
+            }
+            return det.clone();
+        }
+        if let Some(prev) = last_language.filter(|p| candidates.contains(p)) {
+            return prev.to_owned();
+        }
+        // Low-confidence "en" (< 0.55) on cold start with a non-English pack installed is the
+        // classic Banglish / code-switching signature (e.g. prob ~0.36): prefer the installed
+        // non-English pack (which carries Latin BPE pieces for technical terms alongside native script).
+        if det.eq_ignore_ascii_case("en") {
+            if let Some(&non_en) = candidates.iter().find(|c| !c.eq_ignore_ascii_case("en")) {
+                return non_en.to_owned();
+            }
+        }
+    }
+    if let Some(prev) = last_language.filter(|p| candidates.contains(p)) {
+        return prev.to_owned();
+    }
+    first.to_owned()
+}
+
 impl TinyAsrEngine {
     pub fn unload(&mut self) {
         self.lid = None;
         self.resident = None;
+        self.last_language = None;
     }
     pub fn shutdown(&mut self) {
         self.closed = true;
@@ -55,10 +91,15 @@ impl TinyAsrEngine {
         let vad = CATALOG.shared.silero_vad.path(dir);
         let missing = "Download a matching TinyASR pack in Transcription.";
         let language = if requested == "auto" {
-            let candidates: Vec<_> = available
+            let mut candidates: Vec<&str> = Vec::new();
+            for code in available
                 .iter()
                 .flat_map(|p| p.languages.iter().map(String::as_str))
-                .collect();
+            {
+                if !candidates.contains(&code) {
+                    candidates.push(code);
+                }
+            }
             let first = *candidates.first().ok_or(missing)?;
             if candidates.len() == 1 {
                 first.to_owned()
@@ -72,11 +113,8 @@ impl TinyAsrEngine {
                     lid.set_threads(threads);
                     self.lid = Some(lid);
                 }
-                self.lid
-                    .as_ref()
-                    .and_then(|m| m.detect(audio, &candidates))
-                    .map(|d| d.0)
-                    .unwrap_or_else(|| first.to_owned())
+                let detected = self.lid.as_ref().and_then(|m| m.detect(audio, &candidates));
+                select_auto_language(&candidates, self.last_language.as_deref(), detected)
             }
         } else {
             requested.to_owned()
@@ -90,12 +128,16 @@ impl TinyAsrEngine {
             models.set_threads(threads);
             self.resident = Some((&pack.id, models));
         }
+        self.last_language = Some(language.clone());
         let (_, models) = self.resident.as_ref().ok_or(missing)?;
         let mut tr =
             Transcription::new(models, &language, 2).map_err(|_| "Unsupported TinyASR language")?;
         let phrases = context_phrases(settings, &language);
         if !phrases.is_empty() {
-            tr.set_context_phrases(&phrases.iter().map(String::as_str).collect::<Vec<_>>(), 1.0);
+            tr.set_context_phrases(
+                &phrases.iter().map(String::as_str).collect::<Vec<_>>(),
+                DEFAULT_CONTEXT_SCORE,
+            );
         }
         let mut text = String::new();
         let mut append = |word: tinyasr::Word| {
@@ -142,6 +184,36 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(context_phrases(&settings, "en"), ["Voicetypr"]);
+    }
+    #[test]
+    fn context_score_default_and_banglish_lid_confidence_guard() {
+        assert_eq!(std::hint::black_box(DEFAULT_CONTEXT_SCORE), 1.8);
+        assert_eq!(std::hint::black_box(MIN_AUTO_LID_PROB), 0.55);
+
+        let cands = ["en", "ru", "uk", "bn"];
+        // High-confidence detection (>= 0.55) routes directly to detected language.
+        assert_eq!(
+            select_auto_language(&cands, Some("bn"), Some(("en".into(), 0.91))),
+            "en"
+        );
+        assert_eq!(
+            select_auto_language(&cands, Some("en"), Some(("bn".into(), 0.55))),
+            "bn"
+        );
+        // Low-confidence Banglish code-switching (("en", 0.3586) < 0.55) never misroutes to "en":
+        // preserves active `bn` pack or chooses installed non-English `bn` pack on cold start.
+        assert_eq!(
+            select_auto_language(&cands, Some("bn"), Some(("en".into(), 0.3586))),
+            "bn"
+        );
+        assert_eq!(
+            select_auto_language(&["en", "bn"], None, Some(("en".into(), 0.3586))),
+            "bn"
+        );
+        assert_eq!(
+            select_auto_language(&["bn", "en"], None, Some(("en".into(), 0.54))),
+            "bn"
+        );
     }
     #[test]
     fn missing_pack_never_populates_cache() {

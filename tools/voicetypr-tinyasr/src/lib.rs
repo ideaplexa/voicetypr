@@ -215,6 +215,13 @@ impl Models {
         self.exec = (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Host(alloc::boxed::Box::new(f), threads)));
     }
 
+    pub(crate) fn with_threads_keep_pool<R>(&self, body: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "std")]
+        return par::enter(self.exec.as_ref(), body);
+        #[cfg(not(feature = "std"))]
+        body()
+    }
+
     /// Runs `body` with this instance's threads.
     fn with_threads<R>(&self, body: impl FnOnce() -> R) -> R {
         #[cfg(feature = "std")]
@@ -249,6 +256,9 @@ impl Models {
     /// P(the speaker has finished) at the end of `turn` (the audio since the last sentence end, with the pause); None
     /// without the head or for a turn too short to decode.
     fn eou(&self, turn: &[f32], lang: usize) -> Option<f32> {
+        if !self.asr.has_head() {
+            return None;
+        }
         self.asr.full_head(turn, lang).1
     }
 }
