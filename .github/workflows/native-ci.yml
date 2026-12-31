@@ -443,6 +443,8 @@ jobs:
     timeout-minutes: 90
     env:
       TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
+      # Git Bash otherwise rewrites MSVC /O2 as a path when launching Cargo.
+      MSYS2_ENV_CONV_EXCL: 'CMAKE_C_FLAGS_RELEASE;CMAKE_CXX_FLAGS_RELEASE'
     steps:
       - *checkout
       - *ggml

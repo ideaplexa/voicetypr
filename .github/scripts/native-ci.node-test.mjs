@@ -174,6 +174,8 @@ test('windows-rc runs only the long RC rows in parallel with the Windows setup',
     assert.ok(checks.includes(`name: ${present}`), `windows-checks keeps ${present}`);
   }
   assert.ok(rc.includes('timeout-minutes: 90'));
+  const excluded = rc.split('    steps:')[0].match(/MSYS2_ENV_CONV_EXCL: '([^']+)'/)?.[1].split(';');
+  assert.deepEqual(excluded, ['CMAKE_C_FLAGS_RELEASE', 'CMAKE_CXX_FLAGS_RELEASE']);
   for (const setup of ['- *checkout', '- *ggml', '- *node', '- *rust', '- *target', '- *stage-dlls']) {
     assert.ok(rc.includes(setup), `windows-rc misses ${setup}`);
   }
