@@ -181,7 +181,7 @@ impl EngineStreamCapabilities {
             ProviderEngine::Whisper => Self::WHISPER,
             // The sidecar on macOS, ONNX decode-ahead on Windows (same shape).
             ProviderEngine::Parakeet if os == "macos" || os == "windows" => Self::PARAKEET,
-            ProviderEngine::Parakeet => Self::FINAL_ONLY,
+            ProviderEngine::TinyAsr | ProviderEngine::Parakeet => Self::FINAL_ONLY,
             // Soniox realtime streaming is result-authoritative (plan 043b): the WS
             // final is the pasted text; REST-on-WAV runs only as fallback.
             ProviderEngine::Soniox => Self::SONIOX,

@@ -65,7 +65,9 @@ pub async fn set_model_from_tray(app: AppHandle, model_name: String) -> Result<(
     // Get current settings
     let mut settings = get_settings(app.clone()).await?;
 
-    let engine = if let Some(p) = crate::cloud_stt::CloudProvider::from_id(&model_name) {
+    let engine = if model_name == "tinyasr" {
+        "tinyasr".to_owned()
+    } else if let Some(p) = crate::cloud_stt::CloudProvider::from_id(&model_name) {
         p.id().to_string()
     } else {
         let whisper_state = app.state::<tauri::async_runtime::RwLock<WhisperManager>>();

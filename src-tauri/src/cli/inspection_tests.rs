@@ -98,8 +98,8 @@ async fn catalogs_and_selection_reflect_provider_specific_models_and_key_namespa
     assert_eq!(report["selected_engine"], "deepgram");
     assert_eq!(report["selected_model"], "nova-2");
     let stt = &report["stt"];
-    assert_eq!(stt.as_array().unwrap().len(), CloudProvider::ALL.len() + 3);
-    for id in ["whisper", "parakeet", "remote"]
+    assert_eq!(stt.as_array().unwrap().len(), CloudProvider::ALL.len() + 4);
+    for id in ["whisper", "parakeet", "tinyasr", "remote"]
         .into_iter()
         .chain(CloudProvider::ALL.iter().map(|p| p.id()))
     {

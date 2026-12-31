@@ -1,5 +1,4 @@
 use super::super::Settings;
-use crate::whisper::languages::validate_language;
 use serde_json::Value;
 
 pub(crate) type StoreChange = (&'static str, Option<Value>);
@@ -132,7 +131,7 @@ impl SettingsPatch {
 
     pub(crate) fn language(language: &str) -> Self {
         Self {
-            speech_language: Some(validate_language(Some(language)).to_string()),
+            speech_language: Some(language.to_owned()),
             ..Self::default()
         }
     }

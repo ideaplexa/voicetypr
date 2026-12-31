@@ -393,6 +393,9 @@ pub fn engine_short_name(model: &str, engine: &str) -> String {
             engine_short_name(model, "")
         };
     }
+    if engine == "tinyasr" {
+        return "TinyASR".into();
+    }
     if model.starts_with("nemotron") {
         return "Nemotron".into();
     }

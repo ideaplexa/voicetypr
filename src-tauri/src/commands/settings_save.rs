@@ -13,7 +13,7 @@ use crate::commands::updater::UPDATE_CHANNEL_EXPLICIT_KEY;
 ))]
 use crate::parakeet::ParakeetManager;
 use crate::remote::settings::RemoteSettings;
-use crate::whisper::languages::validate_language;
+use crate::tinyasr::catalog::speech_code;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use tauri::async_runtime::Mutex as AsyncMutex;
@@ -220,7 +220,8 @@ pub(super) async fn save_settings_with_impl<
         }
         None => true,
     };
-    let validated_speech_language = validate_language(Some(&settings.speech_language));
+    let validated_speech_language =
+        speech_code(&settings.current_model_engine, &settings.speech_language);
     let update_channel_explicit = update_channel_explicit.unwrap_or(false);
     let commit = || {
         crate::trigger::policy::write_recording_keys_with_changes(
@@ -365,7 +366,7 @@ pub(super) async fn save_settings_with_impl<
             let app_clone = app.clone();
             let model_name = settings.current_model.clone();
             crate::parakeet::preload::selected_in_background(app_clone, model_name);
-        } else if !is_cloud_engine {
+        } else if !is_cloud_engine && settings.current_model_engine != "tinyasr" {
             // Preload the new Whisper model
             let app_clone = app.clone();
             let model_name = settings.current_model.clone();

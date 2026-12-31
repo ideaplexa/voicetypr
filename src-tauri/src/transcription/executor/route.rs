@@ -90,6 +90,9 @@ pub(super) async fn route_engine(
     let translate = matches!(request.task, TranscriptionTask::TranslateToEnglish);
 
     match active {
+        ActiveEngineSelection::TinyAsr => {
+            super::tinyasr::run(app, job, input, request, take_generation(request)).await
+        }
         ActiveEngineSelection::Whisper { model_path, .. } => {
             let token = request.cancellation.clone();
             let output = transcribe_whisper_with_acceleration(

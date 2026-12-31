@@ -5,6 +5,7 @@ use super::*;
 /// Closed-vocabulary engine label for failure-event tags (plan 060).
 pub(super) fn engine_kind_label(selection: &ActiveEngineSelection) -> &'static str {
     match selection {
+        ActiveEngineSelection::TinyAsr => "tinyasr",
         ActiveEngineSelection::Whisper { .. } => "whisper",
         ActiveEngineSelection::Parakeet { .. } => "parakeet",
         ActiveEngineSelection::Cloud { provider, .. } => provider.id(),
@@ -19,6 +20,7 @@ pub(super) fn engine_model_label(selection: &ActiveEngineSelection) -> String {
         ActiveEngineSelection::Whisper { model_name, .. }
         | ActiveEngineSelection::Parakeet { model_name, .. }
         | ActiveEngineSelection::Cloud { model_name, .. } => model_name.clone(),
+        ActiveEngineSelection::TinyAsr => "tinyasr".into(),
         ActiveEngineSelection::Remote { .. } => String::new(),
     }
 }

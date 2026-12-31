@@ -23,6 +23,7 @@ import {
 import { ActiveSourceCard, type ActiveSourceStatus } from "./models/ActiveSourceCard";
 import { cloudCapabilityLabel } from "./models/cloudCapabilities";
 import { CloudApiKeyModal, CloudProvidersPanel } from "./models/CloudProvidersBlock";
+import { TinyAsrPacks } from "@/components/sections/models/TinyAsrPacks";
 import { LocalModelsPanel } from "./models/LocalModelsPanel";
 import { localModelSize } from "@/components/sections/models/LocalModelsList";
 import { LanguageNoticeCard, pendingLanguageNotice, type ModelLanguageNotice } from "@/components/sections/models/LanguageNotices";
@@ -159,10 +160,12 @@ export function ModelsSection({
         (currentModel ? humanizeModelId(currentModel) : "No model selected");
   const loadingModel = pendingSelect ?? modelLoading.loading;
   const localInUse = !remotes.activeRemoteServer && trackedSource === "local" && currentModel;
+  const missingTinyPack = localInUse && selectedModel?.engine === "tinyasr" &&
+    !selectedModel.supported_languages?.includes(language.languageValue);
   const currentLoad =
     localInUse && loadingModel === currentModel
       ? "loading"
-      : localInUse && modelLoading.failed === currentModel
+      : missingTinyPack || (localInUse && modelLoading.failed === currentModel)
         ? "failed"
         : "ready";
   const familyLabels: Record<SourceFilter, string> = {
@@ -348,6 +351,8 @@ export function ModelsSection({
     ? "Pick what transcribes for this session."
     : sourceBlocked
       ? `${blockedNotice(policy).replace(/\.$/, "")} · Choose a model on this ${machineName()} to dictate.`
+    : missingTinyPack
+      ? "Choose a language pack below to start dictating."
     : remotes.activeRemoteServer
       ? [activeServer?.model ? modelLabel(activeServer.model) : null, "On your local network"]
           .filter(Boolean)
@@ -443,30 +448,40 @@ export function ModelsSection({
           onValueChange={(value) => setSourceFilter(value)}
         />
         {sourceFilter === "local" ? (
-          <LocalModelsPanel
-            models={local}
-            recommendation={recommendation}
-            recommendationHeading={recommendationHeading}
-            value={trackedSource === "local" ? (activeModel ?? "") : ""}
-            onValueChange={selectModel}
-            downloadProgress={downloadProgress}
-            downloadPhases={downloadPhases}
-            verifyingModels={verifyingModels}
-            downloadErrors={downloadErrors}
-            onDownload={onDownload}
-            onDelete={onDelete}
-            onCancelDownload={onCancelDownload}
-            onRepair={onRepair}
-            onSelect={onSelect}
-            currentModel={activeModel}
-            activeRemoteServer={remotes.activeRemoteServer}
-            clearActiveRemote={remotes.clearActiveRemote}
-            loadingModel={loadingModel}
-            failedModel={modelLoading.failed}
-            dictationLanguage={held?.language ?? language.languageValue}
-            nanoMetalPilot={settings?.labs_own_nano_metal ?? false}
-            isLoading={isLoading}
-          />
+          <>
+            <LocalModelsPanel
+              models={local.filter(([, model]) => model.engine !== "tinyasr")}
+              recommendation={recommendation}
+              recommendationHeading={recommendationHeading}
+              value={trackedSource === "local" ? (activeModel ?? "") : ""}
+              onValueChange={selectModel}
+              downloadProgress={downloadProgress}
+              downloadPhases={downloadPhases}
+              verifyingModels={verifyingModels}
+              downloadErrors={downloadErrors}
+              onDownload={onDownload}
+              onDelete={onDelete}
+              onCancelDownload={onCancelDownload}
+              onRepair={onRepair}
+              onSelect={onSelect}
+              currentModel={activeModel}
+              activeRemoteServer={remotes.activeRemoteServer}
+              clearActiveRemote={remotes.clearActiveRemote}
+              loadingModel={loadingModel}
+              failedModel={modelLoading.failed}
+              dictationLanguage={held?.language ?? language.languageValue}
+              nanoMetalPilot={settings?.labs_own_nano_metal ?? false}
+              isLoading={isLoading}
+            />
+            {modelsByName.tinyasr && (
+              <TinyAsrPacks
+                active={trackedSource === "local" && activeModel === "tinyasr"}
+                language={language.languageValue}
+                select={() => selectModel("tinyasr")}
+                refresh={refreshModels}
+              />
+            )}
+          </>
         ) : null}
         {sourceFilter === "cloud" ? (
           <CloudProvidersPanel

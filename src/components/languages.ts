@@ -101,3 +101,10 @@ export const languages = [
   { value: "yi", label: "Yiddish" },
   { value: "yo", label: "Yoruba" },
 ];
+
+export const tinyAsrLanguages = [
+  { value: "auto", label: "Auto-detect" },
+  { value: "ku", label: "Kurdish" },
+  { value: "ky", label: "Kyrgyz" },
+  { value: "or", label: "Odia" },
+];

@@ -418,3 +418,30 @@ fn gemini_live_streaming_defaults_off_and_round_trips_independently() {
         assert!(!saved.openai_realtime_streaming);
     }
 }
+
+#[test]
+fn tinyasr_settings_round_trip_preserves_extra_speech_codes() {
+    let (app, _root) = mock_app();
+    let store = app.store("settings").unwrap();
+    for code in ["bn", "ku", "ky", "or", "auto"] {
+        let settings = Settings {
+            current_model: "tinyasr".into(),
+            current_model_engine: "tinyasr".into(),
+            speech_language: code.into(),
+            ..Default::default()
+        };
+        let patch = SettingsPatch::model_and_language(&settings);
+        apply_store_changes(
+            &store,
+            patch.store_changes(&store, &settings, &PatchWriteContext::quick()),
+        );
+        let read = crate::commands::settings::settings_store::snapshot(app.handle(), &store);
+        assert_eq!(read.speech_language, code);
+        assert_eq!(read.current_model, "tinyasr");
+        assert_eq!(read.current_model_engine, "tinyasr");
+        let resolution = crate::menu::languages::resolve("tinyasr", "tinyasr", None, code);
+        assert_eq!(resolution.used(), Some(code));
+        let spoken = crate::commands::settings::normalize_spoken_languages(vec!["bn".into()], code);
+        assert_eq!(spoken[0], if code == "auto" { "bn" } else { code });
+    }
+}

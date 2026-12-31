@@ -323,9 +323,16 @@ pub(crate) async fn transcribe_upload_audio(
                 spoken_language: Some(language.clone()),
                 task: transcription_job.task,
                 context: RequestContext {
-                    local_vocabulary: cli_options
-                        .and_then(|options| options.writing_settings.clone())
-                        .map(Box::new),
+                    local_vocabulary: match cli_options {
+                        Some(options)
+                            if engine == ProviderEngine::TinyAsr && !options.engine_vocabulary =>
+                        {
+                            Some(Box::default())
+                        }
+                        _ => cli_options
+                            .and_then(|options| options.writing_settings.clone())
+                            .map(Box::new),
+                    },
                     ..Default::default()
                 },
                 timeout: TimeoutPolicy::Upload,

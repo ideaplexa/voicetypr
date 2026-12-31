@@ -80,7 +80,7 @@ export function useOnboardingPlace({
   const selectedModelName = settings?.current_model || null;
   const selectedModel = selectedModelName ? models[selectedModelName] : null;
   const localModelNames = useMemo(
-    () => modelOrder.filter((name) => models[name] && isLocalModel(models[name])),
+    () => modelOrder.filter((name) => models[name] && isLocalModel(models[name]) && models[name].engine !== "tinyasr"),
     [modelOrder, models],
   );
   const cloudModelNames = useMemo(

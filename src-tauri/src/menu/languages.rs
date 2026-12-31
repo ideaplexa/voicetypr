@@ -14,6 +14,11 @@ const MUSE: &str = "ar bn nl en fr de he hi id it ja kn ko ms zh mr pl pt es tl 
 // include Universal-2 as their fallback, so both curated models have this reach.
 const ASSEMBLYAI: &str = "en es fr de it pt nl af sq am ar hy as az ba eu be bn bs br bg my ca zh hr cs da et fo fi gl ka el gu ht ha haw he hi hu is id ja jw kn kk km ko lo la lv ln lt lb mk mg ms ml mt mi mr mn ne no nn oc pa ps fa pl ro ru sa sr sn sd si sk sl so su sw sv tl tg ta tt te th bo tr tk uk ur uz vi cy yi yo";
 fn codes(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<&'static str> {
+    if engine == "tinyasr" {
+        let mut codes = crate::tinyasr::catalog::languages();
+        codes.push("auto");
+        return codes;
+    }
     if let Some(definition) = crate::parakeet::models::AVAILABLE_MODELS
         .iter()
         .find(|m| m.id == model)
@@ -99,7 +104,7 @@ pub fn resolve(
     cloud_model: Option<&str>,
     requested: &str,
 ) -> LanguageResolution {
-    let requested = crate::whisper::languages::validate_language(Some(requested)).to_string();
+    let requested = crate::tinyasr::catalog::speech_code(engine, requested).to_string();
     if engine == "remote" {
         return LanguageResolution::Honoured {
             language: requested,
@@ -126,7 +131,7 @@ pub fn resolve(
 /// Whether the source can transcribe the language at all, including one that
 /// picks the language itself.
 pub fn can_transcribe(engine: &str, model: &str, requested: &str) -> bool {
-    let requested = crate::whisper::languages::validate_language(Some(requested));
+    let requested = crate::tinyasr::catalog::speech_code(engine, requested);
     codes(model, engine, None).contains(&requested)
 }
 
@@ -141,7 +146,13 @@ pub fn supported(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<(S
                 crate::whisper::languages::SUPPORTED_LANGUAGES
                     .get(code)
                     .map(|l| l.name)
-                    .unwrap_or(code)
+                    .unwrap_or(match code {
+                        "auto" => "Auto-detect",
+                        "ku" => "Kurdish",
+                        "or" => "Odia",
+                        "ky" => "Kyrgyz",
+                        _ => code,
+                    })
                     .to_owned(),
             )
         })

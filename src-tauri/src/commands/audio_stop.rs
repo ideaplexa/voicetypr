@@ -33,6 +33,7 @@ pub(super) async fn select_direct_engine(
     task_generation: u64,
 ) -> Result<ActiveEngineSelection, MissingEngine> {
     Ok(match config.current_engine.as_str() {
+        "tinyasr" => ActiveEngineSelection::TinyAsr,
         "parakeet" => {
             if config.current_model.is_empty() {
                 return Err(MissingEngine::new(

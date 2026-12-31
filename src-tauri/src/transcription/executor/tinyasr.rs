@@ -1,0 +1,69 @@
+use crate::{
+    tinyasr::{engine, manager},
+    transcription::{
+        engine_priority,
+        error::{TranscriptionError, TranscriptionErrorCode},
+        input::PreparedInput,
+        request::TranscriptionRequest,
+        TranscriptionJob, TranscriptionResult, TranscriptionTask,
+    },
+};
+use std::time::Instant;
+
+pub(super) async fn run(
+    app: &tauri::AppHandle,
+    job: &TranscriptionJob,
+    input: &PreparedInput<'_>,
+    request: &TranscriptionRequest,
+    generation: Option<u64>,
+) -> Result<TranscriptionResult, TranscriptionError> {
+    let source = request.source;
+    let error = |msg: &'static str| {
+        TranscriptionError::new(TranscriptionErrorCode::EngineFailed, source, msg)
+    };
+    if request.task == TranscriptionTask::TranslateToEnglish {
+        return Err(error(
+            "TinyASR transcribes speech only. Turn off translation or choose Whisper.",
+        ));
+    }
+    let dir = manager::root(app).map_err(error)?;
+    let path = input.path(source)?.to_owned();
+    let vocabulary = request
+        .context
+        .local_vocabulary
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| {
+            crate::writing::vocabulary_scope::load(app, generation).unwrap_or_default()
+        });
+    let language = request
+        .spoken_language
+        .clone()
+        .unwrap_or_else(|| "auto".into());
+    let token = request.cancellation.clone();
+    let turn = engine_priority::held();
+    let start = Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
+        let invalid = "Cannot read normalized audio";
+        let reader = hound::WavReader::open(path).map_err(|_| invalid)?;
+        let samples = reader
+            .into_samples::<i16>()
+            .map(|s| s.map(|x| x as f32 / 32768.0))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid)?;
+        let (text, language) =
+            engine::lock().decode(&dir, &samples, &language, &vocabulary, &token)?;
+        Ok::<_, &'static str>((text, language, samples.len() as u64 / 16))
+    })
+    .await
+    .map_err(|_| error("TinyASR worker stopped"))?;
+    if request.cancellation.is_cancelled() {
+        return Err(super::policy::cancelled(source));
+    }
+    let (text, lang, ms) = result.map_err(error)?;
+    Ok(TranscriptionResult::new(job, text)
+        .with_transcript_language(Some(lang))
+        .with_audio_duration_ms(Some(ms))
+        .with_processing_duration_ms(Some(start.elapsed().as_millis() as u64)))
+}

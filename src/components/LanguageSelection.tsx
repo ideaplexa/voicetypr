@@ -12,7 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import { Check, ChevronsUpDown } from "lucide-react";
 import * as React from "react";
-import { languages } from "./languages";
+import { languages, tinyAsrLanguages } from "@/components/languages";
 
 interface LanguageSelectionProps {
   value: string;
@@ -44,7 +44,7 @@ export function LanguageSelection({
       return languages.filter((l) => l.value === "en");
     }
     if (supportedLanguages) {
-      return languages.filter((l) => supportedLanguages.includes(l.value));
+      return [...tinyAsrLanguages, ...languages].filter((l) => supportedLanguages.includes(l.value));
     }
     return languages;
   }, [englishOnly, supportedLanguages]);
@@ -53,7 +53,7 @@ export function LanguageSelection({
     ? "English"
     : value === "same_as_transcript" && sameAsOptionLabel
       ? sameAsOptionLabel
-      : (languages.find((language) => language.value === value)?.label ?? "Select language");
+      : ([...languages, ...tinyAsrLanguages].find((language) => language.value === value)?.label ?? "Select language");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

@@ -420,6 +420,7 @@ fn cli_parses_models_json_flag() {
 #[test]
 fn format_availability_none_when_all_false() {
     let snap = crate::RecognitionAvailabilitySnapshot {
+        tinyasr_available: false,
         whisper_available: false,
         parakeet_available: false,
         cloud_selected: false,
@@ -435,6 +436,7 @@ fn format_availability_none_when_all_false() {
 #[test]
 fn format_availability_lists_available_engines() {
     let snap = crate::RecognitionAvailabilitySnapshot {
+        tinyasr_available: false,
         whisper_available: true,
         parakeet_available: false,
         cloud_selected: true,
@@ -450,6 +452,7 @@ fn format_availability_lists_available_engines() {
 #[test]
 fn format_availability_cloud_requires_ready() {
     let snap = crate::RecognitionAvailabilitySnapshot {
+        tinyasr_available: false,
         whisper_available: false,
         parakeet_available: false,
         cloud_selected: true,

@@ -28,6 +28,8 @@ measure-build = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+voicetypr-tinyasr = { path = "../tools/voicetypr-tinyasr" }
+flate2 = "1"
 keytrigger = { path = "crates/keytrigger" }
 transcript-text = { path = "crates/transcript-text" }
 voicetypr-cloud-stt = { path = "crates/voicetypr-cloud-stt" }

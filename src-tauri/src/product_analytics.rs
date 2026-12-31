@@ -454,13 +454,7 @@ fn validated_dynamic_properties(event: &Event) -> Option<Vec<(&'static str, Valu
             let paste = string("paste")?;
             let delivery_outcome = string("delivery_outcome")?;
             let app_category = string("app_category")?;
-            let engine_kind = match engine {
-                "whisper" => EngineKind::Whisper,
-                "parakeet" => EngineKind::Parakeet,
-                "cloud" => EngineKind::Cloud,
-                "remote" => EngineKind::Remote,
-                _ => return None,
-            };
+            let engine_kind = EngineKind::parse(engine)?;
             if !allowed(
                 outcome,
                 &["delivered", "no_speech", "empty", "failed", "cancelled"],

@@ -197,6 +197,9 @@ pub(super) async fn snapshot(
             log::warn!("ParakeetManager not available for tray menu");
         }
 
+        if crate::tinyasr::manager::ready(app, "auto") {
+            models.push(("tinyasr".into(), "TinyASR".into(), 0, 0));
+        }
         for provider in crate::cloud_stt::CloudProvider::ALL {
             if crate::secure_store::secure_has(app, provider.key_name()).unwrap_or(false) {
                 models.push((

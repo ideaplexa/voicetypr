@@ -25,6 +25,10 @@ where
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_else(|| Settings::default().speech_language);
     let before = Settings {
+        current_model_engine: store
+            .get("current_model_engine")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "whisper".into()),
         speech_language: previous_language.clone(),
         spoken_languages: settings_store::spoken_languages(&store, &previous_language),
         selected_microphone: store

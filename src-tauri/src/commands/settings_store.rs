@@ -10,7 +10,7 @@ use super::{
 use crate::commands::first_week::load_first_week;
 use crate::commands::updater::{UpdateChannel, UPDATE_CHANNEL_EXPLICIT_KEY};
 use crate::remote::settings::RemoteSettings;
-use crate::whisper::languages::validate_language;
+use crate::tinyasr::catalog::speech_code;
 use serde_json::json;
 use tauri::{async_runtime::Mutex as AsyncMutex, AppHandle, Manager};
 
@@ -295,7 +295,8 @@ pub(crate) fn snapshot<R: tauri::Runtime>(
     // The user's choice as saved, even when the current source cannot honour
     // it: menu::languages::resolve says so instead of rewriting it.
     let mut settings = settings;
-    settings.speech_language = validate_language(Some(&settings.speech_language)).to_string();
+    settings.speech_language =
+        speech_code(&settings.current_model_engine, &settings.speech_language).to_string();
 
     settings
 }

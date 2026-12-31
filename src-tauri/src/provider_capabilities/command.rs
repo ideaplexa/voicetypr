@@ -77,7 +77,11 @@ fn describe(
     let normalized_language = match request.language {
         Some(raw) => {
             let trimmed = raw.trim().to_ascii_lowercase();
-            if trimmed == "auto" || crate::whisper::languages::is_language_supported(&trimmed) {
+            if trimmed == "auto"
+                || (engine == ProviderEngine::TinyAsr
+                    && crate::tinyasr::catalog::matching(&trimmed, |_| true).is_some())
+                || crate::whisper::languages::is_language_supported(&trimmed)
+            {
                 Some(trimmed)
             } else if let Some((base, _)) = trimmed.split_once(['-', '_']) {
                 if crate::whisper::languages::is_language_supported(base) {

@@ -38,6 +38,7 @@ mod local;
 mod policy;
 mod resolve;
 mod route;
+mod tinyasr;
 
 #[cfg(test)]
 mod tests;

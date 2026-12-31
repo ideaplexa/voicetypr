@@ -39,6 +39,7 @@ impl JourneyOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineKind {
+    TinyAsr,
     Whisper,
     Parakeet,
     Cloud,
@@ -46,8 +47,20 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        [
+            Self::TinyAsr,
+            Self::Whisper,
+            Self::Parakeet,
+            Self::Cloud,
+            Self::Remote,
+        ]
+        .into_iter()
+        .find(|e| e.as_str() == value)
+    }
     pub(super) const fn as_str(self) -> &'static str {
         match self {
+            Self::TinyAsr => "tinyasr",
             Self::Whisper => "whisper",
             Self::Parakeet => "parakeet",
             Self::Cloud => "cloud",
@@ -208,6 +221,7 @@ pub(super) fn words_bucket(words: usize) -> &'static str {
 
 pub(super) fn safe_dictation_model(engine: EngineKind, model: &str) -> String {
     let known = match engine {
+        EngineKind::TinyAsr => (model == "tinyasr").then_some("tinyasr"),
         EngineKind::Whisper => matches!(
             model,
             "base.en" | "small.en" | "large-v3" | "large-v3-turbo"

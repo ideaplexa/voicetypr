@@ -1,0 +1,19 @@
+//! One desktop engine selection. A pack is chosen per request from the
+//! installed languages, so changing packs never rewrites the user's model.
+pub mod catalog;
+pub mod engine;
+pub mod manager;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tinyasr_commands_are_registered() {
+        let handler = include_str!("../lib.rs")
+            .split_once("tauri::generate_handler![")
+            .unwrap()
+            .1;
+        for command in ["tinyasr_packs", "change_tinyasr_pack"] {
+            assert!(handler.contains(&format!("tinyasr::manager::{command},")));
+        }
+    }
+}

@@ -9,6 +9,7 @@ export interface ResetResult {
 }
 
 export type SpeechModelEngine =
+  | "tinyasr"
   | "whisper"
   | "parakeet"
   | "soniox"

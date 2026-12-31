@@ -8412,6 +8412,7 @@ dependencies = [
  "dirs 5.0.1",
  "dotenv",
  "enigo",
+ "flate2",
  "futures-util",
  "genai",
  "global-hotkey",
@@ -8485,6 +8486,7 @@ dependencies = [
  "voicetypr-cloud-stt",
  "voicetypr-core",
  "voicetypr-speech",
+ "voicetypr-tinyasr",
  "warp",
  "webpki-roots 0.26.11",
  "which",
@@ -8539,6 +8541,10 @@ version = "0.1.0"
 dependencies = [
  "tokio",
 ]
+
+[[package]]
+name = "voicetypr-tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "vswhom"

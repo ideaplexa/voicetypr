@@ -240,6 +240,7 @@ pub(super) async fn run_models(
 
 pub(super) fn format_availability(snap: &crate::RecognitionAvailabilitySnapshot) -> String {
     let parts: Vec<&str> = [
+        snap.tinyasr_available.then_some("tinyasr"),
         snap.whisper_available.then_some("whisper"),
         snap.parakeet_available.then_some("parakeet"),
         (snap.cloud_selected && snap.cloud_ready).then_some("cloud"),

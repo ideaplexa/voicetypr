@@ -227,6 +227,13 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
             ));
         }
     }
+    local.push((
+        "tinyasr".into(),
+        "tinyasr".into(),
+        "TinyASR".into(),
+        0,
+        crate::tinyasr::manager::ready(&app, &settings.speech_language),
+    ));
     let source_label = match cloud {
         Some(provider) => provider.display_name().to_string(),
         None => local
@@ -267,7 +274,7 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
             )
         })
         .collect();
-    let on_device = !remote && matches!(engine, "whisper" | "parakeet");
+    let on_device = !remote && matches!(engine, "whisper" | "parakeet" | "tinyasr");
     let alternative = best_alternative(resolution.requested(), on_device, &cloud_with_key, &ready);
     let routed = if on_device && alternative.is_none() {
         let requested = resolution.requested();

@@ -125,7 +125,6 @@ pub async fn set_speech_language(
     app: AppHandle,
     language: String,
 ) -> Result<LanguageChoice, String> {
-    let language = crate::whisper::languages::validate_language(Some(&language)).to_string();
     if let Some(pending) = get_pending_language().filter(|pending| pending.language == language) {
         return Ok(LanguageChoice::Held { pending });
     }
@@ -136,6 +135,7 @@ pub async fn set_speech_language(
         settings.current_model.clone(),
     );
     let (engine, model) = (expected.0.as_str(), expected.1.as_str());
+    let language = crate::tinyasr::catalog::speech_code(engine, &language).to_owned();
     let spoken =
         super::settings::normalize_spoken_languages(settings.spoken_languages.clone(), &language);
     let resolution =

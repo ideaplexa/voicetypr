@@ -47,7 +47,9 @@ impl<'a> PreparedInput<'a> {
         let staged = Self::stage(audio, source)?;
         if matches!(
             active,
-            ActiveEngineSelection::Whisper { .. } | ActiveEngineSelection::Parakeet { .. }
+            ActiveEngineSelection::TinyAsr
+                | ActiveEngineSelection::Whisper { .. }
+                | ActiveEngineSelection::Parakeet { .. }
         ) {
             let path = staged.path(source)?;
             if !is_normalized_wav(path) {

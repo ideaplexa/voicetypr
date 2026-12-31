@@ -38,7 +38,7 @@ pub struct DictateArgs {
     /// files back to back as one take.
     #[arg(long = "file", value_name = "FILE", required_if_eq("action", "take"))]
     pub files: Vec<std::path::PathBuf>,
-    /// take: engine for this take only (whisper, parakeet, or a cloud provider id);
+    /// take: engine for this take only (whisper, parakeet, tinyasr, or a cloud provider id);
     /// the app's selected engine otherwise.
     #[arg(long)]
     pub engine: Option<String>,

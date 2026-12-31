@@ -101,7 +101,10 @@ pub(super) async fn run_with_policy(
             // decode that completed near the cooperative deadline (the watchdog
             // could set the flag in the gap between engine completion and the
             // read) and would convert a genuine success into a Timeout.
-            let result = if matches!(active, ActiveEngineSelection::Whisper { .. }) {
+            let result = if matches!(
+                active,
+                ActiveEngineSelection::TinyAsr | ActiveEngineSelection::Whisper { .. }
+            ) {
                 run_local_engine_with_hard_timeout(
                     clock.scope(route_local(app, active, job, input, request)),
                     budget,
