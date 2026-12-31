@@ -274,26 +274,45 @@ fn seconds_to_ms(sec: f32) -> u64 {
 
 const MIN_BANGLISH_BN_TOP_PROB: f32 = 0.10;
 
+pub(crate) fn eligible_model_languages<'a>(
+    model_langs: &'a [String],
+    lid_candidates: Option<&[String]>,
+) -> Result<Vec<&'a str>, &'static str> {
+    if model_langs.is_empty() {
+        return Err(ERROR_UNSUPPORTED_LANGUAGE);
+    }
+    let trimmed_cands: Vec<&str> = lid_candidates
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if trimmed_cands.is_empty() {
+        return Ok(model_langs.iter().map(String::as_str).collect());
+    }
+    let mut eligible: Vec<&'a str> = Vec::new();
+    for cand in &trimmed_cands {
+        for m in model_langs.iter().map(String::as_str) {
+            if tinyasr::lid::code_allows(cand, m) && !eligible.contains(&m) {
+                eligible.push(m);
+            }
+        }
+    }
+    if eligible.is_empty() {
+        return Err(ERROR_UNSUPPORTED_LANGUAGE);
+    }
+    Ok(eligible)
+}
+
 pub(crate) fn choose_auto_language(
     model_langs: &[String],
     lid_candidates: Option<&[String]>,
     detected: Option<(String, f32)>,
     top: &[(&str, f32)],
-) -> (String, Option<String>, Option<f32>) {
-    let eligible: Vec<&str> = match lid_candidates {
-        Some(cands) if !cands.is_empty() => model_langs
-            .iter()
-            .map(String::as_str)
-            .filter(|m| cands.iter().any(|c| tinyasr::lid::code_allows(c.trim(), m)))
-            .collect(),
-        _ => model_langs.iter().map(String::as_str).collect(),
-    };
-    let primary = eligible
-        .first()
-        .copied()
-        .or_else(|| model_langs.first().map(String::as_str))
-        .unwrap_or("en")
-        .to_string();
+) -> Result<(String, Option<String>, Option<f32>), &'static str> {
+    let eligible = eligible_model_languages(model_langs, lid_candidates)?;
+    let primary = eligible[0].to_string();
     let match_eligible = |code: &str| -> Option<String> {
         eligible
             .iter()
@@ -303,7 +322,7 @@ pub(crate) fn choose_auto_language(
     };
 
     let Some((det_lang, prob)) = detected else {
-        return (primary, None, None);
+        return Ok((primary, None, None));
     };
     if prob < MIN_AUTO_LID_PROB {
         // Low-confidence LID (< 0.55):
@@ -316,15 +335,44 @@ pub(crate) fn choose_auto_language(
                     tinyasr::lid::code_allows("bn", lang) && *p >= MIN_BANGLISH_BN_TOP_PROB
                 });
                 if bn_heard {
-                    return (bn, None, Some(prob));
+                    return Ok((bn, None, Some(prob)));
                 }
             }
         }
         let chosen = match_eligible(&det_lang).unwrap_or(primary);
-        return (chosen, None, Some(prob));
+        return Ok((chosen, None, Some(prob)));
     }
     let chosen = match_eligible(&det_lang).unwrap_or(primary);
-    (chosen, Some(det_lang), Some(prob))
+    Ok((chosen, Some(det_lang), Some(prob)))
+}
+
+pub(crate) fn resolve_auto_language(
+    model_langs: &[String],
+    lid: Option<&tinyasr::lid::Model>,
+    samples_16k: &[f32],
+    lid_candidates: Option<&[String]>,
+) -> Result<(String, Option<String>, Option<f32>), &'static str> {
+    let eligible = eligible_model_languages(model_langs, lid_candidates)?;
+    if let Some(lid) = lid {
+        let cand_owned: Vec<String> = match lid_candidates {
+            Some(list) => list
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            None => Vec::new(),
+        };
+        let cand_refs: Vec<&str> = if cand_owned.is_empty() {
+            eligible.clone()
+        } else {
+            cand_owned.iter().map(String::as_str).collect()
+        };
+        let (detected, top) =
+            lid.detect_with_top(samples_16k, &cand_refs, 3, tinyasr::lid::Mode::Fast);
+        return choose_auto_language(model_langs, lid_candidates, detected, &top);
+    }
+
+    Ok((eligible[0].to_string(), None, None))
 }
 
 fn resolve_language(
@@ -352,29 +400,12 @@ fn resolve_language(
         return Ok((code.to_string(), None, None));
     }
 
-    // Auto language: use tinylid restricted to this model's supported languages (or caller subset)
-    // when available; otherwise fall back to the model's primary language.
-    if let Some(lid) = engine.lid.as_ref() {
-        let cand_owned: Vec<String> = match lid_candidates {
-            Some(list) if !list.is_empty() => list
-                .iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            _ => model_langs.clone(),
-        };
-        let cand_refs: Vec<&str> = cand_owned.iter().map(String::as_str).collect();
-        let (detected, top) =
-            lid.detect_with_top(samples_16k, &cand_refs, 3, tinyasr::lid::Mode::Fast);
-        return Ok(choose_auto_language(
-            &model_langs,
-            lid_candidates,
-            detected,
-            &top,
-        ));
-    }
-
-    Ok((model_langs[0].clone(), None, None))
+    resolve_auto_language(
+        &model_langs,
+        engine.lid.as_ref(),
+        samples_16k,
+        lid_candidates,
+    )
 }
 
 struct TranscribeParams<'a> {

@@ -162,32 +162,59 @@ impl TinyAsrEngine {
                 DEFAULT_CONTEXT_SCORE,
             );
         }
-        let mut text = String::new();
-        let mut append = |word: tinyasr::Word| {
-            if !text.is_empty()
-                && !word.join
-                && !text.ends_with('\n')
-                && !word.text.starts_with('\n')
-            {
-                text.push(' ');
-            }
-            text.push_str(&word.text);
-        };
-        for chunk in audio.chunks(16000) {
-            if cancel.is_cancelled() {
-                return Err("Transcription cancelled");
-            }
-            tr.push(chunk);
-            tr.by_ref().flatten().for_each(&mut append);
-        }
-        tr.finish();
-        tr.flatten().for_each(append);
-        let final_text = text.trim().to_owned();
-        if !final_text.is_empty() {
-            self.last_language = Some(language.clone());
-        }
-        Ok((final_text, language))
+        collect_and_commit(
+            &mut self.last_language,
+            self.closed,
+            language,
+            audio,
+            cancel,
+            |chunk, append| match chunk {
+                Some(c) => {
+                    tr.push(c);
+                    tr.by_ref().flatten().for_each(append);
+                }
+                None => {
+                    tr.finish();
+                    tr.by_ref().flatten().for_each(append);
+                }
+            },
+        )
     }
+}
+
+fn collect_and_commit(
+    last_language: &mut Option<String>,
+    closed: bool,
+    language: String,
+    audio: &[f32],
+    cancel: &CancellationToken,
+    mut step: impl FnMut(Option<&[f32]>, &mut dyn FnMut(tinyasr::Word)),
+) -> Result<(String, String), &'static str> {
+    let mut text = String::new();
+    let mut append = |word: tinyasr::Word| {
+        if !text.is_empty() && !word.join && !text.ends_with('\n') && !word.text.starts_with('\n') {
+            text.push(' ');
+        }
+        text.push_str(&word.text);
+    };
+    for chunk in audio.chunks(16000) {
+        if closed || cancel.is_cancelled() {
+            return Err("Transcription cancelled");
+        }
+        step(Some(chunk), &mut append);
+    }
+    if closed || cancel.is_cancelled() {
+        return Err("Transcription cancelled");
+    }
+    step(None, &mut append);
+    if closed || cancel.is_cancelled() {
+        return Err("Transcription cancelled");
+    }
+    let final_text = text.trim().to_owned();
+    if !final_text.is_empty() {
+        *last_language = Some(language.clone());
+    }
+    Ok((final_text, language))
 }
 
 #[cfg(test)]
@@ -321,6 +348,74 @@ mod tests {
             Err("Transcription cancelled")
         );
         assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        // Late cancellation occurring DURING final `finish()`/`flatten()` (after all chunks passed the
+        // loop check and even after non-empty words were produced) must still return Err and leave
+        // `last_language` untouched.
+        let late_cancel = CancellationToken::new();
+        let res = collect_and_commit(
+            &mut engine.last_language,
+            engine.closed,
+            "en".into(),
+            &[0.1; 20_000],
+            &late_cancel,
+            |chunk, append| match chunk {
+                Some(_) => append(tinyasr::Word {
+                    text: "Hello".into(),
+                    start: 0.0,
+                    end: 0.4,
+                    join: false,
+                }),
+                None => {
+                    append(tinyasr::Word {
+                        text: "world.".into(),
+                        start: 0.4,
+                        end: 0.8,
+                        join: false,
+                    });
+                    late_cancel.cancel();
+                }
+            },
+        );
+        assert_eq!(res, Err("Transcription cancelled"));
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        // Non-cancelled empty output also preserves prior `last_language`, whereas non-cancelled
+        // non-empty output commits the new `last_language`.
+        assert_eq!(
+            collect_and_commit(
+                &mut engine.last_language,
+                engine.closed,
+                "en".into(),
+                &[0.0; 8_000],
+                &CancellationToken::new(),
+                |_, _| {},
+            ),
+            Ok((String::new(), "en".into()))
+        );
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        assert_eq!(
+            collect_and_commit(
+                &mut engine.last_language,
+                engine.closed,
+                "en".into(),
+                &[0.1; 8_000],
+                &CancellationToken::new(),
+                |chunk, append| {
+                    if chunk.is_none() {
+                        append(tinyasr::Word {
+                            text: "Hello.".into(),
+                            start: 0.0,
+                            end: 0.5,
+                            join: false,
+                        });
+                    }
+                },
+            ),
+            Ok(("Hello.".into(), "en".into()))
+        );
+        assert_eq!(engine.last_language.as_deref(), Some("en"));
     }
     #[test]
     fn missing_pack_never_populates_cache() {

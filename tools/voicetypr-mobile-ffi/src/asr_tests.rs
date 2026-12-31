@@ -326,7 +326,9 @@ fn c_header_declares_every_exported_asr_symbol() {
 
 #[test]
 fn default_context_score_and_banglish_auto_lid_guard() {
-    use crate::asr::{choose_auto_language, DEFAULT_CONTEXT_SCORE, MIN_AUTO_LID_PROB};
+    use crate::asr::{
+        choose_auto_language, resolve_auto_language, DEFAULT_CONTEXT_SCORE, MIN_AUTO_LID_PROB,
+    };
 
     assert_eq!(std::hint::black_box(DEFAULT_CONTEXT_SCORE), 1.8);
     assert_eq!(std::hint::black_box(MIN_AUTO_LID_PROB), 0.55);
@@ -340,7 +342,8 @@ fn default_context_score_and_banglish_auto_lid_guard() {
         Some(&bn_cands),
         Some((String::from("en"), 0.3586)),
         &[("en", 0.3586), ("bn", 0.34)],
-    );
+    )
+    .expect("bn eligible");
     assert_eq!(chosen, "bn");
     assert_eq!(det_lang, None);
     assert_eq!(det_prob, Some(0.3586));
@@ -352,7 +355,8 @@ fn default_context_score_and_banglish_auto_lid_guard() {
         Some(&bn_cands),
         Some((String::from("en"), 0.93)),
         &[("en", 0.93)],
-    );
+    )
+    .expect("bn eligible");
     assert_eq!(chosen_hi, "bn");
     assert_eq!(det_hi.as_deref(), Some("en"));
     assert_eq!(prob_hi, Some(0.93));
@@ -367,6 +371,7 @@ fn default_context_score_and_banglish_auto_lid_guard() {
             Some((String::from("en"), 0.54)),
             &[("en", 0.54), ("ru", 0.25)]
         )
+        .unwrap()
         .0,
         "en"
     );
@@ -378,6 +383,7 @@ fn default_context_score_and_banglish_auto_lid_guard() {
             Some((String::from("en"), 0.40)),
             &[("en", 0.40), ("ru", 0.35)]
         )
+        .unwrap()
         .0,
         "ru"
     );
@@ -389,6 +395,7 @@ fn default_context_score_and_banglish_auto_lid_guard() {
             Some((String::from("en"), 0.40)),
             &[("en", 0.40), ("fa", 0.30)]
         )
+        .unwrap()
         .0,
         "en"
     );
@@ -402,7 +409,37 @@ fn default_context_score_and_banglish_auto_lid_guard() {
             Some((String::from("en"), 0.3586)),
             &[("en", 0.3586), ("bn", 0.34)]
         )
+        .unwrap()
         .0,
         "bn"
+    );
+
+    // No-LID fallback (`lid == None`) MUST also filter by `lid_candidates` (picking `"ru"` / `"uk"`,
+    // never falling back to unrestricted primary `"en"`!).
+    assert_eq!(
+        resolve_auto_language(&tri_langs, None, &[], Some(&ru_uk_only)),
+        Ok((String::from("ru"), None, None))
+    );
+    let uk_first = vec![String::from("uk"), String::from("ru")];
+    assert_eq!(
+        resolve_auto_language(&tri_langs, None, &[], Some(&uk_first)),
+        Ok((String::from("uk"), None, None))
+    );
+
+    // Disjoint `lid_candidates` / pack intersection (`["fr", "de"]` against `["en", "ru", "uk"]`)
+    // MUST fail cleanly with `"unsupported_language"` instead of escaping `lid_candidates` to `"en"`.
+    let disjoint = vec![String::from("fr"), String::from("de")];
+    assert_eq!(
+        choose_auto_language(
+            &tri_langs,
+            Some(&disjoint),
+            Some((String::from("en"), 0.92)),
+            &[("en", 0.92)]
+        ),
+        Err("unsupported_language")
+    );
+    assert_eq!(
+        resolve_auto_language(&tri_langs, None, &[], Some(&disjoint)),
+        Err("unsupported_language")
     );
 }

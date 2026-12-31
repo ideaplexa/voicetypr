@@ -164,8 +164,8 @@ impl Models {
         })
     }
 
-    /// Load models directly from disk paths. The `.tzf` recognizer is streamed one tensor at a time so the full raw
-    /// file is never held in RAM alongside the packed model.
+    /// Load models directly from disk paths. Each file is read in a single sequential pass (`std::fs::read`) and its
+    /// temporary raw byte buffer is freed before returning `Models`.
     #[cfg(feature = "std")]
     pub fn load_file(asr: impl AsRef<std::path::Path>, vad: impl AsRef<std::path::Path>) -> Result<Models, &'static str> {
         let vad_bytes = std::fs::read(vad).map_err(|_| "vad file: cannot read")?;
