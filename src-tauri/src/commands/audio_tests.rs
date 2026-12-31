@@ -1551,10 +1551,9 @@ fn parakeet_models_route_to_their_streaming_engines() {
             Some(ParakeetStreamEngine::CoherePreview)
         );
     }
-    assert_eq!(
-        parakeet_stream_engine_for_model("cohere-transcribe-2-full"),
-        None
-    );
+    for model in ["cohere-transcribe-2-8bit", "cohere-transcribe-2-full"] {
+        assert_eq!(parakeet_stream_engine_for_model(model), None);
+    }
 }
 
 #[test]
@@ -1572,10 +1571,12 @@ fn cohere_nano_preview_declines_for_legacy_install_or_metal_pilot() {
         assert_eq!(parakeet_stream_engine_for_install(model, true, false), None);
         assert_eq!(parakeet_stream_engine_for_install(model, false, true), None);
     }
-    assert_eq!(
-        parakeet_stream_engine_for_install("cohere-transcribe-2-full", false, false),
-        None
-    );
+    for model in ["cohere-transcribe-2-8bit", "cohere-transcribe-2-full"] {
+        assert_eq!(
+            parakeet_stream_engine_for_install(model, false, false),
+            None
+        );
+    }
     // The Metal-pilot exclusion is Cohere-specific and must not disable TDT preview.
     assert_eq!(
         parakeet_stream_engine_for_install("parakeet-tdt-0.6b-v3", false, true),

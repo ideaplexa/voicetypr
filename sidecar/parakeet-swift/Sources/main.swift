@@ -403,8 +403,8 @@ enum PinnedModelFiles {
     static func pinRevisions() {
         ModelRegistry.revisionOverrides[ultraPin.repo.remotePath] = ultraPin.revision
         FluidAudioModelPins.pinRevisions()
-        for pin in [CohereModelPins.nanoQ8, CohereModelPins.nanoF16, CohereModelPins.fullF16] {
-            ModelRegistry.revisionOverrides[pin.repo.remotePath] = pin.revision
+        for pin in [CohereModelPins.nanoQ8, CohereModelPins.nanoF16, CohereModelPins.full8bit, CohereModelPins.fullF16] {
+            ModelRegistry.revisionOverrides[pin.repoId] = pin.revision
         }
     }
 
@@ -526,16 +526,25 @@ enum PinnedModelFiles {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
-/// Cohere Transcribe 2 builds loaded from pinned FluidInference Core ML files.
+/// Cohere Transcribe 2 builds loaded from pinned Core ML files.
 enum CohereLocalModel: String, CaseIterable {
     case nano8bit = "cohere_2_nano_8bit"
     case nanoFull = "cohere_2_nano_full"
+    case full8bit = "cohere_2_8bit"
     case full = "cohere_2_full"
+
+    var isNano: Bool {
+        switch self {
+        case .nano8bit, .nanoFull: return true
+        case .full8bit, .full: return false
+        }
+    }
 
     var modelIdentifier: String {
         switch self {
         case .nano8bit: return "cohere-transcribe-2-nano-8bit"
         case .nanoFull: return "cohere-transcribe-2-nano-full"
+        case .full8bit: return "cohere-transcribe-2-8bit"
         case .full: return "cohere-transcribe-2-full"
         }
     }
@@ -544,6 +553,7 @@ enum CohereLocalModel: String, CaseIterable {
         switch self {
         case .nano8bit: return "Cohere Transcribe 2 Nano (8-bit)"
         case .nanoFull: return "Cohere Transcribe 2 Nano (full)"
+        case .full8bit: return "Cohere Transcribe 2 (8-bit)"
         case .full: return "Cohere Transcribe 2 (full)"
         }
     }
@@ -551,7 +561,7 @@ enum CohereLocalModel: String, CaseIterable {
     var fluidModel: CohereAsrConfig.Model {
         switch self {
         case .nano8bit, .nanoFull: return .transcribe2Nano
-        case .full: return .transcribe2
+        case .full8bit, .full: return .transcribe2
         }
     }
 
@@ -559,6 +569,7 @@ enum CohereLocalModel: String, CaseIterable {
         switch self {
         case .nano8bit: return CohereModelPins.nanoQ8
         case .nanoFull: return CohereModelPins.nanoF16
+        case .full8bit: return CohereModelPins.full8bit
         case .full: return CohereModelPins.fullF16
         }
     }
@@ -569,7 +580,7 @@ enum CohereLocalModel: String, CaseIterable {
         switch self {
         case .nano8bit: return CohereModelPins.nanoQ8Legacy
         case .nanoFull: return CohereModelPins.nanoF16Legacy
-        case .full: return nil
+        case .full8bit, .full: return nil
         }
     }
 }
@@ -607,7 +618,7 @@ enum SupportedModel: Hashable {
         case .nemotronMultilingual1120:
             return engine == "nemotron_multilingual"
         case .cohere(let model):
-            return engine == "cohere_preview" && model != .full
+            return engine == "cohere_preview" && model.isNano
         }
     }
 }

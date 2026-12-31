@@ -8,6 +8,7 @@ const PARAKEET_LANGUAGES: Record<string, readonly string[]> = {
   "nemotron-multilingual-1120ms": ["en", "ar", "bg", "cs", "da", "de", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh"],
   "cohere-transcribe-2-nano-8bit": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
   "cohere-transcribe-2-nano-full": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
+  "cohere-transcribe-2-8bit": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
   "cohere-transcribe-2-full": ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"],
 };
 
@@ -19,8 +20,7 @@ export const demoModels: ModelInfo[] = [
     ["parakeet-unified-640ms", "Parakeet Unified (English)", "parakeet", false, false, 620_000_000, 9, 10],
     ["nemotron-multilingual-1120ms", "Nemotron 3.5", "parakeet", false, false, 665_000_000, 8, 9],
     ["cohere-transcribe-2-nano-8bit", "Cohere Transcribe 2 Nano (8-bit)", "parakeet", true, false, 529_794_507, 7, 10],
-    ["cohere-transcribe-2-nano-full", "Cohere Transcribe 2 Nano (full)", "parakeet", false, false, 887_044_372, 7, 10],
-    ["cohere-transcribe-2-full", "Cohere Transcribe 2 (full)", "parakeet", false, false, 4_255_175_806, 5, 10],
+    ["cohere-transcribe-2-8bit", "Cohere Transcribe 2 (8-bit)", "parakeet", false, false, 2_262_420_058, 6, 10],
     ["base.en", "Base (English)", "whisper", false, true, 147_964_211, 8, 5],
     ["small.en", "Small (English)", "whisper", false, false, 487_614_201, 7, 6],
     ["large-v3-turbo", "Large v3 Turbo", "whisper", false, false, 1_624_555_275, 7, 9],

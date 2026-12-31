@@ -183,6 +183,14 @@ fn effective_stream_capabilities_apply_every_model_language_and_opt_in_rule() {
         ),
         (
             E::Parakeet,
+            "cohere-transcribe-2-8bit",
+            "en",
+            "macos",
+            false,
+            S::FINAL_ONLY,
+        ),
+        (
+            E::Parakeet,
             "cohere-transcribe-2-full",
             "en",
             "macos",

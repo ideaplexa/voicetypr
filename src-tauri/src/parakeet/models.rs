@@ -3,8 +3,8 @@
 use once_cell::sync::Lazy;
 
 use super::pins::{
-    ParakeetModelPin, COHERE_FULL_F16_PIN, COHERE_NANO_F16_LEGACY_PIN, COHERE_NANO_F16_PIN,
-    COHERE_NANO_Q8_LEGACY_PIN, COHERE_NANO_Q8_PIN,
+    ParakeetModelPin, COHERE_FULL_F16_PIN, COHERE_FULL_Q8_PIN, COHERE_NANO_F16_LEGACY_PIN,
+    COHERE_NANO_F16_PIN, COHERE_NANO_Q8_LEGACY_PIN, COHERE_NANO_Q8_PIN,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,7 @@ pub enum ParakeetModelKind {
     NemotronMultilingual1120,
     CohereTranscribe2Nano8bit,
     CohereTranscribe2NanoFull,
+    CohereTranscribe2Full8bit,
     CohereTranscribe2Full,
 }
 
@@ -26,7 +27,12 @@ impl ParakeetModelKind {
         selected: bool,
         has_folder: impl FnOnce() -> bool,
     ) -> bool {
-        self != Self::TdtV2 || downloaded || selected || has_folder()
+        !matches!(
+            self,
+            Self::TdtV2 | Self::CohereTranscribe2NanoFull | Self::CohereTranscribe2Full
+        ) || downloaded
+            || selected
+            || has_folder()
     }
 
     /// Whether this is a Cohere Transcribe Core ML export.
@@ -35,6 +41,7 @@ impl ParakeetModelKind {
             self,
             Self::CohereTranscribe2Nano8bit
                 | Self::CohereTranscribe2NanoFull
+                | Self::CohereTranscribe2Full8bit
                 | Self::CohereTranscribe2Full
         )
     }
@@ -88,7 +95,7 @@ const COHERE_TRANSCRIBE_2_LANGUAGES: &[&str] = &[
     "en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko",
 ];
 
-const COHERE_TRANSCRIBE_2_NANO_Q8_FILES: &[ParakeetModelFile] = &[
+const COHERE_TRANSCRIBE_2_Q8_FILES: &[ParakeetModelFile] = &[
     ParakeetModelFile {
         filename: "cohere_encoder_v3.mlmodelc",
         alternate: None,
@@ -495,7 +502,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             recommended: true,
             speed_score: 7,
             accuracy_score: 10,
-            files: COHERE_TRANSCRIBE_2_NANO_Q8_FILES,
+            files: COHERE_TRANSCRIBE_2_Q8_FILES,
             pin: Some(COHERE_NANO_Q8_PIN),
             legacy_pin: Some(COHERE_NANO_Q8_LEGACY_PIN),
             estimated_size: 509_944_000,
@@ -518,6 +525,23 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
             legacy_pin: Some(COHERE_NANO_F16_LEGACY_PIN),
             estimated_size: 942_521_796,
             kind: ParakeetModelKind::CohereTranscribe2NanoFull,
+            apple_silicon_only: false,
+        },
+        ParakeetModelDefinition {
+            id: "cohere-transcribe-2-8bit",
+            display_name: "Cohere Transcribe 2 (8-bit)",
+            repo_id: "ideaplexa/cohere-transcribe-2.0-coreml",
+            cache_subdir: "voicetypr/cohere-transcribe-2.0/q8",
+            description: "Cohere's full 2B multilingual model, 8-bit, no live preview",
+            languages: COHERE_TRANSCRIBE_2_LANGUAGES,
+            recommended: false,
+            speed_score: 6,
+            accuracy_score: 10,
+            files: COHERE_TRANSCRIBE_2_Q8_FILES,
+            pin: Some(COHERE_FULL_Q8_PIN),
+            legacy_pin: None,
+            estimated_size: 2_262_420_058,
+            kind: ParakeetModelKind::CohereTranscribe2Full8bit,
             apple_silicon_only: false,
         },
         ParakeetModelDefinition {

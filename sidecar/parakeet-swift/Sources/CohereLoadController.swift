@@ -32,6 +32,8 @@ extension ParakeetSidecar {
                                 vocabDir: staging,
                                 model: model.fluidModel,
                                 decoderVariant: pin.decoderVariant,
+                                encoderComputeUnits: pin.encoderComputeUnits,
+                                decoderComputeUnits: pin.decoderComputeUnits,
                                 wordTimestamps: false
                             )
                         }
@@ -76,6 +78,8 @@ extension ParakeetSidecar {
                         vocabDir: installed.directory,
                         model: model.fluidModel,
                         decoderVariant: installed.pin.decoderVariant,
+                        encoderComputeUnits: installed.pin.encoderComputeUnits,
+                        decoderComputeUnits: installed.pin.decoderComputeUnits,
                         wordTimestamps: false
                     )
                 }

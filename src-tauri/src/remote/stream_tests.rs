@@ -67,7 +67,7 @@ impl ServerContext for Host {
 #[test]
 fn lan_streaming_does_not_advertise_cohere_preview_models() {
     let ok = |m: &str| stream::supported("parakeet", m, true);
-    for suffix in ["nano-8bit", "nano-full", "full"] {
+    for suffix in ["nano-8bit", "nano-full", "8bit", "full"] {
         assert!(!ok(&format!("cohere-transcribe-2-{suffix}")));
     }
     let onnx_host = cfg!(target_os = "macos")
@@ -109,14 +109,12 @@ fn supported_for_target_covers_whisper_parakeet_windows_and_tls() {
         "aarch64",
         false
     ));
-    assert!(!stream::supported_for_target(
-        "parakeet",
-        "cohere-transcribe-2-full",
-        true,
-        "macos",
-        "aarch64",
-        true
-    ));
+    for model in ["cohere-transcribe-2-8bit", "cohere-transcribe-2-full"] {
+        assert!(
+            !stream::supported_for_target("parakeet", model, true, "macos", "aarch64", true),
+            "{model}"
+        );
+    }
 
     // Windows x64 streams ONNX V3/Ultra only on admitted x64 CPUs.
     for model in ["parakeet-tdt-0.6b-v3", "parakeet-ultra"] {
@@ -141,6 +139,7 @@ fn supported_for_target_covers_whisper_parakeet_windows_and_tls() {
     for model in [
         "parakeet-tdt-0.6b-v2",
         "cohere-transcribe-2-nano-8bit",
+        "cohere-transcribe-2-8bit",
         "cohere-transcribe-2-full",
     ] {
         assert!(

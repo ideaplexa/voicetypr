@@ -635,6 +635,12 @@ fn shipped_cohere_pins_cover_the_exact_catalog_size_and_nano_legacy_generation()
                     887_044_372
                 );
             }
+            "cohere-transcribe-2-8bit" => {
+                assert_eq!(pin.revision, "7e55105d7e9c73699685a53df293f0227340a111");
+                assert_eq!(pin.files.len(), 22);
+                assert_eq!(definition.estimated_size, 2_262_420_058);
+                assert!(definition.legacy_pin.is_none(), "Full 2.0 8-bit legacy pin");
+            }
             "cohere-transcribe-2-full" => {
                 assert_eq!(pin.revision, "3f6bb6d6f043ce1b3f642a1e879f3aea01ece01c");
                 assert_eq!(pin.files.len(), 11);
@@ -660,6 +666,15 @@ fn native_models_use_distinct_sidecar_versions() {
     assert_eq!(
         ParakeetManager::model_version_for(multilingual),
         "nemotron_multilingual_1120"
+    );
+
+    let cohere_8bit = AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == "cohere-transcribe-2-8bit")
+        .expect("Cohere 8-bit full model");
+    assert_eq!(
+        ParakeetManager::model_version_for(cohere_8bit),
+        "cohere_2_8bit"
     );
 
     let cohere = AVAILABLE_MODELS

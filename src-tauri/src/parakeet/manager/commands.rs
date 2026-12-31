@@ -61,6 +61,7 @@ impl ParakeetManager {
             ParakeetModelKind::NemotronMultilingual1120 => "nemotron_multilingual_1120",
             ParakeetModelKind::CohereTranscribe2Nano8bit => "cohere_2_nano_8bit",
             ParakeetModelKind::CohereTranscribe2NanoFull => "cohere_2_nano_full",
+            ParakeetModelKind::CohereTranscribe2Full8bit => "cohere_2_8bit",
             ParakeetModelKind::CohereTranscribe2Full => "cohere_2_full",
         }
     }

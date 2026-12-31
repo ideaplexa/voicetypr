@@ -1,3 +1,4 @@
+@preconcurrency import CoreML
 import CryptoKit
 import FluidAudio
 import Foundation
@@ -45,6 +46,7 @@ enum CohereStoreHarness {
         try await stagedRogueBundleIsRejectedWithoutDeletion(root: root)
         try shippedPinsNameTheirExplicitDecoder()
         try shippedNanoPinsMatchTheHotfixManifest()
+        try shippedFull8bitPinMatchesManifest()
         try dualManifestAcceptsLegacyGeneration(root: root)
         try deleteRemovesGenerationsAndArtifacts(root: root)
     }
@@ -458,6 +460,7 @@ enum CohereStoreHarness {
             CohereModelPins.nanoF16,
             CohereModelPins.nanoQ8Legacy,
             CohereModelPins.nanoF16Legacy,
+            CohereModelPins.full8bit,
             CohereModelPins.fullF16,
         ] {
             let pinnedDecoder = pin.decoderVariant.compiledFileName + "/"
@@ -517,6 +520,53 @@ enum CohereStoreHarness {
         }
         try require(CohereModelPins.fullF16.revision == "3f6bb6d6f043ce1b3f642a1e879f3aea01ece01c", "Full 2.0 pin changed in the Nano hotfix")
         try require(CohereModelPins.fullF16.totalBytes == 4_255_175_806, "Full 2.0 size drifted")
+        for pin in [
+            CohereModelPins.nanoQ8,
+            CohereModelPins.nanoF16,
+            CohereModelPins.nanoQ8Legacy,
+            CohereModelPins.nanoF16Legacy,
+            CohereModelPins.fullF16,
+        ] {
+            try require(pin.encoderComputeUnits == nil, "existing Cohere pin gained unexpected encoder compute-unit override")
+            try require(pin.decoderComputeUnits == nil, "existing Cohere pin gained unexpected decoder compute-unit override")
+        }
+    }
+
+    /// Cohere Transcribe 2.0 8-bit pins the immutable ideaplexa q8 bundle,
+    /// explicitly selects the INT8 v5 decoder, and locks compute units to ANE
+    /// encoder + CPU decoder (never `.cpuAndGPU` or `.all`).
+    private static func shippedFull8bitPinMatchesManifest() throws {
+        let pin = CohereModelPins.full8bit
+        try require(pin.repo == nil, "Full 8-bit must use arbitrary repoId rather than FluidAudio Repo enum")
+        try require(pin.repoId == "ideaplexa/cohere-transcribe-2.0-coreml", "Full 8-bit repoId drifted")
+        try require(pin.revision == "7e55105d7e9c73699685a53df293f0227340a111", "Full 8-bit revision drifted")
+        try require(pin.folder == "cohere-transcribe-2.0/q8", "Full 8-bit folder drifted")
+        try require(pin.subdirectory == "q8", "Full 8-bit subdirectory drifted")
+        try require(pin.files.count == 22, "Full 8-bit file count drifted")
+        try require(pin.totalBytes == 2_262_420_058, "Full 8-bit totalBytes drifted")
+        try require(pin.decoderVariant == .v5Int8, "Full 8-bit must explicitly select v5Int8 decoder")
+        try require(
+            pin.decoderVariant.compiledFileName == "cohere_decoder_cache_external_v5_int8.mlmodelc",
+            "Full 8-bit decoder bundle name drifted"
+        )
+        try require(
+            pin.encoderComputeUnits == .cpuAndNeuralEngine,
+            "Full 8-bit encoder compute units must be cpuAndNeuralEngine"
+        )
+        try require(
+            pin.decoderComputeUnits == .cpuOnly,
+            "Full 8-bit decoder compute units must be cpuOnly"
+        )
+        try require(CohereLocalModel.full8bit.modelIdentifier == "cohere-transcribe-2-8bit", "Full 8-bit modelIdentifier drifted")
+        try require(CohereLocalModel.full8bit.rawValue == "cohere_2_8bit", "Full 8-bit wireVersion drifted")
+        try require(CohereLocalModel.full8bit.fluidModel == .transcribe2, "Full 8-bit fluidModel must be .transcribe2")
+        try require(CohereLocalModel.full8bit.legacyPin == nil, "Full 8-bit should have no legacy pin")
+        try require(!SupportedModel.cohere(.full8bit).supportsStreamEngine("cohere_preview"), "Full 8-bit must not support cohere_preview")
+        let resolved = try CohereModelStore.resolveURL(for: pin, relativePath: "vocab.json")
+        try require(
+            resolved.absoluteString.hasSuffix("/ideaplexa/cohere-transcribe-2.0-coreml/resolve/7e55105d7e9c73699685a53df293f0227340a111/q8/vocab.json"),
+            "Full 8-bit resolve URL drifted: \(resolved.absoluteString)"
+        )
     }
 
     /// Either generation is a complete offline install; the older one is reported as legacy.
@@ -540,7 +590,7 @@ enum CohereStoreHarness {
         let generation = makeGeneration(label: "delete")
         let legacyElsewhere = CohereModelPin(
             revision: generation.legacy.revision,
-            repo: generation.legacy.repo,
+            repoId: generation.legacy.repoId,
             folder: "harness/delete-legacy/model",
             subdirectory: generation.legacy.subdirectory,
             decoderVariant: generation.legacy.decoderVariant,

@@ -182,7 +182,12 @@ describe("local delivery labels", () => {
   });
 
   it("keeps local Cohere Transcribe Full rows after you stop", () => {
-    list({ ...cohere, name: "cohere-transcribe-2-full", display_name: "Cohere Transcribe 2 (full)" });
-    expect(screen.getByText("14 languages · 846 MB · After you stop")).toBeInTheDocument();
+    list({ ...cohere, size: 2_262_420_058, name: "cohere-transcribe-2-8bit", display_name: "Cohere Transcribe 2 (8-bit)" });
+    expect(screen.getByText("14 languages · 2.1 GB · After you stop")).toBeInTheDocument();
+  });
+
+  it("keeps legacy FP16 Cohere Transcribe Full rows after you stop", () => {
+    list({ ...cohere, size: 4_255_175_806, name: "cohere-transcribe-2-full", display_name: "Cohere Transcribe 2 (full)" });
+    expect(screen.getByText("14 languages · 4.0 GB · After you stop")).toBeInTheDocument();
   });
 });
