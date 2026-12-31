@@ -170,7 +170,7 @@ impl<'m> Session<'m> {
     /// Feed 16 kHz audio (any length); returns what changed.
     pub fn push(&mut self, x: &[f32]) -> Vec<Event> {
         let m = self.m;
-        m.with_threads(|| self.push_here(x))
+        m.with_threads_keep_pool(|| self.push_here(x))
     }
 
     fn push_here(&mut self, x: &[f32]) -> Vec<Event> {
@@ -493,13 +493,15 @@ impl<'m> Session<'m> {
         self.freeze(self.open.len(), self.pos - FR, 0);
     }
 
-    /// End of audio with the last sentence open: if it ends with no mark or a plain full stop, the end-of-turn head
-    /// (on the turn with at least 0.24 s of silence after it, as it hears a pause) decides: the speaker had finished,
-    /// a full stop (kept, or added); they were cut off mid-thought, "..." (the model writes a full stop on cut-off
-    /// speech too: the audio it decodes ends in silence). ? ! and "..." stay. Without the head the text stays.
+    /// End of audio with the last sentence open: if it already carries terminal punctuation (`.` / `?` / `!` / `...`),
+    /// keep it intact without re-encoding or overwriting `.` into `...`; if unpunctuated, the end-of-turn head
+    /// decides between a full stop (`p > 0.5`) and `"..."`. Khmer stays unpunctuated. Without the head the text stays.
     fn close_last(&mut self) {
+        if !self.m.asr.has_head() {
+            return;
+        }
         let lang = &self.m.asr.langs[self.lang];
-        if self.open.last().is_none_or(|w| !open_end(&w.w, lang)) {
+        if self.open.last().is_none_or(|w| !needs_final_close(&w.w, lang)) {
             return;
         }
         let eou_win = if self.opt.low_cpu { 10 * SR } else { 30 * SR };
@@ -619,6 +621,12 @@ impl<'m> Session<'m> {
     }
 }
 
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        crate::pool::clear();
+    }
+}
+
 /// What a full pass sees of frames starting at frame `a`: silence before the first speech cut to 1 s, pauses over
 /// 1.6 s to 0.8 + 0.8 s (Silero can mark speech ~0.5 s late; ~2 s of leading silence made the model write nothing for a
 /// whole sentence), and 0.8 s of silence after. Returns the audio and the original frame of each kept frame.
@@ -681,6 +689,21 @@ pub(crate) fn close(w: &str, finished: bool, lang: &crate::model::LangInfo) -> S
     if finished { crate::compat::cat_char(base, end_mark(lang)) } else { crate::compat::cat2(base, "...") }
 }
 
+/// Whether the final word at end-of-audio still lacks terminal punctuation (existing `.` / `?` / `!` / `...` are preserved;
+/// Khmer chat style never appends a closing mark).
+pub(crate) fn needs_final_close(w: &str, lang: &crate::model::LangInfo) -> bool {
+    lang.code != "km" && !is_end(w, lang)
+}
+
+/// Close the final word of a finished recording (`Transcription` EOF) without re-encoding or rewriting `.` into `...`.
+pub(crate) fn close_eof_word(w: &str, lang: &crate::model::LangInfo) -> String {
+    if needs_final_close(w, lang) {
+        crate::compat::cat_char(trim_trail(w, lang), end_mark(lang))
+    } else {
+        String::from(w)
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -703,5 +726,15 @@ mod tests {
         for w in ["ទៅ", "ទៅ។"] {
             assert!(!open_end(w, &km), "{w}");
         }
+
+        // At final end-of-audio (`Session::close_last` / `Transcription` EOF), existing periods must NOT be overwritten!
+        assert!(needs_final_close("идея", &ru));
+        assert!(needs_final_close("идея,", &ru));
+        assert!(!needs_final_close("идея.", &ru));
+        assert!(!needs_final_close("идея?", &ru));
+        assert!(!needs_final_close("ទៅ", &km));
+        assert_eq!(close_eof_word("идея.", &ru), "идея.");
+        assert_eq!(close_eof_word("идея,", &ru), "идея.");
+        assert_eq!(close_eof_word("ទៅ", &km), "ទៅ");
     }
 }

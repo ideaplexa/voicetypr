@@ -41,6 +41,8 @@ const HOP: usize = 160;
 const N_BINS: usize = N_FFT / 2 + 1;
 const MAX_SAMPLES: usize = 30 * SAMPLE_RATE as usize;
 const MAX_POS: usize = MAX_SAMPLES / HOP / 2; // 1500 encoder frames (50 per second)
+/// Maximum voiced speech evaluated by `detect()` (6 s = 96,000 samples): bounds O(T^2) attention and VAD work.
+const DETECT_SPEECH_SAMPLES: usize = 6 * SAMPLE_RATE as usize;
 
 /// How the clip is fed to the encoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,9 @@ pub enum Mode {
     /// Zero-pad to 30 s exactly as in training. Fixed cost (~18 GMAC).
     Exact,
 }
+
+/// Selected `(language, prob)` and top-k restricted `(code, prob)` entries returned by [`Model::detect_with_top`].
+pub type DetectWithTop<'a> = (Option<(String, f32)>, Vec<(&'a str, f32)>);
 
 struct Layer {
     ln1: (Vec<f32>, Vec<f32>),
@@ -408,10 +413,15 @@ impl Model {
     /// `VAD_ON` for how): music, noise and silence are not speech. None without `set_vad`. ~1.3 ms per second of
     /// audio on a phone's big core, on the calling thread.
     pub fn speech_ranges(&self, audio: &[f32]) -> Option<Vec<(usize, usize)>> {
+        self.speech_ranges_up_to(audio, None)
+    }
+
+    fn speech_ranges_up_to(&self, audio: &[f32], max_speech_samples: Option<usize>) -> Option<Vec<(usize, usize)>> {
         let vad = self.vad.as_ref()?;
         let chunk = crate::vad::CHUNK;
         let mut st = crate::VadState::new();
         let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut collected = 0usize;
         let (mut start, mut quiet) = (None::<usize>, None::<usize>); // the stretch heard; where it went quiet
         let mut end = 0;
         for at in (0..audio.len() / chunk).map(|i| i * chunk) {
@@ -420,12 +430,24 @@ impl Model {
             match start {
                 None if p > VAD_ON => (start, quiet) = (Some(at), None),
                 None => {}
-                Some(_) if p > VAD_OFF => quiet = None,
+                Some(s) if p > VAD_OFF => {
+                    quiet = None;
+                    if let Some(limit) = max_speech_samples
+                        && collected + (end - s) >= limit
+                    {
+                        break;
+                    }
+                }
                 Some(s) => {
                     let q = *quiet.get_or_insert(at);
                     if at + chunk - q >= VAD_MIN_SILENCE {
                         if q - s >= VAD_MIN_SPEECH {
                             ranges.push((s, q));
+                            collected += q - s;
+                            if max_speech_samples.is_some_and(|limit| collected >= limit) {
+                                (start, quiet) = (None, None);
+                                break;
+                            }
                         }
                         (start, quiet) = (None, None);
                     }
@@ -457,6 +479,21 @@ impl Model {
         let mut out = Vec::with_capacity(ranges.iter().map(|(s, e)| e - s).sum());
         for (s, e) in ranges {
             out.extend_from_slice(&audio[s..e]);
+        }
+        Some(out)
+    }
+
+    fn speech_capped(&self, audio: &[f32], max_samples: usize) -> Option<Vec<f32>> {
+        let ranges = self.speech_ranges_up_to(audio, Some(max_samples))?;
+        let total: usize = ranges.iter().map(|(s, e)| e - s).sum();
+        let mut out = Vec::with_capacity(total.min(max_samples));
+        for (s, e) in ranges {
+            let rem = max_samples.saturating_sub(out.len());
+            if rem == 0 {
+                break;
+            }
+            let take = (e - s).min(rem);
+            out.extend_from_slice(&audio[s..s + take]);
         }
         Some(out)
     }
@@ -597,12 +634,40 @@ impl Model {
     /// Only the speech is heard if the model has a VAD ([`Self::set_vad`]), and only its first 30 s: a minute from
     /// the start of a recording is enough. None: no speech, or no candidate this model knows.
     pub fn detect(&self, audio: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
-        let speech = self.speech(audio);
+        self.detect_with_top(audio, candidates, 0, Mode::Fast).0
+    }
+
+    /// Run VAD + language identification in a single pass and return both the chosen candidate `(language, prob)`
+    /// and the top-`top_k` restricted language probabilities `(code, prob)`.
+    /// In [`Mode::Fast`], VAD and encoder evaluation are capped at 6 s of voiced speech; in [`Mode::Exact`], up to 30 s.
+    pub fn detect_with_top<'a>(
+        &'a self,
+        audio: &[f32],
+        candidates: &[&str],
+        top_k: usize,
+        mode: Mode,
+    ) -> DetectWithTop<'a> {
+        let speech = match mode {
+            Mode::Fast => self.speech_capped(audio, DETECT_SPEECH_SAMPLES),
+            Mode::Exact => self.speech(audio),
+        };
         let x = speech.as_deref().unwrap_or(audio);
         if x.is_empty() {
-            return None;
+            return (None, Vec::new());
         }
-        pick(&self.langs, &self.sisters, &self.predict_parallel(x, Mode::Fast), candidates)
+        let x_eval = match mode {
+            Mode::Fast => &x[..x.len().min(DETECT_SPEECH_SAMPLES)],
+            Mode::Exact => x,
+        };
+        let raw_probs = self.predict_parallel(x_eval, mode);
+        let probs = if candidates.is_empty() {
+            raw_probs
+        } else {
+            restrict_probs(&self.langs, &self.sisters, &raw_probs, candidates)
+        };
+        let top = if top_k > 0 { self.top(&probs, top_k) } else { Vec::new() };
+        let picked = pick_restricted(&self.langs, &probs, candidates);
+        (picked, top)
     }
 
     /// Whisper log-mel: (frames x n_mels), frames = audio.len() / HOP.
@@ -1062,9 +1127,13 @@ fn restrict_probs(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], allow
     out
 }
 
-/// See [`Model::detect`]: the likeliest of `candidates`, by its code as listed.
-fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
-    let probs = restrict_probs(langs, sisters, probs, candidates);
+/// Whether candidate/filter `allowed` matches model language `lang` (exact or base subtag, case-insensitive).
+pub fn code_allows(allowed: &str, lang: &str) -> bool {
+    allows(allowed, lang)
+}
+
+/// See [`Model::detect`]: the likeliest of `candidates` from already-restricted `probs`, by its code as listed.
+fn pick_restricted(langs: &[String], probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
     let listed = |l: &str| candidates.iter().copied().find(|c| allows(c, l));
     let best = (0..probs.len().min(langs.len()))
         .filter(|&i| if candidates.is_empty() { langs[i] != "other" && langs[i] != "nospeech" } else { listed(&langs[i]).is_some() })
@@ -1073,6 +1142,12 @@ fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&
     // the more exact of the two codes: "uz-Cyrl" listed for "uz", "ku-Sorani" heard for "ku"
     let code = listed(lang).filter(|c| c.len() >= lang.len()).unwrap_or(lang);
     Some((code.into(), probs[best]))
+}
+
+#[cfg(test)]
+fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
+    let probs = restrict_probs(langs, sisters, probs, candidates);
+    pick_restricted(langs, &probs, candidates)
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -1169,6 +1244,94 @@ mod restrict_tests {
         let s = resolve_sisters(&l, &names);
         let r = restrict_probs(&l, &s, &[0.3, 0.6, 0.1], &["ID", "uz-Cyrl"]);
         assert!((r[0] - 0.9).abs() < 1e-6 && (r[2] - 0.1).abs() < 1e-6, "{r:?}");
+    }
+
+    fn synthetic_tlid_bytes() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"TLID");
+        let push_u32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+        let push_mat = |b: &mut Vec<u8>, rows: usize, cols: usize, val: f32| {
+            b.push(0u8); // f32 kind
+            b.extend_from_slice(&(rows as u32).to_le_bytes());
+            b.extend_from_slice(&(cols as u32).to_le_bytes());
+            for i in 0..rows * cols {
+                let v = val * ((i % 7) as f32 - 3.0);
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+        };
+        let (n_mels, d, heads, n_layers, n_langs, ffn) = (4usize, 16usize, 2usize, 1usize, 2usize, 16usize);
+        for v in [1u32, n_mels as u32, d as u32, heads as u32, n_layers as u32, n_langs as u32, ffn as u32] {
+            push_u32(&mut b, v);
+        }
+        for code in ["en", "bn"] {
+            b.push(code.len() as u8);
+            b.extend_from_slice(code.as_bytes());
+        }
+        for i in 0..n_mels * N_BINS {
+            let v = if i % 13 == 0 { 0.05f32 } else { 0.001f32 };
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        // conv1 (d x n_mels*3 + bias), conv2 (d x d*3 + bias)
+        push_mat(&mut b, d, n_mels * 3, 0.01);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, d, d * 3, 0.01);
+        push_mat(&mut b, d, 1, 0.0);
+        // 1 layer: ln1(2), q, q_b, k, v, v_b, o + b, ln2(2), fc1 + b, fc2 + b
+        push_mat(&mut b, d, 1, 0.1);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, d, d, 0.01);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, d, d, 0.01);
+        push_mat(&mut b, d, d, 0.01);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, d, d, 0.01);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, d, 1, 0.1);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, ffn, d, 0.01);
+        push_mat(&mut b, ffn, 1, 0.0);
+        push_mat(&mut b, d, ffn, 0.01);
+        push_mat(&mut b, d, 1, 0.0);
+        // ln_out(2), pool(1 x d), pool_b(1), norm(2), head(n_langs x d + b)
+        push_mat(&mut b, d, 1, 0.1);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, 1, d, 0.02);
+        push_mat(&mut b, 1, 1, 0.0);
+        push_mat(&mut b, d, 1, 0.1);
+        push_mat(&mut b, d, 1, 0.0);
+        push_mat(&mut b, n_langs, d, 0.05);
+        push_mat(&mut b, n_langs, 1, 0.0);
+        b
+    }
+
+    #[test]
+    fn detect_caps_speech_to_6s_and_stops_vad_early() {
+        let mut model = Model::from_bytes(&synthetic_tlid_bytes()).expect("valid synthetic TLID");
+        // 15 s audio where samples beyond 6 s contain completely different amplitude/frequency content:
+        // `detect` must evaluate strictly at most 6 s (`DETECT_SPEECH_SAMPLES`).
+        let mut long_audio: Vec<f32> = (0..15 * SAMPLE_RATE as usize)
+            .map(|i| {
+                if i < DETECT_SPEECH_SAMPLES {
+                    (i as f32 * 0.03).sin() * 0.25
+                } else {
+                    (i as f32 * 0.31).cos() * 0.95
+                }
+            })
+            .collect();
+        let det_long = model.detect(&long_audio, &["en", "bn"]).expect("detected");
+        let det_6s = model.detect(&long_audio[..DETECT_SPEECH_SAMPLES], &["en", "bn"]).expect("detected");
+        assert_eq!(det_long.0, det_6s.0);
+        assert!((det_long.1 - det_6s.1).abs() < 1e-6);
+
+        // With an active VAD (always voiced), `speech_capped` stops at `DETECT_SPEECH_SAMPLES` (6 s = 96,000 samples)
+        // instead of scanning all 15 s (240,000 samples).
+        model.vad = Some(crate::Vad::test_dummy(5.0));
+        let capped = model.speech_capped(&long_audio, DETECT_SPEECH_SAMPLES).expect("speech");
+        assert_eq!(capped.len(), DETECT_SPEECH_SAMPLES);
+        long_audio[DETECT_SPEECH_SAMPLES + 1000] = 0.0;
+        let det_with_vad = model.detect(&long_audio, &["en", "bn"]).expect("detected with vad");
+        assert_eq!(det_with_vad.0, det_6s.0);
+        assert!((det_with_vad.1 - det_6s.1).abs() < 1e-6);
     }
 }
 

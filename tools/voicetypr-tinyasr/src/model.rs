@@ -278,6 +278,7 @@ impl<'a> Tensors<'a> {
     }
 
     #[cfg(feature = "std")]
+    #[cfg_attr(not(test), allow(dead_code))]
     #[cold]
     pub fn parse_file(file: std::fs::File) -> R<Tensors<'static>> {
         let len = file.metadata().map_err(|_| "model file: cannot stat")?.len();
@@ -1323,6 +1324,7 @@ struct DecConv2 {
 }
 
 pub struct Model {
+    fbank: Fbank,
     head: Option<Head>,
     embed: Option<Embed>,
     stacks: Vec<Stack>,
@@ -1475,13 +1477,14 @@ impl Model {
         Self::from_tensors(Tensors::parse(b)?)
     }
 
-    /// Load a `.tzf` model directly from disk, reading one tensor at a time (~1 MiB scratch buffer)
-    /// instead of holding the full raw file in RAM alongside the packed model.
+    /// Load a `.tzf` model from disk with a single sequential read (avoiding ~1,187 per-tensor seek/read syscalls
+    /// while remaining 100% safe against concurrent truncation/modification; the ~35 MiB raw buffer is dropped
+    /// before returning `Model`).
     #[cfg(feature = "std")]
     #[cold]
     pub fn from_file(path: &std::path::Path) -> Result<Model, &'static str> {
-        let file = std::fs::File::open(path).map_err(|_| "model file: cannot open")?;
-        Self::from_tensors(Tensors::parse_file(file)?)
+        let bytes = std::fs::read(path).map_err(|_| "model file: cannot open")?;
+        Self::from_bytes(&bytes)
     }
 
     #[cold]
@@ -1766,6 +1769,7 @@ impl Model {
         let head = Head::load(&mut w, enc_dim, dec_dim)?;
         let (vad_on, vad_off) = vad_thresholds(&w.text)?;
         Ok(Model {
+            fbank: Fbank::new(),
             head,
             embed,
             stacks,
@@ -2436,7 +2440,7 @@ impl Model {
         if t < 16 {
             return None;
         }
-        let feats = Fbank::new().frames(audio, 0, t);
+        let feats = self.fbank.frames(audio, 0, t);
         Some(self.encode_full(&feats, t, lang))
     }
 
@@ -2547,7 +2551,6 @@ impl Decoding {
 pub struct Stream<'m> {
     m: &'m Model,
     lang: usize,
-    fb: Fbank,
     audio: Vec<f32>, // samples from `audio0` on (what the next feature frames read)
     audio0: usize,
     feats: Vec<f32>, // feature frames from `feat0` on (what the next chunks read)
@@ -2588,7 +2591,6 @@ impl<'m> Stream<'m> {
         Stream {
             m,
             lang,
-            fb: Fbank::new(),
             audio: Vec::new(),
             audio0: 0,
             feats: Vec::new(),
@@ -2616,7 +2618,7 @@ impl<'m> Stream<'m> {
         let n = self.audio0 + self.audio.len();
         let ready = if self.finished { Fbank::num_frames(n) } else { Fbank::num_ready(n) };
         if ready > self.nfeat {
-            let f = self.fb.frames_at(&self.audio, self.audio0, self.nfeat, ready);
+            let f = self.m.fbank.frames_at(&self.audio, self.audio0, self.nfeat, ready);
             self.feats.extend_from_slice(&f);
             self.nfeat = ready;
         }
@@ -2730,6 +2732,120 @@ fn vad_thresholds(text: &BTreeMap<String, String>) -> R<(f32, f32)> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_synthetic_zapformer_tzf() -> Vec<u8> {
+    let mut b = b"TZF7".to_vec();
+    let push_str = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+    let cfgs: &[(&str, i32)] = &[
+        ("arch", 1),
+        ("left_context", 16),
+        ("chunk", 8),
+        ("context", 2),
+        ("output_downsampling_factor", 2),
+        ("n_stacks", 1),
+        ("encoder_dim.0", 16),
+        ("num_encoder_layers.0", 1),
+        ("downsampling_factor.0", 2),
+        ("num_heads.0", 2),
+        ("query_head_dim.0", 4),
+        ("value_head_dim.0", 4),
+        ("pos_head_dim.0", 4),
+        ("cnn_module_kernel.0", 0),
+        ("n_langs", 1),
+        ("shared", 2),
+        ("lang_size", 2),
+    ];
+    b.extend_from_slice(&(cfgs.len() as u32).to_le_bytes());
+    for &(k, v) in cfgs {
+        push_str(&mut b, k);
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let texts: &[(&str, &str)] = &[("arch", "zapformer"), ("lang.0", "en"), ("lang.0.full_stop", ".")];
+    b.extend_from_slice(&(texts.len() as u32).to_le_bytes());
+    for &(k, v) in texts {
+        push_str(&mut b, k);
+        push_str(&mut b, v);
+    }
+    let tensors: &[(&str, &[usize], f32)] = &[
+        ("encoder.encoders.0.proj.weight", &[16, 32], 0.02),
+        ("encoder.encoders.0.input_scale", &[1], 1.0),
+        ("encoder.encoders.0.residual_scales", &[2], 0.5),
+        ("encoder.encoders.0.layers.0.feed_forward1.in_proj.weight", &[16, 16], 0.01),
+        ("encoder.encoders.0.layers.0.feed_forward1.in_proj.bias", &[16], 0.0),
+        ("encoder.encoders.0.layers.0.feed_forward1.out_proj.weight", &[16, 16], 0.01),
+        ("encoder.encoders.0.layers.0.feed_forward1.out_proj.bias", &[16], 0.0),
+        ("encoder.encoders.0.layers.0.self_attn.in_norm.scale", &[1], 1.0),
+        ("encoder.encoders.0.layers.0.self_attn.in_norm.eps", &[1], 1e-5),
+        ("encoder.encoders.0.layers.0.self_attn.qkp_in_proj.weight", &[24, 16], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.qkp_in_proj.bias", &[24], 0.0),
+        ("encoder.encoders.0.layers.0.self_attn.rel_pos.weight", &[1024], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.vg_in_proj.weight", &[24, 16], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.vg_in_proj.bias", &[24], 0.0),
+        ("encoder.encoders.0.layers.0.self_attn.weighted_mean.weights", &[8], 0.1),
+        ("encoder.encoders.0.layers.0.self_attn.out_proj.weight", &[16, 8], 0.01),
+        ("encoder.encoders.0.layers.0.self_attn.out_proj.bias", &[16], 0.0),
+        ("encoder.encoders.0.layers.0.norm.scale", &[1], 1.0),
+        ("encoder.encoders.0.layers.0.norm.offset", &[1], 0.0),
+        ("encoder.encoders.0.layers.0.norm.ballast_rms", &[1], 1.0),
+        ("encoder.encoders.0.layers.0.norm.ballast_frames", &[1], 1.0),
+        ("encoder.out_norm.scale", &[1], 1.0),
+        ("encoder.out_norm.eps", &[1], 1e-5),
+        // 16 x (19 * 128) = 38,912 floats (~152 KiB) -> total `.tzf` > 64 KiB, exercising real OS `mmap`!
+        ("encoder_embed.out.weight", &[16, 2432], 0.01),
+        ("encoder_embed.out.bias", &[16], 0.0),
+        ("encoder_embed.convnext.pointwise_conv1.weight", &[128, 128], 0.01),
+        ("encoder_embed.convnext.pointwise_conv1.bias", &[128], 0.0),
+        ("encoder_embed.convnext.pointwise_conv2.weight", &[128, 128], 0.01),
+        ("encoder_embed.convnext.pointwise_conv2.bias", &[128], 0.0),
+        ("encoder_embed.convnext.depthwise_conv.weight", &[128, 49], 0.01),
+        ("encoder_embed.convnext.depthwise_conv.bias", &[128], 0.0),
+        ("encoder_embed.conv.0.weight", &[16, 1, 3, 3], 0.02),
+        ("encoder_embed.conv.0.bias", &[16], 0.0),
+        ("encoder_embed.conv.3.weight", &[64, 16, 3, 3], 0.01),
+        ("encoder_embed.conv.3.bias", &[64], 0.0),
+        ("encoder_embed.conv.5.weight", &[128, 64, 3, 3], 0.01),
+        ("encoder_embed.conv.5.bias", &[128], 0.0),
+        ("lang_embed.weight", &[1, 16], 0.01),
+        ("decoder.embedding.weight", &[4, 16], 0.02),
+        ("decoder.conv.weight", &[16, 4, 2], 0.02),
+        ("joiner.encoder_proj.weight", &[16, 32], 0.02),
+        ("joiner.encoder_proj.bias", &[16], 0.0),
+        ("joiner.decoder_proj.weight", &[16, 16], 0.02),
+        ("joiner.decoder_proj.bias", &[16], 0.0),
+        ("joiner.output_linear.weight", &[4, 16], 0.02),
+        ("joiner.output_linear.bias", &[4], 0.0),
+        ("joiner.duration_linear.weight", &[3, 16], 0.02),
+        ("joiner.duration_linear.bias", &[3], 0.0),
+    ];
+    b.extend_from_slice(&(tensors.len() as u32).to_le_bytes());
+    for &(name, dims, scale) in tensors {
+        push_str(&mut b, name);
+        b.push(0u8); // f32 tensor
+        b.push(dims.len() as u8);
+        let mut n = 1usize;
+        for &d in dims {
+            b.extend_from_slice(&(d as u32).to_le_bytes());
+            n *= d;
+        }
+        while !b.len().is_multiple_of(4) {
+            b.push(0);
+        }
+        for i in 0..n {
+            let v = if n == 1 { scale } else { scale * (((i % 11) as f32 - 5.0) * 0.2) };
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let pieces = ["<blk>", "▁hello", "▁world", "."];
+    b.extend_from_slice(&(pieces.len() as u32).to_le_bytes());
+    for p in pieces {
+        push_str(&mut b, p);
+    }
+    b
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2779,5 +2895,43 @@ mod tests {
         bad.extend_from_slice(&0u32.to_le_bytes()); // tensors
         bad.extend_from_slice(&0u32.to_le_bytes()); // pieces
         assert!(Model::from_bytes(&bad).is_err());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn from_file_sequential_read_matches_from_bytes_and_shares_stream_fbank() {
+        let bytes = test_synthetic_zapformer_tzf();
+        let dir = std::env::temp_dir();
+        let path = dir.join(alloc::format!("tinyasr_seq_read_test_{}.tzf", std::process::id()));
+        std::fs::write(&path, &bytes).expect("write temp tzf");
+
+        let from_mem = Model::from_bytes(&bytes).expect("from_bytes");
+        let from_disk = Model::from_file(&path).expect("from_file");
+        let file = std::fs::File::open(&path).expect("open temp tzf");
+        let from_streamed = Model::from_tensors(Tensors::parse_file(file).expect("parse_file")).expect("from_tensors");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!from_mem.has_head() && !from_disk.has_head() && !from_streamed.has_head());
+        let audio: Vec<f32> = (0..8_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let e_mem = from_mem.encode_audio(&audio, 0).expect("encode mem");
+        let e_disk = from_disk.encode_audio(&audio, 0).expect("encode disk");
+        let e_str = from_streamed.encode_audio(&audio, 0).expect("encode streamed");
+        assert_eq!(e_mem, e_disk);
+        assert_eq!(e_mem, e_str);
+
+        // Live stream reuses `Model::fbank` and decodes identically across instances.
+        let tok_bits = |ts: Vec<Token>| -> Vec<(u32, u32, u32)> {
+            ts.into_iter().map(|t| (t.id, t.frame, t.logp.to_bits())).collect()
+        };
+        let mut s_mem = from_mem.stream(0);
+        let mut s_disk = from_disk.stream(0);
+        assert_eq!(tok_bits(s_mem.accept(&audio)), tok_bits(s_disk.accept(&audio)));
+        assert_eq!(tok_bits(s_mem.finish()), tok_bits(s_disk.finish()));
+
+        // Corrupt / truncated files fail cleanly without panicking.
+        let bad_path = dir.join(alloc::format!("tinyasr_corrupt_test_{}.tzf", std::process::id()));
+        std::fs::write(&bad_path, b"TZF7_TOO_SHORT").expect("write corrupt tzf");
+        assert!(Model::from_file(&bad_path).is_err());
+        let _ = std::fs::remove_file(&bad_path);
     }
 }

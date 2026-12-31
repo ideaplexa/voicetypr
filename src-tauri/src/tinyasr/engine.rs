@@ -9,9 +9,13 @@ use std::{
 };
 use tinyasr::{lid, Models, Transcription};
 
+pub(crate) const DEFAULT_CONTEXT_SCORE: f32 = 1.8;
+pub(crate) const MIN_AUTO_LID_PROB: f32 = 0.55;
+
 #[derive(Default)]
 pub struct TinyAsrEngine {
     resident: Option<(&'static str, Models)>,
+    last_language: Option<String>,
     lid: Option<lid::Model>,
     closed: bool,
 }
@@ -28,10 +32,62 @@ fn context_phrases(settings: &WritingSettings, language: &str) -> Vec<String> {
         .collect()
 }
 
+/// Minimum Banglish secondary probability for Bengali in `tinylid` top-3 to override a low-confidence (< 0.55) English result.
+const MIN_BANGLISH_BN_TOP_PROB: f32 = 0.10;
+
+fn match_candidate<'a>(candidates: &[&'a str], code: &str) -> Option<&'a str> {
+    candidates
+        .iter()
+        .copied()
+        .find(|c| lid::code_allows(c, code))
+}
+
+fn select_auto_language(
+    candidates: &[&str],
+    last_language: Option<&str>,
+    detected: Option<(String, f32)>,
+    top: &[(&str, f32)],
+) -> String {
+    let first = candidates.first().copied().unwrap_or("en");
+    if let Some((ref det, prob)) = detected {
+        if prob >= MIN_AUTO_LID_PROB {
+            return match_candidate(candidates, det)
+                .unwrap_or(det.as_str())
+                .to_owned();
+        }
+        // Low-confidence LID (< 0.55):
+        // (a) Prefer the previous successfully decoded language if still eligible.
+        if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
+            return prev.to_owned();
+        }
+        // (b) Prefer Bengali ONLY if `bn` is installed & eligible AND `bn` appeared in top LID results
+        //     (code-switched Banglish signature, e.g. `en ~0.36`, `bn ~0.34`), never blindly picking `ru`/`es` over `en`!
+        if det.eq_ignore_ascii_case("en") {
+            if let Some(bn) = match_candidate(candidates, "bn") {
+                let bn_heard = top.iter().any(|(lang, p)| {
+                    lid::code_allows("bn", lang) && *p >= MIN_BANGLISH_BN_TOP_PROB
+                });
+                if bn_heard {
+                    return bn.to_owned();
+                }
+            }
+        }
+        // (c) Retain the detected eligible language (e.g. `en-ru-uk` @ 0.54 -> `"en"`, NOT `"ru"`!).
+        if let Some(matched) = match_candidate(candidates, det) {
+            return matched.to_owned();
+        }
+    }
+    if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
+        return prev.to_owned();
+    }
+    first.to_owned()
+}
+
 impl TinyAsrEngine {
     pub fn unload(&mut self) {
         self.lid = None;
         self.resident = None;
+        self.last_language = None;
     }
     pub fn shutdown(&mut self) {
         self.closed = true;
@@ -55,10 +111,15 @@ impl TinyAsrEngine {
         let vad = CATALOG.shared.silero_vad.path(dir);
         let missing = "Download a matching TinyASR pack in Transcription.";
         let language = if requested == "auto" {
-            let candidates: Vec<_> = available
+            let mut candidates: Vec<&str> = Vec::new();
+            for code in available
                 .iter()
                 .flat_map(|p| p.languages.iter().map(String::as_str))
-                .collect();
+            {
+                if !candidates.contains(&code) {
+                    candidates.push(code);
+                }
+            }
             let first = *candidates.first().ok_or(missing)?;
             if candidates.len() == 1 {
                 first.to_owned()
@@ -72,11 +133,12 @@ impl TinyAsrEngine {
                     lid.set_threads(threads);
                     self.lid = Some(lid);
                 }
-                self.lid
+                let (detected, top) = self
+                    .lid
                     .as_ref()
-                    .and_then(|m| m.detect(audio, &candidates))
-                    .map(|d| d.0)
-                    .unwrap_or_else(|| first.to_owned())
+                    .map(|m| m.detect_with_top(audio, &candidates, 3, lid::Mode::Fast))
+                    .unwrap_or((None, Vec::new()));
+                select_auto_language(&candidates, self.last_language.as_deref(), detected, &top)
             }
         } else {
             requested.to_owned()
@@ -95,30 +157,64 @@ impl TinyAsrEngine {
             Transcription::new(models, &language, 2).map_err(|_| "Unsupported TinyASR language")?;
         let phrases = context_phrases(settings, &language);
         if !phrases.is_empty() {
-            tr.set_context_phrases(&phrases.iter().map(String::as_str).collect::<Vec<_>>(), 1.0);
+            tr.set_context_phrases(
+                &phrases.iter().map(String::as_str).collect::<Vec<_>>(),
+                DEFAULT_CONTEXT_SCORE,
+            );
         }
-        let mut text = String::new();
-        let mut append = |word: tinyasr::Word| {
-            if !text.is_empty()
-                && !word.join
-                && !text.ends_with('\n')
-                && !word.text.starts_with('\n')
-            {
-                text.push(' ');
-            }
-            text.push_str(&word.text);
-        };
-        for chunk in audio.chunks(16000) {
-            if cancel.is_cancelled() {
-                return Err("Transcription cancelled");
-            }
-            tr.push(chunk);
-            tr.by_ref().flatten().for_each(&mut append);
-        }
-        tr.finish();
-        tr.flatten().for_each(append);
-        Ok((text.trim().to_owned(), language))
+        collect_and_commit(
+            &mut self.last_language,
+            self.closed,
+            language,
+            audio,
+            cancel,
+            |chunk, append| match chunk {
+                Some(c) => {
+                    tr.push(c);
+                    tr.by_ref().flatten().for_each(append);
+                }
+                None => {
+                    tr.finish();
+                    tr.by_ref().flatten().for_each(append);
+                }
+            },
+        )
     }
+}
+
+fn collect_and_commit(
+    last_language: &mut Option<String>,
+    closed: bool,
+    language: String,
+    audio: &[f32],
+    cancel: &CancellationToken,
+    mut step: impl FnMut(Option<&[f32]>, &mut dyn FnMut(tinyasr::Word)),
+) -> Result<(String, String), &'static str> {
+    let mut text = String::new();
+    let mut append = |word: tinyasr::Word| {
+        if !text.is_empty() && !word.join && !text.ends_with('\n') && !word.text.starts_with('\n') {
+            text.push(' ');
+        }
+        text.push_str(&word.text);
+    };
+    for chunk in audio.chunks(16000) {
+        if closed || cancel.is_cancelled() {
+            return Err("Transcription cancelled");
+        }
+        step(Some(chunk), &mut append);
+    }
+    if closed || cancel.is_cancelled() {
+        return Err("Transcription cancelled");
+    }
+    step(None, &mut append);
+    if closed || cancel.is_cancelled() {
+        return Err("Transcription cancelled");
+    }
+    let final_text = text.trim().to_owned();
+    if !final_text.is_empty() {
+        *last_language = Some(language.clone());
+    }
+    Ok((final_text, language))
 }
 
 #[cfg(test)]
@@ -142,6 +238,184 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(context_phrases(&settings, "en"), ["Voicetypr"]);
+    }
+    #[test]
+    fn context_score_default_and_banglish_lid_confidence_guard() {
+        assert_eq!(std::hint::black_box(DEFAULT_CONTEXT_SCORE), 1.8);
+        assert_eq!(std::hint::black_box(MIN_AUTO_LID_PROB), 0.55);
+
+        let cands = ["en", "ru", "uk", "bn"];
+        // High-confidence detection (>= 0.55) routes directly to detected language.
+        assert_eq!(
+            select_auto_language(
+                &cands,
+                Some("bn"),
+                Some(("en".into(), 0.91)),
+                &[("en", 0.91)]
+            ),
+            "en"
+        );
+        assert_eq!(
+            select_auto_language(
+                &cands,
+                Some("en"),
+                Some(("bn".into(), 0.55)),
+                &[("bn", 0.55)]
+            ),
+            "bn"
+        );
+        // Low-confidence English with ONLY `en-ru-uk` or `en-es-it-pt` installed MUST retain `"en"`
+        // (never misrouting cold-start English @ 0.54 to Russian or Spanish!).
+        assert_eq!(
+            select_auto_language(
+                &["en", "ru", "uk"],
+                None,
+                Some(("en".into(), 0.54)),
+                &[("en", 0.54), ("ru", 0.25)]
+            ),
+            "en"
+        );
+        assert_eq!(
+            select_auto_language(
+                &["en", "es", "it", "pt"],
+                None,
+                Some(("en".into(), 0.54)),
+                &[("en", 0.54), ("es", 0.22)]
+            ),
+            "en"
+        );
+        // Even with `bn` installed, low-confidence English without Bengali in top-3 retains `"en"`.
+        assert_eq!(
+            select_auto_language(
+                &["bn", "en"],
+                None,
+                Some(("en".into(), 0.54)),
+                &[("en", 0.54), ("other", 0.44)]
+            ),
+            "en"
+        );
+        // Low-confidence Banglish code-switching (`("en", 0.3586)` with `"bn"` in top-3 @ 0.34) routes to `"bn"`,
+        // and an active prior `"bn"` take also stays `"bn"` on low-confidence input.
+        assert_eq!(
+            select_auto_language(
+                &cands,
+                Some("bn"),
+                Some(("en".into(), 0.3586)),
+                &[("en", 0.3586), ("other", 0.40)]
+            ),
+            "bn"
+        );
+        assert_eq!(
+            select_auto_language(
+                &["en", "bn"],
+                None,
+                Some(("en".into(), 0.3586)),
+                &[("en", 0.3586), ("bn", 0.34)]
+            ),
+            "bn"
+        );
+    }
+    #[test]
+    fn cancelled_or_failed_decode_never_overwrites_last_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = TinyAsrEngine {
+            last_language: Some("bn".into()),
+            ..Default::default()
+        };
+        // Failed take (missing pack for requested "en") must not overwrite `last_language`.
+        assert!(engine
+            .decode(
+                dir.path(),
+                &[0.1; 16000],
+                "en",
+                &Default::default(),
+                &CancellationToken::new()
+            )
+            .is_err());
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        // Cancelled take must not overwrite `last_language`.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            engine.decode(
+                dir.path(),
+                &[0.1; 16000],
+                "en",
+                &Default::default(),
+                &cancelled
+            ),
+            Err("Transcription cancelled")
+        );
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        // Late cancellation occurring DURING final `finish()`/`flatten()` (after all chunks passed the
+        // loop check and even after non-empty words were produced) must still return Err and leave
+        // `last_language` untouched.
+        let late_cancel = CancellationToken::new();
+        let res = collect_and_commit(
+            &mut engine.last_language,
+            engine.closed,
+            "en".into(),
+            &[0.1; 20_000],
+            &late_cancel,
+            |chunk, append| match chunk {
+                Some(_) => append(tinyasr::Word {
+                    text: "Hello".into(),
+                    start: 0.0,
+                    end: 0.4,
+                    join: false,
+                }),
+                None => {
+                    append(tinyasr::Word {
+                        text: "world.".into(),
+                        start: 0.4,
+                        end: 0.8,
+                        join: false,
+                    });
+                    late_cancel.cancel();
+                }
+            },
+        );
+        assert_eq!(res, Err("Transcription cancelled"));
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        // Non-cancelled empty output also preserves prior `last_language`, whereas non-cancelled
+        // non-empty output commits the new `last_language`.
+        assert_eq!(
+            collect_and_commit(
+                &mut engine.last_language,
+                engine.closed,
+                "en".into(),
+                &[0.0; 8_000],
+                &CancellationToken::new(),
+                |_, _| {},
+            ),
+            Ok((String::new(), "en".into()))
+        );
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        assert_eq!(
+            collect_and_commit(
+                &mut engine.last_language,
+                engine.closed,
+                "en".into(),
+                &[0.1; 8_000],
+                &CancellationToken::new(),
+                |chunk, append| {
+                    if chunk.is_none() {
+                        append(tinyasr::Word {
+                            text: "Hello.".into(),
+                            start: 0.0,
+                            end: 0.5,
+                            join: false,
+                        });
+                    }
+                },
+            ),
+            Ok(("Hello.".into(), "en".into()))
+        );
+        assert_eq!(engine.last_language.as_deref(), Some("en"));
     }
     #[test]
     fn missing_pack_never_populates_cache() {

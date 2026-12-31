@@ -10,7 +10,7 @@ without Tauri, audio code or any desktop dependency.
 The crate lives outside the desktop workspace and depends only on
 `voicetypr-core`, `voicetypr-tinyasr` (vendored zero-dep Apache-2.0 Rust
 runtime), `serde` and `serde_json`, so building it never touches
-`src-tauri/Cargo.lock`. It builds as `rlib`, `staticlib` and `cdylib`.
+`src-tauri/Cargo.lock`. It builds as `staticlib` and `cdylib`.
 
 ## ABI
 

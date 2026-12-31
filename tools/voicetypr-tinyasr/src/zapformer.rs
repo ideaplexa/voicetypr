@@ -567,31 +567,11 @@ impl ZapAttn {
             // scores = (qh * k_scale) @ kh^T: (t x t)
             let mut scores = gemm_attn_qk(&qh, t, &qkp, t, qd, qkp_dim, qdim + hi * qd);
 
-            // pos_all = ph @ rwb_h: ph is (t x pd), rwb_h is (pd x n_lags)
+            // Direct strided relative-position score accumulation + optional chunk masking,
+            // eliminating the (t x (2t-1)) `pos_all` matrix allocation (~39.3 MiB across 4 heads on 21s audio).
             let rwb_h = &rwb[hi * pd * n_lags..(hi + 1) * pd * n_lags];
-            let rwb_p = Packed::from_cols(rwb_h, pd, n_lags);
-            let pos_all = gemm(&ph, t, &rwb_p, None);
-
-            // Add strided pos_scores, apply chunk mask if streaming, softmax each row
-            for i in 0..t {
-                let srow = &mut scores[i * t..(i + 1) * t];
-                let prow = &pos_all[i * n_lags + (t - 1 - i)..i * n_lags + (t - 1 - i) + t];
-                let (lo_j, hi_j) = if chunk_s > 0 {
-                    let tc = i / chunk_s;
-                    let lo_c = tc.saturating_sub(left_chunks);
-                    (lo_c * chunk_s, ((tc + 1) * chunk_s).min(t))
-                } else {
-                    (0, t)
-                };
-                if lo_j == 0 && hi_j == t {
-                    for j in 0..t {
-                        srow[j] += prow[j];
-                    }
-                } else {
-                    for j in 0..t {
-                        srow[j] = if j < lo_j || j >= hi_j { -1000.0 } else { srow[j] + prow[j] };
-                    }
-                }
+            add_rel_pos_scores(&mut scores, &ph, rwb_h, t, pd, chunk_s, left_chunks);
+            for srow in scores.chunks_exact_mut(t) {
                 crate::kernels::softmax_inplace(srow);
             }
 
@@ -600,7 +580,7 @@ impl ZapAttn {
             out_h.copy_from_slice(&oh);
             give(oh);
 
-            [qh, ph, scores, pos_all].into_iter().for_each(give);
+            [qh, ph, scores].into_iter().for_each(give);
         });
 
         for hi in 0..h {
@@ -777,14 +757,14 @@ impl ZapEncoder {
                     let proj_w = Weight::Int(Quant::new(dim, full_dim, q.group, q.bits == 4, |j, p| q.code(j, p), |j, c| q.scale(j, c * q.group)));
                     let pw_f32 = Data::Int(q).f32(&pd_dims);
                     let pwt_f32 = transpose_2d(&pw_f32, dim, full_dim);
-                    (Linear { w: proj_w, b: None }, Linear { w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)), b: None })
+                    (Linear { w: proj_w, b: None }, Linear { w: quantize_f32_weight(&pwt_f32, full_dim, dim), b: None })
                 }
                 data => {
                     let pw_f32 = data.f32(&pd_dims);
                     let pwt_f32 = transpose_2d(&pw_f32, dim, full_dim);
                     (
-                        Linear { w: Weight::F32(Packed::from_rows(&pw_f32, dim, full_dim)), b: None },
-                        Linear { w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)), b: None },
+                        Linear { w: quantize_f32_weight(&pw_f32, dim, full_dim), b: None },
+                        Linear { w: quantize_f32_weight(&pwt_f32, full_dim, dim), b: None },
                     )
                 }
             };
@@ -858,5 +838,154 @@ impl ZapEncoder {
         e.truncate(t_out * enc_dim);
         self.out_norm.apply(&mut e, enc_dim);
         (e, t_out)
+    }
+}
+
+/// Accumulate strided relative-position attention scores `(ph @ rwb_h)` directly into `scores` (`t x t`)
+/// and apply optional streaming chunk masks without materializing a `(t x (2t - 1))` intermediate matrix.
+fn add_rel_pos_scores(
+    scores: &mut [f32],
+    ph: &[f32],
+    rwb_h: &[f32],
+    t: usize,
+    pd: usize,
+    chunk_s: usize,
+    left_chunks: usize,
+) {
+    let n_lags = 2 * t - 1;
+    for i in 0..t {
+        let srow = &mut scores[i * t..(i + 1) * t];
+        let lag0 = t - 1 - i;
+        let (lo_j, hi_j) = if chunk_s > 0 {
+            let tc = i / chunk_s;
+            let lo_c = tc.saturating_sub(left_chunks);
+            (lo_c * chunk_s, ((tc + 1) * chunk_s).min(t))
+        } else {
+            (0, t)
+        };
+        if lo_j > 0 {
+            srow[..lo_j].fill(-1000.0);
+        }
+        if hi_j < t {
+            srow[hi_j..t].fill(-1000.0);
+        }
+        let ph_i = &ph[i * pd..(i + 1) * pd];
+        for (c, &pq) in ph_i.iter().enumerate() {
+            let r_row = &rwb_h[c * n_lags + lag0 + lo_j..c * n_lags + lag0 + hi_j];
+            for (s, &rv) in srow[lo_j..hi_j].iter_mut().zip(r_row) {
+                *s += pq * rv;
+            }
+        }
+    }
+}
+
+/// Quantize a row-major `f32` matrix `(rows x cols)` into group-wise symmetric INT8 (`Quant`) when `cols`
+/// is divisible by 64, 32, or 16, falling back to `Packed` `f32` otherwise.
+fn quantize_f32_weight(mat: &[f32], rows: usize, cols: usize) -> Weight {
+    let grp = if cols.is_multiple_of(64) {
+        64
+    } else if cols.is_multiple_of(32) {
+        32
+    } else if cols.is_multiple_of(16) {
+        16
+    } else {
+        0
+    };
+    if grp == 0 || rows == 0 {
+        return Weight::F32(Packed::from_rows(mat, rows, cols));
+    }
+    let ng = cols / grp;
+    let mut scales = vec![0.0f32; rows * ng];
+    let mut codes = vec![0i8; rows * cols];
+    for r in 0..rows {
+        for c in 0..ng {
+            let sl = &mat[r * cols + c * grp..r * cols + (c + 1) * grp];
+            let mx = sl.iter().fold(0.0f32, |a, &v| a.max(v.abs()));
+            let sc = if mx > 0.0 { mx / 127.0 } else { 1.0 };
+            let inv = if mx > 0.0 { 127.0 / mx } else { 0.0 };
+            scales[r * ng + c] = sc;
+            for k in 0..grp {
+                codes[r * cols + c * grp + k] = (sl[k] * inv).round().clamp(-127.0, 127.0) as i8;
+            }
+        }
+    }
+    Weight::Int(Quant::new(
+        rows,
+        cols,
+        grp,
+        false,
+        |r, p| codes[r * cols + p],
+        |r, c| scales[r * ng + c],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lcg(seed: &mut u64) -> f32 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*seed >> 33) as f32 / (1u64 << 31) as f32) * 2.0 - 1.0
+    }
+
+    #[test]
+    fn rel_pos_strided_matches_dense_pos_all_gemm() {
+        let mut seed = 42;
+        for &(t, pd, chunk_s, left_chunks) in &[(19usize, 4usize, 0usize, 0usize), (37, 4, 8, 2), (16, 8, 4, 0)] {
+            let n_lags = 2 * t - 1;
+            let base_scores: Vec<f32> = (0..t * t).map(|_| lcg(&mut seed)).collect();
+            let ph: Vec<f32> = (0..t * pd).map(|_| lcg(&mut seed)).collect();
+            let rwb_h: Vec<f32> = (0..pd * n_lags).map(|_| lcg(&mut seed)).collect();
+
+            // Reference: dense (t x (2t - 1)) `pos_all` GEMM + strided gather + mask.
+            let mut want = base_scores.clone();
+            let rwb_p = Packed::from_cols(&rwb_h, pd, n_lags);
+            let pos_all = gemm(&ph, t, &rwb_p, None);
+            for i in 0..t {
+                let srow = &mut want[i * t..(i + 1) * t];
+                let prow = &pos_all[i * n_lags + (t - 1 - i)..i * n_lags + (t - 1 - i) + t];
+                let (lo_j, hi_j) = if chunk_s > 0 {
+                    let tc = i / chunk_s;
+                    let lo_c = tc.saturating_sub(left_chunks);
+                    (lo_c * chunk_s, ((tc + 1) * chunk_s).min(t))
+                } else {
+                    (0, t)
+                };
+                for j in 0..t {
+                    srow[j] = if j < lo_j || j >= hi_j { -1000.0 } else { srow[j] + prow[j] };
+                }
+            }
+
+            // Optimized: zero-allocation strided accumulation.
+            let mut got = base_scores;
+            add_rel_pos_scores(&mut got, &ph, &rwb_h, t, pd, chunk_s, left_chunks);
+            for (idx, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                assert!((g - w).abs() < 1e-5, "t={t} pd={pd} chunk={chunk_s} [{idx}]: got {g}, want {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn quantize_f32_weight_int8_matches_f32_gemm() {
+        let mut seed = 101;
+        for &(m, rows, cols) in &[(7usize, 64usize, 128usize), (16, 128, 64), (5, 32, 48), (3, 16, 20)] {
+            let mat: Vec<f32> = (0..rows * cols).map(|_| lcg(&mut seed) * 0.5).collect();
+            let act: Vec<f32> = (0..m * cols).map(|_| lcg(&mut seed)).collect();
+            let lin_q = Linear { w: quantize_f32_weight(&mat, rows, cols), b: None };
+            let lin_f = Linear { w: Weight::F32(Packed::from_rows(&mat, rows, cols)), b: None };
+            if cols.is_multiple_of(16) {
+                assert!(matches!(lin_q.w, Weight::Int(_)), "expected INT8 Quant for cols={cols}");
+            } else {
+                assert!(matches!(lin_q.w, Weight::F32(_)), "expected F32 fallback for cols={cols}");
+            }
+            let got = lin_q.apply(&act, m);
+            let want = lin_f.apply(&act, m);
+            for (i, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                assert!(
+                    (g - w).abs() < 0.04 * (cols as f32).sqrt(),
+                    "m={m} rows={rows} cols={cols} [{i}]: got {g}, want {w}"
+                );
+            }
+        }
     }
 }
