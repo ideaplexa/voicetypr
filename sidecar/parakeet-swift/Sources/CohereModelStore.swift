@@ -271,8 +271,8 @@ struct CohereInstalledPin {
 }
 
 /// Transactional filesystem store for Cohere model generations. Downloads are
-/// written to a sibling staging directory, verified and test-loaded there, and
-/// only then swapped into the active directory. Ordinary verification never
+/// verified in a sibling staging directory and warmed at the final path
+/// before committing the swap. Ordinary verification never
 /// mutates or deletes an install.
 enum CohereModelStore {
     static let revisionMarkerFile = ".voicetypr-revision"
@@ -347,10 +347,10 @@ enum CohereModelStore {
         return nil
     }
 
-    /// Downloads, verifies, test-loads and publishes one generation. The
-    /// active directory is not touched until every pinned file in staging has
-    /// passed size + SHA-256 verification and `load` has succeeded on staging.
-    /// Any failure removes only staging.
+    // A visible, unlisted file keeps both catalogs from admitting the model
+    // during the final-path load. Rust startup recovery recognizes it too.
+    static let pendingLoad = "voicetypr-load-pending"
+
     @MainActor
     static func install<Loaded>(
         pin: CohereModelPin,
@@ -392,9 +392,9 @@ enum CohereModelStore {
             } catch {
                 throw CohereStoreError.writeFailed
             }
+            try Task.checkCancellation()
             willLoad()
-            let loaded = try await load(staging)
-            try publish(staging: staging, pin: pin, root: root)
+            let loaded = try await publish(staging: staging, pin: pin, root: root, load: load)
             removeIfInsideManagedRoot(transaction, root: root)
             return loaded
         } catch is CancellationError {
@@ -482,7 +482,7 @@ enum CohereModelStore {
     /// Streams every pinned file directly from an arbitrary Hugging Face
     /// `repoId` at `pin.revision` into `staging` without relying on FluidAudio's
     /// closed `Repo` enum. Each file is streamed to disk via `URLSession`
-    /// download tasks with bounded concurrency, monotonic byte progress, and
+    /// data tasks with bounded concurrency, monotonic byte progress, and
     /// bounded retries for transient HTTP/network failures.
     private static func downloadDirectPinnedFiles(
         _ pin: CohereModelPin,
@@ -526,31 +526,9 @@ enum CohereModelStore {
         } catch {
             throw CohereStoreError.network
         }
-        let destination = staging.appendingPathComponent(relativePath)
-        let maxAttempts = 4
-        for attempt in 1...maxAttempts {
-            try Task.checkCancellation()
-            guard !ModelHub.offlineMode else { throw CohereStoreError.network }
-            do {
-                // Public artifact. Use FluidAudio's proxy configuration without
-                // forwarding local credentials to a configurable registry.
-                let delegate = PinnedTransfer(path: relativePath, size: pinned.size, destination: destination, tracker: tracker)
-                try await delegate.download(url)
-                try Task.checkCancellation()
-                tracker.update(path: relativePath, bytes: pinned.size, limit: pinned.size)
-                return
-            } catch let error as CohereStoreError {
-                throw error
-            } catch {
-                if error is CancellationError || (error as? URLError)?.code == .cancelled {
-                    throw CohereStoreError.cancelled
-                }
-                if isOutOfSpace(error) { throw CohereStoreError.insufficientDiskSpace }
-                guard error is URLError else { throw CohereStoreError.writeFailed }
-                guard attempt < maxAttempts else { throw CohereStoreError.network }
-                tracker.update(path: relativePath, bytes: 0, limit: pinned.size)
-                try await Task.sleep(nanoseconds: UInt64(1 << (attempt - 1)) * 1_000_000_000)
-            }
+        guard !ModelHub.offlineMode else { throw CohereStoreError.network }
+        try await transferPinnedFile(url: url, destination: staging.appendingPathComponent(relativePath), pinned: pinned) {
+            tracker.update(path: relativePath, bytes: $0, limit: pinned.size)
         }
     }
 
@@ -583,87 +561,7 @@ enum CohereModelStore {
         }
     }
 
-    // Async URLSession.download(from:) delivers only file completion on macOS.
-    // Use a session delegate for byte progress during the large encoder transfer.
-    private final class PinnedTransfer: NSObject, URLSessionDownloadDelegate, Sendable {
-        private let path: String
-        private let size: UInt64
-        private let destination: URL
-        private let tracker: DirectDownloadProgressTracker
-        private let pending = OSAllocatedUnfairLock<CheckedContinuation<Void, Error>?>(initialState: nil)
-
-        init(path: String, size: UInt64, destination: URL, tracker: DirectDownloadProgressTracker) {
-            self.path = path
-            self.size = size
-            self.destination = destination
-            self.tracker = tracker
-        }
-
-        func download(_ url: URL) async throws {
-            let session = URLSession(configuration: ModelHub.session.configuration, delegate: self, delegateQueue: nil)
-            defer { session.finishTasksAndInvalidate() }
-            let task = session.downloadTask(with: url)
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    pending.withLock { $0 = continuation }
-                    task.resume()
-                    if Task.isCancelled { task.cancel() }
-                }
-            } onCancel: {
-                // Cancellation before registration is handled by Task.isCancelled
-                // above. Never let a callback race ahead of the continuation.
-                if self.pending.withLock({ $0 != nil }) { task.cancel() }
-            }
-        }
-
-        private func finish(_ result: Result<Void, Error>) {
-            let continuation = pending.withLock { current in
-                defer { current = nil }
-                return current
-            }
-            continuation?.resume(with: result)
-        }
-
-        func urlSession(
-            _ session: URLSession, downloadTask: URLSessionDownloadTask,
-            didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
-        ) {
-            guard totalBytesWritten >= 0, (downloadTask.response as? HTTPURLResponse)?.statusCode == 200 else { return }
-            if UInt64(totalBytesWritten) > size {
-                finish(.failure(CohereStoreError.checksumMismatch))
-                downloadTask.cancel()
-                return
-            }
-            tracker.update(path: path, bytes: UInt64(totalBytesWritten), limit: size)
-        }
-
-        func urlSession(
-            _ session: URLSession, downloadTask: URLSessionDownloadTask,
-            didFinishDownloadingTo location: URL
-        ) {
-            finish(Result {
-                guard let http = downloadTask.response as? HTTPURLResponse else { throw CohereStoreError.network }
-                if http.statusCode == 429 || (500..<600).contains(http.statusCode) {
-                    throw URLError(.badServerResponse)
-                }
-                guard http.statusCode == 200 else { throw CohereStoreError.network }
-                let manager = FileManager.default
-                let attributes = try manager.attributesOfItem(atPath: location.path)
-                guard (attributes[.size] as? NSNumber)?.uint64Value == size else {
-                    throw CohereStoreError.checksumMismatch
-                }
-                try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try manager.moveItem(at: location, to: destination)
-            })
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            // A successful transfer already finished after moving its temporary file.
-            finish(.failure(error ?? CohereStoreError.network))
-        }
-    }
-
-    private static func isOutOfSpace(_ error: Error) -> Bool {
+    static func isOutOfSpace(_ error: Error) -> Bool {
         if case DownloadError.downloadFailed(_, let underlying) = error {
             return isOutOfSpace(underlying)
         }
@@ -721,6 +619,10 @@ enum CohereModelStore {
               let entries = try? fileManager.contentsOfDirectory(atPath: parent.path)
         else { return }
 
+        let pending = active.appendingPathComponent(pendingLoad)
+        if (try? String(contentsOf: pending, encoding: .utf8)) == "voicetypr-v1" {
+            removeIfInsideManagedRoot(active, root: root)
+        }
         let leaf = active.lastPathComponent
         for entry in entries where entry.hasPrefix("\(leaf).staging-") {
             removeIfInsideManagedRoot(parent.appendingPathComponent(entry, isDirectory: true), root: root)
@@ -799,8 +701,11 @@ enum CohereModelStore {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
     }
 
-    private static func publish(staging: URL, pin: CohereModelPin, root: URL) throws {
-        let fileManager = FileManager.default
+    @MainActor
+    private static func publish<Loaded>(
+        staging: URL, pin: CohereModelPin, root: URL, load: (URL) async throws -> Loaded
+    ) async throws -> Loaded {
+        let manager = FileManager.default
         let active = pin.directory(in: root)
         guard isInsideManagedRoot(staging, root: root), isInsideManagedRoot(active, root: root) else {
             throw CohereStoreError.installFailed
@@ -808,25 +713,28 @@ enum CohereModelStore {
         let backup = uniqueSibling(of: active, label: "old")
         var movedActiveAside = false
         do {
-            if fileManager.fileExists(atPath: active.path) {
-                try fileManager.moveItem(at: active, to: backup)
+            try "voicetypr-v1".write(to: staging.appendingPathComponent(pendingLoad), atomically: true, encoding: .utf8)
+            if manager.fileExists(atPath: active.path) {
+                try manager.moveItem(at: active, to: backup)
                 movedActiveAside = true
             }
-            do {
-                try fileManager.moveItem(at: staging, to: active)
-            } catch {
-                if movedActiveAside, !fileManager.fileExists(atPath: active.path) {
-                    try? fileManager.moveItem(at: backup, to: active)
-                }
-                throw CohereStoreError.installFailed
-            }
-            if fileManager.fileExists(atPath: backup.path) {
-                removeIfInsideManagedRoot(backup, root: root)
-            }
-        } catch let error as CohereStoreError {
-            throw error
+            try manager.moveItem(at: staging, to: active)
         } catch {
+            if movedActiveAside { try? manager.moveItem(at: backup, to: active) }
             throw CohereStoreError.installFailed
+        }
+
+        // Core ML caches by path. Keep the backup until compilation succeeds.
+        do {
+            let loaded = try await load(active)
+            try Task.checkCancellation()
+            try manager.removeItem(at: active.appendingPathComponent(pendingLoad))
+            if movedActiveAside { removeIfInsideManagedRoot(backup, root: root) }
+            return loaded
+        } catch {
+            removeIfInsideManagedRoot(active, root: root)
+            if movedActiveAside { try? manager.moveItem(at: backup, to: active) }
+            throw error
         }
     }
 
@@ -842,7 +750,7 @@ enum CohereModelStore {
         }
     }
 
-    private static func fileMatches(_ url: URL, pinned: CoherePinnedFile) -> Bool {
+    static func fileMatches(_ url: URL, pinned: CoherePinnedFile) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size == pinned.size else { return false }

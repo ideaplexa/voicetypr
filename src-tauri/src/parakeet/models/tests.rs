@@ -245,3 +245,12 @@ fn native_streaming_models_are_in_the_catalog() {
         assert!(!multilingual.languages.contains(&undocumented));
     }
 }
+
+#[test]
+fn missing_legacy_cohere_install_keeps_its_label() {
+    assert_eq!(
+        super::display_label("cohere-transcribe-2-full"),
+        "Cohere Transcribe 2 (full)"
+    );
+    assert_eq!(super::display_label("unknown"), "unknown");
+}

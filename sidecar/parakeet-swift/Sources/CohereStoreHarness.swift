@@ -2,6 +2,7 @@
 import CryptoKit
 import FluidAudio
 import Foundation
+import os
 
 /// Filesystem-contract harness for the transactional Cohere model store. It
 /// uses tiny stand-in files in a temporary root: the contract under test is
@@ -30,12 +31,14 @@ enum CohereStoreHarness {
             .appendingPathComponent("voicetypr-cohere-store-\(UUID().uuidString.lowercased())", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
+        try await streamingTransfer(root: root)
         try ordinaryMismatchPreservesFiles(root: root)
         try corruptCrossKvIsRejected(root: root)
         try await freshInstallPublishesNewGeneration(root: root)
         try await downloadFailurePreservesPreviousInstall(root: root)
         try await checksumFailurePreservesPreviousInstall(root: root)
         try await loadFailurePreservesPreviousInstall(root: root)
+        try await freshLoadFailure(root: root)
         try await cancellationPreservesPreviousInstall(root: root)
         try await successfulSwapPublishesStagedInstall(root: root)
         try interruptedSwapRecoveryRestoresBackup(root: root)
@@ -91,8 +94,8 @@ enum CohereStoreHarness {
         try require((try readTree(active)) == before, "corrupt cross-K/V check changed files")
     }
 
-    /// A first-time install has no legacy tree to preserve; the verified and
-    /// load-tested staging tree becomes active directly. Exercise both shipped
+    /// A first-time install has no legacy tree to preserve; warm the verified
+    /// tree at its final location. Exercise both shipped
     /// v5 decoder variants, since their cross-K/V input is load-bearing.
     private static func freshInstallPublishesNewGeneration(root: URL) async throws {
         let cases: [(String, CoherePipeline.DecoderVariant, String)] = [
@@ -126,8 +129,9 @@ enum CohereStoreHarness {
                     try writePayloads(currentPayloads, to: staging)
                     progress(current.totalBytes, current.totalBytes)
                 },
-                load: { staging in
-                    try require(treeContains(try readTree(staging), currentPayloads), "fresh load did not see staging")
+                load: { directory in
+                    try require(directory == active, "fresh load used the wrong path")
+                    try require(treeContains(try readTree(directory), currentPayloads), "fresh load did not see verified files")
                     try require(current.decoderVariant.compiledFileName == decoderBundle, "fresh load dropped the explicit v5 decoder")
                     return "loaded-fresh-\(label)"
                 },
@@ -204,8 +208,7 @@ enum CohereStoreHarness {
         try require(transactionArtifacts(active).isEmpty, "checksum failure left transaction artifacts")
     }
 
-    /// A Core ML load/compile rejection of the verified staging tree still
-    /// leaves the working install untouched and removes only staging.
+    /// Core ML rejection at the final path restores the previous tree.
     private static func loadFailurePreservesPreviousInstall(root: URL) async throws {
         let generation = makeGeneration(label: "load-failure")
         let active = generation.current.directory(in: root)
@@ -232,6 +235,25 @@ enum CohereStoreHarness {
 
         try require((try readTree(active)) == before, "load failure changed the previous install")
         try require(transactionArtifacts(active).isEmpty, "load failure left transaction artifacts")
+    }
+
+    private static func freshLoadFailure(root: URL) async throws {
+        let generation = makeGeneration(label: "fresh-rejection")
+        let active = generation.current.directory(in: root)
+        do {
+            let _: Void = try await CohereModelStore.install(
+                pin: generation.current, root: root,
+                download: { staging, _ in try writePayloads(generation.currentPayloads, to: staging) },
+                load: { directory in
+                    try require(directory == active, "failed load used a staging path")
+                    throw CohereStoreError.installFailed
+                },
+                willLoad: {}, progress: { _ in }
+            )
+            throw HarnessFailure(message: "fresh load rejection was swallowed")
+        } catch CohereStoreError.installFailed {}
+        try require(!FileManager.default.fileExists(atPath: active.path), "failed first install remained active")
+        try require(transactionArtifacts(active).isEmpty, "failed first load left artifacts")
     }
 
     /// Cancellation during the staged download must not destroy the working install.
@@ -265,14 +287,12 @@ enum CohereStoreHarness {
         try require(transactionArtifacts(active).isEmpty, "cancellation left transaction artifacts")
     }
 
-    /// Only a verified and load-tested staging tree replaces the active tree.
+    /// The new tree stays unavailable during the one final-path load.
     private static func successfulSwapPublishesStagedInstall(root: URL) async throws {
         let generation = makeGeneration(label: "success")
         let active = generation.current.directory(in: root)
         try writePayloads(generation.legacyPayloads, to: active)
-        let legacyTree = try readTree(active)
-        var loadSawLegacyActive = false
-        var loadSawCurrentStaging = false
+        var loadCount = 0
 
         let loaded: String = try await CohereModelStore.install(
             pin: generation.current,
@@ -290,9 +310,12 @@ enum CohereStoreHarness {
                 try writePayloads(generation.currentPayloads, to: staging)
                 progress(generation.current.totalBytes, generation.current.totalBytes)
             },
-            load: { staging in
-                loadSawLegacyActive = (try? readTree(active)) == legacyTree
-                loadSawCurrentStaging = ((try? readTree(staging)).map { treeContains($0, generation.currentPayloads) }) == true
+            load: { directory in
+                loadCount += 1
+                try require(directory == active, "load used a staging path")
+                try require(treeContains(try readTree(directory), generation.currentPayloads), "load saw stale bytes")
+                try require(CohereModelStore.installedPin(current: generation.current, legacy: nil, root: root) == nil,
+                            "unwarmed install was admitted")
                 return "loaded"
             },
             willLoad: {},
@@ -300,8 +323,7 @@ enum CohereStoreHarness {
         )
 
         try require(loaded == "loaded", "successful install returned the wrong value")
-        try require(loadSawLegacyActive, "active install changed before the staged load finished")
-        try require(loadSawCurrentStaging, "staged load did not see the verified files")
+        try require(loadCount == 1, "expected exactly one final-path load")
         try require(treeContains(try readTree(active), generation.currentPayloads), "successful swap did not publish staging")
         let marker = try? String(contentsOf: active.appendingPathComponent(CohereModelStore.revisionMarkerFile), encoding: .utf8)
         try require(marker == generation.current.revision, "successful swap did not write the revision marker")
@@ -322,6 +344,13 @@ enum CohereStoreHarness {
 
         try require((try readTree(active)) == generation.currentPayloads, "interrupted swap was not restored")
         try require(!FileManager.default.fileExists(atPath: backup.path), "restored backup was not swept")
+
+        try FileManager.default.moveItem(at: active, to: backup)
+        try writePayloads(generation.legacyPayloads, to: active)
+        try "voicetypr-v1".write(to: active.appendingPathComponent(CohereModelStore.pendingLoad),
+                                 atomically: true, encoding: .utf8)
+        CohereModelStore.recoverTransactions(for: generation.current, legacy: generation.legacy, root: root)
+        try require((try readTree(active)) == generation.currentPayloads, "interrupted final load was not rolled back")
     }
 
 
@@ -720,5 +749,136 @@ enum CohereStoreHarness {
 
     private static func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
         guard try condition() else { throw HarnessFailure(message: message) }
+    }
+}
+
+extension CohereStoreHarness {
+    /// Real URLSession delegate callbacks with deterministic HTTP responses.
+    private final class FixtureProtocol: URLProtocol, @unchecked Sendable {
+        struct Reply: Sendable {
+            let code: Int
+            let body: String
+            var headers: [String: String] = [:]
+            var stall = false
+            var drop = false
+        }
+
+        static let script = OSAllocatedUnfairLock(initialState: [Reply]())
+        static let ranges = OSAllocatedUnfairLock(initialState: [String]())
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+        override func startLoading() {
+            Self.ranges.withLock { $0.append(request.value(forHTTPHeaderField: "Range") ?? "-") }
+            guard let reply = Self.script.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            if reply.drop {
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
+            var headers = reply.headers
+            headers["Content-Type"] = "application/octet-stream"
+            guard let url = request.url,
+                  let response = HTTPURLResponse(url: url, statusCode: reply.code,
+                                                httpVersion: "HTTP/1.1", headerFields: headers)
+            else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !reply.body.isEmpty { client?.urlProtocol(self, didLoad: Data(reply.body.utf8)) }
+            if !reply.stall {
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+    }
+
+    private static func streamingTransfer(root: URL) async throws {
+        let manager = FileManager.default
+        let prefix = String(repeating: "a", count: 128 * 1024)
+        let payload = Data((prefix + "def").utf8)
+        let model = pin(revision: "fixture", folder: "fixture/q8", payloads: ["weight.bin": payload])
+        let staging = root.appendingPathComponent("fixture/q8.staging-transfer/q8")
+        let destination = staging.appendingPathComponent("weight.bin")
+        let partial = destination.appendingPathExtension("partial")
+        let url = URL(string: "https://fixture.invalid/weight.bin")!
+        let pinned = model.files["weight.bin"]!
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureProtocol.self]
+        configuration.timeoutIntervalForRequest = 5
+        func temporaryDownloads() throws -> Set<String> {
+            Set(try manager.contentsOfDirectory(atPath: manager.temporaryDirectory.path)
+                .filter { $0.hasPrefix("CFNetworkDownload_") && $0.hasSuffix(".tmp") })
+        }
+        let before = try temporaryDownloads()
+        FixtureProtocol.script.withLock { $0 = [.init(code: 200, body: prefix, stall: true)] }
+        let task = Task {
+            try await CohereModelStore.transferPinnedFile(
+                url: url, destination: destination, pinned: pinned, configuration: configuration,
+                sleep: { _ in throw HarnessFailure(message: "unexpected retry") }, progress: { _ in }
+            )
+        }
+        for _ in 0..<300 {
+            if (try? Data(contentsOf: partial)) == Data(prefix.utf8) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let during = try temporaryDownloads()
+        task.cancel()
+        do {
+            try await task.value
+            throw HarnessFailure(message: "mid-stream cancellation succeeded")
+        } catch CohereStoreError.cancelled {}
+        try require((try? Data(contentsOf: partial)) == Data(prefix.utf8), "missing streamed prefix")
+        try require(!manager.fileExists(atPath: destination.path), "partial became visible")
+        try require(during.union(try temporaryDownloads()).isSubset(of: before), "orphan CFNetwork download")
+        typealias Reply = FixtureProtocol.Reply
+        let range = "bytes=\(prefix.utf8.count)-"
+        let contentRange = "bytes \(prefix.utf8.count)-\(payload.count - 1)/\(payload.count)"
+        let resume = Reply(code: 206, body: "def", headers: ["Content-Range": contentRange])
+        let restart = Reply(code: 200, body: prefix + "def")
+        // Resume the actual cancelled transfer. A second connection drops
+        // before any further bytes arrive, so both requests need the same range.
+        let cases: [([Reply], [String], [TimeInterval])] = [
+            ([Reply(code: 200, body: "", drop: true), resume], [range, range], [1]),
+            ([restart], [range], []),
+            ([Reply(code: 416, body: ""), restart], [range, "-"], [1]),
+            ([Reply(code: 429, body: "", headers: ["Retry-After": "9"]),
+              Reply(code: 503, body: "", headers: ["Retry-After": "999"]), resume],
+             Array(repeating: range, count: 3), [9, 30]),
+        ]
+        for (replies, ranges, delays) in cases {
+            if !manager.fileExists(atPath: partial.path) { try Data(prefix.utf8).write(to: partial) }
+            FixtureProtocol.script.withLock { $0 = replies }
+            FixtureProtocol.ranges.withLock { $0 = [] }
+            var slept: [TimeInterval] = []
+            try await CohereModelStore.transferPinnedFile(
+                url: url, destination: destination, pinned: pinned, configuration: configuration,
+                sleep: { slept.append($0) }, progress: { _ in }
+            )
+            try require(FixtureProtocol.ranges.withLock { $0 } == ranges, "wrong retry ranges")
+            try require(slept == delays, "wrong retry delay")
+            try require(try Data(contentsOf: destination) == payload, "wrong resumed bytes")
+            try require(!manager.fileExists(atPath: partial.path), "verified partial was not renamed")
+            try manager.removeItem(at: destination)
+        }
+        try Data(prefix.utf8).write(to: partial)
+        CohereModelStore.recoverTransactions(for: model, root: root)
+        try require(!manager.fileExists(atPath: partial.path), "recovery left a partial")
+
+        for body in ["short", prefix + "bad", prefix + "long"] {
+            FixtureProtocol.script.withLock { $0 = [Reply(code: 200, body: body)] }
+            do {
+                try await CohereModelStore.transferPinnedFile(
+                    url: url, destination: destination, pinned: pinned, configuration: configuration,
+                    sleep: { _ in throw HarnessFailure(message: "unexpected checksum retry") }, progress: { _ in }
+                )
+                throw HarnessFailure(message: "corrupt download accepted")
+            } catch CohereStoreError.checksumMismatch {}
+            try require(!manager.fileExists(atPath: partial.path), "corrupt partial survived")
+            try require(!manager.fileExists(atPath: destination.path), "corrupt file published")
+        }
     }
 }

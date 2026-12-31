@@ -110,15 +110,7 @@ pub(crate) async fn label(app: &AppHandle, engine: &str, model: &str) -> String 
                 .map(|info| info.display_name.clone()),
             None => None,
         },
-        "parakeet" => app
-            .try_state::<crate::parakeet::ParakeetManager>()
-            .and_then(|manager| {
-                manager
-                    .list_models()
-                    .into_iter()
-                    .find(|m| m.name == model)
-                    .map(|m| m.display_name)
-            }),
+        "parakeet" => Some(crate::parakeet::models::display_label(model).to_owned()),
         _ => None,
     };
     found.unwrap_or_else(|| model.to_string())

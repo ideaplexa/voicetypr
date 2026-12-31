@@ -60,6 +60,14 @@ impl ParakeetModelKind {
     }
 }
 
+/// Labels remain available for saved selections even after their files disappear.
+pub(crate) fn display_label(id: &str) -> &str {
+    AVAILABLE_MODELS
+        .iter()
+        .find(|model| model.id == id)
+        .map_or(id, |model| model.display_name)
+}
+
 pub(crate) fn is_v3_family(model: &str) -> bool {
     matches!(model, "parakeet-ultra" | "parakeet-tdt-0.6b-v3")
 }
