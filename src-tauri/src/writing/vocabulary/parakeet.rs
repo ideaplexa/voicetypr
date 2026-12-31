@@ -3,6 +3,10 @@ use crate::parakeet::messages::ParakeetVocabularyTerm;
 use super::super::WritingSettings;
 use super::terms::{push_unique_term, ranked_vocabulary, same_term, strip_control_chars};
 
+fn is_tdt(model: &str) -> bool {
+    crate::parakeet::models::is_v3_family(model) || model.starts_with("parakeet-tdt-")
+}
+
 fn clean_parakeet_vocabulary_value(value: &str) -> String {
     strip_control_chars(value.trim()).trim().to_string()
 }
@@ -59,7 +63,7 @@ pub fn parakeet_vocabulary_for_model(
     model: &str,
     transcript_language: Option<&str>,
 ) -> Vec<ParakeetVocabularyTerm> {
-    if !model.starts_with("parakeet-tdt-") {
+    if !is_tdt(model) {
         return Vec::new();
     }
     compile_parakeet_custom_vocabulary(settings, transcript_language)
@@ -75,7 +79,7 @@ pub fn parakeet_vocabulary_for_request<R: tauri::Runtime>(
     explicit: Option<&[ParakeetVocabularyTerm]>,
     generation: Option<u64>,
 ) -> Vec<ParakeetVocabularyTerm> {
-    if !model.starts_with("parakeet-tdt-") {
+    if !is_tdt(model) {
         return Vec::new();
     }
     match explicit {

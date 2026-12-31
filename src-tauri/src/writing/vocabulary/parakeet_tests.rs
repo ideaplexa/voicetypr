@@ -14,12 +14,21 @@ mod tests {
             custom_words: vec![custom_word("Voicetypr", None, Some("en"), true)],
             ..WritingSettings::default()
         };
-        for model in ["parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v2"] {
+        for model in [
+            "parakeet-ultra",
+            "parakeet-tdt-0.6b-v3",
+            "parakeet-tdt-0.6b-v2",
+        ] {
             let terms = parakeet_vocabulary_for_model(&settings, model, Some("en"));
             assert_eq!(terms.len(), 1);
             assert_eq!(terms[0].text, "Voicetypr");
         }
-        for model in ["large-v3", "parakeet-ctc-110m", ""] {
+        for model in [
+            "large-v3",
+            "parakeet-unified-640ms",
+            "parakeet-ctc-110m",
+            "",
+        ] {
             assert!(parakeet_vocabulary_for_model(&settings, model, Some("en")).is_empty());
         }
     }
@@ -39,7 +48,7 @@ mod tests {
         }];
         let exact = parakeet_vocabulary_for_request(
             handle,
-            "parakeet-tdt-0.6b-v3",
+            "parakeet-ultra",
             Some("en"),
             Some(&explicit),
             None,
