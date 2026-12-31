@@ -14,7 +14,7 @@ impl Model for Fake {
             !self.active.swap(true, Ordering::SeqCst),
             "workers overlapped"
         );
-        assert!(samples.len() <= 30 * SAMPLE_RATE);
+        assert!(samples.len() <= voicetypr_speech::chunking::MAX_SAMPLES);
         self.calls.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(self.delay);
         self.active.store(false, Ordering::SeqCst);
@@ -115,7 +115,7 @@ async fn take_vocabulary_reaches_every_chunk_and_resets() {
     )
     .map(Arc::new);
     assert!(list.is_some());
-    let file = wav_file(31);
+    let file = wav_file(51);
     let mut texts = Vec::new();
     for vocabulary in [None, list, None] {
         let admitted = slot.admit(Path::new("model"), &token()).unwrap();
@@ -138,20 +138,20 @@ async fn wav_worker_uses_bounded_windows_and_offsets() {
         Duration::ZERO,
     );
     slot.load("model".into(), token()).await.unwrap();
-    let file = wav_file(31);
+    let file = wav_file(51);
     let (output, duration) = slot
         .transcribe_wav(admit(&slot), file.path().into(), token())
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_eq!(duration, 31.0);
+    assert_eq!(duration, 51.0);
     assert_eq!(
         output
             .words
             .iter()
             .map(|word| word.start)
             .collect::<Vec<_>>(),
-        vec![0.0, 15.0]
+        vec![0.0, 30.0]
     );
     assert_contiguous(&output.words, duration);
 }
@@ -165,19 +165,19 @@ async fn wav_worker_cuts_in_quiet_gap_and_transcribes_remainder() {
         Duration::ZERO,
     );
     slot.load("model".into(), token()).await.unwrap();
-    let file = wav_file_with_gap(40, 18 * SAMPLE_RATE..20 * SAMPLE_RATE);
+    let file = wav_file_with_gap(55, 38 * SAMPLE_RATE..40 * SAMPLE_RATE);
     let (output, duration) = slot
         .transcribe_wav(admit(&slot), file.path().into(), token())
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_eq!(duration, 40.0);
-    assert!(output.words[0].end > 18.0 && output.words[0].end < 20.0);
+    assert_eq!(duration, 55.0);
+    assert!(output.words[0].end > 38.0 && output.words[0].end < 40.0);
     assert_contiguous(&output.words, duration);
 }
 
 #[tokio::test]
-async fn wav_worker_continuous_fallback_and_short_eof() {
+async fn wav_worker_continuous_speech_and_short_eof() {
     let calls = Arc::new(AtomicUsize::new(0));
     let slot = slot(
         Arc::new(AtomicUsize::new(0)),
@@ -191,8 +191,8 @@ async fn wav_worker_continuous_fallback_and_short_eof() {
         .await
         .unwrap();
     assert_eq!(duration, 100.0);
-    assert_eq!(calls.load(Ordering::SeqCst), 6);
-    assert_eq!(output.words[0].end, 15.0);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(output.words[0].end, 30.0);
     assert_contiguous(&output.words, duration);
 
     let file = wav_file(7);
@@ -214,7 +214,7 @@ async fn wav_worker_checks_cancellation_after_inference() {
         Duration::from_millis(70),
     );
     slot.load("model".into(), token()).await.unwrap();
-    let file = wav_file(31);
+    let file = wav_file(51);
     let cancel = token();
     let future = slot.transcribe_wav(admit(&slot), file.path().into(), Arc::clone(&cancel));
     let cancel_task = async {
@@ -291,7 +291,7 @@ async fn cancel_between_chunks_and_reject_late_result() {
     );
     slot.load("model".into(), token()).await.unwrap();
     let cancel = token();
-    let future = slot.transcribe(vec![0.1; 31 * SAMPLE_RATE], Arc::clone(&cancel));
+    let future = slot.transcribe(vec![0.1; 51 * SAMPLE_RATE], Arc::clone(&cancel));
     let cancel_task = async {
         tokio::time::sleep(Duration::from_millis(20)).await;
         cancel.store(true, Ordering::SeqCst);

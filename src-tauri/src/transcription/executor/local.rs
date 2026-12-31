@@ -34,7 +34,10 @@ pub(super) async fn route_local(
     }
     let opened = {
         let path = input.path(request.source)?.to_path_buf();
-        tokio::task::spawn_blocking(move || upload_windows::Windows::open(&path)).await
+        let long_tdt = cfg!(target_os = "macos")
+            && matches!(active, ActiveEngineSelection::Parakeet { model_name } if crate::parakeet::models::is_v3_family(model_name));
+        tokio::task::spawn_blocking(move || upload_windows::Windows::open_for(&path, long_tdt))
+            .await
     };
     let windows = match opened {
         Ok(Ok(Some(windows))) => windows,
