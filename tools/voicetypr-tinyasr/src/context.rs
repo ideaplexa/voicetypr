@@ -70,10 +70,9 @@ impl ContextGraph {
                 variants.push(titled);
             }
             for v in variants {
-                if let Some(ids) = bpe.encode_phrase(&v) {
-                    if ids.len() >= 2 && ids.len() <= 12 && !seqs.contains(&ids) {
-                        seqs.push(ids);
-                    }
+                if let Some(ids) = bpe.encode_phrase(&v)
+                    && ids.len() >= 2 && ids.len() <= 12 && !seqs.contains(&ids) {
+                    seqs.push(ids);
                 }
             }
         }
@@ -347,7 +346,7 @@ pub fn extract_phrases(pieces: &[String], allowed_ids: &[u32], sources: &[(&str,
             let ends_sent = raw.ends_with(['.', '!', '?', '…', '\n']);
             let cleaned = clean_token(raw);
             let char_len = cleaned.chars().count();
-            if char_len < 3 || char_len > 32 || !is_pronounceable(cleaned) {
+            if !(3..=32).contains(&char_len) || !is_pronounceable(cleaned) {
                 prev_sent_end = ends_sent;
                 prev_title_word = None;
                 continue;
@@ -385,16 +384,15 @@ pub fn extract_phrases(pieces: &[String], allowed_ids: &[u32], sources: &[(&str,
             // For chat/contact titles (e.g. "Pavel Durov"), also consider adjacent 2-word names
             // when at least one word is rare or capitalized.
             if is_title && n_pieces <= 6 {
-                if let Some((ref prev_w, prev_n)) = prev_title_word {
-                    if prev_n + n_pieces >= 3 && prev_n + n_pieces <= 9 {
-                        let mut bigram = String::with_capacity(prev_w.len() + 1 + cleaned.len());
-                        bigram.push_str(prev_w);
-                        bigram.push(' ');
-                        bigram.push_str(cleaned);
-                        let bigram_key = to_lower(&bigram);
-                        let score = src_weight * ((prev_n + n_pieces) as f32 + 1.5);
-                        add_cand(bigram_key, bigram, score);
-                    }
+                if let Some((ref prev_w, prev_n)) = prev_title_word
+                    && prev_n + n_pieces >= 3 && prev_n + n_pieces <= 9 {
+                    let mut bigram = String::with_capacity(prev_w.len() + 1 + cleaned.len());
+                    bigram.push_str(prev_w);
+                    bigram.push(' ');
+                    bigram.push_str(cleaned);
+                    let bigram_key = to_lower(&bigram);
+                    let score = src_weight * ((prev_n + n_pieces) as f32 + 1.5);
+                    add_cand(bigram_key, bigram, score);
                 }
                 prev_title_word = Some((String::from(cleaned), n_pieces));
             } else {
@@ -411,7 +409,7 @@ pub fn extract_phrases(pieces: &[String], allowed_ids: &[u32], sources: &[(&str,
 }
 
 fn clean_token(raw: &str) -> &str {
-    let s = raw.trim_start_matches(|c: char| matches!(c, '@' | '#' | '(' | '[' | '{' | '"' | '\'' | '«' | '“' | '—' | '–' | '-'));
+    let s = raw.trim_start_matches(['@', '#', '(', '[', '{', '"', '\'', '«', '“', '—', '–', '-']);
     s.trim_end_matches(|c: char| !c.is_alphanumeric())
 }
 

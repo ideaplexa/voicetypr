@@ -5,7 +5,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::F32Ext;
 use crate::kernels::{self, Packed};
 use crate::Word;
@@ -94,7 +94,7 @@ fn f16_to_f32(bits: u16) -> f32 {
 
 #[inline]
 fn gelu(x: f32) -> f32 {
-    0.5 * x * (1.0 + kernels::tanh(0.7978845608 * (x + 0.044715 * x * x * x)))
+    0.5 * x * (1.0 + kernels::tanh(0.797_884_6 * (x + 0.044715 * x * x * x)))
 }
 
 fn layer_norm(x: &[f32], w: &[f32], b: &[f32], out: &mut [f32]) {
@@ -401,6 +401,7 @@ impl TinyPar {
             };
             let sim_prev3 = if i > 0 {
                 let mut u = BTreeSet::new();
+                #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
                 for k in i.saturating_sub(3)..i {
                     u.extend(c_sets[k].iter().cloned());
                 }
@@ -485,6 +486,7 @@ impl TinyPar {
                         }
                     }
                     let mut sum = 0.0f32;
+                    #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
                     for j in 0..n {
                         let w = kernels::exp(scores[j] - mx);
                         scores[j] = w;
@@ -687,7 +689,7 @@ fn starts_lowercase(s: &str) -> bool {
 
 #[inline]
 fn is_sent_end(s: &str) -> bool {
-    let t = s.trim_end_matches(|c: char| matches!(c, '"' | '\'' | '»' | '”' | ')' | ']'));
+    let t = s.trim_end_matches(['"', '\'', '»', '”', ')', ']']);
     if t.ends_with("...") || t.ends_with('…') {
         return false;
     }
@@ -911,8 +913,8 @@ impl TinyPar {
             let s_refs: Vec<&str> = sents[start..end].iter().map(String::as_str).collect();
             let pr = self.predict_probs(&s_refs, &pauses[start..end], lang_code);
             let write_from = if start == 0 { 1 } else { 4.min(pr.len()) };
-            for k in write_from..pr.len() {
-                all_probs[start + k] = pr[k];
+            if write_from < pr.len() {
+                all_probs[start + write_from..start + pr.len()].copy_from_slice(&pr[write_from..]);
             }
             if end >= n {
                 break;

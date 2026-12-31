@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::kernels::{Packed, gemm, sigmoid, tanh};
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::F32Ext;
 use crate::onnx::Graph;
 

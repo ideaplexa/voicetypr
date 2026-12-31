@@ -28,14 +28,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::f64::consts::PI;
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::{F32Ext, F64Ext};
 use crate::kernels::{Linear, Packed, Quant, Weight, gelu_inplace, gemm, gemm_attn_qk, gemm_attn_wv, layer_norm_inplace, ln, softmax_inplace};
 use crate::par;
 use crate::pool::{clear, give};
 
 /// Sample rate `predict` expects.
-
 pub const SAMPLE_RATE: u32 = 16_000;
 const N_FFT: usize = 400;
 const HOP: usize = 160;
@@ -168,7 +167,7 @@ impl<'a> Reader<'a> {
                     .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
                     .collect();
                 let packed = self.take(n / 2)?;
-                if cols % group == 0 && group % 16 == 0 {
+                if cols.is_multiple_of(group) && group % 16 == 0 {
                     let gpr = cols / group;
                     let q = Quant::new(
                         rows,
@@ -178,7 +177,7 @@ impl<'a> Reader<'a> {
                         |j, kk| {
                             let i = j * cols + kk;
                             let b = packed[i / 2];
-                            (if i % 2 == 0 { b & 15 } else { b >> 4 }) as i8 - 8
+                            (if i.is_multiple_of(2) { b & 15 } else { b >> 4 }) as i8 - 8
                         },
                         |j, c| scales[j * gpr + c],
                     );
@@ -202,6 +201,7 @@ impl<'a> Reader<'a> {
     /// baking `q_scale = 1/sqrt(dh)` into `q` and fusing all three into one (3d x d) `Linear`.
     #[cold]
     fn linear_qkv(&mut self, d: usize, q_scale: f32) -> Result<Linear, &'static str> {
+        #[expect(clippy::type_complexity, reason = "mirror the serialized tensor layout")]
         let read_raw = |r: &mut Self| -> Result<(u8, usize, Vec<f32>, &'a [u8], Vec<f32>), &'static str> {
             let kind = r.u8()?;
             if r.u32()? != d || r.u32()? != d {
@@ -239,7 +239,7 @@ impl<'a> Reader<'a> {
             bias[i] = q_b[i] * q_scale;
         }
         bias[2 * d..].copy_from_slice(&v_b);
-        let w = if k0 == 1 && k1 == 1 && k2 == 1 && g0 == g1 && g0 == g2 && d % g0 == 0 && g0 % 16 == 0 {
+        let w = if k0 == 1 && k1 == 1 && k2 == 1 && g0 == g1 && g0 == g2 && d.is_multiple_of(g0) && g0 % 16 == 0 {
             let gpr = d / g0;
             let q = Quant::new(
                 3 * d,
@@ -256,7 +256,7 @@ impl<'a> Reader<'a> {
                     };
                     let i = jj * d + kk;
                     let b = pk[i / 2];
-                    (if i % 2 == 0 { b & 15 } else { b >> 4 }) as i8 - 8
+                    (if i.is_multiple_of(2) { b & 15 } else { b >> 4 }) as i8 - 8
                 },
                 |j, c| {
                     if j < d {
@@ -774,20 +774,24 @@ struct Fft400 {
 impl Fft400 {
     fn new() -> Self {
         let mut hann = [0.0f32; N_FFT];
+        #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
         for n in 0..N_FFT {
             hann[n] = (0.5 - 0.5 * (2.0 * PI * n as f64 / N_FFT as f64).cos()) as f32;
         }
         let mut tw16 = [(0.0f32, 0.0f32); 8];
+        #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
         for k in 0..8 {
             let a = -2.0 * PI * k as f64 / 16.0;
             tw16[k] = (a.cos() as f32, a.sin() as f32);
         }
         let mut tw25 = [(0.0f32, 0.0f32); 25];
+        #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
         for k in 0..25 {
             let a = -2.0 * PI * k as f64 / 25.0;
             tw25[k] = (a.cos() as f32, a.sin() as f32);
         }
         let mut tw400 = [(0.0f32, 0.0f32); N_FFT];
+        #[expect(clippy::needless_range_loop, reason = "keep matrix and signal indices explicit")]
         for k in 0..N_FFT {
             let a = -2.0 * PI * k as f64 / N_FFT as f64;
             tw400[k] = (a.cos() as f32, a.sin() as f32);

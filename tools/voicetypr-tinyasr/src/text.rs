@@ -1,6 +1,6 @@
 //! Words out of tokens, and the demo's text touches: sentence ends, capitals, paired quotes.
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 use crate::compat::F64Ext;
 use alloc::string::String;
 use alloc::vec::Vec;

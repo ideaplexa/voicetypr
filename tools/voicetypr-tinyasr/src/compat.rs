@@ -3,10 +3,10 @@
 //! In `std` builds this module is empty and the inherent methods are used; `no_std` builds call the host's C libm
 //! (on wasm32, Rust's compiler-builtins provides these symbols).
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 pub(crate) use libm_shim::{F32Ext, F64Ext};
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 mod libm_shim {
     #![allow(unsafe_code, dead_code)]
 
