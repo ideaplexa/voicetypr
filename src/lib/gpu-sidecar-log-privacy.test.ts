@@ -9,6 +9,7 @@ const AUDITED = new Set([
   'err', // io and spawn errors: no path in their text
   'err.classify()',
   'err.column()',
+  'encode_ms', // numeric warm-probe encode duration in ms
   'error', // strings built in this file
   'gpu_available',
   'known', // a sidecar error code from a fixed list
@@ -22,6 +23,7 @@ const AUDITED = new Set([
   'request_kind', // "probe" or "transcription"
   'response.id()',
   'search_dirs.len() * SIDECAR_CANDIDATES.len()',
+  'self.is_permanently_refused()', // boolean session refusal latch
   'status',
 ]);
 

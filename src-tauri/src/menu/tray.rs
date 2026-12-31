@@ -287,9 +287,8 @@ pub(super) async fn snapshot(
         let selected = effective_active_id.as_deref() == Some(&id);
         engines.push((format!("remote_{id}"), name, "network".into(), selected));
     }
-    let cloud_model =
-        crate::cloud_stt::CloudProvider::from_id(&engine_hint).map(|p| p.selected_model(app).id);
-    let languages = super::languages::supported(effective_model, &engine_hint, cloud_model);
+    let languages =
+        crate::commands::speech_language::supported_for_source(app, &engine_hint, effective_model);
     let has_history = include_history
         && app.store("transcriptions").ok().is_some_and(|store| {
             crate::commands::audio::page_history_keys(store.keys(), 5)

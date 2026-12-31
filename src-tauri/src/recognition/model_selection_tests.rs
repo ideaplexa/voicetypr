@@ -94,3 +94,139 @@ fn any_available_is_false_when_nothing_is_ready() {
 
     assert!(!snapshot.any_available());
 }
+
+#[test]
+fn bangla_user_with_parakeet_v3_and_installed_bn_tinyasr_selects_tinyasr() {
+    let bn_pack = crate::tinyasr::catalog::pack("bn").expect("bn pack in catalog");
+    let parakeet = vec!["parakeet-tdt-0.6b-v3".to_string()];
+
+    // Parakeet V3 does not cover Bangla ("bn"); the installed TinyASR `bn` pack
+    // must win instead of being hijacked by language-unaware Parakeet V3.
+    let selected = super::choose_auto_selected_model("bn", None, &parakeet, &[], &[bn_pack], None);
+    assert_eq!(
+        selected,
+        Some(("tinyasr".to_string(), "tinyasr".to_string()))
+    );
+
+    // Even if Whisper `small` is also downloaded (not in `route.ready` because
+    // Whisper `small` fails accuracy for Bangla), installed `bn` TinyASR wins.
+    let whisper = vec!["small".to_string()];
+    let selected_with_whisper =
+        super::choose_auto_selected_model("bn", None, &parakeet, &whisper, &[bn_pack], None);
+    assert_eq!(
+        selected_with_whisper,
+        Some(("tinyasr".to_string(), "tinyasr".to_string()))
+    );
+}
+
+#[test]
+fn bangla_user_with_no_models_installed_gets_offline_tinyasr_recommendation_not_cloud() {
+    use crate::recognition::router::{
+        language_download_choice, recommendation, route, Choice, Facts, Gpu, LanguageDownload,
+        Machine,
+    };
+
+    let downloaded = std::collections::BTreeSet::new();
+    let facts = Facts {
+        machine: Machine::WindowsX64 {
+            gpu: Gpu::None,
+            parakeet_cpu: true,
+        },
+        language: "bn",
+        spoken: &["bn"],
+        downloaded: &downloaded,
+        cloud_keys: &[],
+        cloud_models: &[],
+        cloud_allowed: false,
+    };
+    let routed = route(&facts);
+    assert!(
+        matches!(
+            language_download_choice(&routed, "bn"),
+            LanguageDownload::Model(Choice {
+                engine: "tinyasr",
+                model: "bn",
+                ..
+            })
+        ),
+        "expected offline TinyASR bn pack instead of Cloud, got {:?}",
+        language_download_choice(&routed, "bn")
+    );
+    assert!(
+        matches!(
+            recommendation(&facts),
+            Some(Choice {
+                engine: "tinyasr",
+                model: "bn",
+                ..
+            })
+        ),
+        "expected router recommendation to pick offline TinyASR bn pack, got {:?}",
+        recommendation(&facts)
+    );
+}
+
+#[test]
+fn installed_bn_tinyasr_pack_does_not_claim_coverage_for_ja_or_ta_in_auto_selection() {
+    let bn_pack = crate::tinyasr::catalog::pack("bn").expect("bn pack in catalog");
+    let parakeet = vec!["parakeet-tdt-0.6b-v3".to_string()];
+
+    // With Parakeet V3 + only `bn` TinyASR installed, Japanese ("ja") and
+    // Tamil ("ta") must NOT select `tinyasr`.
+    for lang in ["ja", "ta"] {
+        let with_parakeet =
+            super::choose_auto_selected_model(lang, None, &parakeet, &[], &[bn_pack], None);
+        assert_ne!(
+            with_parakeet.as_ref().map(|(e, _)| e.as_str()),
+            Some("tinyasr"),
+            "installed bn pack must not claim {lang}"
+        );
+
+        let only_bn = super::choose_auto_selected_model(lang, None, &[], &[], &[bn_pack], None);
+        assert_eq!(
+            only_bn, None,
+            "installed bn pack alone must not auto-select for {lang}"
+        );
+    }
+
+    // Multi-language pack `ta-te-kn-ml` covers Tamil ("ta"), not Bangla ("bn").
+    let dravidian = crate::tinyasr::catalog::pack("ta-te-kn-ml").expect("ta-te-kn-ml pack");
+    assert_eq!(
+        super::choose_auto_selected_model("ta", None, &parakeet, &[], &[dravidian], None),
+        Some(("tinyasr".to_string(), "tinyasr".to_string()))
+    );
+    assert_ne!(
+        super::choose_auto_selected_model("bn", None, &parakeet, &[], &[dravidian], None)
+            .as_ref()
+            .map(|(e, _)| e.as_str()),
+        Some("tinyasr")
+    );
+}
+
+#[test]
+fn ku_ky_or_installed_tinyasr_packs_are_not_hijacked_by_parakeet_english_fallback() {
+    let parakeet = vec!["parakeet-tdt-0.6b-v3".to_string()];
+    let whisper = vec!["large-v3-turbo".to_string()];
+    let cases = [
+        ("ku", crate::tinyasr::catalog::pack("ku").expect("ku pack")),
+        (
+            "ky",
+            crate::tinyasr::catalog::pack("kk-ky").expect("kk-ky pack"),
+        ),
+        (
+            "or",
+            crate::tinyasr::catalog::pack("gu-bn-pa-si-or-as").expect("or pack"),
+        ),
+    ];
+
+    for (language, pack) in cases {
+        let selected =
+            super::choose_auto_selected_model(language, None, &parakeet, &whisper, &[pack], None);
+        assert_eq!(
+            selected,
+            Some(("tinyasr".to_string(), "tinyasr".to_string())),
+            "Parakeet/Whisper must not hijack {language} via English fallback ahead of installed TinyASR pack {}",
+            pack.id
+        );
+    }
+}

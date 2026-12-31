@@ -3,7 +3,7 @@
 use super::{get_pending_language, ChoiceGuard, EngineSwitch, PendingLanguage, Source};
 use crate::commands::settings::{GuardedModelChange, Settings};
 use crate::recognition::router::{
-    language_download_choice, Choice, LanguageDownload, Reason, Route,
+    language_download_choice, Choice, Evidence, LanguageDownload, Reason, Route,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
@@ -119,6 +119,11 @@ pub(crate) async fn label(app: &AppHandle, engine: &str, model: &str) -> String 
                     .find(|m| m.name == model)
                     .map(|m| m.display_name)
             }),
+        "tinyasr" => Some(if model == "tinyasr" {
+            "TinyASR".to_string()
+        } else {
+            format!("TinyASR ({model})")
+        }),
         _ => None,
     };
     found.unwrap_or_else(|| model.to_string())
@@ -234,7 +239,11 @@ pub(super) fn decide_language(
 fn next_settings(mut settings: Settings, language: &str, target: Option<Choice>) -> Settings {
     settings.speech_language = language.into();
     if let Some(target) = target {
-        settings.current_model = target.model.into();
+        settings.current_model = if target.engine == "tinyasr" {
+            "tinyasr".into()
+        } else {
+            target.model.into()
+        };
         settings.current_model_engine = target.engine.into();
     }
     settings
@@ -313,11 +322,20 @@ impl PendingLanguage {
         {
             return None;
         }
+        let to = if target.engine == "tinyasr" {
+            Source {
+                engine: download.engine.clone(),
+                model: "tinyasr".into(),
+                label: download.label.clone(),
+            }
+        } else {
+            download.clone()
+        };
         let switch = EngineSwitch {
             language: self.language.clone(),
             from_language: self.from_language.clone(),
             from: self.from.clone(),
-            to: download.clone(),
+            to,
             reason: target.reason,
             after_download: true,
         };
@@ -333,6 +351,40 @@ impl PendingLanguage {
         let next = next_settings(settings, &switch.language, Some(target));
         Some((next, guard, switch))
     }
+}
+
+pub(super) fn resolve_downloaded_choice(
+    route: &Route,
+    language: &str,
+    engine: &str,
+    model: &str,
+) -> Option<Choice> {
+    if let Some(choice) = route
+        .best
+        .into_iter()
+        .chain(route.others.iter().copied())
+        .find(|choice| choice.engine == engine && choice.model == model)
+    {
+        return Some(choice);
+    }
+    if engine == "tinyasr" {
+        if let LanguageDownload::Model(choice) = language_download_choice(route, language) {
+            if choice.engine == "tinyasr" && choice.model == model {
+                return Some(choice);
+            }
+        }
+        if let Ok(pack) = crate::tinyasr::catalog::pack(model) {
+            if language == "auto" || pack.languages.iter().any(|l| l == language) {
+                return Some(Choice {
+                    engine: "tinyasr",
+                    model: pack.id.as_str(),
+                    reason: Reason::OnlyOption,
+                    evidence: Evidence::OnlyOption,
+                });
+            }
+        }
+    }
+    None
 }
 
 async fn switch_to_downloaded(app: &AppHandle, request: &PendingLanguage) -> Result<(), String> {
@@ -364,11 +416,8 @@ async fn switch_to_downloaded(app: &AppHandle, request: &PendingLanguage) -> Res
     if resolution.honoured() || !crate::recognition::is_downloaded(app, &download.model).await {
         return Ok(());
     }
-    let Some(target) = route
-        .best
-        .into_iter()
-        .chain(route.others)
-        .find(|choice| choice.engine == download.engine && choice.model == download.model)
+    let Some(target) =
+        resolve_downloaded_choice(&route, language, &download.engine, &download.model)
     else {
         return Ok(());
     };

@@ -165,20 +165,53 @@ pub fn route(facts: &Facts) -> Route {
     }
 }
 
+fn tinyasr_offline_choice(language: &str) -> Option<Choice> {
+    let pack = crate::tinyasr::catalog::matching(language, |_| true)?;
+    Some(Choice {
+        engine: "tinyasr",
+        model: pack.id.as_str(),
+        reason: Reason::OnlyOption,
+        evidence: Evidence::OnlyOption,
+    })
+}
+
 pub(crate) fn recommendation(facts: &Facts) -> Option<Choice> {
     let ranked = route(facts);
     let small_is_fallback = ranked
         .best
         .is_some_and(|choice| choice.engine == "parakeet");
-    ranked.best.into_iter().chain(ranked.others).find(|choice| {
-        choice.reason.allows_automatic_choice()
-            && !(small_is_fallback && choice.model == MULTILINGUAL_SMALL)
-            && matches!(choice.engine, "whisper" | "parakeet")
-            && facts.spoken.iter().all(|language| {
-                speaks(choice.engine, choice.model, language)
-                    && (choice.model != MULTILINGUAL_SMALL || small_meets_cutoff(language))
-            })
-    })
+    ranked
+        .best
+        .into_iter()
+        .chain(ranked.others)
+        .find(|choice| {
+            choice.reason.allows_automatic_choice()
+                && !(small_is_fallback && choice.model == MULTILINGUAL_SMALL)
+                && matches!(choice.engine, "whisper" | "parakeet")
+                && facts.spoken.iter().all(|language| {
+                    speaks(choice.engine, choice.model, language)
+                        && (choice.model != MULTILINGUAL_SMALL || small_meets_cutoff(language))
+                })
+        })
+        .or_else(|| {
+            // When no Whisper/Parakeet model qualifies and Whisper's own WER
+            // does not meet the cutoff (e.g. Bangla / Indic on Windows CPU),
+            // recommend the offline TinyASR pack if it covers all spoken languages.
+            if qualifies(whisper_wer(facts.language).1, MAX_RECOMMENDED_WER) {
+                return None;
+            }
+            let pack = crate::tinyasr::catalog::matching(facts.language, |_| true)?;
+            facts
+                .spoken
+                .iter()
+                .all(|lang| *lang == "auto" || pack.languages.iter().any(|l| l == lang))
+                .then_some(Choice {
+                    engine: "tinyasr",
+                    model: pack.id.as_str(),
+                    reason: Reason::OnlyOption,
+                    evidence: Evidence::OnlyOption,
+                })
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,7 +233,11 @@ pub(crate) fn language_download_choice(route: &Route, language: &str) -> Languag
         Some(choice) if qualifies(whisper_wer(language).1, MAX_RECOMMENDED_WER) => {
             LanguageDownload::Model(*choice)
         }
-        Some(_) => LanguageDownload::Cloud,
-        None => LanguageDownload::None,
+        Some(_) => tinyasr_offline_choice(language)
+            .map(LanguageDownload::Model)
+            .unwrap_or(LanguageDownload::Cloud),
+        None => tinyasr_offline_choice(language)
+            .map(LanguageDownload::Model)
+            .unwrap_or(LanguageDownload::None),
     }
 }

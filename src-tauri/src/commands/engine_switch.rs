@@ -21,7 +21,7 @@ pub(crate) use pending::{
     remember, while_choice_is_current,
 };
 #[cfg(test)]
-use pending::{switch_target, take_pending};
+use pending::{resolve_downloaded_choice, switch_target, take_pending};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 use tauri::AppHandle;

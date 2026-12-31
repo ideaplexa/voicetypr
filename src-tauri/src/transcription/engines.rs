@@ -82,10 +82,12 @@ fn use_whisper_vulkan(mode: &str, audio_ctx: Option<i32>) -> bool {
     mode != "cpu" && audio_ctx.is_none()
 }
 
-/// Auto mode skips the Vulkan sidecar once it has failed; GPU mode always tries it.
-#[cfg(target_os = "windows")]
-fn tries_gpu(mode: &str, gpu_available: Option<bool>) -> bool {
-    mode == "gpu" || gpu_available != Some(false)
+/// Auto mode skips the Vulkan sidecar once it has failed; GPU mode retries
+/// transient failures, but a permanent session refusal (`no_suitable_gpu`,
+/// `gpu_unsuitable`, `cpu_isa_unsupported`) blocks retries even in GPU mode.
+#[cfg(any(target_os = "windows", test))]
+fn tries_gpu(mode: &str, gpu_available: Option<bool>, permanently_refused: bool) -> bool {
+    !permanently_refused && (mode == "gpu" || gpu_available != Some(false))
 }
 
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
@@ -147,12 +149,12 @@ where
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     let mut reload_parakeet = {
         use crate::parakeet::manager::WhisperBackend;
-        let gpu_available = app
-            .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
-            .status()
-            .await
-            .gpu_available;
-        let backend = if use_whisper_vulkan(&mode, audio_ctx) && tries_gpu(&mode, gpu_available) {
+        let gpu_client = app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>();
+        let gpu_available = gpu_client.status().await.gpu_available;
+        let permanently_refused = gpu_client.is_permanently_refused();
+        let backend = if use_whisper_vulkan(&mode, audio_ctx)
+            && tries_gpu(&mode, gpu_available, permanently_refused)
+        {
             WhisperBackend::Vulkan
         } else {
             WhisperBackend::Cpu { speed_mode }
@@ -173,7 +175,8 @@ where
 
         let gpu_client = app.state::<crate::whisper::gpu_sidecar::GpuSidecarClient>();
         let status = gpu_client.status().await;
-        let should_try_gpu = tries_gpu(&mode, status.gpu_available);
+        let permanently_refused = gpu_client.is_permanently_refused();
+        let should_try_gpu = tries_gpu(&mode, status.gpu_available, permanently_refused);
 
         if should_try_gpu {
             // Plan 060.1: mark the ACTUAL attempt BEFORE the await. Success-only
@@ -249,7 +252,11 @@ where
             }
         } else {
             preserve_gpu_status = true;
-            log::info!("Skipping Vulkan sidecar in auto mode after previous GPU failure");
+            if permanently_refused {
+                log::info!("Skipping Vulkan sidecar after permanent GPU refusal for this session");
+            } else {
+                log::info!("Skipping Vulkan sidecar in auto mode after previous GPU failure");
+            }
         }
     }
 

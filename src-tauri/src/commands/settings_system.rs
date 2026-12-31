@@ -404,6 +404,13 @@ pub async fn get_transcription_acceleration_status(
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn should_return_structured_refusal_status(
+    status: &crate::whisper::gpu_sidecar::AccelerationRuntimeStatus,
+) -> bool {
+    crate::whisper::gpu_sidecar::is_permanent_gpu_refusal_code(&status.diagnostic_code)
+}
+
 #[tauri::command]
 pub async fn test_transcription_acceleration(
     app: AppHandle,
@@ -439,8 +446,46 @@ pub async fn test_transcription_acceleration(
         // Unload the failed sidecar (mirror transcription/warm-preload) so its model doesn't stay resident.
         if let Err(error) = client.probe(&app, &model_path, &mode).await {
             client.abort_active_process().await;
+            let status = client.status().await;
+            if should_return_structured_refusal_status(&status) {
+                return Ok(status);
+            }
             return Err(error);
         }
         Ok(client.status().await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_return_structured_refusal_status;
+    use crate::whisper::gpu_sidecar::AccelerationRuntimeStatus;
+
+    fn status_with_code(code: &str) -> AccelerationRuntimeStatus {
+        AccelerationRuntimeStatus {
+            mode: "auto".into(),
+            effective_backend: "cpu".into(),
+            gpu_available: Some(false),
+            message: "refused".into(),
+            last_error: Some(code.into()),
+            diagnostic_code: code.into(),
+            recommended_action: "gpu_refused".into(),
+        }
+    }
+
+    #[test]
+    fn permanent_gpu_and_isa_refusals_return_structured_status_to_ui() {
+        for code in ["no_suitable_gpu", "gpu_unsuitable", "cpu_isa_unsupported"] {
+            assert!(
+                should_return_structured_refusal_status(&status_with_code(code)),
+                "expected structured refusal return for {code}"
+            );
+        }
+        for code in ["sidecar_timeout", "vulkan_loader_missing", "ready"] {
+            assert!(
+                !should_return_structured_refusal_status(&status_with_code(code)),
+                "did not expect structured refusal return for {code}"
+            );
+        }
     }
 }

@@ -16,6 +16,25 @@ pub(crate) async fn normalize_for_active_source<R: Runtime>(
         .unwrap_or_else(|| crate::whisper::languages::validate_language(Some(language)).to_string())
 }
 
+/// Languages supported by the given source. For TinyASR, only languages
+/// covered by actually installed packs are returned so menus never advertise
+/// uninstalled catalog packs.
+pub(crate) fn supported_for_source<R: Runtime>(
+    app: &AppHandle<R>,
+    engine: &str,
+    model: &str,
+) -> Vec<(String, String)> {
+    if engine == "tinyasr" && model == "tinyasr" {
+        let installed = crate::tinyasr::manager::root(app)
+            .map(|dir| crate::tinyasr::manager::installed(&dir))
+            .unwrap_or_default();
+        return crate::menu::languages::supported_tinyasr_installed(&installed);
+    }
+    let cloud_model = crate::cloud_stt::CloudProvider::from_id(engine)
+        .map(|provider| provider.selected_model(app).id);
+    crate::menu::languages::supported(model, engine, cloud_model)
+}
+
 /// What a local or cloud source will do with the user's language. A cloud
 /// provider's languages depend on its selected model (Deepgram Nova 2 vs 3).
 pub(crate) fn resolve_for_source<R: Runtime>(
@@ -24,6 +43,12 @@ pub(crate) fn resolve_for_source<R: Runtime>(
     model: &str,
     language: &str,
 ) -> crate::menu::languages::LanguageResolution {
+    if engine == "tinyasr" && model == "tinyasr" {
+        let installed = crate::tinyasr::manager::root(app)
+            .map(|dir| crate::tinyasr::manager::installed(&dir))
+            .unwrap_or_default();
+        return crate::menu::languages::resolve_tinyasr_installed(&installed, language);
+    }
     let cloud_model = crate::cloud_stt::CloudProvider::from_id(engine)
         .map(|provider| provider.selected_model(app).id);
     crate::menu::languages::resolve(engine, model, cloud_model, language)
@@ -195,8 +220,7 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
     let remote = is_remote(&app).await;
     let cloud = crate::cloud_stt::CloudProvider::from_id(engine);
     let supported = (!remote).then(|| {
-        let cloud_model = cloud.map(|provider| provider.selected_model(&app).id);
-        crate::menu::languages::supported(&settings.current_model, engine, cloud_model)
+        supported_for_source(&app, engine, &settings.current_model)
             .into_iter()
             .map(|(code, _)| code)
             .collect()
@@ -276,25 +300,30 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
         .collect();
     let on_device = !remote && matches!(engine, "whisper" | "parakeet" | "tinyasr");
     let alternative = best_alternative(resolution.requested(), on_device, &cloud_with_key, &ready);
-    let routed = if on_device && alternative.is_none() {
+    let offer = if on_device && alternative.is_none() {
         let requested = resolution.requested();
         let spoken = super::settings::normalize_spoken_languages(
             settings.spoken_languages.clone(),
             requested,
         );
-        Some(
-            crate::recognition::route_now(&app, requested, &spoken)
-                .await
-                .best,
-        )
+        let route = crate::recognition::route_now(&app, requested, &spoken).await;
+        Some(crate::recognition::router::language_download_choice(
+            &route, requested,
+        ))
     } else {
         None
     };
-    let no_local_model = matches!(routed, Some(None));
+    let no_local_model = matches!(
+        offer,
+        Some(
+            crate::recognition::router::LanguageDownload::Cloud
+                | crate::recognition::router::LanguageDownload::None
+        )
+    );
     // Only a model that is not here yet, and never the selected one.
-    let to_download = match routed.flatten() {
-        Some(choice)
-            if choice.model != settings.current_model
+    let to_download = match offer {
+        Some(crate::recognition::router::LanguageDownload::Model(choice))
+            if (choice.engine, choice.model) != (engine, settings.current_model.as_str())
                 && !crate::recognition::is_downloaded(&app, choice.model).await =>
         {
             Some(choice)

@@ -63,6 +63,7 @@ enum Response<'a> {
         ok: bool,
         backend: &'a str,
         load_time_ms: u64,
+        probe_encode_ms: u64,
     },
     Transcription {
         id: u64,
@@ -102,7 +103,53 @@ struct TranscriptionOutput {
     audio_duration_ms: u64,
 }
 
+/// Maximum acceptable warm dummy encode duration (ms) for a GPU to qualify
+/// as suitable for Vulkan acceleration. Fast dGPUs and capable iGPUs finish
+/// well under 1s; broken or slow adapters take several seconds or hang.
+const PROBE_MAX_ENCODE_MS: u64 = 4_000;
+
+/// Abort timeout for pass 1 of the probe (allows initial Vulkan shader/pipeline
+/// compilation without falsely timing out a capable GPU).
+const PROBE_COLD_PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Abort timeout for pass 2 (steady-state warm pass) when pass 1 exceeded
+/// `PROBE_MAX_ENCODE_MS`.
+const PROBE_WARM_PASS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Length of the 16 kHz mono dummy buffer used for the warm probe encode (1.0s).
+const PROBE_AUDIO_SAMPLES: usize = 16_000;
+
+/// Explicit CI-only opt-in for running CPU-only Haswell SDE instruction checks
+/// against the compiled sidecar binary on a GPU-less Windows runner. Production
+/// spawns strip this variable and always fail closed.
+const TEST_CPU_FALLBACK_ENV: &str = "VOICETYPR_SIDECAR_TEST_CPU_FALLBACK";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeviceSelection {
+    VulkanDevice(usize),
+    TestCpuFallback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContextError {
+    code: &'static str,
+    message: String,
+}
+
+impl ContextError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 fn main() {
+    // Select and pin the Vulkan device BEFORE spawning `read_requests` so
+    // process environment changes happen strictly single-threaded and any
+    // untrusted inherited `GGML_VK_VISIBLE_DEVICES` is stripped first.
+    let device_selection = prepare_vulkan_device_selection();
     let cancel = Arc::new(AtomicU64::new(NO_CANCEL));
     let requests = read_requests(io::BufReader::new(io::stdin()), cancel.clone());
     let mut cache: Option<CachedContext> = None;
@@ -110,7 +157,7 @@ fn main() {
         requests,
         &cancel,
         &mut io::stdout(),
-        |request, cancelled| handle_request(request, &mut cache, cancelled),
+        |request, cancelled| handle_request(request, &mut cache, &device_selection, cancelled),
     );
 }
 
@@ -238,6 +285,7 @@ impl Request {
 fn handle_request(
     request: Request,
     cache: &mut Option<CachedContext>,
+    device_selection: &Result<DeviceSelection, ContextError>,
     cancelled: Cancelled,
 ) -> Response<'static> {
     match request {
@@ -248,18 +296,34 @@ fn handle_request(
         },
         Request::Probe { id, model_path } => {
             let started = Instant::now();
-            match ensure_context(cache, &model_path) {
-                Ok(_) => Response::Probe {
-                    id,
-                    ok: true,
-                    backend: "vulkan",
-                    load_time_ms: elapsed_millis_u64(started),
-                },
-                Err(message) => Response::Error {
+            match ensure_context(cache, &model_path, device_selection, "probe_failed") {
+                Ok(ctx) => {
+                    let load_time_ms = elapsed_millis_u64(started);
+                    match run_probe_encode(ctx) {
+                        Ok(probe_encode_ms) => Response::Probe {
+                            id,
+                            ok: true,
+                            backend: "vulkan",
+                            load_time_ms,
+                            probe_encode_ms,
+                        },
+                        Err(err) => {
+                            // Do not keep an unsuitable GPU context resident in VRAM.
+                            cache.take();
+                            Response::Error {
+                                id,
+                                ok: false,
+                                code: err.code,
+                                message: err.message,
+                            }
+                        }
+                    }
+                }
+                Err(err) => Response::Error {
                     id,
                     ok: false,
-                    code: "probe_failed",
-                    message,
+                    code: err.code,
+                    message: err.message,
                 },
             }
         }
@@ -275,12 +339,12 @@ fn handle_request(
             if cancelled.get() {
                 return cancelled_response(id);
             }
-            match ensure_context(cache, &model_path) {
-                Err(message) => Response::Error {
+            match ensure_context(cache, &model_path, device_selection, "context_failed") {
+                Err(err) => Response::Error {
                     id,
                     ok: false,
-                    code: "context_failed",
-                    message,
+                    code: err.code,
+                    message: err.message,
                 },
                 Ok(_) if cancelled.get() => cancelled_response(id),
                 Ok(ctx) => match transcribe_with_context(
@@ -321,20 +385,129 @@ fn handle_request(
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct VulkanBackendLogObserver {
+    saw_using_vulkan: bool,
+    saw_no_gpu: bool,
+    saw_init_failed: bool,
+}
+
+impl VulkanBackendLogObserver {
+    fn observe(&mut self, line: &str) {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("no gpu found") {
+            self.saw_no_gpu = true;
+        }
+        if lower.contains("failed to initialize") && lower.contains("vulkan") {
+            self.saw_init_failed = true;
+        }
+        if lower.contains("using vulkan") && lower.contains("backend") {
+            self.saw_using_vulkan = true;
+        }
+    }
+
+    fn is_confirmed(&self) -> bool {
+        self.saw_using_vulkan && !self.saw_no_gpu && !self.saw_init_failed
+    }
+
+    fn rejection_reason(&self) -> &'static str {
+        if self.saw_init_failed {
+            "Vulkan backend failed to initialize; whisper.cpp fell back to CPU"
+        } else if self.saw_no_gpu {
+            "whisper.cpp found no usable Vulkan GPU backend and fell back to CPU"
+        } else {
+            "Vulkan backend initialization was not confirmed during Whisper context load"
+        }
+    }
+}
+
+unsafe extern "C" fn whisper_log_observer_callback(
+    _level: whisper_rs::whisper_rs_sys::ggml_log_level,
+    text: *const std::ffi::c_char,
+    user_data: *mut std::ffi::c_void,
+) {
+    if text.is_null() {
+        return;
+    }
+    // SAFETY: whisper.cpp passes NUL-terminated log strings and the live
+    // `VulkanBackendLogObserver` pointer installed by `WhisperLogObserverGuard`.
+    let message = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
+    if !user_data.is_null() {
+        let observer = unsafe { &mut *user_data.cast::<VulkanBackendLogObserver>() };
+        observer.observe(&message);
+    }
+    // Always stderr, never stdout (stdout is the JSON-line protocol).
+    let _ = io::stderr().write_all(message.as_bytes());
+}
+
+struct WhisperLogObserverGuard;
+
+impl WhisperLogObserverGuard {
+    fn install(observer: &mut VulkanBackendLogObserver) -> Self {
+        // SAFETY: `observer` outlives this guard, and `Drop` clears both
+        // whisper.cpp and ggml log callbacks before `observer` can be dropped.
+        unsafe {
+            whisper_rs::set_log_callback(
+                Some(whisper_log_observer_callback),
+                std::ptr::from_mut(observer).cast(),
+            );
+        }
+        Self
+    }
+}
+
+impl Drop for WhisperLogObserverGuard {
+    fn drop(&mut self) {
+        // SAFETY: passing `None` restores default stderr callbacks in both
+        // whisper.cpp and ggml so neither retains the stack observer pointer.
+        unsafe {
+            whisper_rs::set_log_callback(None, std::ptr::null_mut());
+            whisper_rs::whisper_rs_sys::ggml_log_set(None, std::ptr::null_mut());
+        }
+    }
+}
+
 fn ensure_context<'a>(
     cache: &'a mut Option<CachedContext>,
     model_path: &str,
-) -> Result<&'a mut CachedContext, String> {
+    device_selection: &Result<DeviceSelection, ContextError>,
+    load_error_code: &'static str,
+) -> Result<&'a mut CachedContext, ContextError> {
+    // Fail closed: never initialize ggml Vulkan if device selection failed or
+    // found no suitable discrete/integrated GPU.
+    let selection = match device_selection {
+        Ok(selection) => *selection,
+        Err(err) => return Err(err.clone()),
+    };
+
     if cache
         .as_ref()
         .map(|cached| cached.model_path.as_str() != model_path)
         .unwrap_or(true)
     {
-        ensure_preferred_vulkan_device_selected();
         let mut params = WhisperContextParameters::default();
-        params.use_gpu(true);
-        let context = WhisperContext::new_with_params(model_path, params)
-            .map_err(|err| format!("failed to load Vulkan Whisper context: {err}"))?;
+        let use_gpu = matches!(selection, DeviceSelection::VulkanDevice(_));
+        params.use_gpu(use_gpu);
+
+        let mut observer = VulkanBackendLogObserver::default();
+        let context = {
+            let _guard = use_gpu.then(|| WhisperLogObserverGuard::install(&mut observer));
+            WhisperContext::new_with_params(model_path, params).map_err(|err| {
+                ContextError::new(
+                    load_error_code,
+                    format!("failed to load Vulkan Whisper context: {err}"),
+                )
+            })?
+        };
+
+        if use_gpu && !observer.is_confirmed() {
+            drop(context);
+            return Err(ContextError::new(
+                "gpu_unsuitable",
+                observer.rejection_reason(),
+            ));
+        }
+
         cache.replace(CachedContext {
             model_path: model_path.to_string(),
             state: None,
@@ -342,32 +515,205 @@ fn ensure_context<'a>(
         });
     }
 
-    cache
-        .as_mut()
-        .ok_or_else(|| "Vulkan context cache was not initialized".to_string())
+    cache.as_mut().ok_or_else(|| {
+        ContextError::new(load_error_code, "Vulkan context cache was not initialized")
+    })
 }
 
-/// Enumerate Vulkan devices and, unless the user already pinned one via
-/// `GGML_VK_VISIBLE_DEVICES`, set that env var to the preferred discrete GPU
-/// BEFORE the ggml Vulkan backend initializes. This runs inside the sidecar
-/// process only: a driver abort during enumeration kills the sidecar (the main
-/// app then falls back to CPU) and never touches the main process.
-fn ensure_preferred_vulkan_device_selected() {
-    // Explicit override wins and does zero Vulkan work, so a user hitting a bad
-    // driver can bypass enumeration entirely.
-    if std::env::var_os("GGML_VK_VISIBLE_DEVICES").is_some() {
-        eprintln!("GGML_VK_VISIBLE_DEVICES already set; inheriting existing selection");
-        return;
+fn is_test_cpu_fallback_requested(
+    fallback_env: Option<&str>,
+    visible_devices: Option<&str>,
+) -> bool {
+    fallback_env == Some("1")
+        && visible_devices.is_some_and(|v| !v.is_empty() && v.trim().is_empty())
+}
+
+fn encode_env_cstring(value: &str) -> Result<std::ffi::CString, std::ffi::NulError> {
+    std::ffi::CString::new(value)
+}
+
+#[cfg(target_os = "windows")]
+extern "C" {
+    fn _putenv_s(
+        varname: *const std::ffi::c_char,
+        value_string: *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
+}
+
+/// Updates both Rust's process environment (`std::env` / Win32) and the MSVC
+/// CRT `_environ` table read by C++ `std::getenv` in `ggml-vulkan.cpp`.
+///
+/// SAFETY: must be called strictly single-threaded before `read_requests()`
+/// spawns any threads and before ggml initializes.
+unsafe fn sync_process_env_var(name: &str, value: Option<&str>) -> Result<(), String> {
+    let cname = encode_env_cstring(name).map_err(|err| format!("invalid env name: {err}"))?;
+    let cvalue = encode_env_cstring(value.unwrap_or(""))
+        .map_err(|err| format!("invalid env value: {err}"))?;
+    match value {
+        Some(val) => std::env::set_var(name, val),
+        None => std::env::remove_var(name),
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let rc = _putenv_s(cname.as_ptr(), cvalue.as_ptr());
+        if rc != 0 {
+            return Err(format!("_putenv_s({name}) failed with error {rc}"));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (cname, cvalue);
+    }
+    Ok(())
+}
+
+/// Fail-closed validation of Vulkan device enumeration. Any enumeration error
+/// or empty/Other-only result becomes a structured `no_suitable_gpu` error so
+/// ggml never falls through to an implicit default/software adapter.
+fn validate_device_selection(
+    selection: Result<Option<usize>, String>,
+) -> Result<DeviceSelection, ContextError> {
+    match selection {
+        Ok(Some(index)) => Ok(DeviceSelection::VulkanDevice(index)),
+        Ok(None) => Err(ContextError::new(
+            "no_suitable_gpu",
+            "no suitable Vulkan GPU device found",
+        )),
+        Err(error) => Err(ContextError::new(
+            "no_suitable_gpu",
+            format!("Vulkan device enumeration failed: {error}"),
+        )),
+    }
+}
+
+/// Evaluate whether a warm dummy encode duration qualifies the GPU as suitable.
+fn evaluate_probe_encode(encode_ms: u64) -> Result<u64, ContextError> {
+    if encode_ms <= PROBE_MAX_ENCODE_MS {
+        Ok(encode_ms)
+    } else {
+        Err(ContextError::new(
+            "gpu_unsuitable",
+            format!(
+                "Vulkan warm encode took {encode_ms}ms (limit {PROBE_MAX_ENCODE_MS}ms); GPU is too slow or unsuitable"
+            ),
+        ))
+    }
+}
+
+fn build_probe_audio() -> Vec<f32> {
+    let mut audio = Vec::with_capacity(PROBE_AUDIO_SAMPLES);
+    for i in 0..PROBE_AUDIO_SAMPLES {
+        let t = i as f32 / 16_000.0;
+        audio.push((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.01);
+    }
+    audio
+}
+
+fn run_single_probe_pass(
+    state: &mut whisper_rs::WhisperState,
+    audio: &[f32],
+    threads: i32,
+    timeout: std::time::Duration,
+) -> Result<u64, ContextError> {
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_language(Some("en"));
+    params.set_translate(false);
+    params.set_n_threads(threads);
+    params.set_single_segment(true);
+    params.set_max_tokens(1);
+    params.set_no_context(true);
+    params.set_temperature(0.0);
+    params.set_temperature_inc(0.0);
+    params.set_print_special(false);
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    params.set_suppress_blank(true);
+
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let outcome = full_with_cancel(state, params, audio, move || Instant::now() >= deadline);
+    let elapsed_ms = elapsed_millis_u64(started);
+
+    if Instant::now() >= deadline {
+        return Err(ContextError::new(
+            "gpu_unsuitable",
+            format!("Vulkan warm encode timed out after {elapsed_ms}ms"),
+        ));
+    }
+
+    outcome.map_err(|err| {
+        ContextError::new(
+            "gpu_unsuitable",
+            format!("Vulkan warm encode failed: {err}"),
+        )
+    })?;
+
+    Ok(elapsed_ms)
+}
+
+/// Run a small bounded warm dummy encode after loading the Whisper context to
+/// prove actual Vulkan GPU compute works and meets our speed threshold.
+fn run_probe_encode(cached: &mut CachedContext) -> Result<u64, ContextError> {
+    let hw = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let threads = std::cmp::max(1, hw.saturating_sub(1)) as i32;
+    let audio = build_probe_audio();
+
+    let mut state = match cached.state.take() {
+        Some(state) => state,
+        None => cached.context.create_state().map_err(|err| {
+            ContextError::new(
+                "gpu_unsuitable",
+                format!("failed to create Vulkan probe Whisper state: {err}"),
+            )
+        })?,
+    };
+
+    // Pass 1 allows cold Vulkan shader/pipeline compilation up to
+    // `PROBE_COLD_PASS_TIMEOUT`. If pass 1 already finishes within
+    // `PROBE_MAX_ENCODE_MS`, steady-state GPU compute is fast; otherwise run
+    // one warm pass bounded by `PROBE_WARM_PASS_TIMEOUT` and gate on it.
+    let first_ms = run_single_probe_pass(&mut state, &audio, threads, PROBE_COLD_PASS_TIMEOUT)?;
+    let measured_ms = if first_ms <= PROBE_MAX_ENCODE_MS {
+        first_ms
+    } else {
+        let warm_ms = run_single_probe_pass(&mut state, &audio, threads, PROBE_WARM_PASS_TIMEOUT)?;
+        evaluate_probe_encode(warm_ms)?
+    };
+
+    cached.state = Some(state);
+    Ok(measured_ms)
+}
+
+/// Strip any untrusted inherited `GGML_VK_VISIBLE_DEVICES`, enumerate Vulkan
+/// devices, and pin `GGML_VK_VISIBLE_DEVICES` strictly to our validated GPU
+/// selection before spawning any background threads or initializing ggml.
+fn prepare_vulkan_device_selection() -> Result<DeviceSelection, ContextError> {
+    let fallback_env = std::env::var(TEST_CPU_FALLBACK_ENV).ok();
+    let visible_env = std::env::var("GGML_VK_VISIBLE_DEVICES").ok();
+    if is_test_cpu_fallback_requested(fallback_env.as_deref(), visible_env.as_deref()) {
+        eprintln!(
+            "CI test CPU fallback enabled via {TEST_CPU_FALLBACK_ENV}=1; skipping Vulkan device selection"
+        );
+        return Ok(DeviceSelection::TestCpuFallback);
+    }
+
+    // SAFETY: called from `main()` before `read_requests()` spawns any threads
+    // and before ggml initializes.
+    if let Err(error) = unsafe { sync_process_env_var("GGML_VK_VISIBLE_DEVICES", None) } {
+        return Err(ContextError::new("no_suitable_gpu", error));
     }
 
     match select_preferred_vulkan_device() {
         Ok(Some((index, descriptor))) => {
-            // SAFETY: the only other thread is the stdin reader, which reads lines and
-            // sends them on a channel and never reads or writes the environment;
-            // ggml starts no threads before this. unsafe is required under edition
-            // 2024, harmless under 2021.
-            unsafe {
-                std::env::set_var("GGML_VK_VISIBLE_DEVICES", index.to_string());
+            let value = index.to_string();
+            // SAFETY: still strictly single-threaded before `read_requests()`.
+            if let Err(error) =
+                unsafe { sync_process_env_var("GGML_VK_VISIBLE_DEVICES", Some(&value)) }
+            {
+                return Err(ContextError::new("no_suitable_gpu", error));
             }
             eprintln!(
                 "Selected Vulkan device {} ({}, vendor=0x{:04X}, type={}); set GGML_VK_VISIBLE_DEVICES={}",
@@ -377,14 +723,15 @@ fn ensure_preferred_vulkan_device_selected() {
                 vulkan_device_select::device_type_label(descriptor.device_type),
                 index
             );
+            Ok(DeviceSelection::VulkanDevice(index))
         }
         Ok(None) => {
-            eprintln!("No Vulkan physical devices found; using ggml default device selection");
+            eprintln!("No suitable Vulkan physical GPU devices found; refusing GPU init");
+            validate_device_selection(Ok(None))
         }
         Err(error) => {
-            eprintln!(
-                "Vulkan device enumeration failed; using ggml default device selection: {error}"
-            );
+            eprintln!("Vulkan device enumeration failed; refusing GPU init: {error}");
+            validate_device_selection(Err(error))
         }
     }
 }
@@ -696,8 +1043,10 @@ fn write_response(output: &mut impl Write, response: &Response<'_>) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::{
-        cancelled_response, read_requests, sanitize_initial_prompt, serve, Request, Response,
-        Segment, NO_CANCEL,
+        cancelled_response, encode_env_cstring, evaluate_probe_encode, handle_request,
+        is_test_cpu_fallback_requested, read_requests, sanitize_initial_prompt, serve,
+        validate_device_selection, Cancelled, ContextError, DeviceSelection, Request, Response,
+        Segment, VulkanBackendLogObserver, NO_CANCEL, PROBE_MAX_ENCODE_MS,
     };
     use std::sync::atomic::AtomicU64;
     use std::sync::Arc;
@@ -710,11 +1059,12 @@ mod tests {
             ok: true,
             backend: "vulkan",
             load_time_ms: 123,
+            probe_encode_ms: 45,
         })
         .expect("probe response should serialize");
         assert_eq!(
             probe,
-            r#"{"type":"probe","id":7,"ok":true,"backend":"vulkan","load_time_ms":123}"#
+            r#"{"type":"probe","id":7,"ok":true,"backend":"vulkan","load_time_ms":123,"probe_encode_ms":45}"#
         );
 
         let transcription = serde_json::to_string(&Response::Transcription {
@@ -893,5 +1243,93 @@ mod tests {
     fn sanitize_initial_prompt_strips_nul_bytes() {
         assert_eq!(sanitize_initial_prompt(Some("hello\0world")), "helloworld");
         assert_eq!(sanitize_initial_prompt(None), "");
+    }
+
+    #[test]
+    fn device_selection_fails_closed_on_empty_or_failed_enumeration() {
+        assert_eq!(
+            validate_device_selection(Ok(Some(1))),
+            Ok(DeviceSelection::VulkanDevice(1))
+        );
+
+        let empty = validate_device_selection(Ok(None)).unwrap_err();
+        assert_eq!(empty.code, "no_suitable_gpu");
+
+        let failed = validate_device_selection(Err("vkCreateInstance failed".into())).unwrap_err();
+        assert_eq!(failed.code, "no_suitable_gpu");
+
+        // Probe and Transcribe both refuse over structured JSON protocol
+        // without initializing ggml when selection failed.
+        let mut cache = None;
+        let refused: Result<DeviceSelection, ContextError> = Err(empty);
+        let probe_reply = handle_request(
+            Request::Probe {
+                id: 1,
+                model_path: "/nonexistent/model.bin".into(),
+            },
+            &mut cache,
+            &refused,
+            Cancelled(Arc::new(|| false)),
+        );
+        assert!(matches!(
+            probe_reply,
+            Response::Error {
+                id: 1,
+                ok: false,
+                code: "no_suitable_gpu",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_cpu_fallback_requires_explicit_ci_env_and_blank_visible_devices() {
+        assert!(!is_test_cpu_fallback_requested(None, None));
+        assert!(!is_test_cpu_fallback_requested(None, Some(" ")));
+        assert!(!is_test_cpu_fallback_requested(Some("1"), None));
+        assert!(!is_test_cpu_fallback_requested(Some("1"), Some("")));
+        assert!(!is_test_cpu_fallback_requested(Some("1"), Some("0")));
+        assert!(!is_test_cpu_fallback_requested(Some("0"), Some(" ")));
+        assert!(is_test_cpu_fallback_requested(Some("1"), Some(" ")));
+    }
+
+    #[test]
+    fn env_cstring_encoding_handles_set_unset_and_rejects_nul_bytes() {
+        assert_eq!(encode_env_cstring("0").unwrap().to_bytes(), b"0");
+        assert_eq!(encode_env_cstring("").unwrap().to_bytes(), b"");
+        assert!(encode_env_cstring("bad\0val").is_err());
+    }
+
+    #[test]
+    fn vulkan_backend_log_observer_requires_positive_confirmation() {
+        let mut ok = VulkanBackendLogObserver::default();
+        ok.observe("whisper_backend_init_gpu: using Vulkan0 backend\n");
+        assert!(ok.is_confirmed());
+
+        let mut no_gpu = VulkanBackendLogObserver::default();
+        no_gpu.observe("whisper_backend_init_gpu: no GPU found\n");
+        assert!(!no_gpu.is_confirmed());
+
+        let mut init_failed = VulkanBackendLogObserver::default();
+        init_failed.observe("whisper_backend_init_gpu: using Vulkan0 backend\n");
+        init_failed.observe("whisper_backend_init_gpu: failed to initialize Vulkan0 backend\n");
+        assert!(!init_failed.is_confirmed());
+
+        let mut missing = VulkanBackendLogObserver::default();
+        missing.observe("whisper_init_state: kv self size = 12.00 MB\n");
+        assert!(!missing.is_confirmed());
+    }
+
+    #[test]
+    fn warm_probe_encode_accepts_fast_igpu_and_rejects_slow_gpu() {
+        // Synthetic fast-iGPU warm encode duration well below `PROBE_MAX_ENCODE_MS`.
+        assert_eq!(evaluate_probe_encode(690), Ok(690));
+        assert_eq!(
+            evaluate_probe_encode(PROBE_MAX_ENCODE_MS),
+            Ok(PROBE_MAX_ENCODE_MS)
+        );
+
+        let slow = evaluate_probe_encode(PROBE_MAX_ENCODE_MS + 1).unwrap_err();
+        assert_eq!(slow.code, "gpu_unsuitable");
     }
 }

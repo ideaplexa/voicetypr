@@ -80,7 +80,6 @@ if ($sanity.ExitCode -ne 0) { throw "Intel SDE cannot run a system binary on thi
 
 # The sidecar imports vulkan-1.dll. The pinned SDK action extracts the loader
 # under runtime\x64 without putting it on PATH, so only this child gets it.
-# No ggml Vulkan device is visible, so the transcription runs ggml's CPU backend.
 $sidecar = $env:VOICETYPR_SIDECAR
 if (-not (Test-Path -LiteralPath $sidecar)) { throw 'Missing built Vulkan sidecar' }
 $loaderDirs = @(@(
@@ -89,11 +88,31 @@ $loaderDirs = @(@(
 ) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'vulkan-1.dll') })
 if (-not $loaderDirs) { throw 'vulkan-1.dll not found in the Vulkan SDK runtime or System32' }
 Write-Host "[sidecar] Vulkan loader from $($loaderDirs[0])"
-$sidecarEnv = @{ PATH = "$($loaderDirs[0]);$env:PATH"; GGML_VK_VISIBLE_DEVICES = ' ' }
 $request = @(
   (@{ type = 'transcribe'; id = 1; model_path = $model; audio_path = $jfk; language = 'en'; translate = $false; initial_prompt = $null } | ConvertTo-Json -Compress),
   (@{ type = 'shutdown'; id = 2 } | ConvertTo-Json -Compress)
 ) -join "`n"
+
+# (a) Fail-closed check: without VOICETYPR_SIDECAR_TEST_CPU_FALLBACK, a GPU-less
+# runner must refuse with structured JSON `no_suitable_gpu` (even if an untrusted
+# GGML_VK_VISIBLE_DEVICES is inherited).
+$failClosedEnv = @{ PATH = "$($loaderDirs[0]);$env:PATH"; GGML_VK_VISIBLE_DEVICES = ' ' }
+$failClosed = Invoke-Bounded -Label 'sidecar-fail-closed' -File $sde -Arguments (@($haswell | Select-Object -Skip 1) + $sidecar) -Seconds 300 -Stdin "$request`n" -Environment $failClosedEnv
+if ($failClosed.ExitCode -eq -1073741515) { throw 'Haswell sidecar could not load a DLL (0xC0000135)' }
+if ($failClosed.ExitCode -ne 0) { throw "Haswell fail-closed sidecar failed: $($failClosed.ExitCode)" }
+$failClosedReply = $failClosed.Output -split "`r?`n" | Where-Object { $_ -like '{*' } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.id -eq 1 }
+if (-not $failClosedReply -or $failClosedReply.ok -ne $false -or $failClosedReply.type -ne 'error' -or $failClosedReply.code -ne 'no_suitable_gpu') {
+  throw "Haswell sidecar did not fail closed with no_suitable_gpu: $($failClosedReply | ConvertTo-Json -Compress)"
+}
+Write-Host "[sidecar-fail-closed] refused cleanly with code=$($failClosedReply.code)"
+
+# (b) Haswell ISA check: with the explicit CI-only fallback flag, verify the
+# sidecar's compiled ggml/Whisper code transcribes JFK with zero illegal Haswell instructions.
+$sidecarEnv = @{
+  PATH = "$($loaderDirs[0]);$env:PATH"
+  GGML_VK_VISIBLE_DEVICES = ' '
+  VOICETYPR_SIDECAR_TEST_CPU_FALLBACK = '1'
+}
 $run = Invoke-Bounded -Label 'sidecar' -File $sde -Arguments (@($haswell | Select-Object -Skip 1) + $sidecar) -Seconds 900 -Stdin "$request`n" -Environment $sidecarEnv
 if ($run.ExitCode -eq -1073741515) { throw 'Haswell sidecar could not load a DLL (0xC0000135)' }
 if ($run.ExitCode -ne 0) { throw "Haswell sidecar failed: $($run.ExitCode) (including illegal-instruction 0xC000001D)" }
