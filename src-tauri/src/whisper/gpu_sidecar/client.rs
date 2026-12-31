@@ -571,6 +571,7 @@ impl GpuSidecarClient {
 }
 
 /// Whether preload should spawn/probe the Vulkan sidecar for the given acceleration mode.
+#[cfg(test)]
 pub(crate) fn should_attempt_vulkan_warm_on_preload(
     mode: &str,
     gpu_available: Option<bool>,

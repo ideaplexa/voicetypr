@@ -404,7 +404,7 @@ pub(super) fn choose_auto_selected_model(
 
     if speech_language != "auto" {
         if let Some(model) = downloaded_parakeet.iter().find(|model| {
-            crate::menu::languages::can_transcribe("parakeet", model, speech_language)
+            crate::menu::languages::supports_language_exact("parakeet", model, speech_language)
         }) {
             return Some(("parakeet".to_string(), model.clone()));
         }
@@ -414,10 +414,9 @@ pub(super) fn choose_auto_selected_model(
         ) {
             return Some(("tinyasr".to_string(), "tinyasr".to_string()));
         }
-        if let Some(model) = downloaded_whisper
-            .iter()
-            .find(|model| crate::menu::languages::can_transcribe("whisper", model, speech_language))
-        {
+        if let Some(model) = downloaded_whisper.iter().find(|model| {
+            crate::menu::languages::supports_language_exact("whisper", model, speech_language)
+        }) {
             return Some(("whisper".to_string(), model.clone()));
         }
     }
@@ -521,6 +520,9 @@ pub(crate) async fn downloaded_local_models(
 
 /// Whether a local model's files are verified now.
 pub(crate) async fn is_downloaded(app: &tauri::AppHandle, model: &str) -> bool {
+    if let Some(installed) = crate::tinyasr::manager::is_downloaded(app, model) {
+        return installed;
+    }
     downloaded_local_models(app, true, true)
         .await
         .contains(model)

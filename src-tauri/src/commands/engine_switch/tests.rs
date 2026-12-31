@@ -230,3 +230,69 @@ fn a_cloud_or_remote_source_the_user_chose_is_never_switched() {
     assert!(switch_target(("soniox", "soniox"), true, false, &route(Some(V3))).is_none());
     assert!(switch_target(V2, false, false, &route(Some(V3))).is_none());
 }
+
+#[test]
+fn tinyasr_pack_download_resolves_and_switches_to_canonical_tinyasr_model() {
+    use crate::recognition::router::{route, Facts, Gpu, Machine};
+
+    let settings = selected_settings();
+    let downloaded = std::collections::BTreeSet::new();
+    let routed = route(&Facts {
+        machine: Machine::WindowsX64 {
+            gpu: Gpu::None,
+            parakeet_cpu: true,
+        },
+        language: "bn",
+        spoken: &["bn"],
+        downloaded: &downloaded,
+        cloud_keys: &[],
+        cloud_models: &[],
+        cloud_allowed: false,
+    });
+
+    // Step 1: picking Bangla on Windows CPU holds for the TinyASR `bn` pack.
+    let offer = match decide_language(&settings, "bn", true, false, true, &routed) {
+        LanguageDecision::Hold(LanguageDownload::Model(choice)) => choice,
+        _ => panic!("expected Hold(Model(tinyasr, bn))"),
+    };
+    assert_eq!((offer.engine, offer.model), ("tinyasr", "bn"));
+
+    // Step 2: once `change_tinyasr_pack("bn", true)` finishes, the pending
+    // request resolves the pack choice and stages canonical `tinyasr` settings.
+    let target = resolve_downloaded_choice(&routed, "bn", "tinyasr", "bn")
+        .expect("TinyASR bn pack should resolve after install");
+    assert_eq!((target.engine, target.model), ("tinyasr", "bn"));
+
+    let pending = PendingLanguage {
+        language: "bn".into(),
+        from_language: "en".into(),
+        from: Source {
+            engine: V3.0.into(),
+            model: V3.1.into(),
+            label: "Parakeet V3".into(),
+        },
+        download: Some(Source {
+            engine: "tinyasr".into(),
+            model: "bn".into(),
+            label: "TinyASR (bn)".into(),
+        }),
+        guidance: None,
+        downloading: true,
+        progress: 100,
+        id: 7,
+    };
+    let (next, guard, change) = pending
+        .verified_change(settings.clone(), true, target)
+        .expect("pending TinyASR bn install should verify cleanly");
+    let staged = guard.applied(next, settings);
+    assert_eq!(staged.speech_language, "bn");
+    assert_eq!(staged.current_model_engine, "tinyasr");
+    assert_eq!(staged.current_model, "tinyasr");
+    assert_eq!(change.to.engine, "tinyasr");
+    assert_eq!(change.to.model, "tinyasr");
+    assert_eq!(change.to.label, "TinyASR (bn)");
+    assert!(change.after_download);
+
+    // An unrelated pack (`ja`) must not resolve for Bangla.
+    assert!(resolve_downloaded_choice(&routed, "bn", "tinyasr", "ja").is_none());
+}

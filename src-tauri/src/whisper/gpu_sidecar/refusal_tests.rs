@@ -15,7 +15,12 @@ fn sidecar_error_codes_register_permanent_refusal_codes() {
         );
         let diagnostic = classify_gpu_error(&formatted);
         assert_eq!(diagnostic.code, code);
-        assert_eq!(diagnostic.action, "gpu_refused");
+        let expected_action = if code == "cpu_isa_unsupported" {
+            "switch_engine"
+        } else {
+            "gpu_refused"
+        };
+        assert_eq!(diagnostic.action, expected_action);
         assert!(
             !diagnostic
                 .message

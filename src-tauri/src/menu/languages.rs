@@ -140,6 +140,17 @@ pub fn can_transcribe(engine: &str, model: &str, requested: &str) -> bool {
     codes(model, engine, None).contains(&requested)
 }
 
+/// Whether the source's language table explicitly contains `requested`,
+/// without normalizing unknown codes through Whisper's `"en"` fallback (which
+/// would otherwise cause Parakeet/Whisper to claim non-Whisper codes like
+/// `ku`, `ky`, or `or`).
+pub fn supports_language_exact(engine: &str, model: &str, requested: &str) -> bool {
+    let normalized = requested.trim().to_ascii_lowercase();
+    let canonical = normalized.split(['-', '_']).next().unwrap_or("");
+    let supported = codes(model, engine, None);
+    supported.contains(&normalized.as_str()) || supported.contains(&canonical)
+}
+
 /// Whether any of the actually installed TinyASR packs covers `requested`.
 /// Never treats uninstalled catalog packs as installed.
 pub fn tinyasr_installed_covers(
@@ -416,5 +427,35 @@ mod tests {
         assert!(codes.contains(&"bn".to_string()));
         assert!(!codes.contains(&"ja".to_string()));
         assert!(!codes.contains(&"ta".to_string()));
+    }
+
+    #[test]
+    fn supports_language_exact_does_not_map_non_whisper_codes_to_english() {
+        for code in ["ku", "ky", "or"] {
+            assert!(
+                !supports_language_exact("parakeet", "parakeet-tdt-0.6b-v3", code),
+                "Parakeet V3 must not claim {code} via English fallback"
+            );
+            assert!(
+                !supports_language_exact("whisper", "large-v3-turbo", code),
+                "Whisper must not claim {code} via English fallback"
+            );
+        }
+        assert!(supports_language_exact(
+            "parakeet",
+            "parakeet-tdt-0.6b-v3",
+            "en"
+        ));
+        assert!(supports_language_exact(
+            "parakeet",
+            "parakeet-tdt-0.6b-v3",
+            "de"
+        ));
+        assert!(!supports_language_exact(
+            "parakeet",
+            "parakeet-tdt-0.6b-v3",
+            "bn"
+        ));
+        assert!(supports_language_exact("whisper", "large-v3-turbo", "bn"));
     }
 }

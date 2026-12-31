@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::diagnostics::classify_gpu_error;
 use crate::transcription::TranscriptionSegment;
 
-pub(super) const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const PROBE_REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
 pub(super) const DEFAULT_TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const MIN_TRANSCRIPTION_TIMEOUT_SECS: u64 = 180;
 pub(super) const MAX_TRANSCRIPTION_TIMEOUT_SECS: u64 = 30 * 60;
@@ -52,7 +52,7 @@ impl<'a> SidecarRequest<'a> {
 
     pub(super) fn response_timeout(&self) -> Duration {
         match self {
-            Self::Probe { .. } => CONTROL_REQUEST_TIMEOUT,
+            Self::Probe { .. } => PROBE_REQUEST_TIMEOUT,
             Self::Transcribe { audio_path, .. } => transcription_timeout(Path::new(audio_path)),
         }
     }

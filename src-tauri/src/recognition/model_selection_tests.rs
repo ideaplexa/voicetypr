@@ -202,3 +202,31 @@ fn installed_bn_tinyasr_pack_does_not_claim_coverage_for_ja_or_ta_in_auto_select
         Some("tinyasr")
     );
 }
+
+#[test]
+fn ku_ky_or_installed_tinyasr_packs_are_not_hijacked_by_parakeet_english_fallback() {
+    let parakeet = vec!["parakeet-tdt-0.6b-v3".to_string()];
+    let whisper = vec!["large-v3-turbo".to_string()];
+    let cases = [
+        ("ku", crate::tinyasr::catalog::pack("ku").expect("ku pack")),
+        (
+            "ky",
+            crate::tinyasr::catalog::pack("kk-ky").expect("kk-ky pack"),
+        ),
+        (
+            "or",
+            crate::tinyasr::catalog::pack("gu-bn-pa-si-or-as").expect("or pack"),
+        ),
+    ];
+
+    for (language, pack) in cases {
+        let selected =
+            super::choose_auto_selected_model(language, None, &parakeet, &whisper, &[pack], None);
+        assert_eq!(
+            selected,
+            Some(("tinyasr".to_string(), "tinyasr".to_string())),
+            "Parakeet/Whisper must not hijack {language} via English fallback ahead of installed TinyASR pack {}",
+            pack.id
+        );
+    }
+}

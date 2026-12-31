@@ -12,6 +12,7 @@ mod tests;
 
 pub(crate) use client::SIDECAR_ABORT_ERROR;
 pub use client::{AccelerationRuntimeStatus, GpuSidecarClient, GpuTranscribeRequest};
+pub(crate) use diagnostics::is_permanent_gpu_refusal_code;
 
 #[cfg(test)]
 use client::{
@@ -19,7 +20,7 @@ use client::{
 };
 
 #[cfg(test)]
-use diagnostics::{classify_gpu_error, is_permanent_gpu_refusal_code};
+use diagnostics::classify_gpu_error;
 #[cfg(test)]
 use paths::sidecar_search_dirs;
 #[cfg(test)]
@@ -31,6 +32,6 @@ use process::{
 use protocol::{
     parse_response, seconds_to_duration_ms, sidecar_error,
     sidecar_segments_to_transcription_segments, transcription_timeout_for_duration, SidecarRequest,
-    SidecarResponse, SidecarSegment, CONTROL_REQUEST_TIMEOUT, DEFAULT_TRANSCRIPTION_TIMEOUT,
-    MAX_TRANSCRIPTION_TIMEOUT_SECS, MIN_TRANSCRIPTION_TIMEOUT_SECS, SIDECAR_ERROR_CODES,
+    SidecarResponse, SidecarSegment, DEFAULT_TRANSCRIPTION_TIMEOUT, MAX_TRANSCRIPTION_TIMEOUT_SECS,
+    MIN_TRANSCRIPTION_TIMEOUT_SECS, PROBE_REQUEST_TIMEOUT, SIDECAR_ERROR_CODES,
 };

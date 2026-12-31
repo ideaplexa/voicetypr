@@ -27,8 +27,8 @@ pub(super) fn classify_gpu_error(error: &str) -> GpuDiagnostic {
     {
         return GpuDiagnostic {
             code: "cpu_isa_unsupported",
-            action: "gpu_refused",
-            message: "This CPU lacks AVX2/FMA/F16C instructions required for Whisper. Try Parakeet or a cloud engine instead.",
+            action: "switch_engine",
+            message: "This CPU lacks AVX2/FMA/F16C instructions required for Whisper. Switch to Parakeet, TinyASR, or a cloud engine instead.",
         };
     }
 

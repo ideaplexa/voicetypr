@@ -28,6 +28,8 @@ export function getRecommendedActionDescription(action: string): string | undefi
       return "Use CPU mode for now, or retry GPU after updating your graphics driver.";
     case "gpu_refused":
       return "Voicetypr will keep using CPU transcription safely for this session.";
+    case "switch_engine":
+      return "This CPU lacks AVX2, FMA, and F16C required by Whisper. Switch to Parakeet, TinyASR, or a cloud engine instead.";
     case "report_bug":
       return "Report this with logs so we can inspect GPU acceleration.";
     default:
@@ -54,7 +56,7 @@ export function getAccelerationGuidance(status: AccelerationStatus | null): stri
     case "gpu_unsuitable":
       return "This GPU is too slow or unsuitable for local Vulkan acceleration. Voicetypr will keep using CPU transcription safely.";
     case "cpu_isa_unsupported":
-      return "This CPU lacks the AVX2, FMA, and F16C instruction support required for Whisper. Try Parakeet or a cloud engine instead.";
+      return "This CPU lacks the AVX2, FMA, and F16C instruction support required by Whisper. Switch to Parakeet, TinyASR, or a cloud engine instead.";
     case "vulkan_loader_missing":
     case "vulkan_device_missing":
     case "driver_or_runtime_failed":
@@ -75,6 +77,9 @@ export function getAccelerationGuidance(status: AccelerationStatus | null): stri
 }
 
 export function getAccelerationToastDescription(status: AccelerationStatus): string | undefined {
+  if (status.diagnostic_code === "cpu_isa_unsupported") {
+    return getRecommendedActionDescription("switch_engine");
+  }
   return (
     getRecommendedActionDescription(status.recommended_action) || status.last_error || undefined
   );

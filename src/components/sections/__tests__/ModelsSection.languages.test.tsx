@@ -234,6 +234,32 @@ describe("ModelsSection: a language the selected model can't do", () => {
     expect(screen.getByRole("button", { name: "Cancel download" })).toBeEnabled();
   });
 
+  it("installs a recommended TinyASR pack via change_tinyasr_pack instead of download_model", async () => {
+    const bnPack = { engine: "tinyasr" as const, model: "bn", label: "TinyASR (bn)" };
+    pendingLanguage = {
+      id: 4,
+      language: "bn",
+      from_language: "en",
+      from: toV3.to,
+      download: bnPack,
+      downloading: false,
+    };
+    renderOn(v3);
+    expect(await screen.findByText(/^No model on this (Mac|PC) can transcribe Bengali$/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Download TinyASR (bn)" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "bn", download: true }),
+    );
+    const asked = mocks.invoke.mock.calls.findIndex(([cmd]) => cmd === "switch_when_downloaded");
+    const installed = mocks.invoke.mock.calls.findIndex(([cmd]) => cmd === "change_tinyasr_pack");
+    expect(mocks.invoke.mock.calls[asked]).toEqual([
+      "switch_when_downloaded",
+      { engine: "tinyasr", model: "bn", id: 4 },
+    ]);
+    expect(asked).toBeLessThan(installed);
+    expect(onDownload).not.toHaveBeenCalled();
+  });
+
   it("says so when Voicetypr has no model here for the language, with nothing to press", async () => {
     mockSettings = { ...mockSettings, speech_language: "ja" };
     languageStatus = {

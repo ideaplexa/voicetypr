@@ -44,6 +44,8 @@ impl GpuSidecarProcess {
 
         let mut command = Command::new(&path);
         command
+            .env_remove("GGML_VK_VISIBLE_DEVICES")
+            .env_remove("VOICETYPR_SIDECAR_TEST_CPU_FALLBACK")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

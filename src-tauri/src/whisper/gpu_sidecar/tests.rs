@@ -178,12 +178,11 @@ fn a_sidecar_error_keeps_the_diagnostic_its_text_maps_to() {
 }
 
 use super::{
-    classify_gpu_error, is_permanent_gpu_refusal_code, seconds_to_duration_ms,
-    should_attempt_vulkan_warm_on_preload, should_attempt_vulkan_warm_on_preload_with_refusal,
+    classify_gpu_error, seconds_to_duration_ms, should_attempt_vulkan_warm_on_preload,
     sidecar_search_dirs, sidecar_segments_to_transcription_segments,
     transcription_timeout_for_duration, GpuSidecarClient, SidecarRequest, SidecarResponse,
-    SidecarSegment, CONTROL_REQUEST_TIMEOUT, DEFAULT_TRANSCRIPTION_TIMEOUT,
-    MAX_TRANSCRIPTION_TIMEOUT_SECS, MIN_TRANSCRIPTION_TIMEOUT_SECS, SIDECAR_ERROR_CODES,
+    SidecarSegment, DEFAULT_TRANSCRIPTION_TIMEOUT, MAX_TRANSCRIPTION_TIMEOUT_SECS,
+    MIN_TRANSCRIPTION_TIMEOUT_SECS, PROBE_REQUEST_TIMEOUT,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -465,7 +464,7 @@ fn transcribe_requests_use_duration_based_timeout() {
         initial_prompt: None,
     };
 
-    assert_eq!(probe.response_timeout(), CONTROL_REQUEST_TIMEOUT);
+    assert_eq!(probe.response_timeout(), PROBE_REQUEST_TIMEOUT);
     assert_eq!(transcribe.response_timeout(), DEFAULT_TRANSCRIPTION_TIMEOUT);
     // No audio_ctx is sent: the sidecar's stock params retain full context.
     assert!(serde_json::to_value(&transcribe)
