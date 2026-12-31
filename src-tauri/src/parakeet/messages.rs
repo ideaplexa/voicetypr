@@ -52,18 +52,7 @@ pub enum ParakeetCommand {
         language: Option<String>,
         #[serde(default)]
         translate_to_english: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        prompt: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        use_word_timestamps: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        chunk_duration: Option<f32>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        overlap_duration: Option<f32>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        attention: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        local_attention_context: Option<i32>,
+        low_speech_probability: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         custom_vocabulary: Option<Vec<ParakeetVocabularyTerm>>,
     },
@@ -433,12 +422,7 @@ mod tests {
             model_version: None,
             language: Some("en".to_string()),
             translate_to_english: false,
-            prompt: None,
-            use_word_timestamps: Some(true),
-            chunk_duration: None,
-            overlap_duration: None,
-            attention: None,
-            local_attention_context: None,
+            low_speech_probability: true,
             custom_vocabulary: Some(vec![
                 ParakeetVocabularyTerm {
                     text: "Voicetypr".to_string(),
@@ -453,6 +437,7 @@ mod tests {
 
         let value = serde_json::to_value(command).unwrap();
         assert_eq!(value["type"], "transcribe");
+        assert_eq!(value["low_speech_probability"], true);
         assert_eq!(value["custom_vocabulary"][0]["text"], "Voicetypr");
         assert_eq!(value["custom_vocabulary"][0]["aliases"][0], "voice typer");
         assert!(value["custom_vocabulary"][1].get("aliases").is_none());
@@ -465,12 +450,7 @@ mod tests {
             model_version: None,
             language: None,
             translate_to_english: false,
-            prompt: None,
-            use_word_timestamps: Some(true),
-            chunk_duration: None,
-            overlap_duration: None,
-            attention: None,
-            local_attention_context: None,
+            low_speech_probability: false,
             custom_vocabulary: None,
         };
 
@@ -645,12 +625,7 @@ mod tests {
                 model_version: None,
                 language: None,
                 translate_to_english: false,
-                prompt: None,
-                use_word_timestamps: None,
-                chunk_duration: None,
-                overlap_duration: None,
-                attention: None,
-                local_attention_context: None,
+                low_speech_probability: false,
                 custom_vocabulary: None,
             }
             .request_timeout_secs(),

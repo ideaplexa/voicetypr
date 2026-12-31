@@ -1,5 +1,5 @@
 //! Content-free, advisory analysis only. Nothing here returns an engine decision.
-//! The recording adapter starts this work only after the transcription attempt ends.
+//! TDT also uses bounded pre-gain evidence to limit gain and blank retries.
 use std::io::{Read, Seek};
 use std::time::Duration;
 use std::time::Instant;
@@ -18,6 +18,8 @@ pub struct Summary {
     pub speech_ms: u64,
     pub probability_mean_milli: u64,
     pub probability_max_milli: u64,
+    #[serde(skip)]
+    low_probability: Option<bool>,
 }
 
 impl Summary {
@@ -30,7 +32,12 @@ impl Summary {
             speech_ms: 0,
             probability_mean_milli: 0,
             probability_max_milli: 0,
+            low_probability: None,
         }
+    }
+
+    pub(crate) fn low_speech_probability(&self) -> Option<bool> {
+        self.low_probability
     }
 
     pub fn speech_detected(&self) -> Option<bool> {
@@ -205,6 +212,20 @@ pub(crate) fn read_mono_16k(
     budget: Duration,
 ) -> Result<Vec<f32>, &'static str> {
     runtime::read_wav(input, Instant::now(), budget)
+}
+
+/// Only a complete measurement can limit gain. A busy or unavailable worker
+/// leaves the ordinary decoder and gain policy untouched.
+pub(crate) fn low_speech_probability(samples: &[f32]) -> Option<bool> {
+    if !cpu_supported() || samples.is_empty() || samples.len() > 120 * 16_000 {
+        return None;
+    }
+    let _lease = super::vad_shadow::admit_native()?;
+    let start = Instant::now();
+    runtime::verify_model().ok()?;
+    worker::analyze_on_global_worker(samples.to_vec(), start, BUDGET)
+        .ok()
+        .and_then(|summary| summary.low_speech_probability())
 }
 
 pub fn analyze(input: impl Read + Seek, budget: Duration) -> Summary {
@@ -467,6 +488,8 @@ mod runtime {
             return Err("unavailable");
         }
         let mut summary = Summary::skipped("complete");
+        // Classify before rounding the reporting metrics.
+        summary.low_probability = Some(probabilities.iter().all(|&p| p < 0.30));
         let mut total_probability = 0.0_f64;
         let mut speech_samples = 0_usize;
         for (chunk, &probability) in samples.chunks(WINDOW).zip(probabilities) {

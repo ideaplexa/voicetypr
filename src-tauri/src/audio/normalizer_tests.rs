@@ -660,7 +660,7 @@ fn whisper_keeps_the_exact_dithered_history_samples() {
     let input = dir.path().join("capture.wav");
     write_noise_wav(&input, 48_000, 2.0, 0.02);
     let normalized =
-        super::normalizer::normalize_for_local_engine(&input, dir.path(), true).unwrap();
+        super::normalizer::normalize_for_local_engine(&input, dir.path(), true, false).unwrap();
     let capture = normalized.pcm.unwrap();
     let voicetypr_speech::AudioPayload::Pcm16kMono(samples) = capture.payload() else {
         panic!("expected in-memory PCM");

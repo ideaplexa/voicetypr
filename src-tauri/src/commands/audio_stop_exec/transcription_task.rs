@@ -11,6 +11,7 @@ pub(super) struct TranscriptionTaskInput {
     pub capture_files: Option<CaptureFiles>,
     pub dictation_telemetry: DictationCompletionGuard,
     pub speech_evidence_attempt: SpeechEvidenceAttempt,
+    pub low_speech_probability: bool,
     pub app_for_task: AppHandle,
     pub task_generation: u64,
     pub audio_path: PathBuf,
@@ -37,6 +38,7 @@ pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
         capture_files: _capture_files,
         mut dictation_telemetry,
         speech_evidence_attempt: speech_evidence_attempt_for_task,
+        low_speech_probability,
         app_for_task,
         task_generation,
         audio_path: audio_path_clone,
@@ -116,7 +118,7 @@ pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
     let decode_started = Instant::now();
     crate::recording::headless::injected_stall(task_generation).await;
 
-    let transcription_result = stop::recognize(
+    let recognition = stop::recognize(
         &app_for_task,
         &engine_selection_for_task,
         &transcription_job,
@@ -126,8 +128,10 @@ pub(super) async fn run_transcription_task(input: TranscriptionTaskInput) {
         stop_requested,
         &router_v2_config,
         &mut dictation_telemetry,
-    )
-    .await;
+    );
+    let transcription_result = crate::audio::normalizer::TAKE_LOW_SPEECH
+        .scope(low_speech_probability, recognition)
+        .await;
     let transcription_result = if crate::recording::headless::faults(task_generation).engine_fail {
         Err(TranscriptionFailure::local(
             "Simulated engine failure".into(),

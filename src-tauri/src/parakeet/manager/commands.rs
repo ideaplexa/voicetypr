@@ -24,12 +24,7 @@ impl ParakeetManager {
             model_version: Some(Self::model_version_for(definition).to_string()),
             language,
             translate_to_english: translate,
-            prompt: None,
-            use_word_timestamps: Some(true),
-            chunk_duration: None,
-            overlap_duration: None,
-            attention: None,
-            local_attention_context: None,
+            low_speech_probability: false,
             custom_vocabulary: (!custom_vocabulary.is_empty()).then_some(custom_vocabulary),
         }
     }

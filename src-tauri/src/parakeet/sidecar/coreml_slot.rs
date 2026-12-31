@@ -349,12 +349,7 @@ done
             model_version: Some("nano-2b-8bit".to_string()),
             language: Some("en".to_string()),
             translate_to_english: false,
-            prompt: None,
-            use_word_timestamps: None,
-            chunk_duration: None,
-            overlap_duration: None,
-            attention: None,
-            local_attention_context: None,
+            low_speech_probability: false,
             custom_vocabulary: None,
         }
     }
