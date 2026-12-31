@@ -184,7 +184,23 @@ fn moi_1533_t9_no_recommendation_line_for_small_above_cutoff() {
             cloud_models: &[],
             cloud_allowed: false,
         };
-        assert!(recommendation(&facts).is_none(), "{language}");
+        let rec = recommendation(&facts);
+        if language == "bn" {
+            // Whisper small is never recommended for Bangla; offline TinyASR pack wins.
+            assert!(
+                matches!(
+                    rec,
+                    Some(Choice {
+                        engine: "tinyasr",
+                        model: "bn",
+                        ..
+                    })
+                ),
+                "expected offline TinyASR bn pack for Bangla, got {rec:?}"
+            );
+        } else {
+            assert!(rec.is_none(), "{language}");
+        }
         assert!(
             route(&facts).others.iter().any(|c| c.model == "small"),
             "{language}"
@@ -214,7 +230,24 @@ fn moi_1533_t10_t11_t12_language_download_offers_follow_the_windows_cpu_policy()
         language_download_choice(&german, "de"),
         LanguageDownload::Model(Choice { model: ULTRA, .. })
     ));
-    for language in ["bn", "sq"] {
+    // Languages covered by an offline TinyASR pack recommend that pack instead of Cloud.
+    for (language, expected_pack) in [("bn", "bn"), ("sq", "ro-sq")] {
+        let r = route_for(WINDOWS_CPU, language, &[], &[]);
+        assert!(
+            matches!(
+                language_download_choice(&r, language),
+                LanguageDownload::Model(Choice {
+                    engine: "tinyasr",
+                    model,
+                    ..
+                }) if model == expected_pack
+            ),
+            "expected offline TinyASR pack {expected_pack} for {language}, got {:?}",
+            language_download_choice(&r, language)
+        );
+    }
+    // Languages with neither viable Whisper/Parakeet nor an offline TinyASR pack still suggest Cloud.
+    for language in ["sw", "bo"] {
         let r = route_for(WINDOWS_CPU, language, &[], &[]);
         assert_eq!(
             language_download_choice(&r, language),

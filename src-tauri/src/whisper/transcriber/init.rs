@@ -17,6 +17,7 @@ impl Transcriber {
     }
 
     pub fn new(model_path: &Path, speed_mode: bool) -> Result<Self, String> {
+        crate::whisper::ensure_cpu_supported()?;
         let init_start = Instant::now();
         let model_path_str = model_path
             .to_str()

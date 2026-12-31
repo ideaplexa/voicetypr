@@ -15,6 +15,11 @@ const MUSE: &str = "ar bn nl en fr de he hi id it ja kn ko ms zh mr pl pt es tl 
 const ASSEMBLYAI: &str = "en es fr de it pt nl af sq am ar hy as az ba eu be bn bs br bg my ca zh hr cs da et fo fi gl ka el gu ht ha haw he hi hu is id ja jw kn kk km ko lo la lv ln lt lb mk mg ms ml mt mi mr mn ne no nn oc pa ps fa pl ro ru sa sr sn sd si sk sl so su sw sv tl tg ta tt te th bo tr tk uk ur uz vi cy yi yo";
 fn codes(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<&'static str> {
     if engine == "tinyasr" {
+        if let Ok(pack) = crate::tinyasr::catalog::pack(model) {
+            let mut codes: Vec<&'static str> = pack.languages.iter().map(String::as_str).collect();
+            codes.push("auto");
+            return codes;
+        }
         let mut codes = crate::tinyasr::catalog::languages();
         codes.push("auto");
         return codes;
@@ -135,8 +140,75 @@ pub fn can_transcribe(engine: &str, model: &str, requested: &str) -> bool {
     codes(model, engine, None).contains(&requested)
 }
 
+/// Whether any of the actually installed TinyASR packs covers `requested`.
+/// Never treats uninstalled catalog packs as installed.
+pub fn tinyasr_installed_covers(
+    installed_packs: &[&'static crate::tinyasr::catalog::Asset],
+    requested: &str,
+) -> bool {
+    if installed_packs.is_empty() {
+        return false;
+    }
+    let requested = crate::tinyasr::catalog::speech_code("tinyasr", requested);
+    if requested == "auto" {
+        return true;
+    }
+    crate::tinyasr::catalog::matching(requested, |pack| {
+        installed_packs.iter().any(|p| p.id == pack.id)
+    })
+    .is_some()
+}
+
+fn tinyasr_installed_codes(
+    installed_packs: &[&'static crate::tinyasr::catalog::Asset],
+) -> Vec<&'static str> {
+    if installed_packs.is_empty() {
+        return Vec::new();
+    }
+    let mut codes: Vec<&'static str> = installed_packs
+        .iter()
+        .flat_map(|pack| pack.languages.iter().map(String::as_str))
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    codes.push("auto");
+    codes
+}
+
+/// Resolve `requested` strictly against the TinyASR packs currently installed
+/// on disk (never the union of all 38 catalog packs).
+pub fn resolve_tinyasr_installed(
+    installed_packs: &[&'static crate::tinyasr::catalog::Asset],
+    requested: &str,
+) -> LanguageResolution {
+    let requested = crate::tinyasr::catalog::speech_code("tinyasr", requested).to_string();
+    let codes = tinyasr_installed_codes(installed_packs);
+    if !codes.contains(&requested.as_str()) {
+        let used = if codes.contains(&"en") {
+            "en"
+        } else {
+            codes.first().copied().unwrap_or("en")
+        }
+        .to_string();
+        return LanguageResolution::Unsupported { requested, used };
+    }
+    LanguageResolution::Honoured {
+        language: requested,
+    }
+}
+
+/// Supported `(code, name)` menu entries strictly for the installed TinyASR packs.
+pub fn supported_tinyasr_installed(
+    installed_packs: &[&'static crate::tinyasr::catalog::Asset],
+) -> Vec<(String, String)> {
+    format_supported(tinyasr_installed_codes(installed_packs))
+}
+
 pub fn supported(model: &str, engine: &str, cloud_model: Option<&str>) -> Vec<(String, String)> {
-    let codes = codes(model, engine, cloud_model);
+    format_supported(codes(model, engine, cloud_model))
+}
+
+fn format_supported(codes: Vec<&'static str>) -> Vec<(String, String)> {
     let common = ["en", "es", "fr", "de", "zh", "ja", "pt", "hi"];
     let mut languages = codes
         .into_iter()
@@ -316,5 +388,33 @@ mod tests {
                 .iter()
                 .any(|(supported, _)| supported == code));
         }
+    }
+
+    #[test]
+    fn installed_bn_tinyasr_pack_does_not_claim_coverage_for_ja_or_ta() {
+        let bn = crate::tinyasr::catalog::pack("bn").expect("bn pack in catalog");
+        let installed = [bn];
+
+        assert!(tinyasr_installed_covers(&installed, "bn"));
+        assert!(tinyasr_installed_covers(&installed, "auto"));
+        assert!(!tinyasr_installed_covers(&installed, "ja"));
+        assert!(!tinyasr_installed_covers(&installed, "ta"));
+
+        assert!(resolve_tinyasr_installed(&installed, "bn").honoured());
+        assert!(resolve_tinyasr_installed(&installed, "auto").honoured());
+        assert!(!resolve_tinyasr_installed(&installed, "ja").honoured());
+        assert!(!resolve_tinyasr_installed(&installed, "ta").honoured());
+
+        assert!(can_transcribe("tinyasr", "bn", "bn"));
+        assert!(!can_transcribe("tinyasr", "bn", "ja"));
+        assert!(!can_transcribe("tinyasr", "bn", "ta"));
+
+        let codes: Vec<String> = supported_tinyasr_installed(&installed)
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect();
+        assert!(codes.contains(&"bn".to_string()));
+        assert!(!codes.contains(&"ja".to_string()));
+        assert!(!codes.contains(&"ta".to_string()));
     }
 }

@@ -24,6 +24,12 @@ pub(crate) fn resolve_for_source<R: Runtime>(
     model: &str,
     language: &str,
 ) -> crate::menu::languages::LanguageResolution {
+    if engine == "tinyasr" && model == "tinyasr" {
+        let installed = crate::tinyasr::manager::root(app)
+            .map(|dir| crate::tinyasr::manager::installed(&dir))
+            .unwrap_or_default();
+        return crate::menu::languages::resolve_tinyasr_installed(&installed, language);
+    }
     let cloud_model = crate::cloud_stt::CloudProvider::from_id(engine)
         .map(|provider| provider.selected_model(app).id);
     crate::menu::languages::resolve(engine, model, cloud_model, language)
@@ -195,6 +201,15 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
     let remote = is_remote(&app).await;
     let cloud = crate::cloud_stt::CloudProvider::from_id(engine);
     let supported = (!remote).then(|| {
+        if engine == "tinyasr" && settings.current_model == "tinyasr" {
+            let installed = crate::tinyasr::manager::root(&app)
+                .map(|dir| crate::tinyasr::manager::installed(&dir))
+                .unwrap_or_default();
+            return crate::menu::languages::supported_tinyasr_installed(&installed)
+                .into_iter()
+                .map(|(code, _)| code)
+                .collect();
+        }
         let cloud_model = cloud.map(|provider| provider.selected_model(&app).id);
         crate::menu::languages::supported(&settings.current_model, engine, cloud_model)
             .into_iter()

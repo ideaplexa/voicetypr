@@ -119,6 +119,11 @@ pub(crate) async fn label(app: &AppHandle, engine: &str, model: &str) -> String 
                     .find(|m| m.name == model)
                     .map(|m| m.display_name)
             }),
+        "tinyasr" => Some(if model == "tinyasr" {
+            "TinyASR".to_string()
+        } else {
+            format!("TinyASR ({model})")
+        }),
         _ => None,
     };
     found.unwrap_or_else(|| model.to_string())

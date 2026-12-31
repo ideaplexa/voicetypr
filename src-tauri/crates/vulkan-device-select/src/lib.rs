@@ -44,9 +44,14 @@ pub fn device_type_rank(vendor_id: u32, device_type: VulkanDeviceType) -> u8 {
 
 /// Pick the preferred device's original Vulkan index: best rank first, then the
 /// largest device-local heap, then the lowest index for determinism.
+///
+/// Software, virtual, and CPU adapters (`VulkanDeviceType::Other`) are rejected
+/// so device selection fails closed when no real discrete or integrated GPU is
+/// present. Both discrete and integrated GPUs stay eligible.
 pub fn select_preferred_device_index(devices: &[VulkanDeviceDescriptor]) -> Option<usize> {
     devices
         .iter()
+        .filter(|device| device.device_type != VulkanDeviceType::Other)
         .min_by(|left, right| {
             let left_rank = device_type_rank(left.vendor_id, left.device_type);
             let right_rank = device_type_rank(right.vendor_id, right.device_type);
@@ -160,6 +165,33 @@ mod tests {
         let devices = vec![
             dev(0, 0x8086, VulkanDeviceType::Integrated, 2 << 30),
             dev(1, 0x8086, VulkanDeviceType::Discrete, 8 << 30),
+        ];
+        assert_eq!(select_preferred_device_index(&devices), Some(1));
+    }
+
+    #[test]
+    fn rejects_other_only_devices() {
+        let devices = vec![
+            dev(0, 0x1414, VulkanDeviceType::Other, 4 << 30),
+            dev(1, 0x10005, VulkanDeviceType::Other, 8 << 30),
+        ];
+        assert_eq!(select_preferred_device_index(&devices), None);
+    }
+
+    #[test]
+    fn ignores_other_device_and_selects_amd_radeon_vega_integrated() {
+        // Ryzen 5825U Radeon Vega iGPU alongside a software/virtual adapter:
+        // integrated GPU stays eligible and wins even when the Other adapter
+        // reports a larger heap.
+        let devices = vec![
+            dev(0, 0x1414, VulkanDeviceType::Other, 16 << 30),
+            VulkanDeviceDescriptor {
+                index: 1,
+                vendor_id: VENDOR_ID_AMD,
+                device_type: VulkanDeviceType::Integrated,
+                device_local_heap_bytes: 512 << 20,
+                device_name: "AMD Radeon(TM) Graphics".to_string(),
+            },
         ];
         assert_eq!(select_preferred_device_index(&devices), Some(1));
     }

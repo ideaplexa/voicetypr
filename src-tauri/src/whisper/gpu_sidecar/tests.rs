@@ -157,6 +157,18 @@ fn a_sidecar_error_keeps_the_diagnostic_its_text_maps_to() {
         ),
         ("invalid_request", "failed to parse request".to_string()),
         ("stdin_read_failed", "broken pipe".to_string()),
+        (
+            "no_suitable_gpu",
+            "no suitable Vulkan GPU device found".to_string(),
+        ),
+        (
+            "gpu_unsuitable",
+            "Vulkan warm encode took 6500ms; GPU is too slow or unsuitable".to_string(),
+        ),
+        (
+            "cpu_isa_unsupported",
+            "CPU lacks required AVX2/FMA/F16C instruction support".to_string(),
+        ),
         ("something_new", "vulkan backend init failed".to_string()),
     ] {
         let raw = classify_gpu_error(&format!("{code}: {message}")).code;
@@ -166,11 +178,12 @@ fn a_sidecar_error_keeps_the_diagnostic_its_text_maps_to() {
 }
 
 use super::{
-    classify_gpu_error, seconds_to_duration_ms, should_attempt_vulkan_warm_on_preload,
+    classify_gpu_error, is_permanent_gpu_refusal_code, seconds_to_duration_ms,
+    should_attempt_vulkan_warm_on_preload, should_attempt_vulkan_warm_on_preload_with_refusal,
     sidecar_search_dirs, sidecar_segments_to_transcription_segments,
     transcription_timeout_for_duration, GpuSidecarClient, SidecarRequest, SidecarResponse,
     SidecarSegment, CONTROL_REQUEST_TIMEOUT, DEFAULT_TRANSCRIPTION_TIMEOUT,
-    MAX_TRANSCRIPTION_TIMEOUT_SECS, MIN_TRANSCRIPTION_TIMEOUT_SECS,
+    MAX_TRANSCRIPTION_TIMEOUT_SECS, MIN_TRANSCRIPTION_TIMEOUT_SECS, SIDECAR_ERROR_CODES,
 };
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GeneralSettings } from "../GeneralSettings";
+import { getAccelerationGuidance, getRecommendedActionDescription } from "../recording/acceleration";
 import { TranscriptionPerformanceCard } from "../recording/TranscriptionPerformanceCard";
 
 const mockUpdateSettings = vi.fn().mockResolvedValue(undefined);
@@ -377,5 +378,27 @@ describe("GeneralSettings update distribution controls", () => {
       "data-value",
       "beta",
     );
+  });
+});
+
+describe("Permanent GPU refusal guidance copy", () => {
+  it("explains CPU fallback without telling incompatible/slow GPU owners to update graphics drivers", () => {
+    for (const diagnostic_code of ["no_suitable_gpu", "gpu_unsuitable", "cpu_isa_unsupported"]) {
+      const guidance = getAccelerationGuidance({
+        mode: "gpu",
+        effective_backend: "cpu",
+        gpu_available: false,
+        message: "refused",
+        last_error: null,
+        diagnostic_code,
+        recommended_action: "gpu_refused",
+      });
+      expect(guidance.toLowerCase()).not.toContain("update your graphics driver");
+      expect(guidance.toLowerCase()).not.toContain("update or install your graphics driver");
+    }
+
+    const actionCopy = getRecommendedActionDescription("gpu_refused");
+    expect(actionCopy).toBeDefined();
+    expect(actionCopy?.toLowerCase()).not.toContain("graphics driver");
   });
 });

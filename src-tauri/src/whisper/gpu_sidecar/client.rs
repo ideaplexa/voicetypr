@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::async_runtime::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tauri::AppHandle;
 
-use super::diagnostics::classify_gpu_error;
+use super::diagnostics::{classify_gpu_error, is_permanent_gpu_refusal_code};
 use super::process::{
     send_cancel, GpuSidecarProcess, InFlight, ProcessLease, StopInPlace, CANCEL_GRACE,
 };
@@ -67,6 +67,11 @@ pub struct GpuSidecarClient {
     abort_requested: AtomicBool,
     abort_notify: tokio::sync::Notify,
     active_owner: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+    /// Permanent session refusal latch set when the GPU is missing/unsuitable
+    /// or the CPU lacks required Whisper ISA extensions. Once latched, GPU
+    /// attempts are skipped even in `gpu` mode so we never retry or spam
+    /// fallback toasts on every take.
+    refusal_latched: AtomicBool,
 }
 
 /// Marks whose request holds the sidecar; clears it however the request ends.
@@ -93,7 +98,14 @@ impl GpuSidecarClient {
             abort_requested: AtomicBool::new(false),
             abort_notify: tokio::sync::Notify::new(),
             active_owner: std::sync::Mutex::new(None),
+            refusal_latched: AtomicBool::new(false),
         }
+    }
+
+    /// True once a permanent refusal (`no_suitable_gpu`, `gpu_unsuitable`, or
+    /// `cpu_isa_unsupported`) has been latched for this session.
+    pub fn is_permanently_refused(&self) -> bool {
+        self.refusal_latched.load(Ordering::SeqCst)
     }
 
     fn active_owner(&self) -> std::sync::MutexGuard<'_, Option<Arc<AtomicBool>>> {
@@ -178,6 +190,15 @@ impl GpuSidecarClient {
     }
 
     pub async fn set_cpu_status(&self, mode: &str, message: impl Into<String>) {
+        if self.is_permanently_refused() {
+            // Preserve the latched refusal status and `gpu_available = Some(false)`
+            // so slow/incompatible GPU machines keep CPU-friendly routing.
+            let mut status = self.status.write().await;
+            status.mode = mode.to_string();
+            status.effective_backend = "cpu".to_string();
+            status.gpu_available = Some(false);
+            return;
+        }
         *self.status.write().await = AccelerationRuntimeStatus {
             mode: mode.to_string(),
             effective_backend: "cpu".to_string(),
@@ -198,9 +219,14 @@ impl GpuSidecarClient {
         mode: &str,
         gpu_available: Option<bool>,
     ) -> bool {
-        if !should_attempt_vulkan_warm_on_preload(mode, gpu_available) {
+        if !should_attempt_vulkan_warm_on_preload_with_refusal(
+            mode,
+            gpu_available,
+            self.is_permanently_refused(),
+        ) {
             log::debug!(
-                "Skipping Vulkan sidecar warm on preload (mode={mode}, gpu_available={gpu_available:?})"
+                "Skipping Vulkan sidecar warm on preload (mode={mode}, gpu_available={gpu_available:?}, refused={})",
+                self.is_permanently_refused()
             );
             return false;
         }
@@ -227,6 +253,9 @@ impl GpuSidecarClient {
         model_path: &Path,
         mode: &str,
     ) -> Result<(), String> {
+        if self.is_permanently_refused() {
+            return Err(self.latched_refusal_error().await);
+        }
         let model_path = model_path
             .to_str()
             .ok_or_else(|| "Model path contains invalid UTF-8".to_string())?;
@@ -239,15 +268,22 @@ impl GpuSidecarClient {
                 ok: true,
                 backend,
                 load_time_ms,
+                probe_encode_ms,
                 ..
             }) => {
+                let message = match probe_encode_ms {
+                    Some(encode_ms) => format!(
+                        "GPU acceleration is available (model loaded in {load_time_ms}ms, warm encode {encode_ms}ms)."
+                    ),
+                    None => format!(
+                        "GPU acceleration is available (model loaded in {load_time_ms}ms)."
+                    ),
+                };
                 *self.status.write().await = AccelerationRuntimeStatus {
                     mode: mode.to_string(),
                     effective_backend: backend,
                     gpu_available: Some(true),
-                    message: format!(
-                        "GPU acceleration is available (model loaded in {load_time_ms}ms)."
-                    ),
+                    message,
                     last_error: None,
                     diagnostic_code: "ready".to_string(),
                     recommended_action: "none".to_string(),
@@ -276,6 +312,9 @@ impl GpuSidecarClient {
         app: &AppHandle,
         request: GpuTranscribeRequest<'_>,
     ) -> Result<WhisperTranscriptionOutput, String> {
+        if self.is_permanently_refused() {
+            return Err(self.latched_refusal_error().await);
+        }
         let model_path = request
             .model_path
             .to_str()
@@ -339,7 +378,7 @@ impl GpuSidecarClient {
             }
             Ok(SidecarResponse::Error { code, message, .. }) => {
                 let error = sidecar_error(&code, &message);
-                if code == "context_failed" {
+                if code == "context_failed" || is_permanent_gpu_refusal_code(&code) {
                     self.record_gpu_error(mode, &error).await;
                 }
                 Err(error)
@@ -366,6 +405,7 @@ impl GpuSidecarClient {
         request: &SidecarRequest<'_>,
         owner: Option<Arc<AtomicBool>>,
     ) -> Result<SidecarResponse, String> {
+        crate::whisper::ensure_cpu_supported()?;
         let mut lease = ProcessLease::new(
             crate::transcription::engine_clock::queue(self.process.clone().lock_owned()).await,
         );
@@ -491,8 +531,19 @@ impl GpuSidecarClient {
             .is_ok_and(|mut process| process.as_mut().is_some_and(|p| p.holds(model_path)))
     }
 
-    async fn record_gpu_error(&self, mode: &str, error: &str) {
+    async fn latched_refusal_error(&self) -> String {
+        let status = self.status.read().await;
+        status
+            .last_error
+            .clone()
+            .unwrap_or_else(|| status.message.clone())
+    }
+
+    pub(super) async fn record_gpu_error(&self, mode: &str, error: &str) {
         let diagnostic = classify_gpu_error(error);
+        if is_permanent_gpu_refusal_code(diagnostic.code) {
+            self.refusal_latched.store(true, Ordering::SeqCst);
+        }
         *self.status.write().await = AccelerationRuntimeStatus {
             mode: mode.to_string(),
             effective_backend: "cpu".to_string(),
@@ -524,7 +575,15 @@ pub(crate) fn should_attempt_vulkan_warm_on_preload(
     mode: &str,
     gpu_available: Option<bool>,
 ) -> bool {
-    if mode == "cpu" {
+    should_attempt_vulkan_warm_on_preload_with_refusal(mode, gpu_available, false)
+}
+
+pub(crate) fn should_attempt_vulkan_warm_on_preload_with_refusal(
+    mode: &str,
+    gpu_available: Option<bool>,
+    permanently_refused: bool,
+) -> bool {
+    if permanently_refused || mode == "cpu" {
         return false;
     }
     if mode == "auto" && gpu_available == Some(false) {

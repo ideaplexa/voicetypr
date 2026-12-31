@@ -127,7 +127,7 @@ fn moi_1533_t10_t11_hold_unsupported_languages_even_when_v3_auto_detects() {
 
     let settings = selected_settings();
     let downloaded = std::collections::BTreeSet::new();
-    for language in ["ar", "hi", "bn", "de"] {
+    for language in ["ar", "hi", "bn", "sw", "de"] {
         let route = route(&Facts {
             machine: Machine::WindowsX64 {
                 gpu: Gpu::None,
@@ -150,7 +150,15 @@ fn moi_1533_t10_t11_hold_unsupported_languages_even_when_v3_auto_detects() {
                     ..
                 })),
             )
-            | ("bn", LanguageDecision::Hold(LanguageDownload::Cloud))
+            | (
+                "bn",
+                LanguageDecision::Hold(LanguageDownload::Model(Choice {
+                    engine: "tinyasr",
+                    model: "bn",
+                    ..
+                })),
+            )
+            | ("sw", LanguageDecision::Hold(LanguageDownload::Cloud))
             | ("de", LanguageDecision::Save { target: None, .. }) => {}
             _ => panic!("unexpected V3 language choice for {language}"),
         }

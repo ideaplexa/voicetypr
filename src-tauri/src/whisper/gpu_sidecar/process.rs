@@ -31,10 +31,15 @@ pub(super) struct GpuSidecarProcess {
     pub(super) model: Option<String>,
 }
 
+pub(super) fn ensure_sidecar_spawn_prerequisites() -> Result<(), String> {
+    crate::whisper::ensure_cpu_supported()?;
+    ensure_vulkan_loader_available()
+}
+
 impl GpuSidecarProcess {
     pub(super) async fn spawn(app: &AppHandle, request_kind: &'static str) -> Result<Self, String> {
+        ensure_sidecar_spawn_prerequisites()?;
         let path = resolve_sidecar_binary(app)?;
-        ensure_vulkan_loader_available()?;
         log::info!("Spawning Whisper Vulkan sidecar for a {request_kind} request");
 
         let mut command = Command::new(&path);

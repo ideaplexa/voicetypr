@@ -79,6 +79,8 @@ pub(super) enum SidecarResponse {
         ok: bool,
         backend: String,
         load_time_ms: u64,
+        #[serde(default)]
+        probe_encode_ms: Option<u64>,
     },
     Transcription {
         id: u64,
@@ -172,13 +174,16 @@ pub(super) fn parse_response(line: &str) -> Result<SidecarResponse, String> {
 }
 
 /// The codes the Vulkan sidecar sends with an error.
-const SIDECAR_ERROR_CODES: [&str; 6] = [
+pub(super) const SIDECAR_ERROR_CODES: [&str; 9] = [
     "cancelled",
     "stdin_read_failed",
     "invalid_request",
     "probe_failed",
     "context_failed",
     "transcription_failed",
+    "no_suitable_gpu",
+    "gpu_unsuitable",
+    "cpu_isa_unsupported",
 ];
 
 /// The sidecar's error as its known code and a fixed line for the diagnostic
@@ -191,6 +196,9 @@ pub(super) fn sidecar_error(code: &str, message: &str) -> String {
         .copied()
         .unwrap_or("unknown_code");
     let diagnostic_line = match classify_gpu_error(&[code, message].join(": ")).code {
+        "cpu_isa_unsupported" => "CPU lacks required AVX2/FMA/F16C instruction support",
+        "gpu_unsuitable" => "GPU is too slow or unsuitable for Vulkan acceleration",
+        "no_suitable_gpu" => "no suitable GPU for Vulkan acceleration",
         "model_missing" => "select or download a local Whisper model",
         "vulkan_loader_missing" => "Vulkan loader missing",
         "sidecar_missing" => "the sidecar was not started",

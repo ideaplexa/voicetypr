@@ -26,6 +26,8 @@ export function getRecommendedActionDescription(action: string): string | undefi
       return "Update or install your graphics driver, then retry Test GPU.";
     case "use_cpu":
       return "Use CPU mode for now, or retry GPU after updating your graphics driver.";
+    case "gpu_refused":
+      return "Voicetypr will keep using CPU transcription safely for this session.";
     case "report_bug":
       return "Report this with logs so we can inspect GPU acceleration.";
     default:
@@ -47,6 +49,12 @@ export function getAccelerationGuidance(status: AccelerationStatus | null): stri
       return "GPU acceleration is ready.";
     case "unsupported_platform":
       return "GPU acceleration is not available on this platform. Voicetypr will keep using CPU transcription safely.";
+    case "no_suitable_gpu":
+      return "No compatible discrete or integrated Vulkan GPU was found on this PC. Voicetypr will keep using CPU transcription safely.";
+    case "gpu_unsuitable":
+      return "This GPU is too slow or unsuitable for local Vulkan acceleration. Voicetypr will keep using CPU transcription safely.";
+    case "cpu_isa_unsupported":
+      return "This CPU lacks the AVX2, FMA, and F16C instruction support required for Whisper. Try Parakeet or a cloud engine instead.";
     case "vulkan_loader_missing":
     case "vulkan_device_missing":
     case "driver_or_runtime_failed":
