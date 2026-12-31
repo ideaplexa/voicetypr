@@ -28,12 +28,12 @@ pub const ULTRA_ID: &str = "parakeet-ultra";
 // istupakov V3 export stays accepted, with IdeaPlexa's build offered as the update.
 const V3_PUBLISHED: Option<Published> = Some(Published {
     host: "https://huggingface.co",
-    repository: "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8",
+    repository: "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8-voicetypr",
     revision: "59e1015a7a6154bbde56f6cc132423634b4911cb",
 });
 const ULTRA_PUBLISHED: Option<Published> = Some(Published {
     host: "https://huggingface.co",
-    repository: "ideaplexa/parakeet-ultra-onnx-u8",
+    repository: "ideaplexa/parakeet-ultra-onnx-u8-voicetypr",
     revision: "c4ceb4a24d2658cf9f83b1582509dcebdc110495",
 });
 

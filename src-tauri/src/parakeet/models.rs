@@ -538,7 +538,7 @@ pub static AVAILABLE_MODELS: Lazy<Vec<ParakeetModelDefinition>> = Lazy::new(|| {
         ParakeetModelDefinition {
             id: "cohere-transcribe-2-8bit",
             display_name: "Cohere Transcribe 2 (8-bit)",
-            repo_id: "ideaplexa/cohere-transcribe-2.0-coreml",
+            repo_id: "ideaplexa/cohere-transcribe-2.0-coreml-voicetypr",
             cache_subdir: "voicetypr/cohere-transcribe-2.0/q8",
             description: "Cohere's full 2B multilingual model, 8-bit, no live preview",
             languages: COHERE_TRANSCRIBE_2_LANGUAGES,

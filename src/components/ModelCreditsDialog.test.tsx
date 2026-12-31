@@ -34,7 +34,7 @@ it("credits each model's maker, source and license, and says which files are con
   );
   const changes = screen.getByText(/converted copies of the Parakeet, Nemotron and Cohere Transcribe 2 models/);
   expect(changes).toHaveTextContent(/FluidInference provides .*Cohere Transcribe 2 Nano/);
-  expect(changes).toHaveTextContent(/IdeaPlexa quantized and published .*ideaplexa\/cohere-transcribe-2.0-coreml/);
+  expect(changes).toHaveTextContent(/IdeaPlexa quantized and published .*ideaplexa\/cohere-transcribe-2\.0-coreml-voicetypr/);
 });
 
 it("opens a licence in the browser, not inside the app", () => {

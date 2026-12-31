@@ -38,6 +38,7 @@ enum CohereStoreHarness {
         try await downloadFailurePreservesPreviousInstall(root: root)
         try await checksumFailurePreservesPreviousInstall(root: root)
         try await loadFailurePreservesPreviousInstall(root: root)
+        try await concurrentRecoveryDuringWarmLoadPreservesRestoredModel(root: root)
         try await freshLoadFailure(root: root)
         try await cancellationPreservesPreviousInstall(root: root)
         try await successfulSwapPublishesStagedInstall(root: root)
@@ -254,6 +255,44 @@ enum CohereStoreHarness {
         } catch CohereStoreError.installFailed {}
         try require(!FileManager.default.fileExists(atPath: active.path), "failed first install remained active")
         try require(transactionArtifacts(active).isEmpty, "failed first load left artifacts")
+    }
+
+    /// If another process runs transaction recovery during the final-path warm
+    /// load and restores the previous working install, `publish`'s rollback must
+    /// not delete that restored active directory.
+    private static func concurrentRecoveryDuringWarmLoadPreservesRestoredModel(root: URL) async throws {
+        let generation = makeGeneration(label: "concurrent-recovery")
+        let active = generation.current.directory(in: root)
+        try writePayloads(generation.legacyPayloads, to: active)
+        let before = try readTree(active)
+
+        do {
+            let _: String = try await CohereModelStore.install(
+                pin: generation.current,
+                root: root,
+                download: { staging, progress in
+                    try writePayloads(generation.currentPayloads, to: staging)
+                    progress(generation.current.totalBytes, generation.current.totalBytes)
+                },
+                load: { _ in
+                    CohereModelStore.recoverTransactions(
+                        for: generation.current,
+                        legacy: generation.legacy,
+                        root: root
+                    )
+                    return "loaded-after-recovery"
+                },
+                willLoad: {},
+                progress: { _ in }
+            )
+            throw HarnessFailure(message: "install succeeded after concurrent recovery")
+        } catch CohereStoreError.installFailed {
+            // Expected: marker was removed by the concurrent recovery.
+        }
+
+        try require(FileManager.default.fileExists(atPath: active.path), "rollback deleted the restored working model")
+        try require((try readTree(active)) == before, "rollback altered the restored working model")
+        try require(transactionArtifacts(active).isEmpty, "concurrent recovery left transaction artifacts")
     }
 
     /// Cancellation during the staged download must not destroy the working install.
@@ -567,7 +606,7 @@ enum CohereStoreHarness {
     private static func shippedFull8bitPinMatchesManifest() throws {
         let pin = CohereModelPins.full8bit
         try require(pin.repo == nil, "Full 8-bit must use arbitrary repoId rather than FluidAudio Repo enum")
-        try require(pin.repoId == "ideaplexa/cohere-transcribe-2.0-coreml", "Full 8-bit repoId drifted")
+        try require(pin.repoId == "ideaplexa/cohere-transcribe-2.0-coreml-voicetypr", "Full 8-bit repoId drifted")
         try require(pin.revision == "7e55105d7e9c73699685a53df293f0227340a111", "Full 8-bit revision drifted")
         try require(pin.folder == "cohere-transcribe-2.0/q8", "Full 8-bit folder drifted")
         try require(pin.subdirectory == "q8", "Full 8-bit subdirectory drifted")
@@ -593,7 +632,7 @@ enum CohereStoreHarness {
         try require(!SupportedModel.cohere(.full8bit).supportsStreamEngine("cohere_preview"), "Full 8-bit must not support cohere_preview")
         let resolved = try CohereModelStore.resolveURL(for: pin, relativePath: "vocab.json")
         try require(
-            resolved.absoluteString.hasSuffix("/ideaplexa/cohere-transcribe-2.0-coreml/resolve/7e55105d7e9c73699685a53df293f0227340a111/q8/vocab.json"),
+            resolved.absoluteString.hasSuffix("/ideaplexa/cohere-transcribe-2.0-coreml-voicetypr/resolve/7e55105d7e9c73699685a53df293f0227340a111/q8/vocab.json"),
             "Full 8-bit resolve URL drifted: \(resolved.absoluteString)"
         )
     }

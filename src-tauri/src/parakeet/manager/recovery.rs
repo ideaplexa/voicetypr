@@ -22,6 +22,10 @@ pub(crate) async fn begin_cohere_download() -> tokio::sync::RwLockReadGuard<'sta
     COHERE_DOWNLOADS.read().await
 }
 
+fn is_pending_load_marker(contents: &str) -> bool {
+    contents == "voicetypr-v1" || contents.starts_with("voicetypr-v1:")
+}
+
 /// Best-effort admission-time recovery for a pinned Cohere install. It stays
 /// closed from the time a forced download is queued until that download's
 /// terminal cleanup has run; the cancel path has a separate entry point that
@@ -135,7 +139,9 @@ pub(crate) fn recover_cohere_transactions(
     // Swift publishes verified bytes before Core ML warms at the final path.
     // A kill before it removes this marker must roll back, even on first install.
     let pending = active.join("voicetypr-load-pending");
-    let interrupted = fs::read_to_string(&pending).as_deref().ok() == Some("voicetypr-v1");
+    let interrupted = fs::read_to_string(&pending)
+        .map(|contents| is_pending_load_marker(&contents))
+        .unwrap_or(false);
     if staging.is_empty() && backups.is_empty() && !interrupted {
         return Ok(false);
     }
@@ -350,12 +356,14 @@ mod tests {
 
     #[test]
     fn interrupted_final_load_restores_previous_generation() {
-        let (_temp, root, active) = layout();
-        write_generation(&active, "current");
-        fs::write(active.join("voicetypr-load-pending"), "voicetypr-v1").unwrap();
-        write_generation(&active.with_file_name("model.old-before"), "legacy");
-        assert!(recover_cohere_transactions(&root, &active, &definition()).unwrap());
-        assert_eq!(fs::read(active.join("encoder.bin")).unwrap(), b"legacy");
+        for marker in ["voicetypr-v1", "voicetypr-v1:tx-abc123"] {
+            let (_temp, root, active) = layout();
+            write_generation(&active, "current");
+            fs::write(active.join("voicetypr-load-pending"), marker).unwrap();
+            write_generation(&active.with_file_name("model.old-before"), "legacy");
+            assert!(recover_cohere_transactions(&root, &active, &definition()).unwrap());
+            assert_eq!(fs::read(active.join("encoder.bin")).unwrap(), b"legacy");
+        }
     }
 
     #[test]

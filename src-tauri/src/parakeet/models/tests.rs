@@ -68,12 +68,18 @@ fn windows_catalog_lists_v3_at_its_download_size_and_ultra_once_published() {
     assert!(models[0].files.is_empty());
     assert_eq!(V3.size(), 948_100_165);
     assert_eq!(models[0].estimated_size, V3.size());
-    assert_eq!(models[0].repo_id, "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8");
+    assert_eq!(
+        models[0].repo_id,
+        "ideaplexa/parakeet-tdt-0.6b-v3-onnx-u8-voicetypr"
+    );
     assert!(ULTRA.is_available());
     assert_eq!(models.len(), 2);
     assert_eq!(models[1].id, "parakeet-ultra");
     assert!(models[1].recommended);
-    assert_eq!(models[1].repo_id, "ideaplexa/parakeet-ultra-onnx-u8");
+    assert_eq!(
+        models[1].repo_id,
+        "ideaplexa/parakeet-ultra-onnx-u8-voicetypr"
+    );
     assert!(catalog_for_platform("windows", "aarch64").is_empty());
     assert!(catalog_for_platform("linux", "x86_64").is_empty());
     assert_eq!(
@@ -177,7 +183,10 @@ fn cohere_rows_match_the_sidecar_folders_and_only_nano_8bit_is_recommended() {
         .iter()
         .find(|model| model.id == "cohere-transcribe-2-8bit")
         .expect("Cohere 8-bit full model");
-    assert_eq!(full_8bit.repo_id, "ideaplexa/cohere-transcribe-2.0-coreml");
+    assert_eq!(
+        full_8bit.repo_id,
+        "ideaplexa/cohere-transcribe-2.0-coreml-voicetypr"
+    );
     assert_eq!(
         full_8bit.description,
         "Cohere's full 2B multilingual model, 8-bit, no live preview"

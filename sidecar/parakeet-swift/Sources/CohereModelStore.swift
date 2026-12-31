@@ -200,7 +200,7 @@ enum CohereModelPins {
 
     static let full8bit = CohereModelPin(
         revision: "7e55105d7e9c73699685a53df293f0227340a111",
-        repoId: "ideaplexa/cohere-transcribe-2.0-coreml",
+        repoId: "ideaplexa/cohere-transcribe-2.0-coreml-voicetypr",
         folder: "cohere-transcribe-2.0/q8",
         subdirectory: "q8",
         decoderVariant: .v5Int8,
@@ -607,6 +607,11 @@ enum CohereModelStore {
     /// newest-first but only a byte-verified current-or-legacy generation is
     /// restored. Remaining backups are deleted only after that restored active
     /// tree verifies again; when nothing verifies, every backup is preserved.
+    static func isPendingLoadMarker(_ content: String?) -> Bool {
+        guard let content else { return false }
+        return content == "voicetypr-v1" || content.hasPrefix("voicetypr-v1:")
+    }
+
     static func recoverTransactions(
         for pin: CohereModelPin,
         legacy: CohereModelPin? = nil,
@@ -620,7 +625,7 @@ enum CohereModelStore {
         else { return }
 
         let pending = active.appendingPathComponent(pendingLoad)
-        if (try? String(contentsOf: pending, encoding: .utf8)) == "voicetypr-v1" {
+        if isPendingLoadMarker(try? String(contentsOf: pending, encoding: .utf8)) {
             removeIfInsideManagedRoot(active, root: root)
         }
         let leaf = active.lastPathComponent
@@ -711,9 +716,11 @@ enum CohereModelStore {
             throw CohereStoreError.installFailed
         }
         let backup = uniqueSibling(of: active, label: "old")
+        let token = "voicetypr-v1:\(UUID().uuidString.lowercased())"
+        let pendingFile = active.appendingPathComponent(pendingLoad)
         var movedActiveAside = false
         do {
-            try "voicetypr-v1".write(to: staging.appendingPathComponent(pendingLoad), atomically: true, encoding: .utf8)
+            try token.write(to: staging.appendingPathComponent(pendingLoad), atomically: true, encoding: .utf8)
             if manager.fileExists(atPath: active.path) {
                 try manager.moveItem(at: active, to: backup)
                 movedActiveAside = true
@@ -728,12 +735,22 @@ enum CohereModelStore {
         do {
             let loaded = try await load(active)
             try Task.checkCancellation()
-            try manager.removeItem(at: active.appendingPathComponent(pendingLoad))
+            guard (try? String(contentsOf: pendingFile, encoding: .utf8)) == token else {
+                throw CohereStoreError.installFailed
+            }
+            try manager.removeItem(at: pendingFile)
             if movedActiveAside { removeIfInsideManagedRoot(backup, root: root) }
             return loaded
         } catch {
-            removeIfInsideManagedRoot(active, root: root)
-            if movedActiveAside { try? manager.moveItem(at: backup, to: active) }
+            // Only roll back `active` while this transaction's marker is still
+            // in place; if another process already recovered `active`, leave
+            // the restored working model untouched.
+            if (try? String(contentsOf: pendingFile, encoding: .utf8)) == token {
+                removeIfInsideManagedRoot(active, root: root)
+                if movedActiveAside && manager.fileExists(atPath: backup.path) {
+                    try? manager.moveItem(at: backup, to: active)
+                }
+            }
             throw error
         }
     }
