@@ -32,32 +32,52 @@ fn context_phrases(settings: &WritingSettings, language: &str) -> Vec<String> {
         .collect()
 }
 
+/// Minimum Banglish secondary probability for Bengali in `tinylid` top-3 to override a low-confidence (< 0.55) English result.
+const MIN_BANGLISH_BN_TOP_PROB: f32 = 0.10;
+
+fn match_candidate<'a>(candidates: &[&'a str], code: &str) -> Option<&'a str> {
+    candidates
+        .iter()
+        .copied()
+        .find(|c| lid::code_allows(c, code))
+}
+
 fn select_auto_language(
     candidates: &[&str],
     last_language: Option<&str>,
     detected: Option<(String, f32)>,
+    top: &[(&str, f32)],
 ) -> String {
     let first = candidates.first().copied().unwrap_or("en");
     if let Some((ref det, prob)) = detected {
         if prob >= MIN_AUTO_LID_PROB {
-            if let Some(&matched) = candidates.iter().find(|c| c.eq_ignore_ascii_case(det)) {
-                return matched.to_owned();
-            }
-            return det.clone();
+            return match_candidate(candidates, det)
+                .unwrap_or(det.as_str())
+                .to_owned();
         }
-        if let Some(prev) = last_language.filter(|p| candidates.contains(p)) {
+        // Low-confidence LID (< 0.55):
+        // (a) Prefer the previous successfully decoded language if still eligible.
+        if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
             return prev.to_owned();
         }
-        // Low-confidence "en" (< 0.55) on cold start with a non-English pack installed is the
-        // classic Banglish / code-switching signature (e.g. prob ~0.36): prefer the installed
-        // non-English pack (which carries Latin BPE pieces for technical terms alongside native script).
+        // (b) Prefer Bengali ONLY if `bn` is installed & eligible AND `bn` appeared in top LID results
+        //     (code-switched Banglish signature, e.g. `en ~0.36`, `bn ~0.34`), never blindly picking `ru`/`es` over `en`!
         if det.eq_ignore_ascii_case("en") {
-            if let Some(&non_en) = candidates.iter().find(|c| !c.eq_ignore_ascii_case("en")) {
-                return non_en.to_owned();
+            if let Some(bn) = match_candidate(candidates, "bn") {
+                let bn_heard = top.iter().any(|(lang, p)| {
+                    lid::code_allows("bn", lang) && *p >= MIN_BANGLISH_BN_TOP_PROB
+                });
+                if bn_heard {
+                    return bn.to_owned();
+                }
             }
         }
+        // (c) Retain the detected eligible language (e.g. `en-ru-uk` @ 0.54 -> `"en"`, NOT `"ru"`!).
+        if let Some(matched) = match_candidate(candidates, det) {
+            return matched.to_owned();
+        }
     }
-    if let Some(prev) = last_language.filter(|p| candidates.contains(p)) {
+    if let Some(prev) = last_language.and_then(|p| match_candidate(candidates, p)) {
         return prev.to_owned();
     }
     first.to_owned()
@@ -113,8 +133,12 @@ impl TinyAsrEngine {
                     lid.set_threads(threads);
                     self.lid = Some(lid);
                 }
-                let detected = self.lid.as_ref().and_then(|m| m.detect(audio, &candidates));
-                select_auto_language(&candidates, self.last_language.as_deref(), detected)
+                let (detected, top) = self
+                    .lid
+                    .as_ref()
+                    .map(|m| m.detect_with_top(audio, &candidates, 3, lid::Mode::Fast))
+                    .unwrap_or((None, Vec::new()));
+                select_auto_language(&candidates, self.last_language.as_deref(), detected, &top)
             }
         } else {
             requested.to_owned()
@@ -128,7 +152,6 @@ impl TinyAsrEngine {
             models.set_threads(threads);
             self.resident = Some((&pack.id, models));
         }
-        self.last_language = Some(language.clone());
         let (_, models) = self.resident.as_ref().ok_or(missing)?;
         let mut tr =
             Transcription::new(models, &language, 2).map_err(|_| "Unsupported TinyASR language")?;
@@ -159,7 +182,11 @@ impl TinyAsrEngine {
         }
         tr.finish();
         tr.flatten().for_each(append);
-        Ok((text.trim().to_owned(), language))
+        let final_text = text.trim().to_owned();
+        if !final_text.is_empty() {
+            self.last_language = Some(language.clone());
+        }
+        Ok((final_text, language))
     }
 }
 
@@ -193,27 +220,107 @@ mod tests {
         let cands = ["en", "ru", "uk", "bn"];
         // High-confidence detection (>= 0.55) routes directly to detected language.
         assert_eq!(
-            select_auto_language(&cands, Some("bn"), Some(("en".into(), 0.91))),
+            select_auto_language(
+                &cands,
+                Some("bn"),
+                Some(("en".into(), 0.91)),
+                &[("en", 0.91)]
+            ),
             "en"
         );
         assert_eq!(
-            select_auto_language(&cands, Some("en"), Some(("bn".into(), 0.55))),
+            select_auto_language(
+                &cands,
+                Some("en"),
+                Some(("bn".into(), 0.55)),
+                &[("bn", 0.55)]
+            ),
             "bn"
         );
-        // Low-confidence Banglish code-switching (("en", 0.3586) < 0.55) never misroutes to "en":
-        // preserves active `bn` pack or chooses installed non-English `bn` pack on cold start.
+        // Low-confidence English with ONLY `en-ru-uk` or `en-es-it-pt` installed MUST retain `"en"`
+        // (never misrouting cold-start English @ 0.54 to Russian or Spanish!).
         assert_eq!(
-            select_auto_language(&cands, Some("bn"), Some(("en".into(), 0.3586))),
+            select_auto_language(
+                &["en", "ru", "uk"],
+                None,
+                Some(("en".into(), 0.54)),
+                &[("en", 0.54), ("ru", 0.25)]
+            ),
+            "en"
+        );
+        assert_eq!(
+            select_auto_language(
+                &["en", "es", "it", "pt"],
+                None,
+                Some(("en".into(), 0.54)),
+                &[("en", 0.54), ("es", 0.22)]
+            ),
+            "en"
+        );
+        // Even with `bn` installed, low-confidence English without Bengali in top-3 retains `"en"`.
+        assert_eq!(
+            select_auto_language(
+                &["bn", "en"],
+                None,
+                Some(("en".into(), 0.54)),
+                &[("en", 0.54), ("other", 0.44)]
+            ),
+            "en"
+        );
+        // Low-confidence Banglish code-switching (`("en", 0.3586)` with `"bn"` in top-3 @ 0.34) routes to `"bn"`,
+        // and an active prior `"bn"` take also stays `"bn"` on low-confidence input.
+        assert_eq!(
+            select_auto_language(
+                &cands,
+                Some("bn"),
+                Some(("en".into(), 0.3586)),
+                &[("en", 0.3586), ("other", 0.40)]
+            ),
             "bn"
         );
         assert_eq!(
-            select_auto_language(&["en", "bn"], None, Some(("en".into(), 0.3586))),
+            select_auto_language(
+                &["en", "bn"],
+                None,
+                Some(("en".into(), 0.3586)),
+                &[("en", 0.3586), ("bn", 0.34)]
+            ),
             "bn"
         );
+    }
+    #[test]
+    fn cancelled_or_failed_decode_never_overwrites_last_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = TinyAsrEngine {
+            last_language: Some("bn".into()),
+            ..Default::default()
+        };
+        // Failed take (missing pack for requested "en") must not overwrite `last_language`.
+        assert!(engine
+            .decode(
+                dir.path(),
+                &[0.1; 16000],
+                "en",
+                &Default::default(),
+                &CancellationToken::new()
+            )
+            .is_err());
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
+
+        // Cancelled take must not overwrite `last_language`.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
         assert_eq!(
-            select_auto_language(&["bn", "en"], None, Some(("en".into(), 0.54))),
-            "bn"
+            engine.decode(
+                dir.path(),
+                &[0.1; 16000],
+                "en",
+                &Default::default(),
+                &cancelled
+            ),
+            Err("Transcription cancelled")
         );
+        assert_eq!(engine.last_language.as_deref(), Some("bn"));
     }
     #[test]
     fn missing_pack_never_populates_cache() {

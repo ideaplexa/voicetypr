@@ -14,8 +14,8 @@ use alloc::vec::Vec;
 
 use crate::model::Token;
 
-use crate::session::{CAP, FR, SR, compress, longest_pause};
-use crate::text::{W, balance_quotes, cap, end_mark, heard_until, is_end, show_quotes, spans, trim_trail, units, words};
+use crate::session::{CAP, FR, SR, close_eof_word, compress, longest_pause};
+use crate::text::{W, balance_quotes, cap, heard_until, is_end, show_quotes, spans, units, words};
 use crate::vad::{CHUNK, VadState};
 use crate::{Models, Word};
 
@@ -198,18 +198,18 @@ impl<'m> Transcription<'m> {
         self.m.code(self.lang)
     }
 
-    /// Audio length fed so far (s).
+    /// Audio length fed so far (s), computed from exact caller sample count.
     pub fn duration(&self) -> f32 {
-        let padded = self.total_samples.div_ceil(FR as usize) * FR as usize;
-        padded as f32 / SR as f32
+        self.total_samples as f32 / SR as f32
     }
 
-    /// Where the next piece starts (s): progress.
+    /// Where the next piece starts (s): progress, clamped to [`Self::duration`].
     pub fn position(&self) -> f32 {
-        (self.open0.saturating_sub(self.lead_frames) as i64 * FR) as f32 / SR as f32
+        let pos = (self.open0.saturating_sub(self.lead_frames) as i64 * FR) as f32 / SR as f32;
+        pos.min(self.duration())
     }
 
-    /// The words out, timed by [`spans`] from the last word given out.
+    /// The words out, timed by [`spans`] from the last word given out and clamped to `[0, self.duration()]`.
     fn out(&mut self, ws: &[W]) -> Vec<Word> {
         let vf = &self.vf;
         let base = self.base_frame;
@@ -218,12 +218,13 @@ impl<'m> Transcription<'m> {
         if let Some(&(_, e)) = sp.last() {
             self.last_end = e as f64;
         }
+        let dur = self.duration();
         let lead_s = (self.lead_frames as i64 * FR) as f32 / SR as f32;
         ws.into_iter()
             .zip(sp)
             .map(|(w, (start, end))| {
-                let s = (start - lead_s).max(0.0);
-                let e = (end - lead_s).max(s);
+                let s = (start - lead_s).clamp(0.0, dur);
+                let e = (end - lead_s).clamp(s, dur);
                 Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start: s, end: e, join: w.join }
             })
             .collect()
@@ -289,8 +290,10 @@ impl Transcription<'_> {
         loop {
             let Some(first) = self.speech_from(self.open0) else {
                 if !self.audio_eof && self.ctx == 0 {
-                    // Discard pure silence behind `open0` so long silent stretches don't grow the buffer.
-                    self.open0 = n;
+                    // Discard pure silence behind `open0` so long silent stretches don't grow the buffer,
+                    // while retaining `ONSET_PAD_FRAMES` (200 ms) of leading silence before upcoming speech
+                    // even when callers poll `next()` after a tiny initial chunk.
+                    self.open0 = n.saturating_sub(ONSET_PAD_FRAMES);
                     self.eou_tried_to = 0;
                     self.drain_old();
                 }
@@ -371,19 +374,14 @@ impl Transcription<'_> {
             let (keep, next, ctx) = if !full || ws.len() < 2 {
                 // a sentence end or the end of the audio
                 if end {
-                    if let Some(last) = ws.last_mut()
-                        && !is_end(&last.w, &self.m.asr.langs[self.lang]) {
-                        last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+                    if let Some(last) = ws.last_mut() {
+                        last.w = close_eof_word(&last.w, &self.m.asr.langs[self.lang]);
                     }
                 } else if last {
                     // Finished recording / dictation take: ensure clean terminal punctuation without
                     // re-encoding the entire clip a second time or corrupting '.' into '...'.
-                    let lang = &self.m.asr.langs[self.lang];
-                    if lang.code != "km"
-                        && let Some(last_w) = ws.last_mut()
-                        && !is_end(&last_w.w, lang)
-                    {
-                        last_w.w = crate::compat::cat_char(trim_trail(&last_w.w, lang), end_mark(lang));
+                    if let Some(last_w) = ws.last_mut() {
+                        last_w.w = close_eof_word(&last_w.w, &self.m.asr.langs[self.lang]);
                     }
                 }
                 (ws.len(), b, 0)
@@ -445,30 +443,23 @@ mod tests {
         let audio = vec![0.1f32; 16_000];
         assert_eq!(models.eou(&audio, 0), None);
 
-        // Verify EOF (`last`) terminal punctuation helper semantics:
+        // Directly exercise the real production `close_eof_word` helper:
         // existing '.' / '?' / '!' stay intact (never rewritten to '...'), unpunctuated words get '.', and Khmer stays unpunctuated.
-        let close_eof = |word: &str, lang: &LangInfo| -> String {
-            let mut w = String::from(word);
-            if lang.code != "km" && !is_end(&w, lang) {
-                w = crate::compat::cat_char(trim_trail(&w, lang), end_mark(lang));
-            }
-            w
-        };
         let en = LangInfo::new("en");
         let bn = LangInfo { full_stop: '।', ends: "।?!".into(), ..LangInfo::new("bn") };
         let km = LangInfo { full_stop: '។', ..LangInfo::new("km") };
 
-        assert_eq!(close_eof("matter.", &en), "matter.");
-        assert_eq!(close_eof("Yes.", &en), "Yes.");
-        assert_eq!(close_eof("status", &en), "status.");
-        assert_eq!(close_eof("really?", &en), "really?");
-        assert_eq!(close_eof("বলব", &bn), "বলব।");
-        assert_eq!(close_eof("বলব।", &bn), "বলব।");
-        assert_eq!(close_eof("ទៅ", &km), "ទៅ");
+        assert_eq!(close_eof_word("matter.", &en), "matter.");
+        assert_eq!(close_eof_word("Yes.", &en), "Yes.");
+        assert_eq!(close_eof_word("status", &en), "status.");
+        assert_eq!(close_eof_word("really?", &en), "really?");
+        assert_eq!(close_eof_word("বলব", &bn), "বলব।");
+        assert_eq!(close_eof_word("বলব।", &bn), "বলব।");
+        assert_eq!(close_eof_word("ទៅ", &km), "ទៅ");
     }
 
     #[test]
-    fn onset_200ms_padding_preserves_duration_and_zero_based_timestamps() {
+    fn onset_200ms_padding_exact_duration_clamping_and_small_chunk_parity() {
         let models = synthetic_headless_models(5.0);
         let mut tr = Transcription::new(&models, "en", 2).expect("new transcription");
 
@@ -478,27 +469,54 @@ mod tests {
         assert_eq!(tr.duration(), 0.0);
         assert_eq!(tr.position(), 0.0);
 
-        // First non-empty push prepends 200 ms (5 * 640 = 3,200 zero samples) internally while
-        // preserving exact caller `duration()` and 0-based word timestamps.
-        let tight_clip = vec![0.25f32; 16_000]; // 1.00 s caller clip starting immediately at sample 0
+        // Non-frame-aligned caller clip (12,100 samples = 0.75625 s, not rounded up to 40 ms!):
+        let tight_clip: Vec<f32> = (0..12_100).map(|i| (i as f32 * 0.04).sin() * 0.3).collect();
         tr.push(&tight_clip);
         assert_eq!(tr.lead_frames, ONSET_PAD_FRAMES);
-        assert_eq!(tr.audio.len(), ONSET_PAD_FRAMES * FR as usize + 16_000);
+        assert_eq!(tr.audio.len(), ONSET_PAD_FRAMES * FR as usize + 12_100);
         assert!(tr.audio[..ONSET_PAD_FRAMES * FR as usize].iter().all(|&s| s == 0.0));
-        assert!((tr.duration() - 1.0).abs() < 1e-6);
+        let want_dur = 12_100.0 / 16_000.0;
+        assert!((tr.duration() - want_dur).abs() < 1e-6);
         assert_eq!(tr.position(), 0.0);
 
-        // Simulate VAD hearing frames and emitting a word starting right at caller t=0.00s (padded t=0.20s):
-        // `out()` must shift word timestamps back by -0.20s into `[0.0, 1.0]`.
+        // Word whose padded end exceeds `total_samples` due to 40 ms trailing frame zero-pad is clamped to `duration()`.
+        tr.finish();
+        assert!((tr.duration() - want_dur).abs() < 1e-6, "finish() must not round duration() up to 40 ms");
         tr.heard_to(tr.total_frames());
-        let timed = tr.out(&[W { w: "Status.".into(), t: 0.20, te: 0.68, tw: 0.68, ..W::default() }]);
+        let timed = tr.out(&[W { w: "Status.".into(), t: 0.20, te: 1.40, tw: 1.40, ..W::default() }]);
         assert_eq!(timed.len(), 1);
-        assert!(timed[0].start >= 0.0 && timed[0].start < 0.05, "unexpected start: {}", timed[0].start);
-        assert!(
-            timed[0].end > timed[0].start && timed[0].end <= 1.0,
-            "unexpected end: {} (start={})",
-            timed[0].end,
-            timed[0].start
+        assert!(timed[0].start >= 0.0 && timed[0].start < 0.05);
+        assert!(timed[0].end <= want_dur && (timed[0].end - want_dur).abs() < 1e-5);
+
+        // Small-chunk incremental polling (pushing 100 samples at a time and polling `next()` on every chunk,
+        // including a silent initial chunk via a silence-VAD model) retains the 5-frame onset pad and matches one-shot!
+        let silent_models = synthetic_headless_models(-5.0);
+        let mut tr_poll = Transcription::new(&silent_models, "en", 1).expect("poll silent");
+        tr_poll.push(&[0.0f32; 100]); // tiny first chunk -> total buffered = 3,300 samples = 5 silent frames
+        assert_eq!(tr_poll.next(), None);
+        assert_eq!(
+            tr_poll.open0, 0,
+            "polling after a tiny initial chunk must retain all 5 onset-pad frames"
         );
+
+        let mut one_shot = Transcription::new(&models, "en", 1).expect("one_shot");
+        one_shot.push(&tight_clip);
+        one_shot.finish();
+        let want_words: Vec<Word> = one_shot.flatten().collect();
+
+        let mut chunked = Transcription::new(&models, "en", 1).expect("chunked");
+        let mut got_words: Vec<Word> = Vec::new();
+        for ch in tight_clip.chunks(100) {
+            chunked.push(ch);
+            for ws in chunked.by_ref() {
+                got_words.extend(ws);
+            }
+        }
+        chunked.finish();
+        for ws in chunked.by_ref() {
+            got_words.extend(ws);
+        }
+        assert_eq!(got_words, want_words);
+        assert!(chunked.position() <= chunked.duration());
     }
 }

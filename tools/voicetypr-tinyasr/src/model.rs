@@ -278,6 +278,7 @@ impl<'a> Tensors<'a> {
     }
 
     #[cfg(feature = "std")]
+    #[cfg_attr(not(test), allow(dead_code))]
     #[cold]
     pub fn parse_file(file: std::fs::File) -> R<Tensors<'static>> {
         let len = file.metadata().map_err(|_| "model file: cannot stat")?.len();
@@ -1467,134 +1468,6 @@ fn max_symbols() -> usize {
     3
 }
 
-/// Read-only memory-mapped `.tzf` parse helper across 64-bit Unix (macOS, iOS, Android, Linux) and Windows.
-/// Returns `None` if memory mapping is unsupported or fails so `Model::from_file` can fall back cleanly.
-#[cfg(all(
-    feature = "std",
-    any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android"),
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-#[allow(unsafe_code)]
-fn try_mmap_load(file: &std::fs::File, len: usize) -> Option<Result<Model, &'static str>> {
-    use std::os::unix::io::AsRawFd;
-    unsafe extern "C" {
-        fn mmap(
-            addr: *mut core::ffi::c_void,
-            len: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            offset: i64,
-        ) -> *mut core::ffi::c_void;
-        fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
-    }
-    const PROT_READ: i32 = 1;
-    const MAP_PRIVATE: i32 = 2;
-    // SAFETY: `file` is a valid open descriptor and `0 < len <= isize::MAX` matches its stat length;
-    // `MAP_PRIVATE | PROT_READ` creates a private read-only mapping without modifying the file.
-    let ptr = unsafe { mmap(core::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
-    if (ptr as isize) == -1 || ptr.is_null() {
-        return None;
-    }
-    struct MmapGuard(*mut core::ffi::c_void, usize);
-    impl Drop for MmapGuard {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` and `self.1` came from a successful `mmap` call above.
-            unsafe {
-                munmap(self.0, self.1);
-            }
-        }
-    }
-    let _guard = MmapGuard(ptr, len);
-    // SAFETY: `ptr` is non-null, page-aligned, valid for `len` bytes (`len <= isize::MAX`), and unmapped only
-    // after `Model::from_bytes` finishes copying/repacking all tensors into owned heap allocations.
-    let slice = unsafe { core::slice::from_raw_parts(ptr.cast::<u8>(), len) };
-    Some(Model::from_bytes(slice))
-}
-
-#[cfg(all(feature = "std", windows))]
-#[allow(unsafe_code)]
-fn try_mmap_load(file: &std::fs::File, len: usize) -> Option<Result<Model, &'static str>> {
-    use std::os::windows::io::AsRawHandle;
-    type Handle = *mut core::ffi::c_void;
-    const PAGE_READONLY: u32 = 0x02;
-    const FILE_MAP_READ: u32 = 0x0004;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateFileMappingW(
-            hfile: Handle,
-            attributes: *const core::ffi::c_void,
-            flprotect: u32,
-            max_size_high: u32,
-            max_size_low: u32,
-            name: *const u16,
-        ) -> Handle;
-        fn MapViewOfFile(
-            hmapping: Handle,
-            desired_access: u32,
-            offset_high: u32,
-            offset_low: u32,
-            bytes_to_map: usize,
-        ) -> *mut core::ffi::c_void;
-        fn UnmapViewOfFile(base_addr: *const core::ffi::c_void) -> i32;
-        fn CloseHandle(hobject: Handle) -> i32;
-    }
-    // SAFETY: `file` is a valid open file handle; `0, 0` maps the file's current length read-only.
-    let mapping = unsafe {
-        CreateFileMappingW(
-            file.as_raw_handle() as Handle,
-            core::ptr::null(),
-            PAGE_READONLY,
-            0,
-            0,
-            core::ptr::null(),
-        )
-    };
-    if mapping.is_null() {
-        return None;
-    }
-    struct MappingGuard(Handle);
-    impl Drop for MappingGuard {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` is a non-null handle returned by `CreateFileMappingW`.
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-    let _mapping_guard = MappingGuard(mapping);
-    // SAFETY: `mapping` is valid and `0 < len <= isize::MAX` does not exceed the file size.
-    let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len) };
-    if view.is_null() {
-        return None;
-    }
-    struct ViewGuard(*const core::ffi::c_void);
-    impl Drop for ViewGuard {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` is a valid view from `MapViewOfFile`, dropped before `_mapping_guard`.
-            unsafe {
-                UnmapViewOfFile(self.0);
-            }
-        }
-    }
-    let _view_guard = ViewGuard(view.cast_const());
-    // SAFETY: `view` is non-null, page-aligned, readable for `len` bytes, and outlives `Model::from_bytes`.
-    let slice = unsafe { core::slice::from_raw_parts(view.cast::<u8>(), len) };
-    Some(Model::from_bytes(slice))
-}
-
-#[cfg(all(
-    feature = "std",
-    not(windows),
-    not(all(
-        any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android"),
-        any(target_arch = "aarch64", target_arch = "x86_64")
-    ))
-))]
-fn try_mmap_load(_file: &std::fs::File, _len: usize) -> Option<Result<Model, &'static str>> {
-    None
-}
-
 impl Model {
     /// The recognizer from its .tzf file. Every shape the model runs with is checked here against the settings and
     /// the other tensors, so a corrupted file or one for another version of the library is an error, never a crash
@@ -1604,23 +1477,14 @@ impl Model {
         Self::from_tensors(Tensors::parse(b)?)
     }
 
-    /// Load a `.tzf` model directly from disk via a temporary read-only memory map (macOS, Windows, iOS, Android,
-    /// Linux) so tensors are unpacked without ~1,187 seek/read syscalls or holding a second heap copy of the raw file,
-    /// falling back cleanly to buffered file parsing if `mmap` is unavailable or the file is small.
+    /// Load a `.tzf` model from disk with a single sequential read (avoiding ~1,187 per-tensor seek/read syscalls
+    /// while remaining 100% safe against concurrent truncation/modification; the ~35 MiB raw buffer is dropped
+    /// before returning `Model`).
     #[cfg(feature = "std")]
     #[cold]
     pub fn from_file(path: &std::path::Path) -> Result<Model, &'static str> {
-        const MIN_MMAP_LEN: u64 = 64 * 1024;
-        let file = std::fs::File::open(path).map_err(|_| "model file: cannot open")?;
-        let file_len = file.metadata().map_err(|_| "model file: cannot stat")?.len();
-        if file_len >= MIN_MMAP_LEN
-            && let Ok(len) = usize::try_from(file_len)
-            && len <= isize::MAX as usize
-            && let Some(res) = try_mmap_load(&file, len)
-        {
-            return res;
-        }
-        Self::from_tensors(Tensors::parse_file(file)?)
+        let bytes = std::fs::read(path).map_err(|_| "model file: cannot open")?;
+        Self::from_bytes(&bytes)
     }
 
     #[cold]
@@ -2687,7 +2551,6 @@ impl Decoding {
 pub struct Stream<'m> {
     m: &'m Model,
     lang: usize,
-    fb: Fbank,
     audio: Vec<f32>, // samples from `audio0` on (what the next feature frames read)
     audio0: usize,
     feats: Vec<f32>, // feature frames from `feat0` on (what the next chunks read)
@@ -2728,7 +2591,6 @@ impl<'m> Stream<'m> {
         Stream {
             m,
             lang,
-            fb: Fbank::new(),
             audio: Vec::new(),
             audio0: 0,
             feats: Vec::new(),
@@ -2756,7 +2618,7 @@ impl<'m> Stream<'m> {
         let n = self.audio0 + self.audio.len();
         let ready = if self.finished { Fbank::num_frames(n) } else { Fbank::num_ready(n) };
         if ready > self.nfeat {
-            let f = self.fb.frames_at(&self.audio, self.audio0, self.nfeat, ready);
+            let f = self.m.fbank.frames_at(&self.audio, self.audio0, self.nfeat, ready);
             self.feats.extend_from_slice(&f);
             self.nfeat = ready;
         }
@@ -3037,31 +2899,39 @@ mod tests {
 
     #[cfg(feature = "std")]
     #[test]
-    fn mmap_from_file_and_buffered_fallback_match_from_bytes() {
+    fn from_file_sequential_read_matches_from_bytes_and_shares_stream_fbank() {
         let bytes = test_synthetic_zapformer_tzf();
-        assert!(bytes.len() > 64 * 1024, "fixture must exceed 64 KiB to exercise mmap");
         let dir = std::env::temp_dir();
-        let path = dir.join(alloc::format!("tinyasr_mmap_test_{}.tzf", std::process::id()));
+        let path = dir.join(alloc::format!("tinyasr_seq_read_test_{}.tzf", std::process::id()));
         std::fs::write(&path, &bytes).expect("write temp tzf");
 
         let from_mem = Model::from_bytes(&bytes).expect("from_bytes");
-        let from_mmap = Model::from_file(&path).expect("from_file mmap");
+        let from_disk = Model::from_file(&path).expect("from_file");
         let file = std::fs::File::open(&path).expect("open temp tzf");
-        let from_fallback = Model::from_tensors(Tensors::parse_file(file).expect("parse_file")).expect("from_tensors");
+        let from_streamed = Model::from_tensors(Tensors::parse_file(file).expect("parse_file")).expect("from_tensors");
         let _ = std::fs::remove_file(&path);
 
-        assert!(!from_mem.has_head() && !from_mmap.has_head() && !from_fallback.has_head());
+        assert!(!from_mem.has_head() && !from_disk.has_head() && !from_streamed.has_head());
         let audio: Vec<f32> = (0..8_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
         let e_mem = from_mem.encode_audio(&audio, 0).expect("encode mem");
-        let e_mmap = from_mmap.encode_audio(&audio, 0).expect("encode mmap");
-        let e_fb = from_fallback.encode_audio(&audio, 0).expect("encode fallback");
-        assert_eq!(e_mem, e_mmap);
-        assert_eq!(e_mem, e_fb);
+        let e_disk = from_disk.encode_audio(&audio, 0).expect("encode disk");
+        let e_str = from_streamed.encode_audio(&audio, 0).expect("encode streamed");
+        assert_eq!(e_mem, e_disk);
+        assert_eq!(e_mem, e_str);
 
-        // Small corrupt file (< 64 KiB) cleanly exercises the small-file fallback and returns Err without UB.
-        let small_path = dir.join(alloc::format!("tinyasr_small_test_{}.tzf", std::process::id()));
-        std::fs::write(&small_path, b"TZF7_TOO_SHORT").expect("write small tzf");
-        assert!(Model::from_file(&small_path).is_err());
-        let _ = std::fs::remove_file(&small_path);
+        // Live stream reuses `Model::fbank` and decodes identically across instances.
+        let tok_bits = |ts: Vec<Token>| -> Vec<(u32, u32, u32)> {
+            ts.into_iter().map(|t| (t.id, t.frame, t.logp.to_bits())).collect()
+        };
+        let mut s_mem = from_mem.stream(0);
+        let mut s_disk = from_disk.stream(0);
+        assert_eq!(tok_bits(s_mem.accept(&audio)), tok_bits(s_disk.accept(&audio)));
+        assert_eq!(tok_bits(s_mem.finish()), tok_bits(s_disk.finish()));
+
+        // Corrupt / truncated files fail cleanly without panicking.
+        let bad_path = dir.join(alloc::format!("tinyasr_corrupt_test_{}.tzf", std::process::id()));
+        std::fs::write(&bad_path, b"TZF7_TOO_SHORT").expect("write corrupt tzf");
+        assert!(Model::from_file(&bad_path).is_err());
+        let _ = std::fs::remove_file(&bad_path);
     }
 }

@@ -272,42 +272,58 @@ fn seconds_to_ms(sec: f32) -> u64 {
     }
 }
 
+const MIN_BANGLISH_BN_TOP_PROB: f32 = 0.10;
+
 pub(crate) fn choose_auto_language(
     model_langs: &[String],
+    lid_candidates: Option<&[String]>,
     detected: Option<(String, f32)>,
+    top: &[(&str, f32)],
 ) -> (String, Option<String>, Option<f32>) {
-    let fallback = model_langs
+    let eligible: Vec<&str> = match lid_candidates {
+        Some(cands) if !cands.is_empty() => model_langs
+            .iter()
+            .map(String::as_str)
+            .filter(|m| cands.iter().any(|c| tinyasr::lid::code_allows(c.trim(), m)))
+            .collect(),
+        _ => model_langs.iter().map(String::as_str).collect(),
+    };
+    let primary = eligible
         .first()
-        .cloned()
-        .unwrap_or_else(|| String::from("en"));
+        .copied()
+        .or_else(|| model_langs.first().map(String::as_str))
+        .unwrap_or("en")
+        .to_string();
+    let match_eligible = |code: &str| -> Option<String> {
+        eligible
+            .iter()
+            .copied()
+            .find(|m| tinyasr::lid::code_allows(code, m))
+            .map(str::to_string)
+    };
+
     let Some((det_lang, prob)) = detected else {
-        return (fallback, None, None);
+        return (primary, None, None);
     };
     if prob < MIN_AUTO_LID_PROB {
-        // Low-confidence LID (< 0.55, e.g. code-switched Banglish returning ("en", ~0.36)):
-        // refuse to override the loaded pack or trigger a cross-pack host switch to "en".
-        let chosen = if det_lang.eq_ignore_ascii_case("en") {
-            model_langs
-                .iter()
-                .find(|m| !m.eq_ignore_ascii_case("en"))
-                .cloned()
-                .unwrap_or(fallback)
-        } else {
-            fallback
-        };
+        // Low-confidence LID (< 0.55):
+        // Prefer Bengali ONLY if `bn` is eligible in this pack+candidates AND `bn` appeared in top-3
+        // (Banglish code-switching); otherwise retain the detected eligible language (so `en-ru-uk` @ 0.54
+        // stays `"en"` instead of picking `"ru"`, while `bn.tzf` falls back to `"bn"`).
+        if det_lang.eq_ignore_ascii_case("en") {
+            if let Some(bn) = match_eligible("bn") {
+                let bn_heard = top.iter().any(|(lang, p)| {
+                    tinyasr::lid::code_allows("bn", lang) && *p >= MIN_BANGLISH_BN_TOP_PROB
+                });
+                if bn_heard {
+                    return (bn, None, Some(prob));
+                }
+            }
+        }
+        let chosen = match_eligible(&det_lang).unwrap_or(primary);
         return (chosen, None, Some(prob));
     }
-    let pack_supports = model_langs.iter().any(|m| {
-        m.eq_ignore_ascii_case(&det_lang)
-            || m.split(['-', '_'])
-                .next()
-                .is_some_and(|b| b.eq_ignore_ascii_case(&det_lang))
-    });
-    let chosen = if pack_supports {
-        det_lang.clone()
-    } else {
-        fallback
-    };
+    let chosen = match_eligible(&det_lang).unwrap_or(primary);
     (chosen, Some(det_lang), Some(prob))
 }
 
@@ -348,9 +364,13 @@ fn resolve_language(
             _ => model_langs.clone(),
         };
         let cand_refs: Vec<&str> = cand_owned.iter().map(String::as_str).collect();
+        let (detected, top) =
+            lid.detect_with_top(samples_16k, &cand_refs, 3, tinyasr::lid::Mode::Fast);
         return Ok(choose_auto_language(
             &model_langs,
-            lid.detect(samples_16k, &cand_refs),
+            lid_candidates,
+            detected,
+            &top,
         ));
     }
 
@@ -677,47 +697,27 @@ pub unsafe extern "C" fn voicetypr_asr_detect_language_wav(
             .collect();
         let cand_refs: Vec<&str> = cand_owned.iter().map(String::as_str).collect();
 
-        let speech = lid.speech(&decoded.samples_16k);
-        let audio = speech.as_deref().unwrap_or(&decoded.samples_16k);
         let mode = if req.exact {
             tinyasr::lid::Mode::Exact
         } else {
             tinyasr::lid::Mode::Fast
         };
-
-        let (language, prob, top) = if audio.is_empty() {
-            (None, None, Vec::new())
+        let (picked, top_pairs) = lid.detect_with_top(&decoded.samples_16k, &cand_refs, 3, mode);
+        let top: Vec<LanguageProb> = top_pairs
+            .into_iter()
+            .map(|(l, p)| LanguageProb {
+                language: l.to_string(),
+                prob: p,
+            })
+            .collect();
+        let detected = if req.exact {
+            top.first().map(|item| (item.language.clone(), item.prob))
         } else {
-            let eval_audio = if req.exact {
-                audio
-            } else {
-                &audio[..audio.len().min(6 * TARGET_SAMPLE_RATE as usize)]
-            };
-            let raw_probs = lid.predict_parallel(eval_audio, mode);
-            let probs = if cand_refs.is_empty() {
-                raw_probs
-            } else {
-                lid.restrict(&raw_probs, &cand_refs)
-            };
-            let top_list: Vec<LanguageProb> = lid
-                .top(&probs, 3)
-                .into_iter()
-                .map(|(l, p)| LanguageProb {
-                    language: l.to_string(),
-                    prob: p,
-                })
-                .collect();
-            let detected = if req.exact {
-                top_list
-                    .first()
-                    .map(|item| (item.language.clone(), item.prob))
-            } else {
-                lid.detect(&decoded.samples_16k, &cand_refs)
-            };
-            match detected {
-                Some((lang, p)) => (Some(lang), Some(p), top_list),
-                None => (None, None, top_list),
-            }
+            picked
+        };
+        let (language, prob) = match detected {
+            Some((lang, p)) => (Some(lang), Some(p)),
+            None => (None, None),
         };
 
         let processing_ms = t0.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;

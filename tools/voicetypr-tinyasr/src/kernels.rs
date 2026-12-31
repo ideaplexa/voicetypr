@@ -6007,17 +6007,21 @@ mod tests {
     }
 
     #[test]
-    fn avx512_is_default_off_and_apple_i8mm_dispatches() {
-        assert!(
-            core::hint::black_box(cfg!(not(feature = "avx512"))),
-            "avx512 feature must remain off by default so x86_64 binaries stay at 0 ZMM instructions"
-        );
+    fn avx512_is_default_off_in_manifest_and_apple_i8mm_dispatches() {
         let manifest = include_str!("../Cargo.toml");
         let default_line = manifest
             .lines()
             .find(|l| l.trim_start().starts_with("default"))
             .expect("default feature line");
         assert!(!default_line.contains("avx512"), "default features must not enable avx512: {default_line}");
+
+        #[cfg(not(feature = "avx512"))]
+        assert!(
+            core::hint::black_box(cfg!(not(feature = "avx512"))),
+            "avx512 feature must remain off when built with default features"
+        );
+        #[cfg(feature = "avx512")]
+        assert!(core::hint::black_box(cfg!(feature = "avx512")));
 
         #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
         {

@@ -334,29 +334,75 @@ fn default_context_score_and_banglish_auto_lid_guard() {
     // Loaded `bn.tzf` with low-confidence Banglish LID `("en", 0.3586)`: keeps `"bn"` and suppresses
     // low-confidence cross-pack `detected_language` override while reporting `detected_prob`.
     let bn_langs = vec![String::from("bn")];
-    let (chosen, det_lang, det_prob) =
-        choose_auto_language(&bn_langs, Some((String::from("en"), 0.3586)));
+    let bn_cands = vec![String::from("en"), String::from("bn")];
+    let (chosen, det_lang, det_prob) = choose_auto_language(
+        &bn_langs,
+        Some(&bn_cands),
+        Some((String::from("en"), 0.3586)),
+        &[("en", 0.3586), ("bn", 0.34)],
+    );
     assert_eq!(chosen, "bn");
     assert_eq!(det_lang, None);
     assert_eq!(det_prob, Some(0.3586));
 
     // High-confidence English (`0.93 >= 0.55`) on `bn.tzf` keeps `"bn"` for this handle while surfacing
     // `detected_language: Some("en")` so a mobile host can switch packs intentionally.
-    let (chosen_hi, det_hi, prob_hi) =
-        choose_auto_language(&bn_langs, Some((String::from("en"), 0.93)));
+    let (chosen_hi, det_hi, prob_hi) = choose_auto_language(
+        &bn_langs,
+        Some(&bn_cands),
+        Some((String::from("en"), 0.93)),
+        &[("en", 0.93)],
+    );
     assert_eq!(chosen_hi, "bn");
     assert_eq!(det_hi.as_deref(), Some("en"));
     assert_eq!(prob_hi, Some(0.93));
 
-    // Multilingual pack `["en", "fa"]`: low-confidence `"en"` (`0.40 < 0.55`) prefers non-English `"fa"`,
-    // while high-confidence `"en"` (`0.88 >= 0.55`) selects `"en"`.
+    // Multilingual `en-ru-uk` / `en-fa` packs: low-confidence English (`0.54` / `0.40`) MUST retain `"en"`
+    // (never picking unrelated `"ru"` or `"fa"`!), and caller `lid_candidates` are strictly respected.
+    let tri_langs = vec![String::from("en"), String::from("ru"), String::from("uk")];
+    assert_eq!(
+        choose_auto_language(
+            &tri_langs,
+            None,
+            Some((String::from("en"), 0.54)),
+            &[("en", 0.54), ("ru", 0.25)]
+        )
+        .0,
+        "en"
+    );
+    let ru_uk_only = vec![String::from("ru"), String::from("uk")];
+    assert_eq!(
+        choose_auto_language(
+            &tri_langs,
+            Some(&ru_uk_only),
+            Some((String::from("en"), 0.40)),
+            &[("en", 0.40), ("ru", 0.35)]
+        )
+        .0,
+        "ru"
+    );
     let bi_langs = vec![String::from("en"), String::from("fa")];
     assert_eq!(
-        choose_auto_language(&bi_langs, Some((String::from("en"), 0.40))).0,
-        "fa"
-    );
-    assert_eq!(
-        choose_auto_language(&bi_langs, Some((String::from("en"), 0.88))).0,
+        choose_auto_language(
+            &bi_langs,
+            None,
+            Some((String::from("en"), 0.40)),
+            &[("en", 0.40), ("fa", 0.30)]
+        )
+        .0,
         "en"
+    );
+
+    // Bilingual pack containing `["en", "bn"]` with Banglish (`bn` in top-3 @ 0.34) routes to `"bn"`.
+    let en_bn_langs = vec![String::from("en"), String::from("bn")];
+    assert_eq!(
+        choose_auto_language(
+            &en_bn_langs,
+            None,
+            Some((String::from("en"), 0.3586)),
+            &[("en", 0.3586), ("bn", 0.34)]
+        )
+        .0,
+        "bn"
     );
 }

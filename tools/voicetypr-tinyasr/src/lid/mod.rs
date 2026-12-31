@@ -54,6 +54,9 @@ pub enum Mode {
     Exact,
 }
 
+/// Selected `(language, prob)` and top-k restricted `(code, prob)` entries returned by [`Model::detect_with_top`].
+pub type DetectWithTop<'a> = (Option<(String, f32)>, Vec<(&'a str, f32)>);
+
 struct Layer {
     ln1: (Vec<f32>, Vec<f32>),
     qkv: Linear, // fused [q * (1/sqrt(dh)); k; v] (3d x d)
@@ -631,13 +634,40 @@ impl Model {
     /// Only the speech is heard if the model has a VAD ([`Self::set_vad`]), and only its first 30 s: a minute from
     /// the start of a recording is enough. None: no speech, or no candidate this model knows.
     pub fn detect(&self, audio: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
-        let speech = self.speech_capped(audio, DETECT_SPEECH_SAMPLES);
+        self.detect_with_top(audio, candidates, 0, Mode::Fast).0
+    }
+
+    /// Run VAD + language identification in a single pass and return both the chosen candidate `(language, prob)`
+    /// and the top-`top_k` restricted language probabilities `(code, prob)`.
+    /// In [`Mode::Fast`], VAD and encoder evaluation are capped at 6 s of voiced speech; in [`Mode::Exact`], up to 30 s.
+    pub fn detect_with_top<'a>(
+        &'a self,
+        audio: &[f32],
+        candidates: &[&str],
+        top_k: usize,
+        mode: Mode,
+    ) -> DetectWithTop<'a> {
+        let speech = match mode {
+            Mode::Fast => self.speech_capped(audio, DETECT_SPEECH_SAMPLES),
+            Mode::Exact => self.speech(audio),
+        };
         let x = speech.as_deref().unwrap_or(audio);
         if x.is_empty() {
-            return None;
+            return (None, Vec::new());
         }
-        let x_cap = &x[..x.len().min(DETECT_SPEECH_SAMPLES)];
-        pick(&self.langs, &self.sisters, &self.predict_parallel(x_cap, Mode::Fast), candidates)
+        let x_eval = match mode {
+            Mode::Fast => &x[..x.len().min(DETECT_SPEECH_SAMPLES)],
+            Mode::Exact => x,
+        };
+        let raw_probs = self.predict_parallel(x_eval, mode);
+        let probs = if candidates.is_empty() {
+            raw_probs
+        } else {
+            restrict_probs(&self.langs, &self.sisters, &raw_probs, candidates)
+        };
+        let top = if top_k > 0 { self.top(&probs, top_k) } else { Vec::new() };
+        let picked = pick_restricted(&self.langs, &probs, candidates);
+        (picked, top)
     }
 
     /// Whisper log-mel: (frames x n_mels), frames = audio.len() / HOP.
@@ -1097,9 +1127,13 @@ fn restrict_probs(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], allow
     out
 }
 
-/// See [`Model::detect`]: the likeliest of `candidates`, by its code as listed.
-fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
-    let probs = restrict_probs(langs, sisters, probs, candidates);
+/// Whether candidate/filter `allowed` matches model language `lang` (exact or base subtag, case-insensitive).
+pub fn code_allows(allowed: &str, lang: &str) -> bool {
+    allows(allowed, lang)
+}
+
+/// See [`Model::detect`]: the likeliest of `candidates` from already-restricted `probs`, by its code as listed.
+fn pick_restricted(langs: &[String], probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
     let listed = |l: &str| candidates.iter().copied().find(|c| allows(c, l));
     let best = (0..probs.len().min(langs.len()))
         .filter(|&i| if candidates.is_empty() { langs[i] != "other" && langs[i] != "nospeech" } else { listed(&langs[i]).is_some() })
@@ -1108,6 +1142,12 @@ fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&
     // the more exact of the two codes: "uz-Cyrl" listed for "uz", "ku-Sorani" heard for "ku"
     let code = listed(lang).filter(|c| c.len() >= lang.len()).unwrap_or(lang);
     Some((code.into(), probs[best]))
+}
+
+#[cfg(test)]
+fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
+    let probs = restrict_probs(langs, sisters, probs, candidates);
+    pick_restricted(langs, &probs, candidates)
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
