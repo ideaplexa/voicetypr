@@ -6,7 +6,7 @@ use super::measurements::{
     LARGE_V3, LONG_TAKES, TURBO, ULTRA, V3, WINDOWS_LAPTOP, WINDOWS_LAPTOP_AND_VOIC_40,
 };
 use super::routing::{language_download_choice, recommendation, route, LanguageDownload};
-use super::test_support::{best, route_for, route_spoken, WINDOWS_CPU, WINDOWS_GPU};
+use super::test_support::{best, route_for, route_spoken, MAC, WINDOWS_CPU, WINDOWS_GPU};
 use super::types::{Choice, Evidence, Facts, Gpu, Machine, Reason};
 use crate::whisper::manager::MULTILINGUAL_SMALL;
 
@@ -255,7 +255,7 @@ fn moi_1533_t10_t11_t12_language_download_offers_follow_the_windows_cpu_policy()
             "{language}"
         );
     }
-    for machine in [Machine::MacAppleSilicon, Machine::MacIntel, WINDOWS_GPU] {
+    for machine in [MAC, Machine::MacIntel, WINDOWS_GPU] {
         for language in ["ar", "hi", "bn"] {
             let r = route_for(machine, language, &[], &[]);
             assert!(

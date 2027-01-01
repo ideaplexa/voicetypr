@@ -5,6 +5,12 @@ import FluidAudio
 /// Legacy Nano stays dictation-capable but must decline live preview.
 @MainActor var cohereLoadedIsLegacy = false
 
+enum CohereDecodePolicy {
+    static func mode(for command: [String: Any]) -> CohereAsrConfig.TranscriptMode {
+        command["clean_mode"] as? Bool == true ? .clean : .verbatim
+    }
+}
+
 extension ParakeetSidecar {
     /// Downloads (when asked) and loads a Cohere model. Ordinary loads are
     /// strictly non-destructive: a checksum or generation mismatch is reported

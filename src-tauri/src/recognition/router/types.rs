@@ -2,10 +2,68 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Machine {
-    MacAppleSilicon,
+    MacAppleSilicon {
+        high_memory: bool,
+    },
     MacIntel,
-    WindowsX64 { gpu: Gpu, parakeet_cpu: bool },
+    WindowsX64 {
+        gpu: Gpu,
+        parakeet_cpu: bool,
+    },
+    /// Missing ggml's baseline AVX/AVX2/FMA/F16C. The Windows ORT
+    /// requirements are a strict superset, even when a GPU is available.
+    UnsupportedX86,
     Other,
+}
+
+impl Machine {
+    pub(crate) fn for_host(os: &str, arch: &str, gpu: Gpu) -> Self {
+        match (os, arch) {
+            ("macos", "aarch64") => {
+                static TOTAL_MEMORY: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+                    let mut system = sysinfo::System::new();
+                    system.refresh_memory();
+                    system.total_memory()
+                });
+                Self::apple_silicon(*TOTAL_MEMORY)
+            }
+            (_, "x86" | "x86_64") if !crate::whisper::cpu_supported() => Self::UnsupportedX86,
+            ("macos", _) => Self::MacIntel,
+            ("windows", "x86_64") => Self::WindowsX64 {
+                gpu,
+                parakeet_cpu: crate::onnx_runtime::require_cpu().is_ok(),
+            },
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) const fn apple_silicon(total_memory_bytes: u64) -> Self {
+        Self::MacAppleSilicon {
+            high_memory: total_memory_bytes >= 16 * 1024 * 1024 * 1024,
+        }
+    }
+
+    /// Keep manual selection available even when 2B is too large to auto-select.
+    pub(crate) fn allows_automatic_model(self, engine: &str, model: &str) -> bool {
+        self.allows_automatic_engine(engine)
+            && (!crate::parakeet::models::is_cohere_2b_model(model)
+                || matches!(self, Self::MacAppleSilicon { high_memory: true }))
+    }
+
+    pub(crate) fn allows_automatic_engine(self, engine: &str) -> bool {
+        match engine {
+            "whisper" => self != Self::UnsupportedX86,
+            "parakeet" => matches!(
+                self,
+                Self::MacAppleSilicon { .. }
+                    | Self::WindowsX64 {
+                        parakeet_cpu: true,
+                        ..
+                    }
+            ),
+            _ => true,
+        }
+    }
 }
 
 /// Whether Whisper runs on a graphics card: `Usable` only once the GPU sidecar
@@ -91,4 +149,7 @@ pub struct Route {
     pub ready: Option<Choice>,
     /// Everything else that speaks the language, in order.
     pub others: Vec<Choice>,
+    /// Keep the spoken-language intersection for deferred download offers.
+    #[serde(skip)]
+    pub(crate) tinyasr_download: Option<Choice>,
 }

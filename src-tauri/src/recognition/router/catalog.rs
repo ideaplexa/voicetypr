@@ -19,14 +19,15 @@ pub(super) fn speaks(engine: &str, model: &str, language: &str) -> bool {
 /// speed, smaller), then Whisper by (recommended, accuracy, smaller), or by
 /// speed first on a machine that runs Whisper on the CPU.
 pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
-    let (os, arch, parakeet_cpu) = match machine {
-        Machine::MacAppleSilicon => ("macos", "aarch64", true),
-        Machine::MacIntel => ("macos", "x86_64", true),
-        Machine::WindowsX64 { parakeet_cpu, .. } => ("windows", "x86_64", parakeet_cpu),
-        Machine::Other => ("other", "other", false),
+    let (os, arch) = match machine {
+        Machine::MacAppleSilicon { .. } => ("macos", "aarch64"),
+        Machine::MacIntel => ("macos", "x86_64"),
+        Machine::WindowsX64 { .. } => ("windows", "x86_64"),
+        Machine::UnsupportedX86 => return Vec::new(),
+        Machine::Other => ("other", "other"),
     };
     let mut parakeet = crate::parakeet::models::catalog_with_cpu(os, arch, || {
-        if parakeet_cpu {
+        if machine.allows_automatic_engine("parakeet") {
             Ok(())
         } else {
             Err("unsupported")
@@ -61,6 +62,7 @@ pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)
     });
     parakeet
         .into_iter()
+        .filter(|m| machine.allows_automatic_model("parakeet", m.id))
         .map(|m| ("parakeet", m.id))
         .chain(whisper.into_iter().map(|w| ("whisper", w.0)))
         .collect()
@@ -87,6 +89,22 @@ pub(super) fn small_meets_cutoff(language: &str) -> bool {
     )
 }
 
-pub(in crate::recognition) fn small_may_be_auto_selected(machine: Machine, language: &str) -> bool {
+pub(super) fn small_may_be_auto_selected(machine: Machine, language: &str) -> bool {
     !matches!(machine, Machine::WindowsX64 { gpu: Gpu::None, .. }) || small_meets_cutoff(language)
+}
+
+/// Keep an explicit ID so execution can report its own eligibility error.
+/// Never silently fall back to another unsupported model.
+pub(in crate::recognition) fn retain_whisper_candidates(
+    machine: Machine,
+    downloaded: &mut Vec<String>,
+    selected: &str,
+    language: &str,
+) {
+    let supported = machine.allows_automatic_engine("whisper");
+    downloaded.retain(|name| {
+        name == selected
+            || (supported
+                && (name != MULTILINGUAL_SMALL || small_may_be_auto_selected(machine, language)))
+    });
 }

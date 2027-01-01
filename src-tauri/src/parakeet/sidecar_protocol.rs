@@ -34,14 +34,60 @@ pub(super) fn parse_response_line(raw: &str) -> Result<ParakeetResponse, Parakee
     })
 }
 
+// The cap count belongs to the wire protocol. Consume it here so every
+// sidecar caller gets the warning without changing the shared engine result.
+#[derive(serde::Deserialize)]
+struct SidecarReply {
+    #[serde(default)]
+    capped_windows: usize,
+    #[serde(flatten)]
+    response: ParakeetResponse,
+}
+
+fn decode_reply(raw: &str) -> serde_json::Result<ParakeetResponse> {
+    // Keep progress, streaming and older replies on the direct decode path.
+    if !raw.contains(r#""capped_windows""#) {
+        return serde_json::from_str(raw);
+    }
+    let reply: SidecarReply = serde_json::from_str(raw)?;
+    if reply.capped_windows > 0 && matches!(reply.response, ParakeetResponse::Transcription { .. })
+    {
+        log::warn!(
+            "Cohere reached the decoder token limit in {} window(s)",
+            reply.capped_windows
+        );
+    }
+    Ok(reply.response)
+}
+
+#[test]
+fn cohere_cap_count_is_optional_and_preserves_the_transcription() {
+    for (field, expected) in [
+        ("", 0),
+        (r#","capped_windows":0"#, 0),
+        (r#","capped_windows":2"#, 2),
+    ] {
+        let raw = format!(r#"{{"type":"transcription","text":"fixture"{field}}}"#);
+        assert_eq!(
+            serde_json::from_str::<SidecarReply>(&raw)
+                .unwrap()
+                .capped_windows,
+            expected
+        );
+        assert!(
+            matches!(parse_response_line(&raw).unwrap(), ParakeetResponse::Transcription { text, .. } if text == "fixture")
+        );
+    }
+}
+
 pub(super) fn parse_unscrubbed_response_line(raw: &str) -> Result<ParakeetResponse, ParakeetError> {
-    match serde_json::from_str::<ParakeetResponse>(raw) {
+    match decode_reply(raw) {
         Ok(response) => Ok(response),
         Err(_) => {
             let Some(payload) = extract_json_payload(raw) else {
                 return Err(ParakeetError::InvalidResponse);
             };
-            match serde_json::from_str::<ParakeetResponse>(payload) {
+            match decode_reply(payload) {
                 Ok(response) => {
                     debug!("Recovered Parakeet response from a noisy sidecar line");
                     Ok(response)

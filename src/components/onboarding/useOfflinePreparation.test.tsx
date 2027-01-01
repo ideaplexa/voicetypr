@@ -138,7 +138,7 @@ it("replays a pick that is still saving, not the one before it", async () => {
   await act(async () => { finish(); await saving; });
 });
 
-it("recommends the bake-off flagship for English and Nano 8-bit for Japanese, keeping a saved pick", async () => {
+it("recommends Ultra for English and Polish, Nano for ar/ja/ko/vi, and keeps a saved pick", async () => {
   const local = (name: string, extra: Partial<ModelInfo>): ModelInfo => ({
     ...english,
     name,
@@ -146,27 +146,20 @@ it("recommends the bake-off flagship for English and Nano 8-bit for Japanese, ke
     supported_languages: undefined,
     ...extra,
   });
+  const cohereLanguages = ["en", "ar", "ja", "ko", "vi", "pl"];
   const models: Record<string, ModelInfo> = {
     "base.en": local("base.en", { recommended: false, accuracy_score: 5, speed_score: 8 }),
     "parakeet-tdt-0.6b-v2": local("parakeet-tdt-0.6b-v2", { recommended: false, accuracy_score: 8, speed_score: 9, supported_languages: ["en"] }),
     "parakeet-tdt-0.6b-v3": local("parakeet-tdt-0.6b-v3", { recommended: true, accuracy_score: 9, speed_score: 9, supported_languages: ["en", "de"] }),
     "nemotron-multilingual-1120ms": local("nemotron-multilingual-1120ms", { recommended: false, accuracy_score: 9, speed_score: 8, supported_languages: ["en", "ja"] }),
-    "large-v3-turbo": local("large-v3-turbo", { recommended: true, accuracy_score: 9, speed_score: 7, supported_languages: ["en", "ja"] }),
-    "cohere-transcribe-2-nano-8bit": local("cohere-transcribe-2-nano-8bit", { recommended: true, accuracy_score: 10, speed_score: 7, supported_languages: ["en", "ja"] }),
-    "parakeet-ultra": local("parakeet-ultra", { recommended: true, accuracy_score: 10, speed_score: 9, supported_languages: ["en", "de"] }),
+    "large-v3-turbo": local("large-v3-turbo", { recommended: true, accuracy_score: 9, speed_score: 7 }),
+    "cohere-transcribe-2-8bit": local("cohere-transcribe-2-8bit", { engine: "parakeet", recommended: false, accuracy_score: 10, speed_score: 6, supported_languages: cohereLanguages }),
+    "cohere-transcribe-2-nano-8bit": local("cohere-transcribe-2-nano-8bit", { engine: "parakeet", recommended: true, accuracy_score: 10, speed_score: 7, supported_languages: cohereLanguages }),
+    "parakeet-ultra": local("parakeet-ultra", { engine: "parakeet", recommended: true, accuracy_score: 10, speed_score: 9, supported_languages: ["en", "de", "pl"] }),
   };
-  const order = [
-    "base.en",
-    "parakeet-tdt-0.6b-v2",
-    "parakeet-tdt-0.6b-v3",
-    "nemotron-multilingual-1120ms",
-    "large-v3-turbo",
-    "cohere-transcribe-2-nano-8bit",
-    "parakeet-ultra",
-  ];
   const management = {
     models,
-    modelOrder: order,
+    modelOrder: Object.keys(models),
     isLoading: false,
     verifyingModels: new Set<string>(),
     downloadProgress: {},
@@ -174,18 +167,15 @@ it("recommends the bake-off flagship for English and Nano 8-bit for Japanese, ke
   } as unknown as OnboardingDesktopProps["modelManagement"];
 
   mocks.settings.current_model = "";
-  const englishView = renderHook(() => useOfflinePreparation(management));
-  await act(async () => {});
-  expect(englishView.result.current.bestMatch).toBe("parakeet-ultra");
-  expect(englishView.result.current.recommended).toBe("parakeet-ultra");
-  englishView.unmount();
-
-  mocks.settings.speech_language = "ja";
-  const japaneseView = renderHook(() => useOfflinePreparation(management));
-  await act(async () => {});
-  expect(japaneseView.result.current.bestMatch).toBe("cohere-transcribe-2-nano-8bit");
-  expect(japaneseView.result.current.recommended).toBe("cohere-transcribe-2-nano-8bit");
-  japaneseView.unmount();
+  for (const language of cohereLanguages) {
+    mocks.settings.speech_language = language;
+    const view = renderHook(() => useOfflinePreparation(management));
+    await act(async () => {});
+    const expected = ["en", "pl"].includes(language) ? "parakeet-ultra" : "cohere-transcribe-2-nano-8bit";
+    expect(view.result.current.bestMatch).toBe(expected);
+    expect(view.result.current.recommended).toBe(expected);
+    view.unmount();
+  }
 
   mocks.settings.speech_language = "en";
   mocks.settings.current_model = "parakeet-tdt-0.6b-v2";

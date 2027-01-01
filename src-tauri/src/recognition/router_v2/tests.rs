@@ -29,7 +29,7 @@ fn facts_with_cloud_models<'a>(
     cloud_allowed: bool,
 ) -> Facts<'a> {
     Facts {
-        machine: Machine::MacAppleSilicon,
+        machine: Machine::MacAppleSilicon { high_memory: true },
         language,
         spoken,
         downloaded,

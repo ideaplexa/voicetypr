@@ -115,6 +115,24 @@ pub struct LanguageStatus {
     pub local_compatible: Vec<String>,
 }
 
+fn compatible_local_for_machine(
+    language: &str,
+    local: &[(String, String, String, u8, bool)],
+    machine: crate::recognition::router::Machine,
+    selected_engine: &str,
+    selected_model: &str,
+) -> Vec<String> {
+    let eligible: Vec<_> = local
+        .iter()
+        .filter(|(engine, model, ..)| {
+            (engine == selected_engine && model == selected_model)
+                || machine.allows_automatic_model(engine, model)
+        })
+        .cloned()
+        .collect();
+    compatible_local(language, &eligible)
+}
+
 fn compatible_local(language: &str, local: &[(String, String, String, u8, bool)]) -> Vec<String> {
     let mut ready: Vec<_> = local
         .iter()
@@ -271,7 +289,17 @@ pub async fn get_language_status(app: AppHandle) -> Result<LanguageStatus, Strin
                 |(_, _, label, ..)| label.clone(),
             ),
     };
-    let local_compatible = compatible_local(&settings.speech_language, &local);
+    // Keep an explicit selection's label and local compatibility, while never
+    // offering an ineligible model as an automatic alternative.
+    let machine = crate::recognition::current_machine(&app).await;
+    let local_compatible = compatible_local_for_machine(
+        &settings.speech_language,
+        &local,
+        machine,
+        engine,
+        &settings.current_model,
+    );
+    local.retain(|(e, model, ..)| machine.allows_automatic_model(e, model));
     if resolution.honoured() {
         return Ok(LanguageStatus {
             resolution,
@@ -504,6 +532,31 @@ mod tests {
         ];
         assert_eq!(compatible_local("de", &local), ["large-v3-turbo", "base"]);
         assert!(compatible_local("de", &local[..2]).is_empty());
+    }
+
+    #[test]
+    fn manually_selected_cohere_2b_stays_in_local_compatible_on_8gb_mac() {
+        let low_mem = crate::recognition::router::Machine::MacAppleSilicon { high_memory: false };
+        let entry = |id: &str| ("parakeet".into(), id.into(), id.into(), 10, true);
+        let local = vec![
+            entry("cohere-transcribe-2-8bit"),
+            entry("cohere-transcribe-2-full"),
+            entry("cohere-transcribe-2-nano-8bit"),
+        ];
+        assert_eq!(
+            compatible_local_for_machine("ja", &local, low_mem, "whisper", "large-v3-turbo"),
+            ["cohere-transcribe-2-nano-8bit"]
+        );
+        assert_eq!(
+            compatible_local_for_machine(
+                "ja",
+                &local,
+                low_mem,
+                "parakeet",
+                "cohere-transcribe-2-8bit"
+            ),
+            ["cohere-transcribe-2-8bit", "cohere-transcribe-2-nano-8bit"]
+        );
     }
 
     #[tokio::test]

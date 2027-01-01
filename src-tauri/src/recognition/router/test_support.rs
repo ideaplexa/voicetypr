@@ -34,6 +34,7 @@ pub(super) fn best(machine: Machine, language: &str) -> (&'static str, Reason, E
     (b.model, b.reason, b.evidence)
 }
 
+pub(super) const MAC: Machine = Machine::apple_silicon(16 << 30);
 pub(super) const WINDOWS_CPU: Machine = Machine::WindowsX64 {
     gpu: Gpu::None,
     parakeet_cpu: true,

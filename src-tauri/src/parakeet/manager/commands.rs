@@ -9,6 +9,29 @@ use super::ParakeetManager;
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
 impl ParakeetCommand {
+    /// Filler removal is an English-only writing preference. Auto-detect,
+    /// file/CLI and peer requests must stay verbatim.
+    pub(super) fn with_cohere_mode(
+        mut self,
+        kind: ParakeetModelKind,
+        take_generation: Option<u64>,
+        remove_fillers: impl FnOnce() -> bool,
+    ) -> Self {
+        if let Self::Transcribe {
+            language,
+            clean_mode,
+            ..
+        } = &mut self
+        {
+            *clean_mode = (kind.is_cohere()
+                && take_generation.is_some()
+                && language.as_deref() == Some("en")
+                && remove_fillers())
+            .then_some(true);
+        }
+        self
+    }
+
     /// FluidAudio #909 retries blank windows with perturbed audio. The wire
     /// flag controls retries only, including for a speculative first pass.
     pub(crate) fn without_blank_recovery(mut self) -> Self {
@@ -47,6 +70,7 @@ impl ParakeetManager {
             language,
             translate_to_english: translate,
             low_speech_probability: false,
+            clean_mode: None,
             custom_vocabulary,
             personal_vocabulary,
         }
@@ -110,6 +134,7 @@ fn transcribe_uses_the_loaded_model_and_its_vocabulary_protocol() {
         );
         assert_eq!(json["type"], "transcribe");
         assert_eq!(json["low_speech_probability"], false);
+        assert!(json.get("clean_mode").is_none());
         let speculative = serde_json::to_value(command.without_blank_recovery()).unwrap();
         assert_eq!(speculative["low_speech_probability"], true);
         assert_eq!(json["model_id"], definition.id);
@@ -117,5 +142,38 @@ fn transcribe_uses_the_loaded_model_and_its_vocabulary_protocol() {
             json["model_version"],
             ParakeetManager::model_version_for(definition)
         );
+    }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn clean_mode_requires_cohere_explicit_english_and_enabled_dictation_fillers() {
+    for definition in crate::parakeet::models::AVAILABLE_MODELS.iter() {
+        for (language, take, fillers, clean) in [
+            (Some("en"), Some(1), true, true),
+            (Some("en"), Some(1), false, false),
+            (Some("en"), None, true, false),
+            (Some("ja"), Some(1), true, false),
+            (Some("pl"), Some(1), true, false),
+            (Some("ar"), Some(1), true, false),
+            (Some("auto"), Some(1), true, false),
+            (None, Some(1), true, false),
+        ] {
+            let command = ParakeetManager::transcribe_command(
+                definition,
+                Path::new("take.wav"),
+                language.map(str::to_owned),
+                false,
+                vec![],
+            )
+            .with_cohere_mode(definition.kind, take, || fillers);
+            let wire = serde_json::to_value(command).unwrap();
+            assert_eq!(
+                wire.get("clean_mode").map(|v| v.as_bool().unwrap()),
+                (definition.id.starts_with("cohere-") && clean).then_some(true),
+                "{} {language:?} {take:?} {fillers}",
+                definition.id
+            );
+        }
     }
 }
