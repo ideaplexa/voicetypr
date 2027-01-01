@@ -59,14 +59,26 @@ runtime), `serde` and `serde_json`, so building it never touches
 | `voicetypr_asr_transcribe_wav(handle, request_json)` | `{wav_path, language?, beam_size?, context_phrases?, context_score?, lid_candidates?}` | `{text, language, detected_language?, detected_prob?, duration_ms, processing_ms, words}` |
 | `voicetypr_asr_transcribe_pcm(handle, samples, count, request_json)` | mono f32 PCM + optional JSON | same as `transcribe_wav` |
 | `voicetypr_asr_detect_language_wav(handle, request_json)` | `{wav_path, candidates?, exact?}` | `{language, prob, top, processing_ms}` |
-| `voicetypr_asr_stream_start(handle, config_json, out_stream)` | optional `{language?, beam_size?, low_cpu?, context_phrases?, context_score?}` | `{language, beam_size, low_cpu}` + opaque stream handle |
-| `voicetypr_asr_stream_feed(stream, samples_16k, count)` | 16 kHz mono f32 PCM | `{committed, partial, eou}` |
-| `voicetypr_asr_stream_finish(stream)` | opaque stream handle | `{text, committed, processing_ms}` |
+| `voicetypr_asr_stream_start(handle, config_json, out_stream)` | optional `{language?, beam_size?, low_cpu?, context_phrases?, context_score?, lid_candidates?}` | `{language, beam_size, low_cpu}` + opaque stream handle |
+| `voicetypr_asr_stream_feed(stream, samples_16k, count)` | 16 kHz mono f32 PCM | `{committed, partial, eou, language}` |
+| `voicetypr_asr_stream_finish(stream)` | opaque stream handle | `{text, committed, processing_ms, language}` |
 | `voicetypr_asr_stream_close(stream)` | opaque stream handle or NULL | — |
 | `voicetypr_core_string_free(ptr)` | owned pointer or NULL | — |
 
 `DeterministicInput` / `DeterministicOutcome` JSON is the serde shape defined in
 `src-tauri/crates/voicetypr-core/src/deterministic.rs`.
+
+### Streaming with `"auto"`
+
+A missing, blank or `"auto"` `language` picks one language for the whole stream,
+with the same rules as batch transcription (`lid_candidates` included; a list
+with none of the pack's languages fails with `unsupported_language`). Without
+`lid_path`, or with one eligible language, the stream starts in it at once.
+Otherwise `stream_start` returns `"language": "auto"` and the stream holds its
+audio back until it has 2 s of speech (checked every second, 10 s at most).
+Until then feeds return empty text and `"language": null`; then all the audio is
+recognized from the start, so no words are lost. `stream_finish` settles the
+language of a shorter stream.
 
 ## Sync profile
 

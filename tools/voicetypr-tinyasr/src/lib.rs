@@ -42,6 +42,8 @@
 #[macro_use] // vec! in every module, also without std
 extern crate alloc;
 
+#[cfg(test)]
+mod alloc_probe;
 mod compat;
 mod context;
 mod fbank;

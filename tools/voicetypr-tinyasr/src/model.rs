@@ -2287,53 +2287,16 @@ impl Model {
                 for (hi, hy) in cur.iter().enumerate() {
                     lsm_into(&lgall[hi * vn..(hi + 1) * vn], &mut lt);
                     lsm_into(&ldall[hi * dn..(hi + 1) * dn], &mut ld);
-                    // this hypothesis' best `beam` (token, duration) pairs
-                    let kk = beam.min(lt.len());
-                    top.clear();
-                    for (idx, &val) in lt.iter().enumerate() {
-                        let biased = if let Some(cg) = ctx {
-                            let id = ids[idx];
-                            if id != 0 { val + cg.delta(hy.ctx, id) } else { val }
-                        } else {
-                            val
-                        };
-                        if top.len() < kk || biased > top.last().unwrap().0 {
-                            let pos = top.iter().position(|&(v, _)| biased > v).unwrap_or(top.len());
-                            top.insert(pos, (biased, idx));
-                            if top.len() > kk {
-                                top.pop();
-                            }
-                        }
-                    }
-                    // Match greedy_tdt: a blank advances by its predicted argmax duration (d >= 1).
-                    // Expanding blanks across all durations lets beam >= 3 teleport over speech frames
-                    // with suboptimal large skips and outscore real hypotheses on raw unnormalized logp.
-                    let best_blank_d = (1..ld.len()).fold(1usize, |a, j| if ld[j] > ld[a] { j } else { a });
-                    cand.clear();
-                    for &(biased, k) in &top {
-                        if ids[k] == 0 {
-                            let d = best_blank_d;
-                            let score = hy.logp + biased + ld[d];
-                            if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
-                                let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
-                                cand.insert(pos, (score, k, d));
-                                if cand.len() > beam {
-                                    cand.pop();
-                                }
-                            }
-                            continue;
-                        }
-                        for (d, &l) in ld.iter().enumerate() {
-                            let score = hy.logp + biased + l;
-                            if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
-                                let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
-                                cand.insert(pos, (score, k, d));
-                                if cand.len() > beam {
-                                    cand.pop();
-                                }
-                            }
-                        }
-                    }
+                    tdt_moves(
+                        hy.logp,
+                        &lt,
+                        &ld,
+                        beam,
+                        |k| ids[k] == 0,
+                        |k| ctx.map_or(lt[k], |cg| lt[k] + cg.delta(hy.ctx, ids[k])),
+                        &mut top,
+                        &mut cand,
+                    );
                     for &(score, k, d) in &cand {
                         let id = ids[k];
                         let mut nh = hy.clone();
@@ -2712,6 +2675,60 @@ impl<'m> Stream<'m> {
     }
 }
 
+/// The `beam` best legal (token, duration) moves of one hypothesis at one frame into `cand`, as (score, output index,
+/// duration), best first. `lt`, `ld`: log-probabilities of tokens and durations; `token(k)`: the score of a non-blank
+/// token (its log-probability plus any context bonus).
+///
+/// A token may take any duration, a blank only its most likely one of at least 1 (as `greedy_tdt`: expanding blanks
+/// over every duration lets beam >= 3 teleport over speech frames with suboptimal large skips and outscore real
+/// hypotheses on raw unnormalized logp). So the blank must not take one of the `beam` token places: its token
+/// probability says nothing about its best legal move. The `beam` best non-blank tokens and the blank hold every move
+/// that can be among the `beam` best.
+#[expect(clippy::too_many_arguments, reason = "scratch buffers are reused across hypotheses")]
+fn tdt_moves(
+    logp: f32,
+    lt: &[f32],
+    ld: &[f32],
+    beam: usize,
+    is_blank: impl Fn(usize) -> bool,
+    token: impl Fn(usize) -> f32,
+    top: &mut Vec<(f32, usize)>,
+    cand: &mut Vec<(f32, usize, usize)>,
+) {
+    top.clear();
+    cand.clear();
+    let mut blank = None;
+    for (k, &v) in lt.iter().enumerate() {
+        if is_blank(k) {
+            blank = Some((v, k));
+            continue;
+        }
+        let v = token(k);
+        if top.len() < beam || top.last().is_some_and(|l| v > l.0) {
+            let pos = top.iter().position(|&(o, _)| v > o).unwrap_or(top.len());
+            top.insert(pos, (v, k));
+            top.truncate(beam);
+        }
+    }
+    // the blank in its place among them: equal scores keep the order of the output indexes
+    if let Some((v, k)) = blank {
+        let pos = top.iter().position(|&(o, j)| v > o || (v == o && k < j)).unwrap_or(top.len());
+        top.insert(pos, (v, k));
+    }
+    let blank_d = (1..ld.len()).fold(1, |a, j| if ld[j] > ld[a] { j } else { a });
+    for &(v, k) in top.iter() {
+        let durations = if is_blank(k) { blank_d..blank_d + 1 } else { 0..ld.len() };
+        for d in durations {
+            let score = logp + v + ld[d];
+            if cand.len() < beam || cand.last().is_some_and(|l| score.total_cmp(&l.0).is_gt()) {
+                let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                cand.insert(pos, (score, k, d));
+                cand.truncate(beam);
+            }
+        }
+    }
+}
+
 /// Optional per-model VAD hysteresis thresholds (TZF7): `"vad_on"` / `"vad_off"` in [0, 1], with `vad_off <= vad_on`.
 fn vad_thresholds(text: &BTreeMap<String, String>) -> R<(f32, f32)> {
     let parse_prob = |k: &str| -> R<Option<f32>> {
@@ -2864,6 +2881,65 @@ mod tests {
         assert!(vad_thresholds(&map(&[("vad_on", "1.5")])).is_err());
         assert!(vad_thresholds(&map(&[("vad_on", "nan")])).is_err());
         assert!(vad_thresholds(&map(&[("vad_off", "bad")])).is_err());
+    }
+
+    /// Every legal move listed and sorted: what `tdt_moves` must find without listing them all. Ties: the order of
+    /// the tokens by score (then index), then of the durations.
+    fn all_moves(logp: f32, lt: &[f32], ld: &[f32], blank: usize) -> Vec<(f32, usize, usize)> {
+        let mut order: Vec<usize> = (0..lt.len()).collect();
+        order.sort_by(|&a, &b| lt[b].total_cmp(&lt[a]));
+        let blank_d = (2..ld.len()).fold(1, |a, j| if ld[j] > ld[a] { j } else { a });
+        let mut all = Vec::new();
+        for k in order {
+            for (d, &l) in ld.iter().enumerate() {
+                if k != blank || d == blank_d {
+                    all.push((logp + lt[k] + l, k, d));
+                }
+            }
+        }
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        all
+    }
+
+    fn moves(logp: f32, lt: &[f32], ld: &[f32], beam: usize, blank: usize) -> Vec<(f32, usize, usize)> {
+        let (mut top, mut cand) = (Vec::new(), Vec::new());
+        tdt_moves(logp, lt, ld, beam, |k| k == blank, |k| lt[k], &mut top, &mut cand);
+        cand
+    }
+
+    #[test]
+    fn tdt_blank_does_not_crowd_out_a_better_token() {
+        // blank 0.50, A 0.30, B 0.20; duration 0: 0.98, 1: 0.02. The blank cannot take duration 0, so its only move is
+        // worth 0.010, and the two best are A0 = 0.294 and B0 = 0.196.
+        let lt = [0.50f32, 0.30, 0.20].map(f32::ln);
+        let ld = [0.98f32, 0.02].map(f32::ln);
+        let got = moves(0.0, &lt, &ld, 2, 0);
+        assert_eq!(got.iter().map(|&(_, k, d)| (k, d)).collect::<Vec<_>>(), [(1, 0), (2, 0)]);
+        assert!((got[0].0.exp() - 0.294).abs() < 1e-6 && (got[1].0.exp() - 0.196).abs() < 1e-6);
+        // the blank is still taken when its legal move is among the best
+        let ld = [0.02f32, 0.98].map(f32::ln);
+        assert_eq!(moves(0.0, &lt, &ld, 2, 0).iter().map(|&(_, k, d)| (k, d)).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
+    }
+
+    /// Every distribution on a small grid (4 tokens, 3 durations, 3 levels: many ties), every beam, and the blank at
+    /// either end of the outputs: exactly the best legal moves, in order.
+    #[test]
+    fn tdt_moves_are_the_best_legal_ones() {
+        const LEVELS: [f32; 3] = [0.0, -1.0, -2.5];
+        let level = |code: usize, i: u32| LEVELS[code / 3usize.pow(i) % 3];
+        for blank in [0, 3] {
+            for tc in 0..81 {
+                let lt: [f32; 4] = core::array::from_fn(|i| level(tc, i as u32));
+                for dc in 0..27 {
+                    let ld: [f32; 3] = core::array::from_fn(|i| level(dc, i as u32));
+                    let mut want = all_moves(-0.5, &lt, &ld, blank);
+                    for beam in (1..=12).rev() {
+                        want.truncate(beam);
+                        assert_eq!(moves(-0.5, &lt, &ld, beam, blank), want, "blank {blank} tokens {lt:?} durations {ld:?} beam {beam}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

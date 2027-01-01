@@ -41,6 +41,13 @@ pub(crate) const MIN_AUTO_LID_PROB: f32 = 0.55;
 /// Cap raw PCM input at ~30 minutes of 192 kHz mono to avoid accidental OOM.
 const MAX_PCM_SAMPLES: usize = 30 * 60 * 192_000;
 
+/// Auto-language streams: how much of the start of the audio is heard before the language is chosen. Every
+/// `STREAM_AUTO_STEP` the buffered audio is checked, and once it holds `STREAM_AUTO_SPEECH` of speech, or is
+/// `STREAM_AUTO_MAX` long, the language is settled for the rest of the stream.
+pub(crate) const STREAM_AUTO_STEP: usize = TARGET_SAMPLE_RATE as usize;
+pub(crate) const STREAM_AUTO_SPEECH: usize = 2 * TARGET_SAMPLE_RATE as usize;
+pub(crate) const STREAM_AUTO_MAX: usize = 10 * TARGET_SAMPLE_RATE as usize;
+
 struct AsrEngine {
     models: Models,
     lid: Option<tinyasr::lid::Model>,
@@ -57,23 +64,137 @@ pub struct VoicetyprAsrHandle {
 
 /// Opaque handle owning a live streaming recognition session.
 ///
-/// Holds an `Arc<AsrEngine>` alongside `ManuallyDrop<Session<'static>>` and
-/// drops `session` strictly before `_engine` in `Drop`, so closing the parent
+/// Holds an `Arc<AsrEngine>` alongside `ManuallyDrop<Option<Session<'static>>>`
+/// and drops `session` strictly before `engine` in `Drop`, so closing the parent
 /// `VoicetyprAsrHandle` before closing this stream is memory-safe.
 pub struct VoicetyprAsrStreamHandle {
-    session: ManuallyDrop<Session<'static>>,
+    /// `None` only while `auto` is still listening for the language.
+    session: ManuallyDrop<Option<Session<'static>>>,
+    auto: Option<AutoPrefix>,
+    setup: StreamSetup,
     committed: Vec<Word>,
     finished: bool,
-    _engine: Arc<AsrEngine>,
+    engine: Arc<AsrEngine>,
 }
 
 impl Drop for VoicetyprAsrStreamHandle {
     fn drop(&mut self) {
-        // SAFETY: `session` borrows `self._engine.models`, which lives on the
+        // SAFETY: `session` borrows `self.engine.models`, which lives on the
         // heap inside `Arc<AsrEngine>` and is dropped strictly after this line.
         unsafe {
             ManuallyDrop::drop(&mut self.session);
         }
+    }
+}
+
+/// What a stream's recognition session is opened with, whenever its language is known.
+struct StreamSetup {
+    beam: usize,
+    low_cpu: bool,
+    phrases: Vec<String>,
+    score: f32,
+    lid_candidates: Option<Vec<String>>,
+}
+
+/// The start of an auto-language stream, held back until the language is chosen.
+pub(crate) struct AutoPrefix {
+    samples: Vec<f32>,
+    next_check: usize,
+}
+
+impl AutoPrefix {
+    pub(crate) fn new() -> Self {
+        Self {
+            samples: Vec::new(),
+            next_check: STREAM_AUTO_STEP,
+        }
+    }
+
+    /// Adds audio. Returns how much of the start to choose the language from, once
+    /// that is enough (`speech` counts the speech samples of a stretch of audio).
+    /// The answer does not depend on how the audio was cut into chunks.
+    pub(crate) fn push(
+        &mut self,
+        chunk: &[f32],
+        speech: impl Fn(&[f32]) -> usize,
+    ) -> Option<usize> {
+        self.samples.extend_from_slice(chunk);
+        while self.next_check <= self.samples.len() {
+            let n = self.next_check;
+            if n >= STREAM_AUTO_MAX || speech(&self.samples[..n]) >= STREAM_AUTO_SPEECH {
+                return Some(n);
+            }
+            self.next_check += STREAM_AUTO_STEP;
+        }
+        None
+    }
+}
+
+impl VoicetyprAsrStreamHandle {
+    fn open_session(&mut self, language: &str) -> Result<&mut Session<'static>, &'static str> {
+        let opts = Options {
+            clock: None,
+            decode_rtf: 0.08,
+            beam: self.setup.beam,
+            low_cpu: self.setup.low_cpu,
+        };
+        // SAFETY: `self.engine` keeps the `Arc<AsrEngine>` alive, so `models` has a
+        // stable heap address for the full lifetime of `session`, which `Drop`
+        // drops first.
+        let models: &'static Models = unsafe { &*(&self.engine.models as *const Models) };
+        let mut session =
+            Session::new(models, language, opts).map_err(|_| ERROR_UNSUPPORTED_LANGUAGE)?;
+        if !self.setup.phrases.is_empty() && self.setup.score > 0.0 {
+            let refs: Vec<&str> = self.setup.phrases.iter().map(String::as_str).collect();
+            session.set_context_phrases(&refs, self.setup.score);
+        }
+        Ok(self.session.insert(session))
+    }
+
+    /// Chooses the language from the first `heard` held-back samples, as batch
+    /// transcription does, and replays everything held back into the new session.
+    fn settle_language(&mut self, heard: usize) -> Result<Vec<Event>, &'static str> {
+        let Some(auto) = self.auto.take() else {
+            return Ok(Vec::new());
+        };
+        let (language, _, _) = resolve_auto_language(
+            &model_languages(&self.engine),
+            self.engine.lid.as_ref(),
+            &auto.samples[..heard.min(auto.samples.len())],
+            self.setup.lid_candidates.as_deref(),
+        )?;
+        Ok(self.open_session(&language)?.push(&auto.samples))
+    }
+
+    fn push(&mut self, chunk: &[f32]) -> Result<Vec<Event>, &'static str> {
+        if let Some(auto) = self.auto.as_mut() {
+            let lid = self.engine.lid.as_ref();
+            let speech = |audio: &[f32]| match lid.and_then(|l| l.speech_ranges(audio)) {
+                Some(ranges) => ranges.iter().map(|(from, to)| to - from).sum(),
+                None => audio.len(),
+            };
+            return match auto.push(chunk, speech) {
+                Some(heard) => self.settle_language(heard),
+                None => Ok(Vec::new()),
+            };
+        }
+        Ok(self
+            .session
+            .as_mut()
+            .map_or_else(Vec::new, |s| s.push(chunk)))
+    }
+
+    fn finish(&mut self) -> Result<Vec<Event>, &'static str> {
+        let mut events = self.settle_language(usize::MAX)?;
+        if let Some(session) = self.session.as_mut() {
+            events.extend(session.finish());
+        }
+        Ok(events)
+    }
+
+    /// The language being recognized; `None` while it is still being detected.
+    fn language(&self) -> Option<String> {
+        self.session.as_ref().map(|s| s.lang().to_string())
     }
 }
 
@@ -191,6 +312,8 @@ struct StreamStartConfig {
     context_phrases: Option<Vec<String>>,
     #[serde(default)]
     context_score: Option<f32>,
+    #[serde(default)]
+    lid_candidates: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -198,6 +321,7 @@ struct StreamFeedOutput {
     committed: String,
     partial: String,
     eou: bool,
+    language: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -205,6 +329,7 @@ struct StreamFinishOutput {
     text: String,
     committed: String,
     processing_ms: u64,
+    language: Option<String>,
 }
 
 fn validate_beam(beam: Option<usize>, fallback: usize) -> Result<usize, &'static str> {
@@ -375,28 +500,50 @@ pub(crate) fn resolve_auto_language(
     Ok((eligible[0].to_string(), None, None))
 }
 
+fn model_languages(engine: &AsrEngine) -> Vec<String> {
+    engine
+        .models
+        .langs()
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The language a request names; `None` for a missing, blank or `"auto"` one.
+fn explicit_language(requested: Option<&str>) -> Option<&str> {
+    requested
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+}
+
+/// The language a stream can start in at once, or `None` if it has to be heard
+/// first: no explicit language, several eligible ones and a loaded `tinylid`.
+pub(crate) fn stream_start_language(
+    model_langs: &[String],
+    has_lid: bool,
+    requested: Option<&str>,
+    lid_candidates: Option<&[String]>,
+) -> Result<Option<String>, &'static str> {
+    if let Some(code) = explicit_language(requested) {
+        return Ok(Some(code.to_string()));
+    }
+    let eligible = eligible_model_languages(model_langs, lid_candidates)?;
+    Ok((!has_lid || eligible.len() == 1).then(|| eligible[0].to_string()))
+}
+
 fn resolve_language(
     engine: &AsrEngine,
     requested: Option<&str>,
     samples_16k: &[f32],
     lid_candidates: Option<&[String]>,
 ) -> Result<(String, Option<String>, Option<f32>), &'static str> {
-    let model_langs: Vec<String> = engine
-        .models
-        .langs()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let model_langs = model_languages(engine);
     if model_langs.is_empty() {
         return Err(ERROR_UNSUPPORTED_LANGUAGE);
     }
 
-    let trimmed = requested.map(str::trim).filter(|s| !s.is_empty());
-    let want_auto = trimmed.is_none() || trimmed.is_some_and(|s| s.eq_ignore_ascii_case("auto"));
-
-    if !want_auto {
-        let code = trimmed.unwrap();
-        // Verify the model supports the requested language before decoding.
+    if let Some(code) = explicit_language(requested) {
+        // `Transcription::new` verifies that the model has it.
         return Ok((code.to_string(), None, None));
     }
 
@@ -766,6 +913,11 @@ pub unsafe extern "C" fn voicetypr_asr_detect_language_wav(
 /// The returned stream retains an internal `Arc` to the engine, so closing
 /// `handle` before closing the stream is safe.
 ///
+/// `language` missing, blank or `"auto"` chooses among the pack's languages (and
+/// `lid_candidates`) as batch transcription does. When that takes `tinylid`, the
+/// returned `language` is `"auto"`, and the stream holds its audio back (feeds
+/// return empty text and a null `language`) until it has heard enough speech.
+///
 /// # Safety
 ///
 /// `handle` must be NULL or a valid live pointer from `voicetypr_asr_open`.
@@ -800,52 +952,39 @@ pub unsafe extern "C" fn voicetypr_asr_stream_start(
         let score = validate_score(cfg.context_score, engine.default_context_score)?;
         let low_cpu = cfg.low_cpu.unwrap_or(true);
 
-        let chosen_lang = match cfg
-            .language
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(l) => l.to_string(),
-            None => engine
-                .models
-                .langs()
-                .first()
-                .map(|s| (*s).to_string())
-                .ok_or(ERROR_UNSUPPORTED_LANGUAGE)?,
-        };
-
-        let opts = Options {
-            clock: None,
-            decode_rtf: 0.08,
-            beam,
-            low_cpu,
-        };
-
-        // SAFETY: `engine` is moved into `VoicetyprAsrStreamHandle._engine`, so
-        // `&engine.models` points to a stable heap address inside `Arc<AsrEngine>`
-        // for the full lifetime of `session`, and `Drop` drops `session` first.
-        let models_ref: &'static Models = unsafe { &*(&engine.models as *const Models) };
-        let mut session =
-            Session::new(models_ref, &chosen_lang, opts).map_err(|_| ERROR_UNSUPPORTED_LANGUAGE)?;
-
+        let start_language = stream_start_language(
+            &model_languages(&engine),
+            engine.lid.is_some(),
+            cfg.language.as_deref(),
+            cfg.lid_candidates.as_deref(),
+        )?;
         let phrases = match cfg.context_phrases {
             Some(p) => sanitize_phrases(p),
             None => engine.default_phrases.clone(),
         };
-        if !phrases.is_empty() && score > 0.0 {
-            let refs: Vec<&str> = phrases.iter().map(String::as_str).collect();
-            session.set_context_phrases(&refs, score);
-        }
 
-        let stream = Box::new(VoicetyprAsrStreamHandle {
-            session: ManuallyDrop::new(session),
+        let mut stream = Box::new(VoicetyprAsrStreamHandle {
+            session: ManuallyDrop::new(None),
+            auto: None,
+            setup: StreamSetup {
+                beam,
+                low_cpu,
+                phrases,
+                score,
+                lid_candidates: cfg.lid_candidates,
+            },
             committed: Vec::new(),
             finished: false,
-            _engine: engine,
+            engine,
         });
+        match &start_language {
+            Some(language) => {
+                stream.open_session(language)?;
+            }
+            None => stream.auto = Some(AutoPrefix::new()),
+        }
         let data = serde_json::json!({
-            "language": chosen_lang,
+            "language": start_language.as_deref().unwrap_or("auto"),
             "beam_size": beam,
             "low_cpu": low_cpu,
         });
@@ -910,7 +1049,7 @@ pub unsafe extern "C" fn voicetypr_asr_stream_feed(
 
         let mut latest_partial: Vec<Word> = Vec::new();
         let mut saw_eou = false;
-        for ev in st.session.push(&chunk) {
+        for ev in st.push(&chunk)? {
             match ev {
                 Event::Commit(words) => st.committed.extend(words),
                 Event::Replace(words) => st.committed = words,
@@ -930,6 +1069,7 @@ pub unsafe extern "C" fn voicetypr_asr_stream_feed(
             committed: format_words(&st.committed),
             partial: format_words(&latest_partial),
             eou: saw_eou,
+            language: st.language(),
         })
     })
 }
@@ -957,7 +1097,7 @@ pub unsafe extern "C" fn voicetypr_asr_stream_finish(
         st.finished = true;
 
         let t0 = Instant::now();
-        for ev in st.session.finish() {
+        for ev in st.finish()? {
             match ev {
                 Event::Commit(words) => st.committed.extend(words),
                 Event::Replace(words) => st.committed = words,
@@ -971,6 +1111,7 @@ pub unsafe extern "C" fn voicetypr_asr_stream_finish(
             committed: text.clone(),
             text,
             processing_ms,
+            language: st.language(),
         })
     })
 }

@@ -238,8 +238,13 @@ char *voicetypr_asr_detect_language_wav(VoicetyprAsrHandle *handle, const char *
  * Start a live streaming session (16 kHz mono f32 PCM chunks).
  *
  * config_json may be NULL or "{}" (optional: language, beam_size, low_cpu [default true],
- * context_phrases, context_score). Retains an internal reference to the engine,
- * so closing handle before closing the stream is memory-safe.
+ * context_phrases, context_score, lid_candidates). Retains an internal reference to the
+ * engine, so closing handle before closing the stream is memory-safe.
+ *
+ * Output data: { language, beam_size, low_cpu }. A missing, blank or "auto" language is
+ * resolved as in voicetypr_asr_transcribe_wav. If that needs tinylid, language is "auto"
+ * here and audio is held back until enough speech is heard (at most 10 s): feeds return
+ * empty text and a null language until then, and nothing is lost.
  */
 char *voicetypr_asr_stream_start(
     VoicetyprAsrHandle *handle,
@@ -249,7 +254,7 @@ char *voicetypr_asr_stream_start(
 
 /**
  * Feed 16 kHz mono f32 PCM samples into a live stream.
- * Output data: { committed, partial, eou }.
+ * Output data: { committed, partial, eou, language } (language: null while detecting).
  */
 char *voicetypr_asr_stream_feed(
     VoicetyprAsrStreamHandle *stream,
@@ -259,7 +264,7 @@ char *voicetypr_asr_stream_feed(
 
 /**
  * Finish a live stream and flush final full-context text.
- * Output data: { text, committed, processing_ms }.
+ * Output data: { text, committed, processing_ms, language }.
  */
 char *voicetypr_asr_stream_finish(VoicetyprAsrStreamHandle *stream);
 
