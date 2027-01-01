@@ -1,3 +1,4 @@
+import { formatModelSize } from "@/lib/formatModelSize";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/settings/SettingsButton";
@@ -18,7 +19,6 @@ const names = new Map(
   [...languages, ...tinyAsrLanguages].map(({ value, label }) => [value, label]),
 );
 const label = (code: string) => (code === "bn" ? "Bangla (Bengali)" : (names.get(code) ?? code));
-const size = (bytes: number) => (bytes / 1_000_000).toFixed(1) + " MB";
 
 export function packList(packs: Pack[], language: string, query: string) {
   const rank = (pack: Pack) => {
@@ -81,9 +81,9 @@ export function TinyAsrPacks({ active, language, select, refresh }: Props) {
     <section className="rounded-[14px] border border-border bg-card p-4 text-sm">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h3 className="font-medium">TinyASR — Compact Offline</h3>
+          <h3 className="font-medium">TinyASR</h3>
           <p className="mt-1 text-xs text-muted-foreground">
-            73 languages · CPU only · Download just the languages you speak.
+            73 languages · About 40 MB per pack · Realtime
           </p>
         </div>
         {active ? (
@@ -134,8 +134,8 @@ export function TinyAsrPacks({ active, language, select, refresh }: Props) {
                   <p className="text-[13px]">{p.languages.map(label).join(", ")}</p>
                   <p className="text-xs text-muted-foreground">
                     {p.installed
-                      ? size(p.diskBytes) + " installed"
-                      : size(p.downloadBytes) + " download"}
+                      ? formatModelSize(p.diskBytes) + " installed"
+                      : formatModelSize(p.downloadBytes) + " download"}
                   </p>
                 </div>
                 <Button

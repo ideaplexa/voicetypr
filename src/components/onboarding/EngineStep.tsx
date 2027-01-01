@@ -82,7 +82,7 @@ export function EngineStep({
           <div className="flex flex-col gap-3 self-stretch">
             <div className="flex flex-col gap-1.5">
               <h3 className="text-[17px] font-semibold text-foreground">Choose a provider</h3>
-              <p className="text-sm text-muted-foreground">Live words appear while you speak; the others finish after you stop.</p>
+              <p className="text-sm text-muted-foreground">Realtime models transcribe while you speak. Batch models transcribe after you stop.</p>
             </div>
             <ReadinessCloudPanel {...cloud} />
           </div>

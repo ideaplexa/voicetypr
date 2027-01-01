@@ -9,7 +9,7 @@ import { toast } from "sonner";
 
 const log = createLogger("models");
 
-/** Whether the active model streams, and the Real-time words switch (transcription_mode). */
+/** Whether the active model streams, and the Realtime words switch (transcription_mode). */
 export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
   const { settings, updateSettings, refreshSettings } = useSettings();
   const [capabilities, setCapabilities] = useState<ActiveStreamCapabilities | null>(null);
@@ -59,7 +59,7 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
         await refreshCapabilities();
       } catch (error) {
         log.error("Failed to switch transcription mode:", error);
-        toast.error("Failed to switch real-time words");
+        toast.error("Failed to switch Realtime words");
       }
       return;
     }
@@ -68,11 +68,11 @@ export function useRealtimeWords(engine: SpeechModelEngine, modelName: string) {
       await invoke("activate_live_preview");
       await refreshSettings();
       await refreshCapabilities();
-      toast.success("Real-time words on");
+      toast.success("Realtime words on");
     } catch (error) {
       await refreshSettings();
       await refreshCapabilities();
-      toast.error(getErrorMessage(error, "Real-time words could not be turned on"));
+      toast.error(getErrorMessage(error, "Realtime words could not be turned on"));
     } finally {
       setIsActivating(false);
     }

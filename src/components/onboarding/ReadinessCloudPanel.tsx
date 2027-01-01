@@ -20,10 +20,10 @@ export interface ReadinessCloudPanelProps {
 
 /** The frames' line for each provider: whether words appear while you speak. */
 const ABOUT: Record<string, string> = {
-  Soniox: "Live words",
-  Deepgram: "Live words",
-  "Meta Muse": "Live words",
-  AssemblyAI: "Live words",
+  Soniox: "Realtime",
+  Deepgram: "Realtime",
+  "Meta Muse": "Realtime",
+  AssemblyAI: "Realtime",
 };
 
 const ORDER = ["Soniox", "Deepgram", "Meta Muse", "AssemblyAI", "OpenAI", "Groq", "Cohere", "Gemini"];
@@ -60,7 +60,7 @@ export function ReadinessCloudPanel({
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[15.5px] leading-[1.2] font-semibold text-foreground">{provider.displayName}</span>
-                <span className="text-sm leading-[1.2] text-muted-foreground">{ABOUT[provider.displayName] ?? "After you stop"}</span>
+                <span className="text-sm leading-[1.2] text-muted-foreground">{ABOUT[provider.displayName] ?? "Batch"}</span>
               </span>
               {inUse ? (
                 <span className="text-[13.5px] font-medium text-sage">In use</span>

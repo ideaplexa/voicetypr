@@ -16,7 +16,7 @@ How we made the on-device speech models in [Voicetypr](https://github.com/ideapl
 
 The rows use different test sets and hardware, so do not compare error rates between them.
 
-**Release status, 1 January 2027:** all eight PRs are merged to `main`. The newest published build, v2.2.0-beta.12, predates them. The two Parakeet ONNX exports shipped earlier, from v2.2.0-beta.7.
+**Release status:** The changes in all eight PRs shipped in `v2.2.0-beta.13`. The two Parakeet ONNX exports shipped earlier, from v2.2.0-beta.7.
 
 ## Downloads and licences
 

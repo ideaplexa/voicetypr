@@ -181,15 +181,15 @@ describe("Transcription page redesign", () => {
       expect(group.querySelector(`[data-brand="provider-${brand}"]`)).not.toBeNull();
     }
     // Live providers stream words while you speak.
-    expect(within(group).getByText("Soniox v6 · Shows words as you speak · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Muse Voice Transcribe 1.0 · Shows words as you speak, a sentence at a time · Audio files")).toBeInTheDocument();
-    expect(within(group).getAllByText(/Shows words as you speak · Audio files/)).toHaveLength(2);
-    expect(within(group).getByText("Shows words as you speak in 32 languages · Audio files")).toBeInTheDocument();
-    // Final-only providers transcribe after you stop.
-    expect(within(group).getByText("GPT Transcribe · Shows words after you stop · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Cohere Transcribe 2 · Shows words after you stop · Audio files")).toBeInTheDocument();
-    expect(within(group).getByText("Gemini Transcribe 1 · Shows words after you stop · Audio files")).toBeInTheDocument();
-    expect(within(group).getAllByText(/Shows words after you stop · Audio files/)).toHaveLength(4);
+    expect(within(group).getByText("Soniox v6 · Realtime · Audio files")).toBeInTheDocument();
+    expect(within(group).getByText("Muse Voice Transcribe 1.0 · Realtime, a sentence at a time · Audio files")).toBeInTheDocument();
+    expect(within(group).getAllByText(/Realtime · Audio files/)).toHaveLength(2);
+    expect(within(group).getByText("Realtime in 32 languages · Audio files")).toBeInTheDocument();
+    // Final-only providers are Batch.
+    expect(within(group).getByText("GPT Transcribe · Batch · Audio files")).toBeInTheDocument();
+    expect(within(group).getByText("Cohere Transcribe 2 · Batch · Audio files")).toBeInTheDocument();
+    expect(within(group).getByText("Gemini Transcribe 1 · Batch · Audio files")).toBeInTheDocument();
+    expect(within(group).getAllByText(/Batch · Audio files/)).toHaveLength(4);
     // Model dropdowns only for multi-model providers.
     for (const multi of ["Deepgram", "AssemblyAI", "Groq"]) {
       expect(within(group).getByRole("combobox", { name: `${multi} transcription model` })).toBeInTheDocument();

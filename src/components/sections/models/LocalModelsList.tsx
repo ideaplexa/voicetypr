@@ -1,3 +1,4 @@
+import { formatModelSize } from "@/lib/formatModelSize";
 import { Button } from "@/components/settings/SettingsButton";
 import { Radio } from "@base-ui/react/radio";
 import {
@@ -17,16 +18,8 @@ import type { ModelInfo } from "@/types";
 import { localDeliveryLabel } from "./localCapabilities";
 import type { LocalModelActions, ModelEntry } from "./types";
 
-/** ONNX sizes are decimal, as in the app's free-space message. */
-function sizeLabel(bytes: number, decimal: boolean): string {
-  if (decimal) return `${Math.round(bytes / 1_000_000)} MB`;
-  return bytes >= 1024 ** 3
-    ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
-    : `${Math.round(bytes / 1024 ** 2)} MB`;
-}
-
 export function localModelSize(model: ModelInfo) {
-  return sizeLabel(model.size ?? 0, model.engine === "parakeet" && model.runtime === "onnx");
+  return formatModelSize(model.size ?? 0);
 }
 
 /** Language coverage in the user's words: "25 languages", "English", or Whisper's full set. */
@@ -80,10 +73,9 @@ export function LocalModelRow({
   const updating = model.downloaded && Boolean(model.update_size) && progress !== undefined;
   const usable = model.downloaded && !model.requires_setup && (progress === undefined || updating);
   const selected = usable && !activeRemoteServer && currentModel === name;
-  const decimal = model.engine === "parakeet" && model.runtime === "onnx";
   const size = localModelSize(model);
   const busy = progress !== undefined || verifyingModels.has(name);
-  const update = usable && !busy && model.update_size ? sizeLabel(model.update_size, decimal) : null;
+  const update = usable && !busy && model.update_size ? formatModelSize(model.update_size) : null;
   const error = downloadErrors[name];
   const phase = downloadPhases[name];
   const preparing =

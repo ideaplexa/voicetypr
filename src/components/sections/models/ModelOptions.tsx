@@ -122,7 +122,7 @@ export function ModelOptions({
       {engine === "openai" ? (
         <OptionRow
           title="Stream to OpenAI while you talk"
-          description="Words appear while you speak when Real-time words is on. Uses OpenAI's Realtime API at $0.017/min instead of $0.0045/min, and uploads as usual if disconnected."
+          description="Words appear while you speak when Realtime words is on. Uses OpenAI's Realtime API at $0.017/min instead of $0.0045/min, and uploads as usual if disconnected."
           control={
             <Switch
               id={`${baseId}-openai-live`}
@@ -136,7 +136,7 @@ export function ModelOptions({
       {engine === "gemini" ? (
         <OptionRow
           title="Stream to Gemini while you talk"
-          description="With Real-time words on, Gemini Live transcribes verbatim and may cost more. If streaming fails, Voicetypr uploads the recording as usual. Gemini cleanup applies only to uploads."
+          description="With Realtime words on, Gemini Live transcribes verbatim and may cost more. If streaming fails, Voicetypr uploads the recording as usual. Gemini cleanup applies only to uploads."
           control={
             <Switch
               id={`${baseId}-gemini-live`}
@@ -152,7 +152,7 @@ export function ModelOptions({
           title="Paragraphs at long pauses"
           description={
             paragraphsUnavailable
-              ? "Deepgram paragraphs need Real-time words off."
+              ? "Deepgram paragraphs need Realtime words off."
               : engine === "deepgram"
                 ? "New paragraph at long pauses. Turn off to get Deepgram text sooner."
                 : polishOn

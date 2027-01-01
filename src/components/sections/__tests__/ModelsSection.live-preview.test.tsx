@@ -181,7 +181,7 @@ describe("ModelsSection per-model options", () => {
     const paragraphs = await screen.findByRole("switch", { name: "Paragraphs at long pauses" });
     if (mode === "live_preview") {
       expect(paragraphs).toHaveAttribute("aria-disabled", "true");
-      expect(screen.getByText("Deepgram paragraphs need Real-time words off.")).toBeInTheDocument();
+      expect(screen.getByText("Deepgram paragraphs need Realtime words off.")).toBeInTheDocument();
       await userEvent.click(paragraphs);
       expect(mocks.updateSettings).not.toHaveBeenCalled();
     } else {
@@ -215,19 +215,19 @@ describe("ModelsSection per-model options", () => {
     expect(screen.queryByRole("switch", { name: "Live preview" })).not.toBeInTheDocument();
   });
 
-  it("hides Real-time words when the model does not stream", async () => {
+  it("hides Realtime words when the model does not stream", async () => {
     renderSection();
     await expandAdvanced();
     await screen.findByTestId("model-options");
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_active_stream_capabilities", undefined));
-    expect(screen.queryByRole("switch", { name: "Real-time words" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Realtime words" })).not.toBeInTheDocument();
   });
 
-  it("shows Real-time words without opening Advanced when the model streams", async () => {
+  it("shows Realtime words without opening Advanced when the model streams", async () => {
     mockCapabilities = makeCapabilities(true);
     renderSection();
 
-    expect(await screen.findByRole("switch", { name: "Real-time words" })).toBeEnabled();
+    expect(await screen.findByRole("switch", { name: "Realtime words" })).toBeEnabled();
     expect(screen.getByTestId("language-selection")).toHaveTextContent("every language");
     expect(screen.getByText("Transcribe while you talk, so final text arrives faster.")).toBeInTheDocument();
   });
@@ -287,14 +287,14 @@ describe("ModelsSection per-model options", () => {
     renderSection();
     await expandAdvanced();
 
-    await userEvent.click(await screen.findByRole("switch", { name: "Real-time words" }));
+    await userEvent.click(await screen.findByRole("switch", { name: "Realtime words" }));
 
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("activate_live_preview", undefined);
     });
     expect(mocks.updateSettings).not.toHaveBeenCalledWith({ transcription_mode: "live_preview" });
     expect(mocks.refreshSettings).toHaveBeenCalled();
-    expect(toast.success).toHaveBeenCalledWith("Real-time words on");
+    expect(toast.success).toHaveBeenCalledWith("Realtime words on");
   });
 
   it("refreshes settings and shows an error when activation fails", async () => {
@@ -303,7 +303,7 @@ describe("ModelsSection per-model options", () => {
     renderSection();
     await expandAdvanced();
 
-    await userEvent.click(await screen.findByRole("switch", { name: "Real-time words" }));
+    await userEvent.click(await screen.findByRole("switch", { name: "Realtime words" }));
 
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith("warmup failed");
@@ -318,7 +318,7 @@ describe("ModelsSection per-model options", () => {
     renderSection();
     await expandAdvanced();
 
-    await userEvent.click(await screen.findByRole("switch", { name: "Real-time words" }));
+    await userEvent.click(await screen.findByRole("switch", { name: "Realtime words" }));
 
     await waitFor(() => {
       expect(mocks.updateSettings).toHaveBeenCalledWith({ transcription_mode: "regular" });

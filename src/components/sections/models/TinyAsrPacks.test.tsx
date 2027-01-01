@@ -43,10 +43,10 @@ describe("TinyASR packs", () => {
       target: { value: "Bangla" },
     });
     fireEvent.click(screen.getByLabelText("Download Bangla (Bengali)"));
-    expect(await screen.findByText("42.0 MB installed")).toBeTruthy();
+    expect(await screen.findByText("42 MB installed")).toBeTruthy();
     expect(invoke).toHaveBeenCalledWith("change_tinyasr_pack", { id: "bn", download: true });
     fireEvent.click(screen.getByLabelText("Remove Bangla (Bengali)"));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
-    expect(screen.queryByText("42.0 MB installed")).toBeNull();
+    expect(screen.queryByText("42 MB installed")).toBeNull();
   });
 });

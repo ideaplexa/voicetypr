@@ -3,7 +3,7 @@ import { Spinner } from "@/components/ui/spinner";
 import type { SpeechModelEngine } from "@/types";
 import { useRealtimeWords } from "./useRealtimeWords";
 
-/** Real-time words for the active source; rendered only when that source streams. */
+/** Realtime words for the active source; rendered only when that source streams. */
 export function RealtimeWordsRow({
   engine,
   modelName,
@@ -16,7 +16,7 @@ export function RealtimeWordsRow({
   return (
     <div className="flex items-center justify-between gap-4 border-t border-border px-[18px] py-3 sm:col-span-2">
       <div className="min-w-0">
-        <p className="text-[13px] font-medium leading-[normal] text-foreground">Real-time words</p>
+        <p className="text-[13px] font-medium leading-[normal] text-foreground">Realtime words</p>
         <p className="mt-0.5 text-xs leading-[normal] text-muted-foreground">
           Transcribe while you talk, so final text arrives faster.
         </p>
@@ -24,7 +24,7 @@ export function RealtimeWordsRow({
       <span className="flex shrink-0 items-center gap-2">
         {realtime.isActivating ? <Spinner className="size-3" /> : null}
         <Switch
-          aria-label="Real-time words"
+          aria-label="Realtime words"
           checked={realtime.realtimeOn}
           disabled={realtime.isActivating}
           onCheckedChange={(checked) => void realtime.setRealtime(checked)}
