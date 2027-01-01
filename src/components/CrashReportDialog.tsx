@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import { createLogger } from "@/lib/logger";
 import { getModelDisplayName } from "@/lib/model-display";
 import { REPORT_EMAIL_MAX_LENGTH, reportEmailError } from "@/lib/reportEmail";
@@ -34,6 +35,7 @@ interface CrashReportDialogProps {
 
 function buildCopyDetails(data: CrashReportData): string {
   const parts = [
+    ...(data.message ? [`What happened: ${data.message}`, ""] : []),
     `Error: ${data.errorMessage}`,
     `Stack: ${data.errorStack || "N/A"}`,
     `App Version: ${data.appVersion}`,
@@ -76,8 +78,10 @@ export function CrashReportDialog({
   const [sentTo, setSentTo] = useState("");
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
+  const [message, setMessage] = useState("");
   const [copyState, setCopyState] = useState<keyof typeof COPY_LABELS>("idle");
   const emailId = useId();
+  const messageId = useId();
   const emailRef = useRef<HTMLInputElement>(null);
   const actionIdRef = useRef(0);
 
@@ -156,7 +160,11 @@ export function CrashReportDialog({
     actionIdRef.current = actionId;
     setIsSubmitting(true);
     try {
-      const result = await submitCrashReport({ ...crashData, email: trimmedEmail });
+      const result = await submitCrashReport({
+        ...crashData,
+        email: trimmedEmail,
+        message: message.trim(),
+      });
       if (actionId !== actionIdRef.current) return;
       if (result.success) setSentTo(trimmedEmail);
       else setSubmitError(result.message || "Something went wrong while sending the report.");
@@ -168,7 +176,9 @@ export function CrashReportDialog({
   const handleCopyDetails = async () => {
     if (!crashData) return;
     try {
-      await navigator.clipboard.writeText(buildCopyDetails(crashData));
+      await navigator.clipboard.writeText(
+        buildCopyDetails({ ...crashData, message: message.trim() }),
+      );
       setCopyState("copied");
     } catch (err) {
       log.error("Failed to copy:", err);
@@ -178,7 +188,11 @@ export function CrashReportDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
-      <DialogContent initialFocus={emailRef} showCloseButton={false} className="sm:max-w-[440px]">
+      <DialogContent
+        initialFocus={emailRef}
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[440px]"
+      >
         {sentTo ? (
           <>
             <DialogHeader role="status">
@@ -233,6 +247,22 @@ export function CrashReportDialog({
                   {emailError}
                 </p>
               ) : null}
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={messageId}>
+                What were you doing when this happened?
+                <span className="font-normal text-muted-foreground">Optional</span>
+              </Label>
+              <Textarea
+                id={messageId}
+                placeholder="For example, I opened History and clicked a recording"
+                value={message}
+                onChange={(event) => setMessage(event.target.value)}
+                maxLength={5000}
+                disabled={isSubmitting}
+                className="h-24 min-h-24 resize-none"
+              />
             </div>
 
             <div className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
