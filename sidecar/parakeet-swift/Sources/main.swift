@@ -2746,7 +2746,8 @@ struct ParakeetSidecar {
                             language: cohereLanguage,
                             transcriptMode: transcriptMode,
                             chunking: cohereLanguage == nil ? .pauseAligned() : .automatic,
-                            maxConcurrency: CohereDecodePolicy.concurrency(samples: samples.count)
+                            // Windows share models that make synchronous Core ML predictions.
+                            maxConcurrency: 1
                         )
                     }
                 }

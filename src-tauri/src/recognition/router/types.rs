@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Machine {
-    MacAppleSilicon,
+    MacAppleSilicon {
+        high_memory: bool,
+    },
     MacIntel,
     WindowsX64 {
         gpu: Gpu,
@@ -17,7 +19,14 @@ pub enum Machine {
 impl Machine {
     pub(crate) fn for_host(os: &str, arch: &str, gpu: Gpu) -> Self {
         match (os, arch) {
-            ("macos", "aarch64") => Self::MacAppleSilicon,
+            ("macos", "aarch64") => {
+                static TOTAL_MEMORY: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+                    let mut system = sysinfo::System::new();
+                    system.refresh_memory();
+                    system.total_memory()
+                });
+                Self::apple_silicon(*TOTAL_MEMORY)
+            }
             (_, "x86" | "x86_64") if !crate::whisper::cpu_supported() => Self::UnsupportedX86,
             ("macos", _) => Self::MacIntel,
             ("windows", "x86_64") => Self::WindowsX64 {
@@ -28,12 +37,25 @@ impl Machine {
         }
     }
 
+    pub(super) const fn apple_silicon(total_memory_bytes: u64) -> Self {
+        Self::MacAppleSilicon {
+            high_memory: total_memory_bytes >= 16 * 1024 * 1024 * 1024,
+        }
+    }
+
+    /// Keep manual selection available even when 2B is too large to auto-select.
+    pub(crate) fn allows_automatic_model(self, engine: &str, model: &str) -> bool {
+        self.allows_automatic_engine(engine)
+            && (model != super::measurements::COHERE_2B
+                || matches!(self, Self::MacAppleSilicon { high_memory: true }))
+    }
+
     pub(crate) fn allows_automatic_engine(self, engine: &str) -> bool {
         match engine {
             "whisper" => self != Self::UnsupportedX86,
             "parakeet" => matches!(
                 self,
-                Self::MacAppleSilicon
+                Self::MacAppleSilicon { .. }
                     | Self::WindowsX64 {
                         parakeet_cpu: true,
                         ..

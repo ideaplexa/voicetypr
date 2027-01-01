@@ -110,12 +110,8 @@ pub(super) const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
     ("nl", &[TURBO, ULTRA, V3], Reason::MostAccurate, FLEURS),
     // pl, Ultra / V3: FLEURS 6.25 / 7.20 (CI -1.27 to -0.63), VoxPopuli 6.54 / 7.64
     // (-1.37 to -0.85).
-    (
-        "pl",
-        &[COHERE_2B, NANO_8BIT, TURBO, ULTRA, V3],
-        Reason::MostAccurate,
-        COHERE_HELD_OUT,
-    ),
+    // No paired Ultra vs Cohere measurement. The long-take rule keeps Ultra first.
+    ("pl", &[TURBO, ULTRA, V3], Reason::MostAccurate, FLEURS),
     // 4.8 / 5.2 / 7.1. Ultra ties Turbo and beats V3 (99.6%).
     (
         "de",
@@ -123,6 +119,10 @@ pub(super) const APPLE_SILICON_MEASURED: &[(&str, &[&str], Reason, &str)] = &[
         Reason::AsAccurateAndFaster,
         FLEURS_ULTRA,
     ),
+    // Ultra does not cover these four languages. Held-out FLEURS, 15 clips
+    // each, 2B 8-bit / Nano 8-bit / Turbo beam (WER %, Japanese CER %):
+    // ar 12.58 / 14.19 / 17.42       ja 1.97 / 2.76 / 3.29
+    // ko  8.74 /  9.22 / 11.17       vi 4.09 / 6.25 / 10.34
     (
         "ar",
         &[COHERE_2B, NANO_8BIT, TURBO],

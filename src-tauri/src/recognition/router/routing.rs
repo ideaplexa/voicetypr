@@ -3,7 +3,7 @@ use super::catalog::{
     whisper_wer, MAX_RECOMMENDED_WER,
 };
 use super::measurements::{
-    too_slow, APPLE_SILICON_MEASURED, CLOUD, LONG_TAKES, LONG_TAKE_LOSS, TURBO,
+    too_slow, APPLE_SILICON_MEASURED, CLOUD, COHERE_2B, LONG_TAKES, LONG_TAKE_LOSS, TURBO,
     WINDOWS_GPU_MEASURED, WINDOWS_LAPTOP,
 };
 use super::types::{Choice, Evidence, Facts, Gpu, Machine, Reason, Route};
@@ -14,6 +14,11 @@ pub fn route(facts: &Facts) -> Route {
     let mut ordered = Vec::new();
     let mut excluded = Vec::new();
     for (engine, model) in todays_order(facts.machine) {
+        // Nano is the recommended download in onboarding and Settings.
+        // Only promote the larger 2B when its files are already verified.
+        if model == COHERE_2B && !facts.downloaded.contains(model) {
+            continue;
+        }
         if !speaks(engine, model, language) {
             continue;
         }
@@ -35,7 +40,7 @@ pub fn route(facts: &Facts) -> Route {
         });
     }
     let table = match facts.machine {
-        Machine::MacAppleSilicon => APPLE_SILICON_MEASURED,
+        Machine::MacAppleSilicon { .. } => APPLE_SILICON_MEASURED,
         Machine::WindowsX64 {
             gpu: Gpu::Usable,
             parakeet_cpu: true,
@@ -90,7 +95,8 @@ pub fn route(facts: &Facts) -> Route {
             } else {
                 (Reason::OnlyOption, Evidence::Measured(WINDOWS_LAPTOP))
             }
-        } else if facts.machine == Machine::MacAppleSilicon && (engine, model) == ("whisper", TURBO)
+        } else if matches!(facts.machine, Machine::MacAppleSilicon { .. })
+            && (engine, model) == ("whisper", TURBO)
         {
             // Large v3 also speaks it but is over the speed limit (VOIC-25 MOI-929).
             (Reason::OnlyOption, Evidence::OnlyOption)

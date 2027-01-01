@@ -20,7 +20,7 @@ pub(super) fn speaks(engine: &str, model: &str, language: &str) -> bool {
 /// speed first on a machine that runs Whisper on the CPU.
 pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)> {
     let (os, arch) = match machine {
-        Machine::MacAppleSilicon => ("macos", "aarch64"),
+        Machine::MacAppleSilicon { .. } => ("macos", "aarch64"),
         Machine::MacIntel => ("macos", "x86_64"),
         Machine::WindowsX64 { .. } => ("windows", "x86_64"),
         Machine::UnsupportedX86 => return Vec::new(),
@@ -62,6 +62,7 @@ pub(super) fn todays_order(machine: Machine) -> Vec<(&'static str, &'static str)
     });
     parakeet
         .into_iter()
+        .filter(|m| machine.allows_automatic_model("parakeet", m.id))
         .map(|m| ("parakeet", m.id))
         .chain(whisper.into_iter().map(|w| ("whisper", w.0)))
         .collect()

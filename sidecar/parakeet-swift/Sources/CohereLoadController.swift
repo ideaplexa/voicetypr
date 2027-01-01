@@ -9,13 +9,6 @@ enum CohereDecodePolicy {
     static func mode(for command: [String: Any]) -> CohereAsrConfig.TranscriptMode {
         command["clean_mode"] as? Bool == true ? .clean : .verbatim
     }
-
-    static func concurrency(
-        samples: Int, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
-    ) -> Int {
-        let window = Int(CohereAsrConfig.maxAudioSeconds) * CohereAsrConfig.sampleRate
-        return samples > window && physicalMemory >= 16 * 1024 * 1024 * 1024 ? 2 : 1
-    }
 }
 
 extension ParakeetSidecar {

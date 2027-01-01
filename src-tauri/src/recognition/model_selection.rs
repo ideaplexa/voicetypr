@@ -298,8 +298,7 @@ fn ranked_parakeet_models(models: Vec<parakeet::ParakeetModelStatus>) -> Vec<Str
     downloaded.into_iter().map(|m| m.name).collect()
 }
 
-/// The best downloaded Parakeet model by (recommended, accuracy, speed,
-/// smaller), the same order `router::catalog::todays_order` uses.
+/// The first downloaded model in catalog order, before hardware filtering.
 #[cfg(test)]
 pub(super) fn pick_best_parakeet_model(
     models: Vec<parakeet::ParakeetModelStatus>,
@@ -600,7 +599,7 @@ pub async fn auto_select_model_if_needed(
     let machine = current_machine(app).await;
     let route = route_with(machine, &settings.speech_language, &spoken, &downloaded);
     let route_ready = route.ready.map(|choice| (choice.engine, choice.model));
-    let downloaded_parakeet =
+    let mut downloaded_parakeet =
         if availability.parakeet_available && machine.allows_automatic_engine("parakeet") {
             app.try_state::<parakeet::ParakeetManager>()
                 .map(|manager| ranked_parakeet_models(manager.list_models()))
@@ -608,6 +607,7 @@ pub async fn auto_select_model_if_needed(
         } else {
             Vec::new()
         };
+    downloaded_parakeet.retain(|model| machine.allows_automatic_model("parakeet", model));
     let downloaded_whisper =
         if availability.whisper_available && machine.allows_automatic_engine("whisper") {
             match app.try_state::<AsyncRwLock<whisper::manager::WhisperManager>>() {

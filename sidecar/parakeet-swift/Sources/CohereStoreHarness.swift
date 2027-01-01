@@ -57,18 +57,6 @@ enum CohereStoreHarness {
     }
 
     private static func decodePolicy() throws {
-        let window = 35 * 16_000
-        let threshold: UInt64 = 16 * 1024 * 1024 * 1024
-        for (samples, memory, expected) in [
-            (window, threshold, 1), (window + 1, threshold - 1, 1),
-            (window + 1, threshold, 2), (window * 3, threshold / 2, 1),
-            (window * 3, threshold * 2, 2),
-        ] {
-            try require(
-                CohereDecodePolicy.concurrency(samples: samples, physicalMemory: memory) == expected,
-                "unexpected Cohere window concurrency"
-            )
-        }
         for model in CohereLocalModel.allCases {
             for (command, token) in [
                 ([String: Bool](), CohereAsrConfig.SpecialTokens.verbatim),

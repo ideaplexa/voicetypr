@@ -17,6 +17,20 @@ use crate::utils::logger::log_performance;
 
 use super::{ParakeetManager, ParakeetTranscriptionOptions};
 
+// An unsupported or "auto" preference can resolve to the English fallback.
+// Check the saved choice too, using the same legacy key and default as recording.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn cohere_filler_removal<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    use tauri_plugin_store::StoreExt;
+    app.store("settings").is_ok_and(|store| {
+        let saved = store
+            .get("speech_language")
+            .or_else(|| store.get("language"));
+        saved.is_none_or(|value| value.as_str() == Some("en"))
+            && crate::commands::settings::transcript_remove_fillers(&store)
+    })
+}
+
 impl ParakeetManager {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) async fn transcribe_if_idle(
@@ -94,7 +108,7 @@ impl ParakeetManager {
                 let command =
                     Self::transcribe_command(definition, &audio_path, language, translate, terms)
                         .with_cohere_mode(definition.kind, options.take_generation, || {
-                            crate::commands::settings::read_transcript_remove_fillers(app)
+                            cohere_filler_removal(app)
                         });
                 if low {
                     command.without_blank_recovery()
@@ -319,4 +333,27 @@ pub(super) fn diarization_cancelled() -> ParakeetError {
         code: "cancelled".to_string(),
         message: "Cancelled by user".to_string(),
     }
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn cohere_cannot_clean_an_english_fallback_for_another_saved_language() {
+    use tauri_plugin_store::StoreExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.config_mut().identifier = dir.path().to_str().unwrap().into();
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .build(context)
+        .unwrap();
+    let store = app.store("settings").unwrap();
+    store.set("transcript_remove_fillers", true);
+    store.set("language", "auto");
+    assert!(!cohere_filler_removal(app.handle()));
+    for code in ["auto", "ja", "bn", "en"] {
+        store.set("speech_language", code);
+        assert_eq!(cohere_filler_removal(app.handle()), code == "en");
+    }
+    store.set("transcript_remove_fillers", false);
+    assert!(!cohere_filler_removal(app.handle()));
 }
