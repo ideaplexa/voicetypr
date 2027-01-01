@@ -29,6 +29,8 @@ pub(in crate::commands::audio) fn sink_factory(
     if !sink_eligible(tap, engine, live_preview_mode, headless, config) {
         return None;
     }
+    // Too hot for optional work: the take decodes its recording.
+    crate::runtime_pressure::power().preview_multiplier()?;
     let dir = manager::root(app).ok()?;
     let requested = match config.speech_language.trim() {
         "" => "auto",
