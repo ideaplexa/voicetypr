@@ -334,6 +334,7 @@ impl Drop for StopInFlightGuard {
             AtomicOrdering::SeqCst,
             AtomicOrdering::SeqCst,
         );
+        crate::runtime_pressure::activity_changed();
     }
 }
 /// Decode journey (PostHog) + terminal outcome. The PostHog log-funnel

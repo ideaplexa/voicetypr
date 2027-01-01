@@ -436,6 +436,12 @@ done
 
         // UnloadModel clears sidecar.loaded_model on the live child; next call reloads.
         assert!(client.has_idle_model());
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let cold = || {
+            client.needs_recording_load("cohere-transcribe-03-2026-nano-2b-8bit", "nano-2b-8bit")
+        };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert!(!cold());
         {
             let _lease = client.inner.write().await;
             assert!(!client.has_idle_model(), "a live stream owns the slot");
@@ -445,6 +451,8 @@ done
             .await;
         assert!(matches!(unloaded, SlotRun::Ran(Ok(_))));
         assert!(!client.has_idle_model(), "an empty child is not a model");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert!(cold(), "the next recording must reload this model");
 
         let third = client
             .transcribe_ensuring_loaded_with(

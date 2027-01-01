@@ -55,6 +55,7 @@ actor CoherePreviewSession {
     private var inFlight = false
     private var decodeTask: Task<Void, Never>?
 
+    private let thermal: @Sendable () -> ProcessInfo.ThermalState
     private let transcribe: Transcriber
     private let emitPartial: PartialEmitter
     private let inferenceGate: CohereInferenceGate
@@ -64,8 +65,10 @@ actor CoherePreviewSession {
     init(
         transcriber: @escaping Transcriber,
         emitPartial: @escaping PartialEmitter,
-        inferenceGate: CohereInferenceGate
+        inferenceGate: CohereInferenceGate,
+        thermal: @escaping @Sendable () -> ProcessInfo.ThermalState = { .nominal }
     ) {
+        self.thermal = thermal
         self.transcribe = transcriber
         self.emitPartial = emitPartial
         self.inferenceGate = inferenceGate
@@ -96,7 +99,8 @@ actor CoherePreviewSession {
                     encoder: encoder
                 )
             },
-            inferenceGate: inferenceGate
+            inferenceGate: inferenceGate,
+            thermal: { ProcessInfo.processInfo.thermalState }
         )
     }
 
@@ -132,6 +136,11 @@ actor CoherePreviewSession {
         guard !terminal, !terminationRequested, !inFlight,
               newSamplesSincePassStart >= Self.minimumNewSamples,
               pcm.count >= Self.minimumNewSamples else { return }
+        switch thermal() {
+        case .critical: return
+        case .serious where newSamplesSincePassStart < 2 * Self.minimumNewSamples: return
+        default: break
+        }
         inFlight = true
         newSamplesSincePassStart = 0
         let generation = terminationState.withLock { $0.generation }
@@ -140,6 +149,8 @@ actor CoherePreviewSession {
             await self.runPass(snapshot: snapshot, generation: generation)
         }
     }
+
+    func bufferedForHarness() -> Bool { !inFlight && newSamplesSincePassStart > 0 }
 
     private var terminationRequested: Bool {
         terminationState.withLock { $0.requested }
@@ -446,6 +457,29 @@ enum CoherePreviewHarness {
             let failureDetail = !ok && !detail.isEmpty ? " — \(detail)" : ""
             fputs("\(ok ? "PASS" : "FAIL") \(name)\(failureDetail)\n", stderr)
             if !ok { failures += 1 }
+        }
+
+        do {
+            let heat = OSAllocatedUnfairLock(initialState: ProcessInfo.ThermalState.critical)
+            let control = Control()
+            let session = CoherePreviewSession(
+                transcriber: blockingTranscriber(control, text: "preview"),
+                emitPartial: { _, _ in },
+                inferenceGate: CohereInferenceGate(),
+                thermal: { heat.withLock { $0 } }
+            )
+            await feed(session, seconds: 0.8)
+            heat.withLock { $0 = .serious }
+            await feed(session, seconds: 0.4)
+            let delayed = await session.bufferedForHarness()
+            await feed(session, seconds: 0.4)
+            let started = await waitUntil { await control.callCount() == 1 }
+            heat.withLock { $0 = .critical }
+            await feed(session, seconds: 2)
+            await control.openGate()
+            await session.finish()
+            let calls = await control.callCount()
+            check("heat_changes_mid_take_without_final_catchup", delayed && started && calls == 1)
         }
 
         // Single-flight and coalescing: a burst behind one blocked pass creates

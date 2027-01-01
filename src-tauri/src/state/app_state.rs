@@ -422,6 +422,9 @@ fn apply_recording_state<R: crate::commands::recording_runtime::RecordingRuntime
             }
         };
 
+    if matches!(final_state, RecordingState::Idle | RecordingState::Error) {
+        crate::runtime_pressure::activity_changed();
+    }
     crate::recording::hotkeys::settle_hybrid(&app_state, generation, final_state);
     let payload = recording_state_payload(final_state, error, generation);
 

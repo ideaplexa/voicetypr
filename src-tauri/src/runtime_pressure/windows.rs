@@ -7,7 +7,7 @@ use windows::Win32::{
     System::{
         Memory::{
             CreateMemoryResourceNotification, HighMemoryResourceNotification,
-            LowMemoryResourceNotification,
+            LowMemoryResourceNotification, QueryMemoryResourceNotification,
         },
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE},
@@ -28,6 +28,7 @@ pub(super) fn power() -> Power {
 
 pub(super) struct Watcher {
     stop: Arc<OwnedHandle>,
+    low: Arc<OwnedHandle>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -51,6 +52,8 @@ pub(super) fn watch(sender: Sender) -> Option<Watcher> {
         )
     };
     let cancel = stop.clone();
+    let low = Arc::new(low);
+    let probe = low.clone();
     let thread = thread::Builder::new()
         .name("memory-pressure".into())
         .spawn(move || {
@@ -58,7 +61,7 @@ pub(super) fn watch(sender: Sender) -> Option<Watcher> {
             // low memory so sustained pressure never turns into a busy loop.
             let mut waiting_low = true;
             loop {
-                let resource = if waiting_low { &low } else { &high };
+                let resource = if waiting_low { low.as_ref() } else { &high };
                 let handles = [
                     HANDLE(cancel.as_raw_handle()),
                     HANDLE(resource.as_raw_handle()),
@@ -68,7 +71,12 @@ pub(super) fn watch(sender: Sender) -> Option<Watcher> {
                 if result.0 != WAIT_OBJECT_0.0 + 1 {
                     break;
                 }
-                if waiting_low && sender.send(Pressure::Critical).is_err() {
+                let level = if waiting_low {
+                    Pressure::Critical
+                } else {
+                    Pressure::Normal
+                };
+                if sender.send(level).is_err() {
                     break;
                 }
                 waiting_low = !waiting_low;
@@ -77,8 +85,20 @@ pub(super) fn watch(sender: Sender) -> Option<Watcher> {
         .ok()?;
     Some(Watcher {
         stop,
+        low: probe,
         thread: Some(thread),
     })
+}
+
+impl Watcher {
+    // Low may clear before the separate high-memory notification fires.
+    pub(super) fn still_low(&self) -> bool {
+        let mut low = windows::core::BOOL::default();
+        // SAFETY: this watcher retains the notification handle throughout the query.
+        unsafe { QueryMemoryResourceNotification(HANDLE(self.low.as_raw_handle()), &mut low) }
+            .is_ok()
+            && low.as_bool()
+    }
 }
 
 impl Drop for Watcher {

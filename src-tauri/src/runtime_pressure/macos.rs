@@ -21,6 +21,7 @@ pub(super) fn power() -> Power {
     }
 }
 
+const NORMAL: usize = Flags::DISPATCH_MEMORYPRESSURE_NORMAL.0 as usize;
 const WARN: usize = Flags::DISPATCH_MEMORYPRESSURE_WARN.0 as usize;
 const CRITICAL: usize = Flags::DISPATCH_MEMORYPRESSURE_CRITICAL.0 as usize;
 
@@ -35,7 +36,9 @@ extern "C" fn event(raw: *mut c_void) {
     // SAFETY: libdispatch serializes these callbacks and runs cancelled last.
     let context = unsafe { &*raw.cast::<Context>() };
     let flags = context.source.data();
-    if flags & CRITICAL != 0 {
+    if flags & NORMAL != 0 {
+        let _ = context.sender.send(Pressure::Normal);
+    } else if flags & CRITICAL != 0 {
         let _ = context.sender.send(Pressure::Critical);
     } else if flags & WARN != 0 {
         let _ = context.sender.send(Pressure::Warning);
@@ -54,7 +57,7 @@ pub(super) fn watch(sender: Sender) -> Watcher {
         DispatchSource::new(
             (&raw const _dispatch_source_type_memorypressure).cast_mut(),
             0,
-            WARN | CRITICAL,
+            NORMAL | WARN | CRITICAL,
             None,
         )
     };

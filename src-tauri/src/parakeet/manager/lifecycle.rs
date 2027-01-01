@@ -239,6 +239,17 @@ impl ParakeetManager {
         Ok(model.directory(&root))
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn needs_recording_load(&self, model: &str) -> bool {
+        self.get_model_definition(model).is_some_and(|definition| {
+            !self.is_loading_model()
+                && self
+                    .client
+                    .needs_recording_load(definition.id, Self::model_version_for(definition))
+                && self.is_model_downloaded(definition)
+        })
+    }
+
     /// True while a model load runs in the sidecar (a cold one is the Neural Engine compile).
     pub fn is_loading_model(&self) -> bool {
         self.client.is_loading_model()

@@ -453,9 +453,8 @@ pub(super) fn build_whisper_stream_sink_factory(
         let gate = Arc::new(Mutex::new(StreamSessionGate::new(recording_generation)));
         let revision = Arc::new(AtomicU64::new(0));
 
-        // Resolve the already-loaded model from the shared cache (Arc clone — no second
-        // model load). If it isn't loaded, get_or_create loads it here; preview is best
-        // effort, so any failure just yields no sink (falls back to non-preview).
+        // A recording-start preload may still own the cache. Preview is
+        // optional and must never make the recorder wait for a cold load.
         let transcriber = tauri::async_runtime::block_on(async {
             let model_path = app_for_stream
                 .state::<AsyncRwLock<WhisperManager>>()
@@ -465,7 +464,7 @@ pub(super) fn build_whisper_stream_sink_factory(
             let speed_mode = crate::commands::settings::read_whisper_speed_mode(&app_for_stream);
             let cache_state =
                 app_for_stream.state::<AsyncMutex<crate::whisper::cache::TranscriberCache>>();
-            let mut cache = cache_state.lock().await;
+            let mut cache = cache_state.try_lock().ok()?;
             // Peek only — NEVER load the model on the recorder thread. A miss means the
             // model isn't warm yet, so we skip preview this recording (best effort).
             cache.get_loaded(&model_path, speed_mode)

@@ -169,6 +169,7 @@ impl Drop for Ticket {
         let dropped = queue().settle(self.generation, newest(self.generation));
         drop(dropped);
         changed();
+        crate::runtime_pressure::activity_changed();
         log::debug!("take {} settled", self.generation);
         (self.notify)();
         crate::recording::headless::settled(self.generation);

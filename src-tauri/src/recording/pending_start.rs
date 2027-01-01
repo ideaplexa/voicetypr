@@ -49,6 +49,10 @@ pub(crate) struct StartRequest<'a> {
 }
 
 impl StartRequests {
+    pub(crate) fn has_pending_start(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub(crate) fn idle_for_update(&self) -> bool {
         self.0.try_lock().is_ok_and(|request| request.is_none())
     }
@@ -467,6 +471,8 @@ impl Drop for StartRequest<'_> {
         {
             *requests = None;
         }
+        drop(requests);
+        crate::runtime_pressure::activity_changed();
     }
 }
 

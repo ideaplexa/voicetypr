@@ -8,6 +8,7 @@ fn pressure_protects_active_takes_and_orders_only_idle_candidates() {
         ("whisper", Parakeet, Whisper),
         ("parakeet", Whisper, Parakeet),
     ] {
+        assert_eq!(plan(Normal, selected, true).next(), None);
         for level in [Warning, Critical] {
             assert_eq!(plan(level, selected, false).next(), None);
         }
@@ -58,4 +59,37 @@ async fn native_watcher_shutdown_releases_the_last_sender() {
     })
     .await
     .expect("watcher did not finish cancellation");
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_pressure_retries_on_idle_unless_recovered() {
+    for recovered in [false, true] {
+        let (sender, events) = mpsc::unbounded_channel();
+        let activity = Notify::new();
+        let cancel = CancellationToken::new();
+        let mut pending = Pending::new(events);
+        sender.send(Pressure::Critical).unwrap();
+        sender.send(Pressure::Warning).unwrap();
+        assert_eq!(
+            pending.next(&activity, &cancel).await,
+            Some(Pressure::Critical)
+        );
+        pending.finish(Outcome::Deferred);
+        if recovered {
+            sender.send(Pressure::Normal).unwrap();
+        }
+        activity.notify_one();
+        let retry = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            pending.next(&activity, &cancel),
+        )
+        .await;
+        if recovered {
+            assert!(retry.is_err(), "recovery must retire the pending eviction");
+        } else {
+            assert_eq!(retry.unwrap(), Some(Pressure::Critical));
+            pending.finish(Outcome::Done);
+            assert_eq!(pending.level, Pressure::Normal);
+        }
+    }
 }

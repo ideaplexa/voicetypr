@@ -55,17 +55,25 @@ impl ParakeetManager {
         let Ok(_gate) = crate::parakeet::onnx::LOCAL_MODEL_GATE.try_lock() else {
             return 0;
         };
+        // A Whisper handoff may have already emptied the ONNX slot.
+        self.onnx.restore().forget();
         if self.nano_metal.evict_if_idle().await {
             return 1;
         }
         if !self.onnx.holds_model() {
             return 0;
         }
-        // A set stop flag declines immediately if any admitted take remains.
+        usize::from(self.release_idle_onnx().await)
+    }
+
+    /// Caller holds LOCAL_MODEL_GATE. A set stop flag declines immediately
+    /// if any admitted take remains, including native work past its timeout.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    pub(crate) async fn release_idle_onnx(&self) -> bool {
         self.onnx
             .unload_after_takes(&std::sync::atomic::AtomicBool::new(true))
             .await;
-        usize::from(!self.onnx.holds_model())
+        !self.onnx.holds_model()
     }
 
     #[cfg(not(any(
