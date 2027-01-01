@@ -31,6 +31,7 @@ const crashData = {
 async function submitWithEmail(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.getByRole("button", { name: /send report/i })).toBeEnabled());
   await user.type(screen.getByLabelText("Your email"), " sam@example.com ");
+  await user.type(screen.getByLabelText(/what were you doing/i), " I opened History ");
   await user.click(screen.getByRole("button", { name: /send report/i }));
 }
 
@@ -94,7 +95,11 @@ describe("CrashReportDialog", () => {
     await submitWithEmail(user);
 
     await waitFor(() => {
-      expect(submitCrashReport).toHaveBeenCalledWith({ ...crashData, email: "sam@example.com" });
+      expect(submitCrashReport).toHaveBeenCalledWith({
+        ...crashData,
+        email: "sam@example.com",
+        message: "I opened History",
+      });
     });
     expect(await screen.findByText("Report sent")).toBeInTheDocument();
     expect(screen.getByText(/sam@example\.com/)).toBeInTheDocument();
@@ -162,6 +167,7 @@ describe("CrashReportDialog", () => {
     expect(copied).toContain("DEBUG REC TIMING start=12ms");
     expect(copied).toContain("command get_system_specs panicked | in sysinfo");
     expect(copied).toContain("No log file found.");
+    expect(copied).toContain("I opened History");
   });
 
   it("clears failed-submit fallback between dialog sessions", async () => {
@@ -190,6 +196,16 @@ describe("CrashReportDialog", () => {
     expect(screen.queryByRole("button", { name: /copy details/i })).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: /error details/i }));
     expect(await screen.findByText(/New boom/)).toBeInTheDocument();
+  });
+
+  it("sends a report without a description", async () => {
+    const user = userEvent.setup();
+    render(<CrashReportDialog error={new Error("Boom")} isOpen onClose={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /send report/i })).toBeEnabled());
+    await user.type(screen.getByLabelText("Your email"), "sam@example.com{Enter}");
+
+    expect(await screen.findByText("Report sent")).toBeInTheDocument();
   });
 
   it("stays open until a report that is being sent has an outcome", async () => {

@@ -251,9 +251,14 @@ describe("report submission payloads", () => {
 
   it("builds the crash report endpoint payload", () => {
     expect(
-      buildCrashReportPayload({ ...baseCrashReport, email: "sam@example.com" }),
+      buildCrashReportPayload({
+        ...baseCrashReport,
+        email: "sam@example.com",
+        message: "I opened History",
+      }),
     ).toMatchObject({
       email: "sam@example.com",
+      message: "I opened History",
       kind: "crash",
       crash: {
         errorMessage: "Boom",
