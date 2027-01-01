@@ -171,6 +171,13 @@ fn run_decode_thread<F>(
                     continue;
                 }
                 if buffer.should_decode(false) {
+                    // End this optional worker on critical heat instead of
+                    // accumulating undecoded audio until the take stops.
+                    let Some(multiplier) = crate::runtime_pressure::power().preview_multiplier()
+                    else {
+                        return;
+                    };
+                    buffer.set_preview_multiplier(multiplier);
                     // Stop aborts a decode in flight so it does not hold the GPU
                     // while the batch decode runs.
                     let stop = stopped.clone();

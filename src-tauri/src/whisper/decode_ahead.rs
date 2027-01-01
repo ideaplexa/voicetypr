@@ -68,6 +68,7 @@ pub(crate) struct DecodeAheadBuffer {
     next_infer_at_len: usize,
     /// Consecutive decodes that committed nothing; drives exponential backoff.
     no_progress_runs: u32,
+    preview_multiplier: usize,
     cfg: Config,
 }
 
@@ -80,6 +81,7 @@ impl DecodeAheadBuffer {
             head: 0,
             committed: String::new(),
             no_progress_runs: 0,
+            preview_multiplier: 1,
         }
     }
 
@@ -111,6 +113,11 @@ impl DecodeAheadBuffer {
             return true;
         }
         window_len >= self.next_infer_at_len
+    }
+
+    /// Called only on the preview thread when the next pass is due.
+    pub(crate) fn set_preview_multiplier(&mut self, multiplier: usize) {
+        self.preview_multiplier = multiplier;
     }
 
     /// Absorb a fresh decode's segments and produce the preview partial.
@@ -158,12 +165,12 @@ impl DecodeAheadBuffer {
         } else {
             self.no_progress_runs = self.no_progress_runs.saturating_add(1);
         }
-        let step = if progress {
-            self.cfg.incr_step_samples
-        } else {
-            let shift = self.no_progress_runs.min(MAX_BACKOFF_SHIFT);
-            self.cfg.incr_step_samples.saturating_mul(1usize << shift)
-        };
+        let shift = self.no_progress_runs.min(MAX_BACKOFF_SHIFT);
+        let step = self
+            .cfg
+            .incr_step_samples
+            .saturating_mul(self.preview_multiplier)
+            .saturating_mul(1usize << shift);
         self.next_infer_at_len = self.window().len().saturating_add(step);
 
         self.maybe_compact();
@@ -245,6 +252,23 @@ mod tests {
         // content is the original samples[8000..10000] (compaction is content-transparent).
         assert_eq!(b.window()[0], 8_000.0);
         assert_eq!(b.window()[1_999], 9_999.0);
+    }
+
+    #[test]
+    fn preview_backoff_doubles_the_next_step_and_can_recover() {
+        let mut b = DecodeAheadBuffer::with_default_config();
+        b.push(&samples(SAMPLE_RATE));
+        b.set_preview_multiplier(2);
+        b.ingest(&[seg("a", 100), seg("b", 100)], false);
+        b.push(&samples(SAMPLE_RATE));
+        assert!(!b.should_decode(false));
+        assert!(b.should_decode(true));
+        b.push(&samples(SAMPLE_RATE));
+        assert!(b.should_decode(false));
+        b.set_preview_multiplier(1);
+        b.ingest(&[seg("b", 200), seg("c", 200)], false);
+        b.push(&samples(SAMPLE_RATE));
+        assert!(b.should_decode(false));
     }
 
     // ---- should_decode gating ----

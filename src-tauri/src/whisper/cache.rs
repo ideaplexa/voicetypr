@@ -192,6 +192,15 @@ impl TranscriberCache {
         }
     }
 
+    /// Only the cache owns an idle model. Preview and native workers keep
+    /// their Arc through completion, including after a caller times out.
+    pub(crate) fn evict_idle(&mut self) -> usize {
+        let before = self.map.len();
+        self.map.retain(|_, model| Arc::strong_count(model) > 1);
+        self.lru_order.retain(|key| self.map.contains_key(key));
+        before - self.map.len()
+    }
+
     /// Clear the cache, dropping every cached `Arc<Transcriber>` (and, when that was the
     /// last reference, freeing its Whisper/Metal GPU buffers). Called on process exit to
     /// empty the ggml-metal residency set before teardown so the device destructor does

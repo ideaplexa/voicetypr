@@ -428,11 +428,11 @@ pub(crate) fn setup_app(
 
     // Initialize recorder state (kept separate for backwards compatibility)
     app.manage(RecorderState(Mutex::new(AudioRecorder::new())));
-
     let recorder_watchdog =
         audio::recorder_watchdog::RecorderWatchdog::new(app.app_handle().clone());
     recorder_watchdog.start();
     app.manage(recorder_watchdog);
+    crate::runtime_pressure::start(app.handle());
 
     // Create device watcher in deferred state - will be started after mic permission granted
     // This prevents early mic permission prompts from CPAL's input_devices() enumeration

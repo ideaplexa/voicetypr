@@ -14,6 +14,22 @@ pub(crate) use client::SIDECAR_ABORT_ERROR;
 pub use client::{AccelerationRuntimeStatus, GpuSidecarClient, GpuTranscribeRequest};
 pub(crate) use diagnostics::is_permanent_gpu_refusal_code;
 
+#[cfg(any(test, target_os = "windows"))]
+impl GpuSidecarClient {
+    pub(crate) async fn unload_if_idle(&self) -> bool {
+        // Every request owns this slot through its last reply. Never set
+        // abort_requested or wait for an in-flight lease to be returned.
+        let Ok(mut slot) = self.process.try_lock() else {
+            return false;
+        };
+        let Some(mut process) = slot.take() else {
+            return false;
+        };
+        process.kill_and_wait().await;
+        true
+    }
+}
+
 #[cfg(test)]
 use client::{
     should_attempt_vulkan_warm_on_preload, should_attempt_vulkan_warm_on_preload_with_refusal,

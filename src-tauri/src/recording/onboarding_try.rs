@@ -52,8 +52,7 @@ struct Session {
     epoch: u64,
     /// The try was counted, so its text may exist.
     charged: bool,
-    /// The engine is transcribing it; no other try starts meanwhile.
-    decoding: bool,
+    decoding: bool, // A try decoding audio excludes another try.
     capture: Capture,
     interrupt: CaptureInterrupt,
     path: PathBuf,
@@ -68,6 +67,7 @@ impl Drop for Session {
             .take_if(|(id, _, _)| *id == self.id);
         end_capture(&self.capture).ok();
         let _ = std::fs::remove_file(&self.path);
+        crate::runtime_pressure::activity_changed();
     }
 }
 

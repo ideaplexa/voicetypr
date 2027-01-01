@@ -37,6 +37,7 @@ pub(crate) fn on_exit(app_handle: &AppHandle) {
         .trigger_engine
         .close_for_exit();
     tauri::async_runtime::block_on(async {
+        crate::runtime_pressure::shutdown(app_handle).await;
         if let Some(cache) = app_handle.try_state::<AsyncMutex<TranscriberCache>>() {
             cache.lock().await.clear();
         }

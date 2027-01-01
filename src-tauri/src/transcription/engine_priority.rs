@@ -131,6 +131,7 @@ impl EnginePriority {
     fn wake(&self) {
         self.blocking.notify_all();
         self.waiting.notify_waiters();
+        crate::runtime_pressure::activity_changed();
     }
 
     fn register(&self, kind: EngineUse) -> DictationWaiting<'_> {
@@ -186,6 +187,29 @@ impl EnginePriority {
         .await?;
         log_admitted(kind, started.elapsed(), behind);
         Some(turn)
+    }
+
+    /// A hotkey may arrive during an idle eviction. Wait for release without
+    /// queueing ahead of a dictation. Capture stop wins a simultaneous release.
+    pub(crate) async fn prefetch_turn(
+        &self,
+        interrupt: &crate::audio::recorder::CaptureInterrupt,
+    ) -> Option<EngineTurn<'_>> {
+        loop {
+            let released = self.waiting.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            if interrupt.is_interrupted() {
+                return None;
+            }
+            if let Some(turn) = self.try_acquire_preview() {
+                return Some(turn);
+            }
+            tokio::select! {
+                () = interrupt.wait() => return None,
+                () = released => {}
+            }
+        }
     }
 
     /// Takes a free engine for one preview pass; `None` while it is held or a

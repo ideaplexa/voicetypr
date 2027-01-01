@@ -866,13 +866,32 @@ struct DecodeAheadPlanner {
         return firstDrop
     }
 
-    func needsLiveDecode() -> Bool {
+    private var suspendedForHeat = false
+
+    mutating func needsLiveDecode(thermal: ProcessInfo.ThermalState) -> Bool {
+        switch thermal {
+        case .critical:
+            suspendedForHeat = true
+            return false
+        case .serious: return needsLiveDecode(step: 2 * Self.stepSamples)
+        default: return needsLiveDecode()
+        }
+    }
+
+    // Batch owns the complete recording. Never queue a long catch-up ahead of
+    // it after a thermal suspension, even if the device has cooled since.
+    var finalPassLimit: Int {
+        if suspendedForHeat { return end - windowStart > Self.maxWindow ? 0 : 1 }
+        return end / Self.blankSlideStep + 4
+    }
+
+    func needsLiveDecode(step: Int = Self.stepSamples) -> Bool {
         let availableEnd = min(end, windowStart + Self.maxWindow)
         guard availableEnd - windowStart >= Self.minSamples else { return false }
         if availableEnd == lastDecodeEnd {
             return end > lastAttemptInputEnd && windowStart == lastAttemptWindowStart
         }
-        return availableEnd - lastDecodeEnd >= Self.stepSamples
+        return availableEnd - lastDecodeEnd >= step
             || (availableEnd == windowStart + Self.maxWindow && availableEnd > lastDecodeEnd)
     }
 
@@ -1331,10 +1350,13 @@ actor DecodeAheadAsrSession {
         }
     }
 
-    func needsLiveDecode() -> Bool { manager != nil && planner.needsLiveDecode() }
+    func needsLiveDecode() -> Bool {
+        guard manager != nil else { return false }
+        return planner.needsLiveDecode(thermal: ProcessInfo.processInfo.thermalState)
+    }
 
     func runLiveDecodeIfNeeded() async -> Bool {
-        guard !Task.isCancelled, let manager = manager,
+        guard !Task.isCancelled, needsLiveDecode(), let manager = manager,
               let window = planner.nextWindow() else { return false }
         let attemptInputEnd = planner.end
         let generation = emissionGeneration
@@ -1367,7 +1389,7 @@ actor DecodeAheadAsrSession {
     func finalize() async -> String {
         guard let manager = manager else { return planner.finalizeFromLastHypothesis() }
         let generation = emissionGeneration
-        let maxPasses = planner.end / DecodeAheadPlanner.blankSlideStep + 4
+        let maxPasses = planner.finalPassLimit
         var passes = 0
         while passes < maxPasses, let window = planner.nextWindow(finalizing: true) {
             passes += 1
@@ -1463,6 +1485,30 @@ enum DecodeAheadV2Harness {
         }
 
         let one = ("▁One", 2.0, 2.4)
+        var hot = DecodeAheadPlanner()
+        _ = pass(&hot, endSeconds: 2, words: [one])
+        hot.append(Array(repeating: Float(0), count: DecodeAheadPlanner.stepSamples))
+        let delayed = !hot.needsLiveDecode(thermal: .serious)
+        let due = hot.needsLiveDecode()
+        let finalEnd = hot.nextWindow(finalizing: true)?.endAbs
+        check("serious_delays_live_only", due && delayed && finalEnd == hot.end)
+
+        var suspended = DecodeAheadPlanner()
+        _ = pass(&suspended, endSeconds: 2, words: [one])
+        let paused = !suspended.needsLiveDecode(thermal: .critical)
+        let shortLimit = suspended.finalPassLimit
+        suspended.append(Array(repeating: Float(0), count: 180 * 16_000))
+        _ = suspended.needsLiveDecode(thermal: .nominal)
+        let limit = suspended.finalPassLimit
+        var passes = 0
+        while passes < limit, let window = suspended.nextWindow(finalizing: true) {
+            passes += 1
+            suspended.decodeFailed(window: window, atInputEnd: suspended.end)
+        }
+        _ = suspended.finalizeFromLastHypothesis()
+        check("critical_suspension_bounds_final_passes",
+              paused && shortLimit == 1 && passes == 0 && !suspended.finalDrained)
+
         var agreement = DecodeAheadPlanner()
         let first = pass(&agreement, endSeconds: 5.0, words: [one])
         let second = pass(&agreement, endSeconds: 5.5, words: [one])

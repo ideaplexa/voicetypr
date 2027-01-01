@@ -29,20 +29,36 @@ impl PreviewEngine for OnnxPreviewEngine {
 }
 
 impl ParakeetManager {
+    pub(crate) fn needs_recording_load(&self, model: &str) -> bool {
+        self.preview_directories(model).is_some_and(|directories| {
+            !directories.iter().any(|dir| self.onnx.is_loaded(dir))
+                && crate::parakeet::preload::selected_parakeet_preload_candidate(
+                    "parakeet",
+                    model,
+                    self.is_onnx_downloaded(model),
+                )
+                .is_some()
+        })
+    }
+
     /// `None` for a model the ONNX runtime does not decode. Loads nothing.
     pub(crate) fn preview_engine(
         &self,
         app: &AppHandle,
         model_name: &str,
     ) -> Option<OnnxPreviewEngine> {
+        Some(OnnxPreviewEngine {
+            app: app.clone(),
+            directories: self.preview_directories(model_name)?.into(),
+        })
+    }
+
+    fn preview_directories(&self, model_name: &str) -> Option<Vec<PathBuf>> {
         let root = self.onnx_root();
         let mut directories = vec![download::model(model_name)?.directory(&root)];
         if model_name == MODEL_ID {
             directories.extend(WindowsPilot::new(&root).directories().cloned());
         }
-        Some(OnnxPreviewEngine {
-            app: app.clone(),
-            directories: directories.into(),
-        })
+        Some(directories)
     }
 }

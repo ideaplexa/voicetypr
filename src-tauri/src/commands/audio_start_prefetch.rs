@@ -32,29 +32,8 @@ pub(super) fn spawn(
             });
         });
     }
-    // A live-preview stream runs the model itself (decode-ahead also warms
-    // first); a warm here would hold the engine while that stream opens. Never
-    // cancelled: dropping a sidecar request mid-flight retires the child.
-    #[cfg(target_os = "macos")]
-    if config.current_engine == "parakeet"
-        && !(!crate::recording::headless::is(generation)
-            && state.recording_live_preview.load(AtomicOrdering::SeqCst)
-            && super::preview::parakeet_stream_engine_for_app(app, &config.current_model).is_some())
-    {
-        let app = app.clone();
-        state.pending_start.with_active(&state, generation, || {
-            tokio::spawn(async move {
-                let remote_active = {
-                    let remote = app.state::<AsyncMutex<RemoteSettings>>();
-                    let guard = remote.lock().await;
-                    guard.get_active_connection().is_some()
-                };
-                if !remote_active {
-                    let manager = app.state::<crate::parakeet::ParakeetManager>();
-                    manager.warm_for_recording(&app, generation).await;
-                }
-            });
-        });
+    if *route == route::TakeRoute::Direct {
+        spawn_local(app, config, generation, capture_interrupt);
     }
     if !crate::recording::queue::is_command(generation)
         && config.ai_enabled
@@ -72,5 +51,193 @@ pub(super) fn spawn(
                 }
             });
         });
+    }
+}
+
+fn spawn_local(
+    app: &AppHandle,
+    config: &RecordingConfig,
+    generation: u64,
+    interrupt: &CaptureInterrupt,
+) {
+    let state = app.state::<AppState>();
+    let whisper = config.current_engine == "whisper";
+    if !whisper && config.current_engine != "parakeet" {
+        return;
+    }
+    // The macOS stream owns its own load and warm. Windows previews only
+    // borrow a resident ONNX session and therefore still need prefetch.
+    #[cfg(target_os = "macos")]
+    if !whisper
+        && !crate::recording::headless::is(generation)
+        && state.recording_live_preview.load(AtomicOrdering::SeqCst)
+        && super::preview::parakeet_stream_engine_for_app(app, &config.current_model).is_some()
+    {
+        return;
+    }
+    let app = app.clone();
+    let model = config.current_model.clone();
+    let interrupt = interrupt.clone();
+    state.pending_start.with_active(&state, generation, || {
+        tokio::spawn(async move {
+            use crate::transcription::engine_priority::ENGINE;
+            let Some(turn) = ENGINE.prefetch_turn(&interrupt).await else {
+                return;
+            };
+            let state = app.state::<AppState>();
+            if !active(&state, generation)
+                || route::TakeRoute::try_read(&app) != Some(route::TakeRoute::Direct)
+            {
+                return;
+            }
+            if whisper {
+                prefetch_whisper(&app, &model, generation).await;
+                return;
+            }
+            #[cfg(any(
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(target_os = "windows", target_arch = "x86_64")
+            ))]
+            {
+                let manager = app.state::<ParakeetManager>();
+                if crate::parakeet::preload::coreml_preload_skipped(&app, &model) {
+                    return;
+                }
+                load_if_cold(
+                    &state,
+                    generation,
+                    manager.needs_recording_load(&model),
+                    async {
+                        // Local files only. Do not stage a Windows pilot or drop an
+                        // issued sidecar request on stop (that retires the child).
+                        let _ = manager.load_model(&app, &model).await;
+                    },
+                )
+                .await;
+            }
+            drop(turn);
+            #[cfg(target_os = "macos")]
+            app.state::<ParakeetManager>()
+                .warm_for_recording(&app, generation)
+                .await;
+        });
+    });
+}
+
+fn active(state: &AppState, generation: u64) -> bool {
+    state
+        .pending_start
+        .with_active(state, generation, || ())
+        .is_some()
+}
+
+#[cfg(any(
+    test,
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+async fn load_if_cold(
+    state: &AppState,
+    generation: u64,
+    cold: bool,
+    load: impl std::future::Future<Output = ()>,
+) {
+    if cold && active(state, generation) {
+        load.await;
+    }
+}
+
+async fn prefetch_whisper(app: &AppHandle, model: &str, generation: u64) {
+    use crate::whisper::cache::TranscriberCache;
+    let manager = app.state::<AsyncRwLock<WhisperManager>>();
+    let Some(path) = manager.read().await.get_model_path(model) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let speed = crate::commands::settings::read_whisper_speed_mode(app);
+    let cache = app.state::<AsyncMutex<TranscriberCache>>();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let Ok(_gate) = crate::parakeet::onnx::LOCAL_MODEL_GATE.try_lock() else {
+        return;
+    };
+    if !path.is_file()
+        || !cache
+            .try_lock()
+            .is_ok_and(|mut cache| cache.get_loaded(&path, speed).is_none())
+    {
+        return;
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        if app
+            .state::<crate::whisper::gpu_sidecar::GpuSidecarClient>()
+            .holds_model(&path)
+            || !active(&state, generation)
+        {
+            return;
+        }
+        if !app.state::<ParakeetManager>().release_idle_onnx().await {
+            return;
+        }
+    }
+    if !active(&state, generation) || warm_whisper_gpu_sidecar_on_model_preload(app, &path).await {
+        return;
+    }
+    let app = app.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let cache = app.state::<AsyncMutex<TranscriberCache>>();
+        let mut cache = cache.blocking_lock();
+        if active(&app.state::<AppState>(), generation) {
+            let _ = cache.get_or_create(&path, speed);
+        }
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn audio_start_prefetch_waits_for_eviction_and_retires_on_stop() {
+        let engine = crate::transcription::engine_priority::EnginePriority::new();
+        for stop in [true, false] {
+            let eviction = engine.try_acquire_preview().unwrap();
+            let interrupt = CaptureInterrupt::default();
+            let pending = engine.prefetch_turn(&interrupt);
+            tokio::pin!(pending);
+            tokio::select! {
+                biased;
+                _ = &mut pending => panic!("prefetch overlapped eviction"),
+                () = tokio::task::yield_now() => {}
+            }
+            if stop {
+                interrupt.interrupt();
+            }
+            drop(eviction);
+            let result = tokio::time::timeout(Duration::from_secs(1), pending)
+                .await
+                .unwrap();
+            assert_eq!(result.is_none(), stop);
+        }
+    }
+
+    #[tokio::test]
+    async fn audio_start_prefetch_loads_only_cold_models_for_the_active_take() {
+        let state = AppState::new();
+        state
+            .transition_recording_state(RecordingState::Starting)
+            .unwrap();
+        state.capture_interrupts.begin(7);
+        let mut loads = 0;
+        load_if_cold(&state, 7, false, async { loads += 1 }).await;
+        assert_eq!(loads, 0);
+        load_if_cold(&state, 7, true, async { loads += 1 }).await;
+        assert_eq!(loads, 1);
+        state.capture_interrupts.begin(8);
+        load_if_cold(&state, 7, true, async { loads += 1 }).await;
+        state.cancel_capture(8);
+        load_if_cold(&state, 8, true, async { loads += 1 }).await;
+        assert_eq!(loads, 1);
     }
 }

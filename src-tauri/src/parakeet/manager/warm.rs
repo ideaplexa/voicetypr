@@ -35,6 +35,10 @@ impl WarmTarget for SidecarWarm<'_> {
             .is_some_and(|engine| engine.as_str() == Some("parakeet"))
     }
 
+    fn power(&self) -> crate::runtime_pressure::Power {
+        crate::runtime_pressure::power()
+    }
+
     fn busy(&self) -> bool {
         self.manager.real_transcription_busy(self.app)
     }

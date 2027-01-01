@@ -293,6 +293,18 @@ impl Labs {
         }
     }
 
+    pub(crate) async fn unload_if_idle(&self) -> bool {
+        // Warmup and inference both keep the slot until the helper parks.
+        let Ok(mut slot) = self.worker.slot.try_lock() else {
+            return false;
+        };
+        let Some(loaded) = slot.take() else {
+            return false;
+        };
+        Worker::reap(loaded).await;
+        true
+    }
+
     pub(crate) async fn reap_on_exit(&self) {
         let task = tokio::spawn(self.worker.clone().drain());
         let _ = task.await;
