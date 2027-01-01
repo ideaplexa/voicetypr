@@ -1,6 +1,8 @@
-import { useRef, useState, useEffect } from "react";
-import { AlertTriangle, X, Copy, Check, Send } from "lucide-react";
-import { toast } from "sonner";
+import { useEffect, useId, useRef, useState } from "react";
+import { AlertCircle, Check, ChevronDown, Copy } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogContent,
@@ -9,16 +11,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
-import { FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { CrashReportData, gatherCrashReportData, submitCrashReport } from "@/utils/crashReport";
-import { getModelDisplayName } from "@/lib/model-display";
+import { Spinner } from "@/components/ui/spinner";
 import { createLogger } from "@/lib/logger";
+import { getModelDisplayName } from "@/lib/model-display";
 import { REPORT_EMAIL_MAX_LENGTH, reportEmailError } from "@/lib/reportEmail";
+import { CrashReportData, gatherCrashReportData, submitCrashReport } from "@/utils/crashReport";
 
 const log = createLogger("crash-report");
+
+const COPY_LABELS = { idle: "Copy details", copied: "Copied", failed: "Couldn't copy" } as const;
 
 interface CrashReportDialogProps {
   error: Error;
@@ -26,7 +30,6 @@ interface CrashReportDialogProps {
   currentModel?: string | null;
   isOpen: boolean;
   onClose: () => void;
-  onRetry?: () => void;
 }
 
 function buildCopyDetails(data: CrashReportData): string {
@@ -57,54 +60,40 @@ function buildCopyDetails(data: CrashReportData): string {
   return parts.join("\n");
 }
 
+// Outcomes are shown inside the dialog, never as toasts: the app's toaster sits
+// inside the tree that crashed, so a toast would not be rendered.
 export function CrashReportDialog({
   error,
   componentStack,
   currentModel,
   isOpen,
   onClose,
-  onRetry,
 }: CrashReportDialogProps) {
   const [crashData, setCrashData] = useState<CrashReportData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+  const [sentTo, setSentTo] = useState("");
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
-  const [copied, setCopied] = useState(false);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copyState, setCopyState] = useState<keyof typeof COPY_LABELS>("idle");
+  const emailId = useId();
+  const emailRef = useRef<HTMLInputElement>(null);
   const actionIdRef = useRef(0);
 
-  const clearCopyTimer = () => {
-    if (copiedTimerRef.current) {
-      clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = null;
-    }
-  };
-
-  // Render-safe session reset: state only. Refs must never be touched during
-  // render; a pending copy timer firing after a reset is a harmless no-op
-  // (it only sets copied back to false).
   const resetSessionState = () => {
     setCrashData(null);
     setIsLoading(true);
     setIsSubmitting(false);
     setSubmitError("");
+    setSentTo("");
     setEmailError("");
-    setCopied(false);
+    setCopyState("idle");
   };
 
-  const resetState = () => {
-    resetSessionState();
-    clearCopyTimer();
-  };
-
-  // Closing invalidates any in-flight gather/submit action. Reopening increments again in the effect below.
-  // The double increment is intentional: stale async completions must never update a fresh dialog session.
+  // A report already on its way can't be recalled, so stay open to show whether it arrived.
   const handleClose = () => {
-    actionIdRef.current += 1;
-    resetState();
-    onClose();
+    if (!isSubmitting) onClose();
   };
 
   // Track the current crash session; when it changes (dialog reopened or a
@@ -127,124 +116,107 @@ export function CrashReportDialog({
   }
 
   useEffect(() => {
-    return () => clearCopyTimer();
-  }, []);
+    if (copyState === "idle") return;
+    const timer = setTimeout(() => setCopyState("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [copyState]);
 
   useEffect(() => {
-    if (!isOpen || !error) return;
-
+    // Stale gather/submit completions must never update a newer session.
     const actionId = actionIdRef.current + 1;
     actionIdRef.current = actionId;
+    if (!isOpen || !error) return;
 
     gatherCrashReportData(error, componentStack, currentModel)
       .then((data) => {
-        if (actionId === actionIdRef.current) {
-          setCrashData(data);
-        }
+        if (actionId === actionIdRef.current) setCrashData(data);
       })
       .catch((err) => {
-        if (actionId === actionIdRef.current) {
-          log.error(err);
-        }
+        if (actionId === actionIdRef.current) log.error(err);
       })
       .finally(() => {
-        if (actionId === actionIdRef.current) {
-          setIsLoading(false);
-        }
+        if (actionId === actionIdRef.current) setIsLoading(false);
       });
   }, [isOpen, error, componentStack, currentModel]);
 
   const handleSubmitReport = async () => {
-    if (!crashData) return;
+    if (!crashData || isSubmitting) return;
 
     const trimmedEmail = email.trim();
     const invalidEmail = reportEmailError(trimmedEmail);
     setEmailError(invalidEmail);
-    if (invalidEmail) return;
+    if (invalidEmail) {
+      emailRef.current?.focus();
+      return;
+    }
 
     setSubmitError("");
-    setCopied(false);
-    clearCopyTimer();
+    setCopyState("idle");
     const actionId = actionIdRef.current + 1;
     actionIdRef.current = actionId;
     setIsSubmitting(true);
     try {
       const result = await submitCrashReport({ ...crashData, email: trimmedEmail });
       if (actionId !== actionIdRef.current) return;
-
-      if (result.success) {
-        toast.success("Crash report submitted. Thank you.");
-        handleClose();
-        return;
-      }
-
-      setSubmitError(
-        result.message ||
-          "Failed to submit crash report. You can copy the details and send them manually.",
-      );
-      toast.error(
-        result.message || "Failed to submit crash report. Please copy the details instead.",
-      );
+      if (result.success) setSentTo(trimmedEmail);
+      else setSubmitError(result.message || "Something went wrong while sending the report.");
     } finally {
-      setIsSubmitting(false);
+      if (actionId === actionIdRef.current) setIsSubmitting(false);
     }
   };
 
   const handleCopyDetails = async () => {
     if (!crashData) return;
-
-    const details = buildCopyDetails(crashData);
-
     try {
-      await navigator.clipboard.writeText(details);
-      setCopied(true);
-      toast.success("Details copied to clipboard");
-      clearCopyTimer();
-      copiedTimerRef.current = setTimeout(() => {
-        setCopied(false);
-        copiedTimerRef.current = null;
-      }, 2000);
+      await navigator.clipboard.writeText(buildCopyDetails(crashData));
+      setCopyState("copied");
     } catch (err) {
       log.error("Failed to copy:", err);
-      toast.error("Failed to copy details");
+      setCopyState("failed");
     }
   };
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-destructive">
-            <AlertTriangle className="h-5 w-5" />
-            Something went wrong
-          </DialogTitle>
-          <DialogDescription>
-            Voicetypr hit an unexpected error. Submit a crash report with system info and the latest
-            app log so we can fix it.
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent initialFocus={emailRef} showCloseButton={false} className="sm:max-w-[440px]">
+        {sentTo ? (
+          <>
+            <DialogHeader role="status">
+              <DialogTitle>Report sent</DialogTitle>
+              <DialogDescription className="break-words">
+                Thank you. If we need to reply, we'll write to {sentTo}.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" autoFocus onClick={handleClose}>
+                Done
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <form
+            noValidate
+            className="flex min-w-0 flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSubmitReport();
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Report this error</DialogTitle>
+              <DialogDescription>
+                Send us the error details so we can fix it and reply to you.
+              </DialogDescription>
+            </DialogHeader>
 
-        {isLoading ? (
-          <div className="py-8 text-center text-muted-foreground">Gathering crash details...</div>
-        ) : crashData ? (
-          <div className="space-y-4">
-            <form
-              id="crash-report-form"
-              className="space-y-2"
-              noValidate
-              onSubmit={(event) => {
-                event.preventDefault();
-                void handleSubmitReport();
-              }}
-            >
-              <label htmlFor="crash-report-email" className="text-sm font-medium">
-                Your email
-              </label>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={emailId}>Your email</Label>
               <Input
-                id="crash-report-email"
+                ref={emailRef}
+                id={emailId}
                 type="email"
                 autoComplete="email"
-                placeholder="So we can reply"
+                placeholder="you@example.com"
                 value={email}
                 onChange={(event) => {
                   setEmail(event.target.value);
@@ -253,122 +225,84 @@ export function CrashReportDialog({
                 maxLength={REPORT_EMAIL_MAX_LENGTH}
                 required
                 disabled={isSubmitting}
-                aria-invalid={Boolean(emailError)}
-                aria-describedby={emailError ? "crash-report-email-error" : undefined}
+                aria-invalid={emailError ? true : undefined}
+                aria-describedby={emailError ? `${emailId}-error` : undefined}
               />
               {emailError ? (
-                <FieldError id="crash-report-email-error">{emailError}</FieldError>
+                <p id={`${emailId}-error`} role="alert" className="text-xs text-destructive">
+                  {emailError}
+                </p>
               ) : null}
-            </form>
-
-            {/* Error Message */}
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                Error
-              </p>
-              <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3">
-                <p className="text-sm font-mono text-destructive break-all">
-                  {crashData.errorMessage}
-                </p>
-              </div>
             </div>
 
-            {/* Stack Trace (collapsible) */}
-            {crashData.errorStack && (
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                  Stack Trace
-                </p>
-                <ScrollArea className="h-32 rounded-md border bg-muted/50 p-3">
-                  <pre className="text-xs font-mono text-muted-foreground whitespace-pre-wrap break-all">
-                    {crashData.errorStack}
-                  </pre>
-                </ScrollArea>
-              </div>
-            )}
-
-            {/* System Info */}
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                System Info
+            <div className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
+              <p>
+                Includes the error, app version, current model, system details, device ID and recent
+                redacted logs. No audio or transcripts.
               </p>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="flex justify-between p-2 rounded bg-muted/50">
-                  <span className="text-muted-foreground">Version</span>
-                  <span className="font-medium">{crashData.appVersion}</span>
-                </div>
-                <div className="flex justify-between p-2 rounded bg-muted/50">
-                  <span className="text-muted-foreground">Platform</span>
-                  <span className="font-medium">{crashData.platform}</span>
-                </div>
-                <div className="flex justify-between p-2 rounded bg-muted/50">
-                  <span className="text-muted-foreground">OS</span>
-                  <span className="font-medium">{crashData.osVersion}</span>
-                </div>
-                <div className="flex justify-between p-2 rounded bg-muted/50">
-                  <span className="text-muted-foreground">Model</span>
-                  <span className="font-medium">
-                    {getModelDisplayName(crashData.currentModel) || "None"}
-                  </span>
-                </div>
-              </div>
+              {crashData ? (
+                <Collapsible>
+                  <CollapsibleTrigger
+                    type="button"
+                    className="group flex items-center gap-1 font-medium hover:text-foreground"
+                  >
+                    Error details
+                    <ChevronDown className="size-3.5 transition-transform group-data-panel-open:rotate-180" />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <ScrollArea className="mt-2 h-36 rounded-lg bg-muted/50">
+                      <pre className="p-3 font-mono whitespace-pre-wrap break-all">
+                        {[
+                          // WebKit stacks omit the message; Chromium stacks start with it.
+                          crashData.errorStack?.includes(crashData.errorMessage)
+                            ? null
+                            : crashData.errorMessage,
+                          `Voicetypr ${crashData.appVersion} · ${crashData.platform} ${crashData.osVersion}`,
+                          crashData.errorStack,
+                        ]
+                          .filter(Boolean)
+                          .join("\n\n")}
+                      </pre>
+                    </ScrollArea>
+                  </CollapsibleContent>
+                </Collapsible>
+              ) : null}
             </div>
 
-            {submitError && (
-              <div
-                className="rounded-md border border-destructive/30 bg-destructive/10 p-3"
-                role="alert"
-              >
-                <p className="text-xs text-destructive">{submitError}</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  If this keeps happening, copy the crash details and send them manually.
-                </p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="py-8 text-center text-muted-foreground">
-            Failed to gather crash details
-          </div>
-        )}
+            {submitError || (!isLoading && !crashData) ? (
+              <Alert variant="destructive">
+                <AlertCircle />
+                <AlertTitle>{submitError ? "Report not sent" : "Report not ready"}</AlertTitle>
+                <AlertDescription className="text-muted-foreground">
+                  {submitError ||
+                    "We couldn't collect the error details. Close this and try again."}
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
-        <DialogFooter className="flex-col sm:flex-row gap-2">
-          {submitError && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleCopyDetails}
-              disabled={!crashData || isSubmitting}
-              className="gap-2"
-            >
-              {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              {copied ? "Copied" : "Copy Details"}
-            </Button>
-          )}
-
-          <div className="flex gap-2 sm:ml-auto">
-            {onRetry && (
-              <Button variant="outline" size="sm" onClick={onRetry} disabled={isSubmitting}>
-                Try Again
+            <DialogFooter>
+              {submitError ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="sm:mr-auto"
+                  onClick={() => void handleCopyDetails()}
+                  disabled={isSubmitting}
+                >
+                  {copyState === "copied" ? <Check /> : <Copy />}
+                  {COPY_LABELS[copyState]}
+                </Button>
+              ) : null}
+              <Button type="button" variant="outline" onClick={handleClose} disabled={isSubmitting}>
+                Cancel
               </Button>
-            )}
-            <Button variant="ghost" size="sm" onClick={handleClose}>
-              <X className="h-4 w-4 mr-1" />
-              Dismiss
-            </Button>
-            <Button
-              type="submit"
-              form="crash-report-form"
-              size="sm"
-              disabled={!crashData || isLoading || isSubmitting}
-              aria-busy={isSubmitting}
-              className="gap-2"
-            >
-              <Send className="h-4 w-4" />
-              {isSubmitting ? "Submitting..." : "Submit"}
-            </Button>
-          </div>
-        </DialogFooter>
+              <Button type="submit" disabled={!crashData || isSubmitting} aria-busy={isSubmitting}>
+                {isSubmitting ? <Spinner /> : null}
+                {isSubmitting ? "Sending…" : submitError ? "Send again" : "Send report"}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );

@@ -4,14 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import { CrashReportDialog } from "./CrashReportDialog";
 import { gatherCrashReportData, submitCrashReport } from "@/utils/crashReport";
-import { toast } from "sonner";
-
-vi.mock("sonner", () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-  },
-}));
 
 vi.mock("@/utils/crashReport", () => ({
   gatherCrashReportData: vi.fn(),
@@ -37,8 +29,9 @@ const crashData = {
 };
 
 async function submitWithEmail(user: ReturnType<typeof userEvent.setup>) {
+  await waitFor(() => expect(screen.getByRole("button", { name: /send report/i })).toBeEnabled());
   await user.type(screen.getByLabelText("Your email"), " sam@example.com ");
-  await user.click(screen.getByRole("button", { name: /submit/i }));
+  await user.click(screen.getByRole("button", { name: /send report/i }));
 }
 
 let writeTextMock: MockInstance<(data: string) => Promise<void>>;
@@ -60,7 +53,7 @@ describe("CrashReportDialog", () => {
   it("does not show copy fallback before a submit failure", async () => {
     render(<CrashReportDialog error={new Error("Boom")} isOpen onClose={vi.fn()} />);
 
-    expect(await screen.findByText("Cannot read properties of undefined")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /error details/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /copy details/i })).not.toBeInTheDocument();
   });
 
@@ -70,17 +63,20 @@ describe("CrashReportDialog", () => {
 
     render(<CrashReportDialog error={new Error("Boom")} isOpen onClose={vi.fn()} />);
 
-    expect(await screen.findByText(/failed to gather crash details/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /submit/i })).toBeDisabled();
+    expect(await screen.findByText(/couldn't collect the error details/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /send report/i })).toBeDisabled();
   });
 
   it("does not send a crash report we can't reply to", async () => {
     const user = userEvent.setup();
     render(<CrashReportDialog error={new Error("Boom")} isOpen onClose={vi.fn()} />);
 
-    const email = await screen.findByLabelText("Your email");
-    await user.click(screen.getByRole("button", { name: /submit/i }));
-    expect(screen.getByText("Please enter your email address so we can reply.")).toBeInTheDocument();
+    const email = screen.getByLabelText("Your email");
+    await waitFor(() => expect(screen.getByRole("button", { name: /send report/i })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: /send report/i }));
+    expect(
+      screen.getByText("Please enter your email address so we can reply."),
+    ).toBeInTheDocument();
 
     await user.type(email, "sam@example{Enter}");
     expect(screen.getByText("Please enter a valid email address.")).toBeInTheDocument();
@@ -94,14 +90,18 @@ describe("CrashReportDialog", () => {
 
     render(<CrashReportDialog error={error} isOpen onClose={onClose} />);
 
-    expect(await screen.findByText("Cannot read properties of undefined")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /error details/i })).toBeInTheDocument();
     await submitWithEmail(user);
 
     await waitFor(() => {
       expect(submitCrashReport).toHaveBeenCalledWith({ ...crashData, email: "sam@example.com" });
     });
-    expect(toast.success).toHaveBeenCalledWith("Crash report submitted. Thank you.");
-    expect(onClose).toHaveBeenCalled();
+    expect(await screen.findByText("Report sent")).toBeInTheDocument();
+    expect(screen.getByText(/sam@example\.com/)).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("keeps the dialog open when crash submit fails", async () => {
@@ -118,16 +118,15 @@ describe("CrashReportDialog", () => {
 
     render(<CrashReportDialog error={new Error("Boom")} isOpen onClose={onClose} />);
 
-    expect(await screen.findByText("Boom")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /copy details/i })).not.toBeInTheDocument();
     await submitWithEmail(user);
 
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith("Too many reports. Please try again later.");
-    });
+    expect(
+      await screen.findByText("Too many reports. Please try again later."),
+    ).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /copy details/i })).toBeEnabled();
-    expect(screen.getByText(/copy the crash details/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("Your email")).toHaveValue("sam@example.com");
 
     await user.click(screen.getByRole("button", { name: /copy details/i }));
     await waitFor(() => {
@@ -152,7 +151,7 @@ describe("CrashReportDialog", () => {
     render(<CrashReportDialog error={new Error("Boom")} isOpen onClose={vi.fn()} />);
 
     // Diagnostics readiness: Submit enables once the gathered crash data lands.
-    await waitFor(() => expect(screen.getByRole("button", { name: /submit/i })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /send report/i })).toBeEnabled());
     await submitWithEmail(user);
     await user.click(await screen.findByRole("button", { name: /copy details/i }));
 
@@ -176,11 +175,11 @@ describe("CrashReportDialog", () => {
       <CrashReportDialog error={new Error("Boom")} isOpen onClose={vi.fn()} />,
     );
 
-    expect(await screen.findByText("Cannot read properties of undefined")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /error details/i })).toBeInTheDocument();
     await submitWithEmail(user);
     expect(await screen.findByRole("button", { name: /copy details/i })).toBeEnabled();
 
-    await user.click(screen.getByRole("button", { name: /dismiss/i }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     vi.mocked(gatherCrashReportData).mockResolvedValueOnce({
       ...crashData,
       errorMessage: "New boom",
@@ -189,20 +188,28 @@ describe("CrashReportDialog", () => {
     rerender(<CrashReportDialog error={new Error("New boom")} isOpen onClose={vi.fn()} />);
 
     expect(screen.queryByRole("button", { name: /copy details/i })).not.toBeInTheDocument();
-    expect(await screen.findByText("New boom")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: /error details/i }));
+    expect(await screen.findByText(/New boom/)).toBeInTheDocument();
   });
 
-  it("preserves Try Again behavior", async () => {
+  it("stays open until a report that is being sent has an outcome", async () => {
     const user = userEvent.setup();
-    const onRetry = vi.fn();
-
-    render(
-      <CrashReportDialog error={new Error("Boom")} isOpen onClose={vi.fn()} onRetry={onRetry} />,
+    const onClose = vi.fn();
+    let finish: (result: { success: boolean; message: string }) => void = () => undefined;
+    vi.mocked(submitCrashReport).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
     );
 
-    expect(await screen.findByText("Cannot read properties of undefined")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /try again/i }));
+    render(<CrashReportDialog error={new Error("Boom")} isOpen onClose={onClose} />);
+    await submitWithEmail(user);
 
-    expect(onRetry).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+
+    finish({ success: true, message: "Report submitted" });
+    expect(await screen.findByText("Report sent")).toBeInTheDocument();
   });
 });
