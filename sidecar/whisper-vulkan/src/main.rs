@@ -441,8 +441,8 @@ unsafe extern "C" fn whisper_log_observer_callback(
         let observer = unsafe { &mut *user_data.cast::<VulkanBackendLogObserver>() };
         observer.observe(&message);
     }
-    // Always stderr, never stdout (stdout is the JSON-line protocol).
-    let _ = io::stderr().write_all(message.as_bytes());
+    // Never forward raw whisper.cpp load messages (which include model paths) to stderr;
+    // backend initialization status is returned via structured JSON errors.
 }
 
 struct WhisperLogObserverGuard;

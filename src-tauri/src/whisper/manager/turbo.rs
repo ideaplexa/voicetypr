@@ -80,20 +80,25 @@ pub(super) fn file_name(info: &ModelInfo) -> Option<&'static str> {
     })
 }
 
-pub(super) fn file_names() -> [&'static str; 2] {
-    [Q8.file_name, F16.file_name]
+pub(super) fn removable_file_names() -> [&'static str; 4] {
+    [
+        Q8.file_name,
+        F16.file_name,
+        "large-v3-turbo-q8_0.bin.partial",
+        "large-v3-turbo.bin.partial",
+    ]
 }
 
 /// After the 8-bit file is installed, frees what an interrupted f16 download
 /// left behind: nothing else would ever reuse or remove it. A complete f16 file
-/// always stays.
+/// (or one whose metadata could not be inspected) always stays.
 pub(super) fn remove_unusable_legacy(info: &ModelInfo, models_dir: &Path) {
     if file_name(info) != Some(Q8.file_name) {
         return;
     }
     let legacy = models_dir.join(F16.file_name);
     let mut leftovers = vec![legacy.with_extension("bin.partial")];
-    if !F16.is_installed(models_dir) {
+    if std::fs::metadata(&legacy).is_ok_and(|m| m.len() != F16.size) {
         leftovers.push(legacy);
     }
     for leftover in leftovers {

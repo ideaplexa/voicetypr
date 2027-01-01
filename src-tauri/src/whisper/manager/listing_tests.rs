@@ -133,10 +133,14 @@ fn an_installed_8_bit_turbo_resolves_to_its_own_file() {
 
 #[test]
 fn deleting_turbo_removes_whichever_files_are_installed() {
+    let q8_partial = "large-v3-turbo-q8_0.bin.partial";
+    let f16_partial = "large-v3-turbo.bin.partial";
     for files in [
         &[(F16_FILE, F16_SIZE)][..],
         &[(Q8_FILE, Q8_SIZE)],
         &[(F16_FILE, F16_SIZE), (Q8_FILE, Q8_SIZE)],
+        &[(Q8_FILE, Q8_SIZE), (f16_partial, 500), (q8_partial, 250)],
+        &[(q8_partial, 250)],
     ] {
         let dir = turbo_folder(files);
         std::fs::write(dir.path().join("large-v3.bin"), b"other model").unwrap();

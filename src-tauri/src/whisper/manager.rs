@@ -360,11 +360,11 @@ impl WhisperManager {
             return Err(format!("Invalid model name: '{}'", model_name));
         }
 
-        // Turbo may have either or both of its files; deleting only one would
-        // leave the model installed.
+        // Turbo may have either or both final files plus interrupted staging
+        // partials; remove every matching artifact so delete leaves nothing behind.
         let mut files = vec![format!("{model_name}.bin")];
         if model_name == turbo::TURBO {
-            files = turbo::file_names().map(str::to_string).to_vec();
+            files = turbo::removable_file_names().map(str::to_string).to_vec();
         }
         files.retain(|file| self.models_dir.join(file).exists());
         if files.is_empty() {
