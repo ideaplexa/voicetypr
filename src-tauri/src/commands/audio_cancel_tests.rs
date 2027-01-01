@@ -11,25 +11,35 @@ use crate::{AppState, RecordingState};
 use keytrigger::KeyPhase;
 use tauri::Manager;
 
+/// Runs the calling test alone in a child process, because the take generation
+/// is process-wide and a parallel test's start would supersede this one's.
+/// True in the child, which runs the body.
+fn in_child() -> bool {
+    const CHILD: &str = "VOICETYPR_CANCEL_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            std::thread::current().name().unwrap(),
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 #[test]
 fn cancel_respects_the_paste_boundary() {
-    const CHILD: &str = "VOICETYPR_PASTE_CANCEL_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                std::thread::current().name().unwrap(),
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !in_child() {
         return;
     }
 
@@ -184,8 +194,14 @@ async fn silence_discard_clears_tinyasr_live_final_entry() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
+    if !in_child() {
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
     let mut context = tauri::test::mock_context(tauri::test::noop_assets());
     context.config_mut().app.windows.clear();
+    context.config_mut().identifier = root.path().to_str().unwrap().into();
     let app = tauri::test::mock_builder()
         .plugin(tauri_plugin_store::Builder::new().build())
         .manage(AppState::new())
@@ -210,10 +226,12 @@ async fn silence_discard_clears_tinyasr_live_final_entry() {
     let _tx = crate::tinyasr::live::FINALS.register(generation, "en", stop.clone(), |_| false);
     assert!(crate::tinyasr::live::FINALS.contains(generation));
 
-    assert!(TakeId::new(generation)
+    // Reports whether a live recorder was stopped; this app has none running.
+    assert!(!TakeId::new(generation)
         .cancel_if_current(handle.clone())
         .await
         .unwrap());
+    assert_eq!(state.get_current_state(), RecordingState::Idle);
     assert!(!crate::tinyasr::live::FINALS.contains(generation));
     assert!(stop.load(Ordering::SeqCst));
 }
