@@ -1,25 +1,43 @@
-import { formatModelSize } from "@/lib/formatModelSize";
-import { Button } from "@/components/settings/SettingsButton";
-import { Radio } from "@base-ui/react/radio";
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/settings/SettingsButton";
 import { Spinner } from "@/components/ui/spinner";
-import { friendlyModelError } from "@/lib/friendlyErrors";
-import { getModelDisplayName } from "@/lib/model-display";
-import { languageName, machineName } from "@/lib/engine-switch";
-import { cn } from "@/lib/utils";
-import { Download, Ellipsis, X } from "lucide-react";
 import { useModelDownloadProgress } from "@/contexts/ModelManagementContext";
+import { languageName, machineName } from "@/lib/engine-switch";
+import { formatModelSize } from "@/lib/formatModelSize";
+import { friendlyModelError } from "@/lib/friendlyErrors";
+import { localModelMaker } from "@/lib/localModelMaker";
+import { getModelDisplayName } from "@/lib/model-display";
 import type { ModelInfo } from "@/types";
+import { Download, Ellipsis } from "lucide-react";
 import { localDeliveryLabel } from "./localCapabilities";
+import {
+  CancelDownloadButton,
+  DeliveryFact,
+  DownloadProgress,
+  SourceFacts,
+  SourceRadio,
+  SourceRow,
+  SourceRowButton,
+  type SourceRadioState,
+} from "./SourceRow";
 import type { LocalModelActions, ModelEntry } from "./types";
 
 export function localModelSize(model: ModelInfo) {
   return formatModelSize(model.size ?? 0);
+}
+
+/** "279 of 665 MB": the unit is said once when both sides share it. */
+function downloadedOfTotal(percent: number, total: number) {
+  const done = formatModelSize((total * percent) / 100);
+  const all = formatModelSize(total);
+  const unit = all.slice(all.indexOf(" "));
+  return `${done.endsWith(unit) ? done.slice(0, -unit.length) : done} of ${all}`;
 }
 
 /** Language coverage in the user's words: "25 languages", "English", or Whisper's full set. */
@@ -43,8 +61,10 @@ interface LocalModelRowProps extends LocalModelActions {
   /** The model whose last load failed. */
   failedModel?: string | null;
   dictationLanguage?: string;
-  /** Plain-English lead-in for the facts line, e.g. the upgrade benefit. */
-  detailPrefix?: string;
+  /** Why to pick it, e.g. the upgrade benefit. */
+  why?: string;
+  /** The recommended row: its action is the page's one solid button. */
+  primary?: boolean;
 }
 
 /** One local model row: name, plain-English facts, and its one next action. */
@@ -64,7 +84,8 @@ export function LocalModelRow({
   failedModel,
   activeRemoteServer,
   dictationLanguage,
-  detailPrefix,
+  why,
+  primary,
   nanoMetalPilot,
 }: LocalModelRowProps) {
   const displayName = getModelDisplayName(name, { [name]: model });
@@ -85,29 +106,65 @@ export function LocalModelRow({
     (model.engine === "whisper" && name.endsWith(".en") ? ["en"] : null);
   const incompatible =
     !selected && dictationLanguage && supported?.length && !supported.includes(dictationLanguage);
-  const facts = incompatible
-    ? `Can't transcribe ${languageName(dictationLanguage)}`
-    : `${localLanguageCoverage(name, model)} · ${size} · ${localDeliveryLabel(name, model, { nanoMetalPilot })}`;
-  const detail = detailPrefix ? `${detailPrefix} ${facts}` : facts;
-
-  const radioText = selected
-    ? loadingModel === name
+  const radioState: SourceRadioState = !selected
+    ? "use"
+    : loadingModel === name
       ? "loading"
       : failedModel === name
         ? "failed"
-        : "in-use"
-    : "use";
+        : "in-use";
+  // Only a real transfer has a percentage; checking and preparing do not.
+  const downloading = progress !== undefined && !preparing && !verifyingModels.has(name);
+  const cancelLabel = `Cancel ${displayName} download`;
+  const menu =
+    model.downloaded && (onRepair || onDelete) ? (
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={<Button variant="ghost" size="icon-sm" className="size-7" aria-label={`${displayName} options`} />}
+        >
+          <Ellipsis className="size-4" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {onRepair ? (
+            <DropdownMenuItem onClick={() => onRepair(name)}>Repair</DropdownMenuItem>
+          ) : null}
+          {onDelete ? (
+            <DropdownMenuItem onClick={() => onDelete(name)}>Remove</DropdownMenuItem>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    ) : null;
+  const cancel = downloading ? (
+    <CancelDownloadButton label={cancelLabel} onClick={() => onCancelDownload(name)} />
+  ) : null;
 
   return (
-    <div className={cn(selected && "bg-sage-bg")}>
-      <div className="flex min-h-[60px] items-center gap-3 px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-[13.5px] font-medium leading-[normal] text-foreground">
-            {displayName}
-          </p>
-          <p className="mt-0.5 truncate text-xs leading-[normal] text-muted-foreground">
-            {detail}
-          </p>
+    <SourceRow
+      tile={<ProviderBrandIcon providerId={localModelMaker(name, model.engine)} />}
+      name={displayName}
+      why={why}
+      selected={selected}
+      facts={
+        downloading ? (
+          <SourceFacts>
+            <span className="tabular-nums">
+              {`${phase === "cancelling" ? "Cancelling" : "Downloading"} · ${downloadedOfTotal(progress, model.update_size || model.size || 0)}`}
+            </span>
+          </SourceFacts>
+        ) : incompatible ? (
+          <SourceFacts>
+            <span>Can't transcribe {languageName(dictationLanguage)}</span>
+          </SourceFacts>
+        ) : (
+          <SourceFacts>
+            <DeliveryFact delivery={localDeliveryLabel(name, model, { nanoMetalPilot })} />
+            <span>{localLanguageCoverage(name, model)}</span>
+            <span>{size}</span>
+          </SourceFacts>
+        )
+      }
+      notes={
+        <>
           {update ? (
             <p className="mt-0.5 text-xs text-muted-foreground">
               Update available: more accurate, {update}
@@ -121,88 +178,38 @@ export function LocalModelRow({
           {error && !busy && (!usable || update) ? (
             <p className="text-xs text-destructive">{friendlyModelError(error)}</p>
           ) : null}
-        </div>
-        {update ? (
-          <Button size="sm" variant="ghost" onClick={() => onDownload(name)}>
-            <Download className="size-3.5" />
-            Update
-          </Button>
-        ) : null}
-        {verifyingModels.has(name) ? (
-          <span className="flex items-center gap-1 text-xs text-muted-foreground">
-            <Spinner className="size-3" />
-            Verifying
-          </span>
-        ) : progress !== undefined ? (
-          <span className="flex items-center gap-1 text-xs text-sage">
-            <Spinner className="size-3" />
-            {preparing
-              ? "Preparing…"
-              : `${phase === "cancelling" ? "Cancelling" : "Downloading"} ${Math.round(progress)}%`}
-            {!preparing && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`Cancel ${displayName} download`}
-                onClick={() => onCancelDownload(name)}
-              >
-                <X className="size-3" />
-              </Button>
-            )}
-          </span>
-        ) : null}
-        {usable ? (
-          <Radio.Root
-            value={name}
-            aria-label={`Use ${displayName}`}
-            className={cn(
-              "flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-              selected
-                ? "border-sage bg-sage-bg text-sage"
-                : "border-border text-muted-foreground hover:border-foreground/30 hover:text-foreground",
-            )}
-          >
-            {radioText === "loading" ? (
-              <>
-                <Spinner className="size-3" aria-hidden />
-                Loading…
-              </>
-            ) : radioText === "failed" ? (
-              "Not loaded"
-            ) : radioText === "in-use" ? (
-              <>
-                <span className="size-1.5 rounded-full bg-sage" aria-hidden />
-                In use
-              </>
-            ) : (
-              "Use"
-            )}
-          </Radio.Root>
-        ) : !busy ? (
-          <Button size="sm" variant="ghost" onClick={() => onDownload(name)}>
-            <Download className="size-3.5" />
-            Download
-          </Button>
-        ) : null}
-        {model.downloaded && (onRepair || onDelete) ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={<Button variant="ghost" size="icon-sm" aria-label={`${displayName} options`} />}
-            >
-              <Ellipsis className="size-4" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {onRepair ? (
-                <DropdownMenuItem onClick={() => onRepair(name)}>Repair</DropdownMenuItem>
-              ) : null}
-              {onDelete ? (
-                <DropdownMenuItem onClick={() => onDelete(name)}>Remove</DropdownMenuItem>
-              ) : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
-      </div>
-    </div>
+        </>
+      }
+      action={
+        <>
+          {update ? (
+            <SourceRowButton onClick={() => onDownload(name)}>
+              <Download className="size-3.5" />
+              Update
+            </SourceRowButton>
+          ) : null}
+          {verifyingModels.has(name) || preparing ? (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Spinner className="size-3" />
+              {preparing ? "Preparing…" : "Verifying"}
+            </span>
+          ) : downloading ? (
+            <DownloadProgress label={`Downloading ${displayName}`} percent={progress} />
+          ) : null}
+          {/* An update keeps the model usable, so its menu keeps the last slot. */}
+          {menu ? cancel : null}
+          {usable ? (
+            <SourceRadio value={name} label={`Use ${displayName}`} state={radioState} primary={primary} />
+          ) : !busy ? (
+            <SourceRowButton primary={primary} onClick={() => onDownload(name)}>
+              <Download className="size-3.5" />
+              Download
+            </SourceRowButton>
+          ) : null}
+        </>
+      }
+      menu={menu ?? cancel}
+    />
   );
 }
 

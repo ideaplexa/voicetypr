@@ -145,7 +145,10 @@ describe("ModelsSection: a language the selected model can't do", () => {
     expect(picker).toHaveTextContent("every language");
     expect(screen.queryByText("English only")).not.toBeInTheDocument();
     expect(screen.getByText("The language you're speaking now.")).toBeInTheDocument();
-    expect(screen.getByText(/^English · /)).toBeInTheDocument();
+    // V2's own facts line, delivery first.
+    expect(
+      screen.getByText((_, element) => element?.tagName === "P" && (element.textContent ?? "").startsWith("Realtime · English · ")),
+    ).toBeInTheDocument();
     await userEvent.click(picker);
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_speech_language", { language: "de" }));
     expect(mocks.updateSettings).not.toHaveBeenCalledWith({ speech_language: "de" });

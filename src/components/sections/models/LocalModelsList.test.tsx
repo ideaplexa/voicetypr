@@ -59,11 +59,15 @@ function list(
   return onDownload;
 }
 
+/** The facts line as read, delivery first. */
+const facts = (line: string) => (_: string, element: Element | null) =>
+  element?.tagName === "P" && element.textContent === line;
+
 describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows the download size of each export", () => {
     list(v3);
     expect(screen.queryByRole("radio", { name: "Use Parakeet V3" })).not.toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · 25 languages · 948 MB"))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     expect(screen.queryByText(/Update available/)).not.toBeInTheDocument();
   });
@@ -71,7 +75,7 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("shows Ultra as its own row at its own size", () => {
     list(ultra);
     expect(screen.getByText("Parakeet Ultra")).toBeInTheDocument();
-    expect(screen.getByText("25 languages · 948 MB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · 25 languages · 948 MB"))).toBeInTheDocument();
   });
 
   it("keeps an earlier download in use and offers the update in the row", async () => {
@@ -85,7 +89,11 @@ describe("LocalModelsList on Windows ONNX rows", () => {
   it("keeps the installed model selected while the update downloads", () => {
     list({ ...v3, downloaded: true, update_size: 948_100_165 }, { progress: 40 });
     expect(screen.getByRole("radio", { name: "Use Parakeet V3" })).toBeInTheDocument();
-    expect(screen.getByText(/Downloading 40%/)).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Downloading Parakeet V3" })).toHaveAttribute(
+      "aria-valuenow",
+      "40",
+    );
+    expect(screen.getByText("Downloading · 379 of 948 MB")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel Parakeet V3 download" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
   });
@@ -149,55 +157,82 @@ describe("local delivery labels", () => {
     size: 887_095_296,
   };
 
+  it("explains the delivery label without picking the model", async () => {
+    const onSelect = vi.fn();
+    render(
+      <RadioGroup value="" onValueChange={onSelect}>
+        <LocalModelsList
+          models={[[whisper.name, whisper]]}
+          downloadPhases={{}}
+          verifyingModels={new Set()}
+          downloadErrors={{}}
+          onDownload={vi.fn()}
+          onDelete={vi.fn()}
+          onCancelDownload={vi.fn()}
+          onSelect={vi.fn()}
+          activeRemoteServer={null}
+          clearActiveRemote={vi.fn()}
+        />
+      </RadioGroup>,
+    );
+    const info = screen.getByRole("button", { name: /^Realtime: Transcribes while you speak/ });
+    await userEvent.hover(info);
+    expect(
+      await screen.findByText("Transcribes while you speak so words appear sooner."),
+    ).toBeInTheDocument();
+    await userEvent.click(info);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("labels TinyASR packs as realtime", () => {
     list({ ...v3, engine: "tinyasr", name: "tinyasr-en", size: 40_000_000, supported_languages: ["en"] });
-    expect(screen.getByText("English · 40 MB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · English · 40 MB"))).toBeInTheDocument();
   });
 
   it("labels Whisper rows as realtime", () => {
     list(whisper);
-    expect(screen.getByText("99 languages · 874 MB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · 99 languages · 874 MB"))).toBeInTheDocument();
   });
 
   it("shows an installed f16 Turbo at the size it takes on disk", () => {
     list({ ...whisper, size: 1_624_555_275 });
-    expect(screen.getByText("99 languages · 1.6 GB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · 99 languages · 1.6 GB"))).toBeInTheDocument();
   });
 
   it("labels native macOS Parakeet rows as realtime", () => {
     list(macParakeet);
-    expect(screen.getByText("25 languages · 948 MB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · 25 languages · 948 MB"))).toBeInTheDocument();
   });
 
   it("labels local Cohere Transcribe Nano rows as realtime", () => {
     list(cohere);
-    expect(screen.getByText("14 languages · 887 MB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · 14 languages · 887 MB"))).toBeInTheDocument();
   });
 
   it("labels the full-precision Nano row as realtime", () => {
     list({ ...cohere, name: "cohere-transcribe-2-nano-full" });
-    expect(screen.getByText("14 languages · 887 MB · Realtime")).toBeInTheDocument();
+    expect(screen.getByText(facts("Realtime · 14 languages · 887 MB"))).toBeInTheDocument();
   });
 
   it("labels a legacy Nano install as Batch", () => {
     list({ ...cohere, update_size: 887_095_296 });
-    expect(screen.getByText("14 languages · 887 MB · Batch")).toBeInTheDocument();
-    expect(screen.queryByText("14 languages · 887 MB · Realtime")).not.toBeInTheDocument();
+    expect(screen.getByText(facts("Batch · 14 languages · 887 MB"))).toBeInTheDocument();
+    expect(screen.queryByText(facts("Realtime · 14 languages · 887 MB"))).not.toBeInTheDocument();
   });
 
   it("labels Nano as Batch while the Nano Metal pilot serves", () => {
     list(cohere, { nanoMetalPilot: true });
-    expect(screen.getByText("14 languages · 887 MB · Batch")).toBeInTheDocument();
-    expect(screen.queryByText("14 languages · 887 MB · Realtime")).not.toBeInTheDocument();
+    expect(screen.getByText(facts("Batch · 14 languages · 887 MB"))).toBeInTheDocument();
+    expect(screen.queryByText(facts("Realtime · 14 languages · 887 MB"))).not.toBeInTheDocument();
   });
 
   it("keeps local Cohere Transcribe Full rows as Batch", () => {
     list({ ...cohere, size: 2_262_420_058, name: "cohere-transcribe-2-8bit", display_name: "Cohere Transcribe 2 (8-bit)" });
-    expect(screen.getByText("14 languages · 2.3 GB · Batch")).toBeInTheDocument();
+    expect(screen.getByText(facts("Batch · 14 languages · 2.3 GB"))).toBeInTheDocument();
   });
 
   it("keeps legacy FP16 Cohere Transcribe Full rows as Batch", () => {
     list({ ...cohere, size: 4_255_175_806, name: "cohere-transcribe-2-full", display_name: "Cohere Transcribe 2 (full)" });
-    expect(screen.getByText("14 languages · 4.3 GB · Batch")).toBeInTheDocument();
+    expect(screen.getByText(facts("Batch · 14 languages · 4.3 GB"))).toBeInTheDocument();
   });
 });

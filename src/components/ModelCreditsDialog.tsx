@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
+import { ProviderBrandIcon } from "@/components/icons/BrandMarks";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -45,7 +46,9 @@ export function ModelCreditsDialog({ open, onClose }: { open: boolean; onClose()
         </DialogHeader>
         <ul className="flex min-h-0 flex-col gap-3 overflow-y-auto text-sm leading-relaxed">
           {MODEL_CREDITS.map((credit) => (
-            <li key={credit.models}>
+            <li key={credit.models} className="flex items-start gap-3">
+              <ProviderBrandIcon providerId={credit.brand} />
+              <div className="min-w-0">
               <span className="font-medium text-foreground">{credit.models}</span>
               <span className="text-muted-foreground">
                 {" "}by {credit.maker}.{" "}
@@ -55,6 +58,7 @@ export function ModelCreditsDialog({ open, onClose }: { open: boolean; onClose()
                   {credit.licence}
                 </CreditLink>
               </span>
+              </div>
             </li>
           ))}
         </ul>
