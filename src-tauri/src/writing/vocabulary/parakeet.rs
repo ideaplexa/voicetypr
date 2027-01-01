@@ -67,7 +67,7 @@ pub fn parakeet_vocabulary_for_model(
         return Vec::new();
     }
     #[cfg(target_os = "macos")]
-    if model == "parakeet-ultra" {
+    if crate::parakeet::models::is_v3_family(model) {
         return personal_spellings(settings, transcript_language, None);
     }
     compile_parakeet_custom_vocabulary(settings, transcript_language)
@@ -104,7 +104,7 @@ fn personal_spellings(
     super::vocabulary_scope::rank(&resolved, &mut personal);
     personal
         .into_iter()
-        .take(crate::provider_capabilities::ULTRA_PERSONAL_CAP)
+        .take(crate::provider_capabilities::COREML_PERSONAL_CAP)
         .map(|text| ParakeetVocabularyTerm {
             text,
             aliases: Vec::new(),
@@ -112,7 +112,7 @@ fn personal_spellings(
         .collect()
 }
 
-/// The list one Parakeet request carries. Outside Core ML Ultra, an explicit list is exact. An
+/// The list one Parakeet request carries. Outside Core ML V3/Ultra, an explicit list is exact. An
 /// empty one suppresses the desktop dictionary — while no explicit list falls
 /// back to the stored writing settings. Non-TDT models carry no vocabulary.
 pub fn parakeet_vocabulary_for_request<R: tauri::Runtime>(
@@ -126,7 +126,7 @@ pub fn parakeet_vocabulary_for_request<R: tauri::Runtime>(
         return Vec::new();
     }
     #[cfg(target_os = "macos")]
-    if model == "parakeet-ultra" {
+    if crate::parakeet::models::is_v3_family(model) {
         if !crate::provider_capabilities::parakeet_bias_enabled(app)
             || explicit.is_some_and(<[_]>::is_empty)
         {

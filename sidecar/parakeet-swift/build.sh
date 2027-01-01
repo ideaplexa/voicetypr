@@ -292,16 +292,26 @@ grep -Fq '&& Self.shouldRecoverEmptyDecode(' "$PIPELINE" || {
 }
 sed 's/&& Self.shouldRecoverEmptyDecode(/\&\& !Self.skipBlankRecovery \&\& Self.shouldRecoverEmptyDecode(/' "$PIPELINE" > "$OVERLAY/Pipeline.swift"
 echo 'extension AsrManager { @TaskLocal public static var skipBlankRecovery = false }' >> "$OVERLAY/Pipeline.swift"
-PATCH_HASH="$(shasum -a 256 < "$OVERLAY/Pipeline.swift" | cut -d ' ' -f 1)"
+# FluidAudio's internal state and joint inference are file/module private.
+# Apply the pinned diff to a scratch copy, never the shared SwiftPM checkout.
+FILES=("$PIPELINE" "$OVERLAY/Pipeline.swift")
+DECODER="$(dirname "$PIPELINE")/Decoder/TdtDecoderV3.swift"
+if [ -d Sources/FluidAudioOverlay ]; then
+    patch -s -f -F 0 -o - "$DECODER" < Sources/FluidAudioOverlay/Decoder.patch > "$OVERLAY/Decoder.swift"
+    cat Sources/FluidAudioOverlay/*.swift >> "$OVERLAY/Decoder.swift"
+    FILES+=("$DECODER" "$OVERLAY/Decoder.swift")
+fi
+PATCH_HASH="$(cat "$OVERLAY"/*.swift | shasum -a 256 | cut -d ' ' -f 1)"
 VFS="$OVERLAY/overlay-$PATCH_HASH.json"
 # JSON quoting also covers spaces and quotes in the scratch path.
 if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import json,sys
-print(json.dumps({"version":0,"roots":[{"type":"file","name":sys.argv[1],"external-contents":sys.argv[2]}]}))' \
-        "$PIPELINE" "$OVERLAY/Pipeline.swift" > "$VFS"
+files = iter(sys.argv[1:])
+print(json.dumps({"version":0,"roots":[{"type":"file","name":name,"external-contents":copy} for name,copy in zip(files,files)]}))' \
+        "${FILES[@]}" > "$VFS"
 else
-    jq -n --arg name "$PIPELINE" --arg copy "$OVERLAY/Pipeline.swift" \
-        '{version:0,roots:[{type:"file",name:$name,"external-contents":$copy}]}' > "$VFS"
+    jq -n --args '{version:0,roots:[$ARGS.positional as $p | range(0; $p|length; 2) as $i |
+        {type:"file",name:$p[$i],"external-contents":$p[$i+1]}]}' "${FILES[@]}" > "$VFS"
 fi
 swift build -c "$BUILD_CONFIG" "${SCRATCH_ARGS[@]}" --triple "$SWIFT_TRIPLE" \
     -Xswiftc -DVOICETYPR_TDT_GUARD -Xswiftc -vfsoverlay -Xswiftc "$VFS"

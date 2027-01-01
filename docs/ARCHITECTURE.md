@@ -251,7 +251,7 @@ take (tray, state events; the hotkey stops it like any recording).
 | Engine | Where | Live preview | Notes |
 |---|---|---|---|
 | Whisper | in-process; Windows GPU via sidecar | decode-ahead re-decode | Metal on Apple Silicon; English default |
-| Parakeet TDT V3 and Ultra | macOS Swift sidecar; Windows x64 in-process ONNX | decode-ahead on both (Windows: `parakeet/live_preview.rs`, loaded model on a free engine only); complete-WAV final | 25 European languages. Labs vocabulary bias on Windows for calibrated languages and on macOS Ultra for up to 25 personal spellings. macOS V3 bias is off |
+| Parakeet TDT V3 and Ultra | macOS Swift sidecar; Windows x64 in-process ONNX | decode-ahead on both (Windows: `parakeet/live_preview.rs`, loaded model on a free engine only); complete-WAV final | 25 European languages. Labs vocabulary bias on Windows for calibrated languages and on macOS V3 and Ultra for up to 25 scoped personal spellings. The Core ML sidecar compares a completed spelling with the plain path over the same audio interval |
 | Parakeet Unified (EN) | Swift sidecar | native streaming | best English preview |
 | Nemotron multilingual | Swift sidecar | native streaming | |
 | Soniox | cloud | realtime WS (`stt-rt-v6`) | WS final authoritative; REST `stt-async-v6` fallback |

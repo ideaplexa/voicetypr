@@ -14,8 +14,13 @@ struct StatusResponse: Encodable {
     init(loadedModel: String?, modelVersion: String?) {
         self.loadedModel = loadedModel
         self.modelVersion = modelVersion
-        customVocabularySupported = modelVersion == "ultra" || modelVersion == "v2"
-        customVocabularyReady = modelVersion == "ultra" || (modelVersion == "v2" && ctcVocabularyReady())
+        #if VOICETYPR_TDT_GUARD
+        let native = modelVersion == "v3" || modelVersion == "ultra"
+        #else
+        let native = false
+        #endif
+        customVocabularySupported = native || modelVersion == "v2"
+        customVocabularyReady = native || (modelVersion == "v2" && ctcVocabularyReady())
     }
 }
 
@@ -26,11 +31,15 @@ extension ParakeetSidecar {
     ) async throws -> (String, [Segment], Float) {
         guard let manager = asrManager else { throw ASRError.notInitialized }
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-        // V3 inserts distractors even with short lists. Ultra accepts only
-        // separately scoped personal spellings, never aliases or legacy packs.
-        let terms = version == .ultra ? vocabulary.prefix(25).map {
-            CustomVocabularyTerm(text: $0.text)
-        } : []
+        #if VOICETYPR_TDT_GUARD
+        // Stress the real decoder beyond the shipping cap only in a dedicated
+        // benchmark process. The JSON protocol cannot change this limit.
+        let limit = CommandLine.arguments.contains("--tdt-bias-benchmark") ? 120 : 25
+        let terms = version == .v2 ? [] : vocabulary.prefix(limit).map { CustomVocabularyTerm(text: $0.text) }
+        #else
+        // Standalone builds have the upstream greedy decoder. Never bias it.
+        let terms: [CustomVocabularyTerm] = []
+        #endif
         let result = try await withLibraryStdoutRedirected {
             // The manager survives the take. Clear its trie before any other
             // request (including live preview) can use it, even on failure.

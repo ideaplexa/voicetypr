@@ -60,7 +60,7 @@ impl ParakeetManager {
         let terms = (!custom_vocabulary.is_empty()).then_some(custom_vocabulary);
         let (custom_vocabulary, personal_vocabulary) = match definition.kind {
             ParakeetModelKind::TdtV2 => (terms, None),
-            ParakeetModelKind::TdtUltra => (None, terms),
+            ParakeetModelKind::TdtV3 | ParakeetModelKind::TdtUltra => (None, terms),
             _ => (None, None),
         };
         ParakeetCommand::Transcribe {
@@ -126,7 +126,7 @@ fn transcribe_uses_the_loaded_model_and_its_vocabulary_protocol() {
         let json = serde_json::to_value(&command).unwrap();
         assert_eq!(
             json.get("personal_vocabulary").is_some(),
-            definition.id == "parakeet-ultra"
+            crate::parakeet::models::is_v3_family(definition.id)
         );
         assert_eq!(
             json.get("custom_vocabulary").is_some(),

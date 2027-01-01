@@ -1980,6 +1980,13 @@ struct ParakeetSidecar {
             log(mismatch.map { "pinned files: mismatch at \($0)" } ?? "pinned files: match")
             exit(mismatch == nil ? 0 : 1)
         }
+        #if VOICETYPR_TDT_GUARD
+        if CommandLine.arguments.contains("--tdt-bias-harness") {
+            let passed = (try? TdtWalkHarness.run()) == true
+            fputs(passed ? "tdt_bias_harness: ok\n" : "tdt_bias_harness: failed\n", stderr)
+            exit(passed ? 0 : 1)
+        }
+        #endif
         if CommandLine.arguments.contains("--cohere-store-harness") {
             await CohereStoreHarness.run()
             return
@@ -2012,7 +2019,7 @@ struct ParakeetSidecar {
         let encoder = JSONEncoder()
 
         // Process command line arguments or stdin
-        if CommandLine.arguments.count > 1 {
+        if CommandLine.arguments.count > 1 && CommandLine.arguments[1] != "--tdt-bias-benchmark" {
             // Direct file mode for testing
             let audioPath = CommandLine.arguments[1]
             await loadModel(version: .v3, forceDownload: false, emitStatus: false, encoder: encoder)
@@ -3802,7 +3809,7 @@ struct ParakeetSidecar {
         do {
             let command = try JSONDecoder().decode(TranscribeCommand.self, from: data)
             switch loadedModel {
-            case .tdt(.ultra): return command.personal_vocabulary ?? []
+            case .tdt(.v3), .tdt(.ultra): return command.personal_vocabulary ?? []
             case .tdt(.v2): return command.custom_vocabulary ?? []
             default: return []
             }

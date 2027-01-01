@@ -67,11 +67,7 @@ fn language_platform_and_runtime_narrow_the_answer() {
         for backend in [ParakeetBackend::Sidecar, ParakeetBackend::Ort] {
             assert_eq!(
                 vocabulary(E::Parakeet, model, Some("de"), Some(backend)),
-                if backend == ParakeetBackend::Sidecar && model != "parakeet-ultra" {
-                    V::None
-                } else {
-                    V::AcousticBias
-                }
+                V::AcousticBias
             );
             assert_eq!(vocabulary(E::Parakeet, model, Some("de"), None), V::None);
             assert_eq!(

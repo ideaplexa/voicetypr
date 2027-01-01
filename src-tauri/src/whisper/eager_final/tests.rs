@@ -975,6 +975,8 @@ fn overlap_and_final_send_the_same_vocabulary() {
     let _guard = lifecycle();
     let (app, root) = mock_app();
     let app = app.handle();
+    let store = app.store("settings").unwrap();
+    store.set("labs_parakeet_vocabulary_bias", true);
     app.manage(AppState::new());
     app.manage(ParakeetManager::new(root.path().join("parakeet")));
     crate::writing::save_writing_settings(
@@ -1031,11 +1033,8 @@ fn overlap_and_final_send_the_same_vocabulary() {
         crate::transcription::executor::parakeet_options(app, model, &request, false, None);
     assert_eq!(
         serde_json::to_value(&options.custom_vocabulary).unwrap(),
-        serde_json::json!([
-            { "text": "Moinul" },
-            { "text": "Voicetypr", "aliases": ["voice typer"] },
-        ]),
-        "both enabled English terms, the spoken form as an alias, the German term left out"
+        serde_json::json!([{ "text": "Moinul" }, { "text": "Voicetypr" }]),
+        "only enabled English spellings, without aliases or the German term"
     );
     let stock = ParakeetManager::transcribe_command(
         definition,
@@ -1051,7 +1050,7 @@ fn overlap_and_final_send_the_same_vocabulary() {
 
     // Main also supports explicit request dictionaries. Even an empty override
     // must discard a speculation made with the desktop dictionary.
-    app.store("settings").unwrap().set(OVERLAP_FLAG, true);
+    store.set(OVERLAP_FLAG, true);
     let mut request = request;
     request.parakeet_custom_vocabulary = Some(Vec::new());
     let active = ActiveEngineSelection::Parakeet {

@@ -17,6 +17,7 @@ let package = Package(
             dependencies: [
                 .product(name: "FluidAudio", package: "FluidAudio")
             ],
+            exclude: ["FluidAudioOverlay"],
             // main.swift holds the @main type. SwiftPM only parses it as a
             // library file on its own when the target has a single source file.
             swiftSettings: [.unsafeFlags(["-parse-as-library"])]
