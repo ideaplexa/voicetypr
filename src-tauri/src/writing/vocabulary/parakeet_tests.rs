@@ -35,7 +35,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn ultra_caps_scoped_spellings_before_native_bias() {
+    fn coreml_caps_scoped_spellings_before_native_bias() {
         let settings = WritingSettings {
             custom_words: (0..35)
                 .map(|i| custom_word(&format!("Name{i}"), Some("alias"), None, true))
@@ -43,11 +43,13 @@ mod tests {
             enabled_dictionary_packs: vec!["legal-de".into()],
             ..WritingSettings::default()
         };
-        let terms = parakeet_vocabulary_for_model(&settings, "parakeet-ultra", Some("de"));
-        assert_eq!(terms.len(), 25);
-        assert!(terms
-            .iter()
-            .all(|t| t.aliases.is_empty() && t.text.starts_with("Name")));
+        for model in ["parakeet-ultra", "parakeet-tdt-0.6b-v3"] {
+            let terms = parakeet_vocabulary_for_model(&settings, model, Some("de"));
+            assert_eq!(terms.len(), 25);
+            assert!(terms
+                .iter()
+                .all(|t| t.aliases.is_empty() && t.text.starts_with("Name")));
+        }
     }
 
     #[test]
@@ -104,7 +106,7 @@ mod tests {
         store.set("writing_settings", serde_json::to_value(&settings).unwrap());
         let terms = parakeet_vocabulary_for_request(
             handle,
-            "parakeet-tdt-0.6b-v3",
+            "parakeet-tdt-0.6b-v2",
             Some("de-AT"),
             None,
             None,
@@ -112,25 +114,21 @@ mod tests {
         assert_eq!(terms[0].text, "PersonalTerm");
         assert!(terms.iter().any(|term| term.text == "ABGB"));
         #[cfg(target_os = "macos")]
-        {
-            let ultra = |explicit| {
-                parakeet_vocabulary_for_request(
-                    handle,
-                    "parakeet-ultra",
-                    Some("de-AT"),
-                    explicit,
-                    None,
-                )
+        for model in ["parakeet-ultra", "parakeet-tdt-0.6b-v3"] {
+            let scoped = |explicit| {
+                parakeet_vocabulary_for_request(handle, model, Some("de-AT"), explicit, None)
             };
             store.set("labs_parakeet_vocabulary_bias", false);
-            assert!(ultra(None).is_empty());
+            assert!(scoped(None).is_empty());
+            assert!(scoped(Some(&terms)).is_empty());
             store.set("labs_parakeet_vocabulary_bias", true);
-            for filtered in [ultra(None), ultra(Some(&terms))] {
+            for filtered in [scoped(None), scoped(Some(&terms))] {
                 assert_eq!(filtered.len(), 1);
                 assert_eq!(filtered[0].text, "PersonalTerm");
                 assert!(filtered[0].aliases.is_empty());
             }
-            assert!(ultra(Some(&[])).is_empty());
+            assert!(scoped(Some(&[])).is_empty());
+            assert!(scoped(Some(&explicit)).is_empty());
             store.delete("labs_parakeet_vocabulary_bias");
         }
     }

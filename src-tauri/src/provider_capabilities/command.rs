@@ -165,7 +165,8 @@ pub(crate) fn parakeet_backend(app: &tauri::AppHandle, model: &str) -> Option<Pa
         })
     }
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
-    (cfg!(target_os = "macos") && model == "parakeet-ultra").then_some(ParakeetBackend::Sidecar)
+    (cfg!(target_os = "macos") && crate::parakeet::models::is_v3_family(model))
+        .then_some(ParakeetBackend::Sidecar)
 }
 
 #[tauri::command]
