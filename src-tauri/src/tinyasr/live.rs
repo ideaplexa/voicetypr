@@ -5,22 +5,24 @@
 //! WAV as if there had been no preview.
 
 mod finals;
+mod transcript;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tinyasr::{Event, Options, Session, Word};
+use tinyasr::{Event, Options, Session};
 use tokio::sync::oneshot;
 
-use super::engine::{self, append_word, context_phrases, Detector, BEAM, DEFAULT_CONTEXT_SCORE};
+use super::engine::{self, context_phrases, Detector, BEAM, DEFAULT_CONTEXT_SCORE};
 use crate::audio::normalizer::peak_normalization_gain;
 use crate::audio::resampler::StreamingResampler;
 use crate::audio::stream_tap::{StreamTapFinal, StreamTapSink};
 use crate::transcription::stream::TranscriptionStreamEvent;
 use crate::writing::WritingSettings;
 pub(crate) use finals::{Final, Finals, FINALS};
+use transcript::Transcript;
 
 const RATE: usize = 16_000;
 /// Silence before the audio, as the batch decode has: it settles the speech
@@ -64,6 +66,8 @@ trait Decoder {
     fn finish(&mut self) -> Vec<Event>;
     /// The pack was unloaded: end now and let go of it.
     fn revoked(&self) -> bool;
+    /// Token tripped when the loaded pack is unloaded.
+    fn revocation(&self) -> Arc<AtomicBool>;
 }
 
 /// A session borrows its models, so it is lent to `stream` instead of returned.
@@ -113,10 +117,13 @@ impl Decoder for PackSession<'_> {
     fn revoked(&self) -> bool {
         self.revoked.load(Ordering::SeqCst)
     }
+    fn revocation(&self) -> Arc<AtomicBool> {
+        self.revoked.clone()
+    }
 }
 
 impl Recognizer for Packs {
-    fn language(&mut self, heard: &[f32], last: bool) -> Result<Option<String>, &'static str> {
+    fn language(&mut self, heard: &[f32], _last: bool) -> Result<Option<String>, &'static str> {
         if self.detector.is_none() {
             self.detector = Some(engine::lock().detector(&self.dir)?);
         }
@@ -129,10 +136,9 @@ impl Recognizer for Packs {
         if heard.is_empty() || detector.speech(heard) < AUTO_SPEECH {
             return Ok(None);
         }
-        Ok(match detector.confident(heard) {
-            None if last => Some(detector.choose(heard)),
-            language => language,
-        })
+        // Only commit an auto-detected language live when LID is confident;
+        // an uncertain prefix stays on full-recording batch LID at stop.
+        Ok(detector.confident(heard))
     }
 
     fn open(&mut self, language: &str, stream: Stream<'_>) -> Result<(), &'static str> {
@@ -163,6 +169,8 @@ struct Shared {
     /// Ends the preview only. Held while publishing, so none follows a stop.
     closed: Mutex<bool>,
     revision: AtomicU64,
+    /// At least one partial was sent to the pill, so abandonment must clear it.
+    published: AtomicBool,
     /// A sentence is final. Until one is, finishing decodes the whole take once
     /// more: the batch decode does the same work and starts sooner.
     settled: AtomicBool,
@@ -189,6 +197,7 @@ impl Shared {
         if *closed || self.stopped() {
             return;
         }
+        self.published.store(true, Ordering::SeqCst);
         (self.emit)(TranscriptionStreamEvent::Partial {
             session_id: self.session_id,
             revision: self.next_revision(),
@@ -197,9 +206,24 @@ impl Shared {
         });
     }
 
+    fn close_and_cancel(&self, only_if_published: bool) {
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return;
+        }
+        *closed = true;
+        if !only_if_published || self.published.swap(false, Ordering::SeqCst) {
+            (self.emit)(TranscriptionStreamEvent::Cancelled {
+                session_id: self.session_id,
+                revision: self.next_revision(),
+            });
+        }
+    }
+
     fn failed(&self, reason: &'static str) {
         log::warn!("TinyASR live session ended, the recording decides: {reason}");
         crate::commands::dictation_telemetry::preview_stream_failed(self.session_id);
+        self.close_and_cancel(true);
     }
 }
 
@@ -214,7 +238,8 @@ pub(crate) struct LiveSink {
 impl LiveSink {
     /// The session can no longer hear the whole recording.
     fn give_up(&mut self, reason: &'static str) {
-        self.end();
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.audio = None;
         self.shared.failed(reason);
     }
 
@@ -272,11 +297,9 @@ impl StreamTapSink for LiveSink {
     }
 
     fn cancel(&mut self) {
-        self.end();
-        (self.shared.emit)(TranscriptionStreamEvent::Cancelled {
-            session_id: self.shared.session_id,
-            revision: self.shared.next_revision(),
-        });
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.audio = None;
+        self.shared.close_and_cancel(false);
     }
 }
 
@@ -332,6 +355,7 @@ fn open_with(
         stop,
         closed: Mutex::new(false),
         revision: AtomicU64::new(0),
+        published: AtomicBool::new(false),
         settled: AtomicBool::new(false),
         queued: AtomicUsize::new(0),
         emit,
@@ -427,53 +451,6 @@ fn mono(samples: &[i16], channels: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The session's text. Committed words are only ever appended; everything the
-/// session may still change is tentative and carries its own leading space.
-#[derive(Default)]
-struct Transcript {
-    committed: String,
-    tentative: String,
-    /// The session's own rewrite of all committed words, for the final only.
-    rewritten: Option<String>,
-}
-
-impl Transcript {
-    /// Whether the preview changed.
-    fn apply(&mut self, events: Vec<Event>) -> bool {
-        let before = (self.committed.len(), self.tentative.clone());
-        for event in events {
-            match event {
-                Event::Commit(words) => {
-                    append(&mut self.committed, &words);
-                    self.tentative.clear();
-                }
-                Event::Partial { open, tail } => {
-                    let mut text = self.committed.clone();
-                    append(&mut text, &open);
-                    append(&mut text, &tail);
-                    self.tentative = text.split_off(self.committed.len());
-                }
-                Event::Replace(words) => {
-                    let mut text = String::new();
-                    append(&mut text, &words);
-                    self.rewritten = Some(text);
-                }
-                Event::Eou { .. } => {}
-            }
-        }
-        before != (self.committed.len(), self.tentative.clone())
-    }
-
-    fn into_final(self) -> String {
-        let text = self.rewritten.unwrap_or(self.committed);
-        text.trim().to_owned()
-    }
-}
-
-fn append(text: &mut String, words: &[Word]) {
-    words.iter().for_each(|word| append_word(text, word));
-}
-
 struct Worker {
     input: Input,
     requested: String,
@@ -500,10 +477,12 @@ impl Worker {
         let mut result = Err(End::Stopped);
         recognizer
             .open(&language, &mut |decoder, phrases| {
+                let revoked = decoder.revocation();
                 result = self.stream(decoder, &held).map(|text| Final {
                     text,
                     language: language.clone(),
                     phrases,
+                    revoked,
                 });
             })
             .map_err(End::Failed)?;
@@ -546,6 +525,9 @@ impl Worker {
         transcript.apply(decoder.finish());
         if self.shared.stopped() {
             return Err(End::Stopped);
+        }
+        if decoder.revoked() {
+            return Err(End::Failed("the pack was unloaded"));
         }
         Ok(transcript.into_final())
     }

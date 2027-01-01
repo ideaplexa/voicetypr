@@ -56,11 +56,14 @@ pub(super) async fn run(
         return Err(super::policy::cancelled(source));
     }
     if let Some(heard) = heard {
-        let spoken = heard.language.clone();
-        // Not awaited: a next take may be loading its pack under the lock.
-        drop(tauri::async_runtime::spawn_blocking(move || {
-            engine::lock().remember_language(spoken);
-        }));
+        if let Some(generation) = generation {
+            let spoken = heard.language.clone();
+            let revoked = heard.revoked;
+            // Not awaited: a next take may be loading its pack under the lock.
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                engine::lock().remember_language(spoken, &revoked, generation);
+            }));
+        }
         let audio_ms = hound::WavReader::open(&path)
             .ok()
             .map(|wav| u64::from(wav.duration()) / 16);
@@ -80,8 +83,9 @@ pub(super) async fn run(
             .map(|s| s.map(|x| x as f32 / 32768.0))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| invalid)?;
-        let (text, language) =
-            engine::lock().decode(&dir, &samples, &language, &vocabulary, &token)?;
+        let mut engine = engine::lock();
+        let (text, language) = engine.decode(&dir, &samples, &language, &vocabulary, &token)?;
+        engine.note_decode_generation(generation);
         Ok::<_, &'static str>((text, language, samples.len() as u64 / 16))
     })
     .await

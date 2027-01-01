@@ -16,12 +16,20 @@ const WAIT: Duration = Duration::from_secs(2);
 /// The app's one handoff.
 pub(crate) static FINALS: LazyLock<Finals> = LazyLock::new(Finals::default);
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Final {
     pub text: String,
     pub language: String,
     /// The dictionary phrases the session was biased with.
     pub phrases: Vec<String>,
+    /// Tripped when the pack behind this session is unloaded.
+    pub revoked: Arc<AtomicBool>,
+}
+
+impl PartialEq for Final {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.language == other.language && self.phrases == other.phrases
+    }
 }
 
 /// Dropping it ends the session: nobody else can take its text.
@@ -95,9 +103,15 @@ impl Finals {
             phrases.sort();
             phrases
         };
-        result
-            .ok()
-            .filter(|heard| sorted(heard.phrases.clone()) == sorted(phrases(&heard.language)))
+        result.ok().filter(|heard| {
+            !heard.revoked.load(Ordering::SeqCst)
+                && sorted(heard.phrases.clone()) == sorted(phrases(&heard.language))
+        })
+    }
+
+    /// Ends and removes `generation`'s handoff if it was never consumed.
+    pub(crate) fn discard(&self, generation: u64) {
+        drop(self.entries().remove(&generation));
     }
 
     #[cfg(test)]

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::transcription::request::CancellationToken;
 use crate::transcription::stream::{Admit, StreamSessionGate};
+use tinyasr::Word;
 
 const HZ: u32 = 16_000;
 
@@ -85,6 +86,9 @@ impl Decoder for Scripted {
     }
     fn revoked(&self) -> bool {
         self.revoked.load(Ordering::SeqCst)
+    }
+    fn revocation(&self) -> Arc<AtomicBool> {
+        self.revoked.clone()
     }
 }
 
@@ -534,4 +538,76 @@ fn a_new_take_forgets_only_abandoned_ones() {
         !queued.load(Ordering::SeqCst),
         "a queued take keeps its own"
     );
+    finals.discard(2);
+    assert!(!finals.contains(2));
+    assert!(queued.load(Ordering::SeqCst), "discard ends its session");
+}
+
+#[tokio::test]
+async fn unloading_during_or_after_finish_rejects_the_final() {
+    // Revoked right inside finish() never publishes a final.
+    let revoked_in_finish = Arc::new(AtomicBool::new(false));
+    let trip = revoked_in_finish.clone();
+    let mut take = Take::start(
+        "en",
+        Scripted {
+            revoked: revoked_in_finish,
+            finish: Box::new(move || {
+                trip.store(true, Ordering::SeqCst);
+                vec![Event::Commit(words("late text."))]
+            }),
+            ..Default::default()
+        },
+    );
+    take.speak(1);
+    take.stop();
+    assert_eq!(take.result().await, None, "revoked during finish");
+
+    // Revoked after finish() while waiting in FINALS is rejected on take().
+    let revoked_after = Arc::new(AtomicBool::new(false));
+    let mut take = Take::start(
+        "en",
+        Scripted {
+            revoked: revoked_after.clone(),
+            ..Default::default()
+        },
+    );
+    take.speak(1);
+    take.stop();
+    revoked_after.store(true, Ordering::SeqCst);
+    assert_eq!(take.result().await, None, "revoked after finish");
+}
+
+#[tokio::test]
+async fn abandoning_an_active_preview_clears_frozen_words_once() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let mut take = Take::start(
+        "en",
+        Scripted {
+            revoked: revoked.clone(),
+            ..Default::default()
+        },
+    );
+    take.speak(1);
+    wait_until(|| !take.partials().is_empty());
+    revoked.store(true, Ordering::SeqCst);
+    take.speak(1);
+    wait_until(|| {
+        take.shown
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, TranscriptionStreamEvent::Cancelled { .. }))
+    });
+    // Subsequent cancel must not emit a duplicate terminal event (StreamSessionGate checks).
+    take.sink.cancel();
+    let cancels = take
+        .shown
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, TranscriptionStreamEvent::Cancelled { .. }))
+        .count();
+    assert_eq!(cancels, 1);
+    assert_eq!(take.result().await, None);
 }
