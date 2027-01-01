@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn batch_and_gap_decodes_reset_history_and_start_at_zero_temperature() {
+    // whisper-rs exposes the native fields through Debug but has no getters.
+    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+        beam_size: 5,
+        patience: -1.0,
+    });
+    params.set_no_context(false);
+    params.set_temperature(0.2);
+    params.set_temperature_inc(0.0);
+    let (gpu, gap) = payload::prepare_decode(params.clone(), false);
+    let (cpu, no_gap) = payload::prepare_decode(params, true);
+    assert!(no_gap.is_none());
+    for params in [cpu, gpu, gap.unwrap()] {
+        let fields = format!("{params:?}");
+        assert!(fields.contains("no_context: true,"));
+        assert!(fields.contains("temperature: 0.0,"));
+        assert!(fields.contains("temperature_inc: 0.2,"));
+    }
+}
+
+#[test]
 fn in_memory_and_file_preprocessing_are_bit_identical_for_all_i16_values() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let mut writer = hound::WavWriter::create(

@@ -1,3 +1,5 @@
+mod decode;
+
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -480,11 +482,7 @@ fn ensure_context<'a>(
         Err(err) => return Err(err.clone()),
     };
 
-    if cache
-        .as_ref()
-        .map(|cached| cached.model_path.as_str() != model_path)
-        .unwrap_or(true)
-    {
+    if decode::needs_load(cache, |cached| cached.model_path == model_path) {
         let mut params = WhisperContextParameters::default();
         let use_gpu = matches!(selection, DeviceSelection::VulkanDevice(_));
         params.use_gpu(use_gpu);
@@ -846,10 +844,7 @@ fn transcribe_with_context(
         return Err("Recording too short".to_string());
     }
 
-    let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-        beam_size: 5,
-        patience: -1.0,
-    });
+    let mut params = decode::params();
     // Leave audio_ctx unset: whisper.cpp uses the model's full context.
     // Explicit overrides are routed to the in-process decoder by the host.
 
@@ -865,7 +860,6 @@ fn transcribe_with_context(
         .unwrap_or(4);
     let threads = std::cmp::max(1, hw.saturating_sub(1));
     params.set_n_threads(threads as i32);
-    params.set_no_context(false);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
@@ -880,8 +874,6 @@ fn transcribe_with_context(
     let prompt = sanitize_initial_prompt(initial_prompt);
     params.set_initial_prompt(&prompt);
 
-    params.set_temperature(0.0);
-    params.set_temperature_inc(0.2); // Match CPU: keep temperature fallback enabled
     params.set_max_initial_ts(1.0);
     params.set_max_len(0);
     params.set_length_penalty(-1.0);

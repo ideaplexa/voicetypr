@@ -131,7 +131,7 @@ pub(super) fn params(language: &str) -> FullParams<'_, 'static> {
     params.set_no_speech_thold(0.6);
     params.set_entropy_thold(2.4);
     params.set_logprob_thold(-1.0);
-    params.set_temperature(0.2);
+    params.set_temperature(0.0);
     params.set_temperature_inc(0.2);
     params.set_max_initial_ts(1.0);
     params.set_max_len(0);

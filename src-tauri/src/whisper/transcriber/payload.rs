@@ -11,6 +11,21 @@ use super::gaps::{fill_speech_gaps, DecodedSpan, MIN_AUDIO_SAMPLES};
 use super::support::{apply_audio_ctx_override, full_with_cancel, whisper_centiseconds_to_ms};
 use super::{Transcriber, WhisperTranscriptionOutput, WhisperTranscriptionTimings};
 
+pub(super) fn prepare_decode<'a>(
+    mut params: FullParams<'a, 'static>,
+    cpu_profile: bool,
+) -> (FullParams<'a, 'static>, Option<FullParams<'a, 'static>>) {
+    // Reset prompt history at call entry, including each reverse-order gap decode.
+    params.set_no_context(true);
+    // Positive temperatures switch whisper.cpp from beam search to sampling.
+    params.set_temperature(0.0);
+    params.set_temperature_inc(0.2);
+    // Without timestamps the CPU profile cannot measure gaps.
+    params.set_no_timestamps(cpu_profile);
+    let gaps = (!cpu_profile).then(|| params.clone());
+    (params, gaps)
+}
+
 impl Transcriber {
     pub(crate) fn transcribe_payload<F>(
         &self,
@@ -164,8 +179,6 @@ impl Transcriber {
 
         params.set_n_threads(threads);
 
-        params.set_no_context(self.cpu_profile);
-        params.set_no_timestamps(self.cpu_profile);
         params.set_print_special(false);
         params.set_print_progress(false);
         params.set_print_realtime(false);
@@ -193,8 +206,6 @@ impl Transcriber {
         // Keep whisper.cpp's full model context unless explicitly overridden.
         apply_audio_ctx_override(audio_ctx, |ctx| params.set_audio_ctx(ctx));
 
-        params.set_temperature(if self.cpu_profile { 0.0 } else { 0.2 });
-        params.set_temperature_inc(0.2); // Increase by 0.2 on fallback (default)
         params.set_max_initial_ts(1.0); // Limit initial timestamp search
 
         // Limit segment length to prevent runaway hallucinations
@@ -226,8 +237,7 @@ impl Transcriber {
             ],
         );
 
-        // Timestamps are off in the CPU profile, so gaps cannot be measured there.
-        let gap_params = (!self.cpu_profile).then(|| params.clone());
+        let (params, gap_params) = prepare_decode(params, self.cpu_profile);
 
         let inference_ms;
         match full_with_cancel(&mut state, params, &resampled_audio, should_cancel.clone()) {
